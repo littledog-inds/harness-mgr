@@ -15,6 +15,7 @@ export function createModalActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
   const { fetchReleaseNotes, scanRecentSessions, openSessionInTerminal } = services;
   const {
+    env = process.env,
     releaseNotesTracker,
     setNotice,
     copyTextToClipboard,
@@ -65,7 +66,7 @@ export function createModalActions(ctx) {
     beginBusy(`Fetching release notes for ${harness.name}…`);
     render();
     try {
-      const notes = await fetchReleaseNotes(harness);
+      const notes = await fetchReleaseNotes(harness, { env });
       if (!releaseNotesTracker.isCurrent(reqId) || runtime.pendingReleaseNotesReqId !== reqId) return;
       const headerLines = [
         `Source:    ${notes.source}`,

@@ -10,6 +10,7 @@ import {
 } from './layout.js';
 import { HARNESS_CATALOG } from '../catalog.js';
 import { loadConfig } from '../config.js';
+import { isOfflineMode } from '../net.js';
 import { IS_WSL, getPlatformLabel } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
@@ -809,6 +810,13 @@ async function runUpdateCommand(ctx, deps = null) {
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required harness <id> (or pass --all).');
   }
+  if (isOfflineMode()) {
+    throw new CliError('Cannot run `hm update` while offline mode is active.', {
+      exitCode: 1,
+      code: 'OFFLINE_MODE',
+      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
+    });
+  }
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater
       ? [deps.scanner, deps.versions, deps.updater]
@@ -1433,6 +1441,13 @@ async function runInstallCommand(ctx, deps = null) {
   if (!targetId) {
     throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
+  if (isOfflineMode()) {
+    throw new CliError('Cannot run `hm install` while offline mode is active.', {
+      exitCode: 1,
+      code: 'OFFLINE_MODE',
+      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
+    });
+  }
   const [
     { scanHostHarnesses },
     { scanDesktopApps },
@@ -1616,6 +1631,15 @@ async function runSelfUpdateCommand(ctx) {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }
     return;
+  }
+
+  if (check.offline) {
+    throw new CliError('Cannot run `hm self-update` while offline mode is active.', {
+      exitCode: 1,
+      code: 'OFFLINE_MODE',
+      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
+      details: { check },
+    });
   }
 
   if (check.error && !flags.has('--force')) {

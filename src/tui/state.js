@@ -533,6 +533,7 @@ export function summarizeManualRefreshNotice({
     ? harnesses.filter((h) => h && h.latestSource && h.latestSource.type !== 'none')
     : [];
   const failedChecks = checkedOnline.filter((h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed);
+  const offlineChecks = checkedOnline.filter((h) => h.latestCheckStatus === 'offline');
   const cachedFallbacks = failedChecks.filter((h) => h.latestCheckStatus === 'cached').length;
   const hardFailures = failedChecks.length - cachedFallbacks;
 
@@ -546,6 +547,7 @@ export function summarizeManualRefreshNotice({
     const details = [];
     if (hardFailures > 0) details.push(`${hardFailures} failed`);
     if (cachedFallbacks > 0) details.push(`${cachedFallbacks} cached fallback`);
+    if (offlineChecks.length > 0) details.push(`${offlineChecks.length} offline`);
     const failedNames = failedChecks.map((h) => sanitizeText(h.name || h.id || '')).filter(Boolean);
     const shownNames = failedNames.slice(0, 3);
     const moreCount = failedNames.length - shownNames.length;
@@ -554,6 +556,11 @@ export function summarizeManualRefreshNotice({
         ? `: ${shownNames.join(', ')}${moreCount > 0 ? ` +${moreCount} more` : ''}`
         : '';
     versionPart = `Version checks incomplete${namesPart} (${details.join(', ')})`;
+  } else if (offlineChecks.length > 0) {
+    hasVersionWarn = true;
+    const cachedOffline = offlineChecks.filter((h) => Boolean(h.latestVersion)).length;
+    const cacheNote = cachedOffline > 0 ? `${cachedOffline} cached` : 'no cached versions';
+    versionPart = `Offline mode — skipped ${offlineChecks.length} version check(s) (${cacheNote})`;
   } else if (versionPersistFailed) {
     hasVersionWarn = true;
     versionPart = 'Refreshed versions in memory (cache write failed)';

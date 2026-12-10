@@ -12,7 +12,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 export const SUPPORTED_WIN_ARCHES = Object.freeze(['x64', 'arm64']);
-export const PORTABLE_ROOT_FILES = Object.freeze(['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md']);
+export const PORTABLE_ROOT_FILES = Object.freeze(['package.json', 'README.md', 'PRIVACY.md', 'LICENSE', 'CHANGELOG.md']);
 export const PE_MACHINE_BY_ARCH = Object.freeze({
   x64: 0x8664,
   arm64: 0xaa64,

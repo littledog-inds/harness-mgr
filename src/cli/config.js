@@ -30,7 +30,14 @@ import {
   isValidEnvironmentId,
 } from '../config.js';
 import { resolveIconMode } from '../fonts.js';
-import { parseTimeoutDurationMs, setConfigNetworkTimeoutMs } from '../net.js';
+import {
+  parseTimeoutDurationMs,
+  setConfigNetworkTimeoutMs,
+  setConfigOfflineMode,
+  getOfflineOverrideReason,
+  setConfigUseGithubToken,
+  getGithubAuthOverrideReason,
+} from '../net.js';
 import {
   IS_WIN,
   APP_DIR_NAME,
@@ -253,6 +260,8 @@ export async function cmdConfig(ctx) {
     console.log(
       `  networkTimeout:    ${typeof cfg.networkTimeout === 'number' ? c.cyan(formatConfigTimeoutMs(cfg.networkTimeout)) : c.gray('auto (operation default)')}`
     );
+    console.log(`  offlineMode:       ${cfg.offlineMode ? c.green('on') : c.yellow('off')} ${c.gray('(Block all outbound HTTP(S) network requests)')}`);
+    console.log(`  useGithubToken:    ${(cfg.useGithubToken ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Attach GITHUB_TOKEN/GH_TOKEN to api.github.com)')}`);
     console.log(`  mouse:             ${(cfg.mouse ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
@@ -569,6 +578,102 @@ export async function cmdConfig(ctx) {
     }
     logWrite(
       `Color output set to ${c.cyan(val)} (No-Color Mode: ${noColor ? c.green('ON') : c.yellow('OFF')}) (${c.gray(configPathText())}).`
+    );
+    return;
+  }
+
+  if (key === 'offline' || key === 'offlinemode' || key === 'offline-mode') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config offline <on|off>',
+        ['hm config offline on', 'hm config offline off'],
+        'Missing required value <on|off> for `hm config offline`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid offline setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config offline <on|off>',
+        examples: ['hm config offline on', 'hm config offline off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { offlineMode: enabled }, 'save offline mode setting');
+    if (!saved) return;
+    setConfigOfflineMode(enabled);
+    const offlineOv = getOfflineOverrideReason();
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'offlineMode',
+            value: enabled,
+            effective: offlineOv.locked ? offlineOv.enabled : enabled,
+            ...(offlineOv.locked ? { overriddenBy: offlineOv.source } : {}),
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (offlineOv.locked && offlineOv.enabled !== enabled) {
+      logWrite(
+        `Offline mode saved as ${enabled ? c.green('ON') : c.yellow('OFF')} (active this session: ${offlineOv.enabled ? c.green('ON') : c.yellow('OFF')} via ${c.cyan(offlineOv.source)}) (${c.gray(configPathText())}).`
+      );
+      return;
+    }
+    logWrite(`Offline mode is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
+    return;
+  }
+
+  if (key === 'github-token' || key === 'usegithubtoken' || key === 'use-github-token' || key === 'githubtoken') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config github-token <on|off>',
+        ['hm config github-token on', 'hm config github-token off'],
+        'Missing required value <on|off> for `hm config github-token`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid github-token setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config github-token <on|off>',
+        examples: ['hm config github-token on', 'hm config github-token off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { useGithubToken: enabled }, 'save GitHub token auth setting');
+    if (!saved) return;
+    setConfigUseGithubToken(enabled);
+    const ghOv = getGithubAuthOverrideReason();
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'useGithubToken',
+            value: enabled,
+            effective: ghOv.locked ? ghOv.enabled : enabled,
+            ...(ghOv.locked ? { overriddenBy: ghOv.source } : {}),
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (ghOv.locked && ghOv.enabled !== enabled) {
+      logWrite(
+        `Sending ambient GITHUB_TOKEN/GH_TOKEN to api.github.com saved as ${enabled ? c.green('ON') : c.yellow('OFF')} (active this session: ${ghOv.enabled ? c.green('ON') : c.yellow('OFF')} via ${c.cyan(ghOv.source)}) (${c.gray(configPathText())}).`
+      );
+      return;
+    }
+    logWrite(
+      `Sending ambient GITHUB_TOKEN/GH_TOKEN to api.github.com is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
     return;
   }
@@ -1307,6 +1412,8 @@ export async function cmdConfig(ctx) {
     );
     setOscProgressEnabled(DEFAULT_CONFIG.oscProgress !== false);
     setConfigNetworkTimeoutMs(DEFAULT_CONFIG.networkTimeout ?? null);
+    setConfigOfflineMode(Boolean(DEFAULT_CONFIG.offlineMode));
+    setConfigUseGithubToken(DEFAULT_CONFIG.useGithubToken !== false);
     const writtenPath = res.path || cfgPath;
     if (flags.has('--json')) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ok: true, path: writtenPath, config: res.config, ...(backupId ? { backupId } : {}) }, null, 2));
@@ -1362,6 +1469,23 @@ export async function cmdConfig(ctx) {
           `Refusing to purge unsafe directory "${asciiVerbatim(cleanSingleLine(dir))}" (must be a non-symlink directory ending in "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}" and never home/root).`,
           { exitCode: 1, code: 'UNSAFE_PATH' }
         );
+      }
+    }
+
+    const { isSameOrAncestorPath } = await import('../local-data.js');
+    const protectedBackupDir =
+      process.env.HM_BACKUP_DIR && process.env.HM_BACKUP_DIR.trim()
+        ? path.resolve(process.env.HM_BACKUP_DIR.trim())
+        : path.join(path.dirname(getConfigPath()), 'backups');
+    for (const plan of purgePlans) {
+      for (const subDir of plan.dirs) {
+        const candidateDir = path.join(plan.dir, subDir);
+        if (isSameOrAncestorPath(candidateDir, protectedBackupDir)) {
+          throw new CliError(
+            `Refusing to purge "${asciiVerbatim(cleanSingleLine(candidateDir))}" because it overlaps protected backup directory "${asciiVerbatim(cleanSingleLine(protectedBackupDir))}".`,
+            { exitCode: 1, code: 'UNSAFE_PATH' }
+          );
+        }
       }
     }
 
@@ -1505,73 +1629,104 @@ export async function cmdConfig(ctx) {
       }
     }
 
+    const { withCacheWipeLock, writeCacheWipeMarker } = await import('../fs-safe.js');
     const removed = [];
     const unlinkedSymlinks = [];
     const missing = [];
     const errors = [];
     for (const plan of purgePlans) {
       const dir = plan.dir;
-      let dirStat;
-      try {
-        dirStat = fs.lstatSync(dir);
-      } catch (err) {
-        if (err?.code === 'ENOENT') {
-          missing.push(dir);
-          continue;
-        }
-        errors.push({ path: dir, error: err?.message || String(err) });
-        continue;
-      }
-      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-        errors.push({ path: dir, error: 'Refused non-directory or symlink purge target' });
-        continue;
-      }
+      // Serialize purge against concurrent cache writers using external per-directory locking
+      // and wipe-epoch storage. Check target existence AFTER acquiring the lock so a concurrent
+      // first refresh that creates `dir` before lock acquisition still gets purged cleanly.
+      withCacheWipeLock(
+        dir,
+        () => {
+          let dirStat;
+          try {
+            dirStat = fs.lstatSync(dir);
+          } catch (err) {
+            if (err?.code === 'ENOENT') {
+              missing.push(dir);
+              if (!writeCacheWipeMarker(dir)) {
+                errors.push({ path: dir, error: 'Failed to publish cache wipe epoch marker after purge' });
+              }
+              return;
+            }
+            errors.push({ path: dir, error: err?.message || String(err) });
+            return;
+          }
+          if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+            errors.push({ path: dir, error: 'Refused non-directory or symlink purge target' });
+            return;
+          }
 
-      for (const fileName of plan.files) {
-        const entryPath = path.join(dir, fileName);
-        try {
-          const st = fs.lstatSync(entryPath);
-          if ((fileName === 'config.json' || fileName === 'inventory-cache.json') && st.isSymbolicLink()) {
-            // Unlink only the symlink entry itself; never follow or delete the symlink target.
-            fs.unlinkSync(entryPath);
-            unlinkedSymlinks.push({ path: entryPath, targetUntouched: true });
-          } else if (!st.isSymbolicLink() && st.isFile()) {
-            fs.unlinkSync(entryPath);
-            removed.push(entryPath);
+          for (const fileName of plan.files) {
+            const entryPath = path.join(dir, fileName);
+            try {
+              const st = fs.lstatSync(entryPath);
+              if ((fileName === 'config.json' || fileName === 'inventory-cache.json') && st.isSymbolicLink()) {
+                // Unlink only the symlink entry itself; never follow or delete the symlink target.
+                fs.unlinkSync(entryPath);
+                unlinkedSymlinks.push({ path: entryPath, targetUntouched: true });
+              } else if (!st.isSymbolicLink() && st.isFile()) {
+                fs.unlinkSync(entryPath);
+                removed.push(entryPath);
+              }
+            } catch (err) {
+              if (err?.code !== 'ENOENT') {
+                errors.push({ path: entryPath, error: err?.message || String(err) });
+              }
+            }
           }
-        } catch (err) {
-          if (err?.code !== 'ENOENT') {
-            errors.push({ path: entryPath, error: err?.message || String(err) });
-          }
-        }
-      }
 
-      for (const subDirName of plan.dirs) {
-        const subPath = path.join(dir, subDirName);
-        try {
-          const st = fs.lstatSync(subPath);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            fs.rmSync(subPath, { recursive: true, force: true });
-            removed.push(subPath);
+          for (const subDirName of plan.dirs) {
+            const subPath = path.join(dir, subDirName);
+            try {
+              const st = fs.lstatSync(subPath);
+              if (!st.isSymbolicLink() && st.isDirectory()) {
+                fs.rmSync(subPath, { recursive: true, force: true });
+                removed.push(subPath);
+              }
+            } catch (err) {
+              if (err?.code !== 'ENOENT') {
+                errors.push({ path: subPath, error: err?.message || String(err) });
+              }
+            }
           }
-        } catch (err) {
-          if (err?.code !== 'ENOENT') {
-            errors.push({ path: subPath, error: err?.message || String(err) });
-          }
-        }
-      }
 
-      // Only remove the parent harness-mgr / harness-manager directory if it is completely empty (non-recursive).
-      try {
-        if (fs.readdirSync(dir).length === 0) {
-          fs.rmdirSync(dir);
-          removed.push(dir);
+          // Advance the external wipe epoch marker before releasing the lock so any concurrent
+          // in-flight refresh (even one that started before `dir` existed) skips recreating caches.
+          if (!writeCacheWipeMarker(dir)) {
+            errors.push({ path: dir, error: 'Failed to publish cache wipe epoch marker after purge' });
+          }
+
+          // Only remove the parent harness-mgr / harness-manager directory if it is completely empty
+          // (atomic non-recursive rmdirSync; any unrelated or newly-added file prevents removal).
+          try {
+            fs.rmdirSync(dir);
+            removed.push(dir);
+          } catch (err) {
+            if (err?.code !== 'ENOENT' && err?.code !== 'ENOTEMPTY' && err?.code !== 'EEXIST') {
+              errors.push({ path: dir, error: err?.message || String(err) });
+            }
+          }
+        },
+        {
+          onBusy: (reason) => {
+            errors.push({
+              path: dir,
+              error: reason || 'Directory is locked by another hm process; retry purge',
+            });
+          },
+          onError: (reason) => {
+            errors.push({
+              path: dir,
+              error: reason || 'Unable to lock purge directory safely',
+            });
+          },
         }
-      } catch (err) {
-        if (err?.code !== 'ENOENT' && err?.code !== 'ENOTEMPTY' && err?.code !== 'EEXIST') {
-          errors.push({ path: dir, error: err?.message || String(err) });
-        }
-      }
+      );
     }
 
     if (flags.has('--json')) {
@@ -1718,7 +1873,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

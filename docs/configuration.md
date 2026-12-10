@@ -32,6 +32,8 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `reducedMotion` | `false` | Disable animated spinners |
 | `oscProgress` | `true` | Emit OSC 9;4 taskbar progress sequences (`hm config osc-progress <on\|off>`; overridden by `HM_OSC_PROGRESS`) |
 | `networkTimeout` | `null` | Optional persistent default network timeout in milliseconds (`1000` to `120000`, or `null` for per-operation default; set via `hm config timeout <ms\|duration\|auto\|off>`; overridden by `--timeout` and `HM_TIMEOUT`) |
+| `offlineMode` | `false` | Block all outbound HTTP(S) network requests (`hm config offline <on\|off>`; overridden by `--offline` and `HM_OFFLINE`) |
+| `useGithubToken` | `true` | Attach ambient `GITHUB_TOKEN`/`GH_TOKEN` strictly to `https://api.github.com` for higher rate limits (`hm config github-token <on\|off>`; overridden by `HM_NO_GITHUB_AUTH=1`) |
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
@@ -62,6 +64,9 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `DEBUG` | Standard debug selector (`1`, `*`, `hm`, `hm:*`, `harness-mgr`, with `-hm` negation) |
 | `HM_DEBUG=1` | Emit timestamped diagnostic logs to `stderr` |
 | `HM_TIMEOUT=<duration>` | Default network request timeout (for example `10s`, `5000ms`, `2m`; overrides `config.networkTimeout`, overridden by `--timeout`) |
+| `HM_OFFLINE=1` | Block all outbound HTTP(S) network requests (`0`/`false` forces online over `config.offlineMode`; overridden by `--offline`) |
+| `HM_DEBUG_NET=1` | Print every redacted outbound HTTP(S) request URL and purpose to `stderr` (same as `--trace-net`) |
+| `HM_NO_GITHUB_AUTH=1` | Prevent ambient `GITHUB_TOKEN`/`GH_TOKEN` from being attached to `api.github.com` requests (overrides `config.useGithubToken`) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Corporate HTTP(S) proxy and exact IP or hostname-suffix bypass rules |
 | `PAGER` | Override TTY pager for long outputs (`less -FIRX` on POSIX by default; set `PAGER=""` to disable) |
 | `COLUMNS` | Override terminal column width used by responsive CLI tables |

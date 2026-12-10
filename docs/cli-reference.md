@@ -85,6 +85,8 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 | `--no-pager` | Bypass automatic TTY paging for long outputs |
 | `--debug` | Emit timestamped diagnostic logs to `stderr` |
 | `--timeout <duration>` | Override network request timeout (for example `10s`, `5000ms`, `2m`) |
+| `--offline` | Block all outbound HTTP(S) network requests for this run (or set `HM_OFFLINE=1`) |
+| `--trace-net` | Print every redacted outbound HTTP(S) request URL and purpose to `stderr` (or set `HM_DEBUG_NET=1`) |
 | `--theme <id>` | Launch TUI with a specific built-in or custom theme for this run |
 | `--simple`, `--full` | Launch TUI in Simple View or Full View for this session |
 | `--nerd`, `--no-nerd`, `--unicode`, `--ascii` | Force icon set for this run (`--ascii` also uses ASCII table borders) |

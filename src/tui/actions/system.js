@@ -192,8 +192,10 @@ export function createSystemActions(ctx) {
         render();
         return;
       }
-      openExternalTarget(su.releaseUrl || HM_RELEASES_URL);
-      setNotice('info', `Opened release page: ${su.releaseUrl || HM_RELEASES_URL}`);
+      const releaseUrl = su.releaseUrl || HM_RELEASES_URL;
+      if (openExternalTarget(releaseUrl) !== false) {
+        setNotice('info', `Opened release page: ${releaseUrl}`);
+      }
       render();
       return;
     }

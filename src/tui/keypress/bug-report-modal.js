@@ -22,6 +22,7 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
   const {
     closeBugReportModal,
     toggleBugReportDiagnostics,
+    toggleBugReportGuid,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,
@@ -118,6 +119,10 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
   }
   if (!bm.submitting && (str === 'd' || str === 'D')) {
     toggleBugReportDiagnostics?.(bm);
+    return true;
+  }
+  if (!bm.submitting && (str === 'u' || str === 'U')) {
+    toggleBugReportGuid?.(bm);
     return true;
   }
   if (str === 'c' || str === 'C') {

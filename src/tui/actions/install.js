@@ -1,6 +1,7 @@
 // TUI action controller: install
 
 import { c, theme, sanitizeText, icons } from '../../ansi.js';
+import { isOfflineMode } from '../../net.js';
 import { enforceBashPipefail } from '../../updater.js';
 import { detectMissingInstallPrerequisite, resolveInstalledPrerequisiteTarget } from '../../discover.js';
 import {
@@ -44,8 +45,15 @@ export function createInstallActions(ctx) {
     if (!item) return;
     if (!item.defaultInstall?.cmd) {
       if (item.homepage) {
-        openExternalTarget(item.homepage);
-        setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+        if (isOfflineMode({ env })) {
+          setNotice(
+            'warn',
+            `Offline mode is active — download ${item.name} manually at ${item.homepage}`
+          );
+        } else {
+          openExternalTarget(item.homepage);
+          setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+        }
       } else {
         setNotice('warn', `${item.name} requires manual installation`);
       }
@@ -193,6 +201,11 @@ export function createInstallActions(ctx) {
   }
 
   function confirmInstallDiscoverInWsl(item, distroName) {
+    if (isOfflineMode({ env })) {
+      setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
+      render();
+      return;
+    }
     const wslCmd = getDiscoverWslInstallCmd(item);
     if (!wslCmd || !distroName) {
       setNotice('warn', `No WSL install command available for ${item?.name || 'item'}`);
@@ -208,6 +221,11 @@ export function createInstallActions(ctx) {
         `Command: ${theme.accent2(wslCmd)}`,
       ],
       onConfirm: async () => {
+        if (isOfflineMode({ env })) {
+          setNotice('warn', 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); WSL package installs are disabled.');
+          render();
+          return;
+        }
         await runInModal(
           `Installing ${item.name} in WSL (${distroName})`,
           (onLine, signal) => runStreamingCommand(cmd, args, { onLine, signal }),

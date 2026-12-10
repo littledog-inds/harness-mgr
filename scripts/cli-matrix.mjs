@@ -3064,6 +3064,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'status', option: '--no-input', args: ['status', '--no-desktop', '--no-input'], expectExit: [0] },
     { command: 'status', option: '--timeout 5s', args: ['status', '--no-desktop', '--timeout', '5s'], expectExit: [0] },
     { command: 'status', option: '--timeout=5000ms', args: ['status', '--no-desktop', '--timeout=5000ms'], expectExit: [0] },
+    { command: 'status', option: '--offline', args: ['status', '--no-desktop', '--offline'], expectExit: [0] },
+    { command: 'status', option: '--trace-net', args: ['status', '--no-desktop', '--offline', '--trace-net'], expectExit: [0] },
     { command: 'status', option: '--theme dracula', args: ['status', '--no-desktop', '--theme', 'dracula'], expectExit: [0] },
     { command: 'status', option: '--theme=dracula', args: ['status', '--no-desktop', '--theme=dracula'], expectExit: [0] },
     { command: 'status', option: '--nerd', args: ['status', '--no-desktop', '--nerd'], expectExit: [0] },

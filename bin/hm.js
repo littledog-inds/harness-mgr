@@ -12,10 +12,10 @@ import {
   setOscProgressEnabled,
 } from '../src/ansi.js';
 import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
-import { setConfigNetworkTimeoutMs, setNetworkDebugLogger } from '../src/net.js';
 import {
   getAppVersion,
   createCliContext,
+  applyNetworkStartupPolicy,
   cleanSingleLine,
   sanitizeCliErrorText,
   redactMultilineText,
@@ -81,7 +81,6 @@ if (flags.has('--ci') && !flags.has('--color')) {
 }
 setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
-setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
 // Advance notice for the v3.0.0 Node.js baseline (#502): once, on stderr, before any TUI alternate screen.
 const deprecation = getNodeDeprecationNotice({
@@ -191,7 +190,7 @@ const ctx = createCliContext(parsed, {
   signal: cliAbortController ? cliAbortController.signal : null,
 });
 
-setNetworkDebugLogger(DEBUG_ENABLED ? ctx.debugLog : null);
+applyNetworkStartupPolicy(parsed, initialConfig, { debugEnabled: DEBUG_ENABLED, debugLog: ctx.debugLog });
 
 ctx.debugLog('startup', {
   version: ctx.appVersion,

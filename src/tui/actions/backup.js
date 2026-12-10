@@ -29,6 +29,8 @@ export function createBackupActions(ctx) {
     applyNoColorMode,
     applyOscProgressMode,
     applyNetworkTimeoutConfig,
+    applyOfflineModeConfig,
+    applyUseGithubTokenConfig,
     resetFrameBuffer,
     setNotice,
     beginBusy,
@@ -324,6 +326,8 @@ export function createBackupActions(ctx) {
     applyNoColorMode?.(reloaded.noColor === true);
     applyOscProgressMode?.(reloaded.oscProgress !== false);
     applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+    applyOfflineModeConfig?.(reloaded.offlineMode === true);
+    applyUseGithubTokenConfig?.(reloaded.useGithubToken !== false);
     resetFrameBuffer?.();
     if (typeof resolveIconMode === 'function') {
       const nextIcon = actions.resolveEffectiveIconWithOverrides(reloaded.icons || DEFAULT_CONFIG.icons, { ignoreOverrides: true });

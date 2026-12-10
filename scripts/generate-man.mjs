@@ -67,6 +67,18 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by --timeout).',
   },
   {
+    name: 'HM_OFFLINE',
+    description: 'Disable all outbound HTTP(S) network requests when set to 1/true (0/false forces online over config.offlineMode; overridden by --offline).',
+  },
+  {
+    name: 'HM_DEBUG_NET',
+    description: 'Print every redacted outbound HTTP(S) request URL and purpose to stderr when set to 1/true (same as --trace-net).',
+  },
+  {
+    name: 'HM_NO_GITHUB_AUTH',
+    description: 'Prevent ambient GITHUB_TOKEN/GH_TOKEN from being attached to api.github.com requests when set to 1/true (overrides config.useGithubToken).',
+  },
+  {
     name: 'HM_OSC_PROGRESS',
     description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
   },

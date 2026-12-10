@@ -1147,7 +1147,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
           });
         }
       }
-      if (sm.mode === 'confirm-reset' && built.confirmBtns) {
+      if ((sm.mode === 'confirm-reset' || sm.mode === 'confirm-clear-data') && built.confirmBtns) {
         const btnRow = 3 + placement.topPad + built.confirmBtns.rowOffset;
         if (btnRow >= 3 + placement.topPad && btnRow < 3 + placement.topPad + placement.modalH) {
           const boxLeft = placement.leftPad + 1;

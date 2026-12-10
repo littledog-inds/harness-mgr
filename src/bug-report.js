@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { DEFAULT_CONFIG, isValidEnvironmentId } from './config.js';
+import { isGithubAuthEnabled, isOfflineMode } from './net.js';
 import { segmentGraphemes } from './text.js';
 import { redactSensitiveOutput } from './redaction.js';
 import {
@@ -546,6 +547,41 @@ export function buildBugReportDraft(opts = {}) {
   const arch = opts.arch || process.arch;
   const nodeVersion = opts.nodeVersion || process.version;
   const config = opts.config || state.config || null;
+  const bundleEnv = opts.diagnosticsBundle?.environment;
+  const hasExplicitGuidOpt = typeof opts.includeEnvironmentId === 'boolean';
+  const includeEnvironmentId = hasExplicitGuidOpt
+    ? opts.includeEnvironmentId
+    : bundleEnv && typeof bundleEnv === 'object' && typeof bundleEnv.environmentIdOptedOut === 'boolean'
+      ? !bundleEnv.environmentIdOptedOut
+      : config?.shareEnvironmentId !== false;
+  const effectiveConfig =
+    config && typeof config === 'object'
+      ? { ...config, shareEnvironmentId: includeEnvironmentId }
+      : { shareEnvironmentId: includeEnvironmentId };
+  const resolvedEnvironmentId =
+    typeof opts.environmentId === 'string' && isValidEnvironmentId(opts.environmentId)
+      ? opts.environmentId.trim().toLowerCase()
+      : typeof config?.environmentId === 'string' && isValidEnvironmentId(config.environmentId)
+        ? config.environmentId.trim().toLowerCase()
+        : null;
+  const adjustBundleForGuid = (bundle) => {
+    if (!bundle || typeof bundle !== 'object') return bundle;
+    if (!bundle.environment || typeof bundle.environment !== 'object') return bundle;
+    if (!includeEnvironmentId) {
+      return {
+        ...bundle,
+        environment: {
+          ...bundle.environment,
+          environmentId: null,
+          environmentIdOptedOut: true,
+        },
+      };
+    }
+    // Preserve supplied bundle's own environmentId and opt-out status; never substitute a
+    // local client's GUID into a diagnostic bundle collected from another environment.
+    return bundle;
+  };
+  const suppliedBundle = opts.diagnosticsBundle ? adjustBundleForGuid(opts.diagnosticsBundle) : null;
   const maxBodyChars =
     Number.isFinite(opts.maxBodyChars) && opts.maxBodyChars >= 200
       ? Math.floor(opts.maxBodyChars)
@@ -553,14 +589,14 @@ export function buildBugReportDraft(opts = {}) {
 
   const diagnosticScope = resolveDiagnosticScope({ ...opts, contextKind });
   const includeDiagnostics = diagnosticScope !== 'off';
-  const provided = opts.diagnosticsBundle || null;
+  const provided = suppliedBundle || null;
   let diagnosticsBundle = null;
   if (includeDiagnostics && provided && (provided.scope || 'full') === diagnosticScope) {
     diagnosticsBundle = provided;
   } else if (includeDiagnostics) {
     const built = buildDiagnosticBundleFromState({
       state,
-      config,
+      config: effectiveConfig,
       appVersion,
       platform,
       arch,
@@ -593,8 +629,8 @@ export function buildBugReportDraft(opts = {}) {
     isWsl: opts.isWsl,
     wslDistro: opts.wslDistro,
     env: opts.env,
-    config,
-    environmentId: opts.environmentId || config?.environmentId || null,
+    config: effectiveConfig,
+    environmentId: includeEnvironmentId ? resolvedEnvironmentId : null,
     homeDir,
     bundleEnvironment: (diagnosticsBundle || provided)?.environment || null,
   });
@@ -867,7 +903,46 @@ export function buildBugReportDraft(opts = {}) {
     bodyLines.push('', diagnosticsMarkdown);
   }
 
-  const rawBody = bodyLines.join('\n');
+  let rawBody = bodyLines.join('\n');
+  if (!includeEnvironmentId) {
+    const knownGuids = new Set(
+      [
+        resolvedEnvironmentId,
+        opts.environmentId,
+        opts.config?.environmentId,
+        state?.config?.environmentId,
+        state?.remoteControl?.environmentId,
+        opts.diagnosticsBundle?.environment?.environmentId,
+      ]
+        .filter((v) => typeof v === 'string' && v.trim().length >= 8)
+        .map((v) => v.trim())
+    );
+    const scrubGuidText = (text) => {
+      if (typeof text !== 'string' || !text || knownGuids.size === 0) return text;
+      let out = text;
+      for (const guid of knownGuids) {
+        const escapedFull = guid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp(escapedFull, 'gi'), '[redacted-environment-id]');
+        const prefix8 = guid.slice(0, 8);
+        if (/^[0-9a-f]{8}$/i.test(prefix8)) {
+          const escapedPrefix = prefix8.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          out = out.replace(
+            new RegExp(`(\\benv=)${escapedPrefix}\\b`, 'gi'),
+            '$1[redacted]'
+          );
+          out = out.replace(
+            new RegExp(`(Environment GUID:?\\s*)${escapedPrefix}(?:\\.\\.\\.|…)?`, 'gi'),
+            '$1[redacted-environment-id]'
+          );
+        }
+      }
+      return out;
+    };
+    title = scrubGuidText(title);
+    rawBody = scrubGuidText(rawBody);
+    finalDescription = scrubGuidText(finalDescription);
+    autoDescription = scrubGuidText(autoDescription);
+  }
   const { body, bodyTruncated } = capBugReportBody(rawBody, opts.maxBodyChars);
   // Before any clipboard copy has occurred, never claim the body is already on the clipboard.
   const { githubUrl, urlTruncated } = buildGitHubIssueUrl(title, body, {
@@ -884,11 +959,43 @@ export function buildBugReportDraft(opts = {}) {
     urlTruncated,
     contextKind,
     includeDiagnostics,
+    includeEnvironmentId,
     diagnosticScope,
     description: finalDescription,
     autoDescription,
     userDescription: cleanUserDescription,
   };
+}
+
+/**
+ * Rebuild a bug report draft toggling the Environment GUID on/off for this preview.
+ */
+export function rebuildBugReportDraftWithEnvironmentId(draft, includeEnvironmentId, diagnosticsBundle = null, opts = {}) {
+  const src = draft && typeof draft === 'object' ? draft : {};
+  const nextIncludeGuid = Boolean(includeEnvironmentId);
+  const nextIncludeDiag = Boolean(src.includeDiagnostics);
+  if (src._draftOpts && typeof src._draftOpts === 'object') {
+    const baseOpts = { ...src._draftOpts };
+    if (!diagnosticsBundle) delete baseOpts.diagnosticsBundle;
+    return buildBugReportDraft({
+      ...baseOpts,
+      ...opts,
+      userDescription: src.userDescription || '',
+      includeDiagnostics: nextIncludeDiag,
+      diagnosticScope: src.diagnosticScope,
+      includeEnvironmentId: nextIncludeGuid,
+      ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
+    });
+  }
+  return buildBugReportDraft({
+    contextKind: src.contextKind || 'general',
+    userDescription: src.userDescription || '',
+    includeDiagnostics: nextIncludeDiag,
+    diagnosticScope: src.diagnosticScope,
+    includeEnvironmentId: nextIncludeGuid,
+    ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
+    ...opts,
+  });
 }
 
 /**
@@ -898,12 +1005,14 @@ export function buildBugReportDraft(opts = {}) {
 export function rebuildBugReportDraftWithDiagnostics(draft, scope, diagnosticsBundle = null, opts = {}) {
   const src = draft && typeof draft === 'object' ? draft : {};
   const base = src._draftOpts && typeof src._draftOpts === 'object' ? src._draftOpts : { contextKind: src.contextKind || 'general' };
+  const keepGuid = typeof src.includeEnvironmentId === 'boolean' ? src.includeEnvironmentId : undefined;
   return buildBugReportDraft({
     ...base,
     ...opts,
     userDescription: src.userDescription || '',
     includeDiagnostics: Boolean(scope),
     diagnosticScope: typeof scope === 'string' ? scope : undefined,
+    ...(typeof keepGuid === 'boolean' ? { includeEnvironmentId: keepGuid } : {}),
     ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
   });
 }
@@ -915,12 +1024,14 @@ export function rebuildBugReportDraftWithDiagnostics(draft, scope, diagnosticsBu
  */
 export function rebuildBugReportDraftWithDescription(draft, userDescription, opts = {}) {
   const src = draft && typeof draft === 'object' ? draft : {};
+  const keepGuid = typeof src.includeEnvironmentId === 'boolean' ? src.includeEnvironmentId : undefined;
   if (src._draftOpts && typeof src._draftOpts === 'object') {
     return buildBugReportDraft({
       ...src._draftOpts,
       ...opts,
       includeDiagnostics:
         typeof opts.includeDiagnostics === 'boolean' ? opts.includeDiagnostics : Boolean(src.includeDiagnostics),
+      ...(typeof keepGuid === 'boolean' ? { includeEnvironmentId: keepGuid } : {}),
       diagnosticScope: typeof opts.includeDiagnostics === 'boolean' ? opts.diagnosticScope : src.diagnosticScope,
       userDescription,
     });
@@ -1125,7 +1236,7 @@ export function launchBrowserUrlAsync(url, opts = {}) {
         stdio: 'ignore',
         shell: false,
         windowsHide: Boolean(spec.windowsHide),
-        env: opts.env || buildSafeHandoffEnv(process.env, opts),
+        env: buildSafeHandoffEnv(opts.env || process.env, opts),
       });
     } catch (err) {
       resolve({ ok: false, error: err?.message || 'Browser launch failed' });
@@ -1217,10 +1328,20 @@ function runCommandAsync(cmd, args, opts = {}) {
 
     let child;
     try {
+      const baseEnv = opts.env || process.env;
+      const childEnv = buildSafeHandoffEnv(baseEnv);
+      if (!isGithubAuthEnabled({ env: baseEnv, useGithubToken: opts.useGithubToken })) {
+        for (const k of Object.keys(childEnv)) {
+          const upper = k.toUpperCase();
+          if (upper === 'GH_TOKEN' || upper === 'GITHUB_TOKEN') {
+            delete childEnv[k];
+          }
+        }
+      }
       child = spawnFn(cmd, args, {
         shell: false,
         windowsHide: true,
-        env: opts.env || buildSafeHandoffEnv(process.env),
+        env: childEnv,
         stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
@@ -1333,6 +1454,15 @@ function runCommandAsync(cmd, args, opts = {}) {
  * Check whether the GitHub CLI (`gh`) is safely available and authenticated against `github.com`.
  */
 export async function checkGhCliAvailabilityAsync(opts = {}) {
+  if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+    return {
+      available: false,
+      authenticated: false,
+      offline: true,
+      ghCmd: null,
+      reason: 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); GitHub CLI auth probe skipped',
+    };
+  }
   const ghCmd = typeof opts.ghCmd === 'string' && opts.ghCmd.trim() ? opts.ghCmd.trim() : resolveSafeGhExecutable(opts);
   if (!ghCmd) {
     return {
@@ -1412,6 +1542,14 @@ export async function submitBugReportViaGh(draft, opts = {}) {
       ok: false,
       disabled: true,
       error: 'In-app bug reporting is disabled in Preferences',
+      fallbackSuggested: false,
+    };
+  }
+  if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+    return {
+      ok: false,
+      offline: true,
+      error: 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); GitHub issue submission is disabled',
       fallbackSuggested: false,
     };
   }
@@ -1495,6 +1633,15 @@ export async function openBugReportInBrowser(draft, opts = {}) {
       copiedFullBody: false,
       copiedFallback: false,
       error: 'In-app bug reporting is disabled in Preferences',
+    };
+  }
+  if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+    return {
+      ok: false,
+      offline: true,
+      copiedFullBody: false,
+      copiedFallback: false,
+      error: 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); browser submission is disabled',
     };
   }
 

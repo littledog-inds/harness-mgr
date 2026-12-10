@@ -18,7 +18,7 @@ import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/head
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
-import { parseTimeoutDurationMs } from '../net.js';
+import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
 const REMOTE_SUBCOMMANDS = Object.freeze([
   'sessions',
@@ -324,12 +324,21 @@ export async function cmdRemote(ctx) {
     const tlsCert = ctx.cliRemoteTlsCert || null;
     const tlsKey = ctx.cliRemoteTlsKey || null;
     const skipInitialRefresh = flags.has('--skip-refresh');
+    const traceRequested = Boolean(ctx.traceNet) || flags.has('--trace-net') || isTraceNetEnabled();
     if (scenario !== null && !sandbox) throw usageError('`--scenario` requires `--sandbox`.', 'INVALID_OPTION');
     if (scenario !== null && !SANDBOX_SCENARIOS.includes(scenario)) {
       throw usageError(
         `Unknown sandbox scenario "${cleanSingleLine(scenario)}". Expected one of: ${SANDBOX_SCENARIOS.join(', ')}.`,
         'INVALID_OPTION'
       );
+    }
+
+    if (traceRequested && !flags.has('--foreground')) {
+      throw new CliError('`--trace-net` / `HM_DEBUG_NET=1` cannot stream live stderr traces from a detached `hm remote spawn` child.', {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Pass `--foreground` (e.g. `hm remote spawn --foreground --trace-net`) so network traces stream directly to stderr.',
+      });
     }
 
     const spawnOpts = {
@@ -343,6 +352,7 @@ export async function cmdRemote(ctx) {
       tlsCert,
       tlsKey,
       skipInitialRefresh,
+      offline: Boolean(ctx.offlineMode || flags.has('--offline')),
       iconOverride: ctx.cliIconOverride,
       themeOverride: ctx.cliThemeOverride,
       viewModeOverride: ctx.cliViewModeOverride,

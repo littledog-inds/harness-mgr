@@ -1768,33 +1768,38 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const enabled = bm?.bugReportEnabled !== false;
   const diagScope = resolveDiagnosticScope(bm || {});
   const diagOn = diagScope !== 'off';
+  const guidOn = bm?.includeEnvironmentId !== false;
   const isBrowserOnly = bm?.ghStatus === 'browser-only';
-  const ghReady = enabled && !isBrowserOnly && bm?.ghStatus === 'ready';
-  const ghTimedOut = enabled && !isBrowserOnly && bm?.ghStatus === 'timeout';
-  const ghUnavailable = enabled && !isBrowserOnly && bm?.ghStatus === 'unavailable';
+  const isOffline = bm?.ghStatus === 'offline';
+  const ghReady = enabled && !isBrowserOnly && !isOffline && bm?.ghStatus === 'ready';
+  const ghTimedOut = enabled && !isBrowserOnly && !isOffline && bm?.ghStatus === 'timeout';
+  const ghUnavailable = enabled && !isBrowserOnly && !isOffline && bm?.ghStatus === 'unavailable';
   const hasGhInstaller = Boolean(bm?.ghInstallAction?.cmd);
   const submittingLabel =
     bm?.submittingAction === 'browser' ? 'opening browser...' : 'submitting via gh...';
   const diagText =
     innerW >= 80 ? `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[diagScope]}` : `Diag: ${diagScope}`;
   const diagBadge = diagOn ? theme.ok(diagText) : theme.muted(diagText);
+  const guidBadge = guidOn ? theme.ok('GUID: ON') : theme.muted('GUID: OFF');
   const ghBadge = !enabled
     ? theme.warn('submission disabled in Preferences')
     : bm?.submitting
       ? theme.accent(submittingLabel)
-      : isBrowserOnly
-        ? theme.muted('browser draft ([E]/[D] for gh)')
-        : bm?.ghStatus === 'ready'
-          ? theme.ok('gh CLI ready')
-          : bm?.ghStatus === 'checking'
-            ? theme.muted('checking gh...')
-            : bm?.ghStatus === 'timeout'
-              ? theme.warn('gh auth timed out')
-              : bm?.ghStatus === 'unauthenticated'
-                ? theme.muted('gh not logged in')
-                : hasGhInstaller
-                  ? theme.muted('gh not installed')
-                  : theme.muted('gh not installed (hm install util-gh)');
+      : isOffline
+        ? theme.warn('offline mode')
+        : isBrowserOnly
+          ? theme.muted('browser draft ([E]/[D] for gh)')
+          : bm?.ghStatus === 'ready'
+            ? theme.ok('gh CLI ready')
+            : bm?.ghStatus === 'checking'
+              ? theme.muted('checking gh...')
+              : bm?.ghStatus === 'timeout'
+                ? theme.warn('gh auth timed out')
+                : bm?.ghStatus === 'unauthenticated'
+                  ? theme.muted('gh not logged in')
+                  : hasGhInstaller
+                    ? theme.muted('gh not installed')
+                    : theme.muted('gh not installed (hm install util-gh)');
 
   const safeTitle = sanitizeText(String(bm?.title || 'Bug report'));
   const clipHeader = (s) => {
@@ -1803,7 +1808,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   };
   const headerLines = [
     clipHeader(` ${theme.muted('Title:')} ${c.bold(theme.text(safeTitle))}`),
-    clipHeader(` ${theme.muted('Source:')} ${theme.accent2(contextLabel)} ${theme.muted(sep)} ${diagBadge} ${theme.muted(sep)} ${ghBadge}`),
+    clipHeader(` ${theme.muted('Source:')} ${theme.accent2(contextLabel)} ${theme.muted(sep)} ${diagBadge} ${theme.muted(sep)} ${guidBadge} ${theme.muted(sep)} ${ghBadge}`),
   ];
 
   const isEditing = Boolean(bm?.editingDescription);
@@ -1829,6 +1834,11 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
         innerW >= 74
           ? `${warnGlyph} Outbound bug submission is OFF in Preferences ([P]). [C] Copy still works.`
           : `${warnGlyph} Submission OFF in Prefs ([P]). [C] Copy works.`;
+    } else if (isOffline) {
+      bannerText =
+        innerW >= 74
+          ? `${warnGlyph} Offline mode is active — outbound submission is disabled. [C] Copy still works.`
+          : `${warnGlyph} Offline mode active. [C] Copy works.`;
     } else if (bm?.submitting) {
       bannerText =
         bm?.submittingAction === 'browser'
@@ -1907,6 +1917,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   }
 
   const diagSeg = `${theme.keyCap('D')} ${diagOn ? theme.ok(`diag:${diagScope}`) : theme.subtle('diag')}`;
+  const guidSeg = `${theme.keyCap('U')} ${guidOn ? theme.ok('guid:on') : theme.subtle('guid:off')}`;
   const editSeg = `${theme.keyCap('E')} ${theme.accent2('edit')}`;
   const makeCand = (prefix, suffix) => ({
     prefix,
@@ -1938,20 +1949,21 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
         line: ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
       },
     ];
-  } else if (!enabled) {
+  } else if (!enabled || isOffline) {
     footerCandidates = [
-      makeCand(' ', `  ${diagSeg}  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
+      makeCand(' ', `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
       makeCand(' ', `  ${theme.keyCap('C')} ${c.bold(theme.ok('Copy'))}  ${theme.keyCap('Esc')} ${theme.text('close')}`),
     ];
   } else if (ghReady) {
     footerCandidates = [
       makeCand(
         ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh issue')}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.accent2('gh')}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('G')} ${theme.accent2('gh')}  `,
@@ -1962,22 +1974,22 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     footerCandidates = [
       makeCand(
         ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('G')} ${theme.warn('retry gh')}  `,
-        `  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
     ];
   } else if (ghUnavailable && hasGhInstaller) {
     footerCandidates = [
       makeCand(
         ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('I')} ${theme.accent2('Install gh')}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  ${theme.keyCap('I')} ${theme.accent2('Install gh')}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${theme.ok('Web')}  ${theme.keyCap('I')} ${theme.accent2('gh')}  `,
@@ -1988,11 +2000,11 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     footerCandidates = [
       makeCand(
         ` ${theme.keyCap('O')}/${theme.keyCap('Enter')} ${c.bold(theme.ok('Open in Browser'))}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${c.bold(theme.ok('Browser'))}  `,
-        `  ${diagSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
+        `  ${diagSeg}  ${guidSeg}  ${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`
       ),
       makeCand(
         ` ${theme.keyCap('O')} ${theme.ok('Web')}  `,
