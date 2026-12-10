@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { isPidAlive } from './fs-safe.js';
+import { isPidAlive, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 
 export const IS_WIN = process.platform === 'win32';
 const IS_LINUX = process.platform === 'linux';
@@ -910,15 +910,28 @@ export function migrateLegacyAppDirs(opts = {}) {
     if (!hasExplicitConfigDir) {
       addPair(legacyCfg, targetCfg, OWNED_CONFIG_FILES, OWNED_CONFIG_DIRS, 'config');
     }
-    // Always migrate cache-only entries (even on Windows when HM_CONFIG_DIR overrides config)
-    // while leaving config.json, themes/, and backups/ untouched when HM_CONFIG_DIR is set.
-    if (!hasExplicitCacheDir) {
-      addPair(legacyCache, targetCache, OWNED_CACHE_FILES, OWNED_CACHE_DIRS, 'cache');
-    }
+    // Cache-only entries migrate separately under the target cache wipe lock (when the legacy
+    // cache directory actually exists) so a concurrent or prior local-data wipe/purge is atomic
+    // and never undone by legacy migration.
+    const sameConfigAndCache =
+      !hasExplicitConfigDir &&
+      normalizeFsPath(legacyCfg) === normalizeFsPath(legacyCache) &&
+      normalizeFsPath(targetCfg) === normalizeFsPath(targetCache);
 
-    if (pairMap.size === 0) return summary;
+    // An explicit HM_CACHE_DIR means no cache migration, so there may be nothing to do.
+    if (pairMap.size === 0 && hasExplicitCacheDir) return summary;
 
     let allAlreadyChecked = true;
+    const recordPairResult = (legacyDir, res) => {
+      if (!res) return;
+      if (!res.alreadyChecked) allAlreadyChecked = false;
+      if (res.migrated) summary.migrated = true;
+      summary.moved.push(...res.moved);
+      summary.skipped.push(...res.skipped);
+      summary.errors.push(...res.errors);
+      if (res.removedLegacyDir) summary.removedLegacyDirs.push(legacyDir);
+    };
+
     for (const plan of pairMap.values()) {
       const scope = [...plan.scopes].sort().join('+');
       const res = migrateLegacyDirPair(plan.legacyDir, plan.targetDir, {
@@ -929,13 +942,36 @@ export function migrateLegacyAppDirs(opts = {}) {
         respectEnv,
         scope,
       });
-      if (!res.alreadyChecked) allAlreadyChecked = false;
-      if (res.migrated) summary.migrated = true;
-      summary.moved.push(...res.moved);
-      summary.skipped.push(...res.skipped);
-      summary.errors.push(...res.errors);
-      if (res.removedLegacyDir) summary.removedLegacyDirs.push(plan.legacyDir);
+      recordPairResult(plan.legacyDir, res);
     }
+
+    let legacyCacheExists = false;
+    try {
+      const lst = fsOps.lstatSync(legacyCache);
+      legacyCacheExists = Boolean(lst && !lst.isSymbolicLink() && lst.isDirectory());
+    } catch {}
+
+    if (legacyCacheExists && !hasExplicitCacheDir) {
+      const runCacheMigration = () => {
+        if (fsOps === fs && readCacheWipeMarker(targetCache)) {
+          return null;
+        }
+        return migrateLegacyDirPair(legacyCache, targetCache, {
+          files: [...OWNED_CACHE_FILES],
+          dirs: [...OWNED_CACHE_DIRS],
+          fsOps,
+          force,
+          respectEnv,
+          scope: sameConfigAndCache ? 'cache+config' : 'cache',
+        });
+      };
+      const cacheRes =
+        fsOps === fs
+          ? withCacheWipeLock(targetCache, runCacheMigration, { busyValue: null, onError: () => null })
+          : runCacheMigration();
+      recordPairResult(legacyCache, cacheRes);
+    }
+
     summary.alreadyChecked = allAlreadyChecked;
   } catch (err) {
     summary.errors.push({ path: 'migrateLegacyAppDirs', error: err?.message || String(err), code: err?.code || null });

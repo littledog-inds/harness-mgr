@@ -1,7 +1,9 @@
+import path from 'node:path';
 import readline from 'node:readline';
 import { setMaxListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { IS_WIN, copyToClipboardAsync, openExternalTarget } from './platform.js';
+import { IS_WIN, copyToClipboardAsync, getConfigDir, openExternalTarget } from './platform.js';
+import { hasCacheWipeOccurred, readCacheWipeMarker } from './fs-safe.js';
 import { withDerivedFrame } from './tui/derived.js';
 import { createRenderCoalescer } from './tui/coalesce.js';
 import {
@@ -51,7 +53,15 @@ import {
   OSC_TITLE_SAVE,
   stripAnsi,
 } from './ansi.js';
-import { setConfigNetworkTimeoutMs, getNetworkTimeoutOverrideReason } from './net.js';
+import {
+  setConfigNetworkTimeoutMs,
+  getNetworkTimeoutOverrideReason,
+  setConfigOfflineMode,
+  getOfflineOverrideReason,
+  isOfflineMode,
+  setConfigUseGithubToken,
+  getGithubAuthOverrideReason,
+} from './net.js';
 import { scanHostHarnesses, scanHostHarnessesFast } from './scanner.js';
 import {
   buildDiscoverCatalog,
@@ -649,6 +659,8 @@ export async function runTui(opts = {}) {
   const initialColorOverride = getColorPolicyOverrideReason({ flags: colorPolicyFlags, env });
   const initialOscOverride = getOscProgressOverrideReason({ env });
   const initialTimeoutOverride = getNetworkTimeoutOverrideReason({ env });
+  const initialOfflineOverride = getOfflineOverrideReason({ env });
+  const initialGithubTokenOverride = getGithubAuthOverrideReason({ env });
   const themeSelection = resolveThemeSelection({
     cliTheme: opts.themeOverride || null,
     envTheme: env.HM_THEME || null,
@@ -685,6 +697,20 @@ export async function runTui(opts = {}) {
           networkTimeoutLocked: true,
         }
       : {}),
+    ...(initialOfflineOverride.locked
+      ? {
+          offlineMode: initialOfflineOverride.enabled,
+          offlineModeSource: initialOfflineOverride.source,
+          offlineModeLocked: true,
+        }
+      : {}),
+    ...(initialGithubTokenOverride.locked
+      ? {
+          useGithubToken: initialGithubTokenOverride.enabled,
+          useGithubTokenSource: initialGithubTokenOverride.source,
+          useGithubTokenLocked: true,
+        }
+      : {}),
   };
   const effectiveUi = resolveEffectiveUi(cfg, sessionUiOverrides);
   function applyNoColorMode(configNoColor) {
@@ -703,9 +729,19 @@ export async function runTui(opts = {}) {
     setConfigNetworkTimeoutMs(configTimeoutMs ?? null);
     return getNetworkTimeoutOverrideReason({ env });
   }
+  function applyOfflineModeConfig(configOffline) {
+    setConfigOfflineMode(configOffline === true);
+    return getOfflineOverrideReason({ env });
+  }
+  function applyUseGithubTokenConfig(configUseGh) {
+    setConfigUseGithubToken(configUseGh !== false);
+    return getGithubAuthOverrideReason({ env });
+  }
   applyNoColorMode(cfg.noColor === true);
   setOscProgressEnabled(cfg.oscProgress !== false);
   applyNetworkTimeoutConfig(cfg.networkTimeout ?? null);
+  applyOfflineModeConfig(cfg.offlineMode === true);
+  applyUseGithubTokenConfig(cfg.useGithubToken !== false);
   const iconRes = resolveIconMode(cfg.icons, opts.iconOverride || null, { env, stdout });
   setIconMode(iconRes.mode);
   setTheme(themeSelection.theme.id);
@@ -873,8 +909,19 @@ export async function runTui(opts = {}) {
     state.inventoryStale = [...state.harnesses, ...state.utilities].some((row) => row?.fromInventoryCache);
   }
 
-  function persistInventoryCache(generation = inventoryGeneration) {
+  function resolveInventoryCacheDir() {
+    const envDir = env?.HM_CONFIG_DIR;
+    if (typeof envDir === 'string' && envDir.trim()) return path.resolve(envDir.trim());
+    return path.resolve(getConfigDir());
+  }
+
+  function readInventoryWipeMarker() {
+    return readCacheWipeMarker(resolveInventoryCacheDir());
+  }
+
+  function persistInventoryCache(generation = inventoryGeneration, expectedWipeMarker = undefined) {
     if (exited || generation !== inventoryGeneration) return;
+    if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(resolveInventoryCacheDir(), expectedWipeMarker)) return;
     if (!Object.values(inventoryLive).some(Boolean)) return;
     const snapshot = {};
     for (const bucket of Object.keys(inventoryLive)) {
@@ -882,7 +929,11 @@ export async function runTui(opts = {}) {
       if (value) snapshot[bucket] = value;
     }
     try {
-      saveInventoryCacheSvc(snapshot);
+      if (expectedWipeMarker !== undefined) {
+        saveInventoryCacheSvc(snapshot, { expectedWipeMarker });
+      } else {
+        saveInventoryCacheSvc(snapshot);
+      }
     } catch {}
   }
 
@@ -890,7 +941,7 @@ export async function runTui(opts = {}) {
    * Drop cache entries a mutating action is about to make stale, on disk and in memory, before the
    * action runs. `target` follows `invalidateInventoryCache` (undefined = everything).
    */
-  function invalidateInventory(target) {
+  function invalidateInventory(target, opts = {}) {
     inventoryGeneration += 1;
     const spec = typeof target === 'string' ? { bucket: target } : target;
     const names = spec ? [spec.bucket, ...(Array.isArray(spec.buckets) ? spec.buckets : [])].filter(Boolean) : null;
@@ -898,9 +949,11 @@ export async function runTui(opts = {}) {
       if (Object.hasOwn(inventoryLive, bucket)) inventoryLive[bucket] = null;
       delete inventoryCarry[bucket];
     }
-    try {
-      invalidateInventoryCacheSvc(target);
-    } catch {}
+    if (!opts?.memoryOnly) {
+      try {
+        invalidateInventoryCacheSvc(target);
+      } catch {}
+    }
   }
   const activeBackupRestores = new Set();
   let drainingRestoreExit = false;
@@ -1885,7 +1938,11 @@ export async function runTui(opts = {}) {
     render();
   }
 
-  function scheduleBackgroundHydration(reqId, hostReadyPromise = Promise.resolve()) {
+  function scheduleBackgroundHydration(
+    reqId,
+    hostReadyPromise = Promise.resolve(),
+    startWipeMarker = readInventoryWipeMarker()
+  ) {
     cancelBackgroundHydration();
     const bgReqId = bgHydrationTracker.next();
     const controller = new AbortController();
@@ -1994,7 +2051,7 @@ export async function runTui(opts = {}) {
         .catch((err) => recordBgError('Doctor scan', err));
 
       await Promise.all([desktopTask, processTask, ecosystemTask, doctorTask]);
-      if (isStillValid()) persistInventoryCache(inventoryGen);
+      if (isStillValid()) persistInventoryCache(inventoryGen, startWipeMarker);
       if (bgErrors.length > 0 && isStillValid()) {
         setNotice('warn', `Background refresh partial error (${bgErrors.join('; ')})`);
         render();
@@ -2027,6 +2084,7 @@ export async function runTui(opts = {}) {
     const catalogGen = catalogTracker.next();
     if (bypassCaches) invalidateInventory();
     const inventoryGen = inventoryGeneration;
+    const startWipeMarker = readInventoryWipeMarker();
     doctorFsReady = false;
     cancelRefreshAbort();
     cancelBackgroundHydration();
@@ -2083,7 +2141,7 @@ export async function runTui(opts = {}) {
 
       // Hydrate desktop apps, running processes, full ecosystem, and off-thread Doctor asynchronously
       // past Frame 1 so initial interactivity and keypress handling are never blocked.
-      const bgPromise = scheduleBackgroundHydration(reqId, hostReadyPromise);
+      const bgPromise = scheduleBackgroundHydration(reqId, hostReadyPromise, startWipeMarker);
 
       // Stream each discovery bucket into the UI as it resolves (#260): no bucket waits for the slowest scanner.
       const isRefreshCurrent = () => !exited && !signal.aborted && refreshTracker.isCurrent(reqId);
@@ -2187,13 +2245,13 @@ export async function runTui(opts = {}) {
       }
       await Promise.all(localOnly ? [] : [
         footprintTask,
-        checkLatestVersions(state.harnesses, { force: forceOnline }),
-        checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
-        checkSelfUpdate({ force: forceOnline }).then((su) => {
+        checkLatestVersions(state.harnesses, { force: forceOnline, env }),
+        checkUtilityLatestVersions(state.utilities, { force: forceOnline, env }),
+        checkSelfUpdate({ force: forceOnline, env }).then((su) => {
           if (!exited && refreshTracker.isCurrent(reqId)) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
         }),
         shouldRefreshCatalog
-          ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
+          ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined, env })
               .then((r) => {
                 regRes = r;
               })
@@ -2205,8 +2263,13 @@ export async function runTui(opts = {}) {
       if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
       if (!localOnly) {
         markInventoryBucketStreamed(state, 'versions');
-        // A forced check is fresh now; a cache-served check is as old as its stalest cached answer.
-        markBucketFresh(state, 'versions', forceOnline ? Date.now() : oldestLatestCheckedAt(state.harnesses));
+        const hasFreshVersion = state.harnesses.some((h) => h?.latestCheckStatus === 'fresh');
+        const hasOfflineVersion = state.harnesses.some((h) => h?.latestCheckStatus === 'offline');
+        if (hasFreshVersion) {
+          markBucketFresh(state, 'versions', forceOnline ? Date.now() : oldestLatestCheckedAt(state.harnesses));
+        } else if (!hasOfflineVersion) {
+          markBucketFresh(state, 'versions', oldestLatestCheckedAt(state.harnesses));
+        }
       }
       const postCheckCfg = loadConfig();
       applyConfigPinsAndIgnores(state.harnesses, postCheckCfg);
@@ -2228,10 +2291,11 @@ export async function runTui(opts = {}) {
               registry: regRes.registry,
               installedHarnesses: state.harnesses,
               probeVersions: true,
+              env,
               signal,
             });
             if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
-            await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline });
+            await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env });
             if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
             state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, refreshedUtils).items;
             if (inventoryGen === inventoryGeneration) inventoryLive.utilities = state.utilities;
@@ -2239,7 +2303,7 @@ export async function runTui(opts = {}) {
         }
         rebuildDiscoverCatalog();
       }
-      persistInventoryCache(inventoryGen);
+      persistInventoryCache(inventoryGen, startWipeMarker);
 
       // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
       // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
@@ -2347,6 +2411,8 @@ export async function runTui(opts = {}) {
     if (exited) return;
     const reqId = refreshTracker.current();
     const catalogGen = catalogTracker.next();
+    const inventoryGen = inventoryGeneration;
+    const startWipeMarker = readInventoryWipeMarker();
     state.catalogGen = catalogGen;
     // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
     const controller = new AbortController();
@@ -2360,12 +2426,12 @@ export async function runTui(opts = {}) {
       let regRes = null;
       let regError = null;
       await Promise.all([
-        checkLatestVersions(state.harnesses, { force: true, signal }),
-        checkUtilityLatestVersions(state.utilities, { force: true, signal }),
-        checkSelfUpdate({ force: true }).then((su) => {
+        checkLatestVersions(state.harnesses, { force: true, env, signal }),
+        checkUtilityLatestVersions(state.utilities, { force: true, env, signal }),
+        checkSelfUpdate({ force: true, env }).then((su) => {
           if (stillCurrent()) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
         }),
-        refreshRemoteRegistry({ force: true, registryUrl: activeCfg.registryUrl || undefined })
+        refreshRemoteRegistry({ force: true, registryUrl: activeCfg.registryUrl || undefined, env })
           .then((r) => {
             regRes = r;
           })
@@ -2376,14 +2442,16 @@ export async function runTui(opts = {}) {
       if (!stillCurrent()) return;
       applyConfigPinsAndIgnores(state.harnesses, loadConfig());
       markInventoryBucketStreamed(state, 'versions');
-      markBucketFresh(state, 'versions');
+      if (state.harnesses.some((h) => h?.latestCheckStatus === 'fresh')) {
+        markBucketFresh(state, 'versions');
+      }
       const catalogCurrent = catalogTracker.isCurrent(catalogGen);
       if (catalogCurrent && regRes?.registry) state.latestRemoteRegistry = regRes.registry;
       await loadDoctorWorkerModule();
       if (!stillCurrent()) return;
       recomputeDoctorDiagnostics();
       rebuildDiscoverCatalog();
-      persistInventoryCache();
+      persistInventoryCache(inventoryGen, startWipeMarker);
       const summary = summarizeManualRefreshNotice({
         regRes: catalogCurrent ? regRes : null,
         regError: catalogCurrent ? regError : null,
@@ -2426,6 +2494,7 @@ export async function runTui(opts = {}) {
     if (exited) return undefined;
     const reqId = refreshTracker.current();
     const inventoryGen = inventoryGeneration;
+    const startWipeMarker = readInventoryWipeMarker();
     const controller = new AbortController();
     targetRefreshControllers.add(controller);
     const { signal } = controller;
@@ -2447,7 +2516,7 @@ export async function runTui(opts = {}) {
         attachDesktopApps([row], desktopInfo || null);
         if (state.processInfo) attachProcessInfo([row], desktopInfo, state.processInfo);
         await Promise.all([
-          checkLatestVersions([row], { force: true, signal }),
+          checkLatestVersions([row], { force: true, env, signal }),
           Promise.resolve()
             .then(() => attachDiskFootprints([row], { signal }))
             .catch(() => {}),
@@ -2466,6 +2535,7 @@ export async function runTui(opts = {}) {
           probeVersions: true,
           useVersionCache: false,
           onlyIds: [target.id],
+          env,
           signal,
         });
         if (!stillCurrent()) return undefined;
@@ -2474,7 +2544,7 @@ export async function runTui(opts = {}) {
           fallbackToLocal = true;
           return undefined;
         }
-        await checkUtilityLatestVersions([row], { force: true, signal });
+        await checkUtilityLatestVersions([row], { force: true, env, signal });
         await loadDoctorWorkerModule();
         if (!stillCurrent()) return undefined;
         const idx = state.utilities.findIndex((u) => u?.id === target.id);
@@ -2524,7 +2594,7 @@ export async function runTui(opts = {}) {
       refreshInventoryStale();
       recomputeDoctorDiagnostics();
       rebuildDiscoverCatalog();
-      persistInventoryCache();
+      persistInventoryCache(inventoryGen, startWipeMarker);
       if (!quiet) setNotice('ok', `Refreshed ${target.name} (${Date.now() - startedAt}ms)`);
     } catch (err) {
       if (stillCurrent()) setNotice('error', `Refresh of ${target.name} failed: ${err?.message || err}`);
@@ -2568,7 +2638,7 @@ export async function runTui(opts = {}) {
     if (target?.kind === 'bucket') return refreshTarget(target, { quiet: true });
     if (target?.kind === 'self') {
       try {
-        const su = await checkSelfUpdate({ force: true });
+        const su = await checkSelfUpdate({ force: true, env });
         if (!exited) state.selfUpdate = su;
       } catch {}
       render();
@@ -2587,6 +2657,7 @@ export async function runTui(opts = {}) {
       const regRes = await refreshRemoteRegistry({
         force,
         registryUrl: activeCfg.registryUrl || undefined,
+        env,
       });
       if (!catalogTracker.isCurrent(catalogGen)) return;
       if (regRes?.registry) {
@@ -3087,6 +3158,14 @@ export async function runTui(opts = {}) {
     });
   };
 
+  const guardedOpenExternalTarget = (target, selectFile = false, openOpts = {}) => {
+    if (typeof target === 'string' && /^https?:\/\//i.test(target.trim()) && isOfflineMode({ env })) {
+      setNotice('warn', `Offline mode is active — open manually: ${target.trim()}`);
+      return false;
+    }
+    return openExternalTarget(target, selectFile, openOpts);
+  };
+
   const services = {
     runStandaloneDiscoverInstall,
     configFileExists,
@@ -3112,7 +3191,7 @@ export async function runTui(opts = {}) {
     refreshRemoteRegistry,
     fetchReleaseNotes,
     copyToClipboardAsync,
-    openExternalTarget,
+    openExternalTarget: guardedOpenExternalTarget,
     checkGhCliAvailability,
     submitBugReportViaGh,
     updateHostHarness,
@@ -3172,6 +3251,8 @@ export async function runTui(opts = {}) {
     applyNoColorMode,
     applyOscProgressMode,
     applyNetworkTimeoutConfig,
+    applyOfflineModeConfig,
+    applyUseGithubTokenConfig,
     resetFrameBuffer,
     clearToastTimer,
     exitAltScreen,
@@ -3183,6 +3264,17 @@ export async function runTui(opts = {}) {
     persistConfig,
     replacePersistedConfig,
     rebuildDiscoverCatalog,
+    invalidateCatalogTracker: () => catalogTracker.invalidate(),
+    cancelActiveRefreshes: () => {
+      refreshTracker.invalidate();
+      catalogTracker.invalidate();
+      cancelRefreshAbort();
+      cancelBackgroundHydration();
+      state.loading = false;
+      state.inventoryRefreshing = false;
+      state.busy = null;
+      render();
+    },
     beginBusy,
     endBusy,
     resetTabSelection,
@@ -3253,6 +3345,14 @@ export async function runTui(opts = {}) {
 
   function probeGhForBugReportWithMod(bugReportMod, bm) {
     if (!bm || !bugReportMod.canSubmitBugReportViaGh(bm) || typeof checkGhCliAvailability !== 'function') return;
+    if (isOfflineMode({ env })) {
+      cancelBugReportProbe();
+      bm.ghStatus = 'offline';
+      bm.ghCmd = null;
+      bm.ghReason = 'Offline mode is active — press [C] to copy locally';
+      render();
+      return;
+    }
     cancelBugReportProbe();
     const reqId = bugReportTracker.next();
     const controller = new AbortController();
@@ -3262,7 +3362,7 @@ export async function runTui(opts = {}) {
     render();
 
     Promise.resolve()
-      .then(() => checkGhCliAvailability({ signal: controller.signal }))
+      .then(() => checkGhCliAvailability({ signal: controller.signal, env }))
       .then((res) => {
         if (bugReportAbortController === controller) {
           bugReportAbortController = null;
@@ -3340,7 +3440,8 @@ export async function runTui(opts = {}) {
       appVersion: state.appVersion || appVersion,
     };
     const draft = bugReportMod.buildBugReportDraft(draftOpts);
-    const allowGh = enabled && bugReportMod.canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
+    const offlineNow = isOfflineMode({ env });
+    const allowGh = !offlineNow && enabled && bugReportMod.canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
     const ghResolved = resolveCatalogUtilityInstallAction('util-gh', {
       registry: state.registry || undefined,
       ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
@@ -3356,15 +3457,17 @@ export async function runTui(opts = {}) {
       editBuffer: '',
       bugReportEnabled: enabled,
       scrollOffset: 0,
-      ghStatus: !enabled ? 'unavailable' : !allowGh ? 'browser-only' : 'checking',
+      ghStatus: !enabled ? 'unavailable' : offlineNow ? 'offline' : !allowGh ? 'browser-only' : 'checking',
       ghCmd: null,
       ghInstallAction: ghInstallAction || null,
       ghCatalogEntry: ghResolved.entry || null,
       ghReason: !enabled
         ? 'In-app bug reporting is disabled in Preferences'
-        : !allowGh
-          ? 'Open in browser [O], add details [E], or attach diagnostics [D]'
-          : null,
+        : offlineNow
+          ? 'Offline mode is active — press [C] to copy locally'
+          : !allowGh
+            ? 'Open in browser [O], add details [E], or attach diagnostics [D]'
+            : null,
       submitting: false,
       submittingAction: null,
       statusMessage: null,
@@ -3429,19 +3532,36 @@ export async function runTui(opts = {}) {
   function toggleBugReportDiagnosticsWithMod(bugReportMod, bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
     const scope = nextDiagnosticScope(resolveDiagnosticScope(bm));
+    const includeGuid =
+      typeof bm.includeEnvironmentId === 'boolean'
+        ? bm.includeEnvironmentId
+        : state.config?.shareEnvironmentId !== false;
     const bundle =
       scope === 'off'
         ? null
-        : collectLiveDiagnostics({ diagnosticScope: scope, contextKind: bm.contextKind, item: bm._draftOpts?.item });
+        : collectLiveDiagnostics({
+            diagnosticScope: scope,
+            contextKind: bm.contextKind,
+            item: bm._draftOpts?.item,
+            config: { ...state.config, shareEnvironmentId: includeGuid },
+          });
     const rebuilt = bugReportMod.rebuildBugReportDraftWithDiagnostics(bm, scope, bundle);
     // A later description edit rebuilds from `_draftOpts`, so keep the bundle now on screen.
-    if (bundle) bm._draftOpts = { ...bm._draftOpts, diagnosticsBundle: bundle };
+    if (bm._draftOpts && typeof bm._draftOpts === 'object') {
+      bm._draftOpts = {
+        ...bm._draftOpts,
+        includeEnvironmentId: includeGuid,
+        ...(bundle ? { diagnosticsBundle: bundle } : {}),
+      };
+      if (!bundle) delete bm._draftOpts.diagnosticsBundle;
+    }
     bm.title = rebuilt.title;
     bm.body = rebuilt.body;
     bm.bodyTruncated = rebuilt.bodyTruncated;
     bm.githubUrl = rebuilt.githubUrl;
     bm.urlTruncated = rebuilt.urlTruncated;
     bm.includeDiagnostics = rebuilt.includeDiagnostics;
+    bm.includeEnvironmentId = rebuilt.includeEnvironmentId;
     bm.diagnosticScope = rebuilt.diagnosticScope;
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
@@ -3449,11 +3569,16 @@ export async function runTui(opts = {}) {
     bm.scrollOffset = 0;
     bm.statusKind = 'ok';
     bm.statusMessage = `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[scope]}`;
-    if (bm.bugReportEnabled !== false && bugReportMod.canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
+    if (
+      !isOfflineMode({ env }) &&
+      bm.bugReportEnabled !== false &&
+      bugReportMod.canSubmitBugReportViaGh(bm) &&
+      bm.ghStatus === 'browser-only'
+    ) {
       probeGhForBugReportWithMod(bugReportMod, bm);
       return;
     }
-    if (!bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
+    if (!isOfflineMode({ env }) && !bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
       cancelBugReportProbe();
       bm.ghStatus = 'browser-only';
       bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
@@ -3470,6 +3595,59 @@ export async function runTui(opts = {}) {
     loadBugReportModule()
       .then((mod) => {
         if (!exited) toggleBugReportDiagnosticsWithMod(mod, bm);
+      })
+      .catch(() => {});
+  }
+
+  function toggleBugReportGuidWithMod(bugReportMod, bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    const nextIncludeGuid = bm.includeEnvironmentId === false;
+    const bundle = bm.includeDiagnostics
+      ? collectLiveDiagnostics({
+          diagnosticScope: resolveDiagnosticScope(bm),
+          contextKind: bm.contextKind,
+          item: bm._draftOpts?.item,
+          config: { ...state.config, shareEnvironmentId: nextIncludeGuid },
+        })
+      : null;
+    const rebuilt = bugReportMod.rebuildBugReportDraftWithEnvironmentId(bm, nextIncludeGuid, bundle);
+    if (bm._draftOpts && typeof bm._draftOpts === 'object') {
+      bm._draftOpts = {
+        ...bm._draftOpts,
+        includeEnvironmentId: nextIncludeGuid,
+        ...(bundle ? { diagnosticsBundle: bundle } : {}),
+      };
+      if (!bm.includeDiagnostics) {
+        delete bm._draftOpts.diagnosticsBundle;
+      }
+    }
+    bm.title = rebuilt.title;
+    bm.body = rebuilt.body;
+    bm.bodyTruncated = rebuilt.bodyTruncated;
+    bm.githubUrl = rebuilt.githubUrl;
+    bm.urlTruncated = rebuilt.urlTruncated;
+    bm.includeDiagnostics = rebuilt.includeDiagnostics;
+    bm.includeEnvironmentId = rebuilt.includeEnvironmentId;
+    bm.description = rebuilt.description;
+    bm.autoDescription = rebuilt.autoDescription;
+    bm.userDescription = rebuilt.userDescription;
+    bm.scrollOffset = 0;
+    bm.statusKind = 'ok';
+    bm.statusMessage = nextIncludeGuid
+      ? 'Environment GUID included in draft'
+      : 'Environment GUID omitted from draft';
+    render();
+  }
+
+  function toggleBugReportGuid(bm) {
+    if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (cachedBugReportModule) {
+      toggleBugReportGuidWithMod(cachedBugReportModule, bm);
+      return;
+    }
+    loadBugReportModule()
+      .then((mod) => {
+        if (!exited) toggleBugReportGuidWithMod(mod, bm);
       })
       .catch(() => {});
   }
@@ -3534,6 +3712,14 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
+    if (isOfflineMode({ env })) {
+      const msg = 'Offline mode is active — press [C] to copy the redacted bug report';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
 
     cancelBugReportAction();
     const controller = new AbortController();
@@ -3548,6 +3734,7 @@ export async function runTui(opts = {}) {
       bugReportEnabled: true,
       copyToClipboardAsync: copyTextToClipboardAsync,
       signal: controller.signal,
+      env,
       shouldLaunch: () => !exited && !controller.signal.aborted && state.bugReportModal === bm,
       ...(typeof rawServices.openExternalTarget === 'function' ? { openExternalTarget } : {}),
     };
@@ -3605,6 +3792,14 @@ export async function runTui(opts = {}) {
       render();
       return;
     }
+    if (isOfflineMode({ env })) {
+      const msg = 'Offline mode is active — press [C] to copy the redacted bug report';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
     if (!bugReportMod.canSubmitBugReportViaGh(bm)) {
       const msg = 'Open in browser [O] to add details (or press [E] / [D] first to submit via gh)';
       bm.statusKind = 'info';
@@ -3643,6 +3838,7 @@ export async function runTui(opts = {}) {
       res = await submitBugReportViaGh(bm, {
         bugReportEnabled: true,
         ghCmd: bm.ghCmd || undefined,
+        env,
         signal: controller.signal,
       });
     } catch (err) {
@@ -3683,6 +3879,14 @@ export async function runTui(opts = {}) {
 
   async function installGhFromBugReport(bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
+    if (isOfflineMode({ env })) {
+      const msg = 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); installing gh is disabled — press [C] to copy';
+      bm.statusKind = 'warn';
+      bm.statusMessage = msg;
+      setNotice('warn', msg);
+      render();
+      return;
+    }
     const bugReportMod = await loadBugReportModule();
     if (exited || bm.submitting || state.bugReportModal !== bm) return;
     const enabled = bugReportMod.isBugReportEnabled(state);
@@ -3811,9 +4015,9 @@ export async function runTui(opts = {}) {
       }
     );
 
-    if (!exited && state.modal?.ok && typeof checkGhCliAvailability === 'function') {
+    if (!exited && !isOfflineMode({ env }) && state.modal?.ok && typeof checkGhCliAvailability === 'function') {
       try {
-        const res = await Promise.resolve(checkGhCliAvailability({}));
+        const res = await Promise.resolve(checkGhCliAvailability({ env }));
         if (!exited) {
           if (res?.available && res?.authenticated) {
             bm.ghStatus = 'ready';
@@ -3877,6 +4081,7 @@ export async function runTui(opts = {}) {
     openBugReportForActiveContext,
     closeBugReportModal,
     toggleBugReportDiagnostics,
+    toggleBugReportGuid,
     updateBugReportDescription,
     submitBugReportBrowser,
     submitBugReportGh,

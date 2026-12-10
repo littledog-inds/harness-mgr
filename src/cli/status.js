@@ -98,18 +98,20 @@ export async function cmdRefresh(ctx) {
   try {
     const [
       { scanHostHarnesses },
-      { checkLatestVersions, compareSemver: cmpSemver, readVersionCache },
+      { checkLatestVersions, compareSemver: cmpSemver, getVersionCachePath, readVersionCache },
       {
         getRegistryStatus: getRegStatus,
         readCachedRemoteRegistry: readCachedReg,
         refreshRemoteRegistry,
       },
       { checkSelfUpdate },
+      { readCacheWipeMarker },
     ] = await Promise.all([
       import('../scanner.js'),
       import('../versions.js'),
       import('../registry.js'),
       import('../self-update.js'),
+      import('../fs-safe.js'),
     ]);
     compareSemver = cmpSemver;
     getRegistryStatus = getRegStatus;
@@ -126,6 +128,9 @@ export async function cmdRefresh(ctx) {
       Promise.all([
         (async () => {
           throwIfAborted(signal);
+          const versionCacheDir =
+            typeof getVersionCachePath === 'function' ? path.dirname(getVersionCachePath()) : null;
+          const versionStartWipeMarker = versionCacheDir ? readCacheWipeMarker(versionCacheDir) : undefined;
           let scanned;
           if (hostScan) {
             ({ harnesses: scanned } = await raceWithAbort(
@@ -138,7 +143,15 @@ export async function cmdRefresh(ctx) {
             scanned = buildCachedHarnessRows(getEffectiveCatalog(cfg.customHarnesses), readVersionCache());
           }
           throwIfAborted(signal);
-          await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
+          await raceWithAbort(
+            checkLatestVersions(scanned, {
+              force: true,
+              includeStars: false,
+              signal,
+              ...(versionStartWipeMarker !== undefined ? { expectedWipeMarker: versionStartWipeMarker } : {}),
+            }),
+            signal
+          );
           return scanned;
         })(),
         refreshRemoteRegistry({ force: true, registryUrl, signal }).catch((err) => {
@@ -183,6 +196,7 @@ export async function cmdRefresh(ctx) {
   );
   const onlineChecked = harnesses.filter((h) => h.latestSource && h.latestSource.type !== 'none');
   const freshVersionChecks = onlineChecked.filter((h) => h.latestCheckStatus === 'fresh').length;
+  const offlineVersionChecks = onlineChecked.filter((h) => h.latestCheckStatus === 'offline').length;
   const cachedFallbackChecks = onlineChecked.filter(
     (h) => h.latestCheckFailed && h.latestCheckStatus === 'cached'
   ).length;
@@ -190,9 +204,11 @@ export async function cmdRefresh(ctx) {
     (h) => h.latestCheckStatus === 'failed' || h.latestCheckFailed
   ).map((h) => ({ id: h.id, installed: Boolean(h.installed), error: h.latestCheckError }));
   const failedVersionChecks = failedHarnesses.length;
-  const installedCheckFailed = failedHarnesses.some((h) => h.installed);
+  const installedCheckFailed =
+    failedHarnesses.some((h) => h.installed) ||
+    onlineChecked.some((h) => h.installed && h.latestCheckStatus === 'offline');
   const versionCachePersisted = harnesses.versionCachePersisted !== false;
-  const versionChecksOk = !installedCheckFailed && versionCachePersisted;
+  const versionChecksOk = !installedCheckFailed && offlineVersionChecks === 0 && versionCachePersisted;
 
   const regFetched = Boolean(registryRes?.ok);
   const rawStatus = registryRes?.status || getRegistryStatus({ registryUrl });
@@ -236,6 +252,7 @@ export async function cmdRefresh(ctx) {
     unverified: unverifiedInstalled,
     needsRepair: needsRepairInstalled,
     freshVersionChecks,
+    offlineVersionChecks,
     cachedFallbackChecks,
     failedVersionChecks,
     versionCachePersisted,
@@ -264,6 +281,7 @@ export async function cmdRefresh(ctx) {
             unverified: unverifiedInstalled,
             needsRepair: needsRepairInstalled,
             freshChecks: freshVersionChecks,
+            offlineChecks: offlineVersionChecks,
             cachedFallbacks: cachedFallbackChecks,
             failedChecks: failedVersionChecks,
             failedHarnesses,
@@ -296,6 +314,7 @@ export async function cmdRefresh(ctx) {
   if (quiet) {
     if (!ok) {
       const errParts = [];
+      if (offlineVersionChecks > 0) errParts.push(`${offlineVersionChecks} version check(s) skipped (offline)`);
       if (failedVersionChecks > 0) errParts.push(`${failedVersionChecks} version check(s) failed`);
       if (!versionCachePersisted) errParts.push('version cache write failed');
       if (!regOk) errParts.push(`registry: ${regError || 'refresh failed'}`);
@@ -318,6 +337,9 @@ export async function cmdRefresh(ctx) {
   if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
   if (manualOutdated.length > 0) summaryParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
   if (needsRepairInstalled > 0) summaryParts.push(c.red(`${needsRepairInstalled} needs repair`));
+  if (offlineVersionChecks > 0) {
+    summaryParts.push(c.yellow(`${offlineVersionChecks} offline (cached/unchecked)`));
+  }
   if (failedVersionChecks > 0) {
     const cachedNote = cachedFallbackChecks > 0 ? ` (${cachedFallbackChecks} cached fallback)` : '';
     const ids = failedHarnesses.map((h) => h.id).join(', ');
@@ -333,7 +355,7 @@ export async function cmdRefresh(ctx) {
   if (summaryParts.length === 0) {
     if (skippedOutdated.length > 0) {
       summaryParts.push(c.gray(`0 actionable updates (${skippedOutdated.length} ignored/pinned)`));
-    } else if (allVerifiedCurrent) {
+    } else if (allVerifiedCurrent && offlineVersionChecks === 0) {
       summaryParts.push(c.green('all up to date'));
     } else {
       summaryParts.push(c.gray('no actionable updates'));
@@ -633,6 +655,7 @@ export async function cmdStatus(ctx, force = false) {
   }
 
   const { outdated, manualOutdated, skippedOutdated } = countHarnessUpdates(installed, compareSemver);
+  const offlineSkippedChecks = installed.filter((h) => h.latestCheckStatus === 'offline').length;
   const dups = installed.reduce((n, h) => n + (h.duplicates?.length || 0), 0);
   const broken = installed.filter((h) => h.health === 'needs-repair').length;
   const incompatibleArch = installed.filter((h) => h.archMismatch && h.archStatus === 'incompatible').length;
@@ -642,6 +665,9 @@ export async function cmdStatus(ctx, force = false) {
   const statusUpdateParts = [];
   if (outdated.length) statusUpdateParts.push(c.yellow(`${outdated.length} update(s) available`));
   if (manualOutdated.length) statusUpdateParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
+  if (offlineSkippedChecks > 0) {
+    statusUpdateParts.push(c.yellow(`${offlineSkippedChecks} offline (cached/unchecked)`));
+  }
   if (statusUpdateParts.length === 0) {
     statusUpdateParts.push(
       skippedOutdated.length

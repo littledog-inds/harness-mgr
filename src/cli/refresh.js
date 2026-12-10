@@ -1,8 +1,11 @@
 // Tiered `hm refresh` scopes (#266): `<id>` (one install), `--local` (host only, zero network),
 // `--versions` (upstream only, zero host scan) and `--all` (bypass every cache). The default smart
 // refresh and `--versions` / `--all` share the summary pipeline in `status.js`.
+import path from 'node:path';
 import { c, cErr } from '../ansi.js';
 import { loadConfig } from '../config.js';
+import { readCacheWipeMarker } from '../fs-safe.js';
+import { isOfflineMode } from '../net.js';
 import { CliError, cleanSingleLine, findCommandSpec, raceWithAbort, throwIfAborted } from './shared.js';
 import { isQuietMode } from './plain.js';
 
@@ -201,6 +204,9 @@ async function runItemRefresh(ctx, scope) {
   let row;
   if (harness) {
     const [{ scanHostHarnesses }, versionsMod] = await Promise.all([import('../scanner.js'), import('../versions.js')]);
+    const versionCacheDir =
+      typeof versionsMod.getVersionCachePath === 'function' ? path.dirname(versionsMod.getVersionCachePath()) : null;
+    const versionStartWipeMarker = versionCacheDir ? readCacheWipeMarker(versionCacheDir) : undefined;
     if (probe) {
       const res = await raceWithAbort(
         scanHostHarnesses({ signal, discoveryRoots: ctx.discoveryRoots, onlyIds: [harness.id], bypassVersionCache: true }),
@@ -212,7 +218,15 @@ async function runItemRefresh(ctx, scope) {
     }
     throwIfAborted(signal);
     if (row && online) {
-      await raceWithAbort(versionsMod.checkLatestVersions([row], { force: true, includeStars: false, signal }), signal);
+      await raceWithAbort(
+        versionsMod.checkLatestVersions([row], {
+          force: true,
+          includeStars: false,
+          signal,
+          ...(versionStartWipeMarker !== undefined ? { expectedWipeMarker: versionStartWipeMarker } : {}),
+        }),
+        signal
+      );
     } else if (row) {
       versionsMod.hydrateHarnessesFromVersionCache([row]);
     }
@@ -236,12 +250,15 @@ async function runItemRefresh(ctx, scope) {
 
   const kind = harness ? 'harness' : 'utility';
   const item = describeItemRow(row || { id: (harness || utility).id, name: (harness || utility).name, installed: false }, kind);
-  const checkFailed = online && item.installed && Boolean(row?.latestCheckFailed);
+  const offlineActive = isOfflineMode();
+  const offlineSkipped = online && (offlineActive || row?.latestCheckStatus === 'offline');
+  const checkFailed = online && item.installed && (Boolean(row?.latestCheckFailed) || row?.latestCheckStatus === 'offline');
   return {
     ok: !checkFailed,
     scope: 'item',
     refreshedAt: new Date().toISOString(),
-    network: online,
+    network: online && !offlineSkipped,
+    ...(offlineSkipped ? { offline: true } : {}),
     hostProbe: probe,
     item,
   };
@@ -268,13 +285,16 @@ function printItem(result) {
     return;
   }
   const installed = it.installedVersion ? `v${it.installedVersion}` : 'version unknown';
-  const latest = it.latestCheckError
-    ? c.yellow(`check failed: ${it.latestCheckError}`)
-    : it.latestVersion
-      ? it.updateStatus === 'outdated'
-        ? c.yellow(`v${it.latestVersion} available`)
-        : c.green(`latest v${it.latestVersion}`)
-      : c.gray(result.network ? 'latest unknown' : 'latest not checked');
+  const latest =
+    it.latestCheckStatus === 'offline'
+      ? c.yellow(it.latestVersion ? `offline (cached v${it.latestVersion})` : 'offline (not checked)')
+      : it.latestCheckError
+        ? c.yellow(`check failed: ${it.latestCheckError}`)
+        : it.latestVersion
+          ? it.updateStatus === 'outdated'
+            ? c.yellow(`v${it.latestVersion} available`)
+            : c.green(`latest v${it.latestVersion}`)
+          : c.gray(result.network ? 'latest unknown' : 'latest not checked');
   console.log(`  ${c.bold(it.name)}: ${installed} · ${latest}`);
   if (it.activePath) {
     const pathNote = it.inPath === false ? c.yellow(' (not on PATH)') : '';

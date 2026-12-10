@@ -76,6 +76,12 @@ Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
 .B \-\-timeout
 Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
+.TP
+.B \-\-offline
+Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)
+.TP
+.B \-\-trace\-net
+Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set HM_DEBUG_NET=1)
 .SH ROOT OPTIONS
 .TP
 .B \-\-update
@@ -537,7 +543,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command))
@@ -811,6 +817,15 @@ Override the icon mode (auto, nerd, unicode, or ascii) for this run (overridden 
 .TP
 .B HM_TIMEOUT
 Override the default network timeout (e.g. 10s, 5000ms, 2m; overrides config.networkTimeout, overridden by \-\-timeout).
+.TP
+.B HM_OFFLINE
+Disable all outbound HTTP(S) network requests when set to 1/true (0/false forces online over config.offlineMode; overridden by \-\-offline).
+.TP
+.B HM_DEBUG_NET
+Print every redacted outbound HTTP(S) request URL and purpose to stderr when set to 1/true (same as \-\-trace\-net).
+.TP
+.B HM_NO_GITHUB_AUTH
+Prevent ambient GITHUB_TOKEN/GH_TOKEN from being attached to api.github.com requests when set to 1/true (overrides config.useGithubToken).
 .TP
 .B HM_OSC_PROGRESS
 Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).

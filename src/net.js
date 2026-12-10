@@ -9,6 +9,7 @@ export const MAX_TIMEOUT_MS = 300_000;
 export const DEFAULT_NETWORK_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB hard memory cap for proxied responses
+export const OFFLINE_ERROR_CODE = 'ERR_HM_OFFLINE';
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;
@@ -18,13 +19,62 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:']);
 const ALLOWED_TARGET_PROTOCOLS = new Set(['http:', 'https:']);
+const PUBLIC_METADATA_TRACE_HOSTS = new Set([
+  'registry.npmjs.org',
+  'pypi.org',
+  'api.github.com',
+  'github.com',
+  'raw.githubusercontent.com',
+]);
 const SUPPORTED_CONTENT_ENCODINGS = new Set(['gzip', 'x-gzip', 'deflate', 'br', 'identity']);
 const MAX_PROXY_URL_LENGTH = 2048;
 const MAX_ENCODING_LAYERS = 3;
 
 let defaultCliTimeoutMs = null;
 let defaultConfigTimeoutMs = null;
+let cliOfflineMode = null;
+let configOfflineMode = false;
+let configOfflineSwitchGen = 0;
+let configUseGithubToken = true;
+let cliTraceNet = false;
+let networkTraceWriter = null;
 let networkDebugLogger = null;
+let localCacheWipeGen = 0;
+const activeNetworkControllers = new Set();
+
+function abortActiveRequestsIfOffline(fromConfigSwitch = false) {
+  for (const entry of Array.from(activeNetworkControllers)) {
+    // When the user explicitly flips Offline Mode ON via setConfigOfflineMode(true),
+    // ignore a request's stale startup `configOffline: false` default unless a higher-priority
+    // override (explicit `offline: false`, CLI `--offline=false`, or `HM_OFFLINE=0`) protects it.
+    const effectiveConfigOffline = fromConfigSwitch ? undefined : entry.configOffline;
+    if (isOfflineMode({ env: entry.env, offline: entry.explicitOffline, configOffline: effectiveConfigOffline })) {
+      try {
+        entry.abort(makeOfflineError(entry.purpose || 'offline mode enabled'));
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Increment the shared local-cache wipe generation so in-flight async cache writers
+ * (version checks, release notes, self-update checks) skip recreating files after a wipe.
+ *
+ * @returns {number}
+ */
+export function bumpLocalCacheWipeGeneration() {
+  localCacheWipeGen += 1;
+  return localCacheWipeGen;
+}
+
+/**
+ * Return the current local-cache wipe generation counter.
+ *
+ * @returns {number}
+ */
+export function getLocalCacheWipeGeneration() {
+  return localCacheWipeGen;
+}
 
 /**
  * Register (or clear with `null`) an optional diagnostic logger `(event, details) => void`
@@ -32,6 +82,281 @@ let networkDebugLogger = null;
  */
 export function setNetworkDebugLogger(fn) {
   networkDebugLogger = typeof fn === 'function' ? fn : null;
+}
+
+/**
+ * Parse an environment boolean flag (`1`/`true`/`yes`/`on` => `true`, `0`/`false`/`no`/`off` => `false`, else `null`).
+ *
+ * @param {unknown} raw
+ * @returns {boolean | null}
+ */
+function parseEnvBool(raw) {
+  if (typeof raw !== 'string') return null;
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === '1' || norm === 'true' || norm === 'yes' || norm === 'on') return true;
+  if (norm === '0' || norm === 'false' || norm === 'no' || norm === 'off') return false;
+  return null;
+}
+
+/**
+ * Configure (or reset with `null`) the CLI `--offline` kill-switch for this process.
+ *
+ * @param {boolean | null | undefined} enabled
+ * @returns {boolean | null}
+ */
+export function setCliOfflineMode(enabled) {
+  cliOfflineMode = typeof enabled === 'boolean' ? enabled : null;
+  if (cliOfflineMode === true) {
+    abortActiveRequestsIfOffline();
+  }
+  return cliOfflineMode;
+}
+
+/**
+ * Return the CLI `--offline` override state (`true`, `false`, or `null` when unset).
+ *
+ * @returns {boolean | null}
+ */
+export function getCliOfflineMode() {
+  return cliOfflineMode;
+}
+
+/**
+ * Configure the saved `config.offlineMode` default (below `--offline` and `HM_OFFLINE`).
+ *
+ * @param {boolean} enabled
+ * @returns {boolean}
+ */
+export function setConfigOfflineMode(enabled) {
+  const next = Boolean(enabled);
+  if (next !== configOfflineMode) {
+    configOfflineMode = next;
+    configOfflineSwitchGen += 1;
+  }
+  if (configOfflineMode) {
+    abortActiveRequestsIfOffline(true);
+  }
+  return configOfflineMode;
+}
+
+/**
+ * Snapshot a per-call `configOffline` default tied to the current `setConfigOfflineMode()`
+ * generation so it preserves the caller's starting config selection while immediately yielding
+ * to any later live `setConfigOfflineMode()` toggle during retries or multi-step operations.
+ *
+ * @param {boolean} initialValue
+ * @returns {{ value: boolean, gen: number }}
+ */
+export function createConfigOfflinePolicy(initialValue) {
+  return Object.freeze({ value: Boolean(initialValue), gen: configOfflineSwitchGen });
+}
+
+/**
+ * Return the saved `config.offlineMode` default.
+ *
+ * @returns {boolean}
+ */
+export function getConfigOfflineMode() {
+  return configOfflineMode;
+}
+
+/**
+ * Resolve whether outbound networking is blocked using strict precedence:
+ * explicit `offline` call opt > CLI `--offline` > `HM_OFFLINE` env > saved `config.offlineMode` > `false`.
+ *
+ * @param {{ env?: Record<string, string | undefined>, offline?: boolean, configOffline?: boolean | { value: boolean, gen: number } }} [opts]
+ * @returns {boolean}
+ */
+export function isOfflineMode({ env = process.env, offline = undefined, configOffline = undefined } = {}) {
+  if (typeof offline === 'boolean') return offline;
+  if (cliOfflineMode !== null) return cliOfflineMode;
+  const envVal = parseEnvBool(env && typeof env === 'object' ? env.HM_OFFLINE : undefined);
+  if (envVal !== null) return envVal;
+  if (typeof configOffline === 'boolean') return configOffline;
+  if (configOffline && typeof configOffline === 'object' && typeof configOffline.value === 'boolean') {
+    return configOffline.gen === configOfflineSwitchGen ? configOffline.value : configOfflineMode;
+  }
+  return configOfflineMode;
+}
+
+/**
+ * Inspect whether CLI `--offline` or `HM_OFFLINE` overrides `config.offlineMode` for this session.
+ *
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ * @returns {{ locked: boolean, enabled: boolean, source: '--offline' | 'HM_OFFLINE' | null }}
+ */
+export function getOfflineOverrideReason({ env = process.env } = {}) {
+  if (cliOfflineMode !== null) {
+    return { locked: true, enabled: cliOfflineMode, source: '--offline' };
+  }
+  const envVal = parseEnvBool(env && typeof env === 'object' ? env.HM_OFFLINE : undefined);
+  if (envVal !== null) {
+    return { locked: true, enabled: envVal, source: 'HM_OFFLINE' };
+  }
+  return { locked: false, enabled: configOfflineMode, source: null };
+}
+
+/**
+ * Configure the saved `config.useGithubToken` default (below `HM_NO_GITHUB_AUTH`).
+ *
+ * @param {boolean} enabled
+ * @returns {boolean}
+ */
+export function setConfigUseGithubToken(enabled) {
+  configUseGithubToken = enabled !== false;
+  return configUseGithubToken;
+}
+
+/**
+ * Return the saved `config.useGithubToken` default.
+ *
+ * @returns {boolean}
+ */
+export function getConfigUseGithubToken() {
+  return configUseGithubToken;
+}
+
+/**
+ * Resolve whether ambient `GITHUB_TOKEN` / `GH_TOKEN` may be attached to `https://api.github.com`.
+ * Precedence: explicit `useGithubToken` opt > `HM_NO_GITHUB_AUTH` env > saved `config.useGithubToken` > `true`.
+ *
+ * @param {{ env?: Record<string, string | undefined>, useGithubToken?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isGithubAuthEnabled({ env = process.env, useGithubToken = undefined } = {}) {
+  if (typeof useGithubToken === 'boolean') return useGithubToken;
+  const noAuth = parseEnvBool(env && typeof env === 'object' ? env.HM_NO_GITHUB_AUTH : undefined);
+  if (noAuth === true) return false;
+  if (noAuth === false) return true;
+  return configUseGithubToken;
+}
+
+/**
+ * Inspect whether `HM_NO_GITHUB_AUTH` overrides `config.useGithubToken` for this session.
+ *
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ * @returns {{ locked: boolean, enabled: boolean, source: 'HM_NO_GITHUB_AUTH' | null }}
+ */
+export function getGithubAuthOverrideReason({ env = process.env } = {}) {
+  const noAuth = parseEnvBool(env && typeof env === 'object' ? env.HM_NO_GITHUB_AUTH : undefined);
+  if (noAuth !== null) {
+    return { locked: true, enabled: !noAuth, source: 'HM_NO_GITHUB_AUTH' };
+  }
+  return { locked: false, enabled: configUseGithubToken, source: null };
+}
+
+/**
+ * Return true when `err` represents an outbound request blocked by offline mode.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isOfflineError(err) {
+  return Boolean(err && typeof err === 'object' && /** @type {{ code?: unknown }} */ (err).code === OFFLINE_ERROR_CODE);
+}
+
+export function makeOfflineError(purpose = null) {
+  const detail = purpose ? ` (${purpose})` : '';
+  const err = new Error(`Offline mode is active; blocked outbound request${detail}`);
+  err.name = 'OfflineError';
+  /** @type {any} */ (err).code = OFFLINE_ERROR_CODE;
+  return err;
+}
+
+/**
+ * Configure the CLI `--trace-net` switch for live redacted outbound URL logging to stderr.
+ *
+ * @param {boolean} enabled
+ * @returns {boolean}
+ */
+export function setCliTraceNet(enabled) {
+  cliTraceNet = Boolean(enabled);
+  return cliTraceNet;
+}
+
+/**
+ * Register (or reset with `null`) a custom writer `(line: string) => void` for `--trace-net` output.
+ * Defaults to `process.stderr.write`.
+ *
+ * @param {((line: string) => void) | null} fn
+ */
+export function setNetworkTraceWriter(fn) {
+  networkTraceWriter = typeof fn === 'function' ? fn : null;
+}
+
+/**
+ * Return true when live network request tracing is enabled via `--trace-net` or `HM_DEBUG_NET=1`.
+ *
+ * @param {{ env?: Record<string, string | undefined>, traceNet?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isTraceNetEnabled({ env = process.env, traceNet = undefined } = {}) {
+  if (typeof traceNet === 'boolean') return traceNet;
+  if (cliTraceNet) return true;
+  return parseEnvBool(env && typeof env === 'object' ? env.HM_DEBUG_NET : undefined) === true;
+}
+
+function sanitizePurposeForTrace(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(CTRL_CHAR_RE_G, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function inferRequestPurpose(rawUrl) {
+  try {
+    const u = rawUrl instanceof URL ? rawUrl : new URL(String(rawUrl));
+    const host = u.hostname.toLowerCase();
+    if (host === 'registry.npmjs.org') return 'npm package metadata';
+    if (host === 'pypi.org') return 'PyPI package metadata';
+    if (host === 'api.github.com') return 'GitHub API metadata';
+    if (host === 'github.com') return 'GitHub release lookup';
+    if (host === 'raw.githubusercontent.com') return 'Discover registry';
+  } catch {}
+  return 'outbound HTTP(S) request';
+}
+
+function redactUrlForTrace(rawUrl, { tracePath = false } = {}) {
+  try {
+    const u = rawUrl instanceof URL ? rawUrl : new URL(String(rawUrl));
+    if (tracePath && PUBLIC_METADATA_TRACE_HOSTS.has(u.hostname.toLowerCase())) {
+      return `${u.protocol}//${u.host}${u.pathname}`;
+    }
+    // For configured/custom endpoints (MCP servers, custom registries, remote debug servers)
+    // and redirects, log origin only so private paths or capability tokens can never leak.
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return '<invalid-url>';
+  }
+}
+
+function redactProxyOriginForTrace(proxyUrl) {
+  if (proxyUrl === null || proxyUrl === undefined) return '';
+  const raw = proxyUrl instanceof URL ? proxyUrl.href : String(proxyUrl).trim();
+  if (!raw || CTRL_CHAR_RE.test(raw)) return '<redacted-invalid-proxy-url>';
+  try {
+    const u = new URL(raw);
+    if (!ALLOWED_PROXY_PROTOCOLS.has(u.protocol) || !u.host) {
+      return '<redacted-invalid-proxy-url>';
+    }
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return '<redacted-invalid-proxy-url>';
+  }
+}
+
+export function emitNetworkTrace({ method, url, purpose, proxy = null, hop = 0, blocked = false, tracePath = false }) {
+  const safeMethod = String(method || 'GET').toUpperCase().replace(CTRL_CHAR_RE_G, '');
+  const redactedUrl = redactUrlForTrace(url, { tracePath: Boolean(tracePath) && hop === 0 });
+  const safePurpose = sanitizePurposeForTrace(purpose) || inferRequestPurpose(url);
+  const statusPrefix = blocked ? 'BLOCKED (offline) ' : '';
+  const hopPart = hop > 0 ? ` [redirect #${hop}]` : '';
+  const proxyPart = proxy && proxy !== 'direct' ? ` via ${redactProxyOriginForTrace(proxy)}` : '';
+  const line = `[hm:net] ${statusPrefix}${safeMethod} ${redactedUrl}${hopPart}${proxyPart} (${safePurpose})\n`;
+  if (networkTraceWriter) {
+    networkTraceWriter(line);
+  } else {
+    process.stderr.write(line);
+  }
 }
 
 function redactUrlForDebug(rawUrl) {
@@ -1837,7 +2162,7 @@ function sendHttpsViaConnectProxy({
  *   and URL query secrets in all errors and debug logs.
  *
  * @feature network
- * @boundary Executes outbound HTTP(S) requests with timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction.
+ * @boundary Executes outbound HTTP(S) requests with --offline/HM_OFFLINE/offlineMode kill-switch enforcement, --trace-net/HM_DEBUG_NET redacted stderr tracing, timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction.
  */
 export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
   const env = netOpts.env !== undefined ? netOpts.env : process.env;
@@ -1853,7 +2178,6 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
     typeof netOpts.maxRedirects === 'number' &&
     Number.isInteger(netOpts.maxRedirects) &&
     netOpts.maxRedirects >= 0;
-  const maxRedirects = hasExplicitMaxRedirects ? netOpts.maxRedirects : DEFAULT_MAX_REDIRECTS;
   const maxBytes =
     typeof netOpts.maxBytes === 'number' && Number.isFinite(netOpts.maxBytes) && netOpts.maxBytes > 0
       ? Math.trunc(netOpts.maxBytes)
@@ -1866,6 +2190,23 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
 
   const targetHref = url instanceof URL ? url.href : String(url);
   const debugLog = typeof netOpts.debugLog === 'function' ? netOpts.debugLog : networkDebugLogger;
+  const traceEnabled = isTraceNetEnabled({ env, traceNet: netOpts.traceNet });
+  const tracePath = netOpts.tracePath === true;
+  const purpose = sanitizePurposeForTrace(netOpts.purpose || netOpts.reason || '') || inferRequestPurpose(targetHref);
+  const initialMethod = (init?.method || 'GET').toUpperCase();
+
+  // Enforce global offline kill-switch BEFORE opening any socket or invoking fetchFn.
+  if (isOfflineMode({ env, offline: netOpts.offline, configOffline: netOpts.configOffline })) {
+    debugLog?.('net:offline', {
+      method: initialMethod,
+      url: redactUrlForTrace(targetHref, { tracePath }),
+      purpose,
+    });
+    if (traceEnabled) {
+      emitNetworkTrace({ method: initialMethod, url: targetHref, purpose, blocked: true, tracePath });
+    }
+    throw makeOfflineError(purpose);
+  }
 
   // Validate initial target URL protocol & forbid embedded origin credentials before selecting any transport
   let initialUrl;
@@ -1891,20 +2232,44 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
     netOpts.env !== undefined && netOpts.env !== process.env && hasAnyConfiguredProxyEnv(process.env);
   const useNodeDirectTransport = !explicitFetchFn && (hasAnyConfiguredProxyEnv(env) || explicitEnvOverridesAmbientProxy);
   const allowProxyRouting = !explicitFetchFn && hasAnyConfiguredProxyEnv(env);
-  const useManualLoop = useNodeDirectTransport || hasExplicitMaxRedirects;
+  const useManualLoop = useNodeDirectTransport || hasExplicitMaxRedirects || traceEnabled;
+  // Preserve Fetch's default 20-redirect cap when entering the manual loop solely to trace
+  // direct fetch requests without an explicit maxRedirects override or proxy transport.
+  const FETCH_SPEC_DEFAULT_MAX_REDIRECTS = 20;
+  const maxRedirects = hasExplicitMaxRedirects
+    ? netOpts.maxRedirects
+    : !useNodeDirectTransport && traceEnabled
+      ? FETCH_SPEC_DEFAULT_MAX_REDIRECTS
+      : DEFAULT_MAX_REDIRECTS;
   let lastProxyHref = null;
 
   const linked = createLinkedTimeoutController(timeoutMs, externalSignal);
+  const activeEntry = {
+    abort: (reason) => linked.ctrl.abort(reason),
+    env,
+    explicitOffline: netOpts.offline,
+    configOffline: netOpts.configOffline,
+    purpose,
+  };
+  activeNetworkControllers.add(activeEntry);
+  const cleanupLinked = () => {
+    activeNetworkControllers.delete(activeEntry);
+    linked.cleanup();
+  };
+  const cleanInit = stripProxyAuthFromInit(init);
   let ownershipTransferred = false;
   try {
     if (!useManualLoop) {
       debugLog?.('net:request', {
-        method: (init?.method || 'GET').toUpperCase(),
+        method: initialMethod,
         url: redactUrlForDebug(initialUrl),
         timeoutMs,
         proxy: 'direct',
+        purpose,
       });
-      const cleanInit = stripProxyAuthFromInit(init);
+      if (traceEnabled) {
+        emitNetworkTrace({ method: initialMethod, url: initialUrl, purpose, proxy: 'direct', hop: 0, tracePath });
+      }
       const directRes = await fetchFn(initialUrl.href, {
         ...cleanInit,
         signal: linked.signal,
@@ -1915,7 +2280,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
         typeof directRes.body.getReader === 'function' &&
         !NULL_BODY_STATUSES.has(directRes.status)
       ) {
-        const wrapped = attachResponseBodyCleanup(directRes, linked.cleanup, linked.signal, {
+        const wrapped = attachResponseBodyCleanup(directRes, cleanupLinked, linked.signal, {
           targetHref: initialUrl.href,
         });
         ownershipTransferred = true;
@@ -1925,13 +2290,33 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
     }
 
     let currentUrl = initialUrl;
-    let currentMethod = (init?.method || 'GET').toUpperCase();
-    let currentHeaders = normalizeRequestHeaders(init?.headers);
+    let currentMethod = initialMethod;
+    let currentHeaders = normalizeRequestHeaders(cleanInit?.headers);
     delete currentHeaders['proxy-authorization'];
-    let currentBody = init?.body ?? null;
-    const redirectMode = init?.redirect || 'follow';
+    let currentBody = cleanInit?.body ?? null;
+    const redirectMode = cleanInit?.redirect || 'follow';
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
+      // Re-check offline mode before any redirect hop in case the user enabled Offline Mode mid-request.
+      if (hop > 0 && isOfflineMode({ env, offline: netOpts.offline, configOffline: netOpts.configOffline })) {
+        debugLog?.('net:offline', {
+          method: currentMethod,
+          url: redactUrlForTrace(currentUrl, { tracePath: false }),
+          hop,
+          purpose,
+        });
+        if (traceEnabled) {
+          emitNetworkTrace({
+            method: currentMethod,
+            url: currentUrl,
+            purpose,
+            blocked: true,
+            hop,
+            tracePath: false,
+          });
+        }
+        throw makeOfflineError(purpose);
+      }
       if (linked.signal.aborted) {
         throw makeAbortError(linked.signal.reason);
       }
@@ -1950,7 +2335,18 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
         timeoutMs,
         hop,
         proxy: hopProxyHref ? redactProxyUrl(hopProxyHref) : 'direct',
+        purpose,
       });
+      if (traceEnabled) {
+        emitNetworkTrace({
+          method: currentMethod,
+          url: currentUrl,
+          purpose,
+          proxy: hopProxyHref || 'direct',
+          hop,
+          tracePath: tracePath && hop === 0,
+        });
+      }
 
       let res;
       let hopUsedNodeStream = false;
@@ -1961,7 +2357,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
       let finalStreamOwner = false;
       const onNodeHopStreamDone = () => {
         if (finalStreamOwner) {
-          linked.cleanup();
+          cleanupLinked();
         }
       };
 
@@ -1987,13 +2383,19 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
           hopStreaming = built.streaming;
         } else {
           hopUsedFetchFn = true;
-          res = await fetchFn(currentUrl.href, {
+          const hopInit = {
+            ...cleanInit,
             method: currentMethod,
             headers: currentHeaders,
-            ...(currentBody !== null && currentBody !== undefined ? { body: currentBody } : {}),
             redirect: 'manual',
             signal: linked.signal,
-          });
+          };
+          if (currentBody !== null && currentBody !== undefined) {
+            hopInit.body = currentBody;
+          } else {
+            delete hopInit.body;
+          }
+          res = await fetchFn(currentUrl.href, hopInit);
         }
       } else if (currentUrl.protocol === 'https:') {
         hopUsedNodeStream = true;
@@ -2044,7 +2446,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
           const hasStream = Boolean(
             res && res.body && typeof res.body.getReader === 'function' && !NULL_BODY_STATUSES.has(res.status)
           );
-          const wrapped = attachResponseBodyCleanup(res, linked.cleanup, linked.signal, finalMeta);
+          const wrapped = attachResponseBodyCleanup(res, cleanupLinked, linked.signal, finalMeta);
           if (hasStream) ownershipTransferred = true;
           return wrapped;
         }
@@ -2114,6 +2516,8 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
 
     throw new Error(`Maximum redirect limit (${maxRedirects}) exceeded`);
   } catch (err) {
+    if (isOfflineError(err)) throw err;
+    if (isOfflineError(linked.signal?.reason)) throw linked.signal.reason;
     const cleanErr = sanitizeNetworkError(err, lastProxyHref, targetHref);
     debugLog?.('net:error', {
       url: redactUrlForDebug(targetHref),
@@ -2123,7 +2527,7 @@ export async function fetchWithNetPolicy(url, init = {}, netOpts = {}) {
     throw cleanErr;
   } finally {
     if (!ownershipTransferred) {
-      linked.cleanup();
+      cleanupLinked();
     }
   }
 }

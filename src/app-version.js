@@ -54,3 +54,16 @@ export function setCachedAppVersion(version) {
     cachedAppVersion = null;
   }
 }
+
+/**
+ * Return the minimal standardized outbound User-Agent (`harness-mgr/<version>`)
+ * with zero OS, architecture, or Node.js fingerprinting.
+ *
+ * @param {string | null | undefined} [version]
+ * @returns {string}
+ */
+export function getMinimalUserAgent(version = null) {
+  const raw = typeof version === 'string' ? version.trim().replace(/^v/i, '') : '';
+  const clean = STRICT_SEMVER_RE.test(raw) ? raw : getAppVersion();
+  return `harness-mgr/${clean}`;
+}

@@ -159,7 +159,7 @@ export function parseTopChangelogRelease(changelogText) {
 }
 
 const COMMONMARK_PUNCT_ESCAPE_RE = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
-const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'LICENSE', 'CHANGELOG.md']);
+const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'PRIVACY.md', 'LICENSE', 'CHANGELOG.md']);
 const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
 const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
 const ALLOWED_PACK_MAN_RE = /^man\/[a-z0-9._-]+\.[1-9]$/;

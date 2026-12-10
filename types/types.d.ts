@@ -491,6 +491,8 @@ export type HmConfig = {
     noColor: boolean;
     oscProgress: boolean;
     networkTimeout: number | null;
+    offlineMode: boolean;
+    useGithubToken: boolean;
     registryUrl: string | null;
     discoverLimitPerCategory: number;
     discoverCategoryBreakdown: boolean;
@@ -1162,6 +1164,8 @@ export type CliJsonValidationResult = {
  * @property {boolean} noColor
  * @property {boolean} oscProgress
  * @property {number | null} networkTimeout
+ * @property {boolean} offlineMode
+ * @property {boolean} useGithubToken
  * @property {string | null} registryUrl
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown

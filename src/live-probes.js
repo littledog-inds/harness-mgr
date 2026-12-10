@@ -44,17 +44,17 @@ const MAX_JSON_WALK_DEPTH = 6;
 const MAX_JSON_WALK_NODES = 500;
 const NET_MODULE_URL = new URL('./net.js', import.meta.url);
 
-/** @type {Promise<{ fetchWithNetPolicy: any, resolveNetworkTimeoutMs: any }> | null} */
+/** @type {Promise<{ fetchWithNetPolicy: any, isOfflineMode: any, isOfflineError: any, resolveNetworkTimeoutMs: any }> | null} */
 let cachedNetModulePromise = null;
 
 /**
- * Lazily load `./net.js` for `fetchWithNetPolicy` and `resolveNetworkTimeoutMs`.
+ * Lazily load `./net.js` for `fetchWithNetPolicy`, `isOfflineMode`, `isOfflineError`, and `resolveNetworkTimeoutMs`.
  *
- * @returns {Promise<{ fetchWithNetPolicy: any, resolveNetworkTimeoutMs: any }>}
+ * @returns {Promise<{ fetchWithNetPolicy: any, isOfflineMode: any, isOfflineError: any, resolveNetworkTimeoutMs: any }>}
  */
 function loadNetModule() {
   if (!cachedNetModulePromise) {
-    cachedNetModulePromise = /** @type {Promise<{ fetchWithNetPolicy: any, resolveNetworkTimeoutMs: any }>} */ (
+    cachedNetModulePromise = /** @type {Promise<{ fetchWithNetPolicy: any, isOfflineMode: any, isOfflineError: any, resolveNetworkTimeoutMs: any }>} */ (
       import(NET_MODULE_URL.href)
     );
   }
@@ -2534,6 +2534,8 @@ function resolveStdioExecutable(server, opts = {}) {
  *   homeDir?: string | null,
  *   cwd?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   offline?: boolean,
+ *   configOffline?: boolean | { value: boolean, gen: number },
  *   allowWorkspaceMcp?: boolean,
  *   spawnFn?: typeof spawn,
  *   warnTokens?: number,
@@ -2547,7 +2549,7 @@ export async function probeStdioMcpServer(server, opts = {}) {
   const startedAt = Date.now();
   const homeDir = opts.homeDir ?? os.homedir();
   const env = opts.env || process.env;
-  const { resolveNetworkTimeoutMs } = await loadNetModule();
+  const { resolveNetworkTimeoutMs, isOfflineMode } = await loadNetModule();
   const timeoutMs = resolveNetworkTimeoutMs({
     timeoutMs: opts.timeoutMs,
     defaultMs: DEFAULT_LIVE_PROBE_TIMEOUT_MS,
@@ -2588,6 +2590,19 @@ export async function probeStdioMcpServer(server, opts = {}) {
 
   if (abortSignal?.aborted) {
     return { ...baseRecord, status: 'aborted', severity: 'info', error: 'Probe aborted', latencyMs: Date.now() - startedAt };
+  }
+
+  if (isOfflineMode({ env, offline: opts.offline, configOffline: opts.configOffline })) {
+    return {
+      ...baseRecord,
+      status: 'skipped',
+      severity: 'info',
+      offline: true,
+      error: null,
+      note: 'Skipped stdio MCP live probe because offline mode is active',
+      skippedReason: 'offline-mode',
+      latencyMs: Date.now() - startedAt,
+    };
   }
 
   if (server.workspaceScoped && opts.allowWorkspaceMcp === false) {
@@ -3584,6 +3599,8 @@ function buildHttpMcpHeadersWithMeta(configuredHeaders, extra = {}) {
  *   appVersion?: string,
  *   homeDir?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   offline?: boolean,
+ *   configOffline?: boolean | { value: boolean, gen: number },
  *   allowWorkspaceMcp?: boolean,
  *   fetchFn?: typeof fetch,
  *   warnTokens?: number,
@@ -3598,7 +3615,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
   const startedAt = Date.now();
   const homeDir = opts.homeDir ?? os.homedir();
   const env = opts.env || process.env;
-  const { fetchWithNetPolicy, resolveNetworkTimeoutMs } = await loadNetModule();
+  const { fetchWithNetPolicy, isOfflineError, resolveNetworkTimeoutMs } = await loadNetModule();
   const timeoutMs = resolveNetworkTimeoutMs({
     timeoutMs: opts.timeoutMs,
     defaultMs: DEFAULT_LIVE_PROBE_TIMEOUT_MS,
@@ -3688,6 +3705,8 @@ export async function probeHttpMcpServer(server, opts = {}) {
     maxRedirects: 0,
     maxBytes: MAX_STDIO_RESPONSE_BYTES,
     debugLog: () => {},
+    ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+    ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
     ...(typeof opts.fetchFn === 'function' ? { fetchFn: opts.fetchFn } : {}),
   };
 
@@ -3775,7 +3794,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
           headers: sseGetHeaders,
           signal: sseAbortController.signal,
         },
-        { ...netOpts, timeoutMs: remainingTimeoutMs() }
+        { ...netOpts, timeoutMs: remainingTimeoutMs(), purpose: 'live MCP SSE probe' }
       );
       const sseStatus = Number(sseRes?.status ?? 0) || null;
       if (sseStatus && sseStatus >= 300 && sseStatus < 400) {
@@ -3873,7 +3892,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
               body: JSON.stringify(payload),
               signal: opts.signal || undefined,
             },
-            { ...netOpts, timeoutMs: remainingTimeoutMs() }
+            { ...netOpts, timeoutMs: remainingTimeoutMs(), purpose: 'live MCP SSE JSON-RPC' }
           );
           const postStatus = Number(postRes?.status ?? 0) || null;
           if (postStatus && postStatus >= 300 && postStatus < 400) {
@@ -4138,7 +4157,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
         body: JSON.stringify(initPayload),
         signal: opts.signal || undefined,
       },
-      { ...netOpts, timeoutMs: remainingTimeoutMs() }
+      { ...netOpts, timeoutMs: remainingTimeoutMs(), purpose: 'live MCP HTTP initialize' }
     );
 
     const httpStatus = Number(initRes?.status ?? 0) || null;
@@ -4254,7 +4273,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
           body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
           signal: opts.signal || undefined,
         },
-        { ...netOpts, timeoutMs: Math.min(remainingTimeoutMs(), 2000) }
+        { ...netOpts, timeoutMs: Math.min(remainingTimeoutMs(), 2000), purpose: 'live MCP HTTP initialized' }
       );
       await cancelResponseBody(notifRes);
     } catch {
@@ -4308,7 +4327,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
           }),
           signal: opts.signal || undefined,
         },
-        { ...netOpts, timeoutMs: remMs }
+        { ...netOpts, timeoutMs: remMs, purpose: 'live MCP HTTP tools/list' }
       );
       lastHttpStatus = Number(toolsRes?.status ?? 0) || lastHttpStatus;
       if (lastHttpStatus >= 300 && lastHttpStatus < 400) {
@@ -4439,6 +4458,18 @@ export async function probeHttpMcpServer(server, opts = {}) {
         latencyMs: Date.now() - startedAt,
       };
     }
+    if (isOfflineError(err)) {
+      return {
+        ...baseRecord,
+        status: 'skipped',
+        severity: 'info',
+        offline: true,
+        skippedReason: 'offline-mode',
+        note: 'Skipped HTTP MCP probe (offline mode enabled)',
+        error: null,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
     const isTimeout = err?.name === 'AbortError' || /timed?\s*out/i.test(String(err?.message || ''));
     const isRedirect = /redirect/i.test(String(err?.message || ''));
     const errCode = typeof err?.code === 'string' && err.code ? ` (${err.code})` : '';
@@ -4479,7 +4510,7 @@ export async function probeHttpMcpServer(server, opts = {}) {
             }).headers,
             signal: opts.signal || undefined,
           },
-          { ...netOpts, timeoutMs: 500 }
+          { ...netOpts, timeoutMs: 500, purpose: 'live MCP HTTP session close' }
         );
         await cancelResponseBody(delRes);
       } catch {
@@ -4501,6 +4532,8 @@ export async function probeHttpMcpServer(server, opts = {}) {
  *   appDataDir?: string | null,
  *   localAppDataDir?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   offline?: boolean,
+ *   configOffline?: boolean | { value: boolean, gen: number },
  *   allowWorkspaceMcp?: boolean,
  *   timeoutMs?: number,
  *   signal?: AbortSignal | null,
@@ -4631,6 +4664,8 @@ export async function probeMcpServersLive(opts = {}) {
         appVersion: opts.appVersion,
         homeDir,
         env: opts.env,
+        ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+        ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
         allowWorkspaceMcp,
         fetchFn: opts.fetchFn,
         warnTokens,
@@ -4646,6 +4681,8 @@ export async function probeMcpServersLive(opts = {}) {
       homeDir,
       cwd,
       env: opts.env,
+      ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+      ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
       allowWorkspaceMcp,
       spawnFn: opts.spawnFn,
       warnTokens,
@@ -4701,7 +4738,7 @@ export async function probeMcpServersLive(opts = {}) {
       continue;
     }
 
-    if (r.status === 'aborted') {
+    if (r.status === 'aborted' || r.status === 'offline') {
       skipped++;
       continue;
     }
@@ -5116,6 +5153,8 @@ function resolveCliProbeInvocation(rawBin, args, opts = {}) {
  *   cwd?: string | null,
  *   xdgDataHome?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   offline?: boolean,
+ *   configOffline?: boolean | { value: boolean, gen: number },
  *   nowMs?: number,
  *   expiringSoonMs?: number,
  *   timeoutMs?: number,
@@ -5149,7 +5188,13 @@ export async function probeTier1AuthHealth(opts = {}) {
   const expiringSoonMs = Number.isFinite(opts.expiringSoonMs)
     ? Number(opts.expiringSoonMs)
     : DEFAULT_AUTH_EXPIRY_SOON_MS;
-  const { resolveNetworkTimeoutMs } = await loadNetModule();
+  const { resolveNetworkTimeoutMs, isOfflineMode } = await loadNetModule();
+  const isAuthProbeOffline = () =>
+    isOfflineMode({
+      env,
+      ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+      ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+    });
   const timeoutMs = resolveNetworkTimeoutMs({
     timeoutMs: opts.timeoutMs,
     defaultMs: DEFAULT_LIVE_PROBE_TIMEOUT_MS,
@@ -5320,61 +5365,66 @@ export async function probeTier1AuthHealth(opts = {}) {
     let cliStatus = 'not-run';
     let cliDetail = null;
     if (runCliAuthProbes && installed && Array.isArray(spec.cliProbeArgs) && !opts.signal?.aborted) {
-      const inv = resolveCliProbeInvocation(harness?.activePath, spec.cliProbeArgs, {
-        cwd,
-        homeDir,
-        isRealCapture,
-      });
-      if (!inv.ok) {
-        if (inv.reason === 'workspace-binary') {
-          cliStatus = 'skipped';
-          cliDetail = 'Skipped auth status probe because detected CLI binary resides inside the workspace';
-        } else if (inv.reason === 'unrecognized-windows-shim') {
-          cliStatus = 'unsupported';
-          cliDetail = 'Installed wrapper cannot be probed safely with shell: false';
-        } else {
-          cliStatus = 'unavailable';
-          cliDetail = null;
-        }
+      if (isAuthProbeOffline()) {
+        cliStatus = 'skipped';
+        cliDetail = 'Skipped native auth status probe in offline mode';
       } else {
-        // Strip workspace-local/relative PATH entries before running native CLI auth status probes
-        // so POSIX `#!/usr/bin/env node` shebangs cannot resolve a repository-local interpreter.
-        /** @type {Record<string, string | undefined>} */
-        const safeAuthEnv = { ...env };
-        for (const k of Object.keys(safeAuthEnv)) {
-          if (k.toLowerCase() === 'path' && typeof safeAuthEnv[k] === 'string') {
-            safeAuthEnv[k] = filterTrustedPathEnv(safeAuthEnv[k], cwd, homeDir);
-          }
-        }
-        const res = await captureFn(inv.cmd, inv.args, {
-          timeoutMs: Math.min(timeoutMs, 5000),
-          signal: opts.signal || null,
-          cwd: trustedCwd,
-          env: safeAuthEnv,
+        const inv = resolveCliProbeInvocation(harness?.activePath, spec.cliProbeArgs, {
+          cwd,
+          homeDir,
+          isRealCapture,
         });
-        const combinedRaw = [res.stdout || '', res.stderr || ''].filter(Boolean).join(' ');
-
-        if (res.aborted) {
-          cliStatus = 'aborted';
-          cliDetail = 'Aborted';
-        } else if (res.timedOut) {
-          cliStatus = 'timeout';
-          cliDetail = `Auth status command timed out after ${Math.min(timeoutMs, 5000)}ms`;
-        } else if (res.error && /ENOENT|spawn/i.test(res.error)) {
-          cliStatus = 'unavailable';
-          cliDetail = null;
-        } else if (!res.ok && UNSUPPORTED_CLI_SUBCOMMAND_RE.test(combinedRaw)) {
-          cliStatus = 'unsupported';
-          cliDetail = 'Auth status subcommand not supported by installed version';
-        } else if (UNAUTHENTICATED_OUTPUT_RE.test(combinedRaw)) {
-          cliStatus = 'unauthenticated';
-          cliDetail = 'Not logged in or session expired';
-        } else if (res.ok) {
-          cliStatus = 'authenticated';
-          cliDetail = 'Authenticated';
+        if (!inv.ok) {
+          if (inv.reason === 'workspace-binary') {
+            cliStatus = 'skipped';
+            cliDetail = 'Skipped auth status probe because detected CLI binary resides inside the workspace';
+          } else if (inv.reason === 'unrecognized-windows-shim') {
+            cliStatus = 'unsupported';
+            cliDetail = 'Installed wrapper cannot be probed safely with shell: false';
+          } else {
+            cliStatus = 'unavailable';
+            cliDetail = null;
+          }
         } else {
-          cliStatus = 'error';
-          cliDetail = `Auth status check exited with code ${Number.isInteger(res.code) ? res.code : 1}`;
+          // Strip workspace-local/relative PATH entries before running native CLI auth status probes
+          // so POSIX `#!/usr/bin/env node` shebangs cannot resolve a repository-local interpreter.
+          /** @type {Record<string, string | undefined>} */
+          const safeAuthEnv = { ...env };
+          for (const k of Object.keys(safeAuthEnv)) {
+            if (k.toLowerCase() === 'path' && typeof safeAuthEnv[k] === 'string') {
+              safeAuthEnv[k] = filterTrustedPathEnv(safeAuthEnv[k], cwd, homeDir);
+            }
+          }
+          const res = await captureFn(inv.cmd, inv.args, {
+            timeoutMs: Math.min(timeoutMs, 5000),
+            signal: opts.signal || null,
+            cwd: trustedCwd,
+            env: safeAuthEnv,
+          });
+          const combinedRaw = [res.stdout || '', res.stderr || ''].filter(Boolean).join(' ');
+
+          if (res.aborted) {
+            cliStatus = 'aborted';
+            cliDetail = 'Aborted';
+          } else if (res.timedOut) {
+            cliStatus = 'timeout';
+            cliDetail = `Auth status command timed out after ${Math.min(timeoutMs, 5000)}ms`;
+          } else if (res.error && /ENOENT|spawn/i.test(res.error)) {
+            cliStatus = 'unavailable';
+            cliDetail = null;
+          } else if (!res.ok && UNSUPPORTED_CLI_SUBCOMMAND_RE.test(combinedRaw)) {
+            cliStatus = 'unsupported';
+            cliDetail = 'Auth status subcommand not supported by installed version';
+          } else if (UNAUTHENTICATED_OUTPUT_RE.test(combinedRaw)) {
+            cliStatus = 'unauthenticated';
+            cliDetail = 'Not logged in or session expired';
+          } else if (res.ok) {
+            cliStatus = 'authenticated';
+            cliDetail = 'Authenticated';
+          } else {
+            cliStatus = 'error';
+            cliDetail = `Auth status check exited with code ${Number.isInteger(res.code) ? res.code : 1}`;
+          }
         }
       }
     }
@@ -5515,6 +5565,8 @@ export async function probeTier1AuthHealth(opts = {}) {
  *   localAppDataDir?: string | null,
  *   xdgDataHome?: string | null,
  *   env?: Record<string, string | undefined>,
+ *   offline?: boolean,
+ *   configOffline?: boolean | { value: boolean, gen: number },
  *   allowWorkspaceMcp?: boolean,
  *   timeoutMs?: number,
  *   signal?: AbortSignal | null,
@@ -5541,6 +5593,8 @@ export async function runDoctorLiveProbes(opts = {}) {
       appDataDir: opts.appDataDir,
       localAppDataDir: opts.localAppDataDir,
       env: opts.env,
+      ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+      ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
       allowWorkspaceMcp,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
@@ -5557,6 +5611,8 @@ export async function runDoctorLiveProbes(opts = {}) {
       cwd: opts.cwd,
       xdgDataHome: opts.xdgDataHome,
       env: opts.env,
+      ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+      ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
       nowMs: opts.nowMs,
       expiringSoonMs: opts.expiringSoonMs,
       timeoutMs: opts.timeoutMs,

@@ -7,6 +7,12 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import {
+  isOfflineMode,
+  isTraceNetEnabled,
+  emitNetworkTrace,
+  makeOfflineError,
+} from '../net.js';
+import {
   DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
   listLocalSessions,
   readTrustedSessionDescriptor,
@@ -325,6 +331,7 @@ async function callHttp(target, method, params, opts = {}) {
         return await callHttpOnce(target, method, params, {
           timeoutMs,
           signal,
+          env: opts.env || process.env,
           onDeadline: (fn) => {
             expireActive = fn;
           },
@@ -342,8 +349,19 @@ async function callHttp(target, method, params, opts = {}) {
   }
 }
 
-function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline }) {
+function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline, env = process.env }) {
   const fullUrl = new URL('/api/v1/rpc', `${target.url}/`);
+  const purpose = `remote control HTTP RPC (${method})`;
+  const traceEnabled = isTraceNetEnabled({ env });
+  if (isOfflineMode({ env })) {
+    if (traceEnabled) {
+      emitNetworkTrace({ method: 'POST', url: fullUrl, purpose, blocked: true });
+    }
+    return Promise.reject(makeOfflineError(purpose));
+  }
+  if (traceEnabled) {
+    emitNetworkTrace({ method: 'POST', url: fullUrl, purpose });
+  }
   const mod = fullUrl.protocol === 'https:' ? https : http;
   const body = JSON.stringify({ method, params });
 
@@ -523,6 +541,19 @@ function subscribeRemoteEvents(target, onEvent, opts) {
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
   return new Promise((resolve, reject) => {
     const fullUrl = new URL('/api/v1/events', `${target.url}/`);
+    const env = opts.env || process.env;
+    const purpose = 'remote control HTTP event stream';
+    const traceEnabled = isTraceNetEnabled({ env });
+    if (isOfflineMode({ env })) {
+      if (traceEnabled) {
+        emitNetworkTrace({ method: 'GET', url: fullUrl, purpose, blocked: true });
+      }
+      reject(makeOfflineError(purpose));
+      return;
+    }
+    if (traceEnabled) {
+      emitNetworkTrace({ method: 'GET', url: fullUrl, purpose });
+    }
     const mod = fullUrl.protocol === 'https:' ? https : http;
     const req = mod.request(
       fullUrl,

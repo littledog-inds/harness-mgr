@@ -448,6 +448,38 @@ export function getSettingsRows(sm, currentThemeName) {
       ? `${formatNetworkTimeout(effectiveTimeout)} (${timeoutSource})`
       : `${formatNetworkTimeout(effectiveTimeout)} (${timeoutSource}; saved: ${formatNetworkTimeout(savedTimeout)})`;
 
+  const savedOffline = Boolean(cfg.offlineMode);
+  const hasOfflineOverride = typeof ov.offlineMode === 'boolean';
+  const offlineSource =
+    typeof ov.offlineModeSource === 'string' && ov.offlineModeSource.trim()
+      ? ov.offlineModeSource.trim()
+      : 'session override';
+  const offlineLocked = hasOfflineOverride ? ov.offlineModeLocked !== false : false;
+  const effectiveOffline = hasOfflineOverride ? ov.offlineMode : savedOffline;
+  const offlineDisplay = !hasOfflineOverride
+    ? savedOffline
+      ? 'ON'
+      : 'OFF'
+    : effectiveOffline === savedOffline
+      ? `${effectiveOffline ? 'ON' : 'OFF'} (${offlineSource})`
+      : `${effectiveOffline ? 'ON' : 'OFF'} (${offlineSource}; saved: ${savedOffline ? 'ON' : 'OFF'})`;
+
+  const savedGithubToken = cfg.useGithubToken !== false;
+  const hasGithubTokenOverride = typeof ov.useGithubToken === 'boolean';
+  const githubTokenSource =
+    typeof ov.useGithubTokenSource === 'string' && ov.useGithubTokenSource.trim()
+      ? ov.useGithubTokenSource.trim()
+      : 'session override';
+  const githubTokenLocked = hasGithubTokenOverride ? ov.useGithubTokenLocked !== false : false;
+  const effectiveGithubToken = hasGithubTokenOverride ? ov.useGithubToken : savedGithubToken;
+  const githubTokenDisplay = !hasGithubTokenOverride
+    ? savedGithubToken
+      ? 'ON'
+      : 'OFF'
+    : effectiveGithubToken === savedGithubToken
+      ? `${effectiveGithubToken ? 'ON' : 'OFF'} (${githubTokenSource})`
+      : `${effectiveGithubToken ? 'ON' : 'OFF'} (${githubTokenSource}; saved: ${savedGithubToken ? 'ON' : 'OFF'})`;
+
   return [
     // ── View & Chrome ──
     {
@@ -882,6 +914,46 @@ export function getSettingsRows(sm, currentThemeName) {
         : 'Default outbound network timeout: Auto (per-op), 5s, 10s, 15s, 30s, 60s, or 120s (below --timeout & HM_TIMEOUT).',
     },
     {
+      key: 'offlineMode',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Offline Mode',
+      value: savedOffline,
+      effectiveValue: effectiveOffline,
+      displayValue: offlineDisplay,
+      defaultValue: DEFAULT_CONFIG.offlineMode,
+      resetPatch: { offlineMode: DEFAULT_CONFIG.offlineMode },
+      modified: savedOffline !== Boolean(DEFAULT_CONFIG.offlineMode),
+      isSessionOverride: hasOfflineOverride,
+      overrideSource: hasOfflineOverride ? offlineSource : null,
+      overrideLocked: offlineLocked,
+      keywords: ['offline', 'network', 'privacy', 'airgap', 'kill-switch', 'socket', 'http'],
+      hint: hasOfflineOverride
+        ? `Overridden for this session by ${offlineSource} (saved default: ${savedOffline ? 'ON' : 'OFF'}). Toggling updates saved config.`
+        : 'Block all outbound HTTP(S) network requests (overridden by --offline and HM_OFFLINE=0|1).',
+    },
+    {
+      key: 'useGithubToken',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Use Shell GitHub Token',
+      value: savedGithubToken,
+      effectiveValue: effectiveGithubToken,
+      displayValue: githubTokenDisplay,
+      defaultValue: DEFAULT_CONFIG.useGithubToken,
+      resetPatch: { useGithubToken: DEFAULT_CONFIG.useGithubToken },
+      modified: savedGithubToken !== Boolean(DEFAULT_CONFIG.useGithubToken),
+      isSessionOverride: hasGithubTokenOverride,
+      overrideSource: hasGithubTokenOverride ? githubTokenSource : null,
+      overrideLocked: githubTokenLocked,
+      keywords: ['github', 'token', 'gh_token', 'github_token', 'auth', 'privacy', 'rate-limit', 'api'],
+      hint: hasGithubTokenOverride
+        ? `Overridden for this session by ${githubTokenSource} (saved default: ${savedGithubToken ? 'ON' : 'OFF'}). Toggling updates saved config.`
+        : 'Attach ambient GITHUB_TOKEN/GH_TOKEN strictly to api.github.com for higher rate limits (override with HM_NO_GITHUB_AUTH=1).',
+    },
+    {
       key: 'showWhatsNew',
       categoryId: 'advanced',
       section: 'Catalog & Advanced',
@@ -1002,7 +1074,9 @@ export function getSettingsRows(sm, currentThemeName) {
       kind: 'action',
       label: 'Environment GUID',
       value: cfg.environmentId || null,
-      displayValue: cfg.environmentId ? `${String(cfg.environmentId).slice(0, 8)}...` : 'Not set',
+      displayValue: cfg.environmentId
+        ? `${String(cfg.environmentId).slice(0, 8)}... (Enter: regenerate)`
+        : 'Not set (Enter: regenerate)',
       defaultValue: DEFAULT_CONFIG.environmentId,
       resetPatch: { environmentId: null },
       modified: Boolean(cfg.environmentId),
@@ -1064,6 +1138,20 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: overrideEntries.length > 0,
       keywords: ['override', 'overrides', 'update', 'commands', 'config', 'json', 'reveal'],
       hint: 'Press Enter or [o] to reveal config.json in your file manager to configure updateOverrides.',
+    },
+    {
+      key: 'clearLocalData',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'clear-local-data',
+      label: 'Clear Local Caches & Activity Log',
+      value: null,
+      displayValue: 'Clear now',
+      defaultValue: null,
+      resetPatch: null,
+      modified: false,
+      keywords: ['clear', 'wipe', 'cache', 'caches', 'activity', 'log', 'history', 'privacy', 'local', 'data'],
+      hint: 'Press Enter to confirm wiping local version/inventory/registry/WSL caches and activity.jsonl (keeps config.json & backups).',
     },
     {
       key: 'resetAll',
@@ -1365,6 +1453,8 @@ function formatMainValue(row, valMaxW, g) {
       const badge = count > 0 ? theme.accent2(row.displayValue) : theme.muted(row.displayValue);
       return `${badge} ${theme.muted(`${g.sep} [o] reveal`)}`;
     }
+    case 'clear-local-data':
+      return `${theme.warn(`${icons.warn} ${row.displayValue}`)}`;
     case 'reset':
       return `${theme.err(`${icons.warn} ${row.displayValue}`)} ${theme.muted('[R]')}`;
     default:
@@ -1444,7 +1534,11 @@ function formatControlRow(row, isSel, isItemsFocused, paneW, showCatTag, g, sear
       ? isSel && isItemsFocused
         ? (s) => c.bold(theme.err(s))
         : theme.err
-      : row.kind === 'locked'
+      : row.kind === 'clear-local-data'
+        ? isSel && isItemsFocused
+          ? (s) => c.bold(theme.warn(s))
+          : theme.warn
+        : row.kind === 'locked'
         ? theme.muted
         : isSel && isItemsFocused
           ? (s) => c.bold(theme.text(s))
@@ -2103,6 +2197,89 @@ function buildConfirmResetView(sm, dims) {
   });
 }
 
+function buildConfirmClearDataView(sm, dims) {
+  const { boxW, innerW, maxBoxH, maxInnerH } = dims;
+  const g = getGlyphs();
+  const sel = sm.confirmSelected === 0 ? 0 : 1; // 0 = Clear, 1 = Cancel
+
+  const impactText =
+    'Deletes local caches (version-cache, inventory-cache, registry-cache, self-update-cache, wsl-cache) and activity.jsonl. Keeps config.json, custom themes, and backups.';
+
+  const content = [
+    '',
+    clipText(` ${theme.warn(c.bold(`${icons.warn} Clear local caches and activity log?`))}`, innerW),
+    '',
+  ];
+
+  for (const wrapped of wrapText(impactText, Math.max(12, innerW - 2)).slice(0, 3)) {
+    content.push(' ' + clipText(theme.subtle(wrapped), Math.max(1, innerW - 1)));
+  }
+
+  content.push('');
+  content.push(ruleLine(innerW));
+
+  const yesBtn =
+    sel === 0
+      ? theme.tabActive(` ${icons.pointer} [y] Clear Local Data `)
+      : ` ${theme.keyCap('y')} ${theme.warn('Clear Local Data')} `;
+  const noBtn =
+    sel === 1
+      ? theme.tabActive(` ${icons.pointer} [n] Cancel `)
+      : ` ${theme.keyCap('n')} ${theme.subtle('Cancel')} `;
+  const lead = ' ';
+  const gap = '   ';
+  const yesStartOff = visibleLength(lead);
+  const yesW = visibleLength(yesBtn);
+  const noStartOff = yesStartOff + yesW + visibleLength(gap);
+  const noW = visibleLength(noBtn);
+  const btnContentIdx = content.length;
+  content.push(clipText(`${lead}${yesBtn}${gap}${noBtn}`, innerW));
+  content.push(
+    clipText(
+      ` ${theme.keyCap(g.arrowsLR)} ${theme.subtle('choose')}   ${theme.keyCap('Enter')} ${theme.ok('confirm')}   ${theme.keyCap('Esc')} ${theme.subtle('back')}`,
+      innerW
+    )
+  );
+
+  let clipped = content;
+  let finalBtnIdx = btnContentIdx;
+  if (clipped.length > maxInnerH) {
+    clipped = [
+      content[1],
+      content[content.length - 3],
+      content[content.length - 2],
+      content[content.length - 1],
+    ].slice(0, maxInnerH);
+    finalBtnIdx = clipped.length >= 3 ? 2 : -1;
+  }
+
+  const confirmBtns =
+    finalBtnIdx >= 0 && finalBtnIdx < clipped.length
+      ? {
+          rowOffset: 1 + finalBtnIdx,
+          yesStart: 1 + yesStartOff,
+          yesEnd: Math.min(innerW, 1 + yesStartOff + yesW - 1),
+          noStart: 1 + noStartOff,
+          noEnd: Math.min(innerW, 1 + noStartOff + noW - 1),
+        }
+      : null;
+
+  return makeModalResult({
+    lines: renderBox({
+      title: c.bold(theme.warn(`Confirm ${g.sep} Clear Local Caches & Activity Log`)),
+      rightTitle: theme.muted('local data'),
+      width: boxW,
+      height: Math.min(maxBoxH, clipped.length + 2),
+      content: clipped,
+      focused: true,
+    }),
+    scrollStart: 0,
+    visibleCount: 0,
+    firstItemOffset: 0,
+    confirmBtns,
+  });
+}
+
 /** Left category rail width. Wide modals (#508) fit the longest label plus its modified dot. */
 export function settingsCategoryWidth(innerW) {
   if (innerW >= 80) return 28;
@@ -2110,7 +2287,7 @@ export function settingsCategoryWidth(innerW) {
 }
 
 /**
- * Pure renderer for the categorized [,] Preferences modal across all 5 modes.
+ * Pure renderer for the categorized [,] Preferences modal across all modes.
  * Strictly bounded to totalW x totalH, NO_COLOR-safe, and ASCII-safe.
  */
 export function buildSettingsModal(sm, totalW, totalH, currentThemeName) {
@@ -2127,6 +2304,8 @@ export function buildSettingsModal(sm, totalW, totalH, currentThemeName) {
       return buildIgnorePickerView(state, dims);
     case 'confirm-reset':
       return buildConfirmResetView(state, dims);
+    case 'confirm-clear-data':
+      return buildConfirmClearDataView(state, dims);
     case 'main':
     default:
       return buildMainView(state, dims, currentThemeName);
@@ -2577,6 +2756,50 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   return true;
 }
 
+function handleConfirmClearDataKey(sm, str, key, callbacks) {
+  if (typeof sm.confirmSelected !== 'number') sm.confirmSelected = 1;
+
+  if (isLeftKey(key) || isUpKey(key) || str === 'h' || str === 'k') {
+    sm.confirmSelected = 0;
+    return true;
+  }
+  if (isRightKey(key) || isDownKey(key) || str === 'l' || str === 'j') {
+    sm.confirmSelected = 1;
+    return true;
+  }
+  if (key?.name === 'tab' || str === '\t') {
+    sm.confirmSelected = sm.confirmSelected === 0 ? 1 : 0;
+    return true;
+  }
+
+  const confirmed =
+    str === 'y' || str === 'Y' || ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 0);
+  if (confirmed) {
+    sm.mode = 'main';
+    sm.confirmSelected = 1;
+    if (typeof callbacks?.onClearLocalData === 'function') {
+      callbacks.onClearLocalData();
+    } else {
+      callbacks?.onNotice?.('ok', 'Cleared local caches and activity log');
+    }
+    return true;
+  }
+
+  const cancelled =
+    str === 'n' ||
+    str === 'N' ||
+    str === 'q' ||
+    isEscapeKey(key, str) ||
+    ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 1);
+  if (cancelled) {
+    sm.mode = 'main';
+    sm.confirmSelected = 1;
+    return true;
+  }
+
+  return true;
+}
+
 function handleSearchModeKey(sm, str, key, opts = {}) {
   const rows = getVisibleSettingsRows(sm);
 
@@ -2947,6 +3170,9 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
   }
 
   if (row.kind === 'action') {
+    if (row.key === 'environmentId' && str === 'r') {
+      return resetSingleSetting(sm, row, callbacks);
+    }
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
       if (row.key === 'openWelcome') {
         callbacks?.onOpenWelcome?.();
@@ -2956,8 +3182,16 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
         const nextId = generateEnvironmentId();
         sm.configSnapshot = { ...sm.configSnapshot, environmentId: nextId };
         callbacks?.onSavePatch?.({ environmentId: nextId });
-        callbacks?.onNotice?.('ok', `Regenerated Environment GUID (${nextId.slice(0, 8)}...)`);
+        callbacks?.onNotice?.('ok', 'Regenerated Environment GUID');
       }
+    }
+    return true;
+  }
+
+  if (row.kind === 'clear-local-data') {
+    if (isEnterKey(key, str) || isSpaceKey(key, str)) {
+      sm.mode = 'confirm-clear-data';
+      sm.confirmSelected = 1;
     }
     return true;
   }
@@ -2991,6 +3225,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
  *   onOpenThemeSelector?: () => void,
  *   onOpenConfigFile?: () => void,
  *   onOpenWelcome?: () => void,
+ *   onClearLocalData?: () => void,
  *   onOpenAbout?: () => void,
  *   onResetAll?: () => void,
  *   onClose?: () => void,
@@ -3008,6 +3243,8 @@ export function handleSettingsModalKey(sm, str, key, callbacks = {}, opts = {}) 
       return handleIgnorePickerKey(sm, str, key, callbacks, opts);
     case 'confirm-reset':
       return handleConfirmResetKey(sm, str, key, callbacks);
+    case 'confirm-clear-data':
+      return handleConfirmClearDataKey(sm, str, key, callbacks);
     case 'main':
     default:
       return handleMainKey(sm, str, key, callbacks, opts);

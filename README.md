@@ -266,6 +266,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 | [CI and Releases](./docs/ci.md) | CI matrix, required checks, workflows, release pipeline, and troubleshooting |
 | [Contributing](./CONTRIBUTING.md) | Local development, lint, typecheck, tests, and PR workflow |
 | [Security](./SECURITY.md) | Vulnerability reporting and security scope |
+| [Privacy](./PRIVACY.md) | Zero-telemetry guarantees, outbound hosts, `--offline` / `--trace-net`, local files read/written, and wipe controls |
 | [Trust & Code Index](./docs/trust-index.md) | CI-verified map of security-boundary entrypoints across `bin/` and `src/` |
 
 ## Development

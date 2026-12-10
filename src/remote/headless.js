@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } from './protocol.js';
+import { getCliOfflineMode } from '../net.js';
 import { assertRemoteControlEnabled, scrubRemoteEnv } from './policy.js';
 
 // Nobody is watching a headless session, so it does not live forever.
@@ -140,6 +141,7 @@ export function buildSpawnArgs(opts = {}) {
   if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
   if (opts.ttlMs) args.push('--remote-ttl', `${Math.ceil(opts.ttlMs / 1000)}s`);
   if (opts.skipInitialRefresh) args.push('--skip-refresh');
+  if (opts.offline || getCliOfflineMode() === true) args.push('--offline');
   if (opts.viewModeOverride === 'full') args.push('--full');
   if (opts.viewModeOverride === 'simple') args.push('--simple');
   if (opts.iconOverride === 'ascii') args.push('--ascii');

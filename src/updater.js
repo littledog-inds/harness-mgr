@@ -2496,13 +2496,25 @@ function attachHarnessAllowScriptsFallback(res, action, harness) {
   return remediation ? { ...res, allowScriptsRemediation: remediation } : res;
 }
 
+async function checkOfflinePackageAction(label, onLine, opts = {}) {
+  const { isOfflineMode } = await import('./net.js');
+  if (!isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) return null;
+  const msg = 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); package-manager actions are disabled.';
+  if (typeof onLine === 'function') {
+    onLine(`[${label || 'harness'}] ${msg}`, true);
+  }
+  return { ok: false, offline: true, skipped: true, code: 1, error: msg };
+}
+
 /**
  * Update or repair an installed host harness.
  *
  * @feature subprocess
- * @boundary Executes a harness's configured host update command via runStreamingCommand.
+ * @boundary Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active).
  */
 export async function updateHostHarness(harness, onLine, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
+  if (offlineRes) return offlineRes;
   const action = harness.updateAction;
   if (!action || !action.cmd) {
     onLine(`[${harness.name}] ${action?.label || 'No automated update command available.'}`, false);
@@ -2520,9 +2532,11 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
  * Install a popular harness from the Discover catalog.
  *
  * @feature subprocess
- * @boundary Executes an allowlisted Discover catalog install command via runStreamingCommand.
+ * @boundary Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active).
  */
 export async function installDiscoverHarness(harness, onLine, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
+  if (offlineRes) return offlineRes;
   const inst = harness.defaultInstall;
   if (!inst || !inst.cmd) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
@@ -2542,9 +2556,15 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
  *
  * @feature subprocess
  * @feature wsl-probe
- * @boundary Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping.
+ * @boundary Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active).
  */
 export async function updateWslHarness(wslHarness, onLine, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(
+    wslHarness?.distro ? `WSL:${wslHarness.distro}` : wslHarness?.name,
+    onLine,
+    opts
+  );
+  if (offlineRes) return offlineRes;
   const cmdStr = wslHarness.updateLabel;
   if (!cmdStr) {
     onLine(`[WSL:${wslHarness.distro}] No update command configured for ${wslHarness.name}.`, false);
@@ -2564,6 +2584,8 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
  * @param {Record<string, any>} [opts]
  */
 export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
+  if (offlineRes) return offlineRes;
   const action = harness.repairAction || (harness.updateAction?.isRepair ? harness.updateAction : null);
   if (!action || !action.cmd) {
     onLine(`[${harness.name}] No automated repair command configured.`, true);
@@ -2605,6 +2627,8 @@ export async function repairHostHarness(harness, onLine = () => {}, opts = {}) {
  * @param {Record<string, any>} [opts]
  */
 export async function runNativeDoctor(harness, onLine = () => {}, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(harness?.name || 'doctor', onLine, opts);
+  if (offlineRes) return offlineRes;
   const doc = harness.doctorAction;
   if (!doc || !doc.cmd) {
     onLine(`[${harness.name}] No native doctor command configured.`, false);
@@ -2621,6 +2645,8 @@ export async function runNativeDoctor(harness, onLine = () => {}, opts = {}) {
  * @param {Record<string, any>} [opts]
  */
 export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
+  const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
+  if (offlineRes) return offlineRes;
   const act = harness?.fixArchAction;
   if (!act || !act.cmd) {
     onLine(`[${harness?.name || 'harness'}] ${act?.note || act?.label || 'No automated architecture fix available.'}`, false);
@@ -2707,6 +2733,8 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
   }
 
   if (removeAction.type === 'npm-global') {
+    const offlineRes = await checkOfflinePackageAction(removeAction.pkg || 'npm', onLine, opts);
+    if (offlineRes) return offlineRes;
     const npmArgs = ['uninstall', '-g'];
     if (removeAction.prefix) npmArgs.push('--prefix', removeAction.prefix);
     npmArgs.push(removeAction.pkg);
@@ -2714,6 +2742,8 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
   }
 
   if (removeAction.type === 'npm-local') {
+    const offlineRes = await checkOfflinePackageAction(removeAction.pkg || 'npm', onLine, opts);
+    if (offlineRes) return offlineRes;
     if (!removeAction.pkg || !removeAction.dir) {
       onLine('Cannot safely uninstall local npm copy: missing package name or directory.', true);
       return { ok: false, code: 1 };
@@ -2730,6 +2760,8 @@ export async function removeInstallAction(removeAction, onLine = () => {}, opts 
     const hasGit = fs.existsSync(path.join(removeAction.dir, '.git'));
     if (!removeAction.verifiedWrapper || hasGit) {
       if (removeAction.pkg) {
+        const offlineRes = await checkOfflinePackageAction(removeAction.pkg || 'npm', onLine, opts);
+        if (offlineRes) return { ...offlineRes, deletedDir: false };
         onLine(`Detected project directory (${removeAction.dir}) — running safe \`npm uninstall ${removeAction.pkg}\` instead of deleting directory.`, false);
         const uninstallRes = await runStreamingCommand('npm', ['uninstall', removeAction.pkg], {
           cwd: removeAction.dir,

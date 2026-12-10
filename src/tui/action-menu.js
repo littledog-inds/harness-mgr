@@ -728,8 +728,9 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Open homepage',
           hint: item.homepage,
           run: () => {
-            openExternalTarget(item.homepage);
-            setNotice('info', `Opened ${item.homepage}`);
+            if (openExternalTarget(item.homepage) !== false) {
+              setNotice('info', `Opened ${item.homepage}`);
+            }
             render();
           },
         });
@@ -963,8 +964,9 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Open homepage in browser',
           hint: item.homepage,
           run: () => {
-            openExternalTarget(item.homepage);
-            state.statusMessage = `Opened ${item.homepage}`;
+            if (openExternalTarget(item.homepage) !== false) {
+              state.statusMessage = `Opened ${item.homepage}`;
+            }
             render();
           },
         });

@@ -27,6 +27,14 @@ import {
 } from '../ansi.js';
 import { terminateChildProcess } from '../subprocess.js';
 import { getConfigSubactions } from '../config.js';
+import {
+  setConfigNetworkTimeoutMs,
+  setCliOfflineMode,
+  setConfigOfflineMode,
+  setConfigUseGithubToken,
+  setCliTraceNet,
+  setNetworkDebugLogger,
+} from '../net.js';
 import { createActivityTracker } from '../activity-log.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
@@ -142,6 +150,8 @@ export const GLOBAL_FLAGS = [
   '--no-input',
   '--debug',
   '--timeout',
+  '--offline',
+  '--trace-net',
 ];
 
 export const GLOBAL_FLAG_SET = new Set(GLOBAL_FLAGS);
@@ -169,6 +179,8 @@ export const FLAG_DESCRIPTIONS = {
   '--no-input': 'Disable interactive prompts and TUI; fail fast if confirmation is required',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
   '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)',
+  '--offline': 'Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)',
+  '--trace-net': 'Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set HM_DEBUG_NET=1)',
   '--json': 'Output machine-readable JSON to stdout',
   '--plain': 'Output stable, uncolored, non-truncating tab-separated records (1 record per line) for shell pipelines',
   '--fresh': 'Bypass local caches and fetch live data',
@@ -559,7 +571,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force'],
     subactions: getConfigSubactions(),
     examples: [
@@ -1411,6 +1423,23 @@ export function validateStartupOptions(parsed) {
   return null;
 }
 
+/**
+ * Apply CLI and config-level network policies (`networkTimeout`, `--offline`/`offlineMode`,
+ * `--trace-net`, `useGithubToken`, and `--debug` network logger) once at CLI startup.
+ *
+ * @param {ReturnType<typeof parseCliArgs>} parsed
+ * @param {Record<string, any>} config
+ * @param {{ debugEnabled?: boolean, debugLog?: ((msg: string, details?: unknown) => void) | null }} [opts]
+ */
+export function applyNetworkStartupPolicy(parsed, config, { debugEnabled = false, debugLog = null } = {}) {
+  setConfigNetworkTimeoutMs(config?.networkTimeout ?? null);
+  setCliOfflineMode(parsed?.flags?.has('--offline') ? true : null);
+  setConfigOfflineMode(config?.offlineMode === true);
+  setConfigUseGithubToken(config?.useGithubToken !== false);
+  setCliTraceNet(Boolean(parsed?.flags?.has('--trace-net')));
+  setNetworkDebugLogger(debugEnabled && typeof debugLog === 'function' ? debugLog : null);
+}
+
 export function createDebugLogger(enabled) {
   return function debugLog(message, details = null) {
     if (!enabled) return;
@@ -1472,6 +1501,8 @@ export function createCliContext(
     plainMode,
     quietMode,
     debugMode: Boolean(debugEnabled),
+    offlineMode: parsed.flags.has('--offline'),
+    traceNet: parsed.flags.has('--trace-net'),
     noPager: parsed.flags.has('--no-pager') || ciMode || plainMode || quietMode,
     noInput: parsed.flags.has('--no-input') || ciMode,
     dryRun: parsed.flags.has('--dry-run') || parsed.flags.has('-n'),
@@ -3499,6 +3530,9 @@ ${c.bold('Environment:')}
   TERM=dumb                     Disable ANSI colors and fall back from interactive TUI to plain \`hm status\` output
   DEBUG                         Standard debug filter (\`1\`, \`*\`, \`hm\`, \`hm:*\`, \`harness-mgr\`, with \`-hm\` negation)
   HM_DEBUG=1                    Emit timestamped diagnostic details to stderr
+  HM_OFFLINE=1                  Block all outbound HTTP(S) network requests (overrides \`hm config offline\`; overridden by \`--offline\`)
+  HM_DEBUG_NET=1                Print every redacted outbound HTTP(S) request URL and purpose to stderr (same as \`--trace-net\`)
+  HM_NO_GITHUB_AUTH=1           Do not attach ambient \`GITHUB_TOKEN\`/\`GH_TOKEN\` to \`api.github.com\` requests
   HM_TIMEOUT=<duration>         Default network timeout (e.g. \`10s\`, \`5000ms\`, \`2m\`; overridden by \`--timeout\`)
   HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY  Standard corporate HTTP(S) proxy & bypass rules
   PAGER                         Override TTY pager for long outputs (default: \`less -FIRX\` on POSIX; set \`PAGER=""\` to disable)

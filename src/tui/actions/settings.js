@@ -7,6 +7,7 @@ import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
 import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../config.js';
+import { clearLocalCachesAndActivityLog, formatClearLocalDataNotice } from '../../local-data.js';
 import {
   TAB_FILTERS,
   TAB_BY_ID,
@@ -39,8 +40,11 @@ export function createSettingsActions(ctx) {
     applyNoColorMode,
     applyOscProgressMode,
     applyNetworkTimeoutConfig,
+    applyOfflineModeConfig,
+    applyUseGithubTokenConfig,
     resetFrameBuffer,
     triggerExit,
+    invalidateInventory,
     setNotice,
     persistConfig,
     replacePersistedConfig,
@@ -49,6 +53,9 @@ export function createSettingsActions(ctx) {
     render,
     refreshAll,
     refreshDiscoverCatalog,
+    rebuildDiscoverCatalog,
+    invalidateCatalogTracker,
+    cancelActiveRefreshes,
     onOpenSettingsModal,
   } = core;
 
@@ -114,6 +121,8 @@ export function createSettingsActions(ctx) {
     applyNoColorMode?.(freshConfig.noColor === true);
     applyOscProgressMode?.(freshConfig.oscProgress !== false);
     applyNetworkTimeoutConfig?.(freshConfig.networkTimeout ?? null);
+    applyOfflineModeConfig?.(freshConfig.offlineMode === true);
+    applyUseGithubTokenConfig?.(freshConfig.useGithubToken !== false);
     applyConfigState(freshConfig);
     resetFrameBuffer?.();
     state.settingsModal = createSettingsModalState(freshConfig, state.harnesses, {
@@ -473,6 +482,8 @@ export function createSettingsActions(ctx) {
             applyNoColorMode?.(reloaded.noColor === true);
             applyOscProgressMode?.(reloaded.oscProgress !== false);
             applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+            applyOfflineModeConfig?.(reloaded.offlineMode === true);
+            applyUseGithubTokenConfig?.(reloaded.useGithubToken !== false);
             resetFrameBuffer?.();
           }
           return;
@@ -517,6 +528,26 @@ export function createSettingsActions(ctx) {
             customNoticeOverride = {
               level: 'info',
               text: `Network Timeout: ${formatNetworkTimeout(nextTimeout)} (saved; overridden this session by ${timeoutOv.source}=${formatNetworkTimeout(timeoutOv.ms)})`,
+            };
+          }
+        }
+        if ('offlineMode' in patch) {
+          const nextOffline = patch.offlineMode === true;
+          const offlineOv = applyOfflineModeConfig?.(nextOffline);
+          if (offlineOv?.locked) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Offline Mode: ${nextOffline ? 'ON' : 'OFF'} (saved; overridden this session by ${offlineOv.source})`,
+            };
+          }
+        }
+        if ('useGithubToken' in patch) {
+          const nextUseGh = patch.useGithubToken !== false;
+          const ghOv = applyUseGithubTokenConfig?.(nextUseGh);
+          if (ghOv?.locked) {
+            customNoticeOverride = {
+              level: 'info',
+              text: `Use Shell GitHub Token: ${nextUseGh ? 'ON' : 'OFF'} (saved; overridden this session by ${ghOv.source})`,
             };
           }
         }
@@ -606,6 +637,8 @@ export function createSettingsActions(ctx) {
               applyNoColorMode?.(reloaded.noColor === true);
               applyOscProgressMode?.(reloaded.oscProgress !== false);
               applyNetworkTimeoutConfig?.(reloaded.networkTimeout ?? null);
+              applyOfflineModeConfig?.(reloaded.offlineMode === true);
+              applyUseGithubTokenConfig?.(reloaded.useGithubToken !== false);
               resetFrameBuffer?.();
             }
             if (emitNotice) render();
@@ -626,6 +659,8 @@ export function createSettingsActions(ctx) {
           applyNoColorMode?.(Boolean(DEFAULT_CONFIG.noColor));
           applyOscProgressMode?.(DEFAULT_CONFIG.oscProgress !== false);
           applyNetworkTimeoutConfig?.(DEFAULT_CONFIG.networkTimeout ?? null);
+          applyOfflineModeConfig?.(Boolean(DEFAULT_CONFIG.offlineMode));
+          applyUseGithubTokenConfig?.(DEFAULT_CONFIG.useGithubToken !== false);
           resetFrameBuffer?.();
           const nextIcon = resolveEffectiveIconWithOverrides(DEFAULT_CONFIG.icons, { ignoreOverrides: true });
           setIconMode(nextIcon.mode);
@@ -686,6 +721,24 @@ export function createSettingsActions(ctx) {
       },
       onOpenWelcome: () => {
         openWelcomeModal('manual');
+      },
+      onClearLocalData: () => {
+        const res = clearLocalCachesAndActivityLog();
+        if (res.ok || res.removed.length > 0) {
+          cancelActiveRefreshes?.();
+          invalidateCatalogTracker?.();
+          state.latestRemoteRegistry = null;
+          if (state.wslScans instanceof Map) {
+            const removedWslCache = res.removed.some((p) => path.basename(p) === 'wsl-cache.json');
+            if (res.ok || removedWslCache) {
+              state.wslScans.clear();
+            }
+          }
+          invalidateInventory?.(undefined, { memoryOnly: true });
+          rebuildDiscoverCatalog?.();
+        }
+        const notice = formatClearLocalDataNotice(res);
+        setNotice(notice.level, notice.text);
       },
       onOpenAbout: () => {
         actions.openAboutModal();

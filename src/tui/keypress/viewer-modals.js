@@ -217,8 +217,9 @@ export async function handleTextModalKeypress(ctx, str, key) {
     return true;
   }
   if (str === 'o' && tm.url) {
-    openExternalTarget(tm.url);
-    state.statusMessage = `Opened ${tm.url}`;
+    if (openExternalTarget(tm.url) !== false) {
+      state.statusMessage = `Opened ${tm.url}`;
+    }
     render();
     return true;
   }

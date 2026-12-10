@@ -111,8 +111,9 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     return true;
   }
   if (str === 'o' && item?.homepage) {
-    openExternalTarget(item.homepage);
-    setNotice('info', `Opened ${item.homepage}`);
+    if (openExternalTarget(item.homepage) !== false) {
+      setNotice('info', `Opened ${item.homepage}`);
+    }
     render();
     return true;
   }

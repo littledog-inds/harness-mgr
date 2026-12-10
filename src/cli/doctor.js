@@ -2662,6 +2662,9 @@ export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = [
   if (!activeCopy.path || !fs.existsSync(activeCopy.path)) {
     return 'active executable path does not exist on disk';
   }
+  if (target.needsLiveProbe === true) {
+    return 'active executable health was not verified by a live probe (re-run online without --offline)';
+  }
   if (
     target.probeFailed === true ||
     target.probeTimedOut === true ||

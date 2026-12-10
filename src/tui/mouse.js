@@ -144,7 +144,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         return;
       }
       if (isLeftClick) {
-        if (sm.mode === 'confirm-reset') {
+        if (sm.mode === 'confirm-reset' || sm.mode === 'confirm-clear-data') {
           const cb = runtime.lastHitMap.settingsConfirmBtns;
           if (cb && row === cb.row) {
             if (col >= cb.yesStart && col <= cb.yesEnd) {

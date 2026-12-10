@@ -6,6 +6,7 @@ import path from 'node:path';
 import { c, cErr, asciiVerbatim } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
+import { isOfflineMode } from '../net.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
 import { collectDiagnosticBundle, resolveDiagnosticScope } from '../diagnostics.js';
 import {
@@ -273,6 +274,13 @@ export async function runBugReportCli(ctx, opts = {}) {
 
   // Handle explicit `--gh` submission (with TTY confirmation unless `--yes`)
   if (submitViaGh) {
+    if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+      throw new CliError('Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode).', {
+        exitCode: 1,
+        code: 'OFFLINE_MODE',
+        hint: 'Default Markdown preview and `--save <path>` still work offline; disable offline mode to submit via `gh`.',
+      });
+    }
     const isInteractiveFn =
       typeof opts.canPromptInteractively === 'function'
         ? opts.canPromptInteractively
@@ -509,6 +517,13 @@ export async function runBugReportCli(ctx, opts = {}) {
 
   // Handle explicit `--open` browser launch
   if (openInBrowser) {
+    if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+      throw new CliError('Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode).', {
+        exitCode: 1,
+        code: 'OFFLINE_MODE',
+        hint: 'Default Markdown preview and `--save <path>` still work offline; disable offline mode to open a browser URL.',
+      });
+    }
     const openRes = await openBugReportInBrowser(draft, {
       bugReportEnabled: true,
       signal,

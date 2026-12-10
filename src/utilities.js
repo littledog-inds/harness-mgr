@@ -4,7 +4,13 @@ import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isWslInteropDir } from './inventory-cache.js';
-import { getWinPathExts, isExecutableFile as isStandardExecutableFile } from './fs-safe.js';
+import {
+  getWinPathExts,
+  hasCacheWipeOccurred,
+  isExecutableFile as isStandardExecutableFile,
+  readCacheWipeMarker,
+  withCacheWipeLock,
+} from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
@@ -21,9 +27,11 @@ import {
   compareSemver,
   getBinaryVersionSignature,
   getCachedBinaryVersion,
+  getVersionCachePath,
   readVersionCache,
   recordBinaryVersionCache,
 } from './versions.js';
+import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -1197,9 +1205,27 @@ function extractUtilityProbeVersion(text, activePath) {
   return extractSemver(text);
 }
 
+function buildOfflineSafeProbeEnv(env) {
+  return {
+    ...(env && typeof env === 'object' ? env : process.env),
+    // Prevent read-only `--version` / `go version` / `cargo --version` probes from triggering automatic toolchain downloads.
+    GOTOOLCHAIN: 'local',
+    RUSTUP_AUTO_INSTALL: '0',
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    COREPACK_ENABLE_AUTO_PIN: '0',
+    MISE_AUTO_INSTALL: '0',
+    ASDF_AUTO_INSTALL: '0',
+    UV_OFFLINE: '1',
+    PIP_NO_INDEX: '1',
+    NPM_CONFIG_OFFLINE: 'true',
+    PNPM_CONFIG_OFFLINE: 'true',
+  };
+}
+
 function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_MS, env = process.env, spawnSyncFn = spawnSync } = {}) {
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : DEFAULT_VERSION_TIMEOUT_MS;
-  const spec = resolveUtilityProbeInvocation(activePath, { env, versionArgs: getUtilityVersionArgs(activePath) });
+  const probeEnv = buildOfflineSafeProbeEnv(env);
+  const spec = resolveUtilityProbeInvocation(activePath, { env: probeEnv, versionArgs: getUtilityVersionArgs(activePath) });
   if (!spec) return null;
 
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
@@ -1207,7 +1233,7 @@ function probeUtilityVersion(activePath, { timeoutMs = DEFAULT_VERSION_TIMEOUT_M
     cwd: os.tmpdir(),
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxBuffer: MAX_PROBE_BUFFER_BYTES,
-    env,
+    env: probeEnv,
     spawnSync: spawnSyncFn,
   });
   if (!res.ok) return null;
@@ -2375,6 +2401,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const onlyInstalled = Boolean(opts.onlyInstalled);
   const spawnSyncFn = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
+  const startWipeMarker = readCacheWipeMarker(versionCacheDir);
   const useVersionCache =
     opts.useVersionCache !== undefined
       ? Boolean(opts.useVersionCache)
@@ -2460,7 +2488,13 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
           const cachedVer = sig && versionCache ? getCachedBinaryVersion(sig, versionCache) : null;
           if (cachedVer) {
             version = cachedVer;
-          } else {
+          } else if (
+            !isOfflineMode({
+              env: opts.env || process.env,
+              offline: opts.offline,
+              configOffline: opts.configOffline,
+            })
+          ) {
             version = probeUtilityVersion(activePath, { timeoutMs: versionTimeoutMs, env: safeProbeEnv, spawnSyncFn });
             if (version && sig && useVersionCache && !opts.skipCacheWrite) {
               newBinaryCacheEntries.push({ ...sig, version });
@@ -2535,7 +2569,10 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   }
 
   if (newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
-    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    withCacheWipeLock(versionCacheDir, () => {
+      if (hasCacheWipeOccurred(versionCacheDir, startWipeMarker)) return;
+      recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    });
   }
 
   return results;
@@ -2610,8 +2647,9 @@ async function probeUtilityVersionAsync(
   const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
   if (fastPkgVer) return fastPkgVer;
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
+  const probeEnv = buildOfflineSafeProbeEnv(env);
   const spec = resolveUtilityProbeInvocation(activePath, {
-    env,
+    env: probeEnv,
     versionArgs: getUtilityVersionArgs(activePath, versionArgs && versionArgs[0] !== '--version' ? versionArgs : null),
   });
   if (!spec) return null;
@@ -2622,7 +2660,7 @@ async function probeUtilityVersionAsync(
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxCombinedBytes: MAX_PROBE_BUFFER_BYTES,
     unrefTimer: true,
-    env,
+    env: probeEnv,
     signal,
     spawn: spawnFn,
   });
@@ -2645,6 +2683,7 @@ export function getInstalledUtilities(opts = {}) {
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
   if (hostUtilityScanDisabledByEnv(opts)) return [];
+  const startWipeGen = getLocalCacheWipeGeneration();
   const probeVersions = opts.probeVersions !== false;
   const signal = opts.signal || null;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
@@ -2665,6 +2704,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
       : DEFAULT_PROBE_CONCURRENCY;
   const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
+  const startWipeMarker = readCacheWipeMarker(versionCacheDir);
   const useVersionCache =
     opts.useVersionCache !== undefined
       ? Boolean(opts.useVersionCache)
@@ -2717,15 +2758,27 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
     jobs.push(job);
   }
-  // `cacheOnly`: never spawn a utility binary; versions without a manifest/cache hit stay null.
-  if (jobs.length === 0 || opts.cacheOnly === true) return list;
+  // `cacheOnly` or active offline mode: never spawn utility binaries (e.g. go/cargo/uvx shims);
+  // versions without a manifest or version-cache hit stay null.
+  if (
+    jobs.length === 0 ||
+    opts.cacheOnly === true ||
+    isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+  ) {
+    return list;
+  }
 
   const newBinaryCacheEntries = [];
   let nextIdx = 0;
   const workerCount = Math.min(concurrency, jobs.length);
   const runWorker = async () => {
     while (nextIdx < jobs.length) {
-      if (signal?.aborted) return;
+      if (
+        signal?.aborted ||
+        isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+      ) {
+        return;
+      }
       const job = jobs[nextIdx++];
       const ver = await probeUtilityVersionAsync(job.activePath, {
         timeoutMs: versionTimeoutMs,
@@ -2746,7 +2799,15 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
 
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
-    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    withCacheWipeLock(versionCacheDir, () => {
+      if (
+        getLocalCacheWipeGeneration() !== startWipeGen ||
+        hasCacheWipeOccurred(versionCacheDir, startWipeMarker)
+      ) {
+        return;
+      }
+      recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    });
   }
   return list;
 }
@@ -2859,6 +2920,9 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
         const u = adapterToUtil.get(adapter);
         if (!u) continue;
         u.latestVersion = adapter.latestVersion || null;
+        if (adapter.latestCheckStatus !== undefined) u.latestCheckStatus = adapter.latestCheckStatus;
+        if (adapter.latestCheckError !== undefined) u.latestCheckError = adapter.latestCheckError;
+        if (adapter.latestCheckFailed !== undefined) u.latestCheckFailed = adapter.latestCheckFailed;
         u.outdated = computeIsOutdated(u.version, u.latestVersion);
         u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
       }

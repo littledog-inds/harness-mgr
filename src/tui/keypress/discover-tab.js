@@ -102,8 +102,9 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
   }
   const item = getActiveItem('discover');
   if (str === 'o' && item?.homepage) {
-    openExternalTarget(item.homepage);
-    setNotice('info', `Opened ${item.homepage}`);
+    if (openExternalTarget(item.homepage) !== false) {
+      setNotice('info', `Opened ${item.homepage}`);
+    }
     render();
     return true;
   }
@@ -120,8 +121,9 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
     }
     if (!item.defaultInstall?.cmd) {
       if (item.homepage) {
-        openExternalTarget(item.homepage);
-        setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+        if (openExternalTarget(item.homepage) !== false) {
+          setNotice('info', `Opened download page for ${item.name} (${item.homepage})`);
+        }
       } else {
         setNotice('warn', `${item.name} requires manual installation`);
       }

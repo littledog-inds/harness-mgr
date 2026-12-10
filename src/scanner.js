@@ -6,7 +6,7 @@ import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isWslInteropDir, partitionWslPathDirs } from './inventory-cache.js';
-import { isExecutableFile } from './fs-safe.js';
+import { hasCacheWipeOccurred, isExecutableFile, readCacheWipeMarker, withCacheWipeLock } from './fs-safe.js';
 import { captureSubprocess } from './subprocess.js';
 import {
   buildSafeCmdBatchArgs,
@@ -15,11 +15,13 @@ import {
   resolveWindowsNpmNodeShim,
 } from './updater.js';
 import {
+  getVersionCachePath,
   readVersionCache,
   getCachedInstalledVersion,
   recordInstalledVersionCache,
   hydrateHarnessesFromVersionCache,
 } from './versions.js';
+import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -2334,7 +2336,7 @@ export function applyCachedProbeFallback(probe, cachedEntry, currentSig) {
 /**
  * Run the harness binary to get its live version and detect shims or broken installs.
  */
-async function probeBinaryVersion(hit, harness, meta, signal = null) {
+async function probeBinaryVersion(hit, harness, meta, signal = null, env = process.env) {
   if (signal?.aborted) {
     return { version: 'unknown', health: 'ok', healthNote: null, timedOut: false, aborted: true };
   }
@@ -2388,9 +2390,23 @@ async function probeBinaryVersion(hit, harness, meta, signal = null) {
     runArgs = ['--version'];
   }
 
+  const probeEnv = {
+    ...(env && typeof env === 'object' ? env : process.env),
+    GOTOOLCHAIN: 'local',
+    RUSTUP_AUTO_INSTALL: '0',
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    COREPACK_ENABLE_AUTO_PIN: '0',
+    MISE_AUTO_INSTALL: '0',
+    ASDF_AUTO_INSTALL: '0',
+    UV_OFFLINE: '1',
+    PIP_NO_INDEX: '1',
+    NPM_CONFIG_OFFLINE: 'true',
+    PNPM_CONFIG_OFFLINE: 'true',
+  };
   const res = await execCapture(runCmd, runArgs, {
     timeoutMs: harness.id === 'hermes' ? 9000 : 4500,
     windowsVerbatimArguments: useCmdBatch,
+    env: probeEnv,
     signal,
   });
   if (signal?.aborted || res?.aborted) {
@@ -3192,14 +3208,22 @@ function normalizeOnlyIds(raw) {
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
 export async function scanHostHarnesses(opts = {}) {
+  const startWipeGen = getLocalCacheWipeGeneration();
   const signal = opts?.signal || null;
   if (signal?.aborted) {
     return { harnesses: [], artifacts: [] };
   }
   const cacheDir = opts?.cacheDir ?? null;
   const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
+  const offlineSkipProbes = isOfflineMode({
+    env: opts?.env || process.env,
+    offline: opts?.offline,
+    configOffline: opts?.configOffline,
+  });
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
   const cacheOpts = cacheDir ? { cacheDir } : {};
+  const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
+  const startWipeMarker = readCacheWipeMarker(versionCacheDir);
   // Tiered refresh (#266): `onlyIds` narrows the scan to the listed harnesses (no other binary is probed, no
   // artifact sweep); `bypassVersionCache` drops the binary-signature version fallback so a probe is never masked.
   const onlyIds = normalizeOnlyIds(opts?.onlyIds);
@@ -3326,7 +3350,7 @@ export async function scanHostHarnesses(opts = {}) {
 
       let probe;
       if (allHits.length > 0) {
-        if (useCachedInstalledOnly) {
+        if (useCachedInstalledOnly || offlineSkipProbes) {
           if (meta.source === 'VS Code shim') {
             probe = {
               version: null,
@@ -3343,6 +3367,7 @@ export async function scanHostHarnesses(opts = {}) {
               healthNote: null,
               timedOut: false,
               fromVersionCache: false,
+              needsLiveProbe: true,
             };
           } else if (cachedEntry) {
             probe = {
@@ -3352,6 +3377,7 @@ export async function scanHostHarnesses(opts = {}) {
               timedOut: false,
               fromVersionCache: true,
               cachedCheckedAt: cachedEntry.checkedAt ?? null,
+              needsLiveProbe: true,
             };
           } else {
             probe = {
@@ -3366,7 +3392,7 @@ export async function scanHostHarnesses(opts = {}) {
         } else if (signal?.aborted) {
           return null;
         } else {
-          const liveProbe = await probeBinaryVersion(primaryHit, harness, meta, signal);
+          const liveProbe = await probeBinaryVersion(primaryHit, harness, meta, signal, opts.env || process.env);
           if (signal?.aborted) return null;
           probe = applyCachedProbeFallback(liveProbe, cachedEntry, binarySig);
         }
@@ -3546,8 +3572,19 @@ export async function scanHostHarnesses(opts = {}) {
 
   const harnesses = signal?.aborted ? [] : results.filter(Boolean);
 
-  if (!useCachedInstalledOnly && !skipCacheWrite && !signal?.aborted) {
-    recordInstalledVersionCache(harnesses, cacheOpts);
+  if (!useCachedInstalledOnly && !offlineSkipProbes && !skipCacheWrite && !signal?.aborted) {
+    const verifiedHarnesses = harnesses.filter((h) => h && !h.needsLiveProbe);
+    if (verifiedHarnesses.length > 0) {
+      withCacheWipeLock(versionCacheDir, () => {
+        if (
+          getLocalCacheWipeGeneration() !== startWipeGen ||
+          hasCacheWipeOccurred(versionCacheDir, startWipeMarker)
+        ) {
+          return;
+        }
+        recordInstalledVersionCache(verifiedHarnesses, { ...cacheOpts, skipUnverified: true });
+      });
+    }
   }
 
   const artifacts =
