@@ -174,6 +174,10 @@ export function findLeaks(plain, { canary, realHome, sandboxRoot }) {
   const leaks = [];
   if (canary && plain.includes(canary)) leaks.push({ id: 'secret-leak', detail: 'planted canary secret drawn by the TUI' });
   if (realHome && realHome.length > 1) {
+    // Windows paths ignore case and accept either separator.
+    const windows = /^[A-Za-z]:/.test(realHome);
+    const fold = (value) => (windows ? value.toLowerCase().replaceAll('/', '\\') : value);
+    [plain, realHome, sandboxRoot] = [fold(plain), fold(realHome), fold(sandboxRoot)];
     for (let at = plain.indexOf(realHome); at >= 0; at = plain.indexOf(realHome, at + 1)) {
       let n = 0;
       while (n < sandboxRoot.length && plain[at + n] === sandboxRoot[n]) n++;
@@ -184,4 +188,17 @@ export function findLeaks(plain, { canary, realHome, sandboxRoot }) {
     }
   }
   return leaks;
+}
+
+/**
+ * Check one paint exactly as the TUI drew it: nothing but colour codes may reach the terminal, and
+ * the geometry and leak invariants hold even for a frame that is replaced a moment later.
+ */
+export function checkPaint(frame, { cols, rows, ...secrets }) {
+  const withoutColor = String(frame).replace(/\x1b\[[0-9;:]*m/g, '');
+  const plain = stripAnsi(withoutColor);
+  // Home paths are judged by findLeaks, which knows the sandbox's own paths.
+  const violations = checkFrame({ text: plain, cols, rows }).filter((v) => v.id !== 'path-leak');
+  const escape = withoutColor.includes('\x1b') ? [{ id: 'ansi-leak', detail: 'non-colour escape sequence drawn by the TUI' }] : [];
+  return [...findLeaks(plain, secrets), ...escape, ...violations.filter((v) => !escape.length || v.id !== 'ansi-leak')];
 }

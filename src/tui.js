@@ -1607,6 +1607,8 @@ export async function runTui(opts = {}) {
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
+    // QA tooling sees every paint, including ones the next paint replaces at once (#444).
+    opts.onFrame?.(frame, cols, rows);
     lastHitMap = nextHitMap;
     const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
     const diffRes = buildFrameDiffPayload(prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
@@ -4108,7 +4110,6 @@ export async function runTui(opts = {}) {
     exit: triggerExit,
     exitAltScreen,
     getLastHitMap: () => lastHitMap,
-    getLastFrame: () => lastRenderedFrame,
     refreshAll,
     collectLiveDiagnostics,
     remoteServer,

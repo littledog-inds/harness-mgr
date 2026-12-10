@@ -12,7 +12,8 @@ import { writeFileAtomic } from '../src/fs-safe.js';
 import { renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { callRemote, resolveRemoteTarget, watchRemoteEvents } from '../src/remote/client.js';
 import { encodeKeySpec, parseViewportSize } from '../src/remote/protocol.js';
-import { computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
+import { readBoundedFile } from '../src/cli/remote.js';
+import { MAX_TAPE_BYTES, computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
 import { BASE_SIZE, MOUSE_ACTIONS, buildFuzzTape, checkFrame, generateActions, redactSnapshot, shrinkActions } from './lib/fuzz-remote-core.mjs';
 
 const TARGET = fileURLToPath(new URL('./lib/fuzz-remote-target.mjs', import.meta.url));
@@ -133,6 +134,13 @@ export async function startSandboxSession({ cols, rows } = BASE_SIZE) {
       exit = { code, signal };
       resolve();
     });
+    // A failed spawn emits only `error`; without a listener it would take the fuzzer down.
+    child.on('error', (err) => {
+      if (child.pid) return;
+      exit = { code: 1, signal: null };
+      stderr = err.message;
+      resolve();
+    });
   });
   const watcher = new AbortController();
   let socketPath = null;
@@ -155,9 +163,9 @@ export async function startSandboxSession({ cols, rows } = BASE_SIZE) {
         clearTimeout(timer);
         resolve();
       });
-      child.once('exit', (code) => {
+      exited.then(() => {
         clearTimeout(timer);
-        reject(new Error(`Sandbox TUI exited during startup (code ${code}): ${stderr.trim()}`));
+        reject(new Error(`Sandbox TUI exited during startup (code ${exit.code}): ${stderr.trim()}`));
       });
     });
     const target = resolveRemoteTarget({ pid: String(child.pid), sessionDir: path.join(root, 'cache', 'remote') });
@@ -165,24 +173,23 @@ export async function startSandboxSession({ cols, rows } = BASE_SIZE) {
     let watchedEvents = 0;
     Promise.resolve(watchRemoteEvents(target, () => watchedEvents++, { signal: watcher.signal })).catch(() => {});
 
-    let leakId = 0;
-    const askLeaks = () => {
-      const id = ++leakId;
+    let askId = 0;
+    const askPaint = async () => {
+      const id = ++askId;
       let onMessage;
       const reply = new Promise((resolve) => {
-        onMessage = (message) => message?.id === id && resolve(message.leaks);
+        onMessage = (message) => message?.id === id && resolve(message);
         child.on('message', onMessage);
-        child.send({ id });
+        child.send({ id }, (err) => err && resolve(null));
       });
-      return within(reply, RPC_TIMEOUT_MS).then((leaks) => {
-        child.off('message', onMessage);
-        if (!leaks) throw new Error('Sandbox TUI did not answer the leak check');
-        return leaks;
-      });
+      const answer = await within(reply, RPC_TIMEOUT_MS);
+      child.off('message', onMessage);
+      if (!answer) throw new Error('Sandbox TUI did not answer the paint check');
+      return answer.paint;
     };
 
     return {
-      leaks: askLeaks,
+      badPaint: askPaint,
       call: (method, params = {}) => callRemote(target, method, params, { timeoutMs: RPC_TIMEOUT_MS }),
       watchedEvents: () => watchedEvents,
       /** `null` while running. Waits up to `ms` for an exit that is already under way. */
@@ -253,8 +260,8 @@ async function inspectFrame(session) {
   const screen = await session.call('screen');
   const state = await session.call('state');
   const [violation] = checkFrame({ ...screen, state, forbidden: [CANARY] });
-  const [leak] = (await session.leaks?.()) ?? [];
-  return { violation: leak || violation || null, state };
+  const paint = await session.badPaint?.();
+  return { violation: paint || violation || null, state };
 }
 
 /**
@@ -265,8 +272,9 @@ export async function runActions(actions, { startSession = startSandboxSession }
   const result = { violation: null, step: 0, stepsRun: 0, watchedEvents: 0, finalStateHash: null, frame: null, inputs: [], recorded: null };
   const session = await startSession(BASE_SIZE);
   const send = async (method, params) => {
-    await session.call(method, params);
+    // Recorded before the call: the input that crashes the TUI belongs in the repro.
     result.inputs.push({ method, params });
+    await session.call(method, params);
     return inspectFrame(session);
   };
   try {
@@ -306,7 +314,10 @@ function writeArtifacts(outDir, seed, actions, run) {
   const ansi = run.frame?.ansi || '(no frame captured: the TUI was gone)';
   const save = (target, content) => writeFileAtomic(target, content, { mode: 0o600, tmpPrefix: '.hm-fuzz' });
   const { violation, inputs, recorded, frame } = run;
-  save(files.tape, `${JSON.stringify(buildFuzzTape({ seed, actions, violation, inputs, recorded, frame }), null, 2)}\n`);
+  const tape = buildFuzzTape({ seed, actions, violation, inputs, recorded, frame });
+  const pretty = JSON.stringify(tape, null, 2);
+  // Very long runs go out compact so `--replay` can still read them.
+  save(files.tape, `${Buffer.byteLength(pretty) < MAX_TAPE_BYTES ? pretty : JSON.stringify(tape)}\n`);
   save(files.ansi, `${ansi}\n`);
   save(files.svg, renderAnsiToSvg(ansi));
   return files;
@@ -327,14 +338,23 @@ export async function fuzz({ seed, actions, outDir = null, startSession = startS
 
   const { id } = run.violation;
   log(`Invariant "${id}" failed at step ${run.step}: ${run.violation.detail}. Shrinking…`);
+  const dir = outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-repro-'));
+  // Saved before shrinking, so a timeout or a sandbox that fails to start cannot lose the failure.
   let best = run;
-  const minimal = await shrinkActions(actions.slice(0, run.step), async (candidate) => {
-    const trial = await runActions(candidate, { startSession });
-    if (trial.violation?.id !== id) return false;
-    best = trial;
-    return true;
-  });
-  const files = writeArtifacts(outDir || fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-repro-')), seed, minimal, best);
+  let minimal = actions.slice(0, run.step);
+  let files = writeArtifacts(dir, seed, minimal, best);
+  try {
+    minimal = await shrinkActions(minimal, async (candidate) => {
+      const trial = await runActions(candidate, { startSession });
+      if (trial.violation?.id !== id) return false;
+      best = trial;
+      files = writeArtifacts(dir, seed, candidate, trial);
+      return true;
+    });
+  } catch (err) {
+    log(`Shrinking stopped early: ${redact(err?.message || String(err))}`);
+    minimal = parseTape(fs.readFileSync(files.tape, 'utf8')).fuzz.actions;
+  }
   return { ...report, violation: best.violation, failingStep: run.step, minimalSteps: minimal.length, files };
 }
 
@@ -349,7 +369,7 @@ function isValidAction(a) {
 
 /** Read a repro tape. It is untrusted input, and its seed names the artifact files. */
 export function loadReplayTape(file) {
-  const { fuzz: saved } = parseTape(fs.readFileSync(file, 'utf8'));
+  const { fuzz: saved } = parseTape(readBoundedFile(file, MAX_TAPE_BYTES));
   if (!Array.isArray(saved?.actions)) throw new Error('not a fuzzer tape');
   if (!(Number.isInteger(saved.seed) && saved.seed >= 0 && saved.seed <= 0xffffffff)) throw new Error('invalid seed');
   if (saved.actions.length > 100_000 || !saved.actions.every(isValidAction)) throw new Error('invalid action');

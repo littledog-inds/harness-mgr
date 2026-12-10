@@ -11,8 +11,7 @@ import path from 'node:path';
 import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
 import { groupMcpServers } from '../../src/ecosystem.js';
 import { DEFAULT_CONFIG } from '../../src/config.js';
-import { stripAnsi } from '../../src/ansi.js';
-import { findLeaks } from './fuzz-remote-core.mjs';
+import { checkPaint } from './fuzz-remote-core.mjs';
 
 const [cols, rows, root] = [Number(process.argv[2]), Number(process.argv[3]), process.argv[4]];
 const canary = process.env.HM_FUZZ_CANARY || '';
@@ -240,7 +239,14 @@ function blockHostAccess() {
 }
 
 const fixtures = buildFixtures();
-const ctl = await runHeadlessRemoteTui({
+// The first bad paint is kept until the fuzzer asks, however many good ones follow it.
+let badPaint = null;
+const onFrame = (frame, width, height) => {
+  const secrets = { canary, realHome: process.env.HM_FUZZ_REAL_HOME, sandboxRoot: root };
+  badPaint ||= checkPaint(frame, { cols: width, rows: height, ...secrets })[0] ?? null;
+};
+await runHeadlessRemoteTui({
+  onFrame,
   cols,
   rows,
   skipInitialRefresh: true,
@@ -252,8 +258,5 @@ const ctl = await runHeadlessRemoteTui({
 blockHostAccess();
 // The fuzzer died: never outlive it.
 process.on('disconnect', () => process.exit(0));
-process.on('message', ({ id }) => {
-  const leaks = findLeaks(stripAnsi(ctl.getLastFrame()), { canary, realHome: process.env.HM_FUZZ_REAL_HOME, sandboxRoot: root });
-  process.send({ id, leaks });
-});
+process.on('message', ({ id }) => process.send({ id, paint: badPaint }));
 process.send?.({ ready: true });

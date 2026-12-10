@@ -13,6 +13,7 @@ import {
   buildFuzzTape,
   redactSnapshot,
   findLeaks,
+  checkPaint,
 } from '../scripts/lib/fuzz-remote-core.mjs';
 import { parseFuzzArgs, runActions, fuzz, loadReplayTape } from '../scripts/fuzz-remote.mjs';
 import { parseTape } from '../src/remote/recorder.js';
@@ -138,6 +139,50 @@ test('findLeaks: real home and canary count; the sandbox own paths do not', () =
   assert.deepEqual(found(`${realHome}\\Temp\\hm-f… │`), []);
   assert.deepEqual(found(`${realHome}\\secrets.txt`), ['path-leak']);
   assert.deepEqual(found('API_KEY=CANARY'), ['secret-leak']);
+  assert.deepEqual(found(`${realHome.toLowerCase()}\\project`), ['path-leak']);
+  assert.deepEqual(found(`${realHome.replaceAll('\\', '/')}/project`), ['path-leak']);
+});
+
+test('checkPaint: only colour codes may reach the terminal', () => {
+  const found = (frame) => checkPaint(frame, { cols: 60, rows: 18, canary: 'CANARY', realHome: '', sandboxRoot: '' }).map((v) => v.id);
+  assert.deepEqual(found('\x1b[38;5;12mtitle\x1b[0m'), []);
+  assert.deepEqual(found('title\x1b[2J'), ['ansi-leak']);
+  assert.deepEqual(found('API_KEY=CANARY'), ['secret-leak']);
+  assert.deepEqual(found('x'.repeat(61)), ['line-overflow']);
+});
+
+test('runActions: the input that crashes the TUI is kept for the repro', async () => {
+  const base = await fakeSessions().startSession();
+  const res = await runActions([{ type: 'keys', keys: ['a'] }], {
+    startSession: async () => ({
+      ...base,
+      async call(method, params) {
+        if (method === 'key') throw new Error('socket closed');
+        return base.call(method, params);
+      },
+      exited: async () => ({ code: 1, stderr: 'boom' }),
+    }),
+  });
+  assert.deepEqual(res.inputs, [{ method: 'key', params: { key: 'a' } }]);
+});
+
+test('fuzz: keeps the original repro when a shrink trial cannot start', async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-test-'));
+  t.after(() => rmTemp(outDir));
+  const { startSession } = fakeSessions();
+  let starts = 0;
+  const actions = [{ type: 'resize', cols: 80, rows: 24 }, { type: 'keys', keys: ['x'] }];
+  const report = await fuzz({ seed: 1, actions, outDir, startSession: async () => (starts++ ? Promise.reject(new Error('no sandbox')) : startSession()) });
+  assert.equal(report.ok, false);
+  assert.deepEqual(loadReplayTape(report.files.tape).actions, actions);
+});
+
+test('loadReplayTape: rejects an oversized file', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-test-'));
+  t.after(() => rmTemp(dir));
+  const file = path.join(dir, 'big.json');
+  fs.writeFileSync(file, ' '.repeat(5 * 1024 * 1024));
+  assert.throws(() => loadReplayTape(file), /size limit/);
 });
 
 test('loadReplayTape: rejects a seed that could escape the output directory', (t) => {
@@ -334,4 +379,9 @@ test('geometry: an overlay ending well before the right edge leaves the panel in
 
 test('geometry: a missing corner beside a touching panel is still torn', () => {
   assert.ok(ids({ text: ['╭──╮╭──╮', '│  ││  │', '╰──╯ ──╯'].join('\n') }).includes('torn-border'));
+});
+
+test('geometry: an overlay corner in the panel right column does not close the panel', () => {
+  const frame = ['╭────────╮', '│ ╭──────│', '│ │ toast│', '│ │      │', '──╰──────╯', '         │', '╰────────╯'].join('\n');
+  assert.ok(ids({ text: frame }).includes('torn-border'));
 });
