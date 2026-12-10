@@ -242,11 +242,62 @@ jobs:
       - name: Run test suite with coverage
         run: npm run test:coverage
 
-  # The single required check. A skipped result passes only for test-node20-compat on pull_request.
+  # Runs on main only to validate Node 24 LTS ("Krypton") ahead of v3.0.0 (#300, #468).
+  test-node24-lts:
+    name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node-version: ['24']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Syntax-check all JS/MJS files
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+          import path from "node:path";
+          import { execFileSync } from "node:child_process";
+          const skip = new Set(["node_modules", ".git"]);
+          const files = [];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (skip.has(entry.name)) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) files.push(full);
+            }
+          }
+          walk(".");
+          files.sort();
+          if (files.length === 0) throw new Error("No JS/MJS files found");
+          for (const file of files) {
+            execFileSync(process.execPath, ["--check", file], { stdio: "inherit" });
+          }
+          console.log("Syntax OK (" + files.length + " files)");
+          '
+
+      - name: Run lint checks
+        run: npm run lint
+
+      - name: Run test suite with coverage
+        run: npm run test:coverage
+
+  # The single required check. A skipped result passes only for push-only compat/LTS jobs on pull_request.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [static-analysis, test, test-windows, test-node20-compat]
+    needs: [static-analysis, test, test-windows, test-node20-compat, test-node24-lts]
     runs-on: ubuntu-slim
 
     steps:
@@ -258,6 +309,7 @@ jobs:
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_TEST_WINDOWS: ${{ needs.test-windows.result }}
           RESULT_TEST_NODE20_COMPAT: ${{ needs.test-node20-compat.result }}
+          RESULT_TEST_NODE24_LTS: ${{ needs.test-node24-lts.result }}
         run: |
           set -euo pipefail
           failed=0
@@ -278,4 +330,5 @@ jobs:
           check test "${RESULT_TEST}" 0
           check test-windows "${RESULT_TEST_WINDOWS}" 0
           check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"
+          check test-node24-lts "${RESULT_TEST_NODE24_LTS}" "${compat_skip}"
           exit "${failed}"
