@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from '../settings.js';
 import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
+import { CHANGELOG_URL } from '../changelog.js';
 import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../config.js';
@@ -77,6 +78,13 @@ export function createSettingsActions(ctx) {
     return resolveIconMode(configIcons, activeIconOv, { env, stdout, ignoreEnv });
   }
 
+  function applyIconSetting(configIcons, options) {
+    const nextIcon = resolveEffectiveIconWithOverrides(configIcons, options);
+    setIconMode(nextIcon.mode);
+    state.iconInfo = nextIcon;
+    return nextIcon;
+  }
+
   function openSettingsModal() {
     onOpenSettingsModal?.();
     services.preloadAutoBackup?.();
@@ -107,9 +115,7 @@ export function createSettingsActions(ctx) {
       setTheme(freshConfig.theme);
     }
     if (!(state.sessionUiOverrides?.icons || state.sessionUiOverrides?.iconOverride)) {
-      const nextIcon = resolveEffectiveIconWithOverrides(freshConfig.icons);
-      setIconMode(nextIcon.mode);
-      state.iconInfo = nextIcon;
+      applyIconSetting(freshConfig.icons);
     }
     if (typeof state.sessionUiOverrides?.mouse !== 'boolean') {
       const nextMouse = Boolean(freshConfig.mouse ?? true);
@@ -306,9 +312,7 @@ export function createSettingsActions(ctx) {
       render();
       return;
     }
-    const nextIcon = resolveEffectiveIconWithOverrides(nextSetting, { ignoreOverrides: true });
-    setIconMode(nextIcon.mode);
-    state.iconInfo = nextIcon;
+    const nextIcon = applyIconSetting(nextSetting, { ignoreOverrides: true });
     applyConfigState(res.config || loadConfig(), { clearSessionIconOverride: true });
     const fontHint =
       nextIcon.mode === 'nerd' && state.iconInfo?.detection?.terminalFont
@@ -318,15 +322,23 @@ export function createSettingsActions(ctx) {
     render();
   }
 
+  function markVersionSeen() {
+    const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
+    if (res?.ok) {
+      applyConfigState(res.config || loadConfig());
+    } else {
+      const codePart = res?.code ? ` (${res.code})` : '';
+      setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
+    }
+  }
+
   function getWelcomeCallbacks() {
     return {
       onPreviewTheme: (themeId) => {
         setTheme(themeId);
       },
       onPreviewIcons: (iconSetting) => {
-        const nextIcon = resolveEffectiveIconWithOverrides(iconSetting, { ignoreOverrides: true });
-        setIconMode(nextIcon.mode);
-        state.iconInfo = nextIcon;
+        applyIconSetting(iconSetting, { ignoreOverrides: true });
       },
       onComplete: (patch = {}) => {
         const wm = state.welcomeModal;
@@ -343,11 +355,7 @@ export function createSettingsActions(ctx) {
         const res = saveConfigSafe(fullPatch);
         if (res?.ok) {
           if (patch.theme) setTheme(patch.theme);
-          if (patch.icons) {
-            const nextIcon = resolveEffectiveIconWithOverrides(patch.icons, { ignoreOverrides: true });
-            setIconMode(nextIcon.mode);
-            state.iconInfo = nextIcon;
-          }
+          if (patch.icons) applyIconSetting(patch.icons, { ignoreOverrides: true });
           applyConfigState(res.config || loadConfig(), {
             clearSessionViewOverride: Boolean(patch.viewMode),
             clearSessionThemeOverride: Boolean(patch.theme),
@@ -360,11 +368,7 @@ export function createSettingsActions(ctx) {
         } else {
           if (wm && wm.mode !== 'whats-new') {
             if (wm.originalTheme) setTheme(wm.originalTheme);
-            if (wm.originalIcons) {
-              const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
-              setIconMode(origIcon.mode);
-              state.iconInfo = origIcon;
-            }
+            if (wm.originalIcons) applyIconSetting(wm.originalIcons);
           }
           const codePart = res?.code ? ` (${res.code})` : '';
           setNotice('warn', `Could not save preferences${codePart}: ${res?.error || 'write error'}`);
@@ -376,22 +380,10 @@ export function createSettingsActions(ctx) {
         const isManual = wm?.mode === 'manual';
         if (wm && wm.mode !== 'whats-new') {
           if (wm.originalTheme) setTheme(wm.originalTheme);
-          if (wm.originalIcons) {
-            const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
-            setIconMode(origIcon.mode);
-            state.iconInfo = origIcon;
-          }
+          if (wm.originalIcons) applyIconSetting(wm.originalIcons);
         }
         state.welcomeModal = null;
-        if (!isManual) {
-          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
-          if (res?.ok) {
-            applyConfigState(res.config || loadConfig());
-          } else {
-            const codePart = res?.code ? ` (${res.code})` : '';
-            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
-          }
-        }
+        if (!isManual) markVersionSeen();
         render();
       },
       onOpenPrefs: () => {
@@ -399,23 +391,21 @@ export function createSettingsActions(ctx) {
         const isManual = wm?.mode === 'manual';
         if (wm && wm.mode !== 'whats-new') {
           if (wm.draftTheme !== wm.originalTheme) setTheme(wm.originalTheme);
-          if (wm.draftIcons !== wm.originalIcons) {
-            const origIcon = resolveEffectiveIconWithOverrides(wm.originalIcons);
-            setIconMode(origIcon.mode);
-            state.iconInfo = origIcon;
-          }
+          if (wm.draftIcons !== wm.originalIcons) applyIconSetting(wm.originalIcons);
         }
         state.welcomeModal = null;
-        if (!isManual) {
-          const res = saveConfigSafe({ lastSeenVersion: state.appVersion });
-          if (res?.ok) {
-            applyConfigState(res.config || loadConfig());
-          } else {
-            const codePart = res?.code ? ` (${res.code})` : '';
-            setNotice('warn', `Could not save lastSeenVersion${codePart}: ${res?.error || 'write error'}`);
-          }
-        }
+        if (!isManual) markVersionSeen();
         openSettingsModal();
+      },
+      onOpenChangelog: () => {
+        let ok = false;
+        try {
+          ok = openExternalTarget(CHANGELOG_URL) !== false;
+        } catch {
+          // reported below
+        }
+        setNotice(ok ? 'info' : 'warn', `${ok ? 'Opened' : 'Could not open'} ${CHANGELOG_URL}`);
+        render();
       },
       onQuit: () => {
         triggerExit(0);

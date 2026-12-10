@@ -355,6 +355,7 @@ test('#262 NO_COLOR & visual contrast: 1-cell halo, dimmed 0 B in processes, pre
         items: [{ category: 'Added', text: 'A long release highlight line that wraps across multiple lines inside the welcome modal body' }],
       },
     });
+    wm.tab = 1; // This Release wraps long items; Overview keeps one line each
     const welcomeLines = buildWelcomeModal(wm, 60, 18);
     const wCont = welcomeLines.find((l) => stripAnsi(l).includes('welcome modal') || stripAnsi(l).includes('multiple'));
     assert.ok(wCont, 'Expected wrapped welcome highlight continuation line');

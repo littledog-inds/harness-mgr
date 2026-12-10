@@ -597,6 +597,7 @@ test('#437: Welcome modal keeps the full-length wording when the terminal is wid
 test('#437: Welcome modal reports a scroll range that matches the rows it shows at 60x18', () => {
   withColor(false, () => withIconMode('unicode', () => {
     const wm = welcome.createWelcomeModalState({ mode: 'first-run', whatsNew: LONG_WHATS_NEW });
+    wm.tab = 1;
     const meta = { maxScroll: 0 };
     const top = welcome.buildWelcomeModal(wm, 60, BODY_ROWS_60X18, meta).map((l) => stripAnsi(l));
     assert.ok(meta.maxScroll > 0);

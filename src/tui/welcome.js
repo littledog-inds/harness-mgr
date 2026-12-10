@@ -14,15 +14,19 @@ import {
   visibleLength,
   paintSelectedRow,
   wrapText,
+  asciiFold,
   renderBox,
   sanitizeText,
   getTheme,
   listThemes,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
+import { CHANGELOG_URL, parseFullChangelog, buildOverviewDigest } from './changelog.js';
 
 const MAX_CHANGELOG_BYTES = 256 * 1024;
-const MAX_CHANGELOG_ITEMS = 24;
+const TABS = ['Overview', 'This Release', 'Full Changelog'];
+const TABS_SHORT = ['Overview', 'Release', 'History'];
+const FULL_TAB = 2;
 const VIEW_MODE_CHOICES = ['simple', 'full'];
 const ICON_CHOICES = ['auto', 'nerd', 'unicode', 'ascii'];
 const DEFAULT_CHANGELOG_URL = new URL('../../CHANGELOG.md', import.meta.url);
@@ -48,99 +52,30 @@ function normalizeVersionString(version) {
   return cleaned || '0.0.0';
 }
 
-function stripInlineMarkdown(raw) {
-  let text = String(raw ?? '');
-  // Convert markdown links [label](url) -> label (linear negated character classes)
-  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
-  // Strip inline code backticks and bold/strong emphasis markers without nested quantifiers
-  text = text.replaceAll('`', '').replaceAll('**', '').replaceAll('__', '');
-  // Strip single-asterisk italics *text* -> text
-  text = text.replace(/\*([^*\n]+)\*/g, '$1');
-  return sanitizeText(text).replace(/\s+/g, ' ').trim();
-}
-
 /**
- * Pure parser for Keep a Changelog formatted markdown.
+ * Pick one release from Keep a Changelog markdown.
  * Priority: exact `## [<targetVersion>]` -> non-empty `## [Unreleased]` -> first non-empty `## [x.y.z]`.
- * Never throws; returns `{ version, date, items }` with sanitized plain-text entries.
+ * Never throws; returns `{ version, date, important, items }` with sanitized plain-text entries.
  */
 export function parseChangelogForVersion(markdownText, targetVersion) {
-  const version = normalizeVersionString(targetVersion);
-  if (typeof markdownText !== 'string' || !markdownText.trim()) {
-    return { version, date: null, items: [] };
-  }
+  return selectRelease(parseFullChangelog(markdownText), normalizeVersionString(targetVersion));
+}
 
-  const sections = [];
-  let currentSection = null;
-  let currentCategory = 'Highlights';
-
-  const lines = markdownText.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const h2 = rawLine.match(/^##\s+\[?([^\]\s]+)\]?(?:\s*[-–—]\s*(\d{4}-\d{2}-\d{2}))?/);
-    if (h2) {
-      const tag = sanitizeText(h2[1]).trim();
-      const key = tag.replace(/^v/i, '').toLowerCase();
-      currentSection = {
-        tag,
-        key,
-        date: h2[2] || null,
-        items: [],
-      };
-      sections.push(currentSection);
-      currentCategory = 'Highlights';
-      continue;
-    }
-
-    if (!currentSection) continue;
-
-    const h3 = rawLine.match(/^###\s+(.+)$/);
-    if (h3) {
-      const cat = stripInlineMarkdown(h3[1]);
-      currentCategory = cat || 'Highlights';
-      continue;
-    }
-
-    const bullet = rawLine.match(/^\s*[-*]\s+(.+)$/);
-    if (bullet) {
-      if (currentSection.items.length < MAX_CHANGELOG_ITEMS) {
-        currentSection.items.push({
-          category: currentCategory,
-          rawText: bullet[1].trim(),
-        });
-      }
-      continue;
-    }
-
-    // Continuation line for a wrapped bullet
-    if (/^\s{2,}\S/.test(rawLine) && !/^\s*#/.test(rawLine) && currentSection.items.length > 0) {
-      const prev = currentSection.items[currentSection.items.length - 1];
-      prev.rawText = `${prev.rawText} ${rawLine.trim()}`;
-    }
-  }
-
-  const normalizedSections = sections.map((sec) => ({
-    tag: sec.tag,
-    key: sec.key,
-    date: sec.date,
-    items: sec.items
-      .map((it) => ({
-        category: it.category,
-        text: stripInlineMarkdown(it.rawText),
-      }))
-      .filter((it) => it.text.length > 0),
-  }));
-
+function selectRelease(releases, version) {
   const targetKey = version.toLowerCase();
-  const exact = normalizedSections.find((s) => s.key === targetKey && s.items.length > 0);
-  const unreleased = normalizedSections.find((s) => s.key === 'unreleased' && s.items.length > 0);
-  const firstRelease = normalizedSections.find((s) => /^\d+\.\d+\.\d+/.test(s.key) && s.items.length > 0);
-  const firstNonEmpty = normalizedSections.find((s) => s.items.length > 0);
-  const chosen = exact || unreleased || firstRelease || firstNonEmpty || null;
+  const withItems = releases.filter((r) => r.items.length > 0);
+  const chosen =
+    withItems.find((r) => r.key === targetKey) ||
+    withItems.find((r) => r.key === 'unreleased') ||
+    withItems.find((r) => /^\d+\.\d+\.\d+/.test(r.key)) ||
+    withItems[0] ||
+    null;
 
   return {
     version,
     date: chosen?.date ?? null,
-    items: chosen ? chosen.items.slice(0, MAX_CHANGELOG_ITEMS) : [],
+    important: chosen?.important ?? null,
+    items: chosen ? chosen.items : [],
   };
 }
 
@@ -182,7 +117,7 @@ function readFileBoundedSync(filePath, maxBytes = MAX_CHANGELOG_BYTES) {
 }
 
 /**
- * Load release highlights offline from the bundled `CHANGELOG.md` (capped at 256 KB).
+ * Load the current release and full history offline from the bundled `CHANGELOG.md` (capped at 256 KB).
  * Never throws; returns safe fallback highlights if the file is missing, non-file, or empty.
  */
 export function loadBundledWhatsNew(targetVersion, opts = {}) {
@@ -203,9 +138,10 @@ export function loadBundledWhatsNew(targetVersion, opts = {}) {
   if (filePath) {
     const raw = readFileBoundedSync(filePath, MAX_CHANGELOG_BYTES);
     if (typeof raw === 'string') {
-      const parsed = parseChangelogForVersion(raw, version);
+      const releases = parseFullChangelog(raw);
+      const parsed = selectRelease(releases, version);
       if (parsed.items.length > 0) {
-        return parsed;
+        return { ...parsed, releases };
       }
     }
   }
@@ -255,6 +191,16 @@ export function determineWelcomeMode({
   return null;
 }
 
+function normalizeItems(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((it) => ({
+      category: sanitizeText(it?.category || 'Highlights'),
+      text: sanitizeText(it?.text || ''),
+    }))
+    .filter((it) => it.text.length > 0);
+}
+
 /**
  * Create mutable UI state for the Welcome / What's New card.
  */
@@ -296,14 +242,18 @@ export function createWelcomeModalState({
             ? cfg.icons
             : DEFAULT_CONFIG.icons;
 
-  const normalizedItems = Array.isArray(whatsNew?.items)
-    ? whatsNew.items
-        .map((it) => ({
-          category: sanitizeText(it?.category || 'Highlights'),
-          text: sanitizeText(it?.text || ''),
-        }))
-        .filter((it) => it.text.length > 0)
-    : [];
+  const version = normalizeVersionString(whatsNew?.version);
+  const date = whatsNew?.date ? sanitizeText(whatsNew.date) : null;
+  const important = whatsNew?.important ? sanitizeText(whatsNew.important) : null;
+  const items = normalizeItems(whatsNew?.items);
+  const releases = Array.isArray(whatsNew?.releases)
+    ? whatsNew.releases.map((r) => ({
+        version: sanitizeText(r?.version || ''),
+        date: r?.date ? sanitizeText(r.date) : null,
+        important: r?.important ? sanitizeText(r.important) : null,
+        items: normalizeItems(r?.items),
+      }))
+    : [{ version, date, important, items }];
 
   return {
     mode: validMode,
@@ -315,22 +265,21 @@ export function createWelcomeModalState({
     originalTheme: draftTheme,
     originalIcons: draftIcons,
     changedFields: new Set(),
-    whatsNew: {
-      version: normalizeVersionString(whatsNew?.version),
-      date: whatsNew?.date ? sanitizeText(whatsNew.date) : null,
-      items: normalizedItems,
-    },
+    whatsNew: { version, date, important, items, releases },
+    lastSeenVersion: typeof cfg.lastSeenVersion === 'string' ? cfg.lastSeenVersion : null,
+    tab: 0,
     scroll: 0,
   };
 }
 
 function estimateMaxScroll(wm) {
-  const count = Array.isArray(wm?.whatsNew?.items) ? wm.whatsNew.items.length : 0;
+  const releases = wm?.tab === FULL_TAB ? wm?.whatsNew?.releases : [wm?.whatsNew];
+  const count = (releases || []).reduce((n, r) => n + (r?.items?.length || 0) + 2, 0);
   return Math.max(0, count * 6);
 }
 
 /**
- * Clamp and adjust vertical scroll offset for the What's New highlight list (used by wheel/key handlers).
+ * Clamp and adjust vertical scroll offset for the What's New notes (used by wheel/key handlers).
  */
 export function scrollWelcomeModal(wm, delta = 0, maxScroll = null) {
   if (!wm) return 0;
@@ -400,33 +349,127 @@ function resolveThemeDisplayName(themeId) {
   return sanitizeText(themeId || getTheme()?.name || DEFAULT_CONFIG.theme);
 }
 
-function buildHighlightLines(whatsNew, innerW, isAscii) {
-  const items = Array.isArray(whatsNew?.items) ? whatsNew.items : [];
-  if (items.length === 0) {
-    return [clipLine(`  ${theme.muted('No release highlights available for this version.')}`, innerW, isAscii)];
-  }
+/** Changelog prose can hold any character; ASCII mode folds what it knows and masks the rest. */
+function noteText(text, isAscii) {
+  if (!isAscii) return text;
+  return asciiFold(text.replaceAll('‹', '<').replaceAll('›', '>')).replace(/[^\x20-\x7e]/g, '?');
+}
 
-  const bulletChar = isAscii ? '*' : icons.ok;
-  const out = [];
+/** `wrapText` after folding, so widths stay exact. */
+function wrapNote(text, width, isAscii) {
+  return wrapText(noteText(text, isAscii), width);
+}
+
+/** Wrapped bullet with a hanging indent. */
+function bulletLines(text, colorFn, innerW, isAscii) {
+  const bullet = isAscii ? '*' : icons.ok;
+  const prefixW = 3 + visibleLength(bullet);
+  return wrapNote(text, Math.max(12, innerW - prefixW - 1), isAscii).map((part, i) =>
+    clipLine(`${i === 0 ? `  ${colorFn(bullet)} ` : ' '.repeat(prefixW)}${theme.text(part)}`, innerW, isAscii)
+  );
+}
+
+function sectionHeader(title, colorFn, innerW, isAscii) {
+  return clipLine(` ${colorFn(c.bold(noteText(title, isAscii)))}`, innerW, isAscii);
+}
+
+function calloutLines(important, innerW, isAscii) {
+  if (!important) return [];
+  return [
+    sectionHeader('! IMPORTANT', theme.warn, innerW, isAscii),
+    ...wrapNote(important, Math.max(12, innerW - 5), isAscii).map((part) =>
+      clipLine(`  ${theme.warn(isAscii ? '|' : BOX.v)} ${theme.text(part)}`, innerW, isAscii)
+    ),
+  ];
+}
+
+/** Items grouped by section, `Highlights` first, then in changelog order. */
+function groupedLines(items, innerW, isAscii) {
+  const groups = new Map();
   for (const item of items) {
-    const cat = sanitizeText(item.category || 'Highlights');
-    const tagPlain = `[${cat}]`;
-    const colorFn = categoryColor(cat);
-    const prefixW = 2 + visibleLength(bulletChar) + 1 + tagPlain.length + 1;
-    const textW = Math.max(12, innerW - prefixW - 1);
-    const wrapped = wrapText(item.text, textW);
+    if (!groups.has(item.category)) groups.set(item.category, []);
+    groups.get(item.category).push(item.text);
+  }
+  const out = [];
+  for (const [category, texts] of groups) {
+    if (out.length > 0) out.push('');
+    const colorFn = categoryColor(category);
+    out.push(sectionHeader(category, colorFn, innerW, isAscii));
+    for (const text of texts) out.push(...bulletLines(text, colorFn, innerW, isAscii));
+  }
+  return out;
+}
 
-    for (let i = 0; i < wrapped.length; i++) {
-      if (i === 0) {
-        const line = `  ${colorFn(bulletChar)} ${colorFn(c.bold(tagPlain))} ${theme.text(wrapped[i])}`;
-        out.push(clipLine(line, innerW, isAscii));
-      } else {
-        const indent = ' '.repeat(Math.min(prefixW, Math.max(4, innerW - 12)));
-        out.push(clipLine(`${indent}${theme.text(wrapped[i])}`, innerW, isAscii));
-      }
+function buildOverviewLines(whatsNew, innerW, isAscii) {
+  const out = calloutLines(whatsNew?.important, innerW, isAscii);
+  const bullet = isAscii ? '*' : icons.ok;
+  const textW = Math.max(12, innerW - 5 - visibleLength(bullet));
+  for (const group of buildOverviewDigest(whatsNew?.items)) {
+    if (out.length > 0) out.push('');
+    const colorFn = categoryColor(group.title === 'NEW' ? 'added' : group.title.split(' ')[0]);
+    out.push(sectionHeader(group.title, colorFn, innerW, isAscii));
+    for (const text of group.items) {
+      const parts = wrapNote(text, textW, isAscii);
+      const line = parts.length > 1 ? `${wrapNote(text, textW - 3, isAscii)[0]}...` : parts[0];
+      out.push(clipLine(`  ${colorFn(bullet)} ${theme.text(line)}`, innerW, isAscii));
     }
   }
   return out;
+}
+
+const userFacing = (items) => (items || []).filter((it) => it.category.toLowerCase() !== 'internal');
+
+const noChangesLine = (innerW, isAscii) => clipLine(`  ${theme.muted('No user-facing changes.')}`, innerW, isAscii);
+
+function buildReleaseLines(whatsNew, innerW, isAscii) {
+  const out = calloutLines(whatsNew?.important, innerW, isAscii);
+  const items = userFacing(whatsNew?.items);
+  if (items.length > 0 && out.length > 0) out.push('');
+  out.push(...groupedLines(items, innerW, isAscii));
+  if (out.length === 0 && whatsNew?.items?.length > 0) out.push(noChangesLine(innerW, isAscii));
+  return out;
+}
+
+// Wrapping the whole history costs tens of ms, and every scroll key lays it out twice.
+const historyCache = new WeakMap();
+
+/** Every release, with the row offset of each version header for `[` / `]` jumps. */
+function buildHistoryLines(wm, innerW, isAscii) {
+  const releases = wm?.whatsNew?.releases || [];
+  // Sample every color used below: a custom theme can reload with new colors under the same id.
+  const colors = ['accent', 'accent2', 'ok', 'warn', 'info', 'text', 'muted'].map((name) => theme[name]('x'));
+  const key = [innerW, getIconMode(), wm?.lastSeenVersion, ...colors].join('|');
+  const cached = historyCache.get(releases);
+  if (cached?.key === key) return cached;
+  const lines = [];
+  const offsets = [];
+  const sep = getUiGlyphs(isAscii).sep;
+  for (const release of releases) {
+    if (lines.length > 0) lines.push('');
+    offsets.push(lines.length);
+    const released = /^\d+\.\d+\.\d+/.test(release.version);
+    const name = released ? `v${release.version}` : release.version;
+    const isNew = released && wm.lastSeenVersion && compareSemver(release.version, wm.lastSeenVersion) > 0;
+    const date = release.date ? ` ${sep} ${release.date}` : '';
+    const mark = isNew ? `  ${theme.ok(`${isAscii ? '*' : icons.ok} new since your last version`)}` : '';
+    lines.push(clipLine(` ${c.bold(theme.accent(`${name}${date}`))}${mark}`, innerW, isAscii));
+    lines.push(...calloutLines(release.important, innerW, isAscii));
+    const notes = groupedLines(userFacing(release.items), innerW, isAscii);
+    if (notes.length === 0 && !release.important) notes.push(noChangesLine(innerW, isAscii));
+    lines.push(...notes);
+  }
+  const built = { key, lines, offsets };
+  historyCache.set(releases, built);
+  return built;
+}
+
+function tabBar(active, innerW, isAscii) {
+  const bar = (labels, gap) =>
+    ' ' +
+    labels
+      .map((label, i) => (i === active ? c.bold(theme.accent(`[${i + 1} ${label}]`)) : theme.muted(` ${i + 1} ${label} `)))
+      .join(gap);
+  return fitVariant([bar(TABS, '  '), bar(TABS, ''), bar(TABS_SHORT, ' ')], innerW, isAscii);
 }
 
 /**
@@ -436,7 +479,8 @@ function buildHighlightLines(whatsNew, innerW, isAscii) {
 export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   const safeW = Math.max(6, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(3, Math.floor(Number(totalH) || 24));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 8)));
+  const cardMax = safeW >= 104 ? 96 : 82;
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(cardMax, safeW - 8)));
   const innerW = Math.max(4, boxW - 2);
   const maxBoxH = Math.min(safeH, Math.max(Math.min(8, safeH), safeH - 2));
   const maxInnerH = Math.max(1, maxBoxH - 2);
@@ -452,11 +496,32 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   const udHint = g.arrowsUD;
   const sep = ` ${g.sep} `;
 
-  // Short viewports (60x18 leaves 11 inner rows; smaller bodies leave fewer) shed chrome before
-  // content: both rules go first, then the intro line, so the action/hint footer always renders (#437).
+  const tab = Math.max(0, Math.min(Number(wm?.tab) || 0, TABS.length - 1));
+  const history = tab === FULL_TAB ? buildHistoryLines(wm, innerW, isAscii) : null;
+  let notes = history
+    ? history.lines
+    : (tab === 1 ? buildReleaseLines : buildOverviewLines)(wm?.whatsNew, innerW, isAscii);
+  if (notes.length === 0) {
+    notes = [clipLine(`  ${theme.muted('No release highlights available for this version.')}`, innerW, isAscii)];
+  }
+
+  // Short viewports (60x18 leaves 11 inner rows) shed chrome before content, so the setup rows and
+  // action footer always render (#437). Each optional row is taken only if a note row stays free.
   const setupRowCount = showSetup ? 3 : 0;
-  const showRules = maxInnerH >= setupRowCount + (showSetup ? 6 : 4);
-  const showIntro = showSetup && maxInnerH >= setupRowCount + 4;
+  let spare = maxInnerH - setupRowCount - 2; // action footer + one note row
+  const take = (wanted, rows = 1) => {
+    if (!wanted || spare < rows) return false;
+    spare -= rows;
+    return true;
+  };
+  const showTabs = take(true);
+  const showLink = take(true);
+  const showHeading = take(true);
+  const showIntro = take(showSetup);
+  const showMuteTip = take(mode === 'whats-new' && maxInnerH >= 10);
+  const showNav = take(maxInnerH >= 14);
+  const ruleCount = showSetup ? 2 : 1;
+  const showRules = spare >= ruleCount + 3 && take(true, ruleCount);
 
   const content = [];
 
@@ -513,32 +578,75 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     if (showRules) content.push(ruleLine(innerW));
   }
 
-  // Reserve footer lines so What's New list fills remaining height cleanly
-  const showMuteTip = mode === 'whats-new' && maxInnerH >= 10;
-  const footerLinesCount = 1 + (showRules ? 1 : 0) + (showMuteTip ? 1 : 0); // rule + [mute tip] + action bar
-  const highlightsHeaderLines = 1;
-  const availableForNotes = Math.max(1, maxInnerH - content.length - highlightsHeaderLines - footerLinesCount);
+  if (showTabs) content.push(tabBar(tab, innerW, isAscii));
 
-  const wrappedNotes = buildHighlightLines(wm?.whatsNew, innerW, isAscii);
-  const maxScroll = Math.max(0, wrappedNotes.length - availableForNotes);
+  const belowNotes = 1 + [showLink, showNav, showMuteTip, showRules].filter(Boolean).length;
+  const availableForNotes = Math.max(1, maxInnerH - content.length - (showHeading ? 1 : 0) - belowNotes);
+  const overflow = notes.length > availableForNotes;
+  // On Full Changelog, allow scrolling until the oldest release header reaches the top.
+  const maxScroll = overflow
+    ? Math.max(notes.length - availableForNotes, history?.offsets.at(-1) ?? 0)
+    : 0;
   if (meta && typeof meta === 'object') {
     meta.maxScroll = maxScroll;
+    meta.releaseOffsets = history?.offsets ?? [];
   }
   const scrollOffset = Math.max(0, Math.min(wm?.scroll || 0, maxScroll));
-  const visibleNotes = wrappedNotes.slice(scrollOffset, scrollOffset + availableForNotes);
+  const visibleNotes = notes.slice(scrollOffset, scrollOffset + availableForNotes);
 
-  const scrollTag =
-    wrappedNotes.length > availableForNotes
-      ? ` (${scrollOffset + 1}-${scrollOffset + visibleNotes.length}/${wrappedNotes.length})`
-      : '';
-  const notesHeading = ` What's New in v${version}${dateSuffix}${scrollTag}`;
-  content.push(clipLine(c.bold(theme.accent2(notesHeading)), innerW, isAscii));
-
-  for (const noteLine of visibleNotes) {
-    content.push(clipLine(noteLine, innerW, isAscii));
+  if (showHeading) {
+    const scrollTag = overflow ? ` (${scrollOffset + 1}-${scrollOffset + visibleNotes.length}/${notes.length})` : '';
+    const heading = history ? ' Release History' : ` What's New in v${version}${dateSuffix}`;
+    content.push(clipLine(c.bold(theme.accent2(heading + scrollTag)), innerW, isAscii));
   }
 
+  content.push(...visibleNotes);
+  // Keep the footer still while the last page is short.
+  if (overflow) content.push(...Array(availableForNotes - visibleNotes.length).fill(''));
+
   if (showRules) content.push(ruleLine(innerW));
+
+  const shortUrl = CHANGELOG_URL.replace('https://', '');
+  const repo = shortUrl.split('/blob/')[0];
+  const hint = (cap, label) => `${theme.keyCap(cap)} ${theme.subtle(label)}`;
+  const navHints = [
+    hint('Tab', 'Tabs'),
+    // whats-new already lists scroll in its action footer
+    ...(overflow && showSetup ? [hint(udHint, 'scroll')] : []),
+    ...(history ? [`${theme.accent('[ ]')} ${theme.subtle('release')}`] : []),
+  ];
+  if (showLink && showNav) {
+    content.push(
+      fitVariant(
+        [`Full changelog: ${shortUrl}`, shortUrl, repo].map((t) => ` ${theme.muted(t)}`),
+        innerW,
+        isAscii
+      )
+    );
+    content.push(
+      fitVariant(
+        [
+          ` ${[...navHints, hint('1-3', 'Jump'), hint('O', 'Open on GitHub')].join('  ')}`,
+          ` ${[...navHints, hint('O', 'GitHub')].join('  ')}`,
+        ],
+        innerW,
+        isAscii
+      )
+    );
+  } else if (showLink) {
+    content.push(
+      fitVariant(
+        [
+          ` ${[...navHints, hint('O', repo)].join('  ')}`,
+          ` ${[...navHints, hint('O', repo)].join(' ')}`,
+          ` ${[...navHints, hint('O', 'GitHub changelog')].join('  ')}`,
+          ` ${[...navHints, hint('O', 'GitHub')].join(' ')}`,
+        ],
+        innerW,
+        isAscii
+      )
+    );
+  }
 
   if (showMuteTip) {
     content.push(
@@ -616,8 +724,8 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     height: Math.min(maxBoxH, clippedContent.length + 2),
     content: clippedContent,
     focused: true,
-    ...(wrappedNotes.length > availableForNotes
-      ? { scrollbar: { offset: scrollOffset, visible: availableForNotes, total: wrappedNotes.length } }
+    ...(overflow
+      ? { scrollbar: { offset: scrollOffset, visible: availableForNotes, total: maxScroll + availableForNotes } }
       : {}),
   });
 }
@@ -649,8 +757,10 @@ function isSpaceKey(key, str) {
  *   onComplete?: (patch: Record<string, unknown>) => void,
  *   onSkip?: () => void,
  *   onOpenPrefs?: () => void,
+ *   onOpenChangelog?: () => void,
  *   onQuit?: () => void,
  * }} [callbacks]
+ * @param {{ maxScroll?: number, releaseOffsets?: number[] }} [opts] Layout of the last render.
  * @returns {boolean}
  */
 export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
@@ -697,6 +807,30 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
+  if (str === 'o' || str === 'O' || str === 'g') {
+    callbacks?.onOpenChangelog?.();
+    return true;
+  }
+
+  const isTab = key?.name === 'tab' || str === '\t';
+  const arrowTab =
+    wm.mode !== 'whats-new' ? 0 : isRightKey(key) || str === 'l' ? 1 : isLeftKey(key) || str === 'h' ? -1 : 0;
+  const tabStep = isTab ? (key?.shift ? -1 : 1) : arrowTab;
+  const digit = ['1', '2', '3'].indexOf(str ?? '');
+  if (tabStep !== 0 || digit >= 0) {
+    wm.tab = digit >= 0 ? digit : ((wm.tab || 0) + tabStep + TABS.length) % TABS.length;
+    wm.scroll = 0;
+    return true;
+  }
+
+  if (wm.tab === FULL_TAB && (str === '[' || str === ']')) {
+    const offsets = opts?.releaseOffsets || [];
+    const at = wm.scroll || 0;
+    const target = str === ']' ? offsets.find((o) => o > at) : offsets.findLast((o) => o < at);
+    if (target !== undefined) scrollWelcomeModal(wm, target - at, maxScroll);
+    return true;
+  }
+
   if (key?.name === 'pageup' || str === '[') {
     scrollWelcomeModal(wm, -4, maxScroll);
     return true;
@@ -726,17 +860,16 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  // Interactive setup navigation for 'first-run' and 'manual' modes
+  // Interactive setup navigation for 'first-run' and 'manual' modes: the arrows walk the
+  // setup rows, then scroll the notes below the last row.
   if (isUpKey(key) || str === 'k') {
-    wm.selectedRow = Math.max(0, (wm.selectedRow || 0) - 1);
+    if (wm.scroll > 0) scrollWelcomeModal(wm, -1, maxScroll);
+    else wm.selectedRow = Math.max(0, (wm.selectedRow || 0) - 1);
     return true;
   }
   if (isDownKey(key) || str === 'j') {
-    wm.selectedRow = Math.min(2, (wm.selectedRow || 0) + 1);
-    return true;
-  }
-  if (key?.name === 'tab' || str === '\t') {
-    wm.selectedRow = ((wm.selectedRow || 0) + 1) % 3;
+    if ((wm.selectedRow || 0) >= 2) scrollWelcomeModal(wm, 1, maxScroll);
+    else wm.selectedRow = (wm.selectedRow || 0) + 1;
     return true;
   }
 
