@@ -18,16 +18,20 @@ import {
   getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
-import { getDoctorKindCategory, getDoctorKindRank } from '../doctor.js';
+import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
+import { buildDetailPopupFooter } from './modals.js';
 import {
   FIX_TIERS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
   getFixTierForKind,
   getItemFixTier,
   getFixTierBadge,
   getFixTierLabel,
   isFixableWinTomlBackslashItem,
   isItemAutoFixable,
+  buildTier3RemediationSteps,
+  redactDoctorText,
 } from '../doctor-fixers.js';
 
 export const DOCTOR_FILTERS = [
@@ -536,7 +540,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   // Row 2 & 3: Column headers + hairline
   const sevW = 10;
   const showTierCol = innerW >= 58;
-  const tierW = showTierCol ? 8 : 0;
+  const tierW = showTierCol ? 9 : 0;
   const subW = innerW >= 54 ? 13 : 10;
   const titleW = Math.max(12, innerW - 3 - sevW - tierW - subW);
 
@@ -597,6 +601,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true, scrollbar });
 }
 
+/** @type {(...args: any[]) => void} */
 function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2))) {
     content.push(' ' + colorFn(l));
@@ -612,16 +617,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const innerH = Math.max(4, height - 2);
   const content = [];
   const sep = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
-  const isAscii = getIconMode() === 'ascii';
-  const sepDot = isAscii ? ' | ' : ' · ';
-  const udKeys = isAscii ? '^v' : '↑↓';
-  const popupFooterLine = truncateVisible(
-    ` ${theme.keyCap(udKeys)} ${theme.subtle('Scroll')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('c')} ${theme.subtle('Copy')}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}${theme.muted(sepDot)}` +
-      `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
-    innerW
-  );
+  const popupFooterLine = buildDetailPopupFooter(innerW);
   const boxTitle = isPopup ? c.bold(theme.accent('Item Details')) : theme.subtle('Inspector');
 
   if (!selectedItem) {
@@ -774,9 +770,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       );
     } else {
       actionRows.push(
-        isUnreadable
-          ? `${theme.keyCap('o')} ${theme.text('open')}`
-          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+        `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
     }
   } else if (kind === 'config-secret') {
@@ -800,7 +794,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       theme.subtle
     );
     if (item.path) {
-      actionRows.push(`${theme.keyCap('o')} ${theme.text('open config')}`);
+      actionRows.push(
+        `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+      );
+    } else {
+      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'workspace-approval') {
     content.push(
@@ -819,10 +817,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     );
     if (item.path) {
       actionRows.push(
-        kind === 'hook-crlf'
-          ? `${theme.keyCap('f')} ${theme.ok('normalize LF')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+        `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
+    } else {
+      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'auth-perms') {
     content.push(
@@ -859,12 +857,19 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
         ? `${theme.keyCap('f')} ${theme.accent2('auto-fix (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
         : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
     );
-  } else if (kind === 'hook-crlf' || kind === 'hook-hygiene') {
+  } else if (kind === 'hook-broken' || kind === 'hook-crlf' || kind === 'hook-hygiene') {
+    const isBrokenHook = kind === 'hook-broken';
+    const hookTag = isBrokenHook
+      ? '· broken hook'
+      : kind === 'hook-crlf'
+        ? '· CRLF shebang'
+        : '· hook hygiene';
     content.push(
-      ` ${c.bold(theme.warn(sanitizeText(item.title || 'Hook')))} ${theme.muted(kind === 'hook-crlf' ? '· CRLF shebang' : '· hook hygiene')}`
+      ` ${c.bold((isBrokenHook ? theme.err : theme.warn)(sanitizeText(item.title || 'Hook')))} ${theme.muted(hookTag)}`
     );
     content.push(sep);
     if (item.harness) content.push(kvRow('Harness', theme.accent2(sanitizeText(String(item.harness))), innerW));
+    if (item.hook?.event) content.push(kvRow('Event', theme.subtle(sanitizeText(String(item.hook.event))), innerW));
     if (item.path) content.push(kvRow('Path', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
@@ -872,8 +877,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       actionRows.push(
         kind === 'hook-crlf'
           ? `${theme.keyCap('f')} ${theme.ok('normalize LF')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+          : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
+    } else {
+      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (
     kind === 'instruction-shadowing' ||
@@ -900,12 +907,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
     if (item.path) {
-      const canPreview = Array.isArray(item.actions) ? item.actions.includes('preview') : sev !== 'error';
       actionRows.push(
-        canPreview
-          ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
-          : `${theme.keyCap('o')} ${theme.text('open')}`
+        `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
+    } else {
+      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'lsp-broken') {
     const lsp = item.lsp || {};
@@ -1134,7 +1140,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(` ${c.bold(theme.warn(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);
     content.push(sep);
     if (Array.isArray(sk.scopes) && sk.scopes.length > 0) {
-      content.push(kvRow('Scopes', theme.subtle(sanitizeText(sk.scopes.join(', '))), innerW));
+      content.push(kvRow('Scopes', theme.subtle(sanitizeText(redactDoctorText(sk.scopes.join(', ')))), innerW));
     }
     if (Array.isArray(sk.paths)) {
       for (const sp of sk.paths.slice(0, 3)) {
@@ -1144,6 +1150,29 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle);
     actionRows.push(`${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}`);
+  } else if (kind === 'skill-override') {
+    const sk = item.skill || {};
+    content.push(` ${c.bold(theme.accent2(sanitizeText(sk.name || item.title || 'Skill Override')))} ${theme.muted('· skill override')}`);
+    content.push(sep);
+    if (Array.isArray(sk.scopes) && sk.scopes.length > 0) {
+      content.push(kvRow('Scopes', theme.subtle(sanitizeText(redactDoctorText(sk.scopes.join(', ')))), innerW));
+    }
+    if (Array.isArray(sk.paths) && sk.paths.length > 0) {
+      for (const sp of sk.paths.slice(0, 3)) {
+        content.push(kvRow('Copy', theme.muted(sanitizeText(sp)), innerW));
+      }
+    } else if (item.path) {
+      content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    }
+    content.push('');
+    pushWrapped(content, item.detail || 'Customized local skill override across harness locations.', innerW, theme.subtle);
+    if (item.path) {
+      actionRows.push(
+        `${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+      );
+    } else {
+      actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    }
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';
     content.push(
@@ -1154,6 +1183,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (item.overrideTarget) content.push(kvRow('Target', theme.subtle(sanitizeText(item.overrideTarget)), innerW));
     content.push('');
     pushWrapped(content, item.detail || 'Auth configuration notice.', innerW, theme.subtle);
+    actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
   } else if (kind === 'auth') {
     const auth = item.auth || {};
     content.push(` ${c.bold(theme.info(sanitizeText(auth.name || item.title)))} ${theme.muted('· auth presence')}`);
@@ -1215,6 +1245,15 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       pushWrapped(content, item.detail, innerW, theme.subtle);
     }
+    if (itemTier === FIX_TIERS.MANUAL_GUIDED) {
+      if (item.path && TIER3_FILE_BACKED_PREVIEW_KINDS.has(kind)) {
+        actionRows.push(
+          `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+        );
+      } else {
+        actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      }
+    }
   }
 
   // Surface canonical Fix Tier row on every inspected Doctor item
@@ -1224,8 +1263,26 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Fix Tier', tierSummaryValue, innerW));
   }
 
+  // Surface concise redacted next steps for Tier 3 (manual-guided) diagnostics
+  if (itemTier === FIX_TIERS.MANUAL_GUIDED) {
+    const nextSteps = buildTier3RemediationSteps(item);
+    if (nextSteps.length > 0) {
+      content.push('');
+      content.push(' ' + theme.muted('Next Steps:'));
+      for (let i = 0; i < Math.min(3, nextSteps.length); i++) {
+        pushWrapped(content, `${i + 1}. ${nextSteps[i]}`, innerW, theme.subtle, 2);
+      }
+    }
+  }
+
+  if (actionRows.length === 0) {
+    actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+  }
+
   // Reserve room for action footer at bottom of Inspector / Popup
-  const globalRow = `${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
+  // Repeat [a] ask agent here only when no action row shows it.
+  const askHint = actionRows.some((r) => r.includes('ask agent')) ? '' : `${theme.keyCap('a')} ${theme.accent2('ask agent')}  `;
+  const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
   const footerLines = isPopup
     ? [sep, popupFooterLine]
     : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];

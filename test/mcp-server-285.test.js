@@ -29,10 +29,22 @@ import {
   getRegistryCacheFilePath,
   loadBundledRegistry,
 } from '../src/registry.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
+
+// #271: src/doctor.js is a thin barrel; source contracts cover the barrel plus every src/doctor/* submodule.
+function readDoctorSources() {
+  const doctorDir = path.join(REPO_ROOT, 'src', 'doctor');
+  const files = fs
+    .readdirSync(doctorDir)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => path.join(doctorDir, name));
+  return [path.join(REPO_ROOT, 'src', 'doctor.js'), ...files].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+}
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const EXPECTED_TOOL_NAMES = [
@@ -1801,7 +1813,8 @@ test('#285 R3 P2: hm_status reports unmeasured install sizes as null, not 0', as
 test('#285 R3 P2: startup wait rejects on early child exit and on its deadline instead of hanging', { skip: process.platform === 'win32' }, async () => {
   const quick = spawn(process.execPath, ['-e', 'process.exit(3)'], { stdio: ['pipe', 'pipe', 'pipe'] });
   await assert.rejects(waitForChildStartup(quick, () => {}), /exited before startup \(code 3/);
-  const silent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // #431: disposable fixture, force-killed below; keep it out of V8 coverage
+  const silent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env: withoutV8Coverage(), stdio: ['pipe', 'pipe', 'pipe'] });
   try {
     await assert.rejects(waitForChildStartup(silent, () => {}, 150), /did not start within 150ms/);
   } finally {
@@ -2291,7 +2304,7 @@ test('#285 R5 P2: host doctor checks receive the exact validated cwd (significan
     const { handlers, calls } = makeStubbedHandlers({ ecosystemShared: await import('../src/ecosystem/shared.js') });
     await handlers.hm_doctor({ cwd: spaced }, { signal: null });
     assert.equal(calls.runDoctorDiagnosticsAsync[0].cwd, fs.realpathSync(spaced));
-    const doctorSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'doctor.js'), 'utf8');
+    const doctorSrc = readDoctorSources();
     assert.equal(/\bcwd\.trim\(\)\s*\?\s*(?:opts\.)?cwd\.trim\(\)/.test(doctorSrc), false, 'doctor checks do not trim a validated cwd');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

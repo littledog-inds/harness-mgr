@@ -9,9 +9,30 @@ import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir } from './fs-safe.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
-import { stripAnsi } from './ansi.js';
+import { asciiVerbatim, stripAnsi } from './ansi.js';
 import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
+import {
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  redactDoctorHomePath,
+  redactDoctorText,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+} from './doctor-tier3.js';
+
+export {
+  TIER3_STANDARDIZED_KINDS,
+  TIER3_FILE_BACKED_PREVIEW_KINDS,
+  redactDoctorHomePath,
+  redactDoctorText,
+  buildTier3RemediationSteps,
+  getTier3RemediationContract,
+  buildRedactedDoctorPreview,
+  buildRedactedDoctorHandoffPrompt,
+};
 
 const BACKUP_MOD_URL = new URL('./backup.js', import.meta.url);
 const DOCTOR_MOD_URL = new URL('./doctor.js', import.meta.url);
@@ -303,12 +324,12 @@ export function getItemFixTier(item) {
 /**
  * ASCII-safe concise tier badge for TUI & CLI rendering.
  * @param {string | null | undefined} tier
- * @returns {'[auto]' | '[diff]' | '[guide]'}
+ * @returns {'[auto]' | '[diff]' | '[manual]'}
  */
 export function getFixTierBadge(tier) {
   if (tier === 'safe-auto') return '[auto]';
   if (tier === 'confirm-with-diff') return '[diff]';
-  return '[guide]';
+  return '[manual]';
 }
 
 /**
@@ -694,7 +715,9 @@ export function buildRedactedUnifiedDiff(beforeText, afterText, opts = {}) {
     leftLabel: opts.filePath ? `a/${path.basename(opts.filePath)}` : 'before',
     rightLabel: opts.filePath ? `b/${path.basename(opts.filePath)}` : 'after',
   });
-  const plainLines = (Array.isArray(rendered) ? rendered : []).map((l) => stripAnsi(String(l)));
+  // `stripAnsi()` removes the verbatim markers that `renderUnifiedDiff()` set, so mark the plain
+  // lines again: `--ascii` previews must show `a—b`, never `a--b` (#331).
+  const plainLines = (Array.isArray(rendered) ? rendered : []).map((l) => asciiVerbatim(stripAnsi(String(l))));
   const truncated = plainLines.length > maxLines || Boolean(diff?.truncated);
   const diffLines = plainLines.slice(0, maxLines);
   if (plainLines.length > maxLines) {
@@ -6601,6 +6624,7 @@ export function doesHmRemovalOverlapKeep(target, keep, isWin) {
  *
  * @param {any} item
  * @param {any} [opts]
+ * @returns {Promise<any>}
  */
 export async function planHmShadowedFix(item, opts = {}) {
   const base = {
@@ -7581,6 +7605,7 @@ async function applyNpmAllowScriptsFix(plan, opts = {}) {
  *
  * @param {any} item
  * @param {any} [opts]
+ * @returns {Promise<any>}
  */
 export async function planDoctorFix(item, opts = {}) {
   if (!item || typeof item !== 'object') {
@@ -7632,6 +7657,7 @@ export async function planDoctorFix(item, opts = {}) {
         title: item.title,
         fixTier: getItemFixTier(item),
         reason: 'Manual-guided diagnostic (no automated fixer)',
+        remediationSteps: buildTier3RemediationSteps(item, opts),
       };
   }
 }
@@ -7743,6 +7769,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         title: item.title,
         fixTier: effectiveTier,
         reason: item.kind === 'path-pending-restart' ? item.detail : 'Manual-guided diagnostic',
+        remediationSteps: buildTier3RemediationSteps(item, opts),
       });
       continue;
     }

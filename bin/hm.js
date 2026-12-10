@@ -27,6 +27,7 @@ import {
   createCliContext,
   validateFlagsForSpec,
   createUnknownCommandError,
+  resolveRootUpdateAlias,
   printCommandHelp,
   printHelp,
   cleanSingleLine,
@@ -42,6 +43,8 @@ import {
   DUMB_TERMINAL_FALLBACK_HINT,
   installCliSignalHandlers,
   isAbortError,
+  applyCliAsciiTextMode,
+  isExplicitAsciiRequest,
 } from '../src/cli/shared.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -54,7 +57,10 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 }
 
 const parsed = parseCliArgs(process.argv.slice(2));
-const { flags, cmd, positional } = parsed;
+const { flags, positional } = parsed;
+// Root `hm --update` is shorthand for `hm self-update` (#254); `hm discover --update` is unaffected.
+const cmd = resolveRootUpdateAlias(parsed.cmd, flags);
+parsed.cmd = cmd;
 const noInputEnabled = flags.has('--no-input') || flags.has('--ci');
 setNoInputMode(noInputEnabled);
 if (noInputEnabled) {
@@ -114,15 +120,28 @@ const isDryRunDoctorFix =
   resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
 const isDryRunLaunch =
   resolvedCmdName === 'launch' && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
+const isDryRunSync =
+  (resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+  typeof positional[0] === 'string' &&
+  positional[0].toLowerCase() === 'sync' &&
+  (flags.has('--dry-run') || flags.has('-n')) &&
+  !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
+// `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
+const isDotfilesReadOnly =
+  resolvedCmdName === 'dotfiles' &&
+  !isMetaHelpOrVersion &&
+  (!['link', 'unlink', 'export'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
 const shouldSkipConfigLoad =
   isMetaHelpOrVersion ||
   isProjectDoctorFastPath ||
   isDryRunDoctorFix ||
   isDryRunLaunch ||
+  isDryRunSync ||
   isBugReportReadOnly ||
   isMcpServerReadOnly ||
+  isDotfilesReadOnly ||
   startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
@@ -151,6 +170,9 @@ if (flags.has('--ci') && !flags.has('--color')) {
 setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
+
+const applyAsciiTextMode = (explicitAscii) =>
+  applyCliAsciiTextMode(explicitAscii, { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui });
 
 let customThemesReloaded = false;
 async function ensureThemeAndIconsConfigured() {
@@ -194,6 +216,7 @@ async function ensureThemeAndIconsConfigured() {
           ? 'ascii'
           : 'unicode')
     );
+    applyAsciiTextMode((ctx.cliIconOverride || validEnvIcon) === 'ascii');
     ctx.debugLog('ui', { icons: getIconMode(), theme: getTheme().id });
     return;
   }
@@ -205,6 +228,7 @@ async function ensureThemeAndIconsConfigured() {
     plain: flags.has('--plain'),
   });
   setIconMode(resolvedIcons.mode);
+  applyAsciiTextMode(resolvedIcons.setting === 'ascii');
   const themeSelection = resolveThemeSelection({
     cliTheme: ctx.cliThemeOverride,
     envTheme: process.env.HM_THEME,
@@ -231,7 +255,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
+  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
 ]);
 
 const willLaunchTui =
@@ -251,7 +275,10 @@ const shouldInterceptSignals =
   (!cmd ||
     (resolvedCmdName !== null &&
       (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))))));
+        (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))) ||
+        ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+          typeof positional[0] === 'string' &&
+          positional[0].toLowerCase() === 'sync'))));
 
 const cliAbortController = shouldInterceptSignals ? new AbortController() : null;
 const signalHandlers = cliAbortController ? installCliSignalHandlers(cliAbortController) : null;
@@ -282,7 +309,14 @@ ctx.debugLog('startup', {
  * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
  */
 async function main() {
-  await ensureThemeAndIconsConfigured();
+  // Help, version, and startup errors return before font/theme setup (#269); explicit ASCII still folds (#331).
+  if (isExplicitAsciiRequest(ctx.cliIconOverride, initialConfig.icons)) {
+    setIconMode('ascii');
+    applyAsciiTextMode(true);
+  }
+  // `--theme <id>` is validated before any output, including help and version (as in v2.10.0).
+  const uiConfigured = parsed.cliThemeOverride !== null;
+  if (uiConfigured) await ensureThemeAndIconsConfigured();
   if (startupError) {
     throw startupError;
   }
@@ -326,6 +360,9 @@ async function main() {
     console.log(`hm v${ctx.appVersion}`);
     return;
   }
+
+  if (!uiConfigured) await ensureThemeAndIconsConfigured();
+  if (startupError) throw startupError;
 
   if (!cmd) {
     validateFlagsForSpec(null, flags);
@@ -406,10 +443,16 @@ async function main() {
     case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
     case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
     case 'hooks': await (await import('../src/cli/ecosystem.js')).cmdHooks(ctx); break;
-    case 'sessions': await (await import('../src/cli/status.js')).cmdSessions(ctx); break;
+    case 'sessions':
+      if (ctx.flags.has('--usage') || ctx.flags.has('--days')) await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx);
+      else await (await import('../src/cli/status.js')).cmdSessions(ctx);
+      break;
+    case 'usage': await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx); break;
     case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
     case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
     case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;
+    case 'dotfiles': await (await import('../src/cli/dotfiles.js')).cmdDotfiles(ctx); break;
+    case 'log': await (await import('../src/cli/log.js')).cmdLog(ctx); break;
     case 'bug-report': await (await import('../src/cli/bug-report.js')).cmdBugReport(ctx); break;
     case 'remote': await (await import('../src/cli/remote.js')).cmdRemote(ctx); break;
     case 'self-update': await (await import('../src/cli/packages.js')).cmdSelfUpdate(ctx); break;

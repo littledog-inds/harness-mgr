@@ -1,0 +1,209 @@
+// TUI action controller: pickers
+
+import {
+  buildShortTroubleshootPrompt,
+  getPasteShortcutLabel,
+  listTroubleshootingAgents,
+} from '../troubleshoot.js';
+import { sanitizeText } from '../../ansi.js';
+import { planHmShadowedFix } from '../../doctor-fixers.js';
+import { getTabId, getTopActiveModal } from '../state.js';
+
+export function formatSafeAgentName(agent) {
+  return (
+    sanitizeText(agent?.name || agent?.id || 'agent')
+      .replace(/[\r\n]+/g, ' ')
+      .trim() || 'agent'
+  );
+}
+
+/**
+ * Troubleshooting-agent, dedupe, and shadowed-hm pickers.
+ * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
+ */
+export function createPickerActions(ctx) {
+  const { state, runtime, core } = ctx;
+  const { setNotice, copyTextToClipboard, getActiveItem, render, launchTroubleshootingAgent } = core;
+
+  function openTroubleshootAgentPicker(bundle, promptOpts = {}) {
+    const agents = listTroubleshootingAgents(state.harnesses);
+    const sourceModal = state.modal;
+    const sourceTextModal = state.textModal;
+    // Capture the overlay stack too: an action menu or any other modal opened while the clipboard copy is
+    // in flight must not be replaced by the picker.
+    const sourceActionMenu = state.actionMenu;
+    const sourceTopModal = getTopActiveModal(state);
+    // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
+    // copy so a picker for a finding the user already navigated away from is discarded.
+    const sourceTab = state.tab;
+    const { sourceItemKey, ...shortPromptOpts } = promptOpts || {};
+    const hasSourceItemKey = sourceItemKey !== undefined;
+    const isSourceStillActive = () => {
+      if (state.tab !== sourceTab) return false;
+      if (!hasSourceItemKey) return true;
+      return (getActiveItem(getTabId(state.tab, state))?.key ?? null) === sourceItemKey;
+    };
+    const openRedactedBundleModal = () => {
+      state.textModal = {
+        title: 'Redacted Troubleshooting Bundle',
+        lines: String(bundle || '').split('\n'),
+        scrollOffset: 0,
+      };
+      render();
+    };
+
+    copyTextToClipboard(bundle, {
+      pendingMessage: 'Copying redacted bundle…',
+      onResult: (copied) => {
+        if (runtime.exited || runtime.tuiSuspended || state.modal !== sourceModal || state.textModal !== sourceTextModal) return;
+        if (state.actionMenu !== sourceActionMenu || getTopActiveModal(state) !== sourceTopModal) return;
+        if (!isSourceStillActive()) return;
+        const pasteKey = getPasteShortcutLabel(process.platform);
+        const isPosixTerminal = process.platform !== 'darwin' && process.platform !== 'win32';
+        const pastePickerKeys = isPosixTerminal ? `${pasteKey}/Ctrl+Shift+V` : pasteKey;
+        const shortPrompt = buildShortTroubleshootPrompt({
+          ...shortPromptOpts,
+          clipboardCopied: copied,
+          platform: process.platform,
+        });
+        if (agents.length === 0) {
+          if (copied) {
+            setNotice('info', `Copied redacted error output — review and press ${pastePickerKeys} to paste into your AI agent`);
+          } else {
+            openRedactedBundleModal();
+            setNotice('warn', 'No installed AI agent found and clipboard is unavailable — showing redacted bundle');
+          }
+          return;
+        }
+
+        if (!copied) {
+          const promptAgents = agents.filter((a) => !a.usesClipboardOnly);
+          if (promptAgents.length === 0) {
+            openRedactedBundleModal();
+            setNotice('warn', 'Clipboard unavailable for paste-only agents — showing redacted bundle instead');
+            return;
+          }
+          state.actionMenu = {
+            title: 'Troubleshoot with Agent',
+            subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
+            selected: 0,
+            actions: [
+              ...promptAgents.map((agent) => ({
+                label: formatSafeAgentName(agent),
+                hint: 'interactive · short prompt (no clipboard)',
+                run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+              })),
+              {
+                label: 'View redacted bundle',
+                hint: 'copy manually from modal',
+                run: openRedactedBundleModal,
+              },
+            ],
+          };
+          render();
+          return;
+        }
+
+        state.actionMenu = {
+          title: 'Troubleshoot with Agent',
+          subtitle: isPosixTerminal
+            ? `Pick an agent, then review & paste (${pastePickerKeys}) in it`
+            : `Pick an agent, then review & press ${pasteKey} inside it to paste`,
+          selected: 0,
+          actions: agents.map((agent) => ({
+            label: formatSafeAgentName(agent),
+            hint: agent.usesClipboardOnly
+              ? `interactive · ${pastePickerKeys} paste`
+              : `prompt + ${pastePickerKeys} paste`,
+            run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+          })),
+        };
+        render();
+      },
+    });
+  }
+
+  function openDedupePicker(harness) {
+    if (!harness || !harness.duplicates?.length) {
+      state.statusMessage = harness ? `${harness.name} has no duplicate installs` : 'No harness selected';
+      render();
+      return;
+    }
+    const copies = [
+      {
+        role: 'ACTIVE',
+        source: harness.source,
+        version: harness.installedVersion,
+        path: harness.activePath,
+        sizeBytes: harness.sizeBytes,
+        removeAction: harness.removeAction,
+      },
+      ...harness.duplicates.map((d) => ({
+        role: 'DUPLICATE',
+        source: d.source,
+        version: d.version || 'unknown',
+        path: d.path,
+        sizeBytes: d.sizeBytes,
+        removeAction: d.removeAction,
+      })),
+    ];
+    state.picker = { harness, copies, selected: 0 };
+    render();
+  }
+
+  async function openHmShadowedPicker(item, opts = {}) {
+    if (!item || item.kind !== 'hm-shadowed') return;
+    const plan = await planHmShadowedFix(item, {
+      cwd: process.cwd(),
+      ...opts,
+    });
+    const installs = Array.isArray(plan.installs) ? plan.installs : [];
+    if (installs.length < 2) {
+      setNotice('info', plan.reason || 'Fewer than 2 hm installations detected');
+      render();
+      return;
+    }
+    const hasAnyRemovable = installs.some((inst) => inst.removable);
+    if (!hasAnyRemovable) {
+      state.textModal = {
+        title: `Manual Guidance · ${item.title || 'Shadowed hm Installs'}`,
+        subtitle: 'No installations can be removed automatically',
+        lines: [
+          plan.reason || 'Detected hm installations are git checkouts or unmanaged binaries and will not be deleted automatically.',
+          '',
+          ...(plan.manualGuidance ? String(plan.manualGuidance).split('\n') : []),
+        ].filter((l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')),
+        scrollOffset: 0,
+      };
+      render();
+      return;
+    }
+    const recIdx = Number(plan.recommendedKeepIndex || 1);
+    const copies = installs.map((inst) => ({
+      index: inst.index,
+      role: inst.isActive ? 'ACTIVE' : 'SHADOWED',
+      source: inst.installType || 'manual',
+      version: inst.version || '—',
+      path: inst.execPath || inst.installDir || '—',
+      recommended: inst.index === recIdx,
+      removable: Boolean(inst.removable),
+      unremovableReason: inst.unremovableReason || null,
+      install: inst,
+    }));
+    state.picker = {
+      kind: 'hm-shadowed',
+      title: 'Resolve Shadowed hm Installs',
+      subtitle: 'Choose which hm installation to KEEP (config.json & backups are preserved):',
+      item,
+      copies,
+      selected: Math.max(0, Math.min(recIdx - 1, copies.length - 1)),
+    };
+    render();
+  }
+
+  return {
+    openTroubleshootAgentPicker,
+    openDedupePicker,
+    openHmShadowedPicker,
+  };
+}

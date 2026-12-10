@@ -18,6 +18,7 @@ import {
   sanitizeText,
   getTheme,
   getIconMode,
+  getUiGlyphs,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey } from './input.js';
 
@@ -317,6 +318,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     : 0;
   const currentThemeName = sanitizeText(s.themeName || getTheme?.()?.name || '');
   const currentIconMode = sanitizeText(s.iconInfo?.mode || getIconMode?.() || '');
+  const arrowR = getUiGlyphs().arrowR;
   const effectiveUi =
     s.effectiveUi && typeof s.effectiveUi === 'object'
       ? s.effectiveUi
@@ -382,7 +384,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     items.push({
       id: 'nav:installed-wsl',
       category: 'Navigation',
-      label: 'Installed → WSL',
+      label: `Installed ${arrowR} WSL`,
       hint: 'WSL',
       keywords: ['wsl', 'wsl2', 'linux', 'ubuntu', 'distro', 'distros', 'installed', 'windows', 'jump'],
       ...(wslBadge ? { badge: wslBadge, badgeTone: wslRunningCount > 0 ? 'ok' : 'muted' } : {}),
@@ -395,7 +397,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     {
       id: 'nav:ecosystem-mcp',
       category: 'Navigation',
-      label: 'Ecosystem → MCP Servers',
+      label: `Ecosystem ${arrowR} MCP Servers`,
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'mcp', 'model context protocol', 'servers', 'tools', 'jump'],
       run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('mcp') : act.switchTab?.('ecosystem', 'mcp')),
@@ -403,7 +405,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     {
       id: 'nav:ecosystem-skills',
       category: 'Navigation',
-      label: 'Ecosystem → Skills',
+      label: `Ecosystem ${arrowR} Skills`,
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'skills', 'skill.md', 'prompts', 'agents', 'jump'],
       run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('skill') : act.switchTab?.('ecosystem', 'skill')),
@@ -411,7 +413,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     {
       id: 'nav:ecosystem-lsp',
       category: 'Navigation',
-      label: 'Ecosystem → LSP',
+      label: `Ecosystem ${arrowR} LSP`,
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'lsp', 'language server', 'ide', 'diagnostics', 'jump'],
       run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('lsp') : act.switchTab?.('ecosystem', 'lsp')),
@@ -419,7 +421,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     {
       id: 'nav:ecosystem-configs',
       category: 'Navigation',
-      label: 'Ecosystem → Configs & Auth',
+      label: `Ecosystem ${arrowR} Configs & Auth`,
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'configs', 'config', 'auth', 'credentials', 'settings', 'json', 'toml', 'jump'],
       run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('config') : act.switchTab?.('ecosystem', 'config')),
@@ -427,7 +429,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     {
       id: 'nav:ecosystem-rules',
       category: 'Navigation',
-      label: 'Ecosystem → Rules & Instructions',
+      label: `Ecosystem ${arrowR} Rules & Instructions`,
       hint: 'Ecosystem',
       keywords: ['ecosystem', 'rules', 'instructions', 'claude.md', 'agents.md', 'cursorrules', 'copilot', 'memory', 'jump'],
       run: () => (act.jumpToEcosystem ? act.jumpToEcosystem('rule') : act.switchTab?.('ecosystem', 'rule')),
@@ -701,15 +703,16 @@ function formatItemBadge(item) {
 }
 
 function formatSearchBar(query, innerW) {
+  const g = getUiGlyphs();
   const safeQuery = sanitizeText(query);
   const prompt = ` ${theme.accent(':')} `;
   const promptW = visibleLength(prompt);
-  const cursor = theme.accent('▌');
+  const cursor = theme.accent(g.cursor);
   const cursorW = visibleLength(cursor);
   const avail = Math.max(4, innerW - promptW - cursorW - 1);
 
   if (!safeQuery) {
-    const placeholder = theme.muted(' Type a command, tab, or action…');
+    const placeholder = theme.muted(` Type a command, tab, or action${g.ellipsis}`);
     return truncateVisible(prompt + cursor + placeholder, innerW);
   }
 
@@ -720,10 +723,10 @@ function formatSearchBar(query, innerW) {
     let tail = '';
     for (let i = chars.length - 1; i >= 0; i--) {
       const next = chars[i] + tail;
-      if (visibleLength('…' + next) > avail) break;
+      if (visibleLength(g.ellipsis + next) > avail) break;
       tail = next;
     }
-    shown = '…' + tail;
+    shown = g.ellipsis + tail;
   }
 
   return truncateVisible(prompt + c.bold(theme.text(shown)) + cursor, innerW);
@@ -748,6 +751,7 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
   const preferredW = safeW <= 48 ? safeW : Math.min(84, Math.max(54, safeW - 8));
   const boxW = Math.min(safeW, preferredW);
   const innerW = Math.max(4, boxW - 2);
+  const g = getUiGlyphs();
 
   const allItems = Array.isArray(items) ? items : [];
   const query = typeof pm?.query === 'string' ? pm.query : '';
@@ -803,7 +807,10 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
 
       const leftFixedW = visibleLength(prefix) + catW;
       const labelSpace = Math.max(6, innerW - leftFixedW - hintW);
-      const safeLabel = sanitizeText(item.label || '');
+      const rawLabel = sanitizeText(item.label || '');
+      const safeLabel = g.isAscii
+        ? rawLabel.replaceAll('→', '->').replaceAll('←', '<-').replaceAll('·', '|').replaceAll('—', '-').replaceAll('…', '...')
+        : rawLabel;
       const trimmedQuery = query.trim();
       const baseStyle = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
       const formatLabel = (trimmedLabel) => {
@@ -832,11 +839,19 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
   }
   const scrollHint =
     filtered.length > maxVisible ? `  ${theme.muted(`${scrollStart + 1}-${scrollStart + visible.length}/${filtered.length}`)}` : '';
+  const footerCandidates = [
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('move')}  ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ` +
+      `${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ` +
+      `${theme.keyCap('Esc')} ${theme.subtle('close')}${scrollHint}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('move')}  ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ` +
+      `${theme.keyCap('Esc')} ${theme.subtle('close')}${scrollHint}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))} ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+  ];
   const footerLine =
-    ` ${theme.keyCap('↑↓')} ${theme.subtle('move')}  ` +
-    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ` +
-    `${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ` +
-    `${theme.keyCap('Esc')} ${theme.subtle('close')}${scrollHint}`;
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
   content.push(truncateVisible(footerLine, innerW));
 
   const countText = `${filtered.length} / ${allItems.length}`;

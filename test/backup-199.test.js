@@ -1736,27 +1736,33 @@ test('#199 round-2 tui (M12, M15, M16, M17): diff refresh after restore, sanitiz
     });
 
     const waitTick = () => new Promise((r) => setTimeout(r, 35));
+    const waitUntil = async (pred, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
 
     // M12 (TUI): Pressing `n` with retentionWarning emits a 'warn' toast
     stdin.write('n');
-    await waitTick();
+    await waitUntil(() => app.state.notice?.level === 'warn');
     assert.equal(app.state.notice?.level, 'warn');
     assert.match(app.state.notice?.text || '', /prune warning/i);
 
     // Move to the original snapshot (index 1 since `n` prepended a newer one) -> Enter -> `v` (diff view)
     stdin.write('\x1b[B'); // down to r2-tui snapshot
-    await waitTick();
+    await waitUntil(() => app.state.backupModal.selected === 1);
     stdin.write('\r'); // open files
-    await waitTick();
+    await waitUntil(() => app.state.backupModal.view === 'files');
     assert.equal(app.state.backupModal.view, 'files');
     stdin.write('v'); // open diff
-    await waitTick();
+    await waitUntil(() => app.state.backupModal.view === 'diff');
     assert.equal(app.state.backupModal.view, 'diff');
     assert.ok(app.state.backupModal.diffLines.some((l) => l.includes('changed')), 'Pre-restore diff should show live change');
 
     // M16: Restore from diff view (`r` -> `y`) refreshes diffLines immediately so stale diff is replaced
     stdin.write('r');
-    await waitTick();
+    await waitUntil(() => Boolean(app.state.confirm));
     assert.ok(app.state.confirm);
     stdin.write('y');
     await waitTick();

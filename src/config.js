@@ -16,6 +16,7 @@ export const DEFAULT_CONFIG = {
   networkTimeout: null, // optional default network timeout in ms (1000..120000, or null for operation default)
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
+  discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
   mouse: true,
   keepLatestOldBackup: true,
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
@@ -27,6 +28,7 @@ export const DEFAULT_CONFIG = {
   reducedMotion: false,
   showWhatsNew: true,
   bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
+  activityLogEnabled: true, // persist the secret-redacted activity log (<configDir>/activity.jsonl; `hm log`)
   environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
   shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
@@ -174,11 +176,13 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'system-info', aliases: Object.freeze(['systeminfo', 'share-system-info', 'sharesysteminfo']), configPath: 'shareSystemInfo', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'keep-backup', aliases: Object.freeze(['keeplatestold', 'keeplatestoldbackup']), configPath: 'keepLatestOldBackup', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'discover-limit', aliases: Object.freeze(['discoverlimit', 'discoverlimitpercategory', 'limit']), configPath: 'discoverLimitPerCategory', kind: 'limit', values: Object.freeze(['5', '10', '15', '20', '30', 'all']) }),
+  Object.freeze({ name: 'discover-categories', aliases: Object.freeze(['discovercategories', 'discover-category-breakdown', 'discovercategorybreakdown']), configPath: 'discoverCategoryBreakdown', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
@@ -468,6 +472,10 @@ export function normalizeConfig(raw) {
     networkTimeout: normalizeNetworkTimeout(cleaned.networkTimeout),
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
+    discoverCategoryBreakdown:
+      typeof cleaned.discoverCategoryBreakdown === 'boolean'
+        ? cleaned.discoverCategoryBreakdown
+        : defaults.discoverCategoryBreakdown,
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
     keepLatestOldBackup:
       typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
@@ -477,6 +485,8 @@ export function normalizeConfig(raw) {
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
     bugReportEnabled:
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    activityLogEnabled:
+      typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
     shareEnvironmentId:
       typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,

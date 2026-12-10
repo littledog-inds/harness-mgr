@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 import {
   DEFAULT_CLAUDE_MODEL,
@@ -191,7 +192,9 @@ function createTempGitRepo(tempRoot) {
 
 function runReviewSubprocess({ cwd, args = [], pathDirs = [], extraEnv = {} }) {
   const toStrip = new Set([...GIT_REPO_ENV_VARS, ...REVIEW_OVERRIDE_ENV_VARS]);
-  const env = stripEnvVars(process.env, toStrip, { stripPath: true });
+  // #431: the review script force-kills fake reviewer children (capture limit, timeout). No
+  // NODE_V8_COVERAGE here, so neither the script nor those children write a coverage file.
+  const env = stripEnvVars(withoutV8Coverage(), toStrip, { stripPath: true });
   env.PATH = pathDirs.join(path.delimiter);
   Object.assign(env, extraEnv);
 

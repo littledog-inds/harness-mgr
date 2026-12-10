@@ -154,7 +154,7 @@ function normalizePathForCompare(p) {
 }
 
 function yieldFootprintTick(signal = null) {
-  return new Promise((resolve) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve) => {
     if (signal?.aborted) {
       resolve();
       return;
@@ -667,7 +667,23 @@ async function walkFootprintRootAsync(
   return { existed: true, dataBytes, cacheBytes, aborted: false };
 }
 
-const DATA_DIR_MAP = {
+/**
+ * Build the per-harness data & cache directory map for a home directory.
+ * Defaults to the host home; `homeDir` / `localAppDataDir` relocate every entry.
+ *
+ * @param {{ homeDir?: string, localAppDataDir?: string }} [opts]
+ */
+export function buildDataDirMap(opts = {}) {
+  const hostHome = os.homedir();
+  const HOME = typeof opts?.homeDir === 'string' && opts.homeDir ? opts.homeDir : hostHome;
+  const LOCAL_APPDATA =
+    typeof opts?.localAppDataDir === 'string' && opts.localAppDataDir
+      ? opts.localAppDataDir
+      : HOME === hostHome
+        ? process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local')
+        : path.join(HOME, 'AppData', 'Local');
+  const HERMES_HOME = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME, '.hermes');
+  return {
   claude: {
     dataDirs: [path.join(HOME, '.claude')],
     cacheDirs: [path.join(HOME, '.claude', 'debug'), path.join(HOME, '.claude', 'statsig')],
@@ -719,6 +735,9 @@ const DATA_DIR_MAP = {
     cacheDirs: [],
   },
 };
+}
+
+const DATA_DIR_MAP = buildDataDirMap();
 
 /**
  * Attach bounded, entry-capped, single-pass data & cache disk footprint metadata onto each installed harness.
@@ -1056,18 +1075,18 @@ export function pruneHarnessCache(harness) {
   return { ok: errors.length === 0, removedCount, freedBytes, errors };
 }
 
-function collectFilesRecursive(dir, maxDepth, predicate, out = []) {
+function collectFilesRecursive(dir, maxDepth, predicate, out = [], fsOps = fs) {
   if (maxDepth < 0) return out;
   try {
-    if (!fs.existsSync(dir)) return out;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!fsOps.existsSync(dir)) return out;
+    for (const entry of fsOps.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        collectFilesRecursive(full, maxDepth - 1, predicate, out);
+        collectFilesRecursive(full, maxDepth - 1, predicate, out, fsOps);
       } else if (entry.isFile() && predicate(entry.name, full)) {
         try {
-          const st = fs.statSync(full);
-          out.push({ path: full, name: entry.name, mtimeMs: st.mtimeMs, sizeBytes: st.size });
+          const st = fsOps.statSync(full);
+          out.push({ filePath: full, name: entry.name, mtimeMs: st.mtimeMs, sizeBytes: st.size });
         } catch {}
       }
     }
@@ -1075,12 +1094,12 @@ function collectFilesRecursive(dir, maxDepth, predicate, out = []) {
   return out;
 }
 
-function extractShortTitleFromJsonl(filePath, fallback) {
+function extractShortTitleFromJsonl(filePath, fallback, fsOps = fs) {
   let fd = null;
   try {
-    fd = fs.openSync(filePath, 'r');
+    fd = fsOps.openSync(filePath, 'r');
     const buf = Buffer.alloc(4096);
-    const n = fs.readSync(fd, buf, 0, 4096, 0);
+    const n = fsOps.readSync(fd, buf, 0, 4096, 0);
     const txt = buf.toString('utf8', 0, n);
     for (const line of txt.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -1099,7 +1118,7 @@ function extractShortTitleFromJsonl(filePath, fallback) {
     }
   } catch {} finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch {}
     }
   }
   return fallback;
@@ -1107,72 +1126,77 @@ function extractShortTitleFromJsonl(filePath, fallback) {
 
 /**
  * Scan recent local coding sessions across Claude Code, Codex CLI, Antigravity CLI, and Hermes.
+ * Collects lightweight `{ filePath, mtimeMs, sizeBytes }` metadata first, sorts newest-first,
+ * and reads 4 KiB title snippets ONLY for the top `limit` winners.
  */
-export function scanRecentSessions(limit = 25, filterHarnessId = null) {
-  const sessions = [];
+export function scanRecentSessions(limit = 25, filterHarnessId = null, opts = null) {
+  const rawLimit = Number(limit);
+  const maxItems =
+    rawLimit === Infinity
+      ? Infinity
+      : Number.isFinite(rawLimit)
+        ? Math.max(0, Math.floor(rawLimit))
+        : 25;
+  if (maxItems === 0) return [];
+
+  const fsOps = opts?.fs || fs;
+  const homeDir = opts?.homeDir || HOME;
+  const hermesHome =
+    opts?.hermesHome ||
+    (opts?.homeDir
+      ? IS_WIN
+        ? path.join(opts.localAppDataDir || path.join(homeDir, 'AppData', 'Local'), 'hermes')
+        : path.join(homeDir, '.hermes')
+      : HERMES_HOME);
+
+  const candidates = [];
 
   // 1. Claude Code (~/.claude/projects/*/*.jsonl)
   if (!filterHarnessId || filterHarnessId === 'claude') {
-    const claudeProj = path.join(HOME, '.claude', 'projects');
-    const files = collectFilesRecursive(claudeProj, 2, (n) => n.endsWith('.jsonl'));
+    const claudeProj = path.join(homeDir, '.claude', 'projects');
+    const files = collectFilesRecursive(claudeProj, 2, (n) => n.endsWith('.jsonl'), [], fsOps);
     for (const f of files) {
-      const id = path.basename(f.name, '.jsonl');
-      const projectFolder = path.basename(path.dirname(f.path));
-      sessions.push({
-        id,
+      candidates.push({
         harnessId: 'claude',
-        harnessName: 'Claude Code',
-        title: extractShortTitleFromJsonl(f.path, projectFolder),
+        filePath: f.filePath,
+        name: f.name,
         mtimeMs: f.mtimeMs,
         sizeBytes: f.sizeBytes,
-        filePath: f.path,
-        resumeLabel: formatManualResumeCommand('claude', ['--resume', id]),
-        resumeCmd: { cmd: 'claude', args: ['--resume', id] },
       });
     }
   }
 
   // 2. Codex CLI (~/.codex/sessions/**/*.jsonl)
   if (!filterHarnessId || filterHarnessId === 'codex') {
-    const codexSess = path.join(HOME, '.codex', 'sessions');
-    const files = collectFilesRecursive(codexSess, 4, (n) => n.endsWith('.jsonl'));
+    const codexSess = path.join(homeDir, '.codex', 'sessions');
+    const files = collectFilesRecursive(codexSess, 4, (n) => n.endsWith('.jsonl'), [], fsOps);
     for (const f of files) {
-      const idMatch = f.name.match(/([0-9a-f]{8}-[0-9a-f-]{27})/i);
-      const id = idMatch ? idMatch[1] : path.basename(f.name, '.jsonl');
-      sessions.push({
-        id,
+      candidates.push({
         harnessId: 'codex',
-        harnessName: 'OpenAI Codex',
-        title: extractShortTitleFromJsonl(f.path, id.slice(0, 24)),
+        filePath: f.filePath,
+        name: f.name,
         mtimeMs: f.mtimeMs,
         sizeBytes: f.sizeBytes,
-        filePath: f.path,
-        resumeLabel: formatManualResumeCommand('codex', ['resume', id]),
-        resumeCmd: { cmd: 'codex', args: ['resume', id] },
       });
     }
   }
 
   // 3. Antigravity CLI (~/.gemini/antigravity-cli/brain/<conv-id>)
   if (!filterHarnessId || filterHarnessId === 'agy') {
-    const agyBrain = path.join(HOME, '.gemini', 'antigravity-cli', 'brain');
+    const agyBrain = path.join(homeDir, '.gemini', 'antigravity-cli', 'brain');
     try {
-      if (fs.existsSync(agyBrain)) {
-        for (const entry of fs.readdirSync(agyBrain, { withFileTypes: true })) {
+      if (fsOps.existsSync(agyBrain)) {
+        for (const entry of fsOps.readdirSync(agyBrain, { withFileTypes: true })) {
           if (!entry.isDirectory()) continue;
           const full = path.join(agyBrain, entry.name);
           try {
-            const st = fs.statSync(full);
-            sessions.push({
-              id: entry.name,
+            const st = fsOps.statSync(full);
+            candidates.push({
               harnessId: 'agy',
-              harnessName: 'Antigravity CLI',
-              title: `conversation ${entry.name.slice(0, 12)}`,
+              filePath: full,
+              name: entry.name,
               mtimeMs: st.mtimeMs,
               sizeBytes: 0,
-              filePath: full,
-              resumeLabel: formatManualResumeCommand('agy', ['--resume', entry.name]),
-              resumeCmd: { cmd: 'agy', args: ['--resume', entry.name] },
             });
           } catch {}
         }
@@ -1182,26 +1206,79 @@ export function scanRecentSessions(limit = 25, filterHarnessId = null) {
 
   // 4. Hermes (<hermesHome>/sessions/*)
   if (!filterHarnessId || filterHarnessId === 'hermes') {
-    const hermesSess = path.join(HERMES_HOME, 'sessions');
-    const files = collectFilesRecursive(hermesSess, 2, (n) => /\.(json|jsonl|db|md)$/i.test(n));
+    const hermesSess = path.join(hermesHome, 'sessions');
+    const files = collectFilesRecursive(hermesSess, 2, (n) => /\.(json|jsonl|db|md)$/i.test(n), [], fsOps);
     for (const f of files) {
-      const id = path.basename(f.name, path.extname(f.name));
-      sessions.push({
-        id,
+      candidates.push({
         harnessId: 'hermes',
-        harnessName: 'Hermes Agent',
-        title: id.slice(0, 48),
+        filePath: f.filePath,
+        name: f.name,
         mtimeMs: f.mtimeMs,
         sizeBytes: f.sizeBytes,
-        filePath: f.path,
-        resumeLabel: 'browse only (open in Hermes)',
-        resumeCmd: null,
       });
     }
   }
 
-  sessions.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return sessions.slice(0, limit);
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const winners = candidates.slice(0, maxItems);
+
+  return winners.map((w) => {
+    if (w.harnessId === 'claude') {
+      const id = path.basename(w.name, '.jsonl');
+      const projectFolder = path.basename(path.dirname(w.filePath));
+      return {
+        id,
+        harnessId: 'claude',
+        harnessName: 'Claude Code',
+        title: extractShortTitleFromJsonl(w.filePath, projectFolder, fsOps),
+        mtimeMs: w.mtimeMs,
+        sizeBytes: w.sizeBytes,
+        filePath: w.filePath,
+        resumeLabel: formatManualResumeCommand('claude', ['--resume', id]),
+        resumeCmd: { cmd: 'claude', args: ['--resume', id] },
+      };
+    }
+    if (w.harnessId === 'codex') {
+      const idMatch = w.name.match(/([0-9a-f]{8}-[0-9a-f-]{27})/i);
+      const id = idMatch ? idMatch[1] : path.basename(w.name, '.jsonl');
+      return {
+        id,
+        harnessId: 'codex',
+        harnessName: 'OpenAI Codex',
+        title: extractShortTitleFromJsonl(w.filePath, id.slice(0, 24), fsOps),
+        mtimeMs: w.mtimeMs,
+        sizeBytes: w.sizeBytes,
+        filePath: w.filePath,
+        resumeLabel: formatManualResumeCommand('codex', ['resume', id]),
+        resumeCmd: { cmd: 'codex', args: ['resume', id] },
+      };
+    }
+    if (w.harnessId === 'agy') {
+      return {
+        id: w.name,
+        harnessId: 'agy',
+        harnessName: 'Antigravity CLI',
+        title: `conversation ${w.name.slice(0, 12)}`,
+        mtimeMs: w.mtimeMs,
+        sizeBytes: 0,
+        filePath: w.filePath,
+        resumeLabel: formatManualResumeCommand('agy', ['--resume', w.name]),
+        resumeCmd: { cmd: 'agy', args: ['--resume', w.name] },
+      };
+    }
+    const id = path.basename(w.name, path.extname(w.name));
+    return {
+      id,
+      harnessId: 'hermes',
+      harnessName: 'Hermes Agent',
+      title: id.slice(0, 48),
+      mtimeMs: w.mtimeMs,
+      sizeBytes: w.sizeBytes,
+      filePath: w.filePath,
+      resumeLabel: 'browse only (open in Hermes)',
+      resumeCmd: null,
+    };
+  });
 }
 
 export const LINUX_TERMINAL_CANDIDATES = [
@@ -1678,5 +1755,3 @@ export function openSessionInTerminal(session, opts = {}) {
     return { ok: false, error: err.message };
   }
 }
-
-export const resumeSession = openSessionInTerminal;

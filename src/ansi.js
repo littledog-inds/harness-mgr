@@ -379,11 +379,12 @@ export function listThemes() {
 
 export function renderThemeSwatches(spec) {
   if (!isColorEnabled()) return '[mono]';
+  const glyph = getIconMode() === 'ascii' ? '#' : '■';
   if (spec.ansiOnly || !spec.palette || !hasTruecolor()) {
-    return `${ansi16.yellow('■')}${ansi16.cyan('■')}${ansi16.green('■')}${ansi16.red('■')}${ansi16.blue('■')}`;
+    return `${ansi16.yellow(glyph)}${ansi16.cyan(glyph)}${ansi16.green(glyph)}${ansi16.red(glyph)}${ansi16.blue(glyph)}`;
   }
   const p = spec.palette;
-  return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)('■')).join('');
+  return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)(glyph)).join('');
 }
 
 const BOX_UNICODE = {
@@ -523,6 +524,431 @@ export function setIconMode(mode) {
 
 export function getIconMode() {
   return currentIconMode;
+}
+
+// ── Explicit ASCII text mode (#331) ──────────────────────────────────────────
+// `icons`/`BOX` cover icon + border glyphs; `SYM` covers the typographic glyphs used in
+// prose and separators. ASCII text mode is enabled only on an explicit request
+// (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`) so default piped output is unchanged.
+
+const SYM_UNICODE = {
+  dash: '—',
+  dot: '·',
+  ellipsis: '…',
+  neq: '≠',
+  gte: '≥',
+  lte: '≤',
+  arrow: '→',
+  bullet: '•',
+  times: '×',
+};
+
+const SYM_ASCII = {
+  dash: '--',
+  dot: '|',
+  ellipsis: '...',
+  neq: '!=',
+  gte: '>=',
+  lte: '<=',
+  arrow: '->',
+  bullet: '*',
+  times: 'x',
+};
+
+/** Typographic symbols that follow ASCII text mode (mutated in place like `icons` / `BOX`). */
+export const SYM = { ...SYM_UNICODE };
+
+let asciiTextMode = false;
+
+/**
+ * Enable or disable explicit ASCII text mode and swap `SYM` accordingly.
+ * @param {boolean} enabled
+ * @returns {boolean}
+ */
+export function setAsciiMode(enabled) {
+  asciiTextMode = enabled === true;
+  Object.assign(SYM, asciiTextMode ? SYM_ASCII : SYM_UNICODE);
+  return asciiTextMode;
+}
+
+/** @returns {boolean} `true` when the user explicitly asked for 7-bit ASCII output. */
+export function isAsciiMode() {
+  return asciiTextMode;
+}
+
+/** @type {Record<string, string>} */
+const ASCII_FOLD_MAP = {
+  '—': '--', // em dash
+  '–': '-', // en dash
+  '‒': '-',
+  '‐': '-',
+  '‑': '-',
+  '−': '-', // minus sign
+  '·': '|', // middle dot separator
+  '…': '...',
+  '≠': '!=',
+  '≥': '>=',
+  '≤': '<=',
+  '≈': '~',
+  '×': 'x',
+  '→': '->',
+  '←': '<-',
+  '↑': '^',
+  '↓': 'v',
+  '↵': '<Enter>',
+  '•': '*',
+  '▸': '>',
+  '▶': '>',
+  '▾': 'v',
+  '◀': '<',
+  '●': '+',
+  '○': 'o',
+  '■': '#',
+  '□': '.',
+  '█': '#',
+  '░': '.',
+  '▒': ':',
+  '▓': '#',
+  '▲': '^',
+  '▼': 'v',
+  '◆': '#',
+  '◇': '~',
+  '★': '*',
+  '☆': '*',
+  '✓': '+',
+  '✔': '+',
+  '✗': 'x',
+  '✘': 'x',
+  '⊘': 'x',
+  '⚠': '!',
+  'ℹ': 'i',
+  '‘': "'",
+  '’': "'",
+  '“': '"',
+  '”': '"',
+  ' ': ' ',
+  '️': '', // emoji variation selector
+};
+
+const BOX_VERTICAL_RE = /[│┃┆┇┊┋║╵╷╹╻]/;
+const BOX_HORIZONTAL_RE = /[─━┄┅┈┉═╴╶╸╺╼╾]/;
+
+/**
+ * @param {string} ch
+ * @returns {string}
+ */
+function foldAsciiChar(ch) {
+  const mapped = ASCII_FOLD_MAP[ch];
+  if (mapped !== undefined) return mapped;
+  const code = ch.charCodeAt(0);
+  if (code >= 0x2500 && code <= 0x257f) {
+    if (BOX_VERTICAL_RE.test(ch)) return '|';
+    if (BOX_HORIZONTAL_RE.test(ch)) return '-';
+    return '+';
+  }
+  if (code >= 0x2800 && code <= 0x28ff) return '*'; // braille spinner frames
+  return ch;
+}
+
+// Zero-width "print this glyph verbatim" marker: an SGR sequence no terminal acts on, so
+// `stripAnsi()` / `visibleLength()` ignore it and `truncateVisible()` keeps it attached to its
+// glyph. The marker protects ONE glyph, so a span that layout truncates stays protected (#331).
+const ASCII_VERBATIM_MARK = '\x1b[9999m';
+const ASCII_VERBATIM_MARK_RE = /\x1b\[9999m/g;
+
+// An optional verbatim marker, a glyph, any SGR codes that close its styling (never the next
+// glyph's marker), then the padding that follows it.
+const ASCII_FOLD_RE = /(\x1b\[9999m)?([^\x00-\x7f])((?:(?!\x1b\[9999m)\x1b\[[0-9;]*m)*)( *)/g;
+
+/**
+ * Transliterate hm's own typographic, icon, and box-drawing glyphs to 7-bit ASCII
+ * (`—` -> `--`, `·` -> `|`, `…` -> `...`, `≠` -> `!=`, `≥` -> `>=`, ...).
+ * Characters with no mapping (for example non-Latin file names) pass through unchanged.
+ *
+ * A replacement wider than its glyph borrows the extra cells from trailing padding
+ * (always leaving one space), so padded table columns stay aligned.
+ *
+ * @param {unknown} str
+ * @returns {string}
+ */
+export function asciiFold(str) {
+  return foldAsciiText(String(str ?? ''), true);
+}
+
+/**
+ * @param {string} text
+ * @param {boolean} final `true` for text that is printed now (verbatim markers are removed);
+ *   `false` for text that layout helpers or the output filter fold again (markers are kept, so
+ *   a second pass never folds a protected glyph).
+ * @returns {string}
+ */
+function foldAsciiText(text, final) {
+  // Fast path: already 7-bit ASCII (a truncated span can leave a marker with no glyph).
+  if (!/[^\x00-\x7f]/.test(text)) {
+    return final && text.includes(ASCII_VERBATIM_MARK) ? text.replace(ASCII_VERBATIM_MARK_RE, '') : text;
+  }
+  if (!text.includes('\x1b]8;')) return foldAsciiDisplay(text, final);
+  // Split out complete OSC-8 hyperlink escapes FIRST (odd indices): the destination URL is data,
+  // never display text, and a registered literal inside it must not break the escape apart.
+  return text
+    .split(OSC8_SEQ_SPLIT_RE)
+    .map((part, i) => (i % 2 === 1 ? part : foldAsciiDisplay(part, final)))
+    .join('');
+}
+
+/**
+ * Put a verbatim marker before every glyph that `asciiFold()` would otherwise replace.
+ * @param {string} text
+ * @returns {string}
+ */
+function markAsciiVerbatim(text) {
+  return text
+    .replace(ASCII_VERBATIM_MARK_RE, '')
+    .replace(/[^\x00-\x7f]/g, (ch) => (foldAsciiChar(ch) === ch ? ch : ASCII_VERBATIM_MARK + ch));
+}
+
+/**
+ * Mark user data (a shell-quoted command, a file content line, a path) that explicit ASCII text
+ * mode must print character for character: `asciiFold()`, the layout helpers, and the
+ * stdout/stderr filter leave every marked glyph alone, also after truncation.
+ * Outside ASCII text mode the input string is returned unchanged.
+ *
+ * Apply it AFTER `sanitizeText()` / `cleanSingleLine()`: both remove the marker.
+ *
+ * @param {unknown} str
+ * @returns {string}
+ */
+export function asciiVerbatim(str) {
+  const text = String(str ?? '');
+  return asciiTextMode && /[^\x00-\x7f]/.test(text) ? markAsciiVerbatim(text) : text;
+}
+
+/**
+ * Mark the data inside a prose line as verbatim and leave the prose itself foldable: every
+ * `code span` (a command) and each listed literal (a path, a command label).
+ * Outside ASCII text mode the input string is returned unchanged.
+ *
+ * Apply it AFTER `sanitizeText()` / `cleanSingleLine()`: both remove the marker.
+ *
+ * @param {unknown} str
+ * @param {Array<string | null | undefined>} [literals]
+ * @returns {string}
+ */
+export function asciiVerbatimData(str, literals = []) {
+  const text = String(str ?? '');
+  if (!asciiTextMode || !/[^\x00-\x7f]/.test(text)) return text;
+  const alternatives = [...new Set(literals.filter((v) => typeof v === 'string' && /[^\x00-\x7f]/.test(v)))]
+    .sort((a, b) => b.length - a.length)
+    .map((v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const markSpans = (/** @type {string} */ part) => part.replace(/`[^`]*`/g, (match) => markAsciiVerbatim(match));
+  if (alternatives.length === 0) return markSpans(text);
+  // Take the literals out FIRST: a backtick inside a path must neither end a code span early nor
+  // open a false one, or the rest of that path (or a later command) is folded.
+  const found = [];
+  const skeleton = text.replace(/\0/g, '').replace(new RegExp(alternatives.join('|'), 'g'), (match) => {
+    found.push(markAsciiVerbatim(match));
+    return '\0';
+  });
+  let next = 0;
+  return markSpans(skeleton).replace(/\0/g, () => found[next++]);
+}
+
+/**
+ * Text for a direct write to `stream`: final ASCII text (folded, markers removed) when ASCII text
+ * mode is active and `stream` has no output filter; otherwise the input string unchanged, because
+ * the installed filter finalizes it.
+ *
+ * @param {unknown} stream
+ * @param {string} text
+ * @returns {string}
+ */
+export function asciiFinalFor(stream, text) {
+  const filtered = stream !== null && typeof stream === 'object' && asciiFilteredStreams.has(stream);
+  return asciiTextMode && !filtered ? asciiFold(text) : text;
+}
+
+/**
+ * `sanitizeText()` that keeps `asciiVerbatim()` markers while explicit ASCII text mode is active,
+ * so wrap helpers can sanitize marked user data without losing its protection.
+ *
+ * @param {unknown} str
+ * @returns {string}
+ */
+export function sanitizeTextKeepVerbatim(str) {
+  const text = String(str ?? '');
+  if (!asciiTextMode || !text.includes(ASCII_VERBATIM_MARK)) return sanitizeText(text);
+  return text.split(ASCII_VERBATIM_MARK).map(sanitizeText).join(ASCII_VERBATIM_MARK);
+}
+
+/**
+ * Split text into wrap cells: one grapheme each, with its display width. A verbatim marker is
+ * zero-width and stays attached to the glyph it protects, so a wrap never splits the marker
+ * or separates it from its glyph (#331).
+ *
+ * @param {unknown} str
+ * @returns {Array<{ text: string, width: number }>}
+ */
+export function segmentWrapCells(str) {
+  const cells = [];
+  const parts = String(str ?? '').split(ASCII_VERBATIM_MARK);
+  // Segment the unmarked text, so a marker inside a cluster (`❤` + marked VS16) never splits it.
+  const marks = [];
+  let offset = 0;
+  for (let i = 0; i < parts.length - 1; i++) {
+    offset += parts[i].length;
+    marks.push(offset);
+  }
+  let pos = 0;
+  let next = 0;
+  for (const seg of segmentGraphemes(parts.join(''))) {
+    const end = pos + seg.length;
+    let text = '';
+    let from = 0;
+    // A marker at the very end of the text protects no glyph and is dropped.
+    while (next < marks.length && marks[next] < end) {
+      const at = marks[next++] - pos;
+      text += seg.slice(from, at) + ASCII_VERBATIM_MARK;
+      from = at;
+    }
+    cells.push({ text: text + seg.slice(from), width: graphemeDisplayWidth(seg) });
+    pos = end;
+  }
+  return cells;
+}
+
+/**
+ * @param {string} text
+ * @param {boolean} final
+ * @returns {string}
+ */
+function foldAsciiDisplay(text, final) {
+  if (!asciiLiteralRe) return foldAsciiSpan(text, final);
+  // Odd indices are the protected literals captured by the split group.
+  return text
+    .split(asciiLiteralRe)
+    .map((part, i) => (i % 2 === 1 ? (final ? part : markAsciiVerbatim(part)) : foldAsciiSpan(part, final)))
+    .join('');
+}
+
+const OSC8_SEQ_SPLIT_RE = /(\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/;
+
+/**
+ * @param {string} text
+ * @param {boolean} final
+ * @returns {string}
+ */
+function foldAsciiSpan(text, final) {
+  const folded = text.replace(ASCII_FOLD_RE, (_match, mark, ch, sgr, pad) => {
+    if (mark) return (final ? '' : mark) + ch + sgr + pad;
+    const folded = foldAsciiChar(ch);
+    const extra = folded === ch ? 0 : Math.max(0, folded.length - 1);
+    const borrow = pad.length >= 2 ? Math.min(extra, pad.length - 1) : 0;
+    return folded + sgr + pad.slice(borrow);
+  });
+  return final ? folded.replace(ASCII_VERBATIM_MARK_RE, '') : folded;
+}
+
+/** @type {RegExp | null} */
+let asciiLiteralRe = null;
+
+/**
+ * Register literal user data (for example the `HM_CONFIG_DIR` path) that `asciiFold()` must
+ * print verbatim: folding `—` inside a real path would name a directory that does not exist.
+ * Replaces any earlier registration; ASCII-only and empty values are ignored.
+ *
+ * @param {Array<string | null | undefined>} [values]
+ * @returns {number} number of protected literals
+ */
+export function setAsciiLiterals(values = []) {
+  const literals = [
+    ...new Set(values.filter((v) => typeof v === 'string' && /[^\x00-\x7f]/.test(v)).map((v) => String(v))),
+  ].sort((a, b) => b.length - a.length);
+  asciiLiteralRe = literals.length
+    ? new RegExp(`(${literals.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`)
+    : null;
+  return literals.length;
+}
+
+/**
+ * `asciiFold()` only while explicit ASCII text mode is active; otherwise the input string unchanged.
+ * Width-computing helpers call this first so truncation, padding, and wrapping measure the
+ * text that is actually printed.
+ *
+ * @param {string} str
+ * @returns {string}
+ */
+export function asciiSafe(str) {
+  return asciiTextMode ? foldAsciiText(String(str ?? ''), false) : str;
+}
+
+const asciiFilteredStreams = new WeakSet();
+
+/**
+ * Route every string chunk written to the given streams through `asciiFold()`.
+ * Single choke point that keeps `--ascii` output 7-bit clean even for text that
+ * originates in shared modules, catalog data, or third-party messages (#331).
+ * Idempotent per stream; Buffer chunks pass through untouched.
+ *
+ * @param {Array<{ write: Function } | null | undefined>} [streams]
+ */
+export function installAsciiOutputFilter(streams = [process.stdout, process.stderr]) {
+  for (const stream of streams) {
+    if (!stream || typeof stream.write !== 'function' || asciiFilteredStreams.has(stream)) continue;
+    asciiFilteredStreams.add(stream);
+    const originalWrite = stream.write;
+    stream.write = function asciiFilteredWrite(chunk, ...rest) {
+      return originalWrite.call(this, typeof chunk === 'string' && asciiTextMode ? asciiFold(chunk) : chunk, ...rest);
+    };
+  }
+}
+
+/**
+ * Shared ASCII-aware UI chrome glyphs for modals, footers, headers, and indicators.
+ * Guarantees 7-bit printable ASCII when `--ascii` icon mode is active.
+ */
+export function getUiGlyphs(isAscii = currentIconMode === 'ascii') {
+  if (isAscii) {
+    return {
+      isAscii: true,
+      sep: '|',
+      dash: '-',
+      ellipsis: '...',
+      truncEllipsis: '.',
+      arrowR: '->',
+      arrowL: '<-',
+      arrowsUD: '^v',
+      arrowsLR: '<>',
+      cursor: '_',
+      bullet: '*',
+      swatch: '#',
+      barFill: '#',
+      barEmpty: '-',
+      times: 'x',
+      plusMinus: '+/-',
+      left: '<',
+      right: '>',
+    };
+  }
+  return {
+    isAscii: false,
+    sep: '·',
+    dash: '—',
+    ellipsis: '…',
+    truncEllipsis: '…',
+    arrowR: '→',
+    arrowL: '←',
+    arrowsUD: '↑↓',
+    arrowsLR: '←→',
+    cursor: '▌',
+    bullet: '●',
+    swatch: '■',
+    barFill: '█',
+    barEmpty: '░',
+    times: '×',
+    plusMinus: '±',
+    left: '◂',
+    right: '▸',
+  };
 }
 
 /**
@@ -753,7 +1179,9 @@ export function formatOscTitle(title, opts = {}) {
  * when disabled, non-TTY (by default), or when the URL is not a valid http(s) URL.
  */
 export function formatOsc8Link(label, url, options = {}) {
-  const safeLabel = sanitizeText(label).replace(OSC8_CTRL_RE, '');
+  const cleanLabel = sanitizeText(label).replace(OSC8_CTRL_RE, '');
+  // A URL shown as its own label is user data: `--ascii` must print it exactly (#331).
+  const safeLabel = label === url ? asciiVerbatim(cleanLabel) : cleanLabel;
   const enabled = options?.enabled;
   const useOsc8 = enabled !== undefined ? Boolean(enabled) : isColorEnabled() && Boolean(process.stdout?.isTTY);
   if (!useOsc8 || typeof url !== 'string') return safeLabel;
@@ -1006,7 +1434,7 @@ export function visibleLength(str) {
 }
 
 export function truncateVisible(str, maxWidth) {
-  const raw = String(str ?? '').replace(/\t/g, '  ');
+  const raw = asciiSafe(String(str ?? '').replace(/\t/g, '  '));
   if (maxWidth <= 0) return '';
   if (visibleLength(raw) <= maxWidth) return raw;
 
@@ -1014,8 +1442,10 @@ export function truncateVisible(str, maxWidth) {
   // cluster (e.g. between ZWJ emoji code points) never split the grapheme on truncation.
   const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
   const plain = stripAnsi(raw);
-  const limit = Math.max(0, maxWidth - 1);
-  const suffix = '…' + (isColorEnabled() ? '\x1b[0m' : '');
+  // `--ascii` folds to a 3-cell `...` (#331); the ASCII icon preference keeps a 1-cell `.` so TUI layouts hold (#262)
+  const ellipsis = asciiTextMode ? (maxWidth >= 4 ? '...' : '.') : currentIconMode === 'ascii' ? '.' : '…';
+  const limit = Math.max(0, maxWidth - ellipsis.length);
+  const suffix = ellipsis + (isColorEnabled() ? '\x1b[0m' : '');
 
   let out = '';
   let vis = 0;
@@ -1058,7 +1488,7 @@ export function truncateVisible(str, maxWidth) {
 }
 
 export function padRight(str, width) {
-  const s = String(str ?? '').replace(/\t/g, '  ');
+  const s = asciiSafe(String(str ?? '').replace(/\t/g, '  '));
   if (width <= 0) return '';
   const len = visibleLength(s);
   if (len === width) return s;
@@ -1354,6 +1784,7 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     modalW > 0 &&
     rightStart < W &&
     topPad + modalH < H;
+  const useNoColorHalo = !colorOn && modalH > 0 && modalW > 0;
 
   const out = [];
   for (let r = 0; r < H; r++) {
@@ -1361,7 +1792,16 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     const bgPlain = sliceVisible(bgClean, 0, W, { plain: true, pad: true });
 
     if (r < topPad || r >= topPad + modalH) {
-      if (useShadow && r === topPad + modalH) {
+      if (useNoColorHalo && (r === topPad - 1 || r === topPad + modalH)) {
+        const haloStart = Math.max(0, leftPad - 1);
+        const haloEnd = Math.min(W, rightStart + 1);
+        const leftPart =
+          haloStart > 0 ? sliceVisible(bgPlain, 0, haloStart, { plain: true, pad: true }) : '';
+        const haloPart = ' '.repeat(Math.max(0, haloEnd - haloStart));
+        const rightPart =
+          haloEnd < W ? sliceVisible(bgPlain, haloEnd, W, { plain: true, pad: true }) : '';
+        out.push(leftPart + haloPart + rightPart);
+      } else if (useShadow && r === topPad + modalH) {
         const shadowStart = Math.min(W, leftPad + 1);
         const shadowEnd = Math.min(W, leftPad + modalW + 1);
         const leftPart =
@@ -1383,17 +1823,27 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
       continue;
     }
 
-    const leftPart =
-      leftPad > 0
-        ? styleDimBackdrop(sliceVisible(bgPlain, 0, leftPad, { plain: true, pad: true }))
-        : '';
+    let leftPart = '';
+    if (leftPad > 0) {
+      if (useNoColorHalo) {
+        const leftBgEnd = Math.max(0, leftPad - 1);
+        leftPart =
+          (leftBgEnd > 0 ? sliceVisible(bgPlain, 0, leftBgEnd, { plain: true, pad: true }) : '') + ' ';
+      } else {
+        leftPart = styleDimBackdrop(sliceVisible(bgPlain, 0, leftPad, { plain: true, pad: true }));
+      }
+    }
 
     const rawCenter = padRight(safeModal[r - topPad] ?? '', modalW);
     const centerPart = colorOn ? `\x1b[0m${rawCenter}\x1b[0m` : rawCenter;
 
     let rightPart = '';
     if (rightStart < W) {
-      if (useShadow && r > topPad) {
+      if (useNoColorHalo) {
+        const restStart = rightStart + 1;
+        rightPart =
+          ' ' + (restStart < W ? sliceVisible(bgPlain, restStart, W, { plain: true, pad: true }) : '');
+      } else if (useShadow && r > topPad) {
         const shadowCell = sliceVisible(bgPlain, rightStart, rightStart + 1, { plain: true, pad: true });
         const restStart = rightStart + 1;
         const rest =
@@ -1430,15 +1880,14 @@ function splitTokenByWidth(str, maxWidth) {
   const chunks = [];
   let cur = '';
   let curW = 0;
-  for (const segment of segmentGraphemes(str)) {
-    const gw = graphemeDisplayWidth(segment);
+  for (const { text: segment, width: gw } of segmentWrapCells(str)) {
     if (curW > 0 && curW + gw > maxWidth) {
       chunks.push({ text: cur, width: curW });
       cur = segment;
       curW = gw;
     } else if (curW === 0 && gw > maxWidth) {
       // Never emit a segment wider than maxWidth (e.g. CJK char when maxWidth === 1)
-      chunks.push({ text: '…', width: 1 });
+      chunks.push({ text: asciiTextMode || currentIconMode === 'ascii' ? '.' : '…', width: 1 });
       cur = '';
       curW = 0;
     } else {
@@ -1454,7 +1903,7 @@ function splitTokenByWidth(str, maxWidth) {
  * Wrap plain text into multiple lines of at most `width` cells in O(n) time.
  */
 export function wrapText(text, width) {
-  const clean = sanitizeText(text);
+  const clean = asciiSafe(sanitizeTextKeepVerbatim(text));
   if (width <= 0) return [''];
   if (width <= 4) return [splitTokenByWidth(clean, width)[0].text];
   const words = clean.split(/\s+/).filter(Boolean);
@@ -1729,6 +2178,6 @@ export function statusBadge(status) {
     case 'not-installed':
       return theme.muted(`${icons.avail} avail`);
     default:
-      return theme.muted('· unk');
+      return theme.muted(`${currentIconMode === 'ascii' ? '?' : '·'} unk`);
   }
 }

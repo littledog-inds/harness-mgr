@@ -5,6 +5,7 @@ import { HARNESS_CATALOG, getEffectiveCatalog, normalizeSupportTier } from './ca
 import { loadConfig } from './config.js';
 import { getHostArch, detectHarnessArch, evaluateArchMatch, inspectShebangRuntime } from './arch.js';
 import { IS_WIN, IS_WSL, getPlatformLabel, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { isWslInteropDir, partitionWslPathDirs } from './inventory-cache.js';
 import { isExecutableFile } from './fs-safe.js';
 import { captureSubprocess } from './subprocess.js';
 import {
@@ -30,19 +31,19 @@ function normalizeDir(dir) {
 }
 
 function isWindowsMountInWsl(dir) {
-  return IS_WSL && /^\/mnt\/[a-z](?:\/|$)/i.test(String(dir || '').trim());
+  return isWslInteropDir(dir, { isWsl: IS_WSL });
 }
 
 function getPathDirInfo(pathDirsOverride = null) {
   const rawDirs = Array.isArray(pathDirsOverride)
     ? pathDirsOverride
     : (process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean);
+  // WSL: probe native Linux dirs only. `/mnt/<drive>` Windows-interop dirs (drvfs, 10-50x slower to stat)
+  // are partitioned out and never probed synchronously during a host scan (#260).
+  const { native } = partitionWslPathDirs(rawDirs, { isWsl: IS_WSL });
   const dirs = [];
   const dirSet = new Set();
-  for (const raw of rawDirs) {
-    if (typeof raw !== 'string') continue;
-    const cleaned = raw.replace(/^"|"$/g, '').trim();
-    if (!cleaned || isWindowsMountInWsl(cleaned)) continue;
+  for (const cleaned of native) {
     const norm = normalizeDir(cleaned);
     if (!norm || dirSet.has(norm)) continue;
     dirSet.add(norm);
@@ -55,9 +56,16 @@ function getPathDirInfo(pathDirsOverride = null) {
  * Resolve optional discovery-root overrides for `scanHostHarnesses` / `scanHostHarnessesFast`
  * so benchmarks and tests can run against fixture-only roots with zero host directory leakage.
  */
+// HM_DISABLE_HOST_DISCOVERY=1 lets sandboxed runs (the CLI matrix, #373) scan nothing on the host, so
+// mutating commands such as `hm repair --all` or `hm clean --all` can never reach a real installation.
+function hostDiscoveryDisabledByEnv() {
+  return /^(?:1|true|yes)$/i.test(String(process.env.HM_DISABLE_HOST_DISCOVERY || '').trim());
+}
+
 function resolveDiscoveryRoots(opts = {}) {
   const dr = opts?.discoveryRoots && typeof opts.discoveryRoots === 'object' ? opts.discoveryRoots : null;
-  const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr);
+  const envDisabled = hostDiscoveryDisabledByEnv();
+  const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr || envDisabled);
 
   const pathDirs = Array.isArray(opts?.pathDirs)
     ? opts.pathDirs
@@ -2492,6 +2500,8 @@ function getSizeBytes(targetPath, maxDepth = 4) {
  */
 export function scanLeftoverArtifacts(opts = {}) {
   const artifacts = [];
+  // The host switch also covers this direct scan; explicit fixture directories still run.
+  if (!Array.isArray(opts?.checkDirs) && hostDiscoveryDisabledByEnv()) return artifacts;
   const checkDirs = Array.isArray(opts?.checkDirs)
     ? opts.checkDirs
     : IS_WIN
@@ -3453,6 +3463,7 @@ export async function scanHostHarnesses(opts = {}) {
           ? classifyScriptRuntimeArch({ activePath: primaryHit.path, source: meta.source }, archEval, { pathDirs })
           : null;
 
+      /** @type {Record<string, any>} */
       const item = {
         ...harness,
         tier,

@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeFsPath } from '../platform.js';
+import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
+  HOME,
+  LOCAL_APPDATA,
   MAX_ECO_READ_BYTES,
   buildSymlinkReferencedRealKeySet,
   classifyDuplicateStatus,
@@ -498,7 +500,15 @@ function hasSymlinkBelowAnchor(anchorDir, targetPath) {
   return false;
 }
 
-export function scanSkills({ home, hermesHome, cwd }) {
+export function scanSkills(params = {}) {
+  const home = params.home || params.homeDir || HOME;
+  const localAppData =
+    params.localAppData ||
+    params.localAppDataDir ||
+    (params.home || params.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
+  const hermesHome =
+    params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
+  const cwd = params.cwd;
   // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes)
   // and workspace (.agents/skills, .claude/skills) roots.
   // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)

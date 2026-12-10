@@ -1,4 +1,4 @@
-.TH HM 1 "harness-mgr 2.9.1" "harness-mgr" "User Commands"
+.TH HM 1 "harness-mgr 2.10.0" "harness-mgr" "User Commands"
 .\" Generated deterministically by scripts/generate-man.mjs — do not edit manually.
 .SH NAME
 hm \- terminal TUI and CLI for managing AI coding harnesses
@@ -77,6 +77,9 @@ Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .B \-\-timeout
 Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)
 .SH ROOT OPTIONS
+.TP
+.B \-\-update
+Shorthand for hm self\-update (accepts \-\-check, \-\-apply, \-\-force, \-\-yes|\-y, \-\-json)
 .TP
 .B \-\-fresh
 Bypass local caches and fetch live data
@@ -259,13 +262,15 @@ Remove leftover .old backup binaries and .broken\-* directories
 .B hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [\-\-category <slug>] [\-\-new] [\-\-trending] [\-\-limit <N|all>] [\-\-fresh] [\-\-update] [\-\-desktop|\-\-no\-desktop] [\-\-plain|\-\-json]
 Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
-\fBOptions:\fR \-\-category (Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-category (Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)); \-\-new (Show only recently added and trending Discover entries); \-\-trending (Sort Discover entries by star momentum / velocity); \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-fresh (Bypass local caches and fetch live data); \-\-update (Refresh the remote Discover registry and show a change summary); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm discover
 .br
 \ \ hm discover \-\-new \-\-trending
+.br
+\ \ hm discover apps \-\-category ai\-ide
 .br
 \ \ hm discover skills \-\-category writing
 .br
@@ -350,10 +355,10 @@ Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hook
 .br
 \ \ hm ecosystem \-\-json
 .TP
-.B hm mcp [\-\-grouped] [\-\-plain|\-\-json]
-List MCP servers or cross\-harness sync matrix across installed harnesses
+.B hm mcp [sync] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP definitions across JSON and TOML harnesses
 .br
-\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -364,6 +369,10 @@ List MCP servers or cross\-harness sync matrix across installed harnesses
 \ \ hm mcp \-\-plain
 .br
 \ \ hm mcp \-\-grouped \-\-json
+.br
+\ \ hm mcp sync \-\-dry\-run
+.br
+\ \ hm mcp sync \-\-targets gemini,codex,cursor
 .br
 \ \ hm mcp \-\-json
 .TP
@@ -404,10 +413,10 @@ List installed and harness\-configured Language Servers (LSPs)
 .br
 \ \ hm lsp \-\-json
 .TP
-.B hm rules [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-plain|\-\-json]
-List detected agent rules/instruction files, audit startup context budget, or inspect effective precedence
+.B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -422,6 +431,10 @@ List detected agent rules/instruction files, audit startup context budget, or in
 \ \ hm rules \-\-effective
 .br
 \ \ hm rules \-\-effective \-\-json
+.br
+\ \ hm rules sync \-\-dry\-run
+.br
+\ \ hm rules sync \-\-targets claude,gemini,cursor
 .br
 \ \ hm rules \-\-json
 .TP
@@ -440,10 +453,10 @@ List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \ \ hm hooks \-\-json
 .TP
-.B hm sessions [id] [\-\-plain|\-\-json]
+.B hm sessions [id] [\-\-usage [\-\-days <N>]] [\-\-plain|\-\-json]
 List recent local sessions across harnesses with resume commands
 .br
-\fBOptions:\fR \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-usage (Show local daily/weekly token usage and estimated cost from on\-disk session logs); \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -454,6 +467,25 @@ List recent local sessions across harnesses with resume commands
 \ \ hm sessions \-\-plain
 .br
 \ \ hm sessions \-\-json
+.br
+\ \ hm sessions \-\-usage
+.br
+\ \ hm sessions \-\-usage \-\-days 14 \-\-json
+.TP
+.B hm usage [id] [\-\-days <N>] [\-\-json]
+Summarize local daily/weekly token usage and estimated cost from on\-disk session logs (offline, read\-only)
+.br
+\fBOptions:\fR \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm usage
+.br
+\ \ hm usage claude
+.br
+\ \ hm usage \-\-days 14
+.br
+\ \ hm usage \-\-json
 .TP
 .B hm changelog <id> [\-\-fresh] [\-\-json]
 Preview latest release notes or changelog for a harness
@@ -468,7 +500,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
@@ -501,12 +533,12 @@ View, edit, reset, or purge harness\-mgr configuration
 .br
 \ \ hm config purge \-\-yes
 .TP
-.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Create, inspect, diff, restore, export, and prune local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -520,11 +552,51 @@ Create, inspect, diff, restore, export, and prune local file backups
 .br
 \ \ hm backup restore <id> \-\-dry\-run
 .br
-\ \ hm backup restore <id> \-\-yes
+\ \ hm backup restore <id> \-\-cwd ./my\-repo \-\-yes
 .br
 \ \ hm backup prune \-\-json
 .br
 \ \ hm backup export <id> ./backup\-export
+.TP
+.B hm dotfiles <status|link|unlink|export> [\-\-source <dir>] [\-\-repo <dir>] [\-\-wsl [\-\-scan]] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+Inspect, export, link, and unlink portable secret\-safe agent dotfiles across OS and WSL
+.br
+\fBAliases:\fR dots
+.br
+\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without \-\-scan)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm dotfiles status \-\-source ~/src/agent\-dotfiles
+.br
+\ \ hm dotfiles status \-\-wsl
+.br
+\ \ hm dotfiles export \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-dry\-run
+.br
+\ \ hm dotfiles link \-\-source ~/src/agent\-dotfiles \-\-yes
+.br
+\ \ hm dotfiles unlink \-\-source ~/src/agent\-dotfiles \-\-yes
+.TP
+.B hm log [\-\-limit <N|all>] [\-\-action <type>] [\-\-json] [\-\-clear] [\-\-yes|\-y]
+Show or clear the persistent, secret\-redacted activity log of past hm mutations
+.br
+\fBAliases:\fR activity
+.br
+\fBOptions:\fR \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-action (Filter `hm log` entries by action type (<install|update|self\-update|repair|clean|dedupe|backup|restore|config|wsl>)); \-\-json (Output machine\-readable JSON to stdout); \-\-clear (Delete the persisted activity log (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+.br
+\fBExamples:\fR
+.br
+\ \ hm log
+.br
+\ \ hm log \-\-limit 50
+.br
+\ \ hm log \-\-action update
+.br
+\ \ hm log \-\-limit all \-\-json
+.br
+\ \ hm log \-\-clear \-\-yes
 .TP
 .B hm registry <status|update> [\-\-json]
 Inspect or refresh the remote Discover catalog registry
@@ -555,6 +627,8 @@ Check for hm updates and self\-update safely via git, release installer, or glob
 \ \ hm self\-update \-\-apply
 .br
 \ \ hm self\-update \-\-apply \-\-json
+.br
+\ \ hm \-\-update \-\-check
 .TP
 .B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect WSL distros, native Linux harnesses, and WSL LSPs

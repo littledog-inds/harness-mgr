@@ -7,6 +7,8 @@ import {
   statusBadge,
   icons,
   getIconMode,
+  SYM,
+  asciiVerbatim,
   visibleLength,
 } from '../ansi.js';
 import {
@@ -38,9 +40,11 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
@@ -457,6 +461,7 @@ export async function cmdStatus(ctx, force = false) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           harnesses,
           artifacts,
           desktopApps: desktopInfo?.installed || [],
@@ -535,14 +540,14 @@ export async function cmdStatus(ctx, force = false) {
       notes.push(
         h.archStatus === 'incompatible'
           ? c.red(`${h.arch} incompatible`)
-          : c.yellow(`${h.arch}≠${h.hostArch}`)
+          : c.yellow(`${h.arch}${SYM.neq}${h.hostArch}`)
       );
     }
     if (h.duplicates?.length) notes.push(c.yellow(`${h.duplicates.length} dup`));
     if (h.diskFootprintUnscanned) {
       notes.push(c.yellow('data: unscanned'));
     } else if (h.diskFootprintCapped) {
-      notes.push(c.yellow(`data: ≥ ${formatBytes(h.dataBytes || 0)}`));
+      notes.push(c.yellow(`data: ${SYM.gte} ${formatBytes(h.dataBytes || 0)}`));
     }
     if (detectDesktop && h.desktopApp) notes.push(c.cyan(`app:${h.desktopApp.version || 'yes'}`));
     if (h.healthNote && h.health !== 'not-in-path') notes.push(c.red(cleanSingleLine(h.healthNote)));
@@ -811,6 +816,7 @@ export async function cmdPs(ctx, deps = null) {
 
   if (flags.has('--json')) {
     console.log(JSON.stringify({
+      schemaVersion: JSON_SCHEMA_VERSION,
       available: procInfo.available,
       wslVm: procInfo.wslVm,
       totalAiRamBytes: procInfo.totalAiRamBytes,
@@ -952,7 +958,9 @@ export async function cmdSessions(ctx) {
   );
   console.log(c.gray(dividerLine(cols)));
   for (const s of sessions) {
-    const resumeText = cleanSingleLine(s.resumeLabel || '');
+    // A shell-quoted command is copied into a shell: folding `’` to `'` inside the quotes would
+    // close them early, so `--ascii` prints it character for character (#331).
+    const resumeText = asciiVerbatim(cleanSingleLine(s.resumeLabel || ''));
     const resumeFits = visibleLength(resumeText) <= (sessionCols[3] || 0);
     console.log(
       formatTableRow(
@@ -1015,6 +1023,21 @@ export async function cmdChangelog(ctx) {
 }
 
 export async function cmdWsl(ctx, deps = null) {
+  const isShutdown = ctx.flags.has('--shutdown');
+  if (!isShutdown && !ctx.flags.has('--stop')) return runWslCommand(ctx, deps);
+  const distro = isShutdown ? null : String(ctx.positional?.[0] ?? '').trim() || null;
+  return withCliActivity(
+    ctx,
+    {
+      action: 'wsl',
+      targets: distro ? [distro] : [],
+      summary: isShutdown ? 'hm wsl --shutdown' : 'hm wsl --stop',
+    },
+    () => runWslCommand(ctx, deps)
+  );
+}
+
+async function runWslCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const isJson = flags.has('--json');
@@ -1066,6 +1089,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -1088,6 +1112,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: false,
               dryRun: true,
               action: 'stop',
@@ -1103,14 +1128,35 @@ export async function cmdWsl(ctx, deps = null) {
       }
       console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
       console.log(
-        c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(stopTargetDistro)}" could not be verified.`)
+        c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${asciiVerbatim(cleanSingleLine(stopTargetDistro))}" could not be verified.`)
       );
       return;
+    }
+    if (isShutdownMode || isStopMode) {
+      // An action that cannot run fails with the versioned action shape, never the inventory shape.
+      process.exitCode = 1;
+      if (isJson) {
+        const action = isShutdownMode || !hasStopTarget ? 'shutdown' : 'stop';
+        console.log(
+          JSON.stringify(
+            {
+              schemaVersion: JSON_SCHEMA_VERSION,
+              ok: false,
+              action,
+              ...(action === 'stop' ? { distro: stopTargetDistro } : {}),
+              error: errMsg,
+            },
+            null,
+            2
+          )
+        );
+        return;
+      }
     }
     if (isJson) {
       console.log(
         JSON.stringify(
-          { available: false, error: errMsg, distros: [] },
+          { schemaVersion: JSON_SCHEMA_VERSION, available: false, error: errMsg, distros: [] },
           null,
           2
         )
@@ -1249,6 +1295,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'shutdown',
@@ -1289,6 +1336,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'shutdown',
@@ -1310,7 +1358,7 @@ export async function cmdWsl(ctx, deps = null) {
       console.log(`  Would terminate ${runningDistros.length} running WSL distro(s) and shut down WSL2:`);
       for (const d of runningDistros) {
         const verTag = d.version ? ` (WSL${cleanSingleLine(String(d.version))})` : '';
-        console.log(`    - ${c.cyan(cleanSingleLine(d.name))}${verTag}`);
+        console.log(`    - ${c.cyan(asciiVerbatim(cleanSingleLine(d.name)))}${verTag}`);
       }
       return;
     }
@@ -1325,6 +1373,7 @@ export async function cmdWsl(ctx, deps = null) {
       }
       const confirmed = await confirmFn('Shut down WSL2 (terminates all running Linux distros)? [y/N] ');
       if (!confirmed) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
@@ -1333,7 +1382,7 @@ export async function cmdWsl(ctx, deps = null) {
     const res = await raceWithAbort(shutdownWsl({ signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'shutdown' }, null, 2));
     } else if (!res.ok) {
       console.error(cErr.red(`Failed: ${res.error}`));
     } else if (!quiet) {
@@ -1366,6 +1415,7 @@ export async function cmdWsl(ctx, deps = null) {
           console.log(
             JSON.stringify(
               {
+                schemaVersion: JSON_SCHEMA_VERSION,
                 ok: false,
                 dryRun: true,
                 action: 'stop',
@@ -1380,7 +1430,7 @@ export async function cmdWsl(ctx, deps = null) {
           return;
         }
         console.log(c.bold('Dry-run preview (WSL distro will not be stopped):'));
-        console.log(c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${cleanSingleLine(targetDistro)}" could not be verified.`));
+        console.log(c.yellow(`  Unable to enumerate WSL distros (${errMsg}); target "${asciiVerbatim(cleanSingleLine(targetDistro))}" could not be verified.`));
         return;
       }
       const allDistros = Array.isArray(info.distros) ? info.distros : [];
@@ -1388,8 +1438,8 @@ export async function cmdWsl(ctx, deps = null) {
         (d) => String(d.name || '').toLowerCase() === targetDistro.toLowerCase()
       );
       if (!matched) {
-        const availableList = allDistros.map((d) => cleanSingleLine(d.name)).filter(Boolean);
-        throw new CliError(`WSL distro "${cleanSingleLine(targetDistro)}" not found.`, {
+        const availableList = allDistros.map((d) => asciiVerbatim(cleanSingleLine(d.name))).filter(Boolean);
+        throw new CliError(`WSL distro "${asciiVerbatim(cleanSingleLine(targetDistro))}" not found.`, {
           exitCode: 1,
           code: 'DISTRO_NOT_FOUND',
           hint:
@@ -1412,6 +1462,7 @@ export async function cmdWsl(ctx, deps = null) {
         console.log(
           JSON.stringify(
             {
+              schemaVersion: JSON_SCHEMA_VERSION,
               ok: true,
               dryRun: true,
               action: 'stop',
@@ -1435,17 +1486,17 @@ export async function cmdWsl(ctx, deps = null) {
             : matched.state
               ? ` (${cleanSingleLine(matched.state)})`
               : '';
-      console.log(`  Would terminate WSL distro "${cleanSingleLine(matched.name)}"${stateSuffix}.`);
+      console.log(`  Would terminate WSL distro "${asciiVerbatim(cleanSingleLine(matched.name))}"${stateSuffix}.`);
       return;
     }
     const res = await raceWithAbort(terminateWslDistro(targetDistro, { signal }), signal);
     throwIfAborted(signal);
     if (isJson) {
-      console.log(JSON.stringify({ ...res, distro: targetDistro }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, action: 'stop', distro: targetDistro }, null, 2));
     } else if (!res.ok) {
       console.error(cErr.red(`Failed: ${res.error}`));
     } else if (!quiet) {
-      console.log(c.green(`Stopped WSL distro "${targetDistro}".`));
+      console.log(c.green(`Stopped WSL distro "${asciiVerbatim(cleanSingleLine(targetDistro))}".`));
     }
     process.exitCode = res.ok ? 0 : 1;
     return;
@@ -1463,7 +1514,7 @@ export async function cmdWsl(ctx, deps = null) {
   });
 
   let info;
-  const results = [];
+  let results = [];
 
   progress.start(forceScan ? 'Scanning WSL distributions...' : 'Inspecting WSL distributions...');
   try {
@@ -1471,26 +1522,17 @@ export async function cmdWsl(ctx, deps = null) {
     throwIfAborted(signal);
     if (info.available) {
       const cache = loadWslCache();
-      for (const d of info.distros) {
-        throwIfAborted(signal);
+      const distros = Array.isArray(info.distros) ? info.distros : [];
+      results = Array.from({ length: distros.length });
+      const probeQueue = [];
+      for (let i = 0; i < distros.length; i++) {
+        const d = distros[i];
         // Preserve RAM-safe WSL2 invariant: NEVER wake stopped distros unless --scan is explicitly passed.
         if (d.state === 'Running' || forceScan) {
-          progress.update(`Scanning WSL distro ${d.name}...`);
-          const scan = await raceWithAbort(scanWslDistro(d.name, { signal }), signal);
-          throwIfAborted(signal);
-          results.push({
-            ...d,
-            scanned: Boolean(scan.scanned),
-            cached: false,
-            scannedAt: scan.scannedAt || null,
-            error: scan.error || null,
-            harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
-            lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
-            lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
-          });
+          probeQueue.push({ idx: i, distro: d });
         } else if (cache[d.name]?.scanned) {
           const cached = cache[d.name];
-          results.push({
+          results[i] = {
             ...d,
             scanned: true,
             cached: true,
@@ -1499,9 +1541,9 @@ export async function cmdWsl(ctx, deps = null) {
             harnesses: Array.isArray(cached.harnesses) ? cached.harnesses : [],
             lsps: Array.isArray(cached.lsps) ? cached.lsps : [],
             lspsScanned: cached.lspsScanned !== false,
-          });
+          };
         } else {
-          results.push({
+          results[i] = {
             ...d,
             scanned: false,
             cached: false,
@@ -1510,8 +1552,36 @@ export async function cmdWsl(ctx, deps = null) {
             harnesses: [],
             lsps: [],
             lspsScanned: false,
-          });
+          };
         }
+      }
+
+      if (probeQueue.length > 0) {
+        const WSL_PROBE_CONCURRENCY = 2;
+        let nextIdx = 0;
+        const workerCount = Math.min(WSL_PROBE_CONCURRENCY, probeQueue.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextIdx < probeQueue.length) {
+              throwIfAborted(signal);
+              const { idx, distro } = probeQueue[nextIdx++];
+              progress.update(`Scanning WSL distro ${distro.name}...`);
+              const scan = await raceWithAbort(scanWslDistro(distro.name, { signal }), signal);
+              throwIfAborted(signal);
+              results[idx] = {
+                ...distro,
+                scanned: Boolean(scan.scanned),
+                cached: false,
+                scannedAt: scan.scannedAt || null,
+                error: scan.error || null,
+                harnesses: Array.isArray(scan.harnesses) ? scan.harnesses : [],
+                lsps: Array.isArray(scan.lsps) ? scan.lsps : [],
+                lspsScanned: Boolean(scan.scanned) && scan.lspsScanned !== false,
+              };
+            }
+          })
+        );
+        throwIfAborted(signal);
       }
     }
   } catch (err) {
@@ -1525,7 +1595,7 @@ export async function cmdWsl(ctx, deps = null) {
 
   if (!info.available) {
     if (isJson) {
-      console.log(JSON.stringify({ available: false, error: info.error, distros: [] }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: false, error: info.error, distros: [] }, null, 2));
       return;
     }
     console.log(c.gray(`WSL unavailable: ${info.error}`));
@@ -1533,7 +1603,7 @@ export async function cmdWsl(ctx, deps = null) {
   }
 
   if (isJson) {
-    console.log(JSON.stringify({ available: true, error: null, distros: results }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, available: true, error: null, distros: results }, null, 2));
     return;
   }
 

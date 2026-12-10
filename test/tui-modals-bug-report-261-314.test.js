@@ -155,24 +155,27 @@ test('#261 canonical z-order: getTopActiveModal, dismissActiveModal, and buildFo
   assert.equal(dismissActiveModal(stSettings), 'settings');
   assert.equal(stSettings.settingsModal, null);
 
-  // buildFooter includes backupModal (all 3 views), bugReportModal (submitting & edit), and puts higher-z modals ahead of detailPopup
+  // #262: outer buildFooter suppresses duplicate modal keycaps while preserving notices;
+  // renderFrame displays the top-precedence modal's own internal footer as the single source of truth.
   const backupAboveDetail = createInitialTuiState({
     backupModal: { view: 'snapshots', snapshots: [], selectedSnap: 0 },
     detailPopup: { scroll: 0 },
   });
-  const backupFooter = stripAnsi(buildFooter(backupAboveDetail, 100));
-  assert.ok(backupFooter.includes('new backup') && !backupFooter.includes('actions'), `Expected backup footer, got: ${backupFooter}`);
+  assert.equal(stripAnsi(buildFooter(backupAboveDetail, 100)), '');
+  const backupFrame = stripAnsi(renderFrame(backupAboveDetail, 100, 24));
+  assert.ok(backupFrame.includes('New Checkpoint') && !backupFrame.includes('Item Details'), `Expected backup modal above detailPopup`);
 
   backupAboveDetail.backupModal.view = 'files';
-  assert.ok(stripAnsi(buildFooter(backupAboveDetail, 100)).includes('restore all'));
+  assert.ok(stripAnsi(renderFrame(backupAboveDetail, 100, 24)).includes('Restore All'));
   backupAboveDetail.backupModal.view = 'diff';
-  assert.ok(stripAnsi(buildFooter(backupAboveDetail, 100)).includes('restore file'));
+  assert.ok(stripAnsi(renderFrame(backupAboveDetail, 100, 24)).includes('Restore File'));
 
   const confirmAboveDetail = createInitialTuiState({
     confirm: { title: 'Confirm', lines: ['ok'], destructive: true },
     detailPopup: { scroll: 0 },
   });
-  assert.ok(stripAnsi(buildFooter(confirmAboveDetail, 100)).includes('confirm'));
+  assert.equal(stripAnsi(buildFooter(confirmAboveDetail, 100)), '');
+  assert.ok(stripAnsi(renderFrame(confirmAboveDetail, 100, 24)).includes('Confirm & Run'));
 
   const bmSubmitting = createInitialTuiState({
     bugReportModal: {
@@ -184,19 +187,29 @@ test('#261 canonical z-order: getTopActiveModal, dismissActiveModal, and buildFo
     },
     detailPopup: { scroll: 0 },
   });
-  assert.ok(stripAnsi(buildFooter(bmSubmitting, 100)).includes('Submitting via gh CLI'));
+  assert.equal(stripAnsi(buildFooter(bmSubmitting, 100)), '');
+  assert.ok(stripAnsi(renderFrame(bmSubmitting, 100, 24)).includes('Submitting via gh CLI'));
 
   bmSubmitting.bugReportModal.submitting = false;
   bmSubmitting.bugReportModal.editingDescription = true;
-  assert.ok(stripAnsi(buildFooter(bmSubmitting, 100)).includes('save description'));
+  assert.ok(stripAnsi(renderFrame(bmSubmitting, 100, 24)).includes('Save'));
 
-  // Higher-z modal (showHelp) above bugReportModal wins in renderFrame footer too
+  // Active notices still render in outer footer above active modals
+  const modalWithNotice = createInitialTuiState({
+    showHelp: true,
+    notice: { level: 'ok', text: 'Copied output' },
+  });
+  assert.ok(stripAnsi(buildFooter(modalWithNotice, 100)).includes('Copied output'));
+
+  // Higher-z modal (showHelp) above bugReportModal wins in renderFrame too
   const helpAboveBug = createInitialTuiState({
     showHelp: true,
     bugReportModal: { title: 'Bug', body: 'Body', bugReportEnabled: true },
   });
-  const frameLines = renderFrame(helpAboveBug, 80, 24).split('\n');
-  assert.ok(stripAnsi(frameLines[frameLines.length - 1]).includes('close help'));
+  const helpFrame = stripAnsi(renderFrame(helpAboveBug, 80, 24));
+  const frameLines = helpFrame.split('\n');
+  assert.ok(helpFrame.includes('Keyboard Shortcuts') && helpFrame.includes('close'));
+  assert.equal(frameLines[frameLines.length - 1].trim(), '');
 });
 
 test('#261 destructive Confirm defaults Cancel (selected=1), wraps long paths, appends overflow, and computes exact button hitboxes', () => {

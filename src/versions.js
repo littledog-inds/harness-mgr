@@ -362,6 +362,7 @@ export function getVersionCachePath(cacheDir = null) {
 /**
  * Safely read and validate `<cacheDir>/version-cache.json` using descriptor-based TOCTOU-safe I/O
  * with a strict 256 KiB read cap. Returns a clean empty v2 cache structure on missing/corrupt/oversized files.
+ * @returns {Record<string, any>}
  */
 export function readVersionCache(opts = {}) {
   const filePath = getVersionCachePath(opts);
@@ -454,6 +455,9 @@ export function writeVersionCache(cache, opts = {}) {
 /**
  * Look up a cached installed version entry for `harnessId` ONLY when `fileSig` matches
  * `activePath` (case-insensitive on win32), `mtimeMs`, and `sizeBytes`.
+ * @param {any} harnessId
+ * @param {any} fileSig
+ * @param {Record<string, any>} [cacheOrOpts]
  */
 export function getCachedInstalledVersion(harnessId, fileSig, cacheOrOpts = {}) {
   const id = sanitizeHarnessId(harnessId);
@@ -613,6 +617,8 @@ export function getBinaryVersionSignature(filePath) {
 
 /**
  * Look up a cached binary version string (utility or LSP) ONLY when `(path, size, mtimeMs)` matches exactly.
+ * @param {any} fileSigOrPath
+ * @param {Record<string, any>} [cacheOrOpts]
  */
 export function getCachedBinaryVersion(fileSigOrPath, cacheOrOpts = {}) {
   const sig =
@@ -822,6 +828,8 @@ export function computeUpdateStatus(item) {
  * Pure read-only hydration of scanned harness items from `version-cache.json`:
  * fills missing/unknown `installedVersion` (when file signature matches), missing `latestVersion`
  * (from `installedById[id]` or source cache), and recomputes `updateStatus` for instant frame-1 startup.
+ * @param {any} harnesses
+ * @param {Record<string, any>} [opts]
  */
 export function hydrateHarnessesFromVersionCache(harnesses, opts = {}) {
   if (!Array.isArray(harnesses)) return [];
@@ -1157,7 +1165,7 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
   let error = 'Upstream response has no version';
   const request = async (url, accept = 'application/json') => {
     if (opts.customFetchJson) {
-      const data = await fetchJsonFn(url, latestTimeoutMs);
+      const data = await fetchJsonFn(url, latestTimeoutMs, { signal });
       return { data, status: 0 };
     }
     const result = await fetchJsonStatus(url, opts.timeoutMs, opts, accept);
@@ -1239,7 +1247,7 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
     env: opts.env,
   });
   const data = opts.customFetchJson
-    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs)
+    ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs, { signal })
     : await fetchJsonFn(`https://api.github.com/repos/${repo}`, opts.timeoutMs, {
         signal,
         defaultTimeoutMs: 4000,
@@ -1386,7 +1394,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
     }
 
     let versionCachePersisted = true;
-    if (dirty) {
+    if (dirty && !opts.skipCacheWrite) {
       versionCachePersisted = writeVersionCache(merged, opts);
     }
     Object.defineProperty(harnesses, 'versionCachePersisted', {
@@ -1419,7 +1427,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
   const callFetchJson = (url, defaultMs) =>
     hasCustomFetchJson
-      ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }))
+      ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }), { signal })
       : fetchJsonFn(url, opts.timeoutMs, {
           signal,
           defaultTimeoutMs: defaultMs,

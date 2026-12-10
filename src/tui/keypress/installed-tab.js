@@ -1,0 +1,253 @@
+// TUI keypress controller: installed-tab
+
+import { buildScopedUpdateAllConfirm } from '../state.js';
+import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
+
+// Tab: Installed (unified CLI · TUI · Desktop Apps · WSL pill on Windows)
+/**
+ * Installed tab keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} _key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleInstalledTabKeypress(ctx, str, _key) {
+  const { state, services, core, actions } = ctx;
+  const {
+    openExternalTarget,
+    updateHostHarness,
+    updateWslHarness,
+    repairHostHarness,
+    runNativeDoctor,
+    launchDesktopApp,
+  } = services;
+  const { setNotice, getActiveItem, render, runInModal } = core;
+  const {
+    openDedupePicker,
+    openSkillInDoctor,
+    confirmAddToPath,
+    toggleDesktopDetection,
+    scanTargetWslDistro,
+    confirmStopWsl,
+    confirmSelfUpdate,
+    launchHarnessItem,
+    toggleBatchSelectCurrent,
+    confirmBatchUpdateInstalled,
+  } = actions;
+  const item = getActiveItem('installed');
+  if (state.tabFilter?.installed === 'wsl') {
+    if (str === 'w') {
+      const targetDistro = item?.distro?.name || state.wslInfo.distros?.[0]?.name;
+      if (targetDistro) await scanTargetWslDistro(targetDistro);
+      return true;
+    }
+    if (str === 'S') {
+      confirmStopWsl(item?.distro || null);
+      return true;
+    }
+    if (str === 'u' && item?.kind === 'wsl-harness') {
+      await runInModal(
+        `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+        (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
+        {
+          actionLabel: `Updating ${item.harness.name} in WSL (${item.distro.name})`,
+          commandLabel: item.harness.updateLabel || null,
+          beforeVersion: item.harness.installedVersion || item.harness.version || null,
+          versionTarget: { kind: 'wsl', distro: item.distro.name, id: item.harness.id, name: item.harness.name },
+        }
+      );
+      return true;
+    }
+    return true;
+  }
+
+  if (str === 'b' || str === '*') {
+    toggleBatchSelectCurrent();
+    return true;
+  }
+  if (str === 'B') {
+    const { candidates, allSelected, totalCount } = toggleBatchSelectVisibleOutdated(state);
+    if (candidates.length === 0) {
+      setNotice('info', 'No outdated or needs-repair host harnesses to select');
+      render();
+      return true;
+    }
+    setNotice(
+      'info',
+      allSelected
+        ? 'Cleared outdated/repair selection'
+        : `Selected ${candidates.length} outdated/repair harness(es) (${totalCount} total)`
+    );
+    render();
+    return true;
+  }
+  if (str === 'a' || str === 'A') {
+    await toggleDesktopDetection();
+    return true;
+  }
+  if (str === 'o' && item?.homepage) {
+    openExternalTarget(item.homepage);
+    setNotice('info', `Opened ${item.homepage}`);
+    render();
+    return true;
+  }
+  if (str === 'l' && item) {
+    if (typeof launchHarnessItem === 'function') {
+      await launchHarnessItem(item);
+    } else {
+      const appTarget = item.itemKind === 'app' ? item : state.detectDesktopApps ? item.desktopApp : null;
+      if (appTarget?.launchAction) {
+        const res = launchDesktopApp(appTarget);
+        if (res.ok) setNotice('ok', `Launched ${appTarget.name}`);
+        else setNotice('error', `Launch failed (${appTarget.name}): ${res.error}`);
+      } else {
+        state.statusMessage = `${item.name} has no launchable desktop app`;
+      }
+      render();
+    }
+    return true;
+  }
+  if (str === 'u') {
+    const batchTargets = getSelectedBatchItems(state, 'installed');
+    if (batchTargets.length > 0) {
+      confirmBatchUpdateInstalled(batchTargets);
+      return true;
+    }
+    if (!item) return true;
+    if (item.itemKind === 'app') {
+      state.statusMessage = `${item.name} updates via its desktop app or Store — press [l] to launch`;
+      render();
+      return true;
+    }
+    if (item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp') {
+      state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
+      render();
+      return true;
+    }
+    if (item.health === 'needs-repair') {
+      await runInModal(
+        `Repairing ${item.name}`,
+        (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
+        {
+          actionLabel: `Repairing ${item.name}`,
+          commandLabel: item.repairAction?.label || null,
+          beforeVersion: item.installedVersion || item.version || null,
+          versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+        }
+      );
+    } else {
+      await runInModal(
+        `Updating ${item.name}`,
+        (onLine, signal) => updateHostHarness(item, onLine, { signal }),
+        {
+          actionLabel: `Updating ${item.name}`,
+          commandLabel: item.updateAction?.label || null,
+          beforeVersion: item.installedVersion || item.version || null,
+          allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
+          versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+        }
+      );
+    }
+    return true;
+  }
+  if (str === 'x' && item) {
+    if (item.itemKind === 'app') {
+      state.statusMessage = `${item.name} is a desktop app (no CLI duplicates)`;
+      render();
+      return true;
+    }
+    openDedupePicker(item);
+    return true;
+  }
+  if (str === 'p' && item) {
+    if (item.itemKind === 'app') {
+      state.statusMessage = `${item.name} is a desktop app (not managed via PATH)`;
+      render();
+      return true;
+    }
+    confirmAddToPath(item);
+    return true;
+  }
+  if (str === 'd' && item) {
+    if (item.itemKind === 'app') {
+      state.statusMessage = `${item.name} is a desktop app (no native CLI doctor)`;
+      render();
+      return true;
+    }
+    if (item.itemKind === 'skill') {
+      openSkillInDoctor(item);
+      return true;
+    }
+    if (item.doctorAction) {
+      await runInModal(
+        `Running ${item.doctorAction.label}`,
+        (onLine, signal) => runNativeDoctor(item, onLine, { signal }),
+        { commandLabel: item.doctorAction.label, invalidates: false }
+      );
+    } else {
+      state.statusMessage = `${item.name} has no native doctor command`;
+      render();
+    }
+    return true;
+  }
+  if (str === 'U') {
+    const targets = getScopedUpdateTargets(state);
+    if (targets.length === 0) {
+      const hasScope = (state.tabFilter?.installed || 'all') !== 'all' || Boolean(String(state.filter || '').trim());
+      if (!hasScope && state.selfUpdate?.updateAvailable) {
+        confirmSelfUpdate();
+        return true;
+      }
+      state.statusMessage = hasScope
+        ? 'No visible outdated harnesses match current filter/search'
+        : 'All updatable harnesses are up to date';
+      render();
+      return true;
+    }
+    const cf = buildScopedUpdateAllConfirm(state, targets);
+    const cmdSummary = targets.map((t) => t.updateAction?.label).filter(Boolean).join(' && ');
+    state.confirm = {
+      title: cf.title,
+      scrollOffset: 0,
+      lines: cf.lines,
+      onConfirm: async () => {
+        await runInModal(
+          cf.title,
+          async (onLine, signal) => {
+            let allOk = true;
+            const blockedInstallScripts = [];
+            const allowScriptsGroups = [];
+            for (const h of targets) {
+              if (signal.aborted) return { ok: false, cancelled: true };
+              onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
+              const r = await updateHostHarness(h, onLine, { signal });
+              if (!r.ok) allOk = false;
+              if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
+                blockedInstallScripts.push(...r.blockedInstallScripts);
+                if (r.allowScriptsRemediation?.canRunInPrefix && r.allowScriptsRemediation.pkgNames?.length) {
+                  allowScriptsGroups.push({
+                    prefixDir: r.allowScriptsRemediation.prefixDir,
+                    pkgNames: r.allowScriptsRemediation.pkgNames,
+                    entries: r.blockedInstallScripts,
+                    commands: r.allowScriptsRemediation.commands || [],
+                  });
+                }
+              }
+              if (r.cancelled) return { ok: false, cancelled: true };
+            }
+            return {
+              ok: allOk,
+              blockedInstallScripts,
+              hasBlockedInstallScripts: blockedInstallScripts.length > 0,
+              allowScriptsGroups,
+            };
+          },
+          { commandLabel: cmdSummary || null }
+        );
+      },
+    };
+    render();
+    return true;
+  }
+  return false;
+}

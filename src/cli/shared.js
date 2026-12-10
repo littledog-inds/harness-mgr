@@ -15,42 +15,107 @@ import {
   isStderrColorEnabled,
   formatOsc8Link,
   isCiEnv,
+  asciiSafe,
+  asciiVerbatim,
+  sanitizeTextKeepVerbatim,
+  asciiFold,
+  asciiFinalFor,
+  isAsciiMode,
+  setAsciiMode,
+  setAsciiLiterals,
+  installAsciiOutputFilter,
 } from '../ansi.js';
 import { getConfigSubactions } from '../config.js';
+import { createActivityTracker } from '../activity-log.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { HM_GITHUB_REPO, getAppVersion } from '../app-version.js';
+import {
+  DUMB_TERMINAL_FALLBACK_HINT,
+  isDumbTerminal,
+  beginProtectedSwap,
+  hasActiveProtectedSwap,
+  registerForceExitHook,
+  runForceExitHooks,
+} from '../runtime-lifecycle.js';
 
-export { isCiEnv };
+export {
+  isCiEnv,
+  HM_GITHUB_REPO,
+  getAppVersion,
+  DUMB_TERMINAL_FALLBACK_HINT,
+  isDumbTerminal,
+  beginProtectedSwap,
+  hasActiveProtectedSwap,
+  registerForceExitHook,
+  runForceExitHooks,
+};
+
+/**
+ * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
+ * fold every remaining Unicode glyph on stdout/stderr to 7-bit ASCII (#331). The caller passes
+ * `false` for machine-readable output (its data stays verbatim: folding `“` to `"` inside a
+ * `JSON.stringify()` line would produce invalid JSON) and for the TUI, which manages its own
+ * cell-accurate rendering.
+ *
+ * @param {boolean} enabled
+ */
+export function enableAsciiTextMode(enabled) {
+  if (!enabled) return;
+  setAsciiMode(true);
+  // Literal paths are user data: a folded `—` would name a directory that does not exist.
+  const envDirs = [process.env.HM_CONFIG_DIR, process.env.HM_CACHE_DIR]
+    .map((dir) => (typeof dir === 'string' ? dir.trim() : ''))
+    .filter(Boolean);
+  setAsciiLiterals([...envDirs, ...envDirs.map((dir) => path.resolve(dir)), os.homedir(), os.tmpdir(), process.cwd()]);
+  installAsciiOutputFilter();
+}
+
+/**
+ * Apply CLI stdout/stderr ASCII folding when explicitly requested and output is human-readable (#331).
+ *
+ * @param {boolean} explicitAscii
+ * @param {{ flags: Set<string>, positional: string[], resolvedCmdName: string | null | undefined, isMetaHelpOrVersion: boolean, isMachineFormat: boolean, willLaunchTui: boolean }} opts
+ */
+export function applyCliAsciiTextMode(explicitAscii, opts) {
+  const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
+  const remoteSub = resolvedCmdName === "remote" && !isMetaHelpOrVersion ? String(positional[0] ?? "").toLowerCase() : "";
+  const isJsonlStreamCommand = remoteSub === "watch";
+  const isForegroundRemoteTui = remoteSub === "spawn" && flags.has("--foreground");
+  enableAsciiTextMode(
+    explicitAscii &&
+      !(flags.has("--json") || isMachineFormat || isJsonlStreamCommand || willLaunchTui || isForegroundRemoteTui)
+  );
+}
+
+/**
+ * True when the effective icon setting is an explicit `ascii`, with the precedence of `resolveIconMode`
+ * (CLI override, then `HM_ICONS`, then saved config). It needs no font detection, so the help/version
+ * fast path can honor `--ascii` without loading `src/fonts.js` (#269, #331).
+ *
+ * @param {string | null | undefined} cliIconOverride
+ * @param {string | null | undefined} configIcons
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function isExplicitAsciiRequest(cliIconOverride, configIcons, env = process.env) {
+  const envRaw = String(env?.HM_ICONS || '').trim().toLowerCase();
+  const envSetting = ['nerd', 'unicode', 'ascii', 'auto'].includes(envRaw) ? envRaw : null;
+  return (cliIconOverride || envSetting || configIcons) === 'ascii';
+}
 
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
 const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
 
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
 export const HM_DOCS_URL = `https://github.com/${HM_GITHUB_REPO}#readme`;
 export const HM_ISSUES_URL = `https://github.com/${HM_GITHUB_REPO}/issues`;
 export const HELP_COMMAND_GROUPS = Object.freeze(['Core', 'Maintenance', 'Ecosystem', 'Config & Tools']);
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
 export const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
-export const DUMB_TERMINAL_FALLBACK_HINT =
-  'TERM=dumb detected — falling back to plain status output. Set TERM=xterm-256color for the interactive TUI.';
 export const INTERRUPT_NOTICE =
   'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
-
-let cachedAppVersion = null;
-export function getAppVersion() {
-  if (cachedAppVersion) return cachedAppVersion;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    const raw = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
-    if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/.test(raw)) {
-      cachedAppVersion = raw;
-      return cachedAppVersion;
-    }
-  } catch {}
-  cachedAppVersion = '0.0.0';
-  return cachedAppVersion;
-}
 
 export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n', 'q']);
 
@@ -118,6 +183,8 @@ export const FLAG_DESCRIPTIONS = {
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',
+  '--usage': 'Show local daily/weekly token usage and estimated cost from on-disk session logs',
+  '--days': 'Number of daily usage rows to show (<N>, 1-90; default 7)',
   '--format': 'Output format for doctor audit (<text|json|github>)',
   '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode',
   '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
@@ -131,8 +198,10 @@ export const FLAG_DESCRIPTIONS = {
   '--purge': 'Remove all .old backups without retaining the newest copy',
   '--new': 'Show only recently added and trending Discover entries',
   '--trending': 'Sort Discover entries by star momentum / velocity',
-  '--limit': 'Cap Discover results per category (<N|all>)',
-  '--category': 'Filter Discover skills by category slug (workflow|writing|frontend|backend|cloud|security|testing|ai)',
+  '--limit': 'Cap Discover results per category, or `hm log` entries shown (<N|all>)',
+  '--action': 'Filter `hm log` entries by action type (<install|update|self-update|repair|clean|dedupe|backup|restore|config|wsl>)',
+  '--clear': 'Delete the persisted activity log (prompts unless --yes)',
+  '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local installation',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
@@ -178,6 +247,11 @@ export const FLAG_DESCRIPTIONS = {
   '--tab': 'Wait until the remote TUI switches to <tab>',
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
+  '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
+  '--source': 'Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)',
+  '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
+  '--wsl': 'Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without --scan)',
+  '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
 };
 
 export const COMMAND_SPECS = [
@@ -277,7 +351,7 @@ export const COMMAND_SPECS = [
     usage: 'hm discover [all|new|cli|apps|utils|mcp|skills|lsp] [--category <slug>] [--new] [--trending] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--plain|--json]',
     allowedFlags: ['--category', '--new', '--trending', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--plain', '--json'],
     subactions: ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'],
-    examples: ['hm discover', 'hm discover --new --trending', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --plain', 'hm discover mcp --json'],
+    examples: ['hm discover', 'hm discover --new --trending', 'hm discover apps --category ai-ide', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --plain', 'hm discover mcp --json'],
   },
   {
     name: 'install',
@@ -333,10 +407,19 @@ export const COMMAND_SPECS = [
     name: 'mcp',
     aliases: [],
     group: 'Ecosystem',
-    summary: 'List MCP servers or cross-harness sync matrix across installed harnesses',
-    usage: 'hm mcp [--grouped] [--plain|--json]',
-    allowedFlags: ['--grouped', '--plain', '--json'],
-    examples: ['hm mcp', 'hm mcp --grouped', 'hm mcp --plain', 'hm mcp --grouped --json', 'hm mcp --json'],
+    summary: 'List MCP servers, show cross-harness sync matrix, or sync non-secret MCP definitions across JSON and TOML harnesses',
+    usage: 'hm mcp [sync] [--grouped] [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local|pull|overwrite>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--grouped', '--cwd', '--source', '--targets', '--on-drift', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync'],
+    examples: [
+      'hm mcp',
+      'hm mcp --grouped',
+      'hm mcp --plain',
+      'hm mcp --grouped --json',
+      'hm mcp sync --dry-run',
+      'hm mcp sync --targets gemini,codex,cursor',
+      'hm mcp --json',
+    ],
   },
   {
     name: 'mcp-server',
@@ -369,10 +452,21 @@ export const COMMAND_SPECS = [
     name: 'rules',
     aliases: [],
     group: 'Ecosystem',
-    summary: 'List detected agent rules/instruction files, audit startup context budget, or inspect effective precedence',
-    usage: 'hm rules [--budget|--effective] [--cwd <dir>] [--plain|--json]',
-    allowedFlags: ['--budget', '--effective', '--cwd', '--plain', '--json'],
-    examples: ['hm rules', 'hm rules --plain', 'hm rules --budget', 'hm rules --budget --json', 'hm rules --effective', 'hm rules --effective --json', 'hm rules --json'],
+    summary: 'List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses',
+    usage: 'hm rules [sync] [--budget|--effective] [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local|pull|overwrite>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--budget', '--effective', '--cwd', '--source', '--targets', '--on-drift', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync'],
+    examples: [
+      'hm rules',
+      'hm rules --plain',
+      'hm rules --budget',
+      'hm rules --budget --json',
+      'hm rules --effective',
+      'hm rules --effective --json',
+      'hm rules sync --dry-run',
+      'hm rules sync --targets claude,gemini,cursor',
+      'hm rules --json',
+    ],
   },
   {
     name: 'hooks',
@@ -388,9 +482,18 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Ecosystem',
     summary: 'List recent local sessions across harnesses with resume commands',
-    usage: 'hm sessions [id] [--plain|--json]',
-    allowedFlags: ['--plain', '--json'],
-    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --plain', 'hm sessions --json'],
+    usage: 'hm sessions [id] [--usage [--days <N>]] [--plain|--json]',
+    allowedFlags: ['--usage', '--days', '--plain', '--json'],
+    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --plain', 'hm sessions --json', 'hm sessions --usage', 'hm sessions --usage --days 14 --json'],
+  },
+  {
+    name: 'usage',
+    aliases: [],
+    group: 'Ecosystem',
+    summary: 'Summarize local daily/weekly token usage and estimated cost from on-disk session logs (offline, read-only)',
+    usage: 'hm usage [id] [--days <N>] [--json]',
+    allowedFlags: ['--days', '--json'],
+    examples: ['hm usage', 'hm usage claude', 'hm usage --days 14', 'hm usage --json'],
   },
   {
     name: 'changelog',
@@ -406,7 +509,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|env-id|share-env-id|system-info|keep-backup|discover-limit|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y'],
     subactions: getConfigSubactions(),
     examples: [
@@ -430,8 +533,8 @@ export const COMMAND_SPECS = [
     aliases: ['backups'],
     group: 'Maintenance',
     summary: 'Create, inspect, diff, restore, export, and prune local file backups',
-    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--dry-run|-n] [--yes|-y] [--json]',
-    allowedFlags: ['--note', '--dry-run', '-n', '--yes', '-y', '--json'],
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--json'],
     subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export'],
     examples: [
       'hm backup create --note "before mcp edit"',
@@ -439,10 +542,35 @@ export const COMMAND_SPECS = [
       'hm backup show <id>',
       'hm backup diff <id>',
       'hm backup restore <id> --dry-run',
-      'hm backup restore <id> --yes',
+      'hm backup restore <id> --cwd ./my-repo --yes',
       'hm backup prune --json',
       'hm backup export <id> ./backup-export',
     ],
+  },
+  {
+    name: 'dotfiles',
+    aliases: ['dots'],
+    summary: 'Inspect, export, link, and unlink portable secret-safe agent dotfiles across OS and WSL',
+    usage: 'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--source', '--repo', '--wsl', '--scan', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['status', 'link', 'unlink', 'export'],
+    examples: [
+      'hm dotfiles status --source ~/src/agent-dotfiles',
+      'hm dotfiles status --wsl',
+      'hm dotfiles export --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --yes',
+      'hm dotfiles unlink --source ~/src/agent-dotfiles --yes',
+    ],
+  },
+  {
+    name: 'log',
+    aliases: ['activity'],
+    group: 'Maintenance',
+    summary: 'Show or clear the persistent, secret-redacted activity log of past hm mutations',
+    usage: 'hm log [--limit <N|all>] [--action <type>] [--json] [--clear] [--yes|-y]',
+    allowedFlags: ['--limit', '--action', '--json', '--clear', '--yes', '-y'],
+    examples: ['hm log', 'hm log --limit 50', 'hm log --action update', 'hm log --limit all --json', 'hm log --clear --yes'],
   },
   {
     name: 'registry',
@@ -461,7 +589,7 @@ export const COMMAND_SPECS = [
     summary: 'Check for hm updates and self-update safely via git, release installer, or global npm',
     usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
-    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
+    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json', 'hm --update --check'],
   },
   {
     name: 'wsl',
@@ -557,8 +685,32 @@ for (const spec of COMMAND_SPECS) {
   }
 }
 
+/** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
+export const ROOT_FLAG_DESCRIPTIONS = {
+  '--update': 'Shorthand for hm self-update (accepts --check, --apply, --force, --yes|-y, --json)',
+};
+
+export function describeRootFlag(flag) {
+  return ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
+}
+
+/**
+ * Resolve the root `hm --update` shorthand (#254): with no subcommand it dispatches to `self-update`
+ * and the alias flag is consumed, so the remaining flags are validated against the `self-update` spec.
+ *
+ * @param {string | null | undefined} cmd
+ * @param {Set<string>} flags
+ * @returns {string | null | undefined}
+ */
+export function resolveRootUpdateAlias(cmd, flags) {
+  if (cmd || !flags.has('--update')) return cmd;
+  flags.delete('--update');
+  return 'self-update';
+}
+
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
+  '--update',
   '--fresh',
   '--desktop',
   '--no-desktop',
@@ -595,7 +747,9 @@ export function parseCliArgs(argv) {
   let cliDiffTarget = null;
   let cliCategoryOverride = null;
   let cliNote = null;
+  let cliAction = null;
   let cliCwd = null;
+  let cliDays = null;
   let cliFormat = null;
   let cliTitle = null;
   let cliDescription = null;
@@ -614,6 +768,10 @@ export function parseCliArgs(argv) {
   let cliWaitTab = null;
   let cliWaitModal = null;
   let cliWaitText = null;
+  let cliOnDrift = null;
+  let cliSource = null;
+  let cliSourceDir = null;
+  let cliTargets = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -712,7 +870,7 @@ export function parseCliArgs(argv) {
       const next = rawArgs[i + 1];
       if (!next || next.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = `Option \`--category\` requires a skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
+          cliArgError = 'Option `--category` requires a Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }
@@ -722,7 +880,7 @@ export function parseCliArgs(argv) {
       const val = a.slice('--category='.length).trim();
       if (!val || val.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = `Option \`--category\` requires a non-empty skill category slug (${SKILL_CATEGORY_SLUGS_HINT}).`;
+          cliArgError = 'Option `--category` requires a non-empty Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }
@@ -747,6 +905,46 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliNote = val;
+    } else if (a === '--days') {
+      flags.add('--days');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days 14`).';
+        }
+        continue;
+      }
+      cliDays = rawArgs[++i];
+    } else if (a.startsWith('--days=')) {
+      flags.add('--days');
+      const val = a.slice('--days='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days=14`).';
+        }
+        continue;
+      }
+      cliDays = val;
+    } else if (a === '--action') {
+      flags.add('--action');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--action` requires an action type (e.g. `hm log --action update`).';
+        }
+        continue;
+      }
+      cliAction = rawArgs[++i];
+    } else if (a.startsWith('--action=')) {
+      flags.add('--action');
+      const val = a.slice('--action='.length).trim();
+      if (!val || val.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--action` requires a non-empty action type (e.g. `hm log --action=update`).';
+        }
+        continue;
+      }
+      cliAction = val;
     } else if (a === '--cwd') {
       flags.add('--cwd');
       const next = rawArgs[i + 1];
@@ -863,7 +1061,11 @@ export function parseCliArgs(argv) {
       a === '--rows' ||
       a === '--tab' ||
       a === '--modal' ||
-      a === '--text'
+      a === '--text' ||
+      a === '--on-drift' ||
+      a === '--source' ||
+      a === '--targets' ||
+        a === '--repo'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -887,8 +1089,14 @@ export function parseCliArgs(argv) {
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
+      else if (a === '--on-drift') cliOnDrift = val;
+      else if (a === '--source') {
+          cliSource = val;
+          cliSourceDir = val;
+        } else if (a === '--repo') cliSourceDir = val;
+      else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -914,6 +1122,12 @@ export function parseCliArgs(argv) {
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
+      else if (keyName === '--on-drift') cliOnDrift = val;
+      else if (keyName === '--source') {
+        cliSource = val;
+        cliSourceDir = val;
+      } else if (keyName === '--repo') cliSourceDir = val;
+      else if (keyName === '--targets') cliTargets = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -959,7 +1173,9 @@ export function parseCliArgs(argv) {
     cliDiffTarget,
     cliCategoryOverride,
     cliNote,
+    cliAction,
     cliCwd,
+    cliDays,
     cliFormat,
     cliTitle,
     cliDescription,
@@ -977,6 +1193,10 @@ export function parseCliArgs(argv) {
     cliWaitTab,
     cliWaitModal,
     cliWaitText,
+    cliOnDrift,
+    cliSource,
+    cliSourceDir,
+    cliTargets,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -1068,6 +1288,21 @@ export function validateStartupOptions(parsed) {
       }
     }
   }
+  const rawOnDrift = /** @type {any} */ (parsed).cliOnDrift;
+  if (rawOnDrift !== null && rawOnDrift !== undefined) {
+    const normDrift = String(rawOnDrift).trim().toLowerCase();
+    if (normDrift !== 'keep-local' && normDrift !== 'pull' && normDrift !== 'overwrite') {
+      const safeDrift = cleanSingleLine(rawOnDrift);
+      return new CliError(
+        `Invalid \`--on-drift\` value "${safeDrift}". Expected \`keep-local\`, \`pull\`, or \`overwrite\`.`,
+        {
+          exitCode: 2,
+          code: 'INVALID_OPTION',
+          hint: 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.',
+        }
+      );
+    }
+  }
   return null;
 }
 
@@ -1146,7 +1381,9 @@ export function createCliContext(
     cliDiffTarget: parsed.cliDiffTarget,
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
+    cliAction: /** @type {any} */ (parsed).cliAction ?? null,
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
+    cliDays: /** @type {any} */ (parsed).cliDays ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
     cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
@@ -1164,6 +1401,10 @@ export function createCliContext(
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
     cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
+    cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
+    cliSource: /** @type {any} */ (parsed).cliSource ?? null,
+    cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
+    cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -1175,14 +1416,60 @@ export function createCliContext(
 }
 
 /**
- * Return true when the environment declares a non-cursor-addressable dumb terminal (`TERM=dumb`).
+ * Run one mutating CLI command and append exactly one redacted activity-log record for it (#255).
+ * The handler may refine the record through `ctx.activity` (`set({ outcome, summary, targets })`)
+ * or call `ctx.activity.skip()` on a read-only path. Usage errors (exit code 2) are never recorded.
  *
- * @param {Record<string, string | undefined>} [env]
- * @param {unknown} [_stdout]
- * @returns {boolean}
+ * @template T
+ * @param {any} ctx
+ * @param {{ action: string, targets?: string[], summary?: string }} meta
+ * @param {(tracker: import('../types.js').ActivityTracker) => Promise<T> | T} fn
+ * @returns {Promise<T>}
+ * @feature config-writes
+ * @boundary Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code.
  */
-export function isDumbTerminal(env = process.env, _stdout = process.stdout) {
-  return String(env?.TERM || '').trim().toLowerCase() === 'dumb';
+export async function withCliActivity(ctx, meta, fn) {
+  const targets = Array.isArray(meta?.targets) ? meta.targets.filter(Boolean) : [];
+  const tracker = createActivityTracker({
+    source: 'cli',
+    summary: `hm ${meta.action}`,
+    ...(Array.isArray(ctx?.rawArgs) ? { command: `hm ${ctx.rawArgs.join(' ')}` } : {}),
+    ...meta,
+    targets,
+  });
+  const hadActivity = Boolean(ctx && Object.hasOwn(ctx, 'activity'));
+  const prevActivity = ctx?.activity;
+  if (ctx && typeof ctx === 'object') ctx.activity = tracker;
+  const finish = (defaults) => {
+    try {
+      tracker.finish(defaults);
+    } catch {}
+  };
+  try {
+    const res = await fn(tracker);
+    const code = process.exitCode;
+    const failed = typeof code === 'number' && code !== 0;
+    const outcome =
+      ctx?.signal?.aborted || code === 130 ? 'cancelled' : failed ? 'failed' : isDryRun(ctx) ? 'dry-run' : 'ok';
+    finish({ outcome });
+    return res;
+  } catch (err) {
+    if (err instanceof CliError && err.exitCode === 2) {
+      tracker.skip();
+    } else {
+      tracker.set({
+        outcome: isAbortError(err) || ctx?.signal?.aborted ? 'cancelled' : 'failed',
+        error: err?.message || String(err),
+      });
+    }
+    finish({});
+    throw err;
+  } finally {
+    if (ctx && typeof ctx === 'object') {
+      if (hadActivity) ctx.activity = prevActivity;
+      else delete ctx.activity;
+    }
+  }
 }
 
 /**
@@ -1254,62 +1541,6 @@ export function raceWithAbort(promise, signal) {
       }
     );
   });
-}
-
-/** @type {Set<() => unknown>} */
-const forceExitHooks = new Set();
-let activeProtectedSwapCount = 0;
-
-/**
- * Mark a non-interruptible atomic swap section as active so a 2nd Ctrl+C defers
- * force-exit instead of killing a mid-swap installer and leaving hm partially replaced.
- * Returns an idempotent release function.
- *
- * @returns {() => void}
- */
-export function beginProtectedSwap() {
-  activeProtectedSwapCount += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    activeProtectedSwapCount = Math.max(0, activeProtectedSwapCount - 1);
-  };
-}
-
-/**
- * Return true while a non-interruptible atomic swap is currently in flight.
- *
- * @returns {boolean}
- */
-export function hasActiveProtectedSwap() {
-  return activeProtectedSwapCount > 0;
-}
-
-/**
- * Register a synchronous cleanup callback invoked immediately before force-exit
- * (e.g. killing active detached streaming child process groups on 2nd Ctrl+C).
- *
- * @param {() => unknown} fn
- * @returns {() => void}
- */
-export function registerForceExitHook(fn) {
-  if (typeof fn !== 'function') return () => {};
-  forceExitHooks.add(fn);
-  return () => {
-    forceExitHooks.delete(fn);
-  };
-}
-
-/**
- * Run all registered force-exit hooks safely without throwing.
- */
-export function runForceExitHooks() {
-  for (const fn of Array.from(forceExitHooks)) {
-    try {
-      fn();
-    } catch {}
-  }
 }
 
 /**
@@ -1630,6 +1861,21 @@ export async function promptConfirm(
   return normalized === 'y' || normalized === 'yes';
 }
 
+
+/**
+ * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
+ * process output, and the paths in hm's own progress lines are data and stay verbatim (#331).
+ * Lines the runner marks `stream: 'meta'` are hm chrome and stay foldable, except the command
+ * echo (`isCommandEcho`), which the runner also sends as meta.
+ * @param {unknown} line
+ * @param {{ stream?: string, isCommandEcho?: boolean } | null} [meta]
+ * @returns {string}
+ */
+export function streamLineVerbatim(line, meta = null) {
+  const text = String(line ?? '');
+  return meta?.stream === 'meta' && !meta.isCommandEcho ? text : asciiVerbatim(text);
+}
+
 export function cleanSingleLine(val) {
   return sanitizeText(val).replace(/[\r\n\x80-\x9f]+/g, ' ').trim();
 }
@@ -1755,7 +2001,15 @@ export function redactMultilineText(val) {
 export function sanitizeCliErrorText(val) {
   const raw = String(val ?? '');
   if (!raw) return '';
-  return cleanSingleLine(redactSecretsRaw(raw));
+  const redacted = redactSecretsRaw(raw);
+  // Redaction removes terminal escapes, and with them the `asciiVerbatim()` markers on a path.
+  // When nothing was redacted, clean the original text and keep its markers instead (#331).
+  if (isAsciiMode() && redacted === stripTerminalEscapesPreserveNewlines(raw)) {
+    return sanitizeTextKeepVerbatim(raw)
+      .replace(/[\r\n\x80-\x9f]+/g, ' ')
+      .trim();
+  }
+  return cleanSingleLine(redacted);
 }
 
 function sanitizeErrorDetailsValue(value, depth = 0, seen = new WeakSet()) {
@@ -1837,6 +2091,7 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
   if (jsonMode) {
     /** @type {Array<[string, unknown]>} */
     const payloadEntries = [
+      ['schemaVersion', JSON_SCHEMA_VERSION],
       ['ok', false],
       ['error', safeMsg],
       ...(safeCode ? [/** @type {[string, unknown]} */ (['code', safeCode])] : []),
@@ -1846,7 +2101,7 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
       const sanitizedDetails = /** @type {Record<string, unknown>} */ (sanitizeErrorDetailsValue(err.details));
       for (const [key, value] of Object.entries(sanitizedDetails)) {
         if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
-        if (key === 'ok' || key === 'error') continue;
+        if (key === 'schemaVersion' || key === 'ok' || key === 'error') continue;
         if (key === 'code' && safeCode) continue;
         if (key === 'hint' && safeHint) continue;
         payloadEntries.push([key, value]);
@@ -2493,9 +2748,12 @@ function killWindowsProcessTree(pid, env) {
  * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
  */
 export async function writePagedOutput(text, ctx = null, opts = {}) {
-  const output = String(text ?? '');
+  // Fold before measuring rows or piping to a pager child: its stdin bypasses the stdout filter (#331).
+  const output = asciiSafe(String(text ?? ''));
   const env = opts.env || process.env;
   const stdout = opts.stdout || process.stdout;
+  // A stream without the ASCII output filter (an injected `opts.stdout`) gets final text: no verbatim markers.
+  const directOutput = asciiFinalFor(stdout, output);
   const signal = ctx?.signal || null;
   const jsonMode = Boolean(ctx?.jsonMode || ctx?.flags?.has?.('--json'));
   const plainMode = Boolean(ctx?.plainMode || ctx?.flags?.has?.('--plain'));
@@ -2508,7 +2766,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
 
   // Fast-path eligibility gate BEFORE measuring wrapped rows
   if (!stdout?.isTTY || jsonMode || plainMode || quietMode || noPager || noInput || isDumbTerminal(env, stdout) || explicitEmptyPager) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: false };
   }
 
@@ -2517,7 +2775,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
     typeof stdout?.columns === 'number' && Number.isFinite(stdout.columns) && stdout.columns > 0 ? stdout.columns : 80;
   const threshold = Math.max(1, rows - 2);
   if (!exceedsDisplayedRowThreshold(output, columns, threshold)) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: false };
   }
 
@@ -2530,21 +2788,21 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
   const blocked = getBlockedPagerRoots(cwd, repoRoot, maxGitDepth);
   if (blocked.incomplete) {
     ctx?.debugLog?.('pager:fallback', { error: 'incomplete git-root walk; failing closed to stdout' });
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
   const resolvePagerFn = typeof opts.resolvePagerFn === 'function' ? opts.resolvePagerFn : resolvePagerCommand;
   const pager = resolvePagerFn(env, { platform, cwd, repoRoot, maxGitDepth });
   if (!pager) {
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
   const safeCwd = resolveSafePagerCwd(blocked, platform, opts.safeCwdCandidates || null, env);
   if (!safeCwd) {
     ctx?.debugLog?.('pager:fallback', { command: pager.command, error: 'no safe non-checkout cwd' });
-    stdout.write(output);
+    stdout.write(directOutput);
     return { paged: false, fallback: true };
   }
 
@@ -2650,7 +2908,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
       if (settled) return;
       settled = true;
       cleanup();
-      stdout.write(output);
+      stdout.write(directOutput);
       resolve({ paged: false, fallback: true });
     };
 
@@ -2771,7 +3029,8 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
 
     if (child.stdin) {
       try {
-        child.stdin.end(output);
+        // The child's stdin bypasses the stdout filter, so remove the verbatim markers here.
+        child.stdin.end(isAsciiMode() ? asciiFold(output) : output);
       } catch {}
     }
   });
@@ -2942,6 +3201,13 @@ export function validateFlagsForSpec(spec, flags) {
   for (const f of flags) {
     if (!allowed.has(f)) {
       const safeFlag = cleanSingleLine(f);
+      if (spec && f === '--update') {
+        throw new CliError(`Option "--update" cannot be combined with \`hm ${spec.name}\`.`, {
+          exitCode: 2,
+          code: 'ROOT_UPDATE_WITH_COMMAND',
+          hint: "Run 'hm --update' (shorthand for 'hm self-update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
+        });
+      }
       const suggestion = suggestFlag(safeFlag, spec);
       const baseMsg = spec
         ? `Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`.`
@@ -2960,10 +3226,10 @@ export function validateFlagsForSpec(spec, flags) {
   return true;
 }
 
-function formatHelpOptions(flags) {
+function formatHelpOptions(flags, describe = (flag) => FLAG_DESCRIPTIONS[flag] || '') {
   const width = Math.max(16, ...flags.map((flag) => visibleLength(flag)));
   return flags.map((flag) =>
-    `  ${padRight(c.cyan(flag), width)} ${FLAG_DESCRIPTIONS[flag] || ''}`
+    `  ${padRight(c.cyan(flag), width)} ${describe(flag)}`
   ).join('\n');
 }
 
@@ -3006,18 +3272,21 @@ const HELP_COMMAND_SIGNATURES = {
   backup: 'hm backup <create|list|show|diff|restore|delete|prune|export>',
   'self-update': 'hm self-update [--check|--apply] [--force]',
   ecosystem: 'hm ecosystem [--plain|--json]',
-  mcp: 'hm mcp [--grouped] [--plain|--json]',
+  mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server',
   skills: 'hm skills [--diff <name>] [--plain|--json]',
   lsp: 'hm lsp [--plain|--json]',
-  rules: 'hm rules [--budget] [--cwd <dir>] [--plain|--json]',
+  rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
   hooks: 'hm hooks [--plain|--json]',
   desktop: 'hm desktop [--plain|--json]',
   ps: 'hm ps [--plain|--json]',
-  sessions: 'hm sessions [id] [--plain|--json]',
+  sessions: 'hm sessions [id] [--usage] [--plain|--json]',
+  usage: 'hm usage [id] [--days <N>] [--json]',
+  dotfiles: 'hm dotfiles <status|link|unlink|export>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
+  log: 'hm log [--limit <N|all>] [--clear]',
   'bug-report': 'hm bug-report [--open|--gh|--save <path>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
   completion: 'hm completion <pwsh|bash|zsh>',
@@ -3046,6 +3315,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
+  hm --update [self-update options]    Shorthand for \`hm self-update\`
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
@@ -3064,7 +3334,7 @@ ${c.bold('Global Options:')}
 ${formatHelpOptions(GLOBAL_FLAGS)}
 
 ${c.bold('Root Options:')}
-${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)))}
+${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)), describeRootFlag)}
 
 ${c.bold('Environment:')}
   NO_COLOR / HM_NO_COLOR        Disable ANSI colors and terminal links when non-empty

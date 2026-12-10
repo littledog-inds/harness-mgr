@@ -453,14 +453,14 @@ test('#215: Discover skill sub-filter pill bar (Row 5) and narrow Discover tab (
     setTheme('copper-slate');
     setIconMode('unicode');
 
-    // 1. Discover Skills sub-filter pill bar at 120x34 Full View (middle pane ~61 cols)
+    // 1. Discover Skills sub-filter pill bar in Narrow (<100 cols) mode (Row 5 windowed pill row)
     const skillState = makeFixtureState({
       viewMode: 'full',
       tab: 1,
       tabFilter: { installed: 'all', discover: 'skill', doctor: 'all', ecosystem: 'all' },
       discoverSkillCategory: 'all',
     });
-    const h = makeInteractiveHarness(skillState, 120, 34);
+    const h = makeInteractiveHarness(skillState, 80, 24);
     const rightSkillArrow = (h.runtime.lastHitMap.skillCategoryArrows || []).find((a) => a.dir === 'right');
     assert.ok(rightSkillArrow && rightSkillArrow.row === 5, 'Discover Skills Row 5 must expose right overflow arrow');
     const row5 = stripAnsi(h.getLastFrame().split('\n')[4]);

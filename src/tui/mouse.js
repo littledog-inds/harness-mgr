@@ -14,8 +14,14 @@ import {
   scrollCommandPalette,
 } from './palette.js';
 import { getTheme } from '../ansi.js';
-import { SKILL_CATEGORIES } from '../discover.js';
-import { TAB_SORTS, getTopActiveModal } from './state.js';
+import { getSubCategoryMeta } from '../discover.js';
+import {
+  TAB_FILTERS,
+  TAB_SORTS,
+  getTopActiveModal,
+  setActiveDiscoverSubCategory,
+  resetDiscoverSubCategory,
+} from './state.js';
 
 export function createMouseHandler({ state, runtime, services, core, actions, actionMenu }) {
   const { loadConfig } = services;
@@ -69,9 +75,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         return;
       }
       if (isLeftClick) {
-        state.showHelp = false;
-        state.helpScroll = 0;
-        render();
+        const hb = runtime.lastHitMap.helpBounds;
+        const inside = hb && col >= hb.startCol && col <= hb.endCol && row >= hb.startRow && row <= hb.endRow;
+        if (!inside) {
+          state.showHelp = false;
+          state.helpScroll = 0;
+          render();
+        }
       }
       return;
     }
@@ -103,7 +113,13 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     }
     if (topModal === 'settings') {
       const sm = state.settingsModal;
-      const settingsDims = { totalW: runtime.lastCols, totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3) };
+      const lp = runtime.lastHitMap.settingsLeftPaneBounds;
+      const overLeftPane = Boolean(lp && col >= lp.startCol && col <= lp.endCol && row >= lp.startRow && row <= lp.endRow);
+      const settingsDims = {
+        totalW: runtime.lastCols,
+        totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3),
+        ...(overLeftPane ? { pane: 'categories' } : {}),
+      };
       if (isWheelUp) {
         if (scrollSettingsModal(sm, -1, settingsDims)) render();
         return;
@@ -113,6 +129,22 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         return;
       }
       if (isLeftClick) {
+        if (sm.mode === 'confirm-reset') {
+          const cb = runtime.lastHitMap.settingsConfirmBtns;
+          if (cb && row === cb.row) {
+            if (col >= cb.yesStart && col <= cb.yesEnd) {
+              handleSettingsModalKey(sm, 'y', { name: 'y' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+              render();
+              return;
+            }
+            if (col >= cb.noStart && col <= cb.noEnd) {
+              handleSettingsModalKey(sm, 'n', { name: 'n' }, getSettingsCallbacks(), { isTwoPane: runtime.lastCols >= 76 });
+              render();
+              return;
+            }
+          }
+          return;
+        }
         const catHit = (runtime.lastHitMap.settingsCategories || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
@@ -620,30 +652,38 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       render();
       return;
     }
-    const skillArrowHit = (runtime.lastHitMap.skillCategoryArrows || []).find(
+    const subArrowHit = (runtime.lastHitMap.subCategoryArrows || runtime.lastHitMap.skillCategoryArrows || []).find(
       (a) => row === a.row && col >= a.startCol && col <= a.endCol
     );
-    if (skillArrowHit) {
-      state.skillCategoryScroll = {
-        offset: skillArrowHit.targetOffset,
-        anchorFilter: skillArrowHit.anchorFilter,
+    if (subArrowHit) {
+      const scrollVal = {
+        offset: subArrowHit.targetOffset,
+        anchorFilter: subArrowHit.anchorFilter,
       };
+      state.subCategoryScroll = scrollVal;
+      if ((subArrowHit.typeId || state.tabFilter?.discover) === 'skill') {
+        state.skillCategoryScroll = scrollVal;
+      }
       render();
       return;
     }
-    const skillCatHit = (runtime.lastHitMap.skillCategoryPills || []).find(
+    const subCatHit = (runtime.lastHitMap.subCategoryPills || runtime.lastHitMap.skillCategoryPills || []).find(
       (p) => row === p.row && col >= p.startCol && col <= p.endCol
     );
-    if (skillCatHit) {
-      state.discoverSkillCategory = skillCatHit.categoryId;
-      state.skillCategoryScroll = null;
+    if (subCatHit) {
+      const targetType = subCatHit.typeId || state.tabFilter?.discover || 'skill';
+      if (state.tabFilter && state.tabFilter.discover !== targetType) {
+        state.tabFilter.discover = targetType;
+      }
+      const nextSlug = setActiveDiscoverSubCategory(state, subCatHit.categoryId, targetType);
       resetTabSelection('discover');
       state.inspectorScroll = 0;
-      const lbl =
-        skillCatHit.categoryId === 'all'
-          ? 'All'
-          : SKILL_CATEGORIES.find((sc) => sc.slug === skillCatHit.categoryId)?.label || skillCatHit.categoryId;
-      state.statusMessage = `Skill category: ${lbl}`;
+      const lbl = nextSlug === 'all' ? 'All' : getSubCategoryMeta(targetType, nextSlug)?.label || nextSlug;
+      const typeLbl =
+        targetType === 'skill'
+          ? 'Skill'
+          : (TAB_FILTERS.discover.find((f) => f.id === targetType)?.label || targetType);
+      state.statusMessage = `${typeLbl} category: ${lbl}`;
       render();
       return;
     }
@@ -664,6 +704,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     const pillHit = (runtime.lastHitMap.filterPills || []).find((p) => row === p.row && col >= p.startCol && col <= p.endCol);
     if (pillHit) {
       state.tabFilter[pillHit.tabId] = pillHit.filterId;
+      if (pillHit.tabId === 'discover') {
+        resetDiscoverSubCategory(state);
+      }
       if (state.tabFilterScroll && typeof state.tabFilterScroll === 'object') {
         delete state.tabFilterScroll[pillHit.tabId];
       }

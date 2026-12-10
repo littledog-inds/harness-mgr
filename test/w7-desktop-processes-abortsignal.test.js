@@ -19,6 +19,7 @@ import {
   readMacProcesses,
   scanRunningProcesses,
 } from '../src/processes.js';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 function createMockChild(pid = 42424) {
   const child = new EventEmitter();
@@ -205,6 +206,7 @@ test('execCaptureAbortable: real subprocess mid-flight abort resolves promptly, 
 
     const startedAt = Date.now();
     const promise = execCaptureAbortable(process.execPath, ['-e', childScript], {
+      env: withoutV8Coverage(), // #431: aborted (force-killed) fixture
       signal: controller.signal,
       timeoutMs: 15000,
     });

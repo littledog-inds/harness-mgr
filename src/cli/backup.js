@@ -1,4 +1,5 @@
-import { c, cErr, padRight } from '../ansi.js';
+import fs from 'node:fs';
+import { asciiVerbatim, c, cErr, padRight } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
@@ -18,8 +19,41 @@ import {
   findCommandSpec,
   CliError,
   throwMissingArgumentError,
+  withCliActivity,
 } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
+
+function resolveValidatedBackupCwd(flags, cliCwd) {
+  if (!flags.has('--cwd')) return null;
+  const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
+  if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(
+      `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Pass an existing local project directory to `--cwd`.',
+      }
+    );
+  }
+  const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+  if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass an existing local project directory to `--cwd`.',
+    });
+  }
+  // Canonicalize like createBackupSnapshot does: on Windows `realpathSync.native` expands 8.3 short names
+  // (`RUNNER~1` -> `runneradmin`) so `--cwd` matches snapshot entries recorded with long paths.
+  try {
+    return fs.realpathSync.native(localRes.path);
+  } catch {
+    return localRes.path;
+  }
+}
 
 const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
@@ -44,7 +78,7 @@ function reportError(_ctx, result, fallbackCode = 1) {
   const hintParts = [];
   if (Array.isArray(result?.restored) && result.restored.length > 0) {
     hintParts.push(
-      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${cleanSingleLine(result.failedPath)}` : ''}.`
+      `Partially restored ${result.restored.length} file(s) before failing${result.failedPath ? ` at ${asciiVerbatim(cleanSingleLine(result.failedPath))}` : ''}.`
     );
   }
   if (result?.preRestoreSnapshotId) {
@@ -78,6 +112,19 @@ function formatTriggerBadge(trigger) {
  * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards.
  */
 export async function cmdBackup(ctx) {
+  const sub = ctx.positional[0]?.toLowerCase() || '';
+  const action =
+    sub === 'restore' ? 'restore' : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' ? 'backup' : null;
+  if (!action) return runBackupCommand(ctx);
+  const snapshotId = sub === 'create' || sub === 'prune' ? null : ctx.positional[1];
+  return withCliActivity(
+    ctx,
+    { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
+    () => runBackupCommand(ctx)
+  );
+}
+
+async function runBackupCommand(ctx) {
   const { flags, positional } = ctx;
   const sub = positional[0]?.toLowerCase() || '';
   const jsonMode = flags.has('--json');
@@ -97,6 +144,10 @@ export async function cmdBackup(ctx) {
   }
   if (flags.has('--note') && sub !== 'create') {
     failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
+  if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore') {
+    failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\` and \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
   }
   if (autoYes && sub !== 'restore' && sub !== 'delete' && sub !== 'rm') {
@@ -119,6 +170,7 @@ export async function cmdBackup(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: true,
             snapshot: res.snapshot,
             storeDir: res.storeDir,
@@ -170,7 +222,7 @@ export async function cmdBackup(ctx) {
     }
     const scanErrors = Array.isArray(res.scanErrors) ? res.scanErrors : [];
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, scanErrors }, null, 2));
       return;
     }
     if (res.snapshots.length === 0) {
@@ -197,7 +249,7 @@ export async function cmdBackup(ctx) {
     }
     if (scanErrors.length > 0) {
       console.error(
-        c.yellow(
+        cErr.yellow(
           `Warning: ${scanErrors.length} unreadable/corrupt snapshot manifest(s) skipped (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
         )
       );
@@ -225,7 +277,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     const s = res.snapshot;
@@ -236,13 +288,13 @@ export async function cmdBackup(ctx) {
     console.log(`  Platform: ${cleanSingleLine(s.platform)} (hm v${cleanSingleLine(s.hmVersion || '?')})`);
     console.log(`\n${c.bold(`Files (${s.entries.length}):`)}`);
     for (const e of s.entries) {
-      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${cleanSingleLine(e.symlinkTarget || '')}`) : c.gray(formatBytes(e.sizeBytes));
-      console.log(`  ${padRight(meta, 14)} ${cleanSingleLine(e.path)}`);
+      const meta = e.kind === 'symlink' ? c.yellow(`symlink -> ${asciiVerbatim(cleanSingleLine(e.symlinkTarget || ''))}`) : c.gray(formatBytes(e.sizeBytes));
+      console.log(`  ${padRight(meta, 14)} ${asciiVerbatim(cleanSingleLine(e.path))}`);
     }
     if (s.skipped.length > 0) {
       console.log(`\n${c.bold(`Skipped (${s.skipped.length}):`)}`);
       for (const sk of s.skipped) {
-        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${cleanSingleLine(sk.path)}`);
+        console.log(`  ${padRight(c.yellow(cleanSingleLine(sk.reason)), 18)} ${asciiVerbatim(cleanSingleLine(sk.path))}`);
       }
     }
     console.log('');
@@ -269,14 +321,19 @@ export async function cmdBackup(ctx) {
       return;
     }
     const targetPath = hasTargetArg ? rawTarget : null;
-    const res = diffBackupSnapshot(id, targetPath);
+    const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
+    const res = diffBackupSnapshot(
+      id,
+      targetPath,
+      projectCwd ? { extraAllowedRoots: [projectCwd] } : {}
+    );
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
     }
     const hasErrors = res.files.some((f) => f.status === 'error');
     if (jsonMode) {
-      console.log(JSON.stringify({ ...res, ok: !hasErrors, hasErrors }, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, ok: !hasErrors, hasErrors }, null, 2));
       if (hasErrors) process.exitCode = 1;
       return;
     }
@@ -285,12 +342,14 @@ export async function cmdBackup(ctx) {
       if (f.status === 'identical') continue;
       changedCount += 1;
       if (f.status === 'error') {
-        console.error(c.yellow(`! ${cleanSingleLine(f.path)}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
+        console.error(cErr.yellow(`! ${asciiVerbatim(cleanSingleLine(f.path))}: ${cleanSingleLine(f.error || 'diff unavailable')}`));
         continue;
       }
-      for (const line of f.unifiedLines) {
-        console.log(line);
-      }
+      // Header lines and symlink lines carry the entry path / link target: user data, never chrome.
+      f.unifiedLines.forEach((line, i) => {
+        const isPathLine = i < 2 || (f.kind === 'symlink' && /^[-+ ]symlink -> /.test(line));
+        console.log(isPathLine ? asciiVerbatim(line) : line);
+      });
       console.log('');
     }
     if (hasErrors) {
@@ -328,7 +387,7 @@ export async function cmdBackup(ctx) {
       if (jsonMode || !canPromptInteractively(ctx)) {
         // Preserve target scope in non-interactive retry hint so users never drop [path] (Finding #10)
         const scopeHint = targetPath
-          ? ` (target scope: "${cleanSingleLine(targetPath)}")`
+          ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")`
           : '';
         const reason = noInputFlag
           ? 'Interactive input disabled (`--no-input`)'
@@ -342,7 +401,7 @@ export async function cmdBackup(ctx) {
           }
         );
       }
-      const targetDesc = targetPath ? `"${cleanSingleLine(targetPath)}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
+      const targetDesc = targetPath ? `"${asciiVerbatim(cleanSingleLine(targetPath))}" from snapshot ${cleanSingleLine(id)}` : `all files from snapshot ${cleanSingleLine(id)}`;
       const ok = await promptConfirm(
         `Restore ${targetDesc}? (A pre-restore safety snapshot will be created first) [y/N]: `,
         {
@@ -352,25 +411,37 @@ export async function cmdBackup(ctx) {
         }
       );
       if (!ok) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
     }
 
-    const res = restoreBackupSnapshot(id, { ...(hasTargetArg ? { targetPath } : {}), dryRun });
+    const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
+    const res = restoreBackupSnapshot(id, {
+      ...(hasTargetArg ? { targetPath } : {}),
+      ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
+      dryRun,
+    });
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(
+        JSON.stringify(
+          { schemaVersion: JSON_SCHEMA_VERSION, ...res, skipped: Array.isArray(res.skipped) ? res.skipped : [] },
+          null,
+          2
+        )
+      );
       return;
     }
     if (res.dryRun) {
       if (!quiet) {
         console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
         for (const item of res.restored) {
-          console.log(`  [${item.action}] ${cleanSingleLine(item.path)} (${formatBytes(item.sizeBytes)})`);
+          console.log(`  [${item.action}] ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
         }
       }
       return;
@@ -382,7 +453,7 @@ export async function cmdBackup(ctx) {
       }
     }
     if (res.retentionWarning) {
-      console.error(c.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+      console.error(cErr.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
     }
     return;
   }
@@ -420,6 +491,7 @@ export async function cmdBackup(ctx) {
         signal: ctx?.signal || null,
       });
       if (!ok) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }
@@ -430,7 +502,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (res.gcSkipped) {
@@ -464,7 +536,7 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (!quiet) {
@@ -500,12 +572,12 @@ export async function cmdBackup(ctx) {
       return;
     }
     if (jsonMode) {
-      console.log(JSON.stringify(res, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
     if (!quiet) {
       console.log(
-        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${cleanSingleLine(res.destDir)}.`)
+        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(res.destDir))}.`)
       );
     }
     return;

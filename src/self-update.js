@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { getCacheDir, isHomebrewCellarPath } from './platform.js';
 import { stripAnsi } from './ansi.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
-import { beginProtectedSwap, hasActiveProtectedSwap } from './cli/shared.js';
+import { beginProtectedSwap, hasActiveProtectedSwap } from './runtime-lifecycle.js';
+import { HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getRepoRoot, setCachedAppVersion } from './app-version.js';
 
-export { hasActiveProtectedSwap };
+export { hasActiveProtectedSwap, HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getRepoRoot };
 import {
   compareSemver,
   getGithubApiAuthHeaders,
@@ -25,12 +25,9 @@ import {
   buildSafeCmdBatchArgs,
 } from './updater.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
+const REPO_ROOT = getRepoRoot();
 const CACHE_FILE = path.join(getCacheDir(), 'self-update-cache.json');
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
-export const HM_RELEASES_URL = `https://github.com/${HM_GITHUB_REPO}/releases/latest`;
 export const HM_NPM_URL = 'https://www.npmjs.com/package/harness-mgr';
 const RELEASE_MARKER_FILES = ['.hm-installer-release.json'];
 const RELEASE_MARKER_OWNERS = new Set(['harness-mgr-installer', 'harness-manager-installer']);
@@ -60,8 +57,6 @@ const STRICT_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T[\d:.+-]+Z?)?$/;
 const SEMVER_PRERELEASE_ALPHABET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-';
 const ISO_DATE_ALPHABET = '0123456789-T:.+Z';
 const URL_SAFE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%";
-
-let cachedVersion = null;
 
 function reconstructAscii(raw, alphabet) {
   let out = '';
@@ -134,10 +129,6 @@ function sanitizeCacheRecord(raw, { requireCheckedAt = false } = {}) {
   };
 }
 
-export function getRepoRoot() {
-  return REPO_ROOT;
-}
-
 export function readAppVersionFresh(installDir = REPO_ROOT) {
   try {
     const pkgPath = path.join(installDir, 'package.json');
@@ -145,11 +136,6 @@ export function readAppVersionFresh(installDir = REPO_ROOT) {
     return sanitizeSemver(pkg?.version, '0.0.0');
   } catch {}
   return '0.0.0';
-}
-
-export function getAppVersion() {
-  if (!cachedVersion) cachedVersion = readAppVersionFresh();
-  return cachedVersion;
 }
 
 export function isGitCheckout(installDir = REPO_ROOT) {
@@ -853,6 +839,7 @@ function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, 
   return out;
 }
 
+/** @param {Record<string, any>} ctx */
 function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
   if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) {
     return opts.bashBin.trim();
@@ -879,6 +866,7 @@ function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = fal
   return useCustomRunCmd || platform !== 'win32' ? '/bin/bash' : null;
 }
 
+/** @param {Record<string, any>} ctx */
 function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, opts = {} }) {
   if (typeof opts.npmBin === 'string' && opts.npmBin.trim()) {
     return opts.npmBin.trim();
@@ -954,6 +942,11 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
   return null;
 }
 
+/**
+ * @param {string} cmd
+ * @param {string[]} [args]
+ * @param {Record<string, any>} [opts]
+ */
 function runDetachedPosixStreamingCommand(cmd, args = [], { cwd, env, onLine = () => {} } = {}) {
   return new Promise((resolve) => {
     onLine(`$ ${cmd} ${args.join(' ')}`, false, { replace: false });
@@ -1744,6 +1737,7 @@ function windowsPathReachesForeignUnc(startPath, homePath, fsOps = fs) {
 
 const UNC_GUARDED_FS = Symbol('hm.uncGuardedFs');
 // [method, indexes of the arguments that name a path the call looks up]
+/** @type {Array<[string, number[]]>} */
 const UNC_GUARDED_FS_METHODS = [
   ['lstatSync', [0]],
   ['statSync', [0]],
@@ -2669,6 +2663,7 @@ function cleanupStageDir(stageDir, stagedPath, fsOps = fs, { unlinkStaged = fals
  *
  * @param {string} filePath
  * @param {{ platform?: string, fsOps?: typeof fs }} [opts]
+ * @returns {any}
  */
 function stageVerifiedCollidingLauncher(filePath, opts = {}) {
   const fsOps = guardFsAgainstForeignUnc(opts.fsOps || fs, filePath);
@@ -3150,7 +3145,7 @@ async function runReleaseSelfUpdate({
   }
 
   const afterVer = readAppVersionFresh(installDir);
-  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
+  if (sameResolvedPath(installDir, REPO_ROOT)) setCachedAppVersion(afterVer);
   const deferredCancel = Boolean(opts.signal?.aborted || sigintDeferred);
 
   if (!cmdRes?.ok) {
@@ -3698,7 +3693,7 @@ async function runNpmSelfUpdate({
   }
 
   const afterVer = readAppVersionFresh(installDir);
-  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
+  if (sameResolvedPath(installDir, REPO_ROOT)) setCachedAppVersion(afterVer);
   const deferredCancel = Boolean(opts.signal?.aborted || sigintDeferred);
   const versionShortfall = Boolean(cmdRes?.ok) && !promptCancelled && isVersionBelowExpected(afterVer, targetVersion);
   if (backupsAwaitVersionCheck) {
@@ -3863,6 +3858,8 @@ async function runNpmSelfUpdate({
  * @feature self-update
  * @feature subprocess
  * @boundary Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories.
+ * @param {(...args: any[]) => any} [onLine]
+ * @param {Record<string, any>} [opts]
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const installDir = opts.installDir ? path.resolve(opts.installDir) : REPO_ROOT;
@@ -4033,7 +4030,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   if (!pullRes.ok) return { ok: false, mode: 'git', cancelled: pullRes.cancelled, beforeVer, afterVer: beforeVer };
 
   const afterVer = readAppVersionFresh(installDir);
-  if (sameResolvedPath(installDir, REPO_ROOT)) cachedVersion = afterVer;
+  if (sameResolvedPath(installDir, REPO_ROOT)) setCachedAppVersion(afterVer);
 
   if (isVersionBelowExpected(afterVer, expectedVersion)) {
     if (branch !== 'main') {

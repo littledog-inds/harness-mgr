@@ -1,11 +1,20 @@
-import { c, stripAnsi, visibleLength } from '../ansi.js';
-import { cleanSingleLine, sanitizeCliErrorText, CliError, writePagedOutput } from './shared.js';
+import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
+import {
+  canPromptInteractively,
+  cleanSingleLine,
+  sanitizeCliErrorText,
+  CliError,
+  isDryRun,
+  promptLine,
+  writePagedOutput,
+} from './shared.js';
 import { isPlainMode, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
   isRemoteOrWslUncPath,
   resolveLocalPathSafe,
+  resolveSafeDiffReadPath,
 } from '../ecosystem/shared.js';
 import {
   resolveCliColumns,
@@ -16,6 +25,7 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 const URL_CREDENTIAL_RE = /\b(?:https?|wss?):\/\/[^\s"<>]+/gi;
 
@@ -74,7 +84,7 @@ export async function cmdEcosystem(ctx) {
   const eco = scanEcosystem();
   await probeLspVersionsAsync(eco.lsps || []);
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...eco }, null, 2));
     return;
   }
 
@@ -458,31 +468,293 @@ export async function cmdEcosystem(ctx) {
   }
 }
 
-export async function cmdRules(ctx) {
-  const { flags, cliCwd } = ctx;
-  let targetCwd;
-  if (flags.has('--cwd')) {
-    const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
-    if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
-      throw new CliError(
-        `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
-        {
-          exitCode: 2,
-          code: 'INVALID_OPTION',
-          hint: 'Pass an existing local directory path to `--cwd`.',
-        }
-      );
-    }
-    const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
-    if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
-      throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+function resolveValidatedCliCwd(flags, cliCwd) {
+  if (!flags.has('--cwd')) return null;
+  const trimmed = typeof cliCwd === 'string' ? cliCwd.trim() : '';
+  if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
+    throw new CliError(
+      `Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": ${trimmed ? 'remote/UNC/WSL paths are disallowed' : 'directory does not exist'}.`,
+      {
         exitCode: 2,
         code: 'INVALID_OPTION',
         hint: 'Pass an existing local directory path to `--cwd`.',
+      }
+    );
+  }
+  const localRes = resolveLocalPathSafe(trimmed, { rejectProtectedAuth: false });
+  if (!localRes.ok || !localRes.path || !localRes.isDirectory) {
+    throw new CliError(`Invalid \`--cwd\` path "${cleanSingleLine(cliCwd || '')}": directory does not exist.`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Pass an existing local directory path to `--cwd`.',
+    });
+  }
+  return localRes.path;
+}
+
+const SYNC_ONLY_FLAGS = ['--on-drift', '--source', '--targets', '--dry-run', '-n', '--yes', '-y'];
+
+function assertNoSyncOnlyFlagsWithoutSync(flags, cmdName) {
+  for (const f of SYNC_ONLY_FLAGS) {
+    if (flags.has(f)) {
+      throw new CliError(`Option \`${f}\` is only valid with \`hm ${cmdName} sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Run \`hm ${cmdName} sync ${f}\` or \`hm ${cmdName} --help\`.`,
       });
     }
-    targetCwd = localRes.path;
   }
+}
+
+function formatDiffLineForTerminal(line) {
+  const safe = cleanSingleLine(line);
+  if (line.startsWith('+++') || line.startsWith('---')) return c.bold(safe);
+  if (line.startsWith('@@')) return c.cyan(safe);
+  if (line.startsWith('+')) return c.green(safe);
+  if (line.startsWith('-')) return c.red(safe);
+  return c.gray(safe);
+}
+
+export function createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer) {
+  // `--yes` / `-y` is a non-interactive contract: never prompt, so drift fails closed without `--on-drift`.
+  const assumeYes = Boolean(ctx.flags?.has('--yes') || ctx.flags?.has('-y'));
+  if (ctx.jsonMode || ctx.noInput || assumeYes || !canPromptInteractively(ctx)) {
+    return null;
+  }
+  return async (item) => {
+    process.stderr.write(
+      `\n${cErr.yellow('Drift conflict:')} ${cleanSingleLine(item.relPath)} (${cleanSingleLine(item.reason)})\n`
+    );
+    if (item.diff && Array.isArray(item.diff.unifiedLines)) {
+      for (const line of item.diff.unifiedLines.slice(0, 40)) {
+        process.stderr.write(`  ${cleanSingleLine(line)}\n`);
+      }
+      if (item.diff.unifiedLines.length > 40) {
+        process.stderr.write(`  ... (${item.diff.unifiedLines.length - 40} more diff lines omitted)\n`);
+      }
+      if (item.diff.truncated) {
+        process.stderr.write(`  ${cErr.yellow('Warning:')} ${cleanSingleLine(item.diff.warning || 'This diff preview is truncated.')}\n`);
+      }
+    }
+    const question =
+      `Resolve drift in ${cleanSingleLine(item.relPath)} — [K]eep local / [P]ull back to canonical / [O]verwrite [K/p/o]: `;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const answer = await promptLine(question, { signal: ctx.signal || null });
+      const parsed = parseInteractiveDriftAnswer(answer);
+      if (parsed) return parsed;
+      process.stderr.write(`  Please enter k (keep-local), p (pull), or o (overwrite).\n`);
+    }
+    return 'keep-local';
+  };
+}
+
+function renderSyncOutcome(kind, result, ctx) {
+  if (ctx.jsonMode || ctx.flags.has('--json')) {
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) {
+      process.exitCode = Number.isInteger(result.exitCode) ? result.exitCode : 1;
+    }
+    return;
+  }
+
+  const cols = resolveCliColumns();
+  const isMcp = kind === 'mcp';
+  const heading = isMcp
+    ? result.dryRun
+      ? 'MCP Cross-Format Sync (dry-run)'
+      : 'MCP Cross-Format Sync'
+    : result.dryRun
+      ? 'Agent Rules Sync (dry-run)'
+      : 'Agent Rules Sync';
+
+  console.log(`\n${c.bold(c.cyan(heading))}`);
+  console.log(c.gray(dividerLine(cols)));
+  if (result.sourceRelPath) {
+    console.log(`  ${c.bold('Source:')} ${cleanSingleLine(result.sourceRelPath)}`);
+  }
+  if (result.pulledFrom) {
+    console.log(`  ${c.bold('Pulled from:')} ${c.cyan(cleanSingleLine(result.pulledFrom))}`);
+  }
+  if (isMcp && Array.isArray(result.syncedServers)) {
+    const srvSummary =
+      result.syncedServers.length > 0
+        ? result.syncedServers.map((s) => cleanSingleLine(s)).join(', ')
+        : 'none';
+    console.log(`  ${c.bold('Safe servers:')} ${result.syncedServers.length} (${c.gray(srvSummary)})`);
+  }
+  console.log('');
+
+  if (isMcp && Array.isArray(result.refusedServers) && result.refusedServers.length > 0) {
+    for (const ref of result.refusedServers) {
+      for (const line of wrapIndentedText(cleanSingleLine(ref.warning), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[SECRET REFUSED]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (Array.isArray(result.warnings) && result.warnings.length > 0) {
+    for (const warn of result.warnings) {
+      for (const line of wrapIndentedText(cleanSingleLine(warn), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[WARN]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (result.canonicalUpdated && result.canonicalDiff && Array.isArray(result.canonicalDiff.unifiedLines)) {
+    const canonBadge = result.dryRun ? c.cyan('[would-pull-canonical]') : c.cyan('[pulled-canonical]');
+    console.log(`  ${canonBadge} ${c.bold(cleanSingleLine(result.sourceRelPath || 'source'))}`);
+    if (result.dryRun) {
+      for (const diffLine of result.canonicalDiff.unifiedLines.slice(0, 60)) {
+        console.log(`      ${formatDiffLineForTerminal(diffLine)}`);
+      }
+      if (result.canonicalDiff.truncated) {
+        console.log(`      ${c.yellow(cleanSingleLine(result.canonicalDiff.warning || 'This diff preview is truncated.'))}`);
+      }
+    }
+    console.log('');
+  }
+
+  if (Array.isArray(result.operations) && result.operations.length > 0) {
+    for (const op of result.operations) {
+      const actionLabel = op.appliedAction || op.status;
+      let badge;
+      if (actionLabel === 'created' || actionLabel === 'create') badge = c.green(`[${actionLabel}]`);
+      else if (actionLabel === 'updated' || actionLabel === 'update') badge = c.cyan(`[${actionLabel}]`);
+      else if (actionLabel === 'pulled') badge = c.cyan(`[${actionLabel}]`);
+      else if (actionLabel === 'overwritten') badge = c.yellow(`[${actionLabel}]`);
+      else if (actionLabel === 'kept-local') badge = c.yellow(`[${actionLabel}]`);
+      else if (actionLabel === 'conflict') badge = c.red('[DRIFT CONFLICT]');
+      else if (actionLabel === 'error') badge = c.red('[error]');
+      else badge = c.gray(`[${actionLabel}]`);
+
+      console.log(`  ${badge} ${c.bold(cleanSingleLine(op.relPath))} ${c.gray(`(${cleanSingleLine(op.label)})`)}`);
+
+      const showDiff =
+        op.diff &&
+        Array.isArray(op.diff.unifiedLines) &&
+        op.diff.unifiedLines.length > 0 &&
+        (result.dryRun || op.status === 'conflict');
+      if (showDiff) {
+        for (const diffLine of op.diff.unifiedLines.slice(0, 60)) {
+          console.log(`      ${formatDiffLineForTerminal(diffLine)}`);
+        }
+        if (op.diff.unifiedLines.length > 60) {
+          console.log(`      ${c.gray(`... (${op.diff.unifiedLines.length - 60} more diff line(s))`)}`);
+        }
+        if (op.diff.truncated) {
+          console.log(`      ${c.yellow(cleanSingleLine(op.diff.warning || 'This diff preview is truncated.'))}`);
+        }
+      }
+    }
+    console.log('');
+  }
+
+  if (!isMcp && Array.isArray(result.legacyFiles) && result.legacyFiles.length > 0) {
+    for (const leg of result.legacyFiles) {
+      for (const line of wrapIndentedText(cleanSingleLine(leg.message), cols, {
+        indent: 2,
+        continuationIndent: 4,
+        prefix: `${c.bold(c.yellow('[LEGACY]'))} `,
+      })) {
+        console.log(line);
+      }
+    }
+    console.log('');
+  }
+
+  if (result.backup && result.backup.snapshotId) {
+    console.log(
+      `  ${c.gray(`Backup snapshot: ${cleanSingleLine(result.backup.snapshotId)} (${result.backup.backedUpCount} file(s))`)}`
+    );
+  }
+  if (result.dryRun) {
+    console.log(`  ${c.gray('Dry-run only — no files were modified.')}\n`);
+  } else {
+    console.log('');
+  }
+
+  if (!result.ok) {
+    const hint =
+      result.code === 'DRIFT_CONFLICT'
+        ? 'Re-run with `--on-drift keep-local`, `--on-drift pull`, or `--on-drift overwrite`.'
+        : result.code === 'SOURCE_NOT_FOUND'
+          ? isMcp
+            ? 'Create `hm.mcp.json` or `.mcp.json`, or pass `--source <path>`.'
+            : 'Create `AGENTS.md` in your project root or pass `--source <path>`.'
+          : null;
+    throw new CliError(result.error || `${heading} failed.`, {
+      exitCode: Number.isInteger(result.exitCode) ? result.exitCode : 1,
+      code: result.code || 'SYNC_FAILED',
+      hint,
+    });
+  }
+}
+
+export async function cmdRules(ctx) {
+  const { flags, cliCwd, positional } = ctx;
+  const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
+  const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
+
+  if (subaction === 'sync') {
+    if (positional.length > 1) {
+      const extra = cleanSingleLine(positional[1]);
+      throw new CliError(`Unexpected positional argument "${extra}" for \`hm rules sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use \`hm rules sync --targets ${extra}\` to select specific targets.`,
+      });
+    }
+    if (flags.has('--plain')) {
+      throw new CliError('Conflicting option `--plain` cannot be used with `hm rules sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm rules --plain` to list records, or `hm rules sync --json` for machine-readable sync results.',
+      });
+    }
+    if (flags.has('--budget')) {
+      throw new CliError('Conflicting option `--budget` cannot be used with `hm rules sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm rules --budget` to audit context budget, or `hm rules sync` to synchronize rules.',
+      });
+    }
+    const { syncRules, parseInteractiveDriftAnswer } = await import('../sync/index.js');
+    const resolveDrift = createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer);
+    const result = await syncRules({
+      projectRoot: targetCwd || process.cwd(),
+      sourcePath: ctx.cliSource || null,
+      targets: ctx.cliTargets ?? null,
+      dryRun: isDryRun(ctx),
+      onDrift: ctx.cliOnDrift || null,
+      noInput: Boolean(ctx.noInput),
+      diffWidth: resolveCliColumns(),
+      ascii: Boolean(ctx.asciiMode),
+      signal: ctx.signal || null,
+      resolveDrift,
+    });
+    renderSyncOutcome('rules', result, ctx);
+    return;
+  }
+
+  if (subaction) {
+    throw new CliError(`Unknown \`hm rules\` subcommand "${cleanSingleLine(positional[0])}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `hm rules`, `hm rules --budget`, or `hm rules sync`.',
+    });
+  }
+
+  assertNoSyncOnlyFlagsWithoutSync(flags, 'rules');
 
   if (flags.has('--budget') && flags.has('--effective')) {
     throw new CliError('Conflicting options `--budget` and `--effective` cannot be used together.', {
@@ -622,7 +894,7 @@ export async function cmdRules(ctx) {
     ]);
     const budget = auditRulesBudget(targetCwd ? { cwd: targetCwd } : {});
     if (flags.has('--json')) {
-      console.log(JSON.stringify(budget, null, 2));
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...budget }, null, 2));
       return;
     }
     if (isPlainMode(ctx)) {
@@ -768,7 +1040,7 @@ export async function cmdRules(ctx) {
   }
 
   const [{ scanRulesFiles }, { formatBytes }] = await Promise.all([
-    import('../ecosystem.js'),
+    import('../ecosystem/rules.js'),
     import('../updater.js'),
   ]);
   const rules = scanRulesFiles(targetCwd ? { cwd: targetCwd } : {});
@@ -876,11 +1148,72 @@ export async function cmdRules(ctx) {
 }
 
 export async function cmdMcp(ctx) {
-  const { flags } = ctx;
-  const { scanEcosystem, groupMcpServers } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
+  const { flags, cliCwd, positional } = ctx;
+  const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
+
+  if (subaction === 'sync') {
+    if (positional.length > 1) {
+      const extra = cleanSingleLine(positional[1]);
+      throw new CliError(`Unexpected positional argument "${extra}" for \`hm mcp sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use \`hm mcp sync --targets ${extra}\` to select specific targets.`,
+      });
+    }
+    if (flags.has('--plain')) {
+      throw new CliError('Conflicting option `--plain` cannot be used with `hm mcp sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm mcp --plain` to list records, or `hm mcp sync --json` for machine-readable sync results.',
+      });
+    }
+    if (flags.has('--grouped')) {
+      throw new CliError('Conflicting option `--grouped` cannot be used with `hm mcp sync`.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm mcp --grouped` for the sync matrix, or `hm mcp sync` to synchronize MCP configs.',
+      });
+    }
+    const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
+    const { syncMcpConfigs, parseInteractiveDriftAnswer } = await import('../sync/index.js');
+    const resolveDrift = createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer);
+    const result = await syncMcpConfigs({
+      projectRoot: targetCwd || process.cwd(),
+      sourcePath: ctx.cliSource || null,
+      targets: ctx.cliTargets ?? null,
+      dryRun: isDryRun(ctx),
+      onDrift: ctx.cliOnDrift || null,
+      noInput: Boolean(ctx.noInput),
+      diffWidth: resolveCliColumns(),
+      ascii: Boolean(ctx.asciiMode),
+      signal: ctx.signal || null,
+      resolveDrift,
+    });
+    renderSyncOutcome('mcp', result, ctx);
+    return;
+  }
+
+  if (subaction) {
+    throw new CliError(`Unknown \`hm mcp\` subcommand "${cleanSingleLine(positional[0])}".`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `hm mcp`, `hm mcp --grouped`, or `hm mcp sync`.',
+    });
+  }
+
+  assertNoSyncOnlyFlagsWithoutSync(flags, 'mcp');
+  if (flags.has('--cwd')) {
+    throw new CliError('Option `--cwd` is only valid with `hm mcp sync`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Run `hm mcp sync --cwd <dir>` to target a specific project directory.',
+    });
+  }
+
+  const { scanHarnessConfigsAndMcps, groupMcpServers } = await import('../ecosystem/mcp.js');
+  const { mcpServers, mcpGroups } = scanHarnessConfigsAndMcps();
   if (flags.has('--grouped')) {
-    const groups = Array.isArray(eco.mcpGroups) ? eco.mcpGroups : groupMcpServers(eco.mcpServers);
+    const groups = Array.isArray(mcpGroups) ? mcpGroups : groupMcpServers(mcpServers);
     if (flags.has('--json')) {
       console.log(JSON.stringify(groups, null, 2));
       return;
@@ -975,7 +1308,7 @@ export async function cmdMcp(ctx) {
     console.log('');
     for (const line of wrapSegments(
       [
-        `${c.bold(`${groups.length} canonical MCP server(s)`)} (${eco.mcpServers.length} total config entries)`,
+        `${c.bold(`${groups.length} canonical MCP server(s)`)} (${mcpServers.length} total config entries)`,
         ...(issueGroups > 0 ? [c.yellow(`${issueGroups} with issue(s)`)] : []),
       ],
       cols,
@@ -988,12 +1321,12 @@ export async function cmdMcp(ctx) {
   }
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco.mcpServers, null, 2));
+    console.log(JSON.stringify(mcpServers, null, 2));
     return;
   }
   if (isPlainMode(ctx)) {
     writePlainRecords(
-      (eco.mcpServers || []).map((s) => [
+      mcpServers.map((s) => [
         s.name || 'unknown',
         s.transport || 'stdio',
         resolveMcpPlainStatus(s),
@@ -1006,7 +1339,7 @@ export async function cmdMcp(ctx) {
   }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Configured MCP Servers'))}\n`);
-  if (eco.mcpServers.length === 0) {
+  if (mcpServers.length === 0) {
     for (const line of wrapIndentedText('No MCP servers found in local harness configs.', cols, {
       indent: 2,
       continuationIndent: 2,
@@ -1032,7 +1365,7 @@ export async function cmdMcp(ctx) {
     formatTableRow([c.bold('SERVER'), c.bold('TOOL'), c.bold('TYPE'), c.bold('TARGET')], mcpCols, 2, 2)
   );
   console.log(c.gray(dividerLine(cols)));
-  for (const s of eco.mcpServers) {
+  for (const s of mcpServers) {
     const safeName = cleanSingleLine(s.name || 'unknown');
     const safeSource = cleanSingleLine(s.source || '—');
     const safeTransport = cleanSingleLine(s.transport || 'stdio');
@@ -1063,7 +1396,7 @@ export async function cmdMcp(ctx) {
   console.log('');
   for (const line of wrapSegments(
     [
-      `${c.bold(`${eco.mcpServers.length} MCP server entry(ies)`)} across local configs.`,
+      `${c.bold(`${mcpServers.length} MCP server entry(ies)`)} across local configs.`,
       c.gray(`(Run ${c.bold('hm mcp --grouped')} for cross-harness sync matrix.)`),
     ],
     cols,
@@ -1076,7 +1409,7 @@ export async function cmdMcp(ctx) {
 
 export async function cmdHooks(ctx) {
   const { flags } = ctx;
-  const { scanHooksAndPlugins } = await import('../ecosystem.js');
+  const { scanHooksAndPlugins } = await import('../ecosystem/hooks.js');
   const hooks = scanHooksAndPlugins();
   if (flags.has('--json')) {
     console.log(JSON.stringify(hooks, null, 2));
@@ -1175,15 +1508,15 @@ export async function cmdHooks(ctx) {
 
 export async function cmdSkills(ctx) {
   const { flags, positional, cliDiffTarget } = ctx;
-  const { scanEcosystem, resolveSkillByQuery, resolveSafeDiffReadPath } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
+  const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
+  const skills = scanSkills();
   if (flags.has('--diff')) {
     const [{ compareFilesRedacted, renderUnifiedDiff }, { redactSecretsText }] = await Promise.all([
       import('../diff.js'),
       import('../redaction.js'),
     ]);
     const query = String(cliDiffTarget || positional[0] || '').trim();
-    const resolved = resolveSkillByQuery(eco.skills, query);
+    const resolved = resolveSkillByQuery(skills, query);
     if (!resolved.ok) {
       if (resolved.ambiguous) {
         const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
@@ -1225,8 +1558,9 @@ export async function cmdSkills(ctx) {
 
     const pairResults = [];
     for (let i = 1; i < copyRecords.length; i++) {
-      const leftLabel = `${scopes[0]} (${paths[0]})`;
-      const rightLabel = `${scopes[i]} (${paths[i]})`;
+      // A diff header names real files: `--ascii` must not fold a path glyph (#331).
+      const leftLabel = `${scopes[0]} (${asciiVerbatim(paths[0])})`;
+      const rightLabel = `${scopes[i]} (${asciiVerbatim(paths[i])})`;
       const leftSafe = resolveSafeDiffReadPath(copyRecords[0].path, copyRecords[0].realPath);
       const rightSafe = resolveSafeDiffReadPath(copyRecords[i].path, copyRecords[i].realPath);
       const diff =
@@ -1286,6 +1620,7 @@ export async function cmdSkills(ctx) {
       console.log(
         JSON.stringify(
           {
+            schemaVersion: JSON_SCHEMA_VERSION,
             ok: allOk,
             skill: skill.name,
             duplicateStatus: computedDupStatus,
@@ -1375,12 +1710,12 @@ export async function cmdSkills(ctx) {
   }
 
   if (flags.has('--json')) {
-    console.log(JSON.stringify(eco.skills, null, 2));
+    console.log(JSON.stringify(skills, null, 2));
     return;
   }
   if (isPlainMode(ctx)) {
     writePlainRecords(
-      (eco.skills || []).map((sk) => {
+      skills.map((sk) => {
         const locInfo = classifySkillLocations(sk);
         const status =
           locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
@@ -1399,7 +1734,7 @@ export async function cmdSkills(ctx) {
   }
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Installed Agent Skills'))}\n`);
-  if (eco.skills.length === 0) {
+  if (skills.length === 0) {
     for (const line of wrapIndentedText(
       'No SKILL.md entries found in ~/.agents/skills, ~/.claude/skills, or Antigravity.',
       cols,
@@ -1430,7 +1765,7 @@ export async function cmdSkills(ctx) {
     )
   );
   console.log(c.gray(dividerLine(cols)));
-  for (const sk of eco.skills) {
+  for (const sk of skills) {
     const rawVer = sk.version || sk.installedVersion || null;
     const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
     const locInfo = classifySkillLocations(sk);
@@ -1508,18 +1843,18 @@ export async function cmdSkills(ctx) {
     }
   }
   console.log('');
-  const installedCount = eco.skills.filter((sk) => {
+  const installedCount = skills.filter((sk) => {
     const loc = classifySkillLocations(sk);
     return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
   }).length;
-  const totalDanglingLinks = eco.skills.reduce((sum, sk) => {
+  const totalDanglingLinks = skills.reduce((sum, sk) => {
     const loc = classifySkillLocations(sk);
     return sum + (loc.danglingCount > 0 ? loc.danglingCount : sk.hasDanglingSymlink ? 1 : 0);
   }, 0);
   for (const line of wrapSegments(
     [
       `${c.bold(`${installedCount} skill(s)`)} detected${totalDanglingLinks > 0 ? ` · ${c.red(`${totalDanglingLinks} broken symlink${totalDanglingLinks === 1 ? '' : 's'}`)}` : ''}.`,
-      ...(eco.skills.some((sk) => (sk.physicalCopyCount ?? (sk.paths || []).length) > 1)
+      ...(skills.some((sk) => (sk.physicalCopyCount ?? (sk.paths || []).length) > 1)
         ? [c.gray('(Run `hm skills --diff <name>` to diff multi-copy skills.)')]
         : []),
     ],
@@ -1533,9 +1868,8 @@ export async function cmdSkills(ctx) {
 
 export async function cmdLsp(ctx) {
   const { flags } = ctx;
-  const { scanEcosystem, probeLspVersionsAsync } = await import('../ecosystem.js');
-  const eco = scanEcosystem();
-  const lsps = eco.lsps || [];
+  const { scanLsps, probeLspVersionsAsync } = await import('../ecosystem/lsps.js');
+  const lsps = scanLsps();
   await probeLspVersionsAsync(lsps);
   if (flags.has('--json')) {
     console.log(JSON.stringify(lsps, null, 2));
@@ -1654,4 +1988,134 @@ export async function cmdMcpServer(ctx) {
   if (forcedShutdown) {
     setTimeout(() => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0), 0);
   }
+}
+
+function formatUsageTokens(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 1000) return String(n);
+  const units = /** @type {[number, string][]} */ ([[1e3, 'K'], [1e6, 'M'], [1e9, 'B']]);
+  for (let i = 0; i < units.length; i++) {
+    const v = n / units[i][0];
+    const text = v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+    // Pick the unit after rounding so 999,600 renders as 1.0M, never 1000K.
+    if (Number(text) < 1000 || i === units.length - 1) return `${text}${units[i][1]}`;
+  }
+  return String(n);
+}
+
+function formatUsageCost(cost, tokens) {
+  const unpricedTokens = cost.unpriced ? tokens.total : cost.unpricedTokens || 0;
+  if (unpricedTokens > 0 && unpricedTokens >= tokens.total) return 'unpriced';
+  const usd = cost.usd || 0;
+  const text = `~$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+  return unpricedTokens > 0 ? `${text}+` : text;
+}
+
+/**
+ * `hm usage` / `hm sessions --usage`: offline, read-only daily/weekly token usage and estimated
+ * cost summary aggregated from local session logs (#299).
+ */
+export async function cmdUsage(ctx) {
+  const { flags, positional } = ctx;
+  const { collectSessionUsage, parseUsageDays, DEFAULT_USAGE_DAYS, MAX_USAGE_DAYS, USAGE_HARNESSES } = await import(
+    '../session-usage.js'
+  );
+  if (flags.has('--plain')) {
+    throw new CliError('Option `--plain` is not supported with the usage summary.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `--json` for machine-readable usage output.',
+    });
+  }
+  let days = DEFAULT_USAGE_DAYS;
+  if (flags.has('--days')) {
+    const parsed = parseUsageDays(ctx.cliDays);
+    if (parsed === null) {
+      throw new CliError(`Invalid \`--days\` value "${cleanSingleLine(String(ctx.cliDays ?? ''))}".`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use a whole number from 1 to ${MAX_USAGE_DAYS} (e.g. \`hm usage --days 14\`).`,
+      });
+    }
+    days = parsed;
+  }
+  const harnessId = positional[0] ? String(positional[0]).toLowerCase() : null;
+  if (harnessId && !USAGE_HARNESSES.some((h) => h.id === harnessId)) {
+    throw new CliError(`Unknown harness "${cleanSingleLine(harnessId)}" for usage summary.`, {
+      exitCode: 2,
+      code: 'INVALID_ARGUMENT',
+      hint: `Use one of: ${USAGE_HARNESSES.map((h) => h.id).join(', ')}.`,
+    });
+  }
+
+  const usage = collectSessionUsage({ days, harnessId });
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(usage, null, 2));
+    return;
+  }
+
+  const dash = ctx.asciiMode ? '-' : '—';
+  const cols = resolveCliColumns();
+  const widths = [10, 12, 7, 7, 7, 7, 7, 10];
+  const head = ['HARNESS', 'INPUT', 'OUTPUT', 'CACHE R', 'CACHE W', 'TOTAL', 'EST. COST'];
+  const row = (cells, paint = (s, _i) => s) =>
+    `  ${cells.map((cell, i) => paint(i < 2 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i]), i)).join('  ')}`;
+  const tokenCells = (t) => [t.input, t.output, t.cacheRead, t.cacheWrite, t.total].map(formatUsageTokens);
+  const ruleWidth = Math.max(10, Math.min(cols, 82) - 2);
+  const divider = c.gray(ctx.asciiMode ? `  ${'-'.repeat(ruleWidth)}` : dividerLine(Math.min(cols, 82)));
+  const paintRow = (s, i) => (i === 0 ? c.bold(s) : i === 1 ? c.cyan(s) : i === 7 ? c.yellow(s) : s);
+  const dayLabel = `last ${usage.window.days} day${usage.window.days === 1 ? '' : 's'}`;
+
+  const printBuckets = (title, label, buckets, keyOf) => {
+    console.log(c.bold(title));
+    console.log(row([label, ...head], (s) => c.bold(s)));
+    console.log(divider);
+    for (const b of buckets) {
+      if (b.harnesses.length === 0) {
+        console.log(row([keyOf(b), dash], (s, i) => (i === 1 ? c.gray(s) : s)));
+        continue;
+      }
+      b.harnesses.forEach((h, idx) => {
+        const name = h.harnessName.length > widths[1] ? h.harnessName.slice(0, widths[1]) : h.harnessName;
+        console.log(row([idx === 0 ? keyOf(b) : '', name, ...tokenCells(h.tokens), formatUsageCost(h.cost, h.tokens)], paintRow));
+      });
+    }
+    console.log('');
+  };
+
+  console.log(`\n${c.bold(c.cyan('Local Usage Summary'))} ${c.gray('(estimated costs, local session logs only)')}\n`);
+  if (usage.totals.tokens.total === 0 && usage.weekly.every((w) => w.tokens.total === 0)) {
+    console.log(`  ${c.gray('No local token usage found in the selected window.')}\n`);
+  } else {
+    printBuckets(`Daily ${dash} ${dayLabel}`, 'DATE', usage.daily, (b) => b.date);
+    printBuckets(`Weekly ${dash} last ${usage.window.weeks} weeks (week of Monday)`, 'WEEK OF', usage.weekly, (b) => b.weekStart);
+    if (usage.totals.harnesses.length > 0) {
+      console.log(c.bold(`By model ${dash} ${dayLabel}`));
+      for (const h of usage.totals.harnesses) {
+        for (const m of h.models) {
+          const cost = m.cost.unpriced ? c.gray('unpriced') : c.yellow(formatUsageCost(m.cost, m.tokens));
+          console.log(`  ${c.cyan(h.harnessName)}  ${cleanSingleLine(m.model)}  ${formatUsageTokens(m.tokens.total)} tokens  ${cost}`);
+        }
+      }
+      console.log('');
+    }
+  }
+
+  const noteLines = [
+    `Estimated: costs use a static list-price table (${usage.rates.unit}, as of ${usage.rates.asOf}), not billing data.`,
+  ];
+  if (usage.rates.unpricedModels.length > 0) {
+    noteLines.push(
+      `Unpriced models (tokens counted, cost excluded; "+" marks a partial total): ${usage.rates.unpricedModels.join(', ')}.`
+    );
+  }
+  const unsupported = usage.sources.filter((s) => s.status === 'unsupported').map((s) => s.harnessName);
+  if (unsupported.length > 0) noteLines.push(`No token metadata in local logs for: ${unsupported.join(', ')}.`);
+  const partial = usage.sources.filter((s) => s.truncated).map((s) => s.harnessName);
+  if (partial.length > 0) noteLines.push(`Some logs exceeded read bounds; totals are partial for: ${partial.join(', ')}.`);
+  noteLines.push('Read-only and offline: no network requests or credential reads. Use --json for per-model detail.');
+  for (const note of noteLines) {
+    for (const line of wrapIndentedText(note, cols, { indent: 2, continuationIndent: 2 })) console.log(c.gray(line));
+  }
+  console.log('');
 }

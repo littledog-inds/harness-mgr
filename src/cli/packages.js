@@ -1,4 +1,4 @@
-import { c, cErr, padRight, visibleLength } from '../ansi.js';
+import { asciiVerbatim, asciiVerbatimData, c, cErr, padRight, visibleLength } from '../ansi.js';
 import {
   resolveCliColumns,
   dividerLine,
@@ -26,13 +26,16 @@ import {
   CliError,
   throwMissingArgumentError,
   writePagedOutput,
+  streamLineVerbatim,
   createAbortError,
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -127,7 +130,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   }
 
   if (json) {
-    console.log(JSON.stringify({ ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ok: true, cached: Boolean(res.cached), status, diff }, null, 2));
     return res;
   }
   if (isPlainMode(ctx)) {
@@ -153,7 +156,7 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
   console.log(`  URL:       ${c.gray(displayUrl)}`);
   console.log(`  Source:    ${c.green(status.source)}${status.updatedAt ? c.gray(` · updatedAt ${status.updatedAt}`) : ''}`);
   if (status.cacheFile) {
-    console.log(`  Cache:     ${c.gray(status.cacheFile)}`);
+    console.log(`  Cache:     ${c.gray(asciiVerbatim(status.cacheFile))}`);
   }
 
   if (diff && diff.changed) {
@@ -166,15 +169,15 @@ export async function runRegistryUpdate(ctx, { json = false } = {}) {
       if (!catDiff || (!catDiff.addedCount && !catDiff.updatedCount && !catDiff.removedCount)) continue;
       const parts = [];
       if (catDiff.addedCount) {
-        const sample = catDiff.added.slice(0, 6).join(', ') + (catDiff.added.length > 6 ? ', …' : '');
+        const sample = catDiff.added.slice(0, 6).map(asciiVerbatim).join(', ') + (catDiff.added.length > 6 ? ', …' : '');
         parts.push(c.green(`+${catDiff.addedCount} (${sample})`));
       }
       if (catDiff.updatedCount) {
-        const sample = catDiff.updated.slice(0, 6).join(', ') + (catDiff.updated.length > 6 ? ', …' : '');
+        const sample = catDiff.updated.slice(0, 6).map(asciiVerbatim).join(', ') + (catDiff.updated.length > 6 ? ', …' : '');
         parts.push(c.yellow(`~${catDiff.updatedCount} (${sample})`));
       }
       if (catDiff.removedCount) {
-        const sample = catDiff.removed.slice(0, 6).join(', ') + (catDiff.removed.length > 6 ? ', …' : '');
+        const sample = catDiff.removed.slice(0, 6).map(asciiVerbatim).join(', ') + (catDiff.removed.length > 6 ? ', …' : '');
         parts.push(c.red(`-${catDiff.removedCount} (${sample})`));
       }
       console.log(`    ${padRight(c.cyan(cat), 12)} ${parts.join('  ')}`);
@@ -201,9 +204,11 @@ export async function cmdDiscover(ctx) {
     {
       buildDiscoverCatalog,
       applyDiscoverCategoryLimit,
-      SKILL_CATEGORIES,
-      normalizeSkillCategory,
-      filterDiscoverBySkillCategory,
+      ALL_SUB_CATEGORIES,
+      getSubCategoriesForKind,
+      resolveSubCategoryKind,
+      normalizeSubCategory,
+      filterDiscoverBySubCategory,
     },
     { scanHostHarnesses },
     { scanDesktopApps },
@@ -242,13 +247,17 @@ export async function cmdDiscover(ctx) {
     lsps: 'lsp',
   };
   const normFilter = aliasMap[kindFilter] || kindFilter;
-  let skillCategoryFilter = null;
+  let subCategoryFilter = null;
+  let inferredKindFromCategory = null;
   if (flags.has('--category')) {
-    const normalizedCat = normalizeSkillCategory(cliCategoryOverride);
+    const scopedKind = normFilter !== 'all' && normFilter !== 'new' ? normFilter : null;
+    const normalizedCat = normalizeSubCategory(cliCategoryOverride, scopedKind);
     if (!normalizedCat) {
-      const validSlugs = ['all', ...SKILL_CATEGORIES.map((s) => s.slug)].join(', ');
+      const allowedList = scopedKind ? getSubCategoriesForKind(scopedKind) : ALL_SUB_CATEGORIES;
+      const validSlugs = ['all', ...allowedList.map((s) => s.slug)].join(', ');
+      const scopeLabel = scopedKind ? `${scopedKind} ` : '';
       throw new CliError(
-        `Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`,
+        `Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid ${scopeLabel}categories: ${validSlugs}.`,
         {
           exitCode: 2,
           code: 'INVALID_ARG',
@@ -256,16 +265,12 @@ export async function cmdDiscover(ctx) {
         }
       );
     }
-    if (normFilter !== 'all' && normFilter !== 'skill') {
-      throw new CliError('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).', {
-        exitCode: 2,
-        code: 'INVALID_ARG',
-        hint: "Run 'hm discover skills --category <slug>'.",
-      });
+    subCategoryFilter = normalizedCat;
+    if (normalizedCat !== 'all' && normFilter === 'all') {
+      inferredKindFromCategory = resolveSubCategoryKind(normalizedCat);
     }
-    skillCategoryFilter = normalizedCat;
   }
-  const effectiveFilter = skillCategoryFilter && normFilter === 'all' ? 'skill' : normFilter;
+  const effectiveFilter = inferredKindFromCategory || normFilter;
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
   const needsDesktop =
     (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') &&
@@ -358,8 +363,9 @@ export async function cmdDiscover(ctx) {
         : effectiveFilter === 'cli'
           ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
           : fullItems.filter((it) => it.discoverKind === effectiveFilter);
-  if (skillCategoryFilter && skillCategoryFilter !== 'all') {
-    filtered = filterDiscoverBySkillCategory(filtered, skillCategoryFilter);
+  if (subCategoryFilter && subCategoryFilter !== 'all') {
+    const filterKind = effectiveFilter !== 'all' && effectiveFilter !== 'new' ? effectiveFilter : null;
+    filtered = filterDiscoverBySubCategory(filtered, subCategoryFilter, filterKind);
   }
   if (onlyNewOrHot) {
     filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
@@ -394,6 +400,8 @@ export async function cmdDiscover(ctx) {
         worksWithLabel: compat.worksWithLabel,
         platforms: Array.isArray(it.platforms) ? it.platforms : null,
         ...(it.discoverKind === 'utility' ? { hmCore: Boolean(it.hmCore) } : {}),
+        subCategory: it.subCategory || null,
+        subCategoryLabel: it.subCategoryLabel || null,
         ...(it.discoverKind === 'skill'
           ? {
               skillCategory: it.skillCategory || null,
@@ -447,7 +455,7 @@ export async function cmdDiscover(ctx) {
   const maxWorksLen = Math.max(12, Math.min(36, Math.floor((cols - subIndent) * 0.45)));
 
   const modeNotes = [effectiveFilter];
-  if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
+  if (subCategoryFilter && subCategoryFilter !== 'all') modeNotes.push(`category:${subCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
   const outLines = [''];
@@ -488,11 +496,12 @@ export async function cmdDiscover(ctx) {
           : '';
     const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
     const hmCoreTag = h.discoverKind === 'utility' && h.hmCore === true ? ` ${c.cyan('[HM Core]')}` : '';
-    const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
+    const subCatShort = h.subCategoryShortLabel || (h.discoverKind === 'skill' ? h.skillCategoryShortLabel : '');
+    const subCatTag = subCatShort ? ` ${c.cyan(`[${subCatShort}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     const descRaw = cleanSingleLine(h.description || '');
-    const tagsSuffix = `${hmCoreTag}${skillCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const tagsSuffix = `${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
     const descColWidth = discoverCols[4] || 0;
     const tagsW = visibleLength(tagsSuffix);
     const descDisplay =
@@ -743,8 +752,9 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   if (typeof approveAndRebuild !== 'function') {
     ({ approveAndRebuildNpmScripts: approveAndRebuild } = await import('../updater.js'));
   }
-  const onLine = (line, isErr) => {
-    (isErr ? errorLog : log)(isErr ? c.red(line) : line);
+  const onLine = (line, isErr, meta) => {
+    const text = streamLineVerbatim(line, meta);
+    (isErr ? errorLog : log)(isErr ? cErr.red(text) : text);
   };
   const rebuildRes = await approveAndRebuild({
     pkgNames,
@@ -785,6 +795,12 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 }
 
 export async function cmdUpdate(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
+  return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
+}
+
+async function runUpdateCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
@@ -812,13 +828,14 @@ export async function cmdUpdate(ctx, deps = null) {
   const blockedLogOpts = quiet ? { log: (msg) => console.error(msg) } : {};
   const runUpdateWithQuietErrors = async (harness) => {
     let sawErr = false;
-    const onLine = (line, isErr) => {
+    const onLine = (line, isErr, meta) => {
       if (isJson) return;
+      const text = streamLineVerbatim(line, meta);
       if (isErr) {
         sawErr = true;
-        console.error(cErr.red(line));
+        console.error(cErr.red(text));
       } else if (!quiet) {
-        console.log(line);
+        console.log(text);
       }
     };
     const res = await updateHostHarness(harness, onLine, { signal });
@@ -843,6 +860,7 @@ export async function cmdUpdate(ctx, deps = null) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
     const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
     if (targets.length === 0 && manualTargets.length === 0) {
+      ctx.activity?.skip();
       if (isJson) {
         console.log(JSON.stringify({ ok: true, results: [], manualTargets: [] }, null, 2));
       } else if (!quiet) {
@@ -857,7 +875,7 @@ export async function cmdUpdate(ctx, deps = null) {
       if (!isJson && !quiet) {
         console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
         if (h.updateAction?.note) {
-          console.log(c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`));
+          console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`));
         }
       }
       const res = await runUpdateWithQuietErrors(h);
@@ -905,10 +923,10 @@ export async function cmdUpdate(ctx, deps = null) {
       console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
       for (const h of manualTargets) {
         console.log(
-          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${cleanSingleLine(h.updateAction?.label || 'Manual update required')}`
+          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${asciiVerbatim(cleanSingleLine(h.updateAction?.label || 'Manual update required'))}`
         );
         if (h.updateAction?.note) {
-          console.log(`    ${c.yellow(`Note: ${cleanSingleLine(h.updateAction.note)}`)}`);
+          console.log(`    ${c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`)}`);
         }
       }
     }
@@ -929,7 +947,7 @@ export async function cmdUpdate(ctx, deps = null) {
   if (!isJson && !quiet) {
     console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
     if (target.updateAction?.note) {
-      console.log(c.yellow(`Note: ${cleanSingleLine(target.updateAction.note)}`));
+      console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(target.updateAction.note))}`));
     }
   }
   const res = await runUpdateWithQuietErrors(target);
@@ -1103,14 +1121,15 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const baseOnLine =
     typeof deps.onLine === 'function'
       ? deps.onLine
-      : (line, isErr) => {
+      : (line, isErr, meta) => {
           if (isJson) return;
-          if (isErr) console.error(cErr.red(line));
-          else if (!quiet) console.log(line);
+          const text = streamLineVerbatim(line, meta);
+          if (isErr) console.error(cErr.red(text));
+          else if (!quiet) console.log(text);
         };
-  const onLine = (line, isErr) => {
+  const onLine = (line, isErr, meta) => {
     if (isErr) sawErr = true;
-    baseOnLine(line, isErr);
+    baseOnLine(line, isErr, meta);
   };
 
   const prereq = detectMissingInstallPrerequisite(target?.defaultInstall, {
@@ -1400,6 +1419,13 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
 }
 
 export async function cmdInstall(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, () =>
+    runInstallCommand(ctx, deps)
+  );
+}
+
+async function runInstallCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
@@ -1512,6 +1538,7 @@ export async function cmdInstall(ctx, deps = null) {
   }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   if (target.alreadyInstalled && target.discoverKind === 'app') {
+    ctx.activity?.skip();
     if (isJson) {
       console.log(
         JSON.stringify(
@@ -1545,6 +1572,10 @@ export async function cmdInstall(ctx, deps = null) {
 }
 
 export async function cmdSelfUpdate(ctx) {
+  return withCliActivity(ctx, { action: 'self-update', targets: ['hm'] }, () => runSelfUpdateCommand(ctx));
+}
+
+async function runSelfUpdateCommand(ctx) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
   const { checkSelfUpdate, runSelfUpdate } = await import('../self-update.js');
@@ -1557,6 +1588,7 @@ export async function cmdSelfUpdate(ctx) {
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
+    ctx.activity?.skip();
     if (check.error) process.exitCode = 1;
     if (isJson) {
       console.log(JSON.stringify(check, null, 2));
@@ -1636,9 +1668,9 @@ export async function cmdSelfUpdate(ctx) {
         retainedLogBytes += addBytes;
         lastPartialIdx[streamKey] = idx;
       } else if (isErr) {
-        console.error(cErr.red(line));
+        console.error(cErr.red(streamLineVerbatim(line, meta)));
       } else if (!quiet) {
-        console.log(line);
+        console.log(streamLineVerbatim(line, meta));
       }
     },
     {
@@ -1699,7 +1731,7 @@ export async function cmdRegistry(ctx) {
       `  Cache age:   ${status.cacheAgeMs !== null ? c.cyan(formatAgeMs(status.cacheAgeMs)) : c.gray('not cached (using bundled baseline)')}`
     );
     console.log(
-      `  Cache file:  ${status.cacheFile ? c.gray(status.cacheFile) : c.gray(`(none — target: ${status.targetCacheFile || 'n/a'})`)}`
+      `  Cache file:  ${status.cacheFile ? c.gray(asciiVerbatim(status.cacheFile)) : c.gray(`(none — target: ${asciiVerbatim(status.targetCacheFile || 'n/a')})`)}`
     );
     console.log(
       `  Counts:      ${c.bold(`${cnt.total} total`)}  (apps: ${cnt.apps}, utilities: ${cnt.utilities}, mcps: ${cnt.mcps}, skills: ${cnt.skills}, lsps: ${cnt.lsps}, harnesses: ${cnt.harnesses})`

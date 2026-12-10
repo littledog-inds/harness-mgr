@@ -43,6 +43,12 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'CliCommandSpec',
   'ParsedCliArgs',
   'CliContext',
+  'ApiCallOptions',
+  'ApiErrorDetail',
+  'ApiSuccessEnvelope',
+  'ApiErrorEnvelope',
+  'ApiResult',
+  'CliJsonValidationResult',
 ]);
 
 /**
@@ -468,6 +474,29 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * One persisted, secret-redacted activity-log record (`<configDir>/activity.jsonl`).
+ * @typedef {Object} ActivityEntry
+ * @property {string} timestamp - ISO-8601 UTC timestamp.
+ * @property {'cli' | 'tui'} source
+ * @property {'install' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl'} action
+ * @property {string[]} targets - Redacted target ids (harness ids, config keys, snapshot ids).
+ * @property {'ok' | 'failed' | 'cancelled' | 'dry-run'} outcome
+ * @property {number} durationMs
+ * @property {string} summary - Short redacted single-line summary.
+ * @property {string} [error] - Redacted error summary for failed actions.
+ * @property {string} [command] - Redacted command line, when one is known.
+ */
+
+/**
+ * Start-to-finish recorder that appends exactly one activity-log record.
+ * @typedef {Object} ActivityTracker
+ * @property {(patch: Record<string, unknown>) => ActivityTracker} set - Merge fields into the pending record.
+ * @property {() => ActivityTracker} skip - Mark the action as read-only so nothing is recorded.
+ * @property {string | null} outcome - Explicit outcome set so far, if any.
+ * @property {(defaults?: Record<string, unknown>) => { ok: boolean, written: boolean, reason?: string }} finish
+ */
+
+/**
  * Tri-state UI preference block stored inside `config.json`.
  * @typedef {Object} HmUiConfig
  * @property {boolean | null} showRamChip
@@ -489,6 +518,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {number | null} networkTimeout
  * @property {string | null} registryUrl
  * @property {number} discoverLimitPerCategory
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
@@ -500,6 +530,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
+ * @property {boolean} activityLogEnabled
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo
@@ -568,7 +599,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {Record<string, any> | null} latestRemoteRegistry
  * @property {number} catalogGen
  * @property {number} discoverLimit
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} discoverHideInstalled
+ * @property {string} discoverSubCategory
  * @property {string} discoverSkillCategory
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabFilter
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabSort
@@ -622,6 +655,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
  * @property {string | null} cliCategoryOverride
+ * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -650,6 +684,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliDiffTarget
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliNote]
+ * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
  * @property {'ascii' | 'nerd' | 'unicode' | null} cliIconOverride
  * @property {boolean | null} cliMouseOverride
@@ -657,4 +692,51 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} appVersion
  * @property {(message: string, details?: unknown) => void} debugLog
  * @property {Record<string, any>} c
+ */
+
+/**
+ * Base options accepted by every async programmatic ESM API function.
+ * @typedef {Object} ApiCallOptions
+ * @property {AbortSignal | null} [signal] - Optional AbortSignal to cancel the operation.
+ * @property {number} [timeoutMs] - Optional positive timeout in milliseconds.
+ */
+
+/**
+ * Structured error payload returned inside programmatic API error envelopes.
+ * @typedef {Object} ApiErrorDetail
+ * @property {string} code - Stable machine-readable error code (e.g. `'ABORTED'`, `'TIMEOUT'`, `'INVALID_ARGUMENT'`).
+ * @property {string} message - Human-readable error message.
+ * @property {Record<string, any>} [details] - Optional structured recovery details (e.g. a partial restore's `restored`, `failedPath`, `preRestoreSnapshotId`).
+ */
+
+/**
+ * Success envelope returned by programmatic ESM API calls.
+ * @template T
+ * @typedef {Object} ApiSuccessEnvelope
+ * @property {true} ok
+ * @property {number} schemaVersion
+ * @property {T} data
+ */
+
+/**
+ * Error envelope returned by programmatic ESM API calls.
+ * @typedef {Object} ApiErrorEnvelope
+ * @property {false} ok
+ * @property {number} schemaVersion
+ * @property {ApiErrorDetail} error
+ */
+
+/**
+ * Uniform discriminated result envelope returned by programmatic ESM API functions.
+ * @template T
+ * @typedef {ApiSuccessEnvelope<T> | ApiErrorEnvelope} ApiResult
+ */
+
+/**
+ * Validation result returned by `validateCliJsonPayload()`.
+ * @typedef {Object} CliJsonValidationResult
+ * @property {boolean} ok
+ * @property {string} command
+ * @property {number} schemaVersion
+ * @property {string[]} errors
  */

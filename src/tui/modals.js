@@ -13,21 +13,40 @@ import {
   segmentGraphemes,
   isColorEnabled,
   getIconMode,
+  getUiGlyphs,
   paintSelectedRow,
   wrapText,
   renderBox,
   renderProgressBar,
   sanitizeText,
   icons,
-  getTheme,
   listThemes,
   renderThemeSwatches,
   compositeCenteredOverlay,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
-import { getAppVersion } from '../self-update.js';
 
+/**
+ * Shared internal footer for all Detail Popup variants (Installed/Discover, Doctor, Ecosystem).
+ * Guarantees consistent key ordering, ASCII fallback, and compact narrow-terminal fit.
+ */
+export function buildDetailPopupFooter(innerW) {
+  const g = getUiGlyphs();
+  const candidates = [
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('Close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('B')} ${theme.subtle('Bug')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('c')} ${theme.subtle('Copy')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    // Narrow popups keep the scroll hint first (#370): drop Copy, then Close, before Scroll.
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+  ];
+  const line = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
+  return truncateVisible(line, innerW);
+}
+
+/** @returns {any} */
 export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = false, bgLines = null, opts = {}) {
   if (Array.isArray(bgLines)) {
     return compositeCenteredOverlay(bgLines, modalLines, totalW, totalH, {
@@ -54,6 +73,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
   const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 12), 72);
   const innerW = Math.max(16, boxW - 2);
+  const g = getUiGlyphs();
   const actions = Array.isArray(menu?.actions) ? menu.actions : [];
   const sel = actions.length > 0 ? Math.max(0, Math.min(menu.selected || 0, actions.length - 1)) : 0;
 
@@ -76,7 +96,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
 
   const content = [''];
   if (hasSubtitle) {
-    content.push(' ' + truncateVisible(theme.muted(sanitizeText(menu.subtitle)), innerW - 2));
+    content.push(' ' + truncateVisible(theme.muted(normalizeAsciiChrome(menu.subtitle, g.isAscii)), innerW - 2));
     content.push('');
   }
   const rowTop = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
@@ -95,13 +115,16 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const maxNumKey = Math.min(9, Math.max(1, actions.length));
   const numRange = maxNumKey > 1 ? `1-${maxNumKey}` : '1';
-  const fullFooter =
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(numRange)} ${theme.subtle('select')}   ` +
-    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
-  const compactFooter =
-    ` ${theme.keyCap('↑↓')}/${theme.keyCap(numRange)} ${theme.subtle('pick')}  ` +
-    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
-  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  const footerCandidates = [
+    ` ${theme.keyCap(g.arrowsUD)} / ${theme.keyCap(numRange)} ${theme.subtle('select')}   ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap(numRange)} ${theme.subtle('pick')}  ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))} ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+  ];
+  const footerLine =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
   content.push(truncateVisible(footerLine, innerW));
   content.push('');
 
@@ -117,7 +140,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   const rightTitle = actions.length > maxVisible ? theme.muted(`${sel + 1}/${actions.length}`) : '';
 
   return renderBox({
-    title: c.bold(theme.accent(`Actions · ${sanitizeText(menu.title)}`)),
+    title: c.bold(theme.accent(`Actions ${g.sep} ${normalizeAsciiChrome(menu.title, g.isAscii)}`)),
     rightTitle,
     width: boxW,
     height: boxH,
@@ -131,6 +154,7 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
   const boxW = Math.min(safeW, Math.max(Math.min(64, safeW), safeW - 8), 86);
   const innerW = Math.max(16, boxW - 2);
+  const g = getUiGlyphs();
   const copies = Array.isArray(pk?.copies) ? pk.copies : [];
   const sel = copies.length > 0 ? Math.max(0, Math.min(pk?.selected || 0, copies.length - 1)) : 0;
 
@@ -180,7 +204,7 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
       '  ' +
       (isSel ? c.bold(theme.text(sanitizeText(cp.source))) : theme.text(sanitizeText(cp.source))) +
       '  ' +
-      theme.subtle(`v${sanitizeText(cp.version || '—')}`) +
+      theme.subtle(`v${sanitizeText(cp.version || g.dash)}`) +
       sz +
       recTag +
       manTag;
@@ -193,13 +217,16 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const maxCopyKey = Math.min(9, Math.max(1, copies.length));
   const copyRange = maxCopyKey > 1 ? `1-${maxCopyKey}` : '1';
-  const fullFooter =
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap(copyRange)} ${theme.subtle('select copy to keep')}   ` +
-    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Continue'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
-  const compactFooter =
-    ` ${theme.keyCap('↑↓')}/${theme.keyCap(copyRange)} ${theme.subtle('pick')}  ` +
-    `${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`;
-  const footerLine = visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter;
+  const footerCandidates = [
+    ` ${theme.keyCap(g.arrowsUD)} / ${theme.keyCap(copyRange)} ${theme.subtle('select copy to keep')}   ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Continue'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap(copyRange)} ${theme.subtle('pick')}  ` +
+      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Keep'))} ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+  ];
+  const footerLine =
+    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    footerCandidates[footerCandidates.length - 1];
   content.push(truncateVisible(footerLine, innerW));
   if (!tight) content.push('');
 
@@ -220,8 +247,8 @@ export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
 
   const modalTitle =
     typeof pk?.title === 'string' && pk.title.trim()
-      ? sanitizeText(pk.title)
-      : `Deduplicate · ${sanitizeText(pk?.harness?.name || '')}`;
+      ? normalizeAsciiChrome(pk.title, g.isAscii)
+      : `Deduplicate ${g.sep} ${normalizeAsciiChrome(pk?.harness?.name || '', g.isAscii)}`;
 
   return renderBox({
     title: c.bold(theme.warn(modalTitle)),
@@ -333,13 +360,22 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const sepDot = isAscii ? '|' : '·';
   const navHint = maxScroll > 0 ? `${scrollArrows} scroll ${sepDot} ${navArrows} / Enter` : `${navArrows} / Enter`;
   const lead = ' ';
-  const gap = '   ';
+  const wideGap = '   ';
+  const tightGap = ' ';
+  const fullLine = `${lead}${yesBtn}${wideGap}${noBtn}${wideGap}${theme.muted(navHint)}`;
+  const midLine = `${lead}${yesBtn}${tightGap}${noBtn}${tightGap}${theme.muted(navArrows)}`;
+  const shortLine = `${lead}${yesBtn}${tightGap}${noBtn}${tightGap}${theme.muted('y/n')}`;
+  const useWide = visibleLength(fullLine) <= innerW;
+  const useMid = !useWide && visibleLength(midLine) <= innerW;
+  const useShort = !useWide && !useMid && visibleLength(shortLine) <= innerW;
+  const gap = useWide ? wideGap : tightGap;
+  const btnRow = useWide ? fullLine : useMid ? midLine : useShort ? shortLine : `${lead}${yesBtn}${tightGap}${noBtn}`;
   const yesStartOff = visibleLength(lead);
   const yesW = visibleLength(yesBtn);
   const noStartOff = yesStartOff + yesW + visibleLength(gap);
   const noW = visibleLength(noBtn);
   const btnRowOffset = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
-  content.push(truncateVisible(`${lead}${yesBtn}${gap}${noBtn}${gap}${theme.muted(navHint)}`, innerW));
+  content.push(truncateVisible(btnRow, innerW));
   content.push('');
 
   if (meta && typeof meta === 'object') {
@@ -357,7 +393,7 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
 
   const titleColor = isDestructive ? theme.err : theme.warn;
   return renderBox({
-    title: c.bold(titleColor(`Confirm · ${sanitizeText(cf?.title || '')}`)),
+    title: c.bold(titleColor(`Confirm ${sepDot} ${normalizeAsciiChrome(cf?.title || '', isAscii)}`)),
     rightTitle,
     width: boxW,
     height: content.length + 2,
@@ -374,6 +410,7 @@ export function buildThemeModal(tm, totalW, totalH) {
   const safeH = Math.max(8, Math.floor(Number(totalH) || 24));
   const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 10)));
   const innerW = Math.max(20, boxW - 2);
+  const g = getUiGlyphs();
   const themes = tm.themes || listThemes();
   const sel = themes.length > 0 ? Math.max(0, Math.min(tm.selected || 0, themes.length - 1)) : 0;
   // Fixed chrome: top border (1) + header (1) + rule (1) + rule (1) + footer (1) + bottom border (1) = 6
@@ -382,7 +419,7 @@ export function buildThemeModal(tm, totalW, totalH) {
   const visible = themes.slice(scrollStart, scrollStart + maxVisible);
 
   const content = [
-    truncateVisible(` ${theme.subtle('Live preview active — move ↑↓ to try themes, Enter to save, Esc to revert.')}`, innerW),
+    truncateVisible(` ${theme.subtle(`Live preview active ${g.dash} move ${g.arrowsUD} to try themes, Enter to save, Esc to revert.`)}`, innerW),
     ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))),
   ];
 
@@ -402,7 +439,7 @@ export function buildThemeModal(tm, totalW, totalH) {
     const swatches = padRight(renderThemeSwatches(t), swW);
     const safeName = sanitizeText(t.name || '');
     const customTag = isCustom ? ` ${theme.accent2('[custom]')}` : '';
-    const origTag = isOrig ? theme.muted(' ●') : '';
+    const origTag = isOrig ? theme.muted(` ${g.bullet}`) : '';
     const reservedSuffixW = (isCustom ? 9 : 0) + (isOrig ? 2 : 0);
     const displayName = truncateVisible(safeName, Math.max(4, nameW - 1 - reservedSuffixW));
     const label = (isSel ? c.bold(theme.text(displayName)) : theme.text(displayName)) + customTag + origTag;
@@ -417,17 +454,20 @@ export function buildThemeModal(tm, totalW, totalH) {
       swatches +
       padRight(label, nameW) +
       padRight(modeCol, modeW) +
-      theme.subtle(sanitizeText(t.description || ''));
+      theme.subtle(normalizeAsciiChrome(t.description || '', g.isAscii));
     content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
   }
 
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  content.push(
-    truncateVisible(
-      ` ${theme.keyCap('↑↓')} ${theme.subtle('live preview')}   ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
-      innerW
-    )
-  );
+  const themeFooterCandidates = [
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('live preview')}   ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('preview')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+    ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save Theme'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
+  ];
+  const themeFooter =
+    themeFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    themeFooterCandidates[themeFooterCandidates.length - 1];
+  content.push(truncateVisible(themeFooter, innerW));
 
   const active = themes[sel];
   const activeName = sanitizeText(active?.name || '');
@@ -435,7 +475,7 @@ export function buildThemeModal(tm, totalW, totalH) {
   const boxH = Math.min(safeH, content.length + 2);
   return {
     lines: renderBox({
-      title: c.bold(theme.accent(`Theme Selector · ${activeTitle}`)),
+      title: c.bold(theme.accent(`Theme Selector ${g.sep} ${activeTitle}`)),
       rightTitle: theme.muted(`${themes.length > 0 ? sel + 1 : 0}/${themes.length}`),
       width: boxW,
       height: boxH,
@@ -467,11 +507,16 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   const nameW = Math.min(24, Math.max(12, innerW - 2 - pidW - ramW - shareReserve));
 
   const tight = safeH <= 16;
+  const g = getUiGlyphs(isAscii);
   const content = [];
   if (!tight) content.push('');
+  const totalRamFormatted =
+    proc.totalAiRamBytes > 0
+      ? c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))
+      : theme.muted(formatBytes(0));
   content.push(
     truncateVisible(
-      ` ${theme.muted('Tracked AI RAM:')}  ${c.bold(theme.info(formatBytes(proc.totalAiRamBytes)))} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
+      ` ${theme.muted('Tracked AI RAM:')}  ${totalRamFormatted} ${theme.subtle(`of ${formatBytes(hostTotal)} host (${hostPct}%)`)}`,
       innerW
     )
   );
@@ -507,16 +552,20 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   } else {
     const barW = Math.max(4, Math.min(18, innerW - 2 - nameW - pidW - ramW - 7));
     const maxRam = Math.max(1, procs[0].ramBytes);
-    const fillChar = isAscii ? '#' : '█';
-    const emptyChar = isAscii ? '-' : '░';
+    const fillChar = g.barFill;
+    const emptyChar = g.barEmpty;
     for (const p of procs.slice(scrollOff, scrollOff + maxRows)) {
       const pct = hostTotal > 0 ? `${((p.ramBytes / hostTotal) * 100).toFixed(1)}%` : '';
-      const filled = Math.max(1, Math.round((p.ramBytes / maxRam) * barW));
-      const bar = theme.accent(fillChar.repeat(filled)) + theme.border(emptyChar.repeat(Math.max(0, barW - filled)));
+      const filled = p.ramBytes > 0 ? Math.max(1, Math.round((p.ramBytes / maxRam) * barW)) : 0;
+      const bar =
+        (filled > 0 ? theme.accent(fillChar.repeat(filled)) : '') +
+        theme.border(emptyChar.repeat(Math.max(0, barW - filled)));
       const pName = padRight(truncateVisible(theme.text(sanitizeText(p.name)), Math.max(4, nameW - 1)), nameW);
+      const ramCell =
+        p.ramBytes > 0 ? theme.ok(formatBytes(p.ramBytes)) : theme.muted(formatBytes(0));
       content.push(
         truncateVisible(
-          `  ${pName}${padRight(theme.subtle(String(p.pidCount)), pidW)}${padRight(theme.ok(formatBytes(p.ramBytes)), ramW)}${bar} ${theme.muted(pct)}`,
+          `  ${pName}${padRight(theme.subtle(String(p.pidCount)), pidW)}${padRight(ramCell, ramW)}${bar} ${theme.muted(pct)}`,
           innerW
         )
       );
@@ -590,62 +639,99 @@ export function buildProcessesModal(state, totalW, totalH, meta = null) {
   });
 }
 
-export function buildHelpModal(totalW, state = null) {
-  const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(82, safeW - 8)));
-  const innerW = Math.max(20, boxW - 2);
-  const verStr = `v${state?.appVersion || getAppVersion()}`;
-  const upHint = state?.selfUpdate?.updateAvailable
-    ? ` → v${state.selfUpdate.latestVersion} available! (Ctrl+U to self-update)`
-    : '';
-  const themeName = truncateVisible(sanitizeText(getTheme().name || ''), 12);
-  const themeLabel = innerW >= 78 && themeName ? `Theme (${themeName})` : 'Theme';
-  const rows = [
-    '',
-    ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(' · github.com/ookla-ariel-ride/harness-mgr')}`,
-    '',
-    ` ${c.bold(theme.accent('Navigation & Global'))}`,
-    `   ${theme.keyCap('←→')} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Tabs: Installed · Discover · Doctor · Ecosystem`,
-    `   ${theme.keyCap('↑↓')} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
-    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette   ${theme.keyCap('P')} / ${theme.keyCap(',')} Preferences`,
-    `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
-    `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  ${themeLabel} / Notices / RAM / Icons / Mouse`,
-    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('r')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Self-update hm / Refresh / Help / Quit`,
-    '',
-    ` ${c.bold(theme.accent('Installed Tab (CLI · TUI · Desktop · WSL)'))}`,
-    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
-    `   ${theme.keyCap('l')} / ${theme.keyCap('a')}         Launch desktop app / Toggle desktop app detection`,
-    `   ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}       Fix duplicates / Add off-PATH dir / Native doctor`,
-    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed → WSL)`,
-    '',
-    ` ${c.bold(theme.accent('Discover · Doctor · Ecosystem'))}`,
-    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('c')} ${theme.keyCap('B')} ${theme.keyCap('R')}  Fix / All / Prune cache / Clean / Doctors / Report`,
-    `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
-    '',
-  ].map((row) => (row ? truncateVisible(row, innerW) : ''));
-  return renderBox({
-    title: c.bold(theme.accent('Keyboard Shortcuts')),
-    rightTitle: theme.muted('Esc to close'),
-    width: boxW,
-    height: rows.length + 2,
-    content: rows,
-    focused: true,
-  });
+const TEXT_CALLOUT_RULES = [
+  { color: 'warn', re: /^(?:⚠|!\s|(?:>\s*)?\[!(?:WARNING|CAUTION|IMPORTANT)\]|(?:warn|warning|caution|deprecated)\s*:)/i },
+  { color: 'err', re: /^(?:✗|✖|(?:error|failed|failure|danger)\s*:)/i },
+  { color: 'ok', re: /^(?:✓|✔|OK\s|(?:success|passed)\s*:)/ },
+  { color: 'info', re: /^(?:ℹ|(?:>\s*)?\[!(?:NOTE|TIP)\]|(?:note|tip|hint|info)\s*:)/i },
+];
+const TEXT_KEY_VALUE_RE = /^([A-Za-z][\w.\-/]*(?: [\w.\-/]+){0,2}):(?=\s|$)/;
+
+function styleKeyValuePieces(pieces, keyColor) {
+  const m = TEXT_KEY_VALUE_RE.exec(pieces[0] || '');
+  if (!m) return pieces.map((p) => theme.text(p));
+  const rest = pieces[0].slice(m[0].length);
+  return [
+    keyColor(m[1]) + theme.muted(':') + (rest ? theme.text(rest) : ''),
+    ...pieces.slice(1).map((p) => theme.text(p)),
+  ];
+}
+
+/**
+ * Wrap + style text-modal lines (#258): Markdown headings, YAML frontmatter keys, `key: value`
+ * metadata headers, rules, and status/warning callouts. All styling goes through `theme`/`c`,
+ * so `NO_COLOR` output is the plain wrapped text.
+ */
+export function styleTextModalLines(rawLines, width) {
+  const out = [];
+  const list = Array.isArray(rawLines) ? rawLines : [];
+  let inFrontmatter = false;
+  let inFence = false;
+  // Frontmatter may open only at the top, or right after a rule (banner + rule, then the file body).
+  let lastNonBlank = null;
+  let frontmatterSeen = false;
+  const closesFrontmatter = (from) => {
+    for (let j = from; j < list.length; j++) {
+      const t = String(list[j] ?? '').trim();
+      if (!t) return false;
+      if (t === '---' || t === '...') return j > from;
+    }
+    return false;
+  };
+  for (let i = 0; i < list.length; i++) {
+    const raw = list[i];
+    if (!raw) {
+      out.push('');
+      continue;
+    }
+    const pieces = wrapText(raw, width);
+    const plain = String(raw).trim();
+    const before = lastNonBlank;
+    lastNonBlank = 'other';
+    const all = (fn) => {
+      for (const p of pieces) out.push(fn(p));
+    };
+    if (/^(?:```|~~~)/.test(plain)) {
+      inFence = !inFence;
+      all(theme.muted);
+    } else if (inFence) {
+      all(theme.text);
+    } else if (inFrontmatter) {
+      if (plain === '---' || plain === '...') {
+        inFrontmatter = false;
+        all(theme.muted);
+      } else {
+        for (const p of styleKeyValuePieces(pieces, theme.accent2)) out.push(p);
+      }
+    } else if (
+      plain === '---' &&
+      !frontmatterSeen &&
+      (before === null || before === 'rule') &&
+      TEXT_KEY_VALUE_RE.test(String(list[i + 1] ?? '').trim()) &&
+      closesFrontmatter(i + 1)
+    ) {
+      inFrontmatter = true;
+      frontmatterSeen = true;
+      all(theme.muted);
+    } else if (/^([─━═=\-_*])\1{2,}$/.test(plain)) {
+      lastNonBlank = 'rule';
+      all(theme.border);
+    } else if (/^#{1,6}\s+\S/.test(plain)) {
+      all((p) => c.bold(theme.accent(p)));
+    } else {
+      const callout = TEXT_CALLOUT_RULES.find((r) => r.re.test(plain));
+      if (callout) all(theme[callout.color]);
+      else for (const p of styleKeyValuePieces(pieces, theme.info)) out.push(p);
+    }
+  }
+  return out;
 }
 
 export function renderTextModal(tm, totalW, totalH, opts = null) {
   const innerH = Math.max(4, totalH - 4);
   const innerW = Math.max(20, totalW - 2);
-  const wrapped = [];
-  for (const raw of tm.lines || []) {
-    if (!raw) {
-      wrapped.push('');
-    } else {
-      for (const w of wrapText(raw, innerW - 3)) wrapped.push(w);
-    }
-  }
+  const g = getUiGlyphs();
+  const wrapped = styleTextModalLines(tm.lines || [], innerW - 3);
   const maxOff = Math.max(0, wrapped.length - innerH);
   const off = Math.max(0, Math.min(tm.scrollOffset || 0, maxOff));
   if (opts?.meta && typeof opts.meta === 'object') {
@@ -653,29 +739,44 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
   }
   const slice = wrapped.slice(off, off + innerH);
 
-  const content = slice.map((l) => ' ' + theme.text(l));
+  const content = slice.map((l) => ' ' + l);
   while (content.length < innerH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  const openHint = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open in browser')}` : '';
+  const showDoctorAction = Boolean(opts?.showDoctorAction ?? tm?.showDoctorAction);
+  const docHint = showDoctorAction ? `  ${theme.keyCap('d')} ${theme.warn('doctor')}` : '';
+  const openHintFull = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open in browser')}` : '';
+  const openHintShort = tm.url ? `  ${theme.keyCap('o')} ${theme.accent2('open')}` : '';
   const textFooterCandidates = [
-    ` ${theme.keyCap('↑↓')} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}${openHint}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHint}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${tm.url ? openHint : `  ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}`}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} / ${theme.keyCap('PgUp/Dn')} ${theme.subtle('scroll')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintShort}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
   ];
   const textFooter =
     textFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
     textFooterCandidates[textFooterCandidates.length - 1];
   content.push(truncateVisible(textFooter, innerW));
 
+  const scrollPos = `${off + 1}/${Math.max(1, wrapped.length)}`;
+  const safeSub = tm.subtitle ? normalizeAsciiChrome(tm.subtitle, g.isAscii) : '';
+  const rightTitleText = safeSub ? `${safeSub} ${g.sep} ${scrollPos}` : scrollPos;
+
   return renderBox({
-    title: c.bold(theme.accent(sanitizeText(tm.title))),
-    rightTitle: theme.muted(sanitizeText(tm.subtitle || `${off + 1}/${Math.max(1, wrapped.length)}`)),
+    title: c.bold(theme.accent(normalizeAsciiChrome(tm.title, g.isAscii))),
+    rightTitle: theme.muted(rightTitleText),
     width: totalW,
     height: totalH,
     content,
     focused: true,
     scrollbar: { offset: off, visible: innerH, total: wrapped.length },
   });
+}
+
+/** Zero counters recede in `theme.muted`; non-zero counts get bold semantic color (#258). */
+function diffCounter(sign, value, color) {
+  const n = Number(value) || 0;
+  return n > 0 ? c.bold(color(`${sign}${n}`)) : theme.muted(`${sign}0`);
 }
 
 function collectDiffHunkLines(renderedLines, effectiveMode) {
@@ -715,6 +816,7 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   const innerW = Math.max(20, safeW - 2);
   const bodyW = Math.max(18, innerW - 2);
   const ascii = getIconMode() === 'ascii';
+  const g = getUiGlyphs(ascii);
 
   const pairs = Array.isArray(dm?.pairs) ? dm.pairs : [];
   const pairIdx = pairs.length > 0 ? Math.max(0, Math.min(dm?.pairIndex || 0, pairs.length - 1)) : 0;
@@ -732,10 +834,22 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   const canSideBySide = bodyW >= 100;
   const effectiveMode = canSideBySide && dm?.mode !== 'unified' ? 'side-by-side' : 'unified';
 
+  // Identical-file callout (#258): surface symlink targets when a copy resolves elsewhere.
+  const symlinkTargets = [];
+  for (const side of ['left', 'right']) {
+    const shown = activePair?.[`${side}Path`];
+    // Only an explicit target counts: the caller sets it after lstat shows a real symlink.
+    const target = activePair?.[`${side}SymlinkTarget`];
+    if (typeof target === 'string' && target && target !== shown) {
+      symlinkTargets.push({ label: side === 'left' ? leftLabel : rightLabel, target });
+    }
+  }
+  const calloutOpts = { identicalCallout: true, inlineHighlight: true, symlinkTargets };
+
   const renderedDiff =
     effectiveMode === 'side-by-side'
-      ? renderSideBySideDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii })
-      : renderUnifiedDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii });
+      ? renderSideBySideDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii, ...calloutOpts })
+      : renderUnifiedDiff(diffResult, { width: bodyW, leftLabel, rightLabel, changesOnly, ascii, ...calloutOpts });
 
   const allBodyLines = [];
   if (diffResult.differsOnlyInRedacted) {
@@ -750,7 +864,7 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
     const errParts = [];
     if (diffResult.leftOk === false) errParts.push(`Left read error: ${sanitizeText(diffResult.leftError || 'failed')}`);
     if (diffResult.rightOk === false) errParts.push(`Right read error: ${sanitizeText(diffResult.rightError || 'failed')}`);
-    allBodyLines.push(truncateVisible(theme.err(errParts.join(' · ')), bodyW));
+    allBodyLines.push(truncateVisible(theme.err(errParts.join(` ${g.sep} `)), bodyW));
   }
   const prefixCount = allBodyLines.length;
   for (const line of renderedDiff) allBodyLines.push(line);
@@ -778,11 +892,11 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
 
   const st = diffResult.stats || { added: 0, removed: 0, modified: 0, unchanged: 0 };
   const statsParts = [
-    theme.ok(`+${st.added || 0}`),
-    theme.err(`-${st.removed || 0}`),
-    theme.warn(`~${st.modified || 0}`),
+    diffCounter('+', st.added, theme.ok),
+    diffCounter('-', st.removed, theme.err),
+    diffCounter('~', st.modified, theme.warn),
     theme.subtle(effectiveMode === 'side-by-side' ? 'Side-by-Side' : canSideBySide ? 'Unified' : 'Unified (narrow)'),
-    theme.accent2(changesOnly ? 'Changes ±3' : 'Full file'),
+    theme.accent2(changesOnly ? `Changes ${g.plusMinus}3` : 'Full file'),
   ];
   if (pairs.length > 1) {
     statsParts.push(theme.info(`Pair ${pairIdx + 1}/${pairs.length}`));
@@ -790,7 +904,7 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
   if (diffResult.truncated) {
     statsParts.push(theme.warn('truncated'));
   }
-  const headerBar = truncateVisible(' ' + statsParts.join(theme.muted(' · ')), innerW);
+  const headerBar = truncateVisible(' ' + statsParts.join(theme.muted(` ${g.sep} `)), innerW);
 
   const content = [headerBar];
   if (showBanner) {
@@ -811,21 +925,25 @@ export function renderDiffModal(dm, totalW, totalH, opts = null) {
     : '';
   const docHint = showDoctorAction ? `  ${theme.keyCap('d')} ${theme.warn('doctor')}` : '';
   const footerCandidates = [
-    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle(changesOnly ? 'full' : 'changes')}${modeHint}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}${pairHint}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('mode')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
     ...(showDoctorAction
       ? [` ${theme.keyCap('d')} ${theme.warn('doctor')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`]
-      : []),
+      : [` ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`]),
   ];
   const footerLine =
     footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
     footerCandidates[footerCandidates.length - 1];
   content.push(truncateVisible(footerLine, innerW));
 
+  const scrollPos = `${off + 1}/${Math.max(1, allBodyLines.length)}`;
+  const safeSub = dm?.subtitle ? normalizeAsciiChrome(dm.subtitle, ascii) : '';
+  const rightTitleText = safeSub ? `${safeSub} ${g.sep} ${scrollPos}` : scrollPos;
+
   return renderBox({
-    title: c.bold(theme.accent(sanitizeText(dm?.title || 'Diff Viewer'))),
-    rightTitle: theme.muted(sanitizeText(dm?.subtitle || `${off + 1}/${Math.max(1, allBodyLines.length)}`)),
+    title: c.bold(theme.accent(normalizeAsciiChrome(dm?.title || 'Diff Viewer', ascii))),
+    rightTitle: theme.muted(rightTitleText),
     width: safeW,
     height: safeH,
     content,
@@ -957,8 +1075,16 @@ export function compositeToastPill(bodyLines, toast, width, height, opts = {}) {
   return out;
 }
 
+function formatSavedActivityTimestamp(iso) {
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '--.-- --:--';
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
 /**
- * Render a centered scrollable Activity & Notices popup showing recent session toasts (newest first).
+ * Render a centered scrollable Activity & Notices popup showing recent session toasts (newest first),
+ * followed by persisted activity history (`nm.persisted`, from `hm log`) when available.
  */
 export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
@@ -995,12 +1121,48 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
         const line = ` ${theme.muted(tsStr)}  ${padRight(badge, 7)} ${msgStyle(wrapped[i])}`;
         rows.push(truncateVisible(line, innerW));
       } else {
-        rows.push(truncateVisible(`${indent}${theme.subtle(wrapped[i])}`, innerW));
+        const contStyle = level === 'error' || level === 'warn' ? msgStyle : theme.subtle;
+        rows.push(truncateVisible(`${indent}${contStyle(wrapped[i])}`, innerW));
       }
     }
   }
 
-  const desiredH = items.length === 0 ? Math.min(maxH, 9) : Math.min(maxH, Math.max(9, rows.length + 4));
+  // Persisted, secret-redacted history from <configDir>/activity.jsonl (`hm log`), newest first (#255).
+  const persisted = Array.isArray(nm?.persisted) ? nm.persisted.filter((e) => e && typeof e === 'object') : [];
+  if (persisted.length > 0) {
+    const sep = isAscii ? ' | ' : ' · ';
+    const savedPrefixW = 22; // ' ' + MM-DD HH:MM (11) + '  ' (2) + badge (7) + ' ' (1)
+    const savedMsgW = Math.max(10, innerW - savedPrefixW - 1);
+    const savedIndent = ' '.repeat(Math.min(savedPrefixW, Math.max(4, innerW - 10)));
+    if (rows.length > 0) rows.push('');
+    rows.push(truncateVisible(` ${c.bold(theme.accent2('Saved history'))} ${theme.muted(`(hm log${sep}${persisted.length} newest)`)}`, innerW));
+    for (const entry of persisted) {
+      const outcome = entry.outcome || 'ok';
+      const badge =
+        outcome === 'failed'
+          ? theme.err(c.bold(`${icons.error} fail`))
+          : outcome === 'cancelled'
+            ? theme.warn(c.bold(`${icons.warn} stop`))
+            : outcome === 'dry-run'
+              ? theme.info(`${isAscii ? '*' : '·'} dry`)
+              : theme.ok(`${icons.check} ok`);
+      const msgStyle = outcome === 'failed' ? theme.err : outcome === 'cancelled' ? theme.warn : theme.text;
+      const targets = Array.isArray(entry.targets) && entry.targets.length > 0 ? ` ${entry.targets.join(', ')}` : '';
+      const rawMsg = `${entry.source || 'cli'}${sep}${entry.action || 'action'}${targets}${sep}${entry.summary || ''}${entry.error ? `${sep}${entry.error}` : ''}`;
+      const safeMsg = sanitizeText(rawMsg).replace(/\r?\n/g, ' ').trim();
+      const wrapped = wrapText(safeMsg, savedMsgW);
+      for (let i = 0; i < wrapped.length; i++) {
+        if (i === 0) {
+          const line = ` ${theme.muted(formatSavedActivityTimestamp(entry.timestamp))}  ${padRight(badge, 7)} ${msgStyle(wrapped[i])}`;
+          rows.push(truncateVisible(line, innerW));
+        } else {
+          rows.push(truncateVisible(`${savedIndent}${theme.subtle(wrapped[i])}`, innerW));
+        }
+      }
+    }
+  }
+
+  const desiredH = rows.length === 0 ? Math.min(maxH, 9) : Math.min(maxH, Math.max(9, rows.length + 4));
   const boxH = Math.min(safeH, Math.max(6, desiredH));
   const innerH = Math.max(4, boxH - 2);
   const listH = Math.max(1, innerH - 2);
@@ -1012,7 +1174,7 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
   }
 
   const content = [];
-  if (items.length === 0) {
+  if (rows.length === 0) {
     const emptyMsg = 'No activity notices recorded in this session yet.';
     const emptyPadLeft = Math.max(1, Math.floor((innerW - visibleLength(emptyMsg)) / 2));
     const emptyPadTop = Math.max(0, Math.floor((listH - 1) / 2));
@@ -1025,20 +1187,36 @@ export function buildNoticesModal(nm, history, totalW, totalH, meta = null) {
     while (content.length < listH) content.push('');
   }
 
-  const scrollKey = isAscii ? 'up/dn' : '↑↓';
+  const g = getUiGlyphs(isAscii);
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  content.push(
-    truncateVisible(
-      ` ${theme.keyCap(scrollKey)} ${theme.subtle('scroll')}  ` +
-        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
-        `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
-        `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('close')}`,
-      innerW
-    )
-  );
+  const noticeFooterCandidates = [
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` +
+      `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+      `${theme.keyCap('B')} ${theme.accent2('bug')}  ` +
+      `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
+      `${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.text('close')}`,
+    ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` +
+      `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+      `${theme.keyCap('B')} ${theme.accent2('bug')}  ` +
+      `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
+      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+      `${theme.keyCap('B')} ${theme.accent2('bug')}  ` +
+      `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
+      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+      `${theme.keyCap('X')} ${theme.subtle('clear log')}  ` +
+      `${theme.keyCap('Esc')} ${theme.text('close')}`,
+  ];
+  const noticeFooter =
+    noticeFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+    noticeFooterCandidates[noticeFooterCandidates.length - 1];
+  content.push(truncateVisible(noticeFooter, innerW));
 
-  const countLabel = `${items.length} ${items.length === 1 ? 'notice' : 'notices'}`;
   const sepDot = isAscii ? ' | ' : ' · ';
+  const countLabel =
+    `${items.length} ${items.length === 1 ? 'notice' : 'notices'}` +
+    (persisted.length > 0 ? `${sepDot}${persisted.length} saved` : '');
   const rightTitle =
     maxOff > 0
       ? theme.muted(`${countLabel}${sepDot}${off + 1}-${Math.min(rows.length, off + listH)}/${rows.length}`)
@@ -1594,7 +1772,12 @@ function normalizeAsciiChrome(str, isAscii) {
     .replaceAll('↑', '^')
     .replaceAll('↓', 'v')
     .replaceAll('→', '->')
-    .replaceAll('←', '<-');
+    .replaceAll('←', '<-')
+    .replaceAll('±', '+/-')
+    .replaceAll('×', 'x')
+    .replaceAll('●', '*')
+    .replaceAll('■', '#')
+    .replaceAll('▌', '_');
 }
 
 /**

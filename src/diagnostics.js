@@ -3,7 +3,7 @@
 import os from 'node:os';
 import { redactSensitiveOutput } from './redaction.js';
 import { redactSecretsText } from './diff.js';
-import { getAppVersion } from './self-update.js';
+import { getAppVersion } from './app-version.js';
 import { IS_WSL, WSL_DISTRO } from './platform.js';
 import { DEFAULT_CONFIG, loadConfigReadOnly, isValidEnvironmentId } from './config.js';
 import { getIconMode, isColorEnabled, isCiEnv } from './ansi.js';
@@ -149,11 +149,13 @@ function sanitizeConfigSummary(rawConfig) {
     reducedMotion: Boolean(cfg.reducedMotion),
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
     bugReportEnabled: cfg.bugReportEnabled !== false,
+    activityLogEnabled: cfg.activityLogEnabled !== false,
     shareEnvironmentId: cfg.shareEnvironmentId !== false,
     shareSystemInfo: cfg.shareSystemInfo !== false,
     keepLatestOldBackup: Boolean(cfg.keepLatestOldBackup),
     discoverLimitPerCategory:
       typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : DEFAULT_CONFIG.discoverLimitPerCategory,
+    discoverCategoryBreakdown: cfg.discoverCategoryBreakdown !== false,
     networkTimeout: typeof cfg.networkTimeout === 'number' ? cfg.networkTimeout : null,
     customRegistryConfigured: Boolean(typeof cfg.registryUrl === 'string' && cfg.registryUrl.trim()),
     pinnedCount: cfg.pinnedVersions && typeof cfg.pinnedVersions === 'object' ? Object.keys(cfg.pinnedVersions).length : 0,

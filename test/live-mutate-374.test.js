@@ -50,6 +50,7 @@ import {
   validateRemoteUrl,
   verifySnapshotCoverage,
 } from '../scripts/live-mutate-e2e.mjs';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2304,6 +2305,7 @@ test('#374 R5 H4: an exited launcher pid is never tree-killed on Windows; the dr
   }
   // A launcher that is still alive is stopped once
   const live = await spawnCapture(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    env: withoutV8Coverage(), // #431: SIGKILLed fixture
     timeoutMs: 500,
     isWin: true,
     killProcessTree: (c) => (kills.push(c.pid), c.kill('SIGKILL')),
@@ -2470,7 +2472,7 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
     // Paths reach the child as argv, never as generated source text
     const src = "const fs = require('node:fs'); const [log, ready] = process.argv.slice(1); process.on('SIGTERM', () => { fs.appendFileSync(log, 'T'); setTimeout(() => process.exit(0), 500); }); fs.writeFileSync(ready, ''); setInterval(() => {}, 1000);";
     const ac = new AbortController();
-    const run = spawnCapture(process.execPath, ['-e', src, log, ready], { timeoutMs: 1500, signal: ac.signal });
+    const run = spawnCapture(process.execPath, ['-e', src, log, ready], { env: withoutV8Coverage(), timeoutMs: 1500, signal: ac.signal });
     for (let i = 0; i < 100 && !fs.existsSync(ready); i += 1) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 1550));
     ac.abort();

@@ -1,6 +1,7 @@
 import {
   COMMAND_SPECS,
   GLOBAL_FLAGS,
+  ROOT_FLAG_DESCRIPTIONS,
   FLAG_DESCRIPTIONS,
   cleanSingleLine,
   findCommandSpec,
@@ -8,9 +9,11 @@ import {
   throwMissingArgumentError,
 } from './shared.js';
 import { CONFIG_KEY_REGISTRY, getConfigValueCompletions } from '../config.js';
+import { ALL_SUB_CATEGORIES } from '../catalog.js';
 import { BUILTIN_THEMES } from '../themes.js';
 
 const BUILTIN_THEME_IDS = Object.freeze(BUILTIN_THEMES.map((t) => t.id));
+const DISCOVER_CATEGORY_SLUGS = Object.freeze(['all', ...ALL_SUB_CATEGORIES.map((c) => c.slug)]);
 
 function buildConfigKeyValueCompletionEntries() {
   const seen = new Set();
@@ -48,6 +51,7 @@ export function generatePwshCompletion() {
     .map(({ key, values }) => `    '${esc(key)}' = @(${values.map((v) => `'${esc(v)}'`).join(', ')})`)
     .join('\n');
   const themeArr = BUILTIN_THEME_IDS.map((t) => `'${esc(t)}'`).join(', ');
+  const categoryArr = DISCOVER_CATEGORY_SLUGS.map((c) => `'${esc(c)}'`).join(', ');
   const seenPwshFlagKeys = new Set();
   const flagDescEntries = Object.entries(FLAG_DESCRIPTIONS)
     .filter(([k]) => {
@@ -80,6 +84,7 @@ ${subactionEntries}
 ${configValEntries}
   }
   $themeIds = @(${themeArr})
+  $categorySlugs = @(${categoryArr})
   $flagDescriptions = @{
 ${flagDescEntries}
   }
@@ -122,13 +127,21 @@ ${flagDescEntries}
     }
     return $results
   }
+  if ($prevToken -eq '--category') {
+    foreach ($cat in $categorySlugs) {
+      if ($cat -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")
+      }
+    }
+    return $results
+  }
 
   $activeCmd = $null
   $positionalBeforeCursor = @()
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -144,6 +157,9 @@ ${flagDescEntries}
           $tip = if ($flagDescriptions.ContainsKey($f)) { $flagDescriptions[$f] } else { $f }
           $results += [System.Management.Automation.CompletionResult]::new($f, $f, 'ParameterName', $tip)
         }
+      }
+      if ('--update' -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new('--update', '--update', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}')
       }
     } else {
       foreach ($kv in $subcommands.GetEnumerator()) {
@@ -194,6 +210,7 @@ export function generateBashCompletion() {
   const allCmdNames = COMMAND_SPECS.map((s) => s.name).join(' ');
   const globalStr = GLOBAL_FLAGS.join(' ');
   const themeStr = BUILTIN_THEME_IDS.join(' ');
+  const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const flagCases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])].join(' ');
@@ -227,6 +244,7 @@ _hm_completions() {
   local commands="${allCmdNames}"
   local global_flags="${globalStr}"
   local theme_ids="${themeStr}"
+  local category_slugs="${categoryStr}"
 
   if [[ "$prev" == "--timeout" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--timeout" ]]; then
     COMPREPLY=( $(compgen -W "5s 10s 30s 60s 2m" -- "$cur") )
@@ -243,6 +261,11 @@ _hm_completions() {
     return 0
   fi
 
+  if [[ "$prev" == "--category" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--category" ]]; then
+    COMPREPLY=( $(compgen -W "$category_slugs" -- "$cur") )
+    return 0
+  fi
+
   cmd=""
   config_key=""
   pos_count=0
@@ -253,7 +276,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--cwd|--format|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text)
+      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -277,7 +300,7 @@ _hm_completions() {
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --update" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
@@ -326,13 +349,17 @@ export function generateZshCompletion() {
   const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
   const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
   const themeStr = BUILTIN_THEME_IDS.join(' ');
+  const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
   const formatZshFlagSpec = (f) => {
     const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
     if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
     if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
     if (f === '--format') return `'${base}:format:(text json github)'`;
+    if (f === '--category') return `'${base}:category:(${categoryStr})'`;
     if (f === '--cwd') return `'${base}:directory:_directories'`;
     if (f === '--save') return `'${base}:file:_files'`;
+    if (f === '--source') return `'${base}:file:_files'`;
+    if (f === '--on-drift') return `'${base}:policy:(keep-local pull overwrite)'`;
     return `'${base}'`;
   };
   const globalSpecs = GLOBAL_FLAGS.map(formatZshFlagSpec).join(' ');
@@ -375,6 +402,7 @@ ${cmdDescs}
 
   _arguments -C \\
     ${globalSpecs} \\
+    '--update[${escZsh(ROOT_FLAG_DESCRIPTIONS['--update'])}]' \\
     '1:command:->cmd' \\
     '*::arg:->args'
 

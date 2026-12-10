@@ -40,6 +40,7 @@ import {
   isManifestMcpRequirementSatisfied,
 } from './project-manifest.js';
 import { resolveEffectiveRules } from './rules-effective.js';
+import { JSON_SCHEMA_VERSION } from './json-contracts.js';
 
 const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
 const MCP_MOD_URL = new URL('./ecosystem/mcp.js', import.meta.url);
@@ -3494,6 +3495,7 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
 export function formatProjectAuditJson(audit) {
   const rStr = (v) => (typeof v === 'string' ? redactSecretsText(v) : v);
   const payload = {
+    schemaVersion: JSON_SCHEMA_VERSION,
     mode: audit.mode,
     cwd: rStr(audit.cwd),
     gitRoot: rStr(audit.gitRoot),
