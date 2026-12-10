@@ -250,11 +250,14 @@ function buildEnvironmentLines({
       const osExtra = bundleEnvironment.osRelease
         ? ` - ${redactSingleLine(bundleEnvironment.osFamily || plat, { maxLen: 32 })} ${redactSingleLine(bundleEnvironment.osRelease, { maxLen: 48 })}`
         : '';
+      const osBuild = bundleEnvironment.osVersion
+        ? ` - ${redactSingleLine(bundleEnvironment.osVersion, { maxLen: 96 })}`
+        : '';
       const nodeVer = redactSingleLine(bundleEnvironment.nodeVersion || nodeVersion || process.version, { maxLen: 32 });
       const v8Part = bundleEnvironment.v8Version ? ` (V8 ${redactSingleLine(bundleEnvironment.v8Version, { maxLen: 32 })})` : '';
       const wslText = redactSingleLine(bundleEnvironment.wslSummary || 'N/A', { maxLen: 80 });
       lines.push(
-        `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}`,
+        `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}${osBuild}`,
         `- **Node.js:** ${nodeVer}${v8Part}`,
         `- **WSL:** ${wslText}`
       );
@@ -303,8 +306,9 @@ function buildEnvironmentLines({
       homeDir,
     });
     const osExtra = meta.osRelease ? ` - ${meta.osFamily} ${meta.osRelease}` : '';
+    const osBuild = meta.osVersion ? ` - ${meta.osVersion}` : '';
     lines.push(
-      `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}`,
+      `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}${osBuild}`,
       `- **Node.js:** ${nodeVer}${meta.v8Version ? ` (V8 ${meta.v8Version})` : ''}`,
       `- **WSL:** ${wslSummary}`
     );
@@ -542,21 +546,6 @@ export function buildBugReportDraft(opts = {}) {
   const arch = opts.arch || process.arch;
   const nodeVersion = opts.nodeVersion || process.version;
   const config = opts.config || state.config || null;
-  const envLines = buildEnvironmentLines({
-    appVersion,
-    platform,
-    arch,
-    nodeVersion,
-    wslInfo: state.wslInfo,
-    isWsl: opts.isWsl,
-    wslDistro: opts.wslDistro,
-    env: opts.env,
-    config,
-    environmentId: opts.environmentId || config?.environmentId || null,
-    homeDir,
-    bundleEnvironment: opts.diagnosticsBundle?.environment || null,
-  });
-
   const maxBodyChars =
     Number.isFinite(opts.maxBodyChars) && opts.maxBodyChars >= 200
       ? Math.floor(opts.maxBodyChars)
@@ -594,8 +583,23 @@ export function buildBugReportDraft(opts = {}) {
       ? { ...built, environment: provided.environment || built.environment, config: provided.config || built.config, tui: provided.tui || built.tui }
       : built;
   }
+  const envLines = buildEnvironmentLines({
+    appVersion,
+    platform,
+    arch,
+    nodeVersion,
+    wslInfo: state.wslInfo,
+    isWsl: opts.isWsl,
+    wslDistro: opts.wslDistro,
+    env: opts.env,
+    config,
+    environmentId: opts.environmentId || config?.environmentId || null,
+    homeDir,
+    bundleEnvironment: (diagnosticsBundle || provided)?.environment || null,
+  });
+
   const diagnosticsMarkdown = diagnosticsBundle
-    ? formatDiagnosticBundleMarkdown(diagnosticsBundle, { homeDir })
+    ? formatDiagnosticBundleMarkdown(diagnosticsBundle, { homeDir, omitHostIdentity: true })
     : '';
 
   let title = '';

@@ -974,12 +974,11 @@ function formatNoticeTimestamp(ts) {
 }
 
 /**
- * Composite a compact 3-row framed toast notification pill onto the bottom-right corner of `bodyLines`.
+ * Inline a single-row toast banner into the bottom border row of `bodyLines`, right-aligned and
+ * keeping the last two cells, so it never covers content rows or collides with pane borders (#371, #507).
  * Guarantees `visibleLength(row) === width` for every output row and zero ANSI color leaks under `NO_COLOR`.
- * With `opts.compact` (narrow/short viewports, #371) the toast is a single-row banner inlined into the
- * bottom border row, so it never covers list rows or stacked Inspector content.
  */
-export function compositeToastPill(bodyLines, toast, width, height, opts = {}) {
+export function compositeToastPill(bodyLines, toast, width, height) {
   const W = Math.floor(Number(width) || 0);
   const H = Math.floor(Number(height) || 0);
   if (!toast?.text || !Array.isArray(bodyLines) || W < 60 || H < 8) {
@@ -1002,78 +1001,31 @@ export function compositeToastPill(bodyLines, toast, width, height, opts = {}) {
           : theme.info(isAscii ? '*' : '·');
   const msgStyle = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
 
-  if (opts?.compact) {
-    const clippedMsg = clipPlainForMode(plainMsg, Math.max(4, W - 10), isAscii);
-    const banner = ` ${badge} ${msgStyle(clippedMsg)} `;
-    const bannerW = visibleLength(banner);
-    const bannerCol = Math.max(0, W - bannerW - 2);
-    const bannerEnd = bannerCol + bannerW;
-    const rst = colorOn ? '\x1b[0m' : '';
-    const outRows = [];
-    for (let r = 0; r < H; r++) {
-      const row = bodyLines[r] ?? '';
-      if (r !== H - 1) {
-        outRows.push(
-          visibleLength(row) === W && (colorOn || !/\x1b\[/.test(row))
-            ? row
-            : sliceVisible(row, 0, W, { pad: true, plain: !colorOn })
-        );
-        continue;
-      }
-      const left = bannerCol > 0 ? sliceVisible(row, 0, bannerCol, { pad: true, plain: !colorOn }) : '';
-      const right = bannerEnd < W ? sliceVisible(row, bannerEnd, W, { pad: true, plain: !colorOn }) : '';
-      outRows.push(left + rst + banner + rst + right);
-    }
-    return outRows;
-  }
-
-  const pillW = Math.min(Math.min(54, W - 4), Math.max(24, visibleLength(plainMsg) + 8));
-  const pillInnerW = Math.max(6, pillW - 2);
-  const hintStr = theme.muted('[N]');
-  const hintW = visibleLength(hintStr); // 3
-
-  let pillText;
-  // Include subtle [N] hint at right inside pill when room permits without squeezing the message
-  if (visibleLength(plainMsg) + 4 + hintW + 1 <= pillInnerW) {
-    const left = ` ${badge} ${msgStyle(plainMsg)}`;
-    pillText = padRight(left, pillInnerW - hintW - 1) + hintStr + ' ';
-  } else {
-    const msgBudget = Math.max(4, pillInnerW - 4);
-    const clippedMsg = clipPlainForMode(plainMsg, msgBudget, isAscii);
-    pillText = ` ${badge} ${msgStyle(clippedMsg)} `;
-  }
-
-  const pillLines = renderBox({
-    width: pillW,
-    height: 3,
-    content: [pillText],
-    focused: level === 'error' || level === 'warn',
-  });
-
-  const reset = colorOn ? '\x1b[0m' : '';
-  const startRow = Math.max(0, H - 3);
-  const startCol = Math.max(0, W - pillW - 1);
-  const rightStart = startCol + pillW;
-
-  const out = [];
+  // Include the [N] hint when it fits without clipping the message.
+  const budget = Math.max(4, W - 10);
+  const showHint = visibleLength(plainMsg) + 4 <= budget;
+  const clippedMsg = clipPlainForMode(plainMsg, budget, isAscii);
+  const banner = ` ${badge} ${msgStyle(clippedMsg)}${showHint ? ` ${theme.muted('[N]')}` : ''} `;
+  const bannerW = visibleLength(banner);
+  const bannerCol = Math.max(0, W - bannerW - 2);
+  const bannerEnd = bannerCol + bannerW;
+  const rst = colorOn ? '\x1b[0m' : '';
+  const outRows = [];
   for (let r = 0; r < H; r++) {
     const row = bodyLines[r] ?? '';
-    if (r < startRow || r >= startRow + 3) {
-      if (visibleLength(row) === W && (colorOn || !/\x1b\[/.test(row))) {
-        out.push(row);
-      } else {
-        out.push(sliceVisible(row, 0, W, { pad: true, plain: !colorOn }));
-      }
+    if (r !== H - 1) {
+      outRows.push(
+        visibleLength(row) === W && (colorOn || !/\x1b\[/.test(row))
+          ? row
+          : sliceVisible(row, 0, W, { pad: true, plain: !colorOn })
+      );
       continue;
     }
-
-    const left = startCol > 0 ? sliceVisible(row, 0, startCol, { pad: true, plain: !colorOn }) : '';
-    const pillRow = padRight(pillLines[r - startRow] ?? '', pillW);
-    const right = rightStart < W ? sliceVisible(row, rightStart, W, { pad: true, plain: !colorOn }) : '';
-    out.push(left + reset + pillRow + reset + right);
+    const left = bannerCol > 0 ? sliceVisible(row, 0, bannerCol, { pad: true, plain: !colorOn }) : '';
+    const right = bannerEnd < W ? sliceVisible(row, bannerEnd, W, { pad: true, plain: !colorOn }) : '';
+    outRows.push(left + rst + banner + rst + right);
   }
-
-  return out;
+  return outRows;
 }
 
 function formatSavedActivityTimestamp(iso) {
