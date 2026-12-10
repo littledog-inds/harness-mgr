@@ -10,7 +10,7 @@ import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } 
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
+export const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
 
 function createVirtualTty({ cols = 120, rows = 34 } = {}) {
   const safeCols = Math.max(60, Math.min(500, Math.floor(Number(cols) || 120)));
@@ -56,6 +56,8 @@ export async function runHeadlessRemoteTui(opts = {}) {
     stderr: tty.stderr,
     env,
     skipInitialRefresh: Boolean(opts.skipInitialRefresh),
+    // A real session on virtual streams: periodic backups run unless the caller injects services.
+    autoBackup: !opts.services,
     iconOverride: opts.iconOverride || null,
     themeOverride: opts.themeOverride || null,
     viewModeOverride: opts.viewModeOverride || null,
@@ -73,6 +75,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
       sessionDir: opts.sessionDir || null,
     },
     ...(opts.services ? { services: opts.services } : {}),
+    ...(opts.onFrame ? { onFrame: opts.onFrame } : {}),
     ...(opts.initialState ? { initialState: opts.initialState } : {}),
     ...(typeof opts.exitFn === 'function' ? { exitFn: opts.exitFn } : {}),
     ...(opts.signalTarget ? { signalTarget: opts.signalTarget } : {}),
@@ -111,23 +114,11 @@ export function probeHttpListener(host, port, timeoutMs = 250) {
   });
 }
 
-/**
- * Spawn a detached background headless `hm` TUI process with remote control enabled,
- * wait until its `session-<pid>.json` descriptor is ready (and, with HTTP, until the listener accepts a
- * loopback connect), and return the live session info.
- *
- * @feature remote-control
- * @feature subprocess
- * @boundary Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor.
- */
-export async function spawnHeadlessRemoteProcess(opts = {}) {
-  const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));
-  const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
-  const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
-  const sessionDir = getRemoteSessionDir(opts);
-  const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
-
-  const args = [BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
+/** Arguments after `bin/hm.js` that start the same session with `--foreground`. */
+export function buildSpawnArgs(opts = {}) {
+  const args = ['remote', 'spawn', '--foreground', '--cols', String(opts.cols || 120), '--rows', String(opts.rows || 34)];
+  if (opts.sandbox) args.push('--sandbox');
+  if (opts.scenario) args.push('--scenario', String(opts.scenario));
   if (opts.http) args.push('--remote-http');
   if (opts.lan) args.push('--remote-lan');
   if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
@@ -144,6 +135,27 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   if (typeof opts.themeOverride === 'string' && opts.themeOverride.trim()) {
     args.push('--theme', opts.themeOverride.trim());
   }
+  return args;
+}
+
+/**
+ * Spawn a detached background headless `hm` TUI process with remote control enabled,
+ * wait until its `session-<pid>.json` descriptor is ready (and, with HTTP, until the listener accepts a
+ * loopback connect), and return the live session info.
+ *
+ * @feature remote-control
+ * @feature subprocess
+ * @boundary Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor.
+ */
+export async function spawnHeadlessRemoteProcess(opts = {}) {
+  const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));
+  const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
+  const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
+  const sessionDir = getRemoteSessionDir(opts);
+  const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
+
+  // `entry` is an alternative script that accepts the same arguments (the UX gallery's offline child).
+  const args = [opts.entry || BIN_PATH, ...buildSpawnArgs({ ...opts, cols, rows })];
 
   const signal = opts.signal || null;
   const makeAbortError = () => {
@@ -157,12 +169,13 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     throw makeAbortError();
   }
 
+  const baseEnv = opts.baseEnv || process.env;
   const childEnv = {
-    ...process.env,
+    ...baseEnv,
     // The parent already printed any Node.js deprecation notice (#502).
     HM_NO_DEPRECATION: '1',
-    HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
-    TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
+    HM_NO_WELCOME: baseEnv.HM_NO_WELCOME ?? '1',
+    TERM: baseEnv.TERM && baseEnv.TERM !== 'dumb' ? baseEnv.TERM : 'xterm-256color',
     ...opts.env,
   };
 
@@ -172,6 +185,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     shell: false,
     windowsHide: true,
     env: childEnv,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     stdio: ['ignore', 'ignore', 'pipe'],
   });
 

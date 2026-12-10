@@ -523,10 +523,10 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before config reset/purge))
 .br
 \fBExamples:\fR
 .br
@@ -539,6 +539,8 @@ View, edit, reset, or purge harness\-mgr configuration
 \ \ hm config theme list
 .br
 \ \ hm config no\-color on
+.br
+\ \ hm config auto\-backup off
 .br
 \ \ hm config color off
 .br
@@ -556,12 +558,12 @@ View, edit, reset, or purge harness\-mgr configuration
 .br
 \ \ hm config purge \-\-yes
 .TP
-.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+.B hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-json]
 Create, inspect, diff, restore, export, and prune local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-note (Attach a short descriptive note to a backup snapshot (<text>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-include\-manual (Let `backup prune` remove old manual snapshots too (pinned ones are always kept)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -641,7 +643,7 @@ Check for hm updates and self\-update safely via git, release installer, or glob
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Attempt self\-update even if the release API check fails); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before config reset/purge)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -698,7 +700,7 @@ Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (o
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-geometry (Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks); \-\-out (Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg), and `soak` (.json or .md) (<path>)); \-\-actions (Number of keystrokes and resizes for `hm remote soak` (<n>, 5..10000, default 500)); \-\-thresholds (JSON file of upper limits for `hm remote soak`: ttffMs, keyP50Ms, keyP95Ms, resizeP95Ms, rssDeltaMb (<path>)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-geometry (Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks); \-\-out (Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg), and `soak` (.json or .md) (<path>)); \-\-actions (Number of keystrokes and resizes for `hm remote soak` (<n>, 5..10000, default 500)); \-\-thresholds (JSON file of upper limits for `hm remote soak`: ttffMs, keyP50Ms, keyP95Ms, resizeP95Ms, rssDeltaMb (<path>)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-sandbox (Run `hm remote spawn` on a temporary home with fixture data, no network, and host changes disabled); \-\-scenario (Sandbox preset for `hm remote spawn \-\-sandbox`: bundled\-utils, shadowed\-path, offline, slow\-net, http\-429, corrupt\-cache, dense\-200 (<name>)); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -727,6 +729,8 @@ Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (o
 \ \ hm remote animate tape.json \-\-out replay.svg
 .br
 \ \ hm remote soak \-\-thresholds limits.json \-\-out soak.md
+.br
+\ \ hm remote spawn \-\-sandbox \-\-scenario offline
 .br
 \ \ hm remote \-\-url http://192.168.1.50:45821 diagnostics \-\-json
 .br

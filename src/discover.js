@@ -394,6 +394,8 @@ function buildWorksWithFields(primary, fallback, installedHarnesses) {
 }
 
 function isCommandInstalled(cmdName) {
+  // A sandbox session (#443) takes "installed" from its fixtures only.
+  if (process.env.HM_SANDBOX_ROOT) return false;
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
   const extraDirs = IS_WIN
@@ -432,7 +434,7 @@ function isCommandInstalled(cmdName) {
 }
 
 function isGlobalNpmPkgInstalled(pkgName) {
-  if (!pkgName) return false;
+  if (!pkgName || process.env.HM_SANDBOX_ROOT) return false;
   const bases = IS_WIN
     ? [path.join(APPDATA, 'npm', 'node_modules')]
     : [
@@ -601,6 +603,8 @@ function getStandardPrerequisiteBinDirs(opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
   const home = opts.homeDir || HOME;
+  // A sandbox session (#443) sees no system-wide tool directories.
+  if (env.HM_SANDBOX_ROOT) return [];
   if (isWin) {
     const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
@@ -724,8 +728,10 @@ export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
   const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin });
   if (fromExtra) return fromExtra;
 
-  const shouldReadRegistry =
-    typeof opts.readWindowsRegistryPath === 'boolean'
+  // The registry holds the real user's PATH, which a sandbox session (#443) must not see.
+  const shouldReadRegistry = env.HM_SANDBOX_ROOT
+    ? false
+    : typeof opts.readWindowsRegistryPath === 'boolean'
       ? opts.readWindowsRegistryPath
       : isWin && (opts.env === undefined || opts.env === process.env) && opts.searchDirs === undefined;
   if (shouldReadRegistry) {
@@ -1156,6 +1162,10 @@ export function buildDiscoverCatalog(state, opts = {}) {
   const isEntrySupported = (entry, kind) =>
     includeUnsupportedPlatforms || isEntrySupportedInEnvironment(entry, kind, runtimeEnv);
   const registry = opts.registry || getActiveRegistry();
+  // `hostProbes: false` builds from `state` and the registry alone, for reproducible captures.
+  const hostProbes = opts.hostProbes !== false;
+  const hasCommand = hostProbes ? isCommandInstalled : () => false;
+  const hasNpmPkg = hostProbes ? isGlobalNpmPkgInstalled : () => false;
 
   const regHarnessById = new Map((registry.harnesses || []).map((h) => [h.id.toLowerCase(), h]));
   const scannedHarnessIds = new Set((state.harnesses || []).map((h) => h.id.toLowerCase()));
@@ -1166,7 +1176,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
   let cachedBrewResolved = false;
   let cachedBrewCmd = null;
   const resolveInstall = (entry, kind) => {
-    if (hasExplicitEnv) {
+    if (hasExplicitEnv || !hostProbes) {
       return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform });
     }
     const needsBrew =
@@ -1253,7 +1263,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     if (scannedHarnessIds.has(rh.id.toLowerCase())) continue;
     const discoverKind = rh.category === 'Agent TUI' ? 'tui' : 'cli';
     if (!isEntrySupported(rh, discoverKind)) continue;
-    const presentOnPath = (rh.commands || []).some((cmd) => isCommandInstalled(cmd));
+    const presentOnPath = (rh.commands || []).some((cmd) => hasCommand(cmd));
     if (presentOnPath && !includeInstalledHarnesses) continue;
     const defaultInstall = resolveInstall(rh, 'harness');
     cliAndTui.push({
@@ -1298,11 +1308,16 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((u) => isEntrySupported(u, 'utility'))
     .map((u) => {
       const defaultInstall = resolveInstall(u, 'utility');
-      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => isCommandInstalled(cmd));
+      // Host probes are off in a sandbox session (#443), so its fixture inventory decides.
+      const inFixtures =
+        Boolean(process.env.HM_SANDBOX_ROOT) &&
+        (state.utilities || []).some((s) => s.installed && `util-${s.id}` === u.id);
+      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => hasCommand(cmd));
       const present = Boolean(
-        (u.checkCmd && isCommandInstalled(u.checkCmd)) ||
+        inFixtures ||
+        (u.checkCmd && hasCommand(u.checkCmd)) ||
           altPresent ||
-          (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
+          (u.npmPkg && hasNpmPkg(u.npmPkg))
       );
       return {
         ...u,
@@ -1328,8 +1343,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveInstall(m, 'mcp');
       const present = Boolean(
         (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
-          (m.checkCmd && isCommandInstalled(m.checkCmd)) ||
-          (m.npmPkg && isGlobalNpmPkgInstalled(m.npmPkg))
+          (m.checkCmd && hasCommand(m.checkCmd)) ||
+          (m.npmPkg && hasNpmPkg(m.npmPkg))
       );
       return {
         ...m,
@@ -1392,8 +1407,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .map((l) => {
       const defaultInstall = resolveInstall(l, 'lsp');
       const present = Boolean(
-        (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || isCommandInstalled(l.checkCmd))) ||
-          (l.npmPkg && isGlobalNpmPkgInstalled(l.npmPkg))
+        (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || hasCommand(l.checkCmd))) ||
+          (l.npmPkg && hasNpmPkg(l.npmPkg))
       );
       return {
         ...l,

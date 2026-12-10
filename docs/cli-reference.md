@@ -260,9 +260,9 @@ Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. 
 | `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
-| `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |
-| `hm config purge [-y\|--yes]` | | Remove `hm` config and cache files cleanly (takes a best-effort pre-purge backup) |
-| `hm backup <create\|list\|show\|diff\|restore\|export\|delete\|prune>` | `backups` | Manage local content-addressable snapshots (`--json`; `-n`/`--dry-run` on `restore`; `-y`/`--yes` on `restore` and `delete`) |
+| `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version after a pre-reset backup; if the backup fails the reset stops unless you pass `--force`) |
+| `hm config purge [-y\|--yes]` | | Remove `hm` config and cache files cleanly after a pre-purge backup; if the backup is incomplete the purge stops unless you pass `--force` |
+| `hm backup <create\|list\|show\|diff\|restore\|export\|delete\|prune>` | `backups` | Manage local content-addressable snapshots (`--json`; `-n`/`--dry-run` on `restore`; `-y`/`--yes` on `restore` and `delete`; `--include-manual` on `prune`) |
 | `hm dotfiles <status\|export\|link\|unlink> [--source\|--repo <dir>] [--json]` | `dots` | Inspect, export, link, or unlink portable secret-safe agent dotfiles across OS and WSL (`--wsl [--scan]` on `status`/`link`; `-n`/`--dry-run` and `-y`/`--yes` on `export`/`link`/`unlink`; `link` backs up existing targets) |
 | `hm log [--limit <N\|all>] [--action <type>] [--json] [--clear [-y\|--yes]]` | `activity` | Show the persistent secret-redacted activity log of past mutations (newest first, 20 by default), filter by action type, or delete it with `--clear` (`activityLogEnabled` / `hm config activity-log <on\|off>` controls recording) |
 | `hm completion <pwsh\|bash\|zsh\|fish>` | | Print opt-in shell completion script for PowerShell (`powershell` is an alias for `pwsh`), Bash, Zsh, or Fish |
@@ -311,6 +311,27 @@ Long text views (`changelog`, `skills --diff`, `doctor --report`, `discover`) pi
 Color policy evaluates `stdout` and `stderr` independently. Passing `--json` disables ANSI on `stdout` even when `FORCE_COLOR=1` is set, and off-TTY streams or `TERM=dumb` automatically fall back to plain ASCII icons.
 
 Network requests honor `--timeout` > `HM_TIMEOUT` > `config.networkTimeout` > per-operation default, and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
+
+## Sandbox scenarios
+`hm remote spawn --sandbox` starts a session on a temporary home, config, cache, and working directory. It shows fixture inventory, makes no network requests, and refuses installs, updates, and other host commands. The temporary directory is removed when the session exits. Stop a `--foreground` session with Ctrl+C. A force-killed session (`kill -9`, or `Stop-Process` on Windows) leaves its `hm-sandbox-*` directory in the system temp folder. On Windows, `Stop-Process` is the only way to stop a detached `--readonly` session. A sandbox always creates its own remote token and ignores `HM_REMOTE_TOKEN`.
+
+Add `--scenario <name>` to reproduce a hostile environment:
+
+| Scenario | What it simulates |
+| --- | --- |
+| `bundled-utils` | `fd` bundled with Pi and `uv` bundled with Hermes, with updates withheld |
+| `shadowed-path` | `/usr/local/bin/bat` ahead of `~/.cargo/bin`, and tools whose installers (`cargo`, `brew`, `winget`) are missing |
+| `offline` | Every network request fails |
+| `slow-net` | Every network request stalls until it times out |
+| `http-429` | Every network request is rate limited |
+| `corrupt-cache` | Malformed `config.json`, `inventory-cache.json`, and `activity.jsonl`, plus symlink traps |
+| `dense-200` | 200 installed utilities |
+
+```bash
+hm remote spawn --sandbox --scenario offline   # prints the PID
+hm remote --pid <pid> screen
+hm remote --pid <pid> quit
+```
 
 ## Soak thresholds
 

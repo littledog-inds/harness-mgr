@@ -53,7 +53,7 @@ function findTopRight(row, x, spec) {
  * Trace one box clockwise from its top-left corner. `covered(x, y)` marks cells hidden under another
  * box (a modal drawn over a panel), which are not tears.
  */
-function traceBox(grid, x, y, spec, covered) {
+function traceBox(grid, x, y, spec, covered, hidden = covered) {
   const sides = spec.style === 'ascii' ? ASCII_SIDES : UNICODE_SIDES;
   const x2 = findTopRight(grid[y], x, spec);
   if (x2 < 0) {
@@ -70,6 +70,13 @@ function traceBox(grid, x, y, spec, covered) {
     const rightCh = grid[row][x2];
     // ASCII junctions also use `+`, so require the matching right corner before closing the box.
     if (ch === spec.bl && (spec.style !== 'ascii' || (rightCh === '+' && grid[row][x + 1] !== ' '))) {
+      bottom = row;
+      break;
+    }
+    // Bottom edge whose left corner is under an overlay (a toast): a right corner closes the row and the
+    // left side stops. A corner that belongs to the overlay, or an ASCII `+` (also a divider), needs
+    // the right side to stop too.
+    if (rightCh === spec.br && !sides.has(ch) && hidden(x, row) && !sides.has(grid[row + 1]?.[x]) && !((spec.style === 'ascii' || hidden(x2, row)) && sides.has(grid[row + 1]?.[x2]))) {
       bottom = row;
       break;
     }
@@ -104,8 +111,9 @@ function findBoxes(grid) {
   const boxes = [];
   for (const c of corners) {
     const others = intact.filter((o) => o.c !== c).map((o) => o.box);
-    const covered = (x, y) => others.some((b) => x >= b.x - 1 && x <= b.x + b.w && y >= b.y && y < b.y + b.h);
-    const box = traceBox(grid, c.x, c.y, c.spec, covered);
+    const within = (margin) => (x, y) => others.some((b) => x >= b.x - margin && x < b.x + b.w + margin && y >= b.y && y < b.y + b.h);
+    // `covered` tolerates the column beside an overlay; `hidden` means strictly underneath it.
+    const box = traceBox(grid, c.x, c.y, c.spec, within(1), within(0));
     if (!box) continue;
     boxes.push({
       x: box.x + 1,

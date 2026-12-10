@@ -49,6 +49,9 @@ import {
   sha256Short,
 } from './recorder.js';
 
+// A foreground or background color SGR (16, bright, 256, or truecolor).
+const COLOR_SGR_RE = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
+
 function scrubPayloadText(text) {
   if (text === null || text === undefined) return '';
   return redactSecretsText(redactSensitiveOutput(String(text)));
@@ -502,6 +505,16 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       selectedIndex,
       selectedItem,
       listLength: list.length,
+      // Raw (unclamped) indices, so QA tooling can catch a selection that left its list (#444).
+      selections: [
+        { name: 'list', index: state.selected?.[slot] ?? 0, length: list.length },
+        ...[['actionMenu', 'actions'], ['picker', 'copies'], ['themeModal', 'themes']].flatMap(([name, items]) =>
+          state[name] ? [{ name, index: state[name].selected, length: state[name][items]?.length ?? 0 }] : []
+        ),
+        ...(state.paletteModal && bridge.getPaletteLength
+          ? [{ name: 'palette', index: state.paletteModal.selected ?? 0, length: bridge.getPaletteLength() }]
+          : []),
+      ],
       visibleItems,
       statusMessage: scrubPayloadText(state.statusMessage || ''),
       notice: state.notice
@@ -532,6 +545,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     const rawFrame = String(bridge.getLastFrame() || '');
     const dims = bridge.getDims();
     const safeAnsi = ansi ? scrubAnsiScreenFrame(rawFrame) : '';
+    // Reported from the raw frame: redaction may drop every color, which would hide a NO_COLOR leak.
+    const hasColor = COLOR_SGR_RE.test(rawFrame);
     const plain = scrubPlainScreenFrame(rawFrame);
     return {
       cols: dims.cols,
@@ -540,6 +555,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       activeModal: getTopActiveModal(bridge.state),
       text: ansi ? safeAnsi : plain,
       ansi: Boolean(ansi),
+      hasColor,
       ...(includeHitMap ? { hitMap: bridge.getLastHitMap() } : {}),
     };
   }

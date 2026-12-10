@@ -19,6 +19,8 @@ export const DEFAULT_CONFIG = {
   discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
   mouse: true,
   keepLatestOldBackup: true,
+  autoBackupEnabled: true, // change-detected background snapshots while the TUI runs (restore stays manual)
+  autoBackupIntervalHours: 24, // minimum hours between automatic snapshots (1..8760)
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
   ignoredHarnesses: [], // e.g. ["copilot"]
   updateOverrides: {}, // e.g. { "claude": "npm install -g @anthropic-ai/claude-code@latest" }
@@ -176,6 +178,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'reduced-motion', aliases: Object.freeze(['reducedmotion']), configPath: 'reducedMotion', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'auto-backup', aliases: Object.freeze(['autobackup', 'autobackupenabled']), configPath: 'autoBackupEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -479,6 +482,14 @@ export function normalizeConfig(raw) {
     mouse: typeof cleaned.mouse === 'boolean' ? cleaned.mouse : defaults.mouse,
     keepLatestOldBackup:
       typeof cleaned.keepLatestOldBackup === 'boolean' ? cleaned.keepLatestOldBackup : defaults.keepLatestOldBackup,
+    autoBackupEnabled:
+      typeof cleaned.autoBackupEnabled === 'boolean' ? cleaned.autoBackupEnabled : defaults.autoBackupEnabled,
+    autoBackupIntervalHours:
+      Number.isFinite(cleaned.autoBackupIntervalHours) &&
+      Number(cleaned.autoBackupIntervalHours) >= 1 &&
+      Number(cleaned.autoBackupIntervalHours) <= 8760
+        ? Number(cleaned.autoBackupIntervalHours)
+        : defaults.autoBackupIntervalHours,
     viewMode: normalizeViewMode(cleaned.viewMode),
     density: normalizeDensity(cleaned.density),
     reducedMotion: typeof cleaned.reducedMotion === 'boolean' ? cleaned.reducedMotion : defaults.reducedMotion,
@@ -701,13 +712,42 @@ export function loadConfigReadOnly(opts = {}) {
   ) {
     text = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
   }
-  if (text === null) return createDefaultConfig();
+  return (text === null ? null : parseConfigText(text)) || createDefaultConfig();
+}
+
+/**
+ * Like `loadConfigReadOnly`, but null when a config file exists and cannot be read or parsed.
+ * One nonblocking read supplies both that verdict and the settings.
+ *
+ * @param {{ configDir?: string }} [opts]
+ * @returns {import('./types.js').HmConfig | null}
+ */
+export function loadConfigStrict(opts = {}) {
+  const { text, err } = readRegularFileNonBlocking(getConfigPath(opts));
+  if (text === null) {
+    // A dangling link also reads as ENOENT, and its target may hold an opt-out.
+    if (err?.code !== 'ENOENT' || fs.lstatSync(getConfigPath(opts), { throwIfNoEntry: false })) return null;
+    if (hasExplicitConfigDir(opts)) return createDefaultConfig();
+    const legacyFile = path.join(getLegacyConfigDir(), 'config.json');
+    const legacy = readRegularConfigNoFollow(legacyFile);
+    if (legacy !== null) return parseConfigText(legacy);
+    try {
+      fs.lstatSync(legacyFile);
+      return null; // there, but unreadable: it may hold an opt-out
+    } catch (e) {
+      return e?.code === 'ENOENT' || e?.code === 'ENOTDIR' ? createDefaultConfig() : null;
+    }
+  }
+  return parseConfigText(text);
+}
+
+function parseConfigText(text) {
   try {
     const raw = JSON.parse(text);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return createDefaultConfig();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     return normalizeConfig(raw);
   } catch {
-    return createDefaultConfig();
+    return null;
   }
 }
 
@@ -916,6 +956,20 @@ function resolveConfigWriteTarget(configFile, configDir) {
   const startDir = fs.realpathSync(path.dirname(configFile));
   const initialLinkTarget = fs.readlinkSync(configFile);
   return resolveSymlinkLeftToRight(configFile, startDir, initialLinkTarget);
+}
+
+/**
+ * The existing entry a config write would replace (links followed in filesystem order, as the writer
+ * does), or null when there is nothing there. A non-regular entry is returned too, so its backup
+ * fails and the reset needs an override.
+ */
+export function resolveExistingConfigFile(configFile) {
+  try {
+    const target = resolveConfigWriteTarget(configFile, path.dirname(configFile));
+    return target.exists ? target.targetPath : null;
+  } catch {
+    return null;
+  }
 }
 
 function readExistingConfigStrict(targetPath, displayPath) {

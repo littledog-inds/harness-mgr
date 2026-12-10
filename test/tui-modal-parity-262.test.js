@@ -57,6 +57,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const HM_BIN = path.join(__dirname, '..', 'bin', 'hm.js');
 
+// In-process TUI actions (Reset All Settings) take safety backups: keep them out of the real config.
+const sandboxConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-262-config-'));
+process.env.HM_CONFIG_DIR = sandboxConfigDir;
+delete process.env.HM_BACKUP_DIR;
+test.after(() => fs.rmSync(sandboxConfigDir, { recursive: true, force: true }));
+
 function createMockTty({ cols = 100, rows = 28 } = {}) {
   const stdin = new PassThrough();
   stdin.isTTY = true;

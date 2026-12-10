@@ -492,6 +492,8 @@ export type HmConfig = {
     showWhatsNew: boolean;
     bugReportEnabled: boolean;
     activityLogEnabled: boolean;
+    autoBackupEnabled: boolean;
+    autoBackupIntervalHours: number;
     environmentId: string | null;
     shareEnvironmentId: boolean;
     shareSystemInfo: boolean;
@@ -1152,6 +1154,8 @@ export type CliJsonValidationResult = {
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
  * @property {boolean} activityLogEnabled
+ * @property {boolean} autoBackupEnabled
+ * @property {number} autoBackupIntervalHours
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo

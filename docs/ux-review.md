@@ -1,0 +1,64 @@
+# Visual UX review
+
+Plain-text checks cannot see low contrast, a Nerd Font glyph that spills over a border, or a selection that disappears without color. This workflow captures the TUI as pixels so a reviewer with vision (a person or an agent) can look at it.
+
+## 1. Capture
+
+```sh
+npm run ux:gallery -- --out /tmp/hm-ux
+```
+
+The sweep starts one headless session per variant over fixed sample data, in a temporary home, and drives it with the same `resize` and `screen` requests that `hm remote resize` and `hm remote screenshot` use.
+
+| Axis | Default |
+|---|---|
+| Themes | `copper-slate` (dark), `catppuccin-latte` (light); `--themes all` for every built-in |
+| Icons | `nerd`, `unicode`, `ascii` |
+| `NO_COLOR` | one variant per icon mode |
+| Viewports | `60x18`, `110x32`, `140x40` |
+| Screens | Installed, Discover, Doctor, Ecosystem, Help, Preferences, Theme, Command Palette, Notices, Backups, Bug report |
+
+The process viewer and remote-info modals are not captured, because they show host processes and connection details.
+
+PNG output needs a local Edge, Chrome, or Chromium (`HM_BROWSER_PATH` overrides discovery; `--no-png` skips PNGs). Nerd Font icons need an installed Nerd Font. Without one they render as empty boxes, and the run prints a warning.
+
+The default sweep writes about 300 frames, takes about 5 minutes, and produces an `index.html` of about 100 MB. Narrow it with `--themes`, `--icons`, `--viewports`, or `--screens`.
+
+Output:
+
+- `index.html`: self-contained gallery (images inlined, no scripts)
+- `manifest.json`: one record per frame with its files, SHA-256 hashes, and flags
+- `frames/<id>.{png,svg,ansi,txt,geometry.json}`
+
+Frame ids look like `catppuccin-latte.nerd.110x32.palette` or `no-color.ascii.60x18.doctor`.
+
+## 2. Inspect the pixels
+
+For each frame, open the PNG and read its `geometry.json` next to it. Look for:
+
+1. Icons that overlap a border or the next column. `tightPuaGlyphs` in the geometry file lists Nerd Font glyphs with no blank cell after them.
+2. Text that is hard to read or invisible, mostly dim text on the light theme.
+3. A focused row or selected option that you cannot tell apart in the `no-color.*` frames.
+4. Wrapped modal text, clipped footers, and badges that compete with each other, mostly at `60x18`.
+5. `geometry.ok: false`: torn boxes or overflow. A modal drawn over a box can cause this, so check the PNG before you call it a bug.
+
+The renderer fits every text run to its cell width, so a PNG cannot show how far a specific terminal font overflows. Treat a tight glyph as a place to check in a real terminal.
+
+## 3. File findings with captured evidence
+
+Never type a mockup of the current screen by hand. Generate the evidence block and paste it into the issue:
+
+```sh
+node scripts/ux-gallery.mjs evidence --gallery /tmp/hm-ux --frame no-color.ascii.140x40.palette --rows 8-20
+```
+
+It prints Markdown with the captured screen text, the ANSI source, a geometry summary, and the PNG and SVG hashes. It refuses to run if a capture file changed after the sweep.
+
+`gh` cannot upload images to an issue. To show them inline, publish the PNG and SVG files you cite (for example on an evidence branch) and add `--asset-base-url https://…/<folder>`. Otherwise, drag the files into the issue in the browser.
+
+- Objective defect: `type: bug`.
+- Ergonomic recommendation: `type: feature`, milestone `Backlog`. Show the captured "before" evidence and describe the change in words.
+
+## Privacy
+
+The sweep shows fixed sample data, not your machine. It does not scan installed tools, probe WSL, or use the network, and the session inherits no `PATH`, tokens, or config variables. As a backstop, it masks your user and host names, and a frame that still matches the secret scrubber keeps only scrubbed plain text.

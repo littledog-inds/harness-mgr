@@ -23,8 +23,12 @@ export function createBackupModalState({
   storeError = null,
   scanErrors = [],
   loading = false,
+  autoBackupEnabled = true,
+  autoBackupScope = null,
 } = {}) {
   return {
+    autoBackupScope,
+    autoBackupEnabled: autoBackupEnabled !== false,
     view: 'snapshots', // 'snapshots' | 'files' | 'diff'
     snapshots: Array.isArray(snapshots) ? snapshots : [],
     totalBlobBytes: Number.isFinite(Number(totalBlobBytes)) ? Number(totalBlobBytes) : 0,
@@ -71,11 +75,24 @@ export function scrollBackupModal(bm, delta, maxScroll = 0) {
   return next !== prev;
 }
 
-function formatTriggerLabel(trigger) {
-  const safe = sanitizeText(trigger || 'auto');
-  if (safe === 'manual') return theme.accent('manual');
-  if (safe === 'pre-restore') return theme.warn('pre-restore');
-  return theme.muted(safe);
+function formatTriggerBadges(snap) {
+  const trigger = snap?.trigger;
+  const kind =
+    trigger === 'manual'
+      ? theme.accent('[manual]')
+      : trigger === 'auto:periodic'
+        ? theme.muted('[auto]')
+        : theme.warn('[pre-op]');
+  return snap?.pinned ? `${kind}${theme.ok('[pinned]')}` : kind;
+}
+
+function formatAge(isoStr, nowMs) {
+  const then = Date.parse(isoStr || '');
+  if (!Number.isFinite(then)) return 'never';
+  const minutes = Math.max(0, Math.floor((nowMs - then) / 60_000));
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
 }
 
 function formatShortTimestamp(isoStr) {
@@ -128,7 +145,12 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     const scanErrCount = Array.isArray(bm?.scanErrors) ? bm.scanErrors.length : 0;
     const scanWarnTag =
       scanErrCount > 0 ? `  ${theme.warn(`(${scanErrCount} unreadable manifest${scanErrCount === 1 ? '' : 's'})`)}` : '';
-    const headerText = ` ${theme.subtle(`${snaps.length} snapshot${snaps.length === 1 ? '' : 's'}`)}  ${theme.muted(`Store: ${storeSizeStr} compressed`)}${scanWarnTag}`;
+    // Profiles can share a store: only this profile's periodic snapshots count.
+    const lastAuto = snaps.find(
+      (s) => s.trigger === 'auto:periodic' && (!bm?.autoBackupScope || !s.scope || s.scope === bm.autoBackupScope)
+    );
+    const autoState = bm?.autoBackupEnabled === false ? 'OFF' : 'ON';
+    const headerText = ` ${theme.subtle(`Auto-backup: ${autoState} ${g.sep} last ${formatAge(lastAuto?.createdAt, Date.now())} ${g.sep} ${snaps.length} snapshot${snaps.length === 1 ? '' : 's'} ${g.sep} ${storeSizeStr}`)}${scanWarnTag}`;
     content.push(truncateVisible(headerText, innerW));
     content.push(ruleLine);
 
@@ -188,15 +210,15 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
         const isSel = idx === sel;
         const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
         const timeStr = theme.muted(formatShortTimestamp(s.createdAt));
-        const trigStr = formatTriggerLabel(s.trigger);
+        const trigStr = formatTriggerBadges(s);
         const countStr = theme.subtle(`${s.entryCount ?? (s.entries?.length || 0)}f`);
         const sizeStr = theme.muted(formatBytes(s.totalSizeBytes || 0));
         const noteStr = s.note ? `  ${theme.subtle(sanitizeText(s.note))}` : '';
         const idShort = sanitizeText(s.id || '');
 
         const row = compact
-          ? `${ptr}${padRight(trigStr, 12)} ${padRight(countStr, 5)} ${padRight(sizeStr, 8)} ${theme.text(idShort)}`
-          : `${ptr}${padRight(timeStr, 17)} ${padRight(trigStr, 15)} ${padRight(countStr, 5)} ${padRight(sizeStr, 9)} ${isSel ? c.bold(theme.text(idShort)) : theme.text(idShort)}${noteStr}`;
+          ? `${ptr}${padRight(trigStr, s.pinned ? 16 : 8)} ${padRight(countStr, 5)} ${padRight(sizeStr, 8)} ${theme.text(idShort)}`
+          : `${ptr}${padRight(timeStr, 17)} ${padRight(trigStr, 16)} ${padRight(countStr, 5)} ${padRight(sizeStr, 9)} ${isSel ? c.bold(theme.text(idShort)) : theme.text(idShort)}${noteStr}`;
         content.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
       }
       while (content.length < 2 + bodyRows) content.push('');
@@ -207,8 +229,9 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
       ` ${theme.keyCap(arrowKey)} ${theme.subtle('move')}  ` +
       `${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
       `${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ` +
+      `${theme.keyCap('p')} ${theme.subtle('pin')}  ` +
       `${theme.keyCap('Esc')} ${theme.subtle('close')}`;
-    const compactFooter = ` ${theme.keyCap(arrowKey)} ${theme.keyCap('Enter')} files ${theme.keyCap('n')} new ${theme.keyCap('Esc')} close`;
+    const compactFooter = ` ${theme.keyCap(arrowKey)} ${theme.keyCap('Enter')} files ${theme.keyCap('n')} new ${theme.keyCap('p')} pin ${theme.keyCap('Esc')} close`;
     content.push(truncateVisible(visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter, innerW));
   } else if (view === 'files') {
     const snap = bm?.activeSnapshot || {};
@@ -219,7 +242,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     title = c.bold(theme.accent(`Backup Files ${g.sep} ${sanitizeText(snap.id || '')}`));
     const notePart = snap.note ? ` ${g.sep} ${sanitizeText(snap.note)}` : '';
     const skipPart = skippedCount > 0 ? ` ${g.sep} ${skippedCount} skipped` : '';
-    const headerText = ` ${formatTriggerLabel(snap.trigger)}  ${theme.muted(formatShortTimestamp(snap.createdAt))}  ${theme.subtle(`${entries.length} file(s)${skipPart}${notePart}`)}`;
+    const headerText = ` ${formatTriggerBadges(snap)}  ${theme.muted(formatShortTimestamp(snap.createdAt))}  ${theme.subtle(`${entries.length} file(s)${skipPart}${notePart}`)}`;
     content.push(truncateVisible(headerText, innerW));
     content.push(ruleLine);
 

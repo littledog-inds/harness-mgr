@@ -773,7 +773,8 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
   let fn = opts.createBackup;
   if (!usingCustomMock) {
     const backupMod = await loadLazyMod('backup', BACKUP_MOD_URL);
-    fn = backupMod.createPreMutationBackup;
+    // Async: waiting on the store lock must not block the TUI's own background backup.
+    fn = backupMod.createPreMutationBackupAsync;
   }
   const stopAtStoreCap = opts.stopAtStoreCap === true;
   const extraAllowedRoots = mergeExtraAllowedRoots(opts.extraAllowedRoots);
@@ -7727,6 +7728,12 @@ export async function planDoctorFix(item, opts = {}) {
   }
 }
 
+// Fixes that run an installer or edit the user PATH (the registry on Windows).
+const HOST_REACHING_FIX_KINDS = new Set([
+  'path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate',
+  'hm-shadowed', 'npm-allow-scripts',
+]);
+
 /**
  * Execute a previously planned Doctor fix.
  *
@@ -7745,6 +7752,10 @@ export async function applyDoctorFix(plan, opts = {}) {
       ok: plan.status === 'skipped' || plan.status === 'noop',
       message: plan.reason || plan.error || 'Nothing to apply',
     };
+  }
+  // A sandbox session (#443) has a temporary home, but these reach the real machine.
+  if (process.env.HM_SANDBOX_ROOT && HOST_REACHING_FIX_KINDS.has(plan.kind)) {
+    return { ...plan, ok: false, status: 'failed', error: 'Disabled in a sandbox session.' };
   }
   switch (plan.kind) {
     case 'auth-perms':

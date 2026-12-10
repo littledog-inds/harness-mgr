@@ -208,7 +208,8 @@ export const FLAG_DESCRIPTIONS = {
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '--check': 'Check for updates without modifying the local installation',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
-  '--force': 'Attempt self-update even if the release API check fails',
+  '--force': 'Proceed even if a safety check fails (release check, or the backup before config reset/purge)',
+  '--include-manual': 'Let `backup prune` remove old manual snapshots too (pinned ones are always kept)',
   '--scan': 'Wake stopped WSL distros to perform a live scan',
   '--stop': 'Terminate a specific WSL distro or shut down WSL2',
   '--shutdown': 'Shut down WSL2 completely to free RAM',
@@ -251,6 +252,8 @@ export const FLAG_DESCRIPTIONS = {
   '--readonly': 'Start `hm remote spawn` in read-only observer mode',
   '--foreground': 'Run `hm remote spawn` in the foreground instead of detaching',
   '--skip-refresh': 'Skip initial host/online scans in `hm remote spawn` for fast debugging',
+  '--sandbox': 'Run `hm remote spawn` on a temporary home with fixture data, no network, and host changes disabled',
+  '--scenario': 'Sandbox preset for `hm remote spawn --sandbox`: bundled-utils, shadowed-path, offline, slow-net, http-429, corrupt-cache, dense-200 (<name>)',
   '--idle': 'Wait until the remote TUI finishes loading and busy work',
   '--tab': 'Wait until the remote TUI switches to <tab>',
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
@@ -541,8 +544,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
-    allowedFlags: ['--json', '--yes', '-y'],
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    allowedFlags: ['--json', '--yes', '-y', '--force'],
     subactions: getConfigSubactions(),
     examples: [
       'hm config',
@@ -550,6 +553,7 @@ export const COMMAND_SPECS = [
       'hm config density compact',
       'hm config theme list',
       'hm config no-color on',
+      'hm config auto-backup off',
       'hm config color off',
       'hm config osc-progress off',
       'hm config timeout 15s',
@@ -565,8 +569,8 @@ export const COMMAND_SPECS = [
     aliases: ['backups'],
     group: 'Maintenance',
     summary: 'Create, inspect, diff, restore, export, and prune local file backups',
-    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--json]',
-    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--json'],
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--include-manual] [--json]',
+    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--include-manual', '--json'],
     subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export'],
     examples: [
       'hm backup create --note "before mcp edit"',
@@ -666,7 +670,7 @@ export const COMMAND_SPECS = [
     allowedFlags: [
       '--url', '--token-file', '--pid', '--session', '--ca',
       '--ansi', '--hitmap', '--geometry', '--out', '--actions', '--thresholds', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
-      '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh',
+      '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh', '--sandbox', '--scenario',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
       '--idle', '--tab', '--modal', '--text', '--json',
     ],
@@ -685,6 +689,7 @@ export const COMMAND_SPECS = [
       'hm remote replay tape.json',
       'hm remote animate tape.json --out replay.svg',
       'hm remote soak --thresholds limits.json --out soak.md',
+      'hm remote spawn --sandbox --scenario offline',
       'hm remote --url http://192.168.1.50:45821 diagnostics --json',
       'hm remote --url http://192.168.1.50:45821 bug-report --open',
     ],
@@ -811,6 +816,7 @@ export function parseCliArgs(argv) {
   let cliOutPath = null;
   let cliSoakActions = null;
   let cliThresholdsPath = null;
+  let cliScenario = null;
   let cliRows = null;
   let cliWaitTab = null;
   let cliWaitModal = null;
@@ -1117,6 +1123,7 @@ export function parseCliArgs(argv) {
       a === '--out' ||
       a === '--actions' ||
       a === '--thresholds' ||
+      a === '--scenario' ||
       a === '--tab' ||
       a === '--modal' ||
       a === '--text' ||
@@ -1147,6 +1154,7 @@ export function parseCliArgs(argv) {
       else if (a === '--out') cliOutPath = val;
       else if (a === '--actions') cliSoakActions = val;
       else if (a === '--thresholds') cliThresholdsPath = val;
+      else if (a === '--scenario') cliScenario = val;
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
@@ -1157,7 +1165,7 @@ export function parseCliArgs(argv) {
         } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1183,6 +1191,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--out') cliOutPath = val;
       else if (keyName === '--actions') cliSoakActions = val;
       else if (keyName === '--thresholds') cliThresholdsPath = val;
+      else if (keyName === '--scenario') cliScenario = val;
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
@@ -1257,6 +1266,7 @@ export function parseCliArgs(argv) {
     cliOutPath,
     cliSoakActions,
     cliThresholdsPath,
+    cliScenario,
     cliRows,
     cliWaitTab,
     cliWaitModal,
@@ -1468,6 +1478,7 @@ export function createCliContext(
     cliOutPath: /** @type {any} */ (parsed).cliOutPath ?? null,
     cliSoakActions: /** @type {any} */ (parsed).cliSoakActions ?? null,
     cliThresholdsPath: /** @type {any} */ (parsed).cliThresholdsPath ?? null,
+    cliScenario: /** @type {any} */ (parsed).cliScenario ?? null,
     cliCols: /** @type {any} */ (parsed).cliCols ?? null,
     cliRows: /** @type {any} */ (parsed).cliRows ?? null,
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
