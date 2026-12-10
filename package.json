@@ -1,6 +1,6 @@
 {
   "name": "harness-mgr",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "description": "Take control of your AI coding setup. Discover, install, inspect, update, fix, and back up coding agents, configs, MCPs, skills, hooks, and LSPs from one TUI/CLI.",
   "type": "module",
   "main": "./src/api.js",
