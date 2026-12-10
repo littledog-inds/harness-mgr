@@ -11,6 +11,28 @@ import { formatBytes } from '../../updater.js';
 import { formatDiskFootprint } from '../../sessions.js';
 import { verifyNoSymlinkedAncestors } from '../state.js';
 
+const EXPECTED_SKILL_SKIPS = new Set(['binary', 'ephemeral-cache', 'protected-auth', 'excluded-dir', 'symlink', 'symlink-dir', 'outside-root', 'not-regular-file']);
+
+/** True when the snapshot lacks the skill file itself, or lost any asset it should have captured. */
+export function missedSkillCapture(snapshot, skillFile) {
+  const identity = (p) => {
+    try {
+      const st = fs.lstatSync(p, { bigint: true });
+      return `${st.dev}:${st.ino}`;
+    } catch {
+      return null;
+    }
+  };
+  const target = path.resolve(skillFile);
+  const targetId = identity(target);
+  // A whole excluded directory is reported as one skip, so require the file itself in the manifest.
+  // Compare identity too: on case-insensitive volumes `skill.md` on disk satisfies `SKILL.md`.
+  const captured = (snapshot?.entries || []).some(
+    (e) => path.resolve(e.path) === target || (targetId !== null && identity(e.path) === targetId)
+  );
+  return !captured || (snapshot.skipped || []).some((s) => !EXPECTED_SKILL_SKIPS.has(s.reason));
+}
+
 /**
  * Guarded removal of duplicate skill copies, stale lockfiles, and harness caches.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
@@ -23,6 +45,19 @@ export function createCleanupActions(ctx) {
   const { setNotice, render, refreshAll } = core;
   // Post-mutation (#266): rescan the local host only; a cleanup never changes upstream versions.
   const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
+
+  /** Skill copies kept because their backup failed; confirming again soon overrides (#259). */
+  const unbackedRemovals = new Map();
+  const OVERRIDE_TTL_MS = 2 * 60_000;
+
+  /** The exact copy that was warned about: a reinstall or rewrite at the same path is a new one. */
+  function skillCopyKey(skillDir, skillFile) {
+    const id = [skillDir, skillFile].map((p) => {
+      const st = fs.lstatSync(p, { bigint: true, throwIfNoEntry: false });
+      return st ? `${st.dev}:${st.ino}:${st.birthtimeNs}:${st.isDirectory() ? '' : st.mtimeNs}` : '';
+    });
+    return [skillDir, ...id].join('\0');
+  }
 
   function getAllowedSkillRootSpecs() {
     const home = path.resolve(os.homedir());
@@ -214,9 +249,24 @@ export function createCleanupActions(ctx) {
                 note: `Before removing skill ${item?.name || path.basename(recheck.skillDir)}`,
               })
             );
-            if (snapRes?.ok && snapRes.snapshot?.id) {
+            // Ctrl+C during the backup cancels the deletion.
+            if (ctx.runtime?.exited) return;
+            const key = skillCopyKey(recheck.skillDir, recheck.skillFile);
+            const warnedAt = unbackedRemovals.get(key);
+            unbackedRemovals.delete(key);
+            if (snapRes?.ok && snapRes.snapshot?.id && !missedSkillCapture(snapRes.snapshot, skillFilePath)) {
               snapId = snapRes.snapshot.id;
               skippedCount = Array.isArray(snapRes.snapshot.skipped) ? snapRes.snapshot.skipped.length : 0;
+            } else if (warnedAt !== undefined && Date.now() - warnedAt <= OVERRIDE_TTL_MS) {
+              snapId = snapRes?.snapshot?.id || null;
+              skippedCount = snapRes?.snapshot?.skipped?.length || 0;
+            } else {
+              unbackedRemovals.set(key, Date.now());
+              const skip = snapRes?.snapshot?.skipped?.[0];
+              const why = snapRes?.error || (skip ? `${skip.reason}: ${path.basename(skip.path)}` : 'incomplete');
+              setNotice('warn', `Backup failed; skill copy kept. Remove it again to delete without a backup. (${why})`);
+              render();
+              return;
             }
           }
           // Revalidate ancestor safety & directory identity immediately before deletion after async backup

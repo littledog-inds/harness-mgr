@@ -46,6 +46,7 @@ import {
   redactDoctorText,
 } from '../doctor-fixers.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
 
@@ -2620,6 +2621,7 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   let allOk = true;
   const repaired = [];
   for (const h of targets) {
+    await guardHarnessMutation(ctx, 'repair', [h.id]);
     const res = await repairHostHarness(h, onLine, { runDoctorAfter: true });
     if (!res.ok) allOk = false;
     repaired.push({
@@ -2879,6 +2881,18 @@ async function runDedupeCommand(ctx, deps = null) {
         console.log(text);
       }
     };
+    if (!deps || deps.preMutation) {
+      const { watchKeptInstall } = await import('../auto-backup.js');
+      const checkKept = watchKeptInstall(keep.path);
+      await (deps?.preMutation || guardHarnessMutation)(ctx, 'dedupe', [target.id], { destructive: true });
+      // The backup takes time: the copy being kept must still be the same file and survive the removal.
+      const stale =
+        checkKept(toRemove.map((r) => r.removeAction)) ??
+        (autoYes ? getDedupeActiveCopyUnsafeReason(target, keep, toRemove) : null);
+      if (stale) {
+        throw new CliError(`Aborting deduplication for ${target.name}: ${stale}.`, { exitCode: 1, code: 'UNSAFE_DEDUPE' });
+      }
+    }
     const planRes = await runDedupeRemovalPlan(toRemove, {
       onLine,
       signal,
@@ -3090,7 +3104,37 @@ async function runCleanCommand(ctx, deps = null) {
       effectiveArtifacts = artifacts.filter((item) => !blockedPaths.has(item.path));
     }
   }
-  const res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
+  let checkedPlan = null;
+  if (!deps || deps.preMutation) {
+    const cleanupPlan = planBackupCleanup(effectiveArtifacts, { includeDirs, keepLatestOld });
+    const doomed = cleanupPlan.toRemove.map((item) => item.path);
+    const { treeIdentity } = await import('../auto-backup.js');
+    const beforeBackup = new Map();
+    for (const p of doomed) beforeBackup.set(p, await treeIdentity(p));
+    await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true });
+    // The backup takes time: revalidate again immediately before deletion.
+    // A null identity (unreadable or too large) proves nothing, so those are kept too.
+    checkedPlan = { items: cleanupPlan.toRemove, before: beforeBackup, kept: cleanupPlan.kept.length };
+  }
+  let res;
+  if (checkedPlan) {
+    // The backup takes time: each item is rechecked immediately before its own deletion.
+    const { removeCheckedArtifacts } = await import('../auto-backup.js');
+    const { changed, ...removal } = await removeCheckedArtifacts(checkedPlan.items, checkedPlan.before, (list) =>
+      cleanLeftoverArtifacts(list, { includeDirs: true, keepLatestOld: false }),
+      ctx.signal
+    );
+    skippedChanged.push(...changed);
+    res = { ...removal, keptCount: checkedPlan.kept };
+  } else {
+    res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
+  }
+  if (checkedPlan && ctx.signal?.aborted) {
+    ctx.activity?.set({ outcome: 'cancelled' });
+    console.error(cErr.yellow(`Cancelled after removing ${res.removedCount} artifact(s).`));
+    process.exitCode = 130;
+    return;
+  }
   if (!quiet) {
     console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
     if (res.keptCount > 0) {
@@ -3102,7 +3146,7 @@ async function runCleanCommand(ctx, deps = null) {
   }
   for (const changedPath of skippedChanged) {
     console.error(
-      cErr.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation (re-run to confirm).`)
+      cErr.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation, or could not be checked (re-run to confirm).`)
     );
   }
   for (const e of res.errors) {
