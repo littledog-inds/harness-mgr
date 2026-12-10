@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
+- `hm completion fish` prints Fish completions, and `hm completion powershell` is an alias for `pwsh` (#436).
+- Human-readable CLI errors end with a `Code:` line that matches the `--json` `"code"` field; `docs/cli-reference.md` lists the codes (#436).
+- `Ctrl+Z` in the TUI restores the terminal and suspends `hm` to the shell on POSIX; `fg` re-enters the alternate screen and repaints (#437).
 - `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).
 - `hm mcp-server` gains the read-only tools `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`, an opt-in `--allow-write` mode with `hm_backup_create` and `hm_doctor_fix` (Tier 1 fixes after a mandatory backup), and a client setup guide in `docs/mcp-server.md` (#405).
 - The TUI shows the last known harnesses, desktop apps, and utilities on the first frame from a non-sensitive inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) while the live scan runs; `hm --fresh` skips the cache and `hm config purge` removes it (#260).
@@ -25,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm mcp`, `hm skills`, `hm lsp`, `hm rules`, and `hm hooks` run only their own scanner instead of a full ecosystem scan (#269).
 - Recent-session scans read title snippets only for the newest sessions, and running WSL distros are probed two at a time (#269).
 - TUI modals now carry their own key hints in one consistent footer, render without non-ASCII glyphs under the ASCII icon preference and cleanly under `NO_COLOR`, share `PgUp`/`PgDn`, `C` copy, and Backspace/Left back keys, and Preferences rows show `(CLI flag)` badges for session overrides (#262).
+- `SIGHUP` (`kill -HUP`, closed terminal) cancels CLI commands with the same cleanup as `SIGINT`/`SIGTERM` and exits `129` on POSIX (#436).
+- Commands that take no positional arguments (`status`, `check`, `refresh`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `bug-report`, `version`) reject stray ones with exit `2` and `UNEXPECTED_ARG` instead of ignoring them (#436).
+- `package.json` `"main"` points to `./src/api.js`, the same module as `exports["."]`; run the CLI from a checkout with `node bin/hm.js`, not `node .` (#436).
+
+### Fixed
+- The Welcome and What's New card keeps its action hints, intro, and title whole at `60x18` and keeps the hint row on shorter viewports (#437).
 
 ### Fixed
 - Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).

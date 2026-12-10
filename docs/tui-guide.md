@@ -56,6 +56,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `n` / `m` | Cycle icon mode (`auto`/`nerd`/`unicode`/`ascii`) / toggle mouse support |
 | `Esc` | Clear multi-select, clear active filter/search, or close top modal |
 | `?` / `q` | Toggle shortcut help / quit |
+| `Ctrl+Z` | Suspend `hm` to the shell on macOS, Linux, and WSL (restores the terminal first; `fg` resumes and repaints). No effect on Windows or while remote control is active |
 | `Mouse` | Click top-bar chips, tabs, pills, or rows; double-click for Action Palette; wheel to scroll (`Shift`+drag copies terminal text) |
 
 ### Tab-specific shortcuts

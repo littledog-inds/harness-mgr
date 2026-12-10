@@ -935,7 +935,7 @@ test('#173: pressing p on off-PATH LSP in Installed and Ecosystem tabs offers ad
 
 // ── #177: cmdStatus offloads ecosystem scan via scanEcosystemAsync concurrently with version checks ──
 
-test('#177: CLI cmdStatus uses scanEcosystemAsync concurrently and preserves directory/extensionless CLI entry points', () => {
+test('#177: CLI cmdStatus uses scanEcosystemAsync concurrently and preserves the extensionless CLI entry point', () => {
   const statusCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'status.js'), 'utf8');
   const startIdx = statusCliSource.indexOf('export async function cmdStatus(');
   assert.ok(startIdx !== -1, 'cmdStatus must exist in src/cli/status.js');
@@ -953,8 +953,9 @@ test('#177: CLI cmdStatus uses scanEcosystemAsync concurrently and preserves dir
     'cmdStatus must await hostBranch and ecosystemBranch concurrently in Promise.all'
   );
 
-  // Verify extensionless and package-root CLI entry points still print version
-  for (const entryArg of ['.', path.join('bin', 'hm')]) {
+  // Verify the extensionless CLI entry point still prints version. `node .` follows package.json "main",
+  // which is the programmatic API since #436.
+  for (const entryArg of [path.join('bin', 'hm')]) {
     const out = execFileSync(process.execPath, [entryArg, '--version'], {
       cwd: REPO_ROOT,
       encoding: 'utf8',

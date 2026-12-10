@@ -253,7 +253,7 @@ export function createCliProgress(options = {}) {
     ) {
       return;
     }
-    for (const event of ['SIGINT', 'SIGTERM']) {
+    for (const event of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       if (signalTarget.listenerCount(event) > 0) {
         const fn = () => {
           stop();

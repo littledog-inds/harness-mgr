@@ -7,6 +7,8 @@ import { createRenderCoalescer } from './tui/coalesce.js';
 import {
   BRACKETED_PASTE_ON,
   createInputDemuxer,
+  createJobControlSuspender,
+  isSuspendKey,
   installTerminalSafetyHooks,
 } from './tui/input.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './tui/ecosystem.js';
@@ -1011,6 +1013,74 @@ export async function runTui(opts = {}) {
     if (state.mouseEnabled) applyMouseMode(true);
   };
 
+  // Ctrl+Z / SIGTSTP job control (#437). `jobControl` is created once the lifecycle hooks exist.
+  let jobControl = null;
+  let jobSuspendOwnsScreen = false;
+  const reenterTuiScreen = () => {
+    lastOscTitle = '';
+    lastOscProgress = '';
+    // Raw mode first: resumed in the background, tcsetattr stops hm (SIGTTOU) before any screen write.
+    try {
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
+    } catch {}
+    enterAltScreen();
+    stdout.off?.('resize', onResize);
+    stdout.on?.('resize', onResize);
+    try {
+      stdin.resume?.();
+    } catch {}
+    updateSpinnerLifecycle();
+    onResize();
+  };
+  const leaveScreenForJobSuspend = () => {
+    // During an agent handoff the child owns the terminal, so hm only stops and leaves the screen alone.
+    jobSuspendOwnsScreen = !exited && !tuiSuspended;
+    if (!jobSuspendOwnsScreen) return;
+    tuiSuspended = true;
+    clearToastTimer();
+    streamRepaint.cancel();
+    if (spinTimer) {
+      clearInterval(spinTimer);
+      spinTimer = null;
+    }
+    stdout.off?.('resize', onResize);
+    resetFrameBuffer();
+    try {
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
+    } catch {}
+    try {
+      stdin.pause?.();
+    } catch {}
+    stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+  };
+  const returnFromJobSuspend = () => {
+    if (!jobSuspendOwnsScreen) return;
+    jobSuspendOwnsScreen = false;
+    if (exited) return;
+    tuiSuspended = false;
+    reenterTuiScreen();
+  };
+  const repaintAfterContinue = () => {
+    if (exited || tuiSuspended) return;
+    // After `kill -STOP` / `kill -CONT` the shell may have reset termios; Node skips a same-mode set.
+    try {
+      if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
+    } catch {}
+    reenterTuiScreen();
+  };
+  /** Ctrl+Z in the main TUI. Returns true when the key was consumed. */
+  const requestJobSuspend = () => {
+    if (!jobControl?.supported || !stdin.isTTY) return false;
+    if (exited || tuiSuspended || handoffPending) return true;
+    if (remoteServer) {
+      setNotice('warn', 'Suspend (Ctrl+Z) is off while remote control is active.');
+      render();
+      return true;
+    }
+    jobControl.suspend();
+    return true;
+  };
+
   const clearToastTimer = () => {
     if (toastTimer) {
       clearTimeout(toastTimer);
@@ -1111,6 +1181,7 @@ export async function runTui(opts = {}) {
       spinTimer = null;
     }
     stdout.off?.('resize', onResize);
+    jobControl?.dispose();
     keyStream?.destroyDemuxer?.();
     if (routedKeyStream) {
       routedKeyStream.removeAllListeners?.('keypress');
@@ -3648,6 +3719,19 @@ export async function runTui(opts = {}) {
       console.error(`[hm] Fatal ${kind}:`, err);
     },
   });
+  jobControl = createJobControlSuspender({
+    target: signalTarget,
+    platform: IS_WIN ? 'win32' : process.platform,
+    killFn:
+      typeof opts.suspendKillFn === 'function'
+        ? opts.suspendKillFn
+        : signalTarget === process
+          ? (pid, sig) => process.kill(pid, sig)
+          : null,
+    onSuspend: leaveScreenForJobSuspend,
+    onResume: returnFromJobSuspend,
+    onContinue: repaintAfterContinue,
+  });
   enterAltScreen();
   keyStream = createInputDemuxer(
     stdin,
@@ -3781,6 +3865,7 @@ export async function runTui(opts = {}) {
 
   routedKeyStream.on('keypress', async (str, key) => {
     try {
+      if (isSuspendKey(key, str) && requestJobSuspend()) return;
       await handleKeypress(str, key);
     } catch (err) {
       setNotice('error', err?.message || String(err));
