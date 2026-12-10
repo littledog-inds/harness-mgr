@@ -223,6 +223,7 @@ export function createModalActions(ctx) {
       openDetailPopup: () => openDetailPopup(),
       openWelcome: () => actions.openWelcomeModal('manual'),
       openTheme: () => actions.openThemeSelector(),
+      openAbout: () => actions.openAboutModal(),
       openProcesses: () => {
         state.filtering = false;
         state.psScroll = 0;

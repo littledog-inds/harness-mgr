@@ -85,6 +85,21 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
+    if (topModal === 'about') {
+      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.aboutMaxScroll) || 0));
+      if (isWheelUp || isWheelDown) {
+        const next = Math.min(maxScroll, state.aboutModal.scroll || 0) + (isWheelUp ? -2 : 2);
+        state.aboutModal.scroll = Math.max(0, Math.min(maxScroll, next));
+        render();
+      } else if (isLeftClick) {
+        const ab = runtime.lastHitMap.aboutBounds;
+        if (!(ab && col >= ab.startCol && col <= ab.endCol && row >= ab.startRow && row <= ab.endRow)) {
+          state.aboutModal = null;
+          render();
+        }
+      }
+      return;
+    }
     if (topModal === 'theme') {
       const tm = state.themeModal;
       if (isWheelUp) {

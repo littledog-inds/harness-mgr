@@ -300,6 +300,7 @@ export function createInitialTuiState(overrides = {}) {
     tempRevealedTab: null,
     detailPopup: null,
     welcomeModal: null,
+    aboutModal: null,
     whatsNew: null,
     loading: false,
     busy: false,
@@ -418,6 +419,11 @@ export function itemKey(tabIdxOrId, item, state = null) {
 }
 
 const MAX_NOTICE_HISTORY = 50;
+
+/** A failed update check (no `latestVersion`) never erases a version that is already known. */
+export function mergeSelfUpdate(prev, next) {
+  return next?.latestVersion || !prev?.latestVersion ? next : prev;
+}
 
 export function recordNoticeEntry(state, level, text, opts = {}) {
   if (!state || typeof state !== 'object') return null;
@@ -628,6 +634,7 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetDir, label = 'target
 
 export const MODAL_PRECEDENCE = Object.freeze([
   ['showHelp', 'help'],
+  ['aboutModal', 'about'],
   ['themeModal', 'theme'],
   ['settingsModal', 'settings'],
   ['welcomeModal', 'welcome'],
@@ -661,6 +668,9 @@ export function dismissActiveModal(state) {
       state.showHelp = false;
       state.helpScroll = 0;
       return 'help';
+    case 'about':
+      state.aboutModal = null;
+      return 'about';
     case 'theme':
       if (state.themeModal.originalThemeId) {
         setTheme(state.themeModal.originalThemeId);
