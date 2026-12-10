@@ -26,6 +26,7 @@ import {
 } from '../src/discover.js';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { IS_WSL } from '../src/platform.js';
+import { createInstallActions } from '../src/tui/actions/install.js';
 import { DEFAULT_CONFIG, normalizeConfig, getConfigSubactions, getConfigValueCompletions } from '../src/config.js';
 import { renderFrame, createInitialTuiState, getListForTab } from '../src/tui.js';
 import {
@@ -534,4 +535,25 @@ test('#277 discover: unscoped `design` keeps the frontend skill alias and built-
     { registry, includeInstalledHarnesses: true, includeUnsupportedPlatforms: true }
   );
   assert.equal(catalog.find((it) => it.id === 'grok')?.subCategory, 'autonomous');
+});
+
+test('#277 tui: an install shortcut that opens Discover clears the active sub-category', () => {
+  const state = {
+    filter: '',
+    filtering: true,
+    tabFilter: { discover: 'lsp' },
+    discoverSubCategory: 'systems',
+    discoverSkillCategory: 'writing',
+    subCategoryScroll: 2,
+    skillCategoryScroll: 1,
+  };
+  const switched = [];
+  const actions = { switchToTab: (tab, filter) => switched.push([tab, filter]) };
+  const { jumpToDiscoverForInstall } = createInstallActions({ state, runtime: {}, services: {}, core: {}, actions });
+  jumpToDiscoverForInstall('lsp', 'pyright');
+  assert.equal(state.filter, 'pyright');
+  assert.equal(state.discoverSubCategory, 'all');
+  assert.equal(state.discoverSkillCategory, 'all');
+  assert.equal(state.subCategoryScroll, null);
+  assert.deepEqual(switched, [['discover', 'lsp']]);
 });

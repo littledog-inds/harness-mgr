@@ -24,7 +24,8 @@ function formatDuration(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return '—';
   if (ms < 1000) return `${ms}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60_000)}m${pad2(Math.round((ms % 60_000) / 1000))}s`;
+  const totalSec = Math.round(ms / 1000);
+  return `${Math.floor(totalSec / 60)}m${pad2(totalSec % 60)}s`;
 }
 
 function colorOutcome(outcome) {

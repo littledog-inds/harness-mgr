@@ -752,6 +752,7 @@ export function renderTextModal(tm, totalW, totalH, opts = null) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}${docHint}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
     ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}${openHintFull}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
     ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}${openHintShort}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
+    ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
   ];
   const textFooter =
     textFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
