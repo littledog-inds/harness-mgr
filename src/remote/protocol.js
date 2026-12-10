@@ -259,7 +259,7 @@ export function listLocalSessions(opts = {}) {
   return sessions;
 }
 
-function isLoopbackHost(host) {
+export function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
