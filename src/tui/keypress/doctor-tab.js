@@ -208,7 +208,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
             onLine,
             signal,
             showHeaders: false,
-            removeAction: removeInstallAction,
+            removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId: item.harness.id, keptPath: item.harness.activePath }),
           })
         );
       },
@@ -234,7 +234,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
             runDedupeRemovalPlan(removable, {
               onLine,
               signal,
-              removeAction: removeInstallAction,
+              removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId: target.id, keptPath: target.activePath }),
             })
           );
         },
@@ -268,7 +268,9 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
         keepLatestOld ? theme.muted('Smart retention ON: keeps newest .old per binary for rollback (use [C] to purge all).') : '',
       ].filter(Boolean),
       onConfirm: async () => {
-        const res = cleanLeftoverArtifacts(state.artifacts, { includeDirs, keepLatestOld });
+        setNotice('info', 'Backing up before cleanup…');
+        render();
+        const res = await cleanLeftoverArtifacts(state.artifacts, { includeDirs, keepLatestOld });
         if (res.errors?.length) {
           showErrorDetails(
             'Clean artifacts',
@@ -284,6 +286,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
           const keptNote = res.keptCount ? ` (kept ${res.keptCount} latest for rollback)` : '';
           setNotice('ok', `Cleaned ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}${keptNote}`);
         }
+        if (res.backupWarning) setNotice('warn', res.backupWarning);
         await refreshAfterMutation();
       },
     };
