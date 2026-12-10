@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -118,7 +120,8 @@ jobs:
   coverage-report:
     name: Coverage report (PR head)
     # Fork PRs have a read-only token and cannot upload, so they skip both publishing jobs.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Merge-group commits are temporary; main push publishes post-merge coverage.
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
 
     steps:
@@ -154,7 +157,7 @@ jobs:
   coverage-upload:
     name: Upload code coverage
     needs: coverage-report
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -264,10 +267,10 @@ jobs:
             Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-  # Skipped on pull requests, so that main keeps the full 6-way OS x Node 20/22 matrix.
+  # Skipped on pull requests and merge groups, so that main keeps the full 6-way OS x Node 20/22 matrix.
   test-node20-compat:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -315,10 +318,10 @@ jobs:
       - name: Run test suite with coverage
         run: npm run test:coverage
 
-  # Skipped on pull requests. Validates Node 24 and 26 LTS ahead of v3.0.0 (#300, #468, #502).
+  # Skipped on pull requests and merge groups. Validates Node 24 and 26 LTS ahead of v3.0.0 (#300, #468, #502).
   test-node-lts:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -366,10 +369,10 @@ jobs:
       - name: Run test suite with coverage
         run: npm run test:coverage
 
-  # Live CLI, headless TUI, and sandboxed mutating suites. Skipped on pull requests.
+  # Live CLI, headless TUI, and sandboxed mutating suites. Skipped on pull requests and merge groups.
   full-e2e:
     name: Full E2E (${{ matrix.os }})
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -415,7 +418,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The single required check. A skipped result passes only for main-only jobs on pull_request.
+  # The single required check. A skipped result passes only for main-only jobs on pull_request / merge_group.
   ci-gate:
     name: CI Gate
     if: always()
@@ -448,7 +451,7 @@ jobs:
             fi
           }
           compat_skip=0
-          if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi
+          if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then compat_skip=1; fi
           check static-analysis "${RESULT_STATIC_ANALYSIS}" 0
           check test "${RESULT_TEST}" 0
           check test-windows "${RESULT_TEST_WINDOWS}" 0
