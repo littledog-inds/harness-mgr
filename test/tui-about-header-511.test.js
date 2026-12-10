@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { renderFrame } from '../src/tui/render.js';
 import { createInitialTuiState } from '../src/tui/state.js';
 import { createTuiActions } from '../src/tui/actions.js';
@@ -158,6 +160,37 @@ test('#511: legacy cache files are not migrated into an HM_CACHE_DIR override', 
     withEnv(env, () => migrateLegacyAppDirs({ force: true }));
     assert.ok(fs.existsSync(legacy));
     assert.ok(!fs.existsSync(path.join(override, 'wsl-cache.json')));
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#511: config purge skips an HM_CACHE_DIR it does not own instead of aborting', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-511-purge-'));
+  try {
+    const config = path.join(root, 'cfg', 'harness-mgr');
+    const custom = path.join(root, 'my-cache');
+    fs.mkdirSync(config, { recursive: true });
+    fs.mkdirSync(custom, { recursive: true });
+    fs.writeFileSync(path.join(config, 'config.json'), '{}');
+    fs.writeFileSync(path.join(custom, 'wsl-cache.json'), '{}');
+    const env = {
+      ...process.env,
+      HOME: root,
+      USERPROFILE: root,
+      LOCALAPPDATA: path.join(root, 'local'),
+      XDG_CONFIG_HOME: path.join(root, 'xdg-config'),
+      XDG_CACHE_HOME: path.join(root, 'xdg-cache'),
+      HM_CONFIG_DIR: config,
+      HM_CACHE_DIR: custom,
+      HM_BACKUP_DIR: path.join(root, 'backups'),
+    };
+    const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+    const res = spawnSync(process.execPath, [bin, 'config', 'purge', '--yes'], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /Skipping HM_CACHE_DIR/);
+    assert.ok(!fs.existsSync(path.join(config, 'config.json')));
+    assert.ok(fs.existsSync(path.join(custom, 'wsl-cache.json')));
   } finally {
     rmTemp(root);
   }

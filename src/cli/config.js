@@ -1351,7 +1351,15 @@ export async function cmdConfig(ctx) {
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
       addPurgeOwner(path.dirname(getConfigPath()), [...CONFIG_OWNED_FILES, 'version-cache.json'], CONFIG_OWNED_DIRS);
     }
-    addPurgeOwner(getCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
+    const cacheDir = getCacheDir();
+    // An HM_CACHE_DIR that is not an hm-owned directory is left alone; it must not block the rest of the purge.
+    if (process.env.HM_CACHE_DIR?.trim() && !isSafePurgeDir(cacheDir)) {
+      console.error(
+        `Skipping HM_CACHE_DIR "${asciiVerbatim(cleanSingleLine(cacheDir))}": purge only cleans directories named "${APP_DIR_NAME}".`
+      );
+    } else {
+      addPurgeOwner(cacheDir, CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
+    }
     // With HM_CACHE_DIR set, caches written before the override still sit in the default directory.
     addExistingLegacyPurgeOwner(getDefaultCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     addExistingLegacyPurgeOwner(getLegacyConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);

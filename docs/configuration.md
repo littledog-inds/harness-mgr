@@ -68,7 +68,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `HM_THEME=<id>` | Override active theme for one run (overridden by `--theme`) |
 | `HM_ICONS=<mode>` | Override icon mode (`auto`, `nerd`, `unicode`, `ascii`) for one run |
 | `HM_CONFIG_DIR=<path>` | Override config directory (`config.json` and `themes/`) |
-| `HM_CACHE_DIR=<path>` | Override cache directory (version, registry, WSL, self-update caches, and remote session files) |
+| `HM_CACHE_DIR=<path>` | Override cache directory (version, registry, WSL, self-update caches, and remote session files). `hm config purge` cleans it only when the directory is named `harness-mgr` |
 | `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
 | `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
 | `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |

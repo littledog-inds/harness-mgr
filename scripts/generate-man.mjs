@@ -77,11 +77,11 @@ const ENVIRONMENT_SPECS = Object.freeze([
   {
     name: 'HM_CONFIG_DIR',
     description:
-      'Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
+      'Override the directory used for hm configuration and custom theme files (the version cache also moves here unless HM_CACHE_DIR is set).',
   },
   {
     name: 'HM_CACHE_DIR',
-    description: 'Override the directory used for hm caches and remote session files (defaults to harness-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
+    description: 'Override the directory used for hm caches and remote session files (defaults to harness-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows). hm config purge cleans it only when the directory is named harness-mgr.',
   },
   {
     name: 'HM_BACKUP_DIR',
