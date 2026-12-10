@@ -328,6 +328,10 @@ jobs:
         shell: bash
         run: npm run test:smoke:remote -- --out "${RUNNER_TEMP}/smoke-remote"
 
+      - name: Run seeded TUI chaos fuzzer (sandbox)
+        shell: bash
+        run: npm run test:fuzz:remote -- --out "${RUNNER_TEMP}/smoke-remote/fuzz"
+
       - name: Run live mutating E2E (sandbox)
         shell: bash
         run: npm run test:e2e:live -- --sandbox --live-mutate

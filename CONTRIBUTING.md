@@ -20,7 +20,9 @@ npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
 ```
 
-Individual test suites can be run with `npm run test:unit`, `npm run test:integration`, and `npm run test:smoke`. `npm run test:cli:matrix` runs every documented command and flag against its help and docs, `npm run test:smoke:remote` drives the TUI through `hm remote` in a sandbox, and `npm run test:e2e:live` is an opt-in suite that changes real installs.
+Individual test suites can be run with `npm run test:unit`, `npm run test:integration`, and `npm run test:smoke`. `npm run test:cli:matrix` runs every documented command and flag against its help and docs, `npm run test:smoke:remote` drives the TUI through `hm remote` in a sandbox, `npm run test:fuzz:remote` throws 200 seeded random keys, clicks, and resizes at a sandboxed TUI, and `npm run test:e2e:live` is an opt-in suite that changes real installs.
+
+The fuzzer (`node scripts/fuzz-remote.mjs --seed <N> --steps <M>`) checks every frame for torn or overflowing boxes, leaked escape codes, `undefined`/`NaN`, home paths, secrets, and out-of-range selections. On failure it shrinks the input to a minimal tape with ANSI and SVG snapshots; rerun it with `--replay <tape.json>`.
 
 ## Non-negotiable rules
 

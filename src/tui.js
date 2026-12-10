@@ -17,7 +17,7 @@ import {
   determineWelcomeMode,
   createWelcomeModalState,
 } from './tui/welcome.js';
-import { handleCommandPalettePaste } from './tui/palette.js';
+import { handleCommandPalettePaste, buildCommandPaletteItems, filterPaletteItems } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
 import {
   buildDiagnosticBundleFromState,
@@ -3960,6 +3960,8 @@ export async function runTui(opts = {}) {
           getLastHitMap: () => lastHitMap,
           getDims: () => ({ cols: lastCols, rows: lastRows }),
           getFirstPaintMs: () => firstPaintMs,
+          getPaletteLength: () =>
+            filterPaletteItems(buildCommandPaletteItems(state, actions.getCommandPaletteActions()), state.paletteModal?.query).length,
           // Returns a reader for the delay until the first frame painted after this call (null: none yet).
           // With concurrent inputs one paint resolves every open probe; the soak sends one at a time.
           armPaintProbe: () => {
@@ -4106,6 +4108,7 @@ export async function runTui(opts = {}) {
     exit: triggerExit,
     exitAltScreen,
     getLastHitMap: () => lastHitMap,
+    getLastFrame: () => lastRenderedFrame,
     refreshAll,
     collectLiveDiagnostics,
     remoteServer,
