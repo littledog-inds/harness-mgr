@@ -79,7 +79,10 @@ Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT an
 .SH ROOT OPTIONS
 .TP
 .B \-\-update
-Shorthand for hm self\-update (accepts \-\-check, \-\-apply, \-\-force, \-\-yes|\-y, \-\-json)
+Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-apply, \-\-force, \-\-yes|\-y, \-\-json)
+.TP
+.B \-U
+Shorthand for hm update, which updates hm itself (alias for \-\-update)
 .TP
 .B \-\-fresh
 Bypass local caches and fetch live data
@@ -170,14 +173,20 @@ Refresh local scans and upstream versions (all, one <id>, \-\-local, \-\-version
 .br
 \ \ hm refresh \-\-all \-\-wsl
 .TP
-.B hm update <id|\-\-all> [\-\-json]
-Update a specific harness or all outdated harnesses
+.B hm update [self|hm|<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
+Update hm itself (no argument), one harness, or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before config reset/purge)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
+.br
+\ \ hm update
+.br
+\ \ hm update \-\-check
+.br
+\ \ hm update \-\-apply \-\-json
 .br
 \ \ hm update claude
 .br
@@ -639,7 +648,7 @@ Inspect or refresh the remote Discover catalog registry
 \ \ hm registry update \-\-json
 .TP
 .B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
-Check for hm updates and self\-update safely via git, release installer, or global npm
+Deprecated alias for hm update: self\-update via git, release installer, or global npm
 .br
 \fBAliases:\fR selfupdate
 .br
@@ -652,8 +661,6 @@ Check for hm updates and self\-update safely via git, release installer, or glob
 \ \ hm self\-update \-\-apply
 .br
 \ \ hm self\-update \-\-apply \-\-json
-.br
-\ \ hm \-\-update \-\-check
 .TP
 .B hm wsl [\-\-scan|\-\-stop [distro]|\-\-shutdown] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect WSL distros, native Linux harnesses, and WSL LSPs
