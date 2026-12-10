@@ -349,7 +349,9 @@ export async function listWslDistros(opts = {}) {
   if (!IS_WIN) {
     return { available: false, error: 'Running natively on Linux/non-Windows', distros: [] };
   }
-  const res = await execCapture('wsl.exe', ['--list', '--verbose'], {
+  // `opts.wslExe`: an absolute, caller-verified `wsl.exe` (the MCP server never resolves it from PATH).
+  const wslExe = typeof opts?.wslExe === 'string' && opts.wslExe.trim() ? opts.wslExe : 'wsl.exe';
+  const res = await execCapture(wslExe, ['--list', '--verbose'], {
     timeoutMs: 4000,
     encoding: 'utf16le',
     signal,

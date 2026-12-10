@@ -51,6 +51,7 @@
     "src/session-usage.js",
     "src/project-audit.js",
     "src/mcp-server.js",
+    "src/mcp-server-tools.js",
     "src/doctor.js",
     "src/doctor/auth.js",
     "src/doctor/constants.js",

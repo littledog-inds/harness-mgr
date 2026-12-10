@@ -228,7 +228,7 @@ The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a cli
 
 To keep several CLIs on the same instructions and MCP servers, run `hm rules sync` and `hm mcp sync`. The first writes a canonical `AGENTS.md` into `GEMINI.md`, `.github/copilot-instructions.md`, and `.cursor/rules/agents.mdc`, and points `CLAUDE.md` at it with an `@AGENTS.md` import. The second copies MCP server definitions between `.mcp.json`, the Gemini, OpenCode, and Cursor JSON configs, and Codex `config.toml`, and refuses to copy plaintext secrets. Both back up a file before they change it, and both ask (or follow `--on-drift`) before they touch a target you edited by hand. Commit an optional [`hm.json`](./docs/configuration.md#project-manifest-hmjson) to declare the CLIs, MCP servers, and instruction files a repository expects, and `hm doctor` reports what is missing.
 
-Agents and scripts can read the same data. `hm mcp-server` starts a read-only, secret-redacted stdio MCP server, and Node.js code can import the scans from `harness-mgr` (see the [API reference](./docs/api.md)).
+Agents and scripts can read the same data. `hm mcp-server` starts a read-only, secret-redacted stdio MCP server (see the [MCP server guide](./docs/mcp-server.md)), and Node.js code can import the scans from `harness-mgr` (see the [API reference](./docs/api.md)).
 
 ## Support tiers
 
@@ -246,6 +246,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 | Guide | Contents |
 |---|---|
 | [CLI Reference](./docs/cli-reference.md) | All subcommands, global flags, `hm launch`, rules and MCP sync, `hm mcp-server`, exit codes, proxy/timeout options, paging, and `man hm` |
+| [MCP Server](./docs/mcp-server.md) | Client setup for Claude Code, Codex, OpenCode, and Cursor, the `hm mcp-server` tool reference, `--allow-write`, and the security model |
 | [Programmatic API & JSON Contracts](./docs/api.md) | ESM imports (`harness-mgr`, `harness-mgr/contracts`), `AbortSignal`/`timeoutMs`, versioned `--json` schemas, and semver stability |
 | [TUI Guide](./docs/tui-guide.md) | Simple vs Full view, tabs, modals, themes, and all keyboard and mouse shortcuts |
 | [Configuration](./docs/configuration.md) | `config.json` keys, the `hm.json` project manifest, environment variables, custom themes, local backups, and security model |

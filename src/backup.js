@@ -975,6 +975,13 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   if (signal?.aborted) {
     return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
   }
+  // Strictly read-only callers (the MCP `hm_backup_diff` tool): never migrate a legacy store and
+  // never create `.store.lock`. A concurrent prune can then surface as a per-file diff error.
+  if (opts.lockless === true) {
+    const readDirs = validateBackupStoreDirs(storeDir, { create: false });
+    if (!readDirs.ok) return readDirs;
+    return await fn(readDirs);
+  }
   const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
   if (!migGuard.ok) return migGuard;
   const create = Boolean(opts.create);
@@ -4340,6 +4347,7 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,
+      lockless: opts.lockless === true,
       signal,
     }
   );

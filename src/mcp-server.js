@@ -1,5 +1,6 @@
-// Zero-dependency local JSON-RPC 2.0 / MCP stdio server (Issue #285).
-// Strictly read-only, secret-redacted diagnostic tools; protocol frames ONLY on stdout.
+// Zero-dependency local JSON-RPC 2.0 / MCP stdio server (Issues #285, #405).
+// Read-only, secret-redacted diagnostic tools by default; two write tools exist only with
+// `allowWrite` (`hm mcp-server --allow-write`). Protocol frames ONLY on stdout.
 // Zero runtime dependencies; Node.js >= 20 ESM.
 
 import fs from 'node:fs';
@@ -9,6 +10,12 @@ import { Worker } from 'node:worker_threads';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfigReadOnly as loadConfigReadOnlyDefault } from './config.js';
 import { getItemFixTier } from './doctor-fixers.js';
+import {
+  MCP_EXTRA_READ_TOOL_DEFINITIONS,
+  MCP_WRITE_TOOL_DEFINITIONS,
+  MCP_WRITE_TOOL_NAMES,
+  createExtendedToolHandlers,
+} from './mcp-server-tools.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -33,6 +40,8 @@ export const JSON_RPC_ERRORS = Object.freeze({
   INVALID_PARAMS: -32602,
   INTERNAL_ERROR: -32603,
   SERVER_BUSY: -32000,
+  // A write tool was called on a server started without `--allow-write`.
+  WRITE_DISABLED: -32010,
   REQUEST_CANCELLED: -32800,
 });
 
@@ -123,6 +132,9 @@ const MODULE_URLS = Object.freeze({
   registry: new URL('./registry.js', import.meta.url),
   processes: new URL('./processes.js', import.meta.url),
   backup: new URL('./backup.js', import.meta.url),
+  wsl: new URL('./wsl.js', import.meta.url),
+  doctor: new URL('./doctor.js', import.meta.url),
+  doctorFixers: new URL('./doctor-fixers.js', import.meta.url),
 });
 
 /** @type {Map<string, Promise<any>>} */
@@ -539,7 +551,10 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
       openWorldHint: false,
     }),
   }),
+  ...MCP_EXTRA_READ_TOOL_DEFINITIONS,
 ]);
+
+export { MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES };
 
 /**
  * Project Doctor diagnostics to explicit safe JSON fields (matching `hm doctor --json`).
@@ -1197,6 +1212,8 @@ export function runProjectAuditInWorker(auditOpts, signal) {
  *   loadConfig?: () => Record<string, any>,
  *   getCwd?: () => string,
  *   runProjectDoctorAudit?: (opts: Record<string, any>) => Promise<any>,
+ *   isWin?: boolean,
+ *   resolveWslExe?: () => string | null,
  * }} [deps] Test seams; production callers pass nothing.
  * @returns {Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>}
  */
@@ -1271,7 +1288,107 @@ export function createDefaultToolHandlers(deps = {}) {
     return Array.isArray(found) ? found : [];
   };
 
+  /**
+   * Host Doctor diagnostics from side-effect-free scans (cached-only versions, no cache writes).
+   *
+   * @param {string} targetCwd A validated local directory.
+   * @param {boolean} includeDesktop
+   * @param {AbortSignal | null | undefined} signal
+   * @returns {Promise<any>} Raw `runDoctorDiagnostics` payload.
+   */
+  const collectHostDiagnostics = async (targetCwd, includeDesktop, signal) => {
+    const cfg = loadConfigReadOnly();
+    const [scannerMod, desktopMod, ecosystemMod, doctorWorkerMod] = await Promise.all([
+      loadSiblingModule('scanner'),
+      includeDesktop ? loadSiblingModule('desktop') : Promise.resolve(null),
+      loadSiblingModule('ecosystem'),
+      loadSiblingModule('doctorWorker'),
+    ]);
+    const registry = await loadReadOnlyRegistry(cfg);
+
+    const [hostRes, desktopInfo, ecosystem] = await Promise.all([
+      scannerMod.scanHostHarnesses({ config: cfg, useCachedInstalledOnly: true, skipCacheWrite: true, signal }),
+      includeDesktop && desktopMod ? desktopMod.scanDesktopApps({ signal, noExec: true }) : Promise.resolve(null),
+      ecosystemMod.scanEcosystemAsync({ cwd: targetCwd, registry, skipCacheWrite: true, signal }),
+    ]);
+
+    const throwIfCancelled = () => {
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
+      }
+    };
+    throwIfCancelled();
+    // Worker-backed so a slow host audit never blocks the protocol event loop (cancellation,
+    // ping, and other requests keep flowing); resolves `null` when aborted.
+    const diagnostics = await doctorWorkerMod.runDoctorDiagnosticsAsync({
+      harnesses: hostRes?.harnesses || [],
+      artifacts: scanArtifactsReadOnly(scannerMod, cfg),
+      ecosystem,
+      desktopInfo,
+      detectDesktopApps: includeDesktop,
+      cwd: targetCwd,
+      signal,
+    });
+    throwIfCancelled();
+    if (!diagnostics) {
+      throw new Error('Host doctor diagnostics did not complete.');
+    }
+    return diagnostics;
+  };
+
+  /** @param {string} dir */
+  const isRealDir = (dir) => {
+    try {
+      const st = fs.lstatSync(dir);
+      return !st.isSymbolicLink() && st.isDirectory();
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Pending legacy migration: with no explicit store override and no canonical store on disk,
+   * the pre-rename `harness-manager/backups` store is read in place (never migrated here).
+   *
+   * @param {string | null | undefined} storeDir The store the backup module resolved.
+   * @returns {Promise<string | null>} The legacy store directory, or `null` to use `storeDir`.
+   */
+  const findPendingLegacyBackupDir = async (storeDir) => {
+    // An explicit backup OR config directory disables the fallback: `migrateLegacyAppDirs` never
+    // migrates config/backups when `HM_CONFIG_DIR` is set, so nothing is pending there.
+    const hasStoreOverride = ['HM_BACKUP_DIR', 'HM_CONFIG_DIR'].some((name) => Boolean(process.env[name]?.trim()));
+    if (hasStoreOverride || typeof storeDir !== 'string' || isRealDir(storeDir)) return null;
+    const platformMod = await loadSiblingModule('platform');
+    const canonicalStore = path.join(platformMod.getConfigDir(), 'backups');
+    const legacyCfgDir = platformMod.getLegacyConfigDir();
+    const legacyBackups = path.join(legacyCfgDir, 'backups');
+    return path.resolve(storeDir) === path.resolve(canonicalStore) &&
+      path.resolve(legacyBackups) !== path.resolve(canonicalStore) &&
+      isRealDir(legacyCfgDir) &&
+      isRealDir(legacyBackups)
+      ? legacyBackups
+      : null;
+  };
+
+  const extendedHandlers = createExtendedToolHandlers({
+    loadSiblingModule,
+    loadConfigReadOnly,
+    loadReadOnlyRegistry,
+    resolveValidatedLocalCwd,
+    resolveReadOnlyBackupDir: async (backupMod) => findPendingLegacyBackupDir(backupMod.getBackupStoreDir()),
+    runHostDiagnostics: async (args, signal) => {
+      const targetCwd = await resolveValidatedLocalCwd(args.cwd);
+      return { diagnostics: await collectHostDiagnostics(targetCwd, false, signal), targetCwd };
+    },
+    projectHookRecord,
+    stripMcpEndpointPaths,
+    isWin: deps.isWin,
+    resolveWslExe: deps.resolveWslExe,
+  });
+
   return {
+    ...extendedHandlers,
+
     async hm_status(args, { signal }) {
       const cfg = loadConfigReadOnly();
       const includeDesktop = args.includeDesktop === true;
@@ -1360,45 +1477,7 @@ export function createDefaultToolHandlers(deps = {}) {
         };
       }
 
-      const cfg = loadConfigReadOnly();
-      const includeDesktop = args.includeDesktop === true;
-      const [scannerMod, desktopMod, ecosystemMod, doctorWorkerMod] = await Promise.all([
-        loadSiblingModule('scanner'),
-        includeDesktop ? loadSiblingModule('desktop') : Promise.resolve(null),
-        loadSiblingModule('ecosystem'),
-        loadSiblingModule('doctorWorker'),
-      ]);
-      const registry = await loadReadOnlyRegistry(cfg);
-
-      const [hostRes, desktopInfo, ecosystem] = await Promise.all([
-        scannerMod.scanHostHarnesses({ config: cfg, useCachedInstalledOnly: true, skipCacheWrite: true, signal }),
-        includeDesktop && desktopMod ? desktopMod.scanDesktopApps({ signal, noExec: true }) : Promise.resolve(null),
-        ecosystemMod.scanEcosystemAsync({ cwd: targetCwd, registry, skipCacheWrite: true, signal }),
-      ]);
-
-      const throwIfCancelled = () => {
-        if (signal?.aborted) {
-          throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
-        }
-      };
-      throwIfCancelled();
-      // Worker-backed so a slow host audit never blocks the protocol event loop (cancellation,
-      // ping, and other requests keep flowing); resolves `null` when aborted.
-      const diagnostics = await doctorWorkerMod.runDoctorDiagnosticsAsync({
-        harnesses: hostRes?.harnesses || [],
-        artifacts: scanArtifactsReadOnly(scannerMod, cfg),
-        ecosystem,
-        desktopInfo,
-        detectDesktopApps: includeDesktop,
-        cwd: targetCwd,
-        signal,
-      });
-      throwIfCancelled();
-      if (!diagnostics) {
-        throw new Error('Host doctor diagnostics did not complete.');
-      }
-
-      return projectDoctorDiagnostics(diagnostics);
+      return projectDoctorDiagnostics(await collectHostDiagnostics(targetCwd, args.includeDesktop === true, signal));
     },
 
     async hm_ecosystem(args, { signal }) {
@@ -1551,7 +1630,7 @@ export function createDefaultToolHandlers(deps = {}) {
       const cfg = loadConfigReadOnly();
       const catalog = getEffectiveCatalog(cfg.customHarnesses);
       const processesMod = await loadSiblingModule('processes');
-      const procInfo = await processesMod.scanRunningProcesses({ harnesses: catalog, signal });
+      const procInfo = await processesMod.scanRunningProcesses({ harnesses: catalog, signal, noExec: true });
       return {
         available: Boolean(procInfo?.available),
         wslVm: procInfo?.wslVm || { running: false, ramBytes: 0 },
@@ -1566,38 +1645,16 @@ export function createDefaultToolHandlers(deps = {}) {
       if (!res?.ok) {
         throw new Error(res?.error || 'Failed to list backup snapshots.');
       }
-      // Pending legacy migration: with no explicit store override and no canonical store on disk,
-      // list the pre-rename `harness-manager/backups` store read-only instead of reporting `[]`.
+      // Pending legacy migration: list the pre-rename store read-only instead of reporting `[]`.
       let legacyStore = false;
-      const isRealDir = (/** @type {string} */ dir) => {
-        try {
-          const st = fs.lstatSync(dir);
-          return !st.isSymbolicLink() && st.isDirectory();
-        } catch {
-          return false;
+      const legacyBackups = await findPendingLegacyBackupDir(res.storeDir);
+      if (legacyBackups) {
+        const legacyRes = await backupMod.listBackupSnapshotsAsync({ signal, backupDir: legacyBackups });
+        if (!legacyRes?.ok) {
+          throw new Error(legacyRes?.error || 'Failed to list legacy backup snapshots.');
         }
-      };
-      // An explicit backup OR config directory disables the fallback: `migrateLegacyAppDirs` never
-      // migrates config/backups when `HM_CONFIG_DIR` is set, so nothing is pending there.
-      const hasStoreOverride = ['HM_BACKUP_DIR', 'HM_CONFIG_DIR'].some((name) => Boolean(process.env[name]?.trim()));
-      if (!hasStoreOverride && typeof res.storeDir === 'string' && !isRealDir(res.storeDir)) {
-        const platformMod = await loadSiblingModule('platform');
-        const canonicalStore = path.join(platformMod.getConfigDir(), 'backups');
-        const legacyCfgDir = platformMod.getLegacyConfigDir();
-        const legacyBackups = path.join(legacyCfgDir, 'backups');
-        if (
-          path.resolve(res.storeDir) === path.resolve(canonicalStore) &&
-          path.resolve(legacyBackups) !== path.resolve(canonicalStore) &&
-          isRealDir(legacyCfgDir) &&
-          isRealDir(legacyBackups)
-        ) {
-          const legacyRes = await backupMod.listBackupSnapshotsAsync({ signal, backupDir: legacyBackups });
-          if (!legacyRes?.ok) {
-            throw new Error(legacyRes?.error || 'Failed to list legacy backup snapshots.');
-          }
-          res = legacyRes;
-          legacyStore = true;
-        }
+        res = legacyRes;
+        legacyStore = true;
       }
       const allSnapshots = Array.isArray(res.snapshots) ? res.snapshots : [];
       const snapshots = typeof args.limit === 'number' ? allSnapshots.slice(0, args.limit) : allSnapshots;
@@ -1933,10 +1990,12 @@ export function createJsonRpcMessageParser(options) {
 }
 
 /**
- * Create a JSON-RPC 2.0 / MCP protocol handler instance with strictly read-only tools.
+ * Create a JSON-RPC 2.0 / MCP protocol handler instance. Every tool is read-only unless
+ * `allowWrite` is exactly `true`: only then are the write tools registered and advertised.
  *
  * @param {{
  *   appVersion?: string,
+ *   allowWrite?: boolean,
  *   homeDir?: string,
  *   toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>,
  *   debugLog?: (event: string, data?: Record<string, any>) => void,
@@ -1954,9 +2013,12 @@ export function createMcpServer(options = {}) {
   const defaultHandlers = createDefaultToolHandlers();
   const customHandlers = isPlainObject(options.toolHandlers) ? options.toolHandlers : {};
 
-  /** @type {Map<string, { def: typeof MCP_TOOL_DEFINITIONS[number], handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any> }>} */
+  /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any> }>} */
   const toolsByName = new Map();
-  for (const def of MCP_TOOL_DEFINITIONS) {
+  const allowWrite = options.allowWrite === true;
+  /** @type {ReadonlyArray<{ name: string, title: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, boolean> }>} */
+  const activeToolDefinitions = allowWrite ? [...MCP_TOOL_DEFINITIONS, ...MCP_WRITE_TOOL_DEFINITIONS] : MCP_TOOL_DEFINITIONS;
+  for (const def of activeToolDefinitions) {
     const override = Object.prototype.hasOwnProperty.call(customHandlers, def.name) ? customHandlers[def.name] : null;
     const handler = typeof override === 'function' ? override : defaultHandlers[def.name];
     toolsByName.set(def.name, { def, handler });
@@ -2169,8 +2231,9 @@ export function createMcpServer(options = {}) {
           name: 'harness-mgr',
           version: appVersion,
         },
-        instructions:
-          'Strictly read-only, secret-redacted local diagnostic MCP server for harness-mgr (hm).',
+        instructions: allowWrite
+          ? 'Secret-redacted local diagnostic MCP server for harness-mgr (hm). Write mode is on: hm_backup_create and hm_doctor_fix (Tier 1 safe-auto fixes after a mandatory backup) change local files; every other tool is read-only.'
+          : 'Strictly read-only, secret-redacted local diagnostic MCP server for harness-mgr (hm).',
       });
     }
 
@@ -2191,7 +2254,7 @@ export function createMcpServer(options = {}) {
         return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, 'Invalid params: cursor must be a string');
       }
       return makeResult(id, {
-        tools: MCP_TOOL_DEFINITIONS.map((t) => ({
+        tools: activeToolDefinitions.map((t) => ({
           name: t.name,
           title: t.title,
           description: t.description,
@@ -2210,6 +2273,14 @@ export function createMcpServer(options = {}) {
       }
       const toolName = params.name.trim();
       const entry = toolsByName.get(toolName);
+      if (!entry && MCP_WRITE_TOOL_NAMES.includes(toolName)) {
+        debugLog('mcp:tool:write-disabled', { tool: toolName });
+        return makeError(
+          id,
+          JSON_RPC_ERRORS.WRITE_DISABLED,
+          `Tool "${toolName}" changes local files and is disabled: this server is read-only. Restart it as \`hm mcp-server --allow-write\` to enable write tools.`
+        );
+      }
       if (!entry) {
         return makeError(id, JSON_RPC_ERRORS.INVALID_PARAMS, `Unknown tool: ${toolName}`);
       }
@@ -2289,7 +2360,8 @@ export function createMcpServer(options = {}) {
   return {
     handleMessage,
     isInitialized: () => initialized,
-    getTools: () => MCP_TOOL_DEFINITIONS,
+    getTools: () => activeToolDefinitions,
+    isWriteEnabled: () => allowWrite,
     /** @param {unknown} id */
     isInflight: (id) =>
       (typeof id === 'string' || typeof id === 'number') && (inflightById.has(id) || pendingBatchById.has(id)),
@@ -2316,6 +2388,7 @@ export function createMcpServer(options = {}) {
  *   framing?: 'auto' | 'newline' | 'content-length',
  *   maxMessageBytes?: number,
  *   appVersion?: string,
+ *   allowWrite?: boolean,
  *   homeDir?: string,
  *   toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>,
  *   debugLog?: (event: string, data?: Record<string, any>) => void,
@@ -2343,6 +2416,7 @@ export function runStdioMcpServer(options = {}) {
   let onRequestStart = () => {};
   const server = createMcpServer({
     appVersion: options.appVersion,
+    allowWrite: options.allowWrite === true,
     homeDir: options.homeDir,
     toolHandlers: options.toolHandlers,
     debugLog,
