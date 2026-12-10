@@ -166,10 +166,11 @@ function captureWarning(skipped, retentionWarning, codexHome = null) {
   return parts.length > 0 ? { warning: parts.join('; ') } : {};
 }
 
-async function hashFile(p, chunk) {
+/** `isLink` is the scan's `lstat` verdict: a link is never opened, even if `readlink` fails on it. */
+async function hashFile(p, chunk, isLink) {
   let handle;
   try {
-    if (fs.lstatSync(p).isSymbolicLink()) return `link:${fs.readlinkSync(p)}`;
+    if (isLink) return `link:${fs.readlinkSync(p)}`;
     handle = await fs.promises.open(
       p,
       fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)
@@ -242,7 +243,7 @@ async function scanWatched(opts, state) {
       hash = `stat:${sig[1]}:${sig[2]}:${sig[3]}`; // not read, but a change is still noticed
     } else {
       const reusable = prev && sameStat([file, ...prev], sig) && !/^(skip:cap$|stat:)/.test(prev[3]);
-      hash = reusable ? prev[3] : await hashFile(file, chunk);
+      hash = reusable ? prev[3] : await hashFile(file, chunk, stat?.isSymbolicLink() === true);
       const refusedLink = hash.startsWith('link:') && !isCapturableLink(file, hash.slice(5), opts);
       // Never stored, so retargeting it is nothing to back up.
       if (refusedLink) hash = 'skip:link';

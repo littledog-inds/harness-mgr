@@ -146,12 +146,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `runAutoBackup` | [src/auto-backup.js#L286](../src/auto-backup.js#L286) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
+| `runAutoBackup` | [src/auto-backup.js#L287](../src/auto-backup.js#L287) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
 | `isProtectedBackupAuthPath` | [src/backup.js#L338](../src/backup.js#L338) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `createBackupSnapshot` | [src/backup.js#L3413](../src/backup.js#L3413) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `restoreBackupSnapshot` | [src/backup.js#L4879](../src/backup.js#L4879) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
-| `deleteBackupSnapshot` | [src/backup.js#L5280](../src/backup.js#L5280) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | [src/backup.js#L5428](../src/backup.js#L5428) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `createBackupSnapshot` | [src/backup.js#L3429](../src/backup.js#L3429) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4895](../src/backup.js#L4895) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `deleteBackupSnapshot` | [src/backup.js#L5296](../src/backup.js#L5296) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5444](../src/backup.js#L5444) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
 | `cmdBackup` | [src/cli/backup.js#L114](../src/cli/backup.js#L114) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
@@ -165,7 +165,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L430](../src/activity-log.js#L430) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L497](../src/activity-log.js#L497) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L550](../src/activity-log.js#L550) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `restoreBackupSnapshot` | [src/backup.js#L4879](../src/backup.js#L4879) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `restoreBackupSnapshot` | [src/backup.js#L4895](../src/backup.js#L4895) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L38](../src/cli/bug-report.js#L38) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L114](../src/cli/config.js#L114) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L132](../src/cli/config.js#L132) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |

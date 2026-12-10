@@ -1579,11 +1579,27 @@ function walkDirectoryBounded(rootDir, { maxDepth = MAX_DIR_WALK_DEPTH, maxEntri
  */
 export function createLocalAncestryCheck() {
   const cache = new Map();
-  return (p) => {
-    const dir = path.dirname(path.resolve(p));
-    if (!cache.has(dir)) cache.set(dir, resolveLocalPathSafe(dir, { rejectProtectedAuth: false }).reason !== 'remote-unc');
-    return cache.get(dir);
+  // One `lstat` per directory: only links need the full walk, and this runs on every signature check.
+  const isLocalDir = (dir) => {
+    let local = cache.get(dir);
+    if (local === undefined) {
+      const parent = path.dirname(dir);
+      local = parent === dir || isLocalDir(parent);
+      if (local && parent !== dir) {
+        try {
+          if (fs.lstatSync(dir).isSymbolicLink()) {
+            local = resolveLocalPathSafe(dir, { rejectProtectedAuth: false }).reason !== 'remote-unc';
+          } else if (process.platform === 'win32') {
+            // A mapped drive shows an ordinary directory whose real path is a share.
+            local = !isRemoteOrWslUncPath(fs.realpathSync.native(dir));
+          }
+        } catch {} // missing: nothing to follow
+      }
+      cache.set(dir, local);
+    }
+    return local;
   };
+  return (p) => isLocalDir(path.dirname(path.resolve(p)));
 }
 
 /** An overriding `CODEX_HOME` (or `opts.codexHome`), unless it is, or links to, a network share. */

@@ -478,7 +478,8 @@ export async function runTui(opts = {}) {
   } = {
     ...DEFAULT_TUI_SERVICES,
     // Injected config I/O must never snapshot (or prune) the process user's real store.
-    ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null } : {}),
+    // Nothing to preload then, so keys must not wait for the import.
+    ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
     ...rawServices,
   };
   const runEcosystemScan =
