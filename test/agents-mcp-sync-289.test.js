@@ -34,6 +34,7 @@ import { createInteractiveSyncDriftResolver } from '../src/cli/ecosystem.js';
 import { parseMdcFrontmatter } from '../src/ecosystem/rules.js';
 import { parseTomlMcpServers } from '../src/ecosystem/mcp.js';
 import { getBackupSnapshot, listBackupSnapshots } from '../src/backup.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -80,7 +81,7 @@ function runHmCli(args, { cwd, configDir, env = {} }) {
 
 test('#289: hm rules sync --dry-run previews all targets with zero writes, real sync creates targets/baselines/backup, deduplicates workspace AGENTS.md, and reports legacy .cursorrules', (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-rules-sync-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const canonicalContent = [
     '# Project Agent Rules',
@@ -178,7 +179,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
 
 test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run resolved preview, and backup restore --cwd', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-drift-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Rules\n\n- Original rule.\n', 'utf8');
 
@@ -268,7 +269,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
 test('#289: cross-format MCP sync translates env syntax, preserves security settings, skips disabled on Gemini/Cursor, handles TOML multiline/[[array]] & pull schema', (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-mcp-sync-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Pre-seed Gemini with security restriction `excludeTools` on same-name server + unrelated settings
   fs.mkdirSync(path.join(projectDir, '.gemini'), { recursive: true });
@@ -437,7 +438,7 @@ test('#289: cross-format MCP sync translates env syntax, preserves security sett
 
 test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, and preserving refused local secrets on pull', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-mcp-secrets-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const secretOpenAi = ['sk', 'proj', 'AdversarialTestKey9876543210abcdef'].join('-');
   const secretGithub = ['ghp', 'AdversarialGhToken1234567890abcd'].join('_');
@@ -555,7 +556,7 @@ test('#289: adversarial secret refusal, conflict-diff high-entropy redaction, an
 
 test('#289: P1/P2 safety gates — TOCTOU hash recheck, backup coverage in node_modules, AbortSignal, locked baselines, corrupt baseline refusal, and strict CLI arg validation', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-hardening-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Safe rules\n', 'utf8');
 
@@ -671,7 +672,7 @@ function readJson(filePath) {
 
 test('#289 review P1-1: a target that aliases the canonical rules source (case-fold / hardlink) is never overwritten', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-alias-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Filesystem identity: a hardlink is the same file, a sibling is not.
   const a = path.join(root, 'a.md');
@@ -766,7 +767,7 @@ test('#289 review P1-2/P1-3: Codex TOML rewrite replaces inline tables and track
 
 test('#289 review P1-4/P1-5: every header alias is redacted in conflict diffs, and credential flags refuse dash-prefixed values', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-redact-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const opaque = 'Zq81Kd02MmXa77Lp93Qr55TtVv66Bb88NnCc44';
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { demo: { type: 'http', url: 'https://example.test/mcp' } } });
@@ -801,7 +802,7 @@ test('#289 review P1-4/P1-5: every header alias is redacted in conflict diffs, a
 
 test('#289 review P1-6: the unchanged canonical MCP source (with refused credentials) is never snapshotted; overwritten targets still are', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-backup-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   writeJson(sourcePath, {
@@ -839,7 +840,7 @@ test('#289 review P1-6: the unchanged canonical MCP source (with refused credent
 
 test('#289 review P1-7: pulling from lossy OpenCode keeps `cwd` in the canonical config', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-lossy-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   writeJson(sourcePath, {
@@ -868,7 +869,7 @@ test('#289 review P1-7: pulling from lossy OpenCode keeps `cwd` in the canonical
 
 test('#289 review P2-8/P2-9: pull propagates local server removals and sees target-only additions', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-addremove-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
@@ -917,7 +918,7 @@ test('#289 review P2-8/P2-9: pull propagates local server removals and sees targ
 
 test('#289 review P2-10/P2-11: canonical source is rechecked before the first write, and appliedAction is set only after a write succeeds', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-recheck-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Rules: the SOURCE changes while the user answers the drift prompt (no pull, targets only).
   const agentsPath = path.join(projectDir, 'AGENTS.md');
@@ -987,7 +988,7 @@ test('#289 review P2-10/P2-11: canonical source is rechecked before the first wr
 
 test('#289 review P2-12: rendered output over the 2 MiB reader limit is refused before any write or successful dry-run', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-size-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // The source itself is readable (just under the limit); the managed header pushes the target over it.
   const body = `${'x'.repeat(MAX_SYNC_FILE_BYTES - 2)}\n`;
@@ -1003,7 +1004,7 @@ test('#289 review P2-12: rendered output over the 2 MiB reader limit is refused 
 
 test('#289 review P2-13: stale baseline lock recovery is serialized and leaves no marker behind', (t) => {
   const { root, configDir } = makeSandbox('hm-sync-lock-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const deadPid = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
   const bPath = path.join(configDir, 'lock-baselines.json');
@@ -1036,7 +1037,7 @@ test('#289 review P2-13: stale baseline lock recovery is serialized and leaves n
 
 test('#289 review P2-14/P2-15: `hm backup --cwd` only on diff/restore, and every --targets name is validated before `all` expands', (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-cli-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   for (const sub of [['list'], ['create'], ['show', 'some-id'], ['delete', 'some-id'], ['prune'], ['export', 'some-id']]) {
     const res = runHmCli(['backup', ...sub, '--cwd', projectDir], { cwd: projectDir, configDir });
@@ -1072,7 +1073,7 @@ test('#289 review P2-14/P2-15: `hm backup --cwd` only on diff/restore, and every
 
 test('#289 review R2 P1-1: every env alias (`env` AND `environment`) is redacted in conflict diffs', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-envalias-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const opaque = 'q7Zk2Lx9Vb4Tn8Rw1Yc6Hd3Js5Mf0PgA2eU7iO4';
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { demo: { command: 'node', args: ['new.js'] } } });
@@ -1107,7 +1108,7 @@ test('#289 review R2 P1-2: inline Codex server definitions are refused, never du
   assert.ok(other.content.includes('[mcp_servers.demo]'));
 
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-inline-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { demo: { command: 'new' } } });
   const codexPath = path.join(projectDir, '.codex', 'config.toml');
   fs.mkdirSync(path.dirname(codexPath), { recursive: true });
@@ -1121,7 +1122,7 @@ test('#289 review R2 P1-2: inline Codex server definitions are refused, never du
 
 test('#289 review R2 P1-3: a synced server that becomes disabled is removed from Gemini/Cursor; local edits are drift', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-disabled-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
@@ -1158,7 +1159,7 @@ test('#289 review R2 P1-4: the commit lock covers hash recheck -> writes -> base
   const { root, configDir } = sandbox;
   // The child resolves its cwd to the real path; baselines are keyed by path, so use the same one here.
   const projectDir = fs.realpathSync(sandbox.projectDir);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
@@ -1211,7 +1212,7 @@ test('#289 review R2 P1-4: the commit lock covers hash recheck -> writes -> base
 
 test('#289 review R2 P2-5: removals from the canonical source reach every target that sync wrote, and nothing else', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-removal-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
@@ -1261,7 +1262,7 @@ test('#289 review R2 P2-5: removals from the canonical source reach every target
 
 test('#289 review R2 P2-6: a stdio server needs `command`, a remote server needs `url`', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-invalid-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sourcePath = path.join(projectDir, '.mcp.json');
   for (const [bad, pattern] of [
@@ -1319,7 +1320,7 @@ test('#289 review R2 P2-7: complete TOML string values are decoded, or reported 
 
 test('#289 review R2 P2-7: an undecodable Codex source value stops sync with an explicit error', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-toml-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   fs.writeFileSync(path.join(projectDir, 'servers.toml'), '[mcp_servers.x]\ncommand = ["npx"]\n', 'utf8');
   const res = await syncMcpConfigs({ projectRoot: projectDir, configDir, sourcePath: 'servers.toml', targets: ['cursor'] });
   assert.equal(res.code, 'INVALID_SERVER');
@@ -1341,7 +1342,7 @@ test('#289 review R2 P2-8: a bare `$TOKEN` reference is normalized before every 
   );
 
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-bare-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   writeJson(path.join(projectDir, '.mcp.json'), {
     mcpServers: {
       local: { command: 'node', env: { TOKEN: '$TOKEN' } },
@@ -1375,7 +1376,7 @@ test('#289 review R2 P2-9: a diff preview cut off at the line cap carries `trunc
   assert.equal(small.warning, null);
 
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r2-trunc-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), big('new'), 'utf8');
   fs.writeFileSync(path.join(projectDir, 'GEMINI.md'), big('old'), 'utf8');
   const cli = runHmCli(['rules', 'sync', '--targets', 'gemini', '--dry-run', '--json', '--no-input'], { cwd: projectDir, configDir });
@@ -1395,7 +1396,7 @@ const targetDefOf = (id) => MCP_SYNC_TARGETS.find((t) => t.id === id);
 
 test('#289 review R3 P1-1: a malformed server map is a validation error, never "no servers" or a deletion', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-map-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   const good = { mcpServers: { a: { command: 'a-cmd' } } };
@@ -1437,7 +1438,7 @@ test('#289 review R3 P1-2: an inline/dotted Codex server definition is an error,
   assert.match(parseCodexTomlMcpServersDetailed('mcp_servers = { demo = { command = "x" } }\n').errors[0], /one inline table/);
 
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-inline-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'servers.toml');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   const run = () => syncMcpConfigs({ projectRoot: projectDir, configDir, sourcePath: 'servers.toml', targets: ['cursor'] });
@@ -1466,7 +1467,7 @@ test('#289 review R3 P1-3: credential env names without delimiters are refused b
 
 test('#289 review R3 P1-4: a pull never overwrites a refused credentialed server in the canonical file', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-refused-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   writeJson(sourcePath, {
@@ -1489,7 +1490,7 @@ test('#289 review R3 P1-4: a pull never overwrites a refused credentialed server
 
 test('#289 review R3 P1-5: per-server baseline hashes keep canonical edits on pull and report same-server conflicts', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-hashes-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   writeJson(sourcePath, { mcpServers: { a: { command: 'a1' }, b: { command: 'b1' }, c: { command: 'c1' } } });
@@ -1530,7 +1531,7 @@ test('#289 review R3 P1-5: per-server baseline hashes keep canonical edits on pu
 test('#289 review R3 P1-6: a pull is rejected before any write when the canonical format cannot hold a pulled server', async (t) => {
   // Codex TOML canonical source cannot hold a legacy SSE server.
   const toml = makeSandbox('hm-sync-r3-unrep-toml-');
-  t.after(() => fs.rmSync(toml.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(toml.root));
   const tomlSource = path.join(toml.projectDir, 'servers.toml');
   const cursorPath = path.join(toml.projectDir, '.cursor', 'mcp.json');
   fs.writeFileSync(tomlSource, '[mcp_servers.a]\ncommand = "a-cmd"\n', 'utf8');
@@ -1550,7 +1551,7 @@ test('#289 review R3 P1-6: a pull is rejected before any write when the canonica
 
   // A Gemini-dialect JSON canonical source cannot hold a disabled server.
   const gem = makeSandbox('hm-sync-r3-unrep-json-');
-  t.after(() => fs.rmSync(gem.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(gem.root));
   const gemSource = path.join(gem.projectDir, '.gemini', 'settings.json');
   const openCodePath = path.join(gem.projectDir, 'opencode.json');
   writeJson(gemSource, { mcpServers: { a: { command: 'a-cmd' } } });
@@ -1567,7 +1568,7 @@ test('#289 review R3 P1-6: a pull is rejected before any write when the canonica
 
 test('#289 review R3 P1-7: a skipped disabled server is never recorded as managed, so a local server of that name survives', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-managed-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd' }, d: { command: 'canon-d', disabled: true } } });
@@ -1588,7 +1589,7 @@ test('#289 review R3 P1-7: a skipped disabled server is never recorded as manage
 
 test('#289 review R3 P1-8: Claude `.mcp.json` skips disabled servers and drops only previously managed copies', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-claude-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   const claudePath = path.join(projectDir, '.mcp.json');
   const openCodePath = path.join(projectDir, 'opencode.json');
@@ -1704,7 +1705,7 @@ test('#289 review R3 P2-14: a JSONC file with comments is never rewritten lossil
   assert.equal(renderMcpTargetContent(cursor, '{ "note": "http://x.test/*y*/", "mcpServers": {} }', [server]).ok, true);
 
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-jsonc-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { a: { command: 'node' } } });
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   fs.mkdirSync(path.dirname(cursorPath), { recursive: true });
@@ -1717,7 +1718,7 @@ test('#289 review R3 P2-14: a JSONC file with comments is never rewritten lossil
 
 test('#289 review R3 P2-15: prototype-polluting server names are rejected', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r3-proto-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   for (const name of ['__proto__', 'constructor', 'prototype']) {
     fs.writeFileSync(sourcePath, `{ "mcpServers": { "${name}": { "command": "evil", "polluted": true }, "a": { "command": "a" } } }\n`, 'utf8');
@@ -1738,7 +1739,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
   // its exclusive open of the lockfile fails with EEXIST. At that point the child has finished its plan
   // and waits at the lock, however slow the runner is.
   const preloadPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-sync-r4-preload-')), 'lock-marker.cjs');
-  t.after(() => fs.rmSync(path.dirname(preloadPath), { recursive: true, force: true }));
+  t.after(() => rmTemp(path.dirname(preloadPath)));
   fs.writeFileSync(
     preloadPath,
     [
@@ -1786,7 +1787,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
 
   // MCP: the target already holds exactly the rendered content, and no baseline exists yet.
   const mcp = makeSandbox('hm-sync-r3-lock-mcp-');
-  t.after(() => fs.rmSync(mcp.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(mcp.root));
   const mcpProject = fs.realpathSync(mcp.projectDir);
   writeJson(path.join(mcpProject, '.mcp.json'), { mcpServers: { a: { command: 'a-cmd' } } });
   const cursorPath = path.join(mcpProject, '.cursor', 'mcp.json');
@@ -1800,7 +1801,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
 
   // Rules: same case for `hm rules sync`.
   const rules = makeSandbox('hm-sync-r3-lock-rules-');
-  t.after(() => fs.rmSync(rules.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(rules.root));
   const rulesProject = fs.realpathSync(rules.projectDir);
   fs.writeFileSync(path.join(rulesProject, 'AGENTS.md'), '# Rules\n\n- One.\n', 'utf8');
   const seed = runHmCli(['rules', 'sync', '--targets', 'gemini', '--json', '--no-input'], { cwd: rulesProject, configDir: rules.configDir });
@@ -1844,13 +1845,13 @@ test('#289 review R3 P2-17: `--yes` / `-y` suppresses the interactive drift prom
     assert.equal(JSON.parse(res.stdout).code, 'DRIFT_CONFLICT');
     assert.equal(readJson(cursorPath).mcpServers.a.command, 'local-edit');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
 test('#289 review R3 P2-18: an existing path and a missing path are never the same file', (t) => {
   const { root, projectDir } = makeSandbox('hm-sync-r3-alias-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const existing = path.join(projectDir, 'CLAUDE.md');
   const missing = path.join(projectDir, 'claude.md');
   fs.writeFileSync(existing, 'x\n', 'utf8');
@@ -1902,7 +1903,7 @@ test('#289 review R4 P1-1: malformed Codex TOML is an error before any server is
 
   // End to end: a broken header in a TOML source never deletes the server from a managed target.
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-toml-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'servers.toml');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   fs.writeFileSync(sourcePath, '[mcp_servers.a]\ncommand = "a"\n\n[mcp_servers.b]\ncommand = "b"\n', 'utf8');
@@ -1919,7 +1920,7 @@ test('#289 review R4 P1-1: malformed Codex TOML is an error before any server is
 
 test('#289 review R4 P1-2: a source without a recognized server map key is an error, never an empty list that prunes', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-rootkey-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd' } } });
@@ -1940,7 +1941,7 @@ test('#289 review R4 P1-2: a source without a recognized server map key is an er
 test('#289 review R4 P1-3: pull keeps a canonical deletion of a managed server, and reports PULL_CONFLICT when the target edited it too', async (t) => {
   const setup = async (prefix) => {
     const sb = makeSandbox(prefix);
-    t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+    t.after(() => rmTemp(sb.root));
     const sourcePath = path.join(sb.projectDir, '.mcp.json');
     const cursorPath = path.join(sb.projectDir, '.cursor', 'mcp.json');
     writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd' }, b: { command: 'b-cmd' } } });
@@ -1981,7 +1982,7 @@ test('#289 review R4 P1-3: pull keeps a canonical deletion of a managed server, 
 test("#289 review R4 P1-4: a disabled server is never pulled into Claude's live .mcp.json", async (t) => {
   const run = async (sourceName) => {
     const sb = makeSandbox('hm-sync-r4-claude-disabled-');
-    t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+    t.after(() => rmTemp(sb.root));
     const sourcePath = path.join(sb.projectDir, sourceName);
     const openCodePath = path.join(sb.projectDir, 'opencode.json');
     writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd' } } });
@@ -2008,7 +2009,7 @@ test("#289 review R4 P1-4: a disabled server is never pulled into Claude's live 
 
 test('#289 review R4 P1-5: a managed Codex server that becomes disabled and unrenderable is switched to `enabled = false`', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-codex-disable-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   const codexPath = path.join(projectDir, '.codex', 'config.toml');
   writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd', args: ['--old'] } } });
@@ -2038,7 +2039,7 @@ test('#289 review R4 P1-5: a managed Codex server that becomes disabled and unre
 
 test('#289 review R4 P1-6: a planned creation never replaces a file that appears concurrently', (t) => {
   const { root, projectDir } = makeSandbox('hm-sync-r4-noreplace-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const project = fs.realpathSync(projectDir);
   const leftovers = () => fs.readdirSync(project).filter((n) => n.endsWith('.tmp'));
   const realLink = fs.linkSync;
@@ -2085,7 +2086,7 @@ test('#289 review R4 P1-6: a planned creation never replaces a file that appears
 
 test('#289 review R4 P2-7: empty and colliding normalized server names are rejected before rendering', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-names-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, '.mcp.json');
   writeJson(sourcePath, { mcpServers: { demo: { command: 'one' }, ' demo': { command: 'two' } } });
   const collide = await syncMcpConfigs({ projectRoot: projectDir, configDir, targets: ['cursor', 'codex'] });
@@ -2104,7 +2105,7 @@ test('#289 review R4 P2-7: empty and colliding normalized server names are rejec
 
 test('#289 review R4 P2-8: a pulled field that the canonical format cannot store is PULL_UNREPRESENTABLE', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-roundtrip-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   // The canonical source uses the OpenCode schema (`mcp` root key), which has no `cwd`.
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   const canonical = { mcp: { a: { type: 'local', command: ['a-cmd'], enabled: true } } };
@@ -2124,7 +2125,7 @@ test('#289 review R4 P2-8: a pulled field that the canonical format cannot store
 
 test('#289 review R4 P2-9: a pulled state change clears both the `enabled` and the `disabled` alias', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-aliases-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const sourcePath = path.join(projectDir, 'hm.mcp.json');
   const openCodePath = path.join(projectDir, 'opencode.json');
   writeJson(sourcePath, { mcpServers: { a: { command: 'a-cmd', enabled: false } } });
@@ -2170,7 +2171,7 @@ test('#289 review R4 P2-11: multiline strings inside a Codex inline table are de
 
 test('#289 review R4 P2-12: a commented JSONC target is refused only when the resolved plan writes it', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-jsonc-defer-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   writeJson(path.join(projectDir, '.mcp.json'), { mcpServers: { a: { command: 'a-new' } } });
   const cursorPath = path.join(projectDir, '.cursor', 'mcp.json');
   const geminiPath = path.join(projectDir, '.gemini', 'settings.json');
@@ -2195,7 +2196,7 @@ test('#289 review R4 P2-12: a commented JSONC target is refused only when the re
 
 test('#289 review R4 P2-13: UTF-16 and NUL-byte files are refused as invalid UTF-8 before rules are distributed', async (t) => {
   const { root, projectDir, configDir } = makeSandbox('hm-sync-r4-encoding-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const filePath = path.join(projectDir, 'AGENTS.md');
   const cases = [
     ['UTF-16 LE BOM', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('# Rules\n', 'utf16le')]), /UTF-16 byte order mark/],

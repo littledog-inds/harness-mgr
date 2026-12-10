@@ -98,7 +98,7 @@ function createSandbox(prefix = 'hm-dotfiles-290-') {
     opts,
     env,
     cleanup() {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmTemp(root);
     },
   };
 }
@@ -2032,6 +2032,7 @@ test('#290 R3 WSL: allowlisted directories (hooks, commands, skills) are probed,
 
 import crypto from 'node:crypto';
 import { PassThrough } from 'node:stream';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Opaque credential fixture with no known token prefix: only the `headers`/`env` key name marks it.
 const OPAQUE_KEY = ['opaque', 'fixture', 'value', '0042'].join('-');

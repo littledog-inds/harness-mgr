@@ -29,6 +29,7 @@ import {
   validatePostUpgradeTarget,
   validatePreflightTarget,
 } from '../scripts/e2e-upgrade-smoke.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +41,7 @@ function makeTempDir(prefix = 'hm-e2e-upg-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

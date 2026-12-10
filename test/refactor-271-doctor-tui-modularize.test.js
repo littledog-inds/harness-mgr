@@ -150,6 +150,8 @@ const EXPECTED_ACTION_KEYS = [
   'focusSelectedMuxPane',
   'peekSelectedMuxPane',
   'launchHarnessItem',
+  'openAboutModal',
+  'runAboutAction',
 ];
 
 const DOCTOR_SUBMODULE_HOME = {

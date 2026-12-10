@@ -89,6 +89,8 @@
     "src/doctor/toolchains.js",
     "src/doctor/yaml.js",
     "src/tui/actions.js",
+    "src/tui/about.js",
+    "src/tui/actions/about.js",
     "src/tui/actions/backup.js",
     "src/tui/actions/cleanup.js",
     "src/tui/actions/doctor-fixes.js",

@@ -27,6 +27,7 @@ import {
   detectInstallMode,
 } from '../src/self-update.js';
 import { GITHUB_REPO as BUG_REPORT_GITHUB_REPO, GITHUB_ISSUES_NEW_URL } from '../src/tui/bug-report.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function withTempDir(prefix, fn) {
   const raw = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -34,7 +35,7 @@ function withTempDir(prefix, fn) {
   try {
     return fn(dir);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   }
 }
 

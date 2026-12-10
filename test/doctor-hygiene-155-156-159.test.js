@@ -20,6 +20,7 @@ import {
   buildDoctorInspectorPanel,
 } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempSandbox(prefix = 'hm-doc-hygiene-') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -41,7 +42,7 @@ function writeFileEnsure(filePath, content) {
 
 test('#155: warns on Claude Code OAuth + ANTHROPIC_API_KEY conflict without leaking secrets', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-155-claude-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const fakeApiKey = ['sk', 'ant', 'SuperSecretConflictKey123456'].join('-');
   const fakeEmail = 'alice-secret-account@example.test';
@@ -91,7 +92,7 @@ test('#155: detects Claude conflict via ecosystem hasAuth or harness authPresent
 
 test('#155: warns on Gemini CLI cached OAuth token file + GEMINI_API_KEY without reading token file', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-155-gemini-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const fakeGeminiKey = ['AIza', 'SyFakeGeminiKeySecret1234567890abcd'].join('');
   const tokenSecret = ['ya29', 'super-secret-oauth-token-canary'].join('.');
@@ -119,7 +120,7 @@ test('#155: warns on Gemini CLI cached OAuth token file + GEMINI_API_KEY without
 
 test('#155: does not emit auth conflict when only OAuth or only API key is present', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-155-noconflict-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(homeDir, '.claude.json'),
@@ -241,7 +242,7 @@ test('#155: ignores override env vars when no matching harness is installed', ()
 
 test('#156: detects MSYS2/Git Bash mangled cmd args[0] (C:/ or C:\\) as error on Windows', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-156-msys-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(homeDir, '.claude.json'),
@@ -360,7 +361,7 @@ test('#156: warns on bare npx and uvx stdio MCP commands on Windows and skips di
 
 test('#156: validateTomlSyntax and validateConfigSyntax give actionable hint for unescaped Windows backslashes', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-156-toml-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1. Unescaped \U and \P in double-quoted value -> invalid with Windows path hint (no secret leakage)
   const badVal = validateTomlSyntax('cwd = "C:\\Users\\alice_canary_99\\project"\n');
@@ -413,7 +414,7 @@ test('#156: validateTomlSyntax and validateConfigSyntax give actionable hint for
 
 test('#159: flags CRLF shebang in Claude Code & Gemini CLI hook scripts, ignores LF scripts and symlinks', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-159-crlf-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const crlfClaudeScript = path.join(homeDir, '.claude', 'hooks', 'guard.sh');
   const lfClaudeScript = path.join(homeDir, '.claude', 'hooks', 'clean.sh');
@@ -505,7 +506,7 @@ test('#159: flags CRLF shebang in Claude Code & Gemini CLI hook scripts, ignores
 
 test('#159: warns when synchronous lifecycle hooks omit timeout or invoke slow uncached npx/uvx', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-159-timeout-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(homeDir, '.claude', 'settings.json'),
@@ -566,7 +567,7 @@ test('#159: warns when synchronous lifecycle hooks omit timeout or invoke slow u
 
 test('#159: respects disableAllHooks precedence across Claude settings layers', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-159-disableall-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(homeDir, '.claude', 'settings.json'),
@@ -587,7 +588,7 @@ test('#159: respects disableAllHooks precedence across Claude settings layers', 
 
 test('#155/#156/#159: redactReportText and buildDoctorReport safely scrub paths and URL secrets', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-report-redact-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const crlfScript = path.join(homeDir, '.claude', 'hooks', 'check.sh');
   writeFileEnsure(crlfScript, '#!/usr/bin/env bash\r\necho hi\r\n');
@@ -646,7 +647,7 @@ test('review #3: runDoctorDiagnostics defaults cwd to active workspace and honor
     try {
       process.chdir(prevCwd);
     } catch {}
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   });
 
   writeFileEnsure(
@@ -721,7 +722,7 @@ test('review #4: validateTomlSyntax accepts line-ending backslash continuations 
 
 test('review #5: inspects array-form OpenCode MCP commands, Codex TOML args, and filters deleted/duplicate Claude projects', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-rev5-mcp-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const deletedProj = path.join(root, 'deleted-project-does-not-exist');
   const liveProj = path.join(root, 'live-project');
@@ -818,7 +819,7 @@ test('review #5: inspects array-form OpenCode MCP commands, Codex TOML args, and
 
 test('review #6: deduplicates hooks per settings file, skips unknown fallback timeout metadata, distinguishes direct vs interpreter CRLF, and avoids "indefinitely" wording', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-rev6-hooks-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const directScript = path.join(cwd, 'scripts', 'direct.sh');
   const interpScript = path.join(cwd, 'scripts', 'interp.sh');
@@ -887,7 +888,7 @@ test('review #6: deduplicates hooks per settings file, skips unknown fallback ti
 
 test('review #7: Gemini auth coexistence reflects security.auth.selectedType accurately', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-rev7-gemini-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(homeDir, '.gemini', 'tokens.json'), '{}');
   writeFileEnsure(
@@ -999,7 +1000,7 @@ test('review #8: TUI Doctor category filters, master panel, and inspector render
 
 test('review #8: CLI hm doctor and hm doctor --json render config warnings, hook hygiene/CRLF, and auth notices', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-rev8-cli-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const crlfScript = path.join(cwd, 'scripts', 'guard.sh');
   writeFileEnsure(crlfScript, '#!/usr/bin/env bash\r\necho ok\r\n');

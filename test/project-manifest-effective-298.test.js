@@ -25,6 +25,7 @@ import {
 import { runDoctorDiagnostics } from '../src/doctor.js';
 import { compareSemver } from '../src/versions.js';
 import { visibleLength } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -204,7 +205,7 @@ test('#298: validateProjectManifest accepts valid hm.json (array & map forms), p
 
 test('#298: discoverProjectManifest walks up to git root, rejects oversized files, and blocks symlink escapes', (t) => {
   const sb = makeSandbox('hm-298-disc-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   makeFakeGitRoot(sb.repoDir);
   const subDir = path.join(sb.repoDir, 'packages', 'web');
@@ -256,7 +257,7 @@ test('#298: discoverProjectManifest walks up to git root, rejects oversized file
 
 test('#298: evaluateProjectManifest, runProjectDoctorAudit, and runDoctorDiagnostics handle manifest checks, repo MCPs, projectPath scoping, and oversized rules', async (t) => {
   const sb = makeSandbox('hm-298-eval-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   makeFakeGitRoot(sb.repoDir);
   writeEnsure(path.join(sb.repoDir, 'AGENTS.md'), '# Agents\nFollow repo rules.\n');
@@ -453,7 +454,7 @@ test('#298: evaluateProjectManifest, runProjectDoctorAudit, and runDoctorDiagnos
 
 test('#298: resolveEffectiveRules classifies winning, additive, conditional, and shadowed accurately across all 6 harnesses and enforces symlink/non-git bounds', (t) => {
   const sb = makeSandbox('hm-298-eff-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   makeFakeGitRoot(sb.repoDir);
   const subDir = path.join(sb.repoDir, 'packages', 'app');
@@ -597,7 +598,7 @@ test('#298: resolveEffectiveRules classifies winning, additive, conditional, and
 
 test('#298: CLI hm rules --effective (--json & human table) and hm doctor --project (--json & text) work end-to-end with strict HOME isolation', (t) => {
   const sb = makeSandbox('hm-298-cli-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   makeFakeGitRoot(sb.repoDir);
   const subDir = path.join(sb.repoDir, 'services', 'api');
@@ -728,7 +729,7 @@ function evalWithMcps(repoDir, cwd, ecosystemMcpServers, extra = {}) {
 
 test('#298 review: project-scoped MCP matching never touches remote/UNC/WSL paths and never accepts sibling packages', (t) => {
   const sb = makeSandbox('hm-298-rev-mcp-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const pkgA = path.join(sb.repoDir, 'packages', 'a');
   const pkgB = path.join(sb.repoDir, 'packages', 'b');
@@ -795,7 +796,7 @@ test('#298 review: project-scoped MCP matching never touches remote/UNC/WSL path
 
 test('#298 review: Doctor findings hash user-supplied IDs in keys and redact manifest-derived display fields', (t) => {
   const sb = makeSandbox('hm-298-rev-redact-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const fakeToken = `ghp_${'A1b2C3d4E5'.repeat(4)}`; // built at runtime; not a real credential
   writeEnsure(
@@ -833,7 +834,7 @@ test('#298 review: Doctor findings hash user-supplied IDs in keys and redact man
 
 test('#298 review: host scans use full MCP match criteria, propagate cancellation, and report failed scans as incomplete', async (t) => {
   const sb = makeSandbox('hm-298-rev-host-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   // Repo `.mcp.json` has `github`, but the manifest needs `github` for the `codex` harness (user config has it).
   writeEnsure(path.join(sb.repoDir, '.mcp.json'), JSON.stringify({ mcpServers: { github: { command: 'node' } } }));
@@ -890,7 +891,7 @@ test('#298 review: host scans use full MCP match criteria, propagate cancellatio
 
 test('#298 review: Codex effective rules honor budget order, max_bytes = 0, rejected overrides, non-git cwd bound, and TOML parsing', (t) => {
   const sb = makeSandbox('hm-298-rev-codex-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const midDir = path.join(sb.repoDir, 'packages');
   const cwdDir = path.join(midDir, 'app');
@@ -1030,7 +1031,7 @@ test('#298 R2: manifest overlap merges required-wins, drive-relative paths are r
   assert.match(drive.errors.join(' '), /repository-relative/);
 
   const sb = makeSandbox();
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const secret = 'ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8';
   writeEnsure(
@@ -1051,7 +1052,7 @@ test('#298 R2: manifest overlap merges required-wins, drive-relative paths are r
 
 test('#298 R2: repo MCP chain collection, known-harness-dir scoping, and TOML multiline headers', (t) => {
   const sb = makeSandbox();
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const mid = path.join(sb.repoDir, 'packages');
   const leaf = path.join(mid, 'a');
@@ -1079,7 +1080,7 @@ test('#298 R2: repo MCP chain collection, known-harness-dir scoping, and TOML mu
 
 test('#298 R2: runProjectDoctorAudit rejects an already-aborted signal at entry', async (t) => {
   const sb = makeSandbox();
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   const ac = new AbortController();
   ac.abort();
   await assert.rejects(() => runProjectDoctorAudit({ cwd: sb.repoDir, signal: ac.signal }), /abort/i);
@@ -1087,7 +1088,7 @@ test('#298 R2: runProjectDoctorAudit rejects an already-aborted signal at entry'
 
 test('#298 R2: effective rules keep symlinks inside their own scope root, follow imports, and parse quoted Codex keys', (t) => {
   const sb = makeSandbox();
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   const codexHome = path.join(sb.homeDir, '.codex');
 
   // 2: non-Git project under includeGlobal: an ancestor chain must not widen containment to unrelated files.
@@ -1168,7 +1169,7 @@ function withEnv(t, vars) {
 
 test('#298 R4: full Doctor redacts a credential-shaped manifest directory in projectManifest path/relPath', (t) => {
   const sb = makeSandbox('hm-298-r4-p1-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const secretDir = path.join(sb.repoDir, R4_SECRET);
   writeEnsure(path.join(secretDir, 'hm.json'), JSON.stringify({ schemaVersion: 1, instructions: ['MISSING.md'] }));
@@ -1183,7 +1184,7 @@ test('#298 R4: full Doctor redacts a credential-shaped manifest directory in pro
 
 test('#298 R5: hm doctor --project text and JSON reports redact a credential-shaped manifest directory', async (t) => {
   const sb = makeSandbox('hm-298-r5-p1-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const secretDir = path.join(sb.repoDir, R4_SECRET);
   writeEnsure(path.join(secretDir, 'hm.json'), JSON.stringify({ schemaVersion: 1, instructions: ['MISSING.md'] }));
@@ -1203,7 +1204,7 @@ test('#298 R5: hm doctor --project text and JSON reports redact a credential-sha
 
 test('#298 R4: .claude/settings*.json disabledMcpjsonServers stops a .mcp.json server from satisfying hm.json', async (t) => {
   const sb = makeSandbox('hm-298-r4-disabled-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const pkg = path.join(sb.repoDir, 'pkg');
   fs.mkdirSync(pkg, { recursive: true });
@@ -1232,7 +1233,7 @@ test('#298 R4: .claude/settings*.json disabledMcpjsonServers stops a .mcp.json s
 
 test('#298 R4: includeHost scans host inventory for unmet project-scoped requirements, then filters by project path', async (t) => {
   const sb = makeSandbox('hm-298-r4-host-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const otherProject = path.join(sb.root, 'other-project');
   fs.mkdirSync(otherProject, { recursive: true });
@@ -1262,7 +1263,7 @@ test('#298 R4: includeHost scans host inventory for unmet project-scoped require
 
 test('#298 R4: GitHub annotations resolve hm.json findings from the real path, never from the redacted display path', async (t) => {
   const sb = makeSandbox('hm-298-r4-gh-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   // The repository lives under HOME, so the display path of every hm.json finding becomes `~/...`.
   withEnv(t, { HOME: sb.homeDir, USERPROFILE: sb.homeDir });
   const proj = path.join(sb.homeDir, 'proj');
@@ -1289,7 +1290,7 @@ test('#298 R4: GitHub annotations resolve hm.json findings from the real path, n
 
 test('#298 R4: project path matching keeps exact leading/trailing filename whitespace on POSIX', { skip: R4_IS_WIN }, (t) => {
   const sb = makeSandbox('hm-298-r4-ws-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   writeEnsure(path.join(sb.repoDir, 'hm.json'), JSON.stringify({ schemaVersion: 1, mcp: [{ name: 'github', scope: 'project' }] }));
   const spaced = `${sb.repoDir} `;
@@ -1316,7 +1317,7 @@ test('#298 R4: project path matching keeps exact leading/trailing filename white
 
 test('#298 R4: an unconditional rule or import promotes a conditionally discovered file and its imports', (t) => {
   const sb = makeSandbox('hm-298-r4-promote-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const rules = path.join(sb.repoDir, '.claude', 'rules');
   const scoped = (body) => `---\npaths:\n  - "src/**"\n---\n${body}`;
@@ -1343,7 +1344,7 @@ test('#298 R4: an unconditional rule or import promotes a conditionally discover
 
 test('#298 R4: an empty child AGENTS.md does not shadow or outrank a non-empty root AGENTS.md for Codex', (t) => {
   const sb = makeSandbox('hm-298-r4-empty-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const child = path.join(sb.repoDir, 'pkg');
   writeEnsure(path.join(sb.repoDir, 'AGENTS.md'), 'root rules\n');
@@ -1365,7 +1366,7 @@ test('#298 R4: an empty child AGENTS.md does not shadow or outrank a non-empty r
 
 test('#298 R4: includeGlobalEffective without homeDir honors CODEX_HOME and XDG_CONFIG_HOME', async (t) => {
   const sb = makeSandbox('hm-298-r4-env-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const codexHome = path.join(sb.root, 'custom-codex');
   const xdg = path.join(sb.root, 'custom-xdg');
@@ -1388,7 +1389,7 @@ test('#298 R4: includeGlobalEffective without homeDir honors CODEX_HOME and XDG_
 
 test('#298 R4: SemVer comparison keeps precision for numeric identifiers above 2^53', (t) => {
   const sb = makeSandbox('hm-298-r4-semver-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const outdated = (minVersion, installedVersion) => {
     writeEnsure(path.join(sb.repoDir, 'hm.json'), JSON.stringify({ schemaVersion: 1, harnesses: { claude: { minVersion } } }));
@@ -1412,7 +1413,7 @@ test('#298 R4: SemVer comparison keeps precision for numeric identifiers above 2
 
 test('#298 R5: a nearer repo MCP definition that disables a server overrides an enabled ancestor definition', async (t) => {
   const sb = makeSandbox('hm-298-r5-layers-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const pkg = path.join(sb.repoDir, 'pkg');
   writeEnsure(path.join(sb.repoDir, '.codex', 'config.toml'), '[mcp_servers.github]\ncommand = "node"\n\n[mcp_servers.docs]\ncommand = "node"\n');

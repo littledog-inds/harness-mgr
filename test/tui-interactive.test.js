@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never read or write real user files.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-tui-interactive-env-'));
@@ -33,7 +34,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -723,7 +724,7 @@ test('runTui: full startup refreshAll, search typing/paste/clear, detail popup, 
     assert.ok(tty.stdout.getOutput().includes('\x1b[?1049l'), 'q exit must leave alt-screen');
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -881,7 +882,7 @@ test('runTui: batch selection (b/B), scoped update confirm + log modal, Discover
     assert.deepEqual(tty.exitCodes, [0]);
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1037,7 +1038,7 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
     }
   }
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  rmTemp(tmpDir);
 });
 
 test('runTui: Welcome modal lifecycle, Action Menu execution across tabs, Dedupe Picker, WSL pill, Doctor batch fixes & modal mouse interactions', async () => {
@@ -1323,7 +1324,7 @@ test('runTui: Welcome modal lifecycle, Action Menu execution across tabs, Dedupe
     }
   }
 
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  rmTemp(tmpDir);
 });
 
 test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyboard, Settings & Command Palette callbacks, and Ecosystem skill/toolbar controls', async () => {
@@ -1636,7 +1637,7 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     assert.deepEqual(tty.exitCodes, [0]);
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1965,7 +1966,7 @@ test('runTui: deep modal coverage (Release Notes, Dedupe Picker + confirm, Docto
     assert.equal(ctl.state.effectiveUi.viewMode, viewAfterExit, 'Keypresses after exit must be ignored');
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -2199,6 +2200,6 @@ test('runTui: global nav/scroll shortcuts, Discover & WSL action menus, Doctor m
     assert.equal(ctl.state.effectiveUi.viewMode, viewAfterExit, 'Keypresses after exit must be ignored');
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });

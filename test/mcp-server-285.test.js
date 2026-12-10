@@ -30,6 +30,7 @@ import {
   loadBundledRegistry,
 } from '../src/registry.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -795,7 +796,7 @@ test('#285: hm mcp-server CLI end-to-end stdio handshake, tools/call, dual frami
     // Strictly read-only: HM_CONFIG_DIR must NOT have been created or written to
     assert.equal(fs.existsSync(cfgDir), false, 'hm mcp-server must not create or mutate HM_CONFIG_DIR');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -925,7 +926,7 @@ test('#285 review P1: getActiveRegistry({ readOnly }) serves a legacy-keyed cach
     getActiveRegistry({ registryUrl: DEFAULT_REGISTRY_URL, cacheDir: tmpDir });
     assert.equal(fs.existsSync(currentFile), true, 'default (CLI) read still re-keys the legacy cache');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1000,7 +1001,7 @@ test('#285 review P1: hm_status/hm_doctor/hm_discover never execute PATH binarie
     const cacheFiles = fs.readdirSync(xdgCache, { recursive: true }).map(String);
     assert.deepEqual(cacheFiles, [], `cache dir must stay empty, found: ${cacheFiles.join(', ')}`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1227,7 +1228,7 @@ test('#285 review P2: SIGTERM with stdin held open exits promptly (e2e)', { skip
       }
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1579,7 +1580,7 @@ test('#285 R2 P2: hm_backups_list reads the legacy store read-only when the cano
     assert.equal(payload2.legacyStore, false);
     assert.equal(payload2.totalSnapshots, 0);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1811,7 +1812,7 @@ test('#285 R3 P2: workspace cwd keeps significant whitespace on POSIX; blank cwd
     await viaDefault.handlers.hm_ecosystem({}, { signal: null });
     assert.equal(viaDefault.calls.scanEcosystemAsync[0].cwd, spaced);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1953,7 +1954,7 @@ test('#285 R4 P2: implicit workspace scans are disabled when the server cwd is r
     ];
     assert.deepEqual(found.filter((it) => /workspace/i.test(String(it.scope || ''))), []);
   } finally {
-    fs.rmSync(fakeHome, { recursive: true, force: true });
+    rmTemp(fakeHome);
   }
 });
 
@@ -2061,7 +2062,7 @@ test('#285 R4 P2: hm_doctor({ project: true }) passes its signal to the audit an
     const leak = await checkGitignoreLeaksAsync(repo, { signal: aborted.signal });
     assert.equal(leak.usedFallback, true, 'aborted Git subprocesses do not report a Git-backed result');
   } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
+    rmTemp(repo);
   }
 });
 
@@ -2257,7 +2258,7 @@ test('#285 R5 P2: an unread stdout pipe cannot keep `hm mcp-server` alive after 
       if (mode === 'sigterm') assert.equal(outcome.code, 143);
     } finally {
       child?.kill('SIGKILL');
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     }
   }
 });
@@ -2287,7 +2288,7 @@ test('#285 R5 P2: the project audit runs in a worker, returns its result, and re
     assert.equal(viaTool.mode, 'project');
     assert.deepEqual(viaTool.summary, audit.summary);
   } finally {
-    fs.rmSync(proj, { recursive: true, force: true });
+    rmTemp(proj);
   }
 });
 
@@ -2318,7 +2319,7 @@ test('#285 R5 P2: aborting the audit stops a Git subprocess that already started
       assert.throws(() => process.kill(pid, 0), /ESRCH/, `git substitute ${pid} is gone`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2334,7 +2335,7 @@ test('#285 R5 P2: host doctor checks receive the exact validated cwd (significan
     const doctorSrc = readDoctorSources();
     assert.equal(/\bcwd\.trim\(\)\s*\?\s*(?:opts\.)?cwd\.trim\(\)/.test(doctorSrc), false, 'doctor checks do not trim a validated cwd');
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmTemp(base);
   }
 });
 
@@ -2401,7 +2402,7 @@ test('#285 R6 P2: a cancelled audit keeps its promise pending until the worker i
     const err = await running;
     assert.match(err.message, /Cancelled by client/);
   } finally {
-    fs.rmSync(proj, { recursive: true, force: true });
+    rmTemp(proj);
   }
 });
 
@@ -2430,7 +2431,7 @@ test('#285 R6 P2: the rules budget scan and the utility scan honour the validate
     const text = JSON.stringify(await runProjectDoctorAudit({ cwd: spaced, format: 'json' }));
     assert.equal(text.includes('AGENTS.md'), false, 'no finding from the sibling directory without the trailing space');
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmTemp(base);
   }
 });
 
@@ -2487,7 +2488,7 @@ test('#285 R6 P3: an explicit HM_CONFIG_DIR disables the legacy backup-store fal
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2519,7 +2520,7 @@ test('#285 R7 P1: URL-valued plugin names keep only their origin; Git is never r
   } finally {
     process.chdir(savedCwd);
     fs.rmSync(localGit, { force: true });
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2575,7 +2576,7 @@ console.log('ITEMS', Array.isArray(audit.items));`;
     const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 30000 });
     assert.match(res.stdout, /ITEMS true/, res.stderr);
   } finally {
-    fs.rmSync(proj, { recursive: true, force: true });
+    rmTemp(proj);
   }
 });
 

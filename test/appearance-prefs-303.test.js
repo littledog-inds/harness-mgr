@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate process-level home/config/cache BEFORE importing app modules so live TUI tests
 // never touch or migrate the developer's real user directories.
@@ -41,7 +42,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -169,7 +170,7 @@ function createCliSandbox(prefix = 'hm-303-') {
       return merged;
     },
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -349,7 +350,7 @@ test('#303 config: DEFAULT_CONFIG, loadConfig normalization, strict boolean vali
     assert.equal(resetRes.config.noColor, false);
     assert.equal(resetRes.config.oscProgress, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

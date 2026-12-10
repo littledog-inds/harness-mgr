@@ -19,6 +19,7 @@ import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.
 import { writeVersionCache } from '../src/versions.js';
 import { cmdWsl } from '../src/cli/status.js';
 import { parseCliArgs, createCliContext } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -198,7 +199,7 @@ function createSandbox(prefix = 'hm-api-275-') {
     offlineStubUrl,
     env,
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -1255,23 +1256,30 @@ test('#275 R3: a cancel that arrives after the final write returns the committed
     assert.equal(fs.readFileSync(targetFile, 'utf8'), originalText);
 
     // A timeout that fires in the same window also keeps the committed result.
+    // Give slow CI filesystems (Windows Defender / NTFS) headroom to reach the final write before the deadline.
     fs.writeFileSync(targetFile, '{"changed":2}\n', 'utf8');
+    const timeoutMs = 3000;
+    const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+    let timedStart = 0;
     const slowHook = abortDuringPrune(
       () => fs.readFileSync(targetFile, 'utf8') === originalText,
       () => {
-        const until = Date.now() + 600;
-        while (Date.now() < until) {
-          // Hold the event loop past the deadline, after the final write.
+        // Hold the event loop past the deadline, after the final write, without spinning CPU.
+        while (true) {
+          const remaining = Math.ceil(timeoutMs + 200 - (performance.now() - timedStart));
+          if (remaining <= 0) break;
+          Atomics.wait(waitBuf, 0, 0, remaining);
         }
       }
     );
-    const timedStart = performance.now();
+    timedStart = performance.now();
     const timedRestore = await api.restoreBackup(snapId, {
       ...base,
-      timeoutMs: 400,
+      timeoutMs,
       maxSnapshots: /** @type {any} */ (slowHook.value),
     });
-    assert.ok(performance.now() - timedStart >= 400, 'the restore did not cross its deadline');
+    assert.equal(slowHook.fired(), true, 'timeout hook did not fire during retention pruning');
+    assert.ok(performance.now() - timedStart >= timeoutMs, 'the restore did not cross its deadline');
     assert.equal(timedRestore.ok, true, timedRestore.ok ? '' : `${timedRestore.error.code}: ${timedRestore.error.message}`);
 
     // A cancel before any write still reports ABORTED and changes nothing.

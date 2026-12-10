@@ -33,6 +33,7 @@ import { renderDiffModal } from '../src/tui/modals.js';
 import { renderFrame, createInitialTuiState } from '../src/tui.js';
 import { checkEcosystemHealth, runDoctorDiagnostics } from '../src/doctor.js';
 import { filterDoctorItemsByCategory, buildDoctorMasterPanel } from '../src/tui/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -280,7 +281,7 @@ test('#84 diff: compareFilesRedacted uses bounded single-FD reads and redacts se
     assert.equal(redactedCmd.includes('tok_secret_99887766'), false);
     assert.ok(redactedCmd.includes('REDACTED'));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -396,7 +397,7 @@ test('#81 ecosystem: content-hash duplicate detection distinguishes identical co
     const ruleInsp = stripAnsi(buildEcosystemInspectorPanel(state, wsAgentsRow, 64, 22).join('\n'));
     assert.ok(ruleInsp.includes('Customized override'), `Rule inspector should show override summary:\n${ruleInsp}`);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -492,7 +493,7 @@ test('#82 ecosystem: SKILL.md frontmatter version/metadata/provenance & lockfile
     assert.ok(fmInsp.includes('v1.2.3'), `Inspector should display v1.2.3:\n${fmInsp}`);
     assert.equal(bareInsp.includes('undefined'), false, `Inspector must never leak undefined:\n${bareInsp}`);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -666,7 +667,7 @@ test('#83 ecosystem: scanHooksAndPlugins inspects multi-harness hooks/plugins/co
     const menu = buildEcosystemActionMenu(brokenRow, {});
     assert.ok(menu && menu.actions.length > 0);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -911,7 +912,7 @@ test('#81/#82/#83/#84 cli: hm hooks [--json], hm skills, and hm skills --diff <n
     }
     assert.equal(failedMissing, true);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -998,6 +999,6 @@ test('#81/#83/#84 hardening: redacted-only diff, 3-copy diff, curl --user & plug
     const health = checkEcosystemHealth(eco);
     assert.ok(health.items.some((it) => it.kind === 'hook-duplicate'));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });

@@ -32,6 +32,7 @@ import {
   renderDiffModal,
 } from '../src/tui/modals.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 test('#178-1: planBackupCleanup matches cleanLeftoverArtifacts across keepLatestOld and includeDirs modes', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-178-cleanup-'));
@@ -87,7 +88,7 @@ test('#178-1: planBackupCleanup matches cleanLeftoverArtifacts across keepLatest
     assert.equal(fs.existsSync(otherOld), false);
     assert.equal(fs.existsSync(brokenDir), false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -131,7 +132,7 @@ test('#178-2: resolveSafeGitBin shares safe PATH resolution and rejects CWD-shad
       assert.ok(unwrapped && unwrapped.cmd === process.execPath && unwrapped.prefixArgs[0] === jsTarget);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

@@ -19,6 +19,7 @@ import {
   runProjectDoctorAudit,
 } from '../src/project-audit.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -111,7 +112,7 @@ function runHm(args, sb, extraEnv = {}, cwdOverride = null) {
 
 test('#343: git subprocess args include safe.directory for resolved git root and work on paths with spaces', async (t) => {
   const sb = makeTempSandbox('hm-343-safedir-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const spacedRepo = path.join(sb.root, 'shared checkout repo');
   fs.mkdirSync(spacedRepo, { recursive: true });
@@ -166,7 +167,7 @@ test('#343: git subprocess args include safe.directory for resolved git root and
 
 test('#343: falling back from git to pure-JS matcher is surfaced in text, JSON, GitHub annotations, and strict CI', async (t) => {
   const sb = makeTempSandbox('hm-343-fallback-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // Create a minimal .git directory (even without calling real git) and an ignored CLAUDE.local.md
   fs.mkdirSync(path.join(sb.repoDir, '.git'), { recursive: true });
@@ -216,7 +217,7 @@ test('#343: falling back from git to pure-JS matcher is surfaced in text, JSON, 
 
 test('#343: shared @import subtrees are memoized across roots and exceeding visit cap emits truncation warning', async (t) => {
   const sb = makeTempSandbox('hm-343-imports-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // 1) Shared subtree of 60 files imported by 5 roots (60 * 5 = 300 > 256 if unmemoized across roots!)
   const sharedRepo = path.join(sb.root, 'shared-imports');
@@ -275,7 +276,7 @@ test('#343: shared @import subtrees are memoized across roots and exceeding visi
 
 test('#343: oversized, directory, and unreadable @imports emit warnings instead of silent skips', async (t) => {
   const sb = makeTempSandbox('hm-343-unscanned-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // Oversized imported file (> 512 KiB)
   writeEnsure(path.join(sb.repoDir, 'docs', 'huge.md'), 'x'.repeat(520 * 1024));
@@ -328,7 +329,7 @@ test('#343: oversized, directory, and unreadable @imports emit warnings instead 
 
 test('#344: local checkGitignoreLeaksSync honours global excludes while repo-only checkGitignoreLeaksAsync isolates them', async (t) => {
   const sb = makeTempSandbox('hm-344-global-excludes-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   if (!initGitRepo(sb.repoDir)) {
     t.skip('git executable unavailable on this host');
@@ -377,7 +378,7 @@ test('#344: local checkGitignoreLeaksSync honours global excludes while repo-onl
 
 test('#344: JS .gitignore fallback scopes each .gitignore to its own directory and loads intermediate files + .git/info/exclude', async (t) => {
   const sb = makeTempSandbox('hm-344-fallback-monorepo-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const pkgApp = path.join(sb.repoDir, 'packages', 'app');
   fs.mkdirSync(path.join(sb.repoDir, '.git', 'info'), { recursive: true });
@@ -449,7 +450,7 @@ test('#344: JS .gitignore fallback scopes each .gitignore to its own directory a
 
 test('#345: formatProjectAuditGithub emits git-root-relative paths for --cwd subdirs and omits file= for paths outside repo', async (t) => {
   const sb = makeTempSandbox('hm-345-github-paths-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   initGitRepo(sb.repoDir);
   const pkgFoo = path.join(sb.repoDir, 'packages', 'foo');

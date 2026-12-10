@@ -471,6 +471,14 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.openWelcome?.(),
     },
     {
+      id: 'view:about',
+      category: 'Views',
+      label: 'About harness-mgr',
+      hint: 'about',
+      keywords: ['about', 'version', 'license', 'info', 'paths', 'system', 'runtime', 'homepage'],
+      run: () => act.openAbout?.(),
+    },
+    {
       id: 'view:theme',
       category: 'Views',
       label: 'Open Theme Selector',

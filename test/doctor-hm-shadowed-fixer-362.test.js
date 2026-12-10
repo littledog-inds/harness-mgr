@@ -27,13 +27,14 @@ import { createActionMenuController } from '../src/tui/action-menu.js';
 import { buildDedupePickerModal } from '../src/tui/modals.js';
 import { buildDoctorInspectorPanel } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(t) {
   // realpathSync.native expands Windows 8.3 short names (RUNNER~1 -> runneradmin); the JS realpathSync does not
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-362-')));
   t.after(() => {
     try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmTemp(dir);
     } catch {}
   });
   return dir;

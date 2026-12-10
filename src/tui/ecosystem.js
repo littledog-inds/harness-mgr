@@ -17,6 +17,7 @@ import {
   renderBox,
   sanitizeText,
   icons,
+  getIconMode,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { buildDetailPopupFooter } from './modals.js';
@@ -1213,7 +1214,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   // Row 4: Toolbar (Summary or Filter Pills + Sort Pill)
   const sortId = state?.tabSort?.ecosystem || 'type';
   const activeSort = ECOSYSTEM_SORTS.find((s) => s.id === sortId) || ECOSYSTEM_SORTS[0];
-  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   if (skipFilterPills) {
