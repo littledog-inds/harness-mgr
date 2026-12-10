@@ -23,6 +23,7 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { buildDetailPopupFooter } from './modals.js';
+import { fitActionHints } from './hints.js';
 import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
 import {
   classifySkillLocations,
@@ -1694,7 +1695,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
 
     if (!isPopup) {
       content.push('');
-      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('flat')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'flat', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     }
   } else if (selectedItem.kind === 'mcp') {
     const s = selectedItem.mcp || {};
@@ -1733,7 +1734,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
     if (!isPopup) {
       content.push('');
-      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('G')} ${theme.subtle('matrix')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`);
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'matrix', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     }
   } else if (selectedItem.kind === 'config') {
     const cfg = selectedItem.config || {};
@@ -1796,7 +1797,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
 
     if (!isPopup) {
       content.push('');
-      content.push(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('files & actions')}`);
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'files & actions', short: 'actions' }], innerW));
     }
   } else if (selectedItem.kind === 'lsp') {
     const l = selectedItem.lsp || {};
@@ -1832,11 +1833,11 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (!isPopup) {
       content.push('');
       if (isOffPath) {
-        content.push(truncateVisible(` ${theme.keyCap('p')} ${theme.warn('Add binary dir to User PATH')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'p', label: 'Add binary dir to User PATH', short: 'add PATH', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
       } else if (isBroken) {
-        content.push(truncateVisible(` ${theme.keyCap('i')} ${theme.accent2('Install in Discover')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'i', label: 'Install in Discover', short: 'install', style: theme.accent2 }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
   } else if (selectedItem.kind === 'skill') {
@@ -1978,11 +1979,11 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (!isPopup) {
       content.push('');
       if (dupStatus === 'identical' && removableDupCopies.length > 0) {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('d')} ${theme.warn('rm dup')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'd', label: 'rm dup', style: theme.warn }], innerW));
       } else if (dupStatus === 'override') {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.accent2('view diff')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
   } else if (selectedItem.kind === 'rule') {
@@ -2058,9 +2059,9 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (!isPopup) {
       content.push('');
       if (dupStatus === 'override') {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.accent2('view diff')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
-        content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
   } else if (selectedItem.kind === 'hook') {
@@ -2092,7 +2093,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
     if (!isPopup) {
       content.push('');
-      content.push(truncateVisible(` ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.subtle('open')}  ${theme.keyCap('Enter')} ${theme.text('actions')}`, innerW));
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
     }
   }
 

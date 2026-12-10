@@ -1,6 +1,7 @@
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
+import { fitActionHints, packSegments, truncatePathMiddle } from './hints.js';
 import {
   c,
   theme,
@@ -1098,6 +1099,12 @@ export function kvRow(label, value, innerW) {
   return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - minLabelW - 2));
 }
 
+/** `kvRow` for filesystem paths: middle-truncates so the basename stays visible (#508). */
+function pathRow(label, value, innerW) {
+  const budget = Math.max(4, innerW - Math.max(10, visibleLength(label) + 1) - 2);
+  return kvRow(label, theme.muted(truncatePathMiddle(sanitizeText(value || '—'), budget)), innerW);
+}
+
 export function buildInspectorPanel(state, width, height, opts = {}) {
   const isPopup = Boolean(opts?.isPopup);
   const unclipped = Boolean(opts?.unclipped);
@@ -1177,11 +1184,11 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         innerW
       )
     );
-    content.push(kvRow('Path', theme.muted(sanitizeText(item.harness.activePath || '—')), innerW));
+    content.push(pathRow('Path', item.harness.activePath, innerW));
     content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel || 'Manual')), innerW));
     if (!isPopup) {
       content.push('');
-      content.push(` ${theme.keyCap('u')} ${theme.text('update in WSL')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+      content.push(fitActionHints([{ key: 'u', label: 'update in WSL', short: 'update' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
     }
   } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
     const l = item.lsp || {};
@@ -1206,7 +1213,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     content.push(kvRow('Path', theme.muted(sanitizeText(l.path || (l.workspaceRelative ? 'workspace-relative' : '—'))), innerW));
     if (!isPopup) {
       content.push('');
-      content.push(` ${theme.keyCap('w')} ${theme.text('rescan distro')}  ${theme.keyCap('Enter')} ${theme.subtle('actions')}`);
+      content.push(fitActionHints([{ key: 'w', label: 'rescan distro', short: 'rescan' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
     }
   } else if (tabId === 'installed' && item.itemKind === 'app') {
     const linked = item.harnessId ? (state?.harnesses || []).find((h) => h.id === item.harnessId) : null;
@@ -1366,21 +1373,21 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (!isPopup) {
       const acts = [];
-      if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
-      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
+      if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push({ key: 'u', label: 'update' });
+      if (!item.inPath && item.addToPathAction) acts.push({ key: 'p', label: 'add PATH', style: theme.warn });
       if (isSkill) {
         if (skDupStatus === 'override' || isMultiCopySkill) {
-          acts.push(`${theme.keyCap('v')} ${theme.accent2(skDupStatus === 'override' ? 'diff' : 'preview')}`);
+          acts.push({ key: 'v', label: skDupStatus === 'override' ? 'diff' : 'preview', short: skDupStatus === 'override' ? 'diff' : 'view', style: theme.accent2 });
         } else if (item.activePath) {
-          acts.push(`${theme.keyCap('v')} ${theme.text('preview')}`);
+          acts.push({ key: 'v', label: 'preview', short: 'view' });
         }
         if (hasSkillDoctorDiagnostic(state, item)) {
-          acts.push(`${theme.keyCap('d')} ${theme.warn('doctor')}`);
+          acts.push({ key: 'd', label: 'doctor', style: theme.warn });
         }
       }
-      if (item.homepage) acts.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
-      acts.push(`${theme.keyCap('Enter')} ${theme.text('actions')}`);
-      actionFooter.push(sep, truncateVisible(' ' + acts.join('  '), innerW));
+      if (item.homepage) acts.push({ key: 'o', label: 'web', style: theme.subtle });
+      acts.push({ key: 'Enter', label: 'actions' });
+      actionFooter.push(sep, fitActionHints(acts, innerW));
     }
   } else if (tabId === 'installed') {
     content.push(` ${c.bold(theme.text(item.name))} ${theme.muted(`· ${item.vendor}`)}`);
@@ -1441,7 +1448,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.pinnedVersion) {
       content.push(kvRow('Pinned', theme.accent2(`v${item.pinnedVersion} (skipped in update all)`), innerW));
     }
-    content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath || '—')), innerW));
+    content.push(pathRow('Path', item.activePath, innerW));
     content.push(kvRow('Update', theme.accent2(sanitizeText(item.updateAction?.label || 'Manual')), innerW));
 
     if (item.healthNote) {
@@ -1596,17 +1603,19 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (!isPopup) {
       const dActs = [];
-      if (item.defaultInstall?.cmd) dActs.push(`${theme.keyCap('i')} ${theme.ok(item.alreadyInstalled ? 'reinstall' : 'install')}`);
-      if (item.homepage) dActs.push(`${theme.keyCap('o')} ${theme.subtle('web')}`);
-      dActs.push(`${theme.keyCap('Enter')} ${theme.text(wslCmd ? 'actions / WSL' : 'more')}`);
-      actionFooter.push(sep, ' ' + dActs.join(' '));
+      if (item.defaultInstall?.cmd) dActs.push({ key: 'i', label: item.alreadyInstalled ? 'reinstall' : 'install', style: theme.ok });
+      if (item.homepage) dActs.push({ key: 'o', label: 'web', style: theme.subtle });
+      dActs.push({ key: 'Enter', label: wslCmd ? 'actions / WSL' : 'more', short: wslCmd ? 'actions' : 'more' });
+      actionFooter.push(sep, fitActionHints(dActs, innerW));
     }
   }
 
   // Per-bucket freshness (#266): which layer of this view is stale. Hidden until a bucket was refreshed.
   const freshnessLine = formatFreshnessLine(state?.freshness, { ascii: getIconMode() === 'ascii' });
   if (freshnessLine) {
-    content.push(truncateVisible(` ${theme.muted(freshnessLine)}`, innerW));
+    for (const l of packSegments(freshnessLine, getIconMode() === 'ascii' ? ' | ' : ' · ', innerW - 1)) {
+      content.push(truncateVisible(` ${theme.muted(l)}`, innerW));
+    }
   }
 
   // Scrollable Inspector viewport
