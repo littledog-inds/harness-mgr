@@ -351,7 +351,7 @@ test('#443: an already-aborted foreground run starts nothing', async () => {
   await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
 });
 
-test('#443 E2E: killing the foreground wrapper stops the session and removes its root', { timeout: 60_000 }, async (t) => {
+test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60_000 }, async (t) => {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   const env = { ...process.env, HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
@@ -359,9 +359,20 @@ test('#443 E2E: killing the foreground wrapper stops the session and removes its
   // Killing the wrapper closes the IPC channel, which also ends the session if an assertion fails.
   t.after(() => wrapper.kill('SIGKILL'));
   const sessionDir = path.join(cacheDir, 'remote');
-  await until(() => listLocalSessions({ sessionDir })[0], 'sandbox session');
+  const session = await until(() => listLocalSessions({ sessionDir })[0], 'sandbox session');
   wrapper.kill('SIGKILL');
-  await until(() => !fs.readdirSync(tmp).some((n) => n.startsWith('hm-sandbox-')), 'sandbox root removal');
+  const alive = () => {
+    try {
+      return process.kill(session.pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  await until(() => !alive(), 'sandbox session exit');
+  // Windows terminates the child together with its parent, before it can remove anything.
+  if (process.platform !== 'win32') {
+    await until(() => !fs.readdirSync(tmp).some((n) => n.startsWith('hm-sandbox-')), 'sandbox root removal');
+  }
 });
 
 test('#443: a sandbox root that cannot be made private is removed and refused', (t) => {
