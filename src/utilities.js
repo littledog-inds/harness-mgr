@@ -638,22 +638,26 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
     return 'brew';
   }
   if (isUvManagedExecutable(activePath)) return 'uv';
+  // Before the `~/.local/bin` rule: a symlink there to an OS package binary belongs to that package (#458).
+  if (!isWin) {
+    // An injected realpath means a virtual filesystem: never mix it with real readlink results.
+    const readlinkSyncFn =
+      typeof opts.readlinkSync === 'function' ? opts.readlinkSync : realpathSyncFn === fs.realpathSync ? fs.readlinkSync : null;
+    const osTarget = resolveOsPackageTarget(activePath, { realpathSync: realpathSyncFn, readlinkSync: readlinkSyncFn });
+    const osKind = osTarget ? detectOsPackagePrefix(osTarget) : null;
+    if (osKind === 'snap' || osKind === 'nix' || osKind === 'port') return osKind;
+    if (osKind === 'system') {
+      const resolver = opts.osPkgResolver;
+      const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(osTarget) : null;
+      return owner?.manager || 'system';
+    }
+  }
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
   if (norm.includes('/winget/links/') || norm.includes('/microsoft/winget/packages/')) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
-  if (!isWin) {
-    // OS package managers (#422): never report a distro-owned /usr/bin binary as generic PATH.
-    const osKind = detectOsPackagePrefix(activePath) || (realSlash && detectOsPackagePrefix(realSlash) === 'nix' ? 'nix' : null);
-    if (osKind === 'snap' || osKind === 'nix' || osKind === 'port') return osKind;
-    if (osKind === 'system') {
-      const resolver = opts.osPkgResolver;
-      const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(activePath) : null;
-      return owner?.manager || 'system';
-    }
-  }
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -707,6 +711,32 @@ function detectOsPackagePrefix(rawPath) {
   if (p.startsWith('/nix/store/') || p.startsWith('/run/current-system/')) return 'nix';
   if (p.startsWith('/opt/local/bin/') || p.startsWith('/opt/local/sbin/')) return 'port';
   if (OS_SYSTEM_BIN_PREFIXES.some((prefix) => p.startsWith(prefix))) return 'system';
+  return null;
+}
+
+const MAX_SYMLINK_HOPS = 8;
+
+/**
+ * Return the first OS-package-owned path in the symlink chain of `rawPath` (itself included), or null.
+ * The first hop wins over the final realpath: Debian's `/usr/bin/fdfind` points into `/usr/lib/`, and
+ * `/snap/bin/*` points at `/usr/bin/snap`, so the fully resolved path names the wrong owner or none.
+ */
+function resolveOsPackageTarget(rawPath, { realpathSync, readlinkSync }) {
+  let cur = toPosixAbsPath(rawPath);
+  for (let hop = 0; cur && hop < MAX_SYMLINK_HOPS; hop++) {
+    if (detectOsPackagePrefix(cur)) return cur;
+    if (!readlinkSync) break;
+    try {
+      cur = toPosixAbsPath(path.posix.resolve(path.posix.dirname(cur), String(readlinkSync(cur))));
+    } catch {
+      break;
+    }
+  }
+  // Symlinked parent directories are invisible to readlink on the full path.
+  try {
+    const real = toPosixAbsPath(realpathSync(rawPath));
+    if (real && detectOsPackagePrefix(real)) return real;
+  } catch {}
   return null;
 }
 
@@ -924,15 +954,20 @@ export function createOsPackageOwnerResolver(opts = {}) {
       return { manager: 'port', packageName: res.name };
     }
     if (kind === 'system') return querySystemOwner(posixPath);
-    let nixPath = kind === 'nix' ? posixPath : null;
-    if (!nixPath || !nixPath.startsWith('/nix/store/')) {
-      try {
-        const real = toPosixAbsPath(realpathSyncFn(posixPath));
-        if (real && real.startsWith('/nix/store/')) nixPath = real;
-      } catch {}
+    if (kind === 'nix') {
+      let nixPath = posixPath;
+      if (!nixPath.startsWith('/nix/store/')) {
+        // /run/current-system/... resolves into the store, which carries the package name.
+        try {
+          const real = toPosixAbsPath(realpathSyncFn(posixPath));
+          if (real && real.startsWith('/nix/store/')) nixPath = real;
+        } catch {}
+      }
+      return { manager: 'nix', packageName: parseNixStorePackage(nixPath) };
     }
-    if (nixPath) return { manager: 'nix', packageName: parseNixStorePackage(nixPath) };
-    return null;
+    // A symlink from elsewhere (/usr/local/bin, ~/.local/bin, ~/.nix-profile) into an OS package path.
+    const target = resolveOsPackageTarget(posixPath, { realpathSync: realpathSyncFn, readlinkSync: readlinkSyncFn });
+    return target ? compute(target) : null;
   };
 
   return {
@@ -1581,7 +1616,7 @@ export function buildUtilityUpdateWithheldReason({
   const extManaged = activePath ? classifyExternalManagedPath(activePath, isWin) : null;
   if (extManaged) {
     if (extManaged.kind === 'system') {
-      return `Managed by system package manager (${extManaged.dir}) — update via your OS package manager or install a standalone copy.`;
+      return `Managed by system package manager (${extManaged.dir}) — update via your OS package manager.`;
     }
     if (extManaged.kind === 'nix') {
       return 'Managed by Nix — update via your Nix profile or flake.';
@@ -1609,9 +1644,9 @@ export function buildUtilityUpdateWithheldReason({
     }
   }
   if (source === 'user-bin') {
-    return 'Installed manually in user bin — update manually or install a standalone copy.';
+    return 'Installed manually in user bin — update manually.';
   }
-  return 'Managed externally on PATH — update via the tool that installed it or install a standalone copy.';
+  return 'Managed externally on PATH — update via the tool that installed it.';
 }
 
 /**
