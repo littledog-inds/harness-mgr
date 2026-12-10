@@ -36,6 +36,8 @@ import {
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { hmConfigTargets } from '../auto-backup.js';
+import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -838,6 +840,11 @@ async function runUpdateCommand(ctx, deps = null) {
         console.log(text);
       }
     };
+    // Injected `deps` (tests) opt in with `deps.preMutation`; real runs always snapshot first.
+    // No update command means nothing changes: don't spend a retention slot on it.
+    if (harness.updateAction?.cmd && (!deps || deps.preMutation)) {
+      await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', [harness.id]);
+    }
     const res = await updateHostHarness(harness, onLine, { signal });
     if (signal?.aborted || res?.cancelled) {
       throw createAbortError('Update aborted');
@@ -1651,6 +1658,7 @@ async function runSelfUpdateCommand(ctx) {
   const ENTRY_OVERHEAD_BYTES = 32;
   const canPromptCleanup = !isJson && !flags.has('--no-input') && canPromptInteractively(ctx);
   const assumeYes = flags.has('--yes') || flags.has('-y');
+  await guardPreMutation(ctx, 'self-update', hmConfigTargets());
   const res = await runSelfUpdate(
     (line, isErr, meta) => {
       if (isJson) {

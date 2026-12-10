@@ -170,7 +170,11 @@ Several instruction files can apply to one CLI, and some replace others. `hm rul
 
 While the TUI runs, `hm` also takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours`. Restore is never automatic.
 
-If a backup fails before `hm config reset` or `hm config purge`, the command stops; pass `--force` to continue. In the TUI, repeat the reset to continue. Other config writes warn and continue.
+`hm` also takes a snapshot before `hm update`, `hm repair`, `hm self-update`, `hm clean` and `hm dedupe`, and before the matching TUI actions.
+
+If a backup fails before `hm config reset`, `hm config purge` or `hm dedupe`, the command stops; pass `--force` to continue. In the TUI, repeat a reset, dedupe or skill removal to continue without a backup (the Doctor duplicate fix needs `hm dedupe <id> --force`). Other changes warn and continue.
+
+`hm dedupe` removes nothing if the install you keep changes during the backup, or if the removal would delete part of it.
 
 Retention keeps the newest 20 pre-change snapshots, plus 14 daily and 8 weekly automatic ones, within 50 MiB. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Pin a snapshot with `p` in the TUI Backups window.
 
