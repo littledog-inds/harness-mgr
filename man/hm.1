@@ -376,12 +376,16 @@ List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP defin
 .br
 \ \ hm mcp \-\-json
 .TP
-.B hm mcp\-server
-Start a strictly read\-only, secret\-redacted local stdio MCP server (JSON\-RPC 2.0)
+.B hm mcp\-server [\-\-allow\-write]
+Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unless \-\-allow\-write is passed
+.br
+\fBOptions:\fR \-\-allow\-write (Expose the `hm mcp\-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes after a mandatory backup))
 .br
 \fBExamples:\fR
 .br
 \ \ hm mcp\-server
+.br
+\ \ hm mcp\-server \-\-allow\-write
 .TP
 .B hm skills [\-\-diff <name>] [\-\-plain|\-\-json]
 List installed agent skills or diff multi\-copy overrides across scopes

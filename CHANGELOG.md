@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
 - `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).
+- `hm mcp-server` gains the read-only tools `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`, an opt-in `--allow-write` mode with `hm_backup_create` and `hm_doctor_fix` (Tier 1 fixes after a mandatory backup), and a client setup guide in `docs/mcp-server.md` (#405).
 - The TUI shows the last known harnesses, desktop apps, and utilities on the first frame from a non-sensitive inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) while the live scan runs; `hm --fresh` skips the cache and `hm config purge` removes it (#260).
 - Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
 - Persistent, secret-redacted activity log: mutating CLI and TUI actions append bounded JSON Lines records to `<configDir>/activity.jsonl`; `hm log` (`--limit`, `--action`, `--json`, `--clear`) shows or clears it, the TUI Activity & Notices modal (`N`) lists saved history, and `hm config activity-log on|off` controls recording (#255).
@@ -22,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm mcp`, `hm skills`, `hm lsp`, `hm rules`, and `hm hooks` run only their own scanner instead of a full ecosystem scan (#269).
 - Recent-session scans read title snippets only for the newest sessions, and running WSL distros are probed two at a time (#269).
 - TUI modals now carry their own key hints in one consistent footer, render without non-ASCII glyphs under the ASCII icon preference and cleanly under `NO_COLOR`, share `PgUp`/`PgDn`, `C` copy, and Backspace/Left back keys, and Preferences rows show `(CLI flag)` badges for session overrides (#262).
+
+### Fixed
+- Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
+- Doctor diff previews redact the symlink target path in the identical-file callout (#433).
+- `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).
 
 ### Internal
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).

@@ -3,6 +3,31 @@
 import { buildScopedUpdateAllConfirm } from '../state.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 
+/**
+ * Status-bar text for `u` on an Installed item that has no runnable update command (#441).
+ * @param {Record<string, any>} item
+ * @returns {string}
+ */
+export function describeUpdateUnavailable(item) {
+  const pick = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
+  const withheld = pick(item?.updateWithheldReason);
+  const guidance = pick(item?.updateGuidance);
+  const bundled = pick(item?.bundledByHarnessName) || pick(item?.bundledByHarnessId);
+  // Harnesses carry manual guidance in `updateAction.label` / `.note` with `cmd: null`.
+  const manual = [pick(item?.updateAction?.label), pick(item?.updateAction?.note)]
+    .filter(Boolean)
+    .map((s) => (/[.!?]$/.test(s) ? s : `${s}.`))
+    .join(' ');
+  const reason =
+    withheld ||
+    (guidance
+      ? `Update with \`${guidance}\`.`
+      : bundled
+        ? `Bundled with ${bundled} — update ${bundled} or install a standalone copy.`
+        : manual || `No automatic update command (${pick(item?.source) || 'managed externally'}).`);
+  return `${item?.name || 'This item'}: ${reason} Press [Enter] for actions.`;
+}
+
 // Tab: Installed (unified CLI · TUI · Desktop Apps · WSL pill on Windows)
 /**
  * Installed tab keys.
@@ -121,6 +146,13 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     }
     if (item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp') {
       state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
+      render();
+      return true;
+    }
+    if (item.health !== 'needs-repair' && !item.updateAction?.cmd) {
+      // #441: bundled, OS-package-manager, and manual installs have no runnable update command.
+      // Show the guidance instead of opening a modal that can only fail.
+      state.statusMessage = describeUpdateUnavailable(item);
       render();
       return true;
     }

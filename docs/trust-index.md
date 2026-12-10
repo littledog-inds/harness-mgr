@@ -60,7 +60,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `probeStdioMcpServer` | [src/live-probes.js#L2546](../src/live-probes.js#L2546) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5130](../src/live-probes.js#L5130) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
-| `scanRunningProcesses` | [src/processes.js#L523](../src/processes.js#L523) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
+| `scanRunningProcesses` | [src/processes.js#L525](../src/processes.js#L525) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `validateInstallAction` | [src/registry.js#L414](../src/registry.js#L414) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSelfUpdate` | [src/self-update.js#L3864](../src/self-update.js#L3864) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
@@ -76,9 +76,9 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `updateWslHarness` | [src/updater.js#L2760](../src/updater.js#L2760) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `removeInstallAction` | [src/updater.js#L2916](../src/updater.js#L2916) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
 | `createOsPackageOwnerResolver` | [src/utilities.js#L803](../src/utilities.js#L803) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
-| `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
-| `terminateWslDistro` | [src/wsl.js#L955](../src/wsl.js#L955) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L976](../src/wsl.js#L976) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `scanWslDistro` | [src/wsl.js#L811](../src/wsl.js#L811) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `terminateWslDistro` | [src/wsl.js#L957](../src/wsl.js#L957) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L978](../src/wsl.js#L978) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
 ## `secret-redaction` — Secret Redaction (15)
@@ -111,10 +111,10 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `isProtectedBackupAuthPath` | [src/backup.js#L330](../src/backup.js#L330) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `createBackupSnapshot` | [src/backup.js#L3197](../src/backup.js#L3197) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
-| `deleteBackupSnapshot` | [src/backup.js#L4978](../src/backup.js#L4978) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | [src/backup.js#L5126](../src/backup.js#L5126) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `createBackupSnapshot` | [src/backup.js#L3204](../src/backup.js#L3204) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4635](../src/backup.js#L4635) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `deleteBackupSnapshot` | [src/backup.js#L4986](../src/backup.js#L4986) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5134](../src/backup.js#L5134) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
 | `cmdBackup` | [src/cli/backup.js#L114](../src/cli/backup.js#L114) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
@@ -128,12 +128,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L397](../src/activity-log.js#L397) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L462](../src/activity-log.js#L462) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L515](../src/activity-log.js#L515) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `restoreBackupSnapshot` | [src/backup.js#L4627](../src/backup.js#L4627) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `restoreBackupSnapshot` | [src/backup.js#L4635](../src/backup.js#L4635) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L38](../src/cli/bug-report.js#L38) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L110](../src/cli/config.js#L110) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L124](../src/cli/config.js#L124) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L43](../src/cli/log.js#L43) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1431](../src/cli/shared.js#L1431) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1432](../src/cli/shared.js#L1432) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L718](../src/config.js#L718) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1050](../src/config.js#L1050) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1064](../src/config.js#L1064) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -158,11 +158,11 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `partitionWslPathDirs` | [src/inventory-cache.js#L616](../src/inventory-cache.js#L616) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 | `updateWslHarness` | [src/updater.js#L2760](../src/updater.js#L2760) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping. |
 | `listWslDistros` | [src/wsl.js#L344](../src/wsl.js#L344) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
-| `buildWslProbeScript` | [src/wsl.js#L392](../src/wsl.js#L392) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
-| `scanWslDistro` | [src/wsl.js#L809](../src/wsl.js#L809) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
-| `scanRunningWslDistros` | [src/wsl.js#L913](../src/wsl.js#L913) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
-| `terminateWslDistro` | [src/wsl.js#L955](../src/wsl.js#L955) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L976](../src/wsl.js#L976) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `buildWslProbeScript` | [src/wsl.js#L394](../src/wsl.js#L394) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
+| `scanWslDistro` | [src/wsl.js#L811](../src/wsl.js#L811) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `scanRunningWslDistros` | [src/wsl.js#L915](../src/wsl.js#L915) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
+| `terminateWslDistro` | [src/wsl.js#L957](../src/wsl.js#L957) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L978](../src/wsl.js#L978) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="self-update"></a>
 ## `self-update` — Self-Update (3)

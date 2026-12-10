@@ -1,0 +1,711 @@
+// Focused `hm mcp-server` tools (Issue #405): bounded read-only list tools, the read-only backup
+// diff and WSL status tools, and the opt-in `--allow-write` tools.
+// Zero runtime dependencies; Node.js >= 20 ESM.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_LIST_LIMIT = 100;
+export const MAX_LIST_LIMIT = 500;
+export const DEFAULT_DIFF_MAX_LINES = 400;
+export const MAX_DIFF_MAX_LINES = 2000;
+export const MAX_DIFF_FILES = 100;
+const MAX_DIFF_LINE_CHARS = 2000;
+const MAX_TEXT_FIELD_CHARS = 300;
+const MAX_FIX_RECORDS = 200;
+
+const READ_ONLY_ANNOTATIONS = Object.freeze({
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+});
+
+const LIMIT_PROPERTY = Object.freeze({
+  type: 'integer',
+  minimum: 1,
+  maximum: MAX_LIST_LIMIT,
+  description: `Maximum number of records to return (default: ${DEFAULT_LIST_LIMIT}).`,
+});
+
+const CWD_PROPERTY = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 1024,
+  description: 'Optional local workspace directory for workspace-scoped detection.',
+});
+
+/**
+ * Tier 1 (`safe-auto`) Doctor fix kinds that `hm_doctor_fix` may apply. `repair` is Tier 1 in the
+ * CLI but reinstalls a harness through a package manager (network, installer scripts), so the MCP
+ * server never runs it.
+ */
+export const MCP_DOCTOR_FIX_KINDS = Object.freeze([
+  'auth-perms',
+  'hook-crlf',
+  'path-hygiene',
+  'stale-lock',
+  'artifact',
+  'path',
+  'not-in-path',
+  'lsp-off-path',
+  'cache-bloat',
+]);
+const MCP_DOCTOR_FIX_KIND_SET = new Set(MCP_DOCTOR_FIX_KINDS);
+const SAFE_AUTO_TIER = 'safe-auto';
+
+/** Read-only tools added by Issue #405 (advertised with or without `--allow-write`). */
+export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({
+    name: 'hm_skills',
+    title: 'Harness Manager Skills',
+    description:
+      'List installed agent skills with scopes, versions, and duplicate/override state (strictly read-only, secret-redacted, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Case-insensitive substring filter on the skill id or name.',
+        },
+        limit: LIMIT_PROPERTY,
+        cwd: CWD_PROPERTY,
+      },
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_mcp_list',
+    title: 'Harness Manager MCP Servers',
+    description:
+      'List configured MCP servers per harness, or cross-harness sync groups; remote endpoints keep only their origin (strictly read-only, secret-redacted, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        grouped: {
+          type: 'boolean',
+          description: 'Return cross-harness sync groups instead of per-harness server entries (default: false).',
+        },
+        limit: LIMIT_PROPERTY,
+        cwd: CWD_PROPERTY,
+      },
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_lsp_list',
+    title: 'Harness Manager Language Servers',
+    description:
+      'List detected Language Servers (LSPs) with PATH and config state; no LSP binary is executed (strictly read-only, secret-redacted, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: { limit: LIMIT_PROPERTY, cwd: CWD_PROPERTY },
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_hooks',
+    title: 'Harness Manager Hooks',
+    description:
+      'List configured harness hooks and plugins; a command keeps only its executable name and a URL only its origin (strictly read-only, secret-redacted, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: { limit: LIMIT_PROPERTY, cwd: CWD_PROPERTY },
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_backup_diff',
+    title: 'Harness Manager Backup Diff',
+    description:
+      'Show a secret-redacted unified diff between one backup snapshot and the live files; takes no store lock and migrates nothing (strictly read-only, bounded).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 128,
+          description: 'Snapshot id from `hm_backups_list`.',
+        },
+        path: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 1024,
+          description: 'Optional file path (or unique path suffix) inside the snapshot to diff.',
+        },
+        maxLines: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_DIFF_MAX_LINES,
+          description: `Maximum diff lines across all files (default: ${DEFAULT_DIFF_MAX_LINES}).`,
+        },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+  Object.freeze({
+    name: 'hm_wsl_status',
+    title: 'Harness Manager WSL Status',
+    description:
+      'List WSL distros with their state and the last cached harness scan; never starts a stopped distro and never probes inside one (strictly read-only, secret-redacted).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    }),
+    annotations: READ_ONLY_ANNOTATIONS,
+  }),
+]);
+
+/** Write tools: registered and advertised ONLY when the server runs with `--allow-write`. */
+export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
+  Object.freeze({
+    name: 'hm_backup_create',
+    title: 'Harness Manager Backup Create',
+    description:
+      'Create a backup snapshot of harness configs and skills in the local backup store (write tool; needs `hm mcp-server --allow-write`). Retention may prune the oldest snapshots.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        note: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 200,
+          description: 'Optional one-line note stored with the snapshot.',
+        },
+      },
+      additionalProperties: false,
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'hm_doctor_fix',
+    title: 'Harness Manager Doctor Fix (Tier 1)',
+    description:
+      'Apply Tier 1 `safe-auto` Doctor fixes only, after a mandatory backup snapshot; if the backup fails, no fix runs (write tool; needs `hm mcp-server --allow-write`). Tier 2 and Tier 3 findings are never changed.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      properties: {
+        dryRun: {
+          type: 'boolean',
+          description: 'Plan only: return the fixes that would run, change nothing, take no backup (default: false).',
+        },
+        kind: {
+          type: 'string',
+          enum: [...MCP_DOCTOR_FIX_KINDS],
+          description: 'Restrict the run to one Tier 1 diagnostic kind.',
+        },
+        cwd: CWD_PROPERTY,
+      },
+      additionalProperties: false,
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    }),
+  }),
+]);
+
+/** @type {readonly string[]} */
+export const MCP_WRITE_TOOL_NAMES = Object.freeze(MCP_WRITE_TOOL_DEFINITIONS.map((t) => t.name));
+
+const SKILL_SCALAR_KEYS = [
+  'id',
+  'name',
+  'description',
+  'version',
+  'installedVersion',
+  'lockSource',
+  'author',
+  'source',
+  'path',
+  'dir',
+  'duplicateStatus',
+  'duplicate',
+  'isIdenticalDuplicate',
+  'isOverride',
+  'symlinkShared',
+  'physicalCopyCount',
+  'symlinkCount',
+  'danglingCount',
+  'hasDanglingSymlink',
+  'versionMismatch',
+];
+const WSL_HARNESS_SCALAR_KEYS = ['id', 'name', 'installed', 'installedVersion', 'version', 'latestVersion', 'status', 'source'];
+const FIX_RECORD_SCALAR_KEYS = [
+  'key',
+  'kind',
+  'fixTier',
+  'title',
+  'status',
+  'summary',
+  'message',
+  'reason',
+  'error',
+  'targetPath',
+  'backupId',
+  'freedBytes',
+  'estimatedBytes',
+];
+
+/**
+ * @param {unknown} val
+ * @returns {unknown}
+ */
+function capText(val) {
+  return typeof val === 'string' && val.length > MAX_TEXT_FIELD_CHARS ? `${val.slice(0, MAX_TEXT_FIELD_CHARS)}…` : val;
+}
+
+/**
+ * Copy allowlisted JSON scalars; long strings are capped.
+ *
+ * @param {any} rec
+ * @param {readonly string[]} keys
+ * @returns {Record<string, any>}
+ */
+function pickScalars(rec, keys) {
+  /** @type {Record<string, any>} */
+  const out = {};
+  if (!rec || typeof rec !== 'object') return out;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+    const val = rec[key];
+    if (val === null || typeof val === 'boolean') out[key] = val;
+    else if (typeof val === 'string') out[key] = capText(val);
+    else if (typeof val === 'number' && Number.isFinite(val)) out[key] = val;
+  }
+  return out;
+}
+
+/**
+ * @param {any} skill
+ * @returns {Record<string, any>}
+ */
+export function projectSkillRecord(skill) {
+  const out = pickScalars(skill, SKILL_SCALAR_KEYS);
+  if (Array.isArray(skill?.scopes)) out.scopes = skill.scopes.filter((s) => typeof s === 'string');
+  if (Array.isArray(skill?.paths)) out.paths = skill.paths.filter((p) => typeof p === 'string').slice(0, 20);
+  return out;
+}
+
+/**
+ * Bound a record list: `limit` defaults to `DEFAULT_LIST_LIMIT` and never exceeds `MAX_LIST_LIMIT`.
+ *
+ * @param {any[]} all
+ * @param {unknown} rawLimit
+ * @returns {{ totalCount: number, returnedCount: number, truncated: boolean, items: any[] }}
+ */
+export function boundList(all, rawLimit) {
+  const list = Array.isArray(all) ? all : [];
+  const limit =
+    typeof rawLimit === 'number' && Number.isInteger(rawLimit) && rawLimit > 0
+      ? Math.min(rawLimit, MAX_LIST_LIMIT)
+      : DEFAULT_LIST_LIMIT;
+  const items = list.slice(0, limit);
+  return { totalCount: list.length, returnedCount: items.length, truncated: items.length < list.length, items };
+}
+
+/**
+ * Bound a backup diff result: identical files are counted but not listed, the total line count
+ * and the file count are capped, and each line is capped in length.
+ *
+ * @param {any} res A successful `diffBackupSnapshotAsync` result.
+ * @param {number} maxLines
+ * @returns {Record<string, any>}
+ */
+export function projectBackupDiff(res, maxLines) {
+  const all = Array.isArray(res?.files) ? res.files : [];
+  const changed = all.filter((f) => f?.status !== 'identical');
+  let budget = maxLines;
+  let truncated = changed.length > MAX_DIFF_FILES;
+  const files = changed.slice(0, MAX_DIFF_FILES).map((f) => {
+    const src = Array.isArray(f?.unifiedLines) ? f.unifiedLines.filter((l) => typeof l === 'string') : [];
+    const lines = src.slice(0, Math.max(0, budget)).map((l) => (l.length > MAX_DIFF_LINE_CHARS ? `${l.slice(0, MAX_DIFF_LINE_CHARS)}…` : l));
+    budget -= lines.length;
+    const linesTruncated = lines.length < src.length;
+    if (linesTruncated) truncated = true;
+    return {
+      path: typeof f?.path === 'string' ? f.path : null,
+      kind: typeof f?.kind === 'string' ? f.kind : null,
+      status: typeof f?.status === 'string' ? f.status : null,
+      ...(typeof f?.error === 'string' ? { error: f.error } : {}),
+      ...(f?.differsOnlyInRedacted === true ? { differsOnlyInRedacted: true } : {}),
+      ...(f?.stats && typeof f.stats === 'object'
+        ? { stats: pickScalars(f.stats, ['added', 'removed', 'modified', 'unchanged']) }
+        : {}),
+      totalLines: src.length,
+      linesTruncated,
+      lines,
+    };
+  });
+  const hasErrors = all.some((f) => f?.status === 'error');
+  return {
+    ok: !hasErrors,
+    hasErrors,
+    snapshotId: typeof res?.snapshotId === 'string' ? res.snapshotId : null,
+    totalFiles: all.length,
+    identicalFiles: all.length - changed.length,
+    changedFiles: changed.length,
+    returnedFiles: files.length,
+    truncated,
+    files,
+  };
+}
+
+/**
+ * Absolute `wsl.exe` under the Windows system directory, or `null`. The server never resolves
+ * `wsl.exe` from PATH (a workspace could supply its own).
+ *
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {string | null}
+ */
+export function resolveTrustedWslExe(env = process.env) {
+  const sysRoot = String(env.SystemRoot || env.WINDIR || 'C:\\Windows').trim();
+  if (!sysRoot || !path.win32.isAbsolute(sysRoot)) return null;
+  for (const sub of ['System32', 'Sysnative']) {
+    const candidate = path.win32.join(sysRoot, sub, 'wsl.exe');
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * @param {any} rec A Doctor fix plan or outcome.
+ * @param {Record<string, any>} [extra]
+ * @returns {Record<string, any>}
+ */
+function projectFixRecord(rec, extra = {}) {
+  return { ...pickScalars(rec, FIX_RECORD_SCALAR_KEYS), ...extra };
+}
+
+/**
+ * @param {AbortSignal | null | undefined} signal
+ */
+function throwIfCancelled(signal) {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
+  }
+}
+
+/**
+ * Handlers for the Issue #405 tools. The write handlers are returned here but only registered by
+ * `createMcpServer({ allowWrite: true })`.
+ *
+ * @param {{
+ *   loadSiblingModule: (key: any) => Promise<any>,
+ *   loadConfigReadOnly: () => Record<string, any>,
+ *   loadReadOnlyRegistry: (cfg: Record<string, any>) => Promise<any>,
+ *   resolveValidatedLocalCwd: (rawCwd: string | undefined) => Promise<string>,
+ *   resolveReadOnlyBackupDir: (backupMod: any) => Promise<string | null>,
+ *   runHostDiagnostics: (args: Record<string, any>, signal: AbortSignal | null | undefined) => Promise<{ diagnostics: any, targetCwd: string }>,
+ *   projectHookRecord: (hook: any) => any,
+ *   stripMcpEndpointPaths: (value: any) => any,
+ *   isWin?: boolean,
+ *   resolveWslExe?: () => string | null,
+ * }} ctx
+ * @returns {Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>}
+ */
+export function createExtendedToolHandlers(ctx) {
+  const isWin = typeof ctx.isWin === 'boolean' ? ctx.isWin : process.platform === 'win32';
+  const resolveWslExe = typeof ctx.resolveWslExe === 'function' ? ctx.resolveWslExe : () => resolveTrustedWslExe();
+
+  /**
+   * @param {Record<string, any>} args
+   * @param {AbortSignal | null | undefined} signal
+   * @returns {Promise<any>}
+   */
+  const scanEcosystemReadOnly = async (args, signal) => {
+    const cwd = await ctx.resolveValidatedLocalCwd(args.cwd);
+    const ecosystemMod = await ctx.loadSiblingModule('ecosystem');
+    const registry = await ctx.loadReadOnlyRegistry(ctx.loadConfigReadOnly());
+    return ecosystemMod.scanEcosystemAsync({ cwd, registry, skipCacheWrite: true, signal });
+  };
+
+  // Write tools run one at a time: a backup and a fix run never interleave on the store or on configs.
+  /** @type {Promise<unknown>} */
+  let writeChain = Promise.resolve();
+  /**
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  const runExclusiveWrite = (fn) => {
+    const next = writeChain.then(fn, fn);
+    writeChain = next.catch(() => {});
+    return next;
+  };
+
+  return {
+    async hm_skills(args, { signal }) {
+      const eco = await scanEcosystemReadOnly(args, signal);
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const all = (Array.isArray(eco?.skills) ? eco.skills : []).filter(
+        (s) => !query || [s?.id, s?.name].some((v) => typeof v === 'string' && v.toLowerCase().includes(query))
+      );
+      const { items, ...counts } = boundList(all, args.limit);
+      return { query: query || null, ...counts, skills: items.map(projectSkillRecord) };
+    },
+
+    async hm_mcp_list(args, { signal }) {
+      const eco = await scanEcosystemReadOnly(args, signal);
+      const grouped = args.grouped === true;
+      const all = grouped ? eco?.mcpGroups : eco?.mcpServers;
+      const { items, ...counts } = boundList(all, args.limit);
+      const safe = ctx.stripMcpEndpointPaths(items);
+      return grouped ? { grouped, ...counts, mcpGroups: safe } : { grouped, ...counts, mcpServers: safe };
+    },
+
+    async hm_lsp_list(args, { signal }) {
+      const eco = await scanEcosystemReadOnly(args, signal);
+      const { items, ...counts } = boundList(eco?.lsps, args.limit);
+      return { ...counts, lsps: items };
+    },
+
+    async hm_hooks(args, { signal }) {
+      const eco = await scanEcosystemReadOnly(args, signal);
+      const { items, ...counts } = boundList(eco?.hooks, args.limit);
+      return { ...counts, hooks: items.map(ctx.projectHookRecord) };
+    },
+
+    async hm_backup_diff(args, { signal }) {
+      const backupMod = await ctx.loadSiblingModule('backup');
+      const id = typeof args.id === 'string' ? args.id.trim() : '';
+      if (!id || (typeof backupMod.isValidSnapshotId === 'function' && !backupMod.isValidSnapshotId(id))) {
+        throw new Error('Option "id" must be a snapshot id from hm_backups_list.');
+      }
+      const targetPath = typeof args.path === 'string' ? args.path : null;
+      if (targetPath !== null && !targetPath.trim()) {
+        throw new Error('Option "path" must not be blank.');
+      }
+      const legacyDir = await ctx.resolveReadOnlyBackupDir(backupMod);
+      const res = await backupMod.diffBackupSnapshotAsync(id, targetPath, {
+        signal,
+        lockless: true,
+        ...(legacyDir ? { backupDir: legacyDir } : {}),
+      });
+      if (!res?.ok) {
+        throw new Error(res?.error || 'Failed to diff the backup snapshot.');
+      }
+      const maxLines = typeof args.maxLines === 'number' ? args.maxLines : DEFAULT_DIFF_MAX_LINES;
+      return { ...projectBackupDiff(res, Math.min(maxLines, MAX_DIFF_MAX_LINES)), legacyStore: Boolean(legacyDir) };
+    },
+
+    async hm_wsl_status(_args, { signal }) {
+      if (!isWin) {
+        return {
+          available: false,
+          platform: process.platform,
+          reason: 'WSL exists only on Windows hosts.',
+          distros: [],
+        };
+      }
+      const wslExe = resolveWslExe();
+      if (!wslExe) {
+        return {
+          available: false,
+          platform: 'win32',
+          reason: 'wsl.exe was not found in the Windows system directory.',
+          distros: [],
+        };
+      }
+      const wslMod = await ctx.loadSiblingModule('wsl');
+      // `wsl.exe --list --verbose` reports state without starting a stopped distro.
+      const info = await wslMod.listWslDistros({ signal, wslExe });
+      throwIfCancelled(signal);
+      if (!info?.available) {
+        return {
+          available: false,
+          platform: 'win32',
+          reason: typeof info?.error === 'string' && info.error ? capText(info.error) : 'WSL is unavailable.',
+          distros: [],
+        };
+      }
+      const cache = wslMod.loadWslCache() || {};
+      const distros = (Array.isArray(info.distros) ? info.distros : []).slice(0, MAX_LIST_LIMIT).map((d) => {
+        const name = typeof d?.name === 'string' ? d.name : '';
+        const entry = Object.prototype.hasOwnProperty.call(cache, name) ? cache[name] : null;
+        const harnesses = Array.isArray(entry?.harnesses) ? entry.harnesses : [];
+        return {
+          name,
+          state: typeof d?.state === 'string' ? d.state : null,
+          running: typeof d?.state === 'string' && /^running$/i.test(d.state.trim()),
+          version: d?.version ?? null,
+          isDefault: Boolean(d?.isDefault),
+          // From `wsl-cache.json` only: this tool never runs a probe inside a distro.
+          cachedScan: entry
+            ? {
+                scannedAt: Number.isFinite(entry.scannedAt) ? new Date(entry.scannedAt).toISOString() : null,
+                harnessCount: harnesses.length,
+                installedCount: harnesses.filter((h) => h?.installed).length,
+                harnesses: harnesses.slice(0, DEFAULT_LIST_LIMIT).map((h) => pickScalars(h, WSL_HARNESS_SCALAR_KEYS)),
+                lspCount: Array.isArray(entry.lsps) ? entry.lsps.length : 0,
+              }
+            : null,
+        };
+      });
+      return { available: true, platform: 'win32', reason: null, distros };
+    },
+
+    hm_backup_create(args, { signal }) {
+      return runExclusiveWrite(async () => {
+        throwIfCancelled(signal);
+        const backupMod = await ctx.loadSiblingModule('backup');
+        const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim() : 'Created by hm mcp-server';
+        const res = await backupMod.createBackupSnapshotAsync({ trigger: 'manual', note, signal });
+        if (!res?.ok || !res.snapshot?.id) {
+          throw new Error(res?.error || 'Failed to create a backup snapshot.');
+        }
+        const snap = res.snapshot;
+        return {
+          ok: true,
+          id: snap.id,
+          createdAt: snap.createdAt ?? null,
+          trigger: snap.trigger ?? null,
+          note: snap.note ?? '',
+          entryCount: Array.isArray(snap.entries) ? snap.entries.length : 0,
+          skippedCount: Array.isArray(snap.skipped) ? snap.skipped.length : 0,
+          storeDir: res.storeDir || null,
+          deduplicatedCount: Number(res.deduplicatedCount || 0),
+          newBlobCount: Number(res.newBlobCount || 0),
+          totalRawBytes: Number(res.totalRawBytes || 0),
+          ...(res.retentionWarning ? { retentionWarning: String(res.retentionWarning) } : {}),
+        };
+      });
+    },
+
+    hm_doctor_fix(args, { signal }) {
+      return runExclusiveWrite(async () => {
+        throwIfCancelled(signal);
+        const dryRun = args.dryRun === true;
+        const kindFilter = typeof args.kind === 'string' ? args.kind : null;
+        if (kindFilter && !MCP_DOCTOR_FIX_KIND_SET.has(kindFilter)) {
+          throw new Error(`Option "kind" must be one of: ${MCP_DOCTOR_FIX_KINDS.join(', ')}.`);
+        }
+        const { diagnostics, targetCwd } = await ctx.runHostDiagnostics({ cwd: args.cwd }, signal);
+        const [fixersMod, doctorMod] = await Promise.all([
+          ctx.loadSiblingModule('doctorFixers'),
+          ctx.loadSiblingModule('doctor'),
+        ]);
+        const isTrustedStaleLockPath =
+          typeof doctorMod?.isTrustedStaleLockPath === 'function' ? doctorMod.isTrustedStaleLockPath : undefined;
+        const bundle = await fixersMod.planDoctorFixes(diagnostics, {
+          safeOnly: true,
+          ...(kindFilter ? { kindFilter } : {}),
+          cwd: targetCwd,
+          dryRun,
+          isTrustedStaleLockPath,
+        });
+        throwIfCancelled(signal);
+
+        /** @type {any[]} */
+        const eligible = [];
+        /** @type {Record<string, any>[]} */
+        const skipped = (Array.isArray(bundle?.skipped) ? bundle.skipped : []).map((p) => projectFixRecord(p));
+        /** @type {Record<string, any>[]} */
+        const failed = (Array.isArray(bundle?.failed) ? bundle.failed : []).map((p) => projectFixRecord(p));
+        // Never trust the bucket alone: every plan is re-checked against the tier and the kind allowlist.
+        for (const plan of Array.isArray(bundle?.tier1) ? bundle.tier1 : []) {
+          if (plan?.status === 'planned' && plan.fixTier === SAFE_AUTO_TIER && MCP_DOCTOR_FIX_KIND_SET.has(plan.kind)) {
+            eligible.push(plan);
+          } else {
+            skipped.push(
+              projectFixRecord(plan, {
+                status: 'skipped',
+                reason:
+                  plan?.kind === 'repair'
+                    ? 'A repair reinstalls through a package manager; run `hm doctor --fix` in a terminal.'
+                    : 'Not an MCP-eligible Tier 1 safe-auto fix.',
+              })
+            );
+          }
+        }
+        for (const plan of Array.isArray(bundle?.tier2) ? bundle.tier2 : []) {
+          skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Tier 2 fixes are never applied over MCP.' }));
+        }
+
+        const finish = (/** @type {Record<string, any>} */ body) => ({
+          mode: dryRun ? 'dry-run' : 'apply',
+          cwd: targetCwd,
+          ...body,
+          skipped: skipped.slice(0, MAX_FIX_RECORDS),
+          failed: failed.slice(0, MAX_FIX_RECORDS),
+          summary: {
+            planned: eligible.length,
+            applied: Array.isArray(body.applied) ? body.applied.length : 0,
+            skipped: skipped.length,
+            failed: failed.length,
+          },
+        });
+
+        if (dryRun || eligible.length === 0) {
+          return finish({
+            ok: failed.length === 0,
+            backupId: null,
+            planned: eligible.slice(0, MAX_FIX_RECORDS).map((p) => projectFixRecord(p)),
+            applied: [],
+          });
+        }
+
+        // Mandatory pre-mutation backup, fail-closed: no snapshot id, no fix.
+        const backupMod = await ctx.loadSiblingModule('backup');
+        /** @type {any} */
+        let backup = null;
+        try {
+          backup = await backupMod.createBackupSnapshotAsync({
+            trigger: 'auto:mcp-doctor-fix',
+            note: 'Automatic backup before hm mcp-server Doctor fixes',
+            signal,
+          });
+        } catch (err) {
+          backup = { ok: false, error: err?.message || String(err) };
+        }
+        throwIfCancelled(signal);
+        const backupId = backup?.ok === true && typeof backup.snapshot?.id === 'string' ? backup.snapshot.id : '';
+        if (!backupId) {
+          throw new Error(
+            `Pre-mutation backup failed; no Doctor fix was applied: ${backup?.error || 'the backup returned no snapshot id'}`
+          );
+        }
+
+        /** @type {Record<string, any>[]} */
+        const applied = [];
+        for (const plan of eligible) {
+          if (signal?.aborted) {
+            skipped.push(projectFixRecord(plan, { status: 'skipped', reason: 'Cancelled before this fix started.' }));
+            continue;
+          }
+          /** @type {any} */
+          let res;
+          try {
+            res = await fixersMod.applyDoctorFix(plan, { cwd: targetCwd, signal, onLine: () => {}, isTrustedStaleLockPath });
+          } catch (err) {
+            res = { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
+          }
+          const rec = projectFixRecord({ ...plan, ...res });
+          if (res?.status === 'applied') applied.push(rec);
+          else if (res?.status === 'skipped' || res?.status === 'noop') skipped.push(rec);
+          else failed.push({ ...rec, status: 'failed' });
+        }
+        return finish({ ok: failed.length === 0, backupId, applied: applied.slice(0, MAX_FIX_RECORDS) });
+      });
+    },
+  };
+}

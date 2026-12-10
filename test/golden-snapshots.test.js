@@ -860,7 +860,7 @@ test('WSL2 safety guard: routine startup and scans enforce listing-only wsl.exe 
   // 1. Exact invocation contract on src/scanner.js and src/wsl.js:
   //    - src/scanner.js must never invoke wsl.exe or scanWslDistro
   //    - listWslDistros in src/wsl.js must make ONLY the single listing-only call
-  //      execCapture('wsl.exe', ['--list', '--verbose'], ...) and never pass -d / --distribution / bare wsl.exe
+  //      execCapture(wslExe, ['--list', '--verbose'], ...) (default 'wsl.exe') and never pass -d / --distribution / bare wsl.exe
   const scannerSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'scanner.js'), 'utf8');
   assert.equal(
     /wsl\.exe|scanWslDistro|--distribution|['"]-d['"]/.test(scannerSrc),
@@ -876,8 +876,13 @@ test('WSL2 safety guard: routine startup and scans enforce listing-only wsl.exe 
   assert.equal(procCalls.length, 1, `listWslDistros must make exactly 1 process call, found ${procCalls.length}`);
   assert.match(
     procCalls[0],
-    /execCapture\(\s*['"]wsl\.exe['"]\s*,\s*\[\s*['"]--list['"]\s*,\s*['"]--verbose['"]\s*\]/,
+    /execCapture\(\s*wslExe\s*,\s*\[\s*['"]--list['"]\s*,\s*['"]--verbose['"]\s*\]/,
     `listWslDistros must invoke exact wsl.exe --list --verbose, got: ${procCalls[0]}`
+  );
+  // The executable is `wsl.exe` unless a caller supplies its own verified path to it (#405).
+  assert.match(
+    listFnBody,
+    /const wslExe = typeof opts\?\.wslExe === 'string' && opts\.wslExe\.trim\(\) \? opts\.wslExe : 'wsl\.exe';/
   );
   assert.equal(
     /['"](?:-d|--distribution)['"]/.test(listFnBody),

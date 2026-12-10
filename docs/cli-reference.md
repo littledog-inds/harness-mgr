@@ -78,7 +78,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm ecosystem [--json]` | `eco` | Unified summary of MCP servers, skills, hooks/plugins, LSPs, configs/auth, and rules |
 | `hm mcp [--grouped] [--plain\|--json]` | | List configured MCP servers or cross-tool sync matrix (`--grouped`) |
 | `hm mcp sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Copy MCP server definitions from a canonical file to each CLI's project config (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
-| `hm mcp-server` | | Start a read-only, secret-redacted stdio MCP server (see [MCP server](#mcp-server)) |
+| `hm mcp-server [--allow-write]` | | Start a secret-redacted stdio MCP server; read-only unless `--allow-write` is passed (see [MCP server](#mcp-server)) |
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
@@ -133,7 +133,11 @@ hm mcp sync --targets gemini,codex,cursor --on-drift keep-local
 
 ### MCP server
 
-`hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Every tool is read-only and redacts secrets from its results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, and `hm_backups_list`. Messages are capped at 1 MiB.
+`hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Its 12 default tools are read-only and redact secrets from their results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, `hm_backups_list`, `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`. Messages are capped at 1 MiB.
+
+`hm mcp-server --allow-write` adds two write tools: `hm_backup_create`, and `hm_doctor_fix`, which applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot. Without the flag, a call to either tool returns JSON-RPC error `-32010`.
+
+The [MCP server guide](./mcp-server.md) has configuration snippets for Claude Code, Codex, OpenCode, and Cursor, the tool reference, and the security model.
 
 Register it in any MCP client that takes a command, for example in `.mcp.json`:
 

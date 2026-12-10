@@ -54,6 +54,12 @@ const EXPECTED_TOOL_NAMES = [
   'hm_discover',
   'hm_ps',
   'hm_backups_list',
+  'hm_skills',
+  'hm_mcp_list',
+  'hm_lsp_list',
+  'hm_hooks',
+  'hm_backup_diff',
+  'hm_wsl_status',
 ];
 
 function buildSyntheticSecrets() {
@@ -128,6 +134,18 @@ function parseAllStdioFrames(rawBuf) {
   parser.push(rawBuf);
   parser.flush();
   return { messages, errors };
+}
+
+/**
+ * Return the frame with JSON-RPC id `id`, asserting first that the server answered it (#405):
+ * a missing response then fails with a readable message instead of a TypeError on `undefined`.
+ */
+function frameById(messages, id) {
+  const frames = messages instanceof Map ? [...messages.values()] : messages;
+  const frame = frames.find((m) => m?.msg?.id === id);
+  assert.ok(frame, `no response frame with id ${JSON.stringify(id)}; got ids ${JSON.stringify(frames.map((m) => m?.msg?.id))}`);
+  assert.ok(frame.msg.result, `response ${JSON.stringify(id)} is an error: ${JSON.stringify(frame.msg.error)}`);
+  return frame;
 }
 
 function runMcpSubprocess(stdinPayload, env, extraArgs = [], timeoutMs = 15000) {
@@ -487,7 +505,7 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
   assert.match(errRes.result.content[0].text, /\[REDACTED\]/);
 
   // 7. Reject unknown tools, prototype keys, invalid params, invalid methods, malformed JSON-RPC
-  for (const badTool of ['hm_backup_create', 'hm_delete', 'constructor', '__proto__', 'toString']) {
+  for (const badTool of ['hm_delete', 'constructor', '__proto__', 'toString']) {
     const res = await server.handleMessage({
       jsonrpc: '2.0',
       id: 6,
@@ -496,6 +514,14 @@ test('#285: createMcpServer protocol handshake, read-only tool registry, error h
     });
     assert.equal(res.error.code, JSON_RPC_ERRORS.INVALID_PARAMS, `Tool ${badTool} must be rejected`);
   }
+
+  const writeRes = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'hm_backup_create', arguments: {} },
+  });
+  assert.equal(writeRes.error.code, JSON_RPC_ERRORS.WRITE_DISABLED, 'write tools need --allow-write');
 
   const badArgRes = await server.handleMessage({
     jsonrpc: '2.0',
@@ -608,7 +634,7 @@ test('#285: hm mcp-server CLI end-to-end stdio handshake, tools/call, dual frami
     });
     assert.equal(extraPosRes.status, 2);
 
-    const unknownFlagRes = spawnSync(process.execPath, [BIN_PATH, 'mcp-server', '--allow-write'], {
+    const unknownFlagRes = spawnSync(process.execPath, [BIN_PATH, 'mcp-server', '--not-a-real-flag'], {
       cwd: REPO_ROOT,
       env,
       encoding: 'utf8',
@@ -726,11 +752,11 @@ test('#285: hm mcp-server CLI end-to-end stdio handshake, tools/call, dual frami
     const byId = new Map([...messages, ...second.messages].map((m) => [m.msg.id, m]));
 
     // Verify matching framing
-    assert.equal(byId.get(1).framing, 'content-length');
-    assert.equal(byId.get(1).msg.result.serverInfo.name, 'harness-mgr');
-    assert.equal(byId.get(2).framing, 'content-length');
+    assert.equal(frameById(byId, 1).framing, 'content-length');
+    assert.equal(frameById(byId, 1).msg.result.serverInfo.name, 'harness-mgr');
+    assert.equal(frameById(byId, 2).framing, 'content-length');
     assert.deepEqual(
-      byId.get(2).msg.result.tools.map((t) => t.name),
+      frameById(byId, 2).msg.result.tools.map((t) => t.name),
       EXPECTED_TOOL_NAMES
     );
 
@@ -738,32 +764,32 @@ test('#285: hm mcp-server CLI end-to-end stdio handshake, tools/call, dual frami
     const stdoutText = res.stdout.toString('utf8') + res2.stdout.toString('utf8');
     assert.equal(stdoutText.includes(fakeHome), false, 'Isolated HOME path must never appear raw on stdout');
 
-    const backupsData = JSON.parse(byId.get(3).msg.result.content[0].text);
-    assert.equal(byId.get(3).msg.result.isError, false);
+    const backupsData = JSON.parse(frameById(byId, 3).msg.result.content[0].text);
+    assert.equal(frameById(byId, 3).msg.result.isError, false);
     assert.equal(backupsData.ok, true);
     assert.deepEqual(backupsData.snapshots, []);
 
-    const doctorData = JSON.parse(byId.get(4).msg.result.content[0].text);
-    assert.equal(byId.get(4).msg.result.isError, false);
+    const doctorData = JSON.parse(frameById(byId, 4).msg.result.content[0].text);
+    assert.equal(frameById(byId, 4).msg.result.isError, false);
     assert.equal(doctorData.mode, 'project');
     assert.ok(doctorData.summary && typeof doctorData.summary === 'object');
 
-    const discoverData = JSON.parse(byId.get(5).msg.result.content[0].text);
-    assert.equal(byId.get(5).msg.result.isError, false);
+    const discoverData = JSON.parse(frameById(byId, 5).msg.result.content[0].text);
+    assert.equal(frameById(byId, 5).msg.result.isError, false);
     assert.equal(discoverData.filter, 'mcp');
     assert.ok(Array.isArray(discoverData.items) && discoverData.items.length <= 3);
 
-    const ecoData = JSON.parse(byId.get(6).msg.result.content[0].text);
-    assert.equal(byId.get(6).msg.result.isError, false);
+    const ecoData = JSON.parse(frameById(byId, 6).msg.result.content[0].text);
+    assert.equal(frameById(byId, 6).msg.result.isError, false);
     assert.equal(ecoData.section, 'rules');
     assert.ok(Array.isArray(ecoData.rules));
 
-    const psData = JSON.parse(byId.get(7).msg.result.content[0].text);
-    assert.equal(byId.get(7).msg.result.isError, false);
+    const psData = JSON.parse(frameById(byId, 7).msg.result.content[0].text);
+    assert.equal(frameById(byId, 7).msg.result.isError, false);
     assert.ok(Array.isArray(psData.activeProcesses));
 
-    const statusData = JSON.parse(byId.get(8).msg.result.content[0].text);
-    assert.equal(byId.get(8).msg.result.isError, false);
+    const statusData = JSON.parse(frameById(byId, 8).msg.result.content[0].text);
+    assert.equal(frameById(byId, 8).msg.result.isError, false);
     assert.ok(Array.isArray(statusData.harnesses));
 
     // Strictly read-only: HM_CONFIG_DIR must NOT have been created or written to
@@ -965,7 +991,7 @@ test('#285 review P1: hm_status/hm_doctor/hm_discover never execute PATH binarie
       false,
       `a harness or utility binary found on PATH must never be executed: ${fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : ''}`
     );
-    const statusPayload = messages.find((m) => m.msg.id === 1).msg.result.structuredContent;
+    const statusPayload = frameById(messages, 1).msg.result.structuredContent;
     assert.ok(
       statusPayload.utilities.some((u) => u.id === 'ripgrep' || /(^|\/)rg$/.test(u.activePath || '')),
       'the fake rg on PATH is detected (so the no-execution assertion is meaningful)'
@@ -1537,7 +1563,7 @@ test('#285 R2 P2: hm_backups_list reads the legacy store read-only when the cano
 
     const res = await runMcpSubprocess(call(1, {}), env, [], 30000);
     assert.equal(res.code, 0, res.stderr);
-    const payload = parseAllStdioFrames(res.stdout).messages[0].msg.result.structuredContent;
+    const payload = frameById(parseAllStdioFrames(res.stdout).messages, 1).msg.result.structuredContent;
     assert.equal(payload.legacyStore, true, JSON.stringify(payload).slice(0, 400));
     assert.equal(payload.migrationPending, true);
     assert.match(payload.storeDir, /harness-manager[\\/]backups$/);
@@ -1548,7 +1574,8 @@ test('#285 R2 P2: hm_backups_list reads the legacy store read-only when the cano
 
     // Explicit override: the legacy store is never consulted
     const overridden = await runMcpSubprocess(call(2, {}), { ...env, HM_BACKUP_DIR: path.join(tmpDir, 'explicit-store') }, [], 30000);
-    const payload2 = parseAllStdioFrames(overridden.stdout).messages[0].msg.result.structuredContent;
+    assert.equal(overridden.code, 0, overridden.stderr);
+    const payload2 = frameById(parseAllStdioFrames(overridden.stdout).messages, 2).msg.result.structuredContent;
     assert.equal(payload2.legacyStore, false);
     assert.equal(payload2.totalSnapshots, 0);
   } finally {
@@ -2477,6 +2504,10 @@ test('#285 R7 P1: URL-valued plugin names keep only their origin; Git is never r
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mcp-285-r7-git-'));
   const marker = path.join(tmp, 'ran');
   const localGit = path.join(REPO_ROOT, 'test', `.r7-fake-git-${process.pid}`);
+  // The exclusion under test is the PROCESS working directory: pin it to the checkout so the
+  // result does not depend on where the test runner was started (#405).
+  const savedCwd = process.cwd();
+  process.chdir(REPO_ROOT);
   try {
     const repo = path.join(tmp, 'repo');
     assert.equal(spawnSync('git', ['init', '-q', repo]).status, 0);
@@ -2486,6 +2517,7 @@ test('#285 R7 P1: URL-valued plugin names keep only their origin; Git is never r
     assert.equal(fs.existsSync(marker), false, 'the checkout-local executable never runs');
     assert.equal(report.fallbackReason, 'git binary unavailable');
   } finally {
+    process.chdir(savedCwd);
     fs.rmSync(localGit, { force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
