@@ -2537,14 +2537,31 @@ export async function runSmokeSuite(opts) {
           }
         }
 
-        // Help modal (? -> verify activeModal === 'help' -> Escape)
-        await probeModal({
+        // Help modal (? -> verify activeModal === 'help'); stays open as the entry point to About.
+        const helpProbe = await probeModal({
           checkName: `modal-help:${vp.spec}`,
           frameLabel: 'modal-help',
           key: '?',
           expectedModal: 'help',
           vp,
+          dismiss: false,
         });
+
+        // About modal (a from Help -> verify activeModal === 'about' -> Escape). `a` is sent only once
+        // Help is confirmed, so it can never reach the main screen.
+        if (helpProbe.opened) {
+          await probeModal({
+            checkName: `modal-about:${vp.spec}`,
+            frameLabel: 'modal-about',
+            key: 'a',
+            expectedModal: 'about',
+            vp,
+          });
+        } else {
+          recordCheck(checks, `modal-about:${vp.spec}`, false, 'skipped: Help did not open');
+          const stNoHelp = await remoteJson(['state']);
+          if (stNoHelp.data?.activeModal) await sendKey('Escape');
+        }
 
         if (isPrimary) {
           // Theme Picker (t -> verify activeModal === 'theme' -> preview -> Escape + verify live ANSI colors reverted!)

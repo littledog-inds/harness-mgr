@@ -719,6 +719,11 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     assert.match(themeCheck.detail, /previewChanged=true/);
     assert.match(themeCheck.detail, /ansiReverted=true/);
 
+    // #506: About modal is captured and clean, and no frame drops a viewport row
+    const aboutCheck = payload.checks.find((c) => c.name === 'modal-about:110x32');
+    assert.ok(aboutCheck?.ok, `modal-about check must pass: ${aboutCheck?.detail}`);
+    assert.deepEqual(payload.anomalies.filter((a) => a.kind === 'row-count'), []);
+
     // Zero secret-leak anomalies
     assert.equal(
       payload.anomalies.some((a) => a.kind === 'secret-leak'),
@@ -1210,6 +1215,8 @@ async function startMockRemoteServer(options = {}) {
           mockState.filtering = true;
         } else if (k === '?') {
           mockState.activeModal = 'help';
+        } else if (k === 'a' && mockState.activeModal === 'help') {
+          mockState.activeModal = 'about';
         } else if (k === 't') {
           mockState.activeModal = 'theme';
         } else if (k === 'P') {

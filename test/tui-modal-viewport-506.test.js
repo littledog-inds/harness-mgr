@@ -1,0 +1,81 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { renderFrame } from '../src/tui/render.js';
+import { createInitialTuiState, getTopActiveModal } from '../src/tui/state.js';
+import { buildAboutInfo } from '../src/tui/about.js';
+import { createSettingsModalState } from '../src/tui/settings.js';
+import { analyzeScreenGeometry } from '../src/remote/geometry.js';
+import {
+  compositeCenteredOverlay,
+  getIconMode,
+  setIconMode,
+  setColorEnabled,
+  isColorEnabled,
+  stripAnsi,
+  visibleLength,
+} from '../src/ansi.js';
+
+const prevIcons = getIconMode();
+const prevColor = isColorEnabled();
+after(() => {
+  setIconMode(prevIcons);
+  setColorEnabled(prevColor);
+});
+
+const MODALS = {
+  help: (s) => (s.showHelp = true),
+  about: (s) => (s.aboutModal = { info: buildAboutInfo(), scroll: 0, checking: false }),
+  theme: (s) => (s.themeModal = { selected: 0, originalThemeId: 'default' }),
+  settings: (s) => (s.settingsModal = createSettingsModalState()),
+  palette: (s) => (s.paletteModal = { query: '', selected: 0 }),
+  bugReport: (s) => (s.bugReportModal = { title: 'Bug', description: '', scroll: 0 }),
+  actionMenu: (s) => (s.actionMenu = { title: 'Actions', actions: [{ label: 'Update' }, { label: 'Remove' }], selected: 0 }),
+  detailPopup: (s) => (s.detailPopup = { scroll: 0 }),
+  backup: (s) => (s.backupModal = { snapshots: [], selected: 0, view: 'snapshots' }),
+  confirm: (s) => (s.confirm = { title: 'Confirm', message: 'Proceed?', onConfirm() {} }),
+};
+
+const SLIVER = /╭╭|╮╮|╰╰|╯╯|┃┃|││|│┃|┃│/;
+
+function frame(id, cols, rows) {
+  const state = createInitialTuiState({});
+  MODALS[id](state);
+  assert.equal(getTopActiveModal(state), id);
+  return stripAnsi(renderFrame(state, cols, rows));
+}
+
+for (const [cols, rows] of [[60, 18], [110, 32], [140, 40]]) {
+  for (const id of Object.keys(MODALS)) {
+    test(`#506: ${id} modal fills exactly ${cols}x${rows}`, () => {
+      setColorEnabled(true);
+      setIconMode('unicode');
+      const text = frame(id, cols, rows);
+      const geo = analyzeScreenGeometry(text, { cols, rows });
+      assert.equal(geo.lineCount, rows);
+      assert.equal(visibleLength(text.split('\n').at(-1)), cols);
+      assert.deepEqual(geo.overflowLines, []);
+    });
+  }
+}
+
+for (const color of [true, false]) {
+  for (const id of Object.keys(MODALS)) {
+    test(`#506: ${id} modal has no double-border sliver at 60x18 (color=${color})`, () => {
+      setColorEnabled(color);
+      setIconMode('unicode');
+      const bad = frame(id, 60, 18).split('\n').filter((l) => SLIVER.test(l));
+      assert.deepEqual(bad, []);
+    });
+  }
+}
+
+test('#506: compositor blanks margins of 1 column or less and keeps wider backdrops', () => {
+  setColorEnabled(true);
+  setIconMode('unicode');
+  const bg = Array(5).fill('#'.repeat(20));
+  const rowFor = (modalW) => stripAnsi(compositeCenteredOverlay(bg, Array(3).fill('M'.repeat(modalW)), 20, 5)[2]);
+  assert.equal(rowFor(18), ` ${'M'.repeat(18)} `);
+  assert.equal(rowFor(17), ` ${'M'.repeat(17)}  `);
+  assert.equal(rowFor(19), `${'M'.repeat(19)} `);
+  assert.equal(rowFor(16), `##${'M'.repeat(16)}##`);
+});
