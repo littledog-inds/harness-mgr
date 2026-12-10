@@ -40,6 +40,7 @@ export { JSON_SCHEMA_VERSION, CLI_JSON_CONTRACTS, CLI_JSON_COMMAND_NAMES, resolv
  *   artifacts: Array<Record<string, any>>,
  *   desktopApps: import('./types.js').DesktopApp[],
  *   utilities: Array<Record<string, any>>,
+ *   skills: Array<{ name: string, installedVersion: string | null, source: string | null, commit?: string, sourceType?: string, updatedAt?: string }>,
  *   ecosystemSummary: { mcps: number, skills: number, lsps: number, hooks: number },
  * }>>}
  */
@@ -68,6 +69,14 @@ export declare function scanStatus(opts?: import('./types.js').ApiCallOptions & 
     artifacts: Array<Record<string, any>>;
     desktopApps: import('./types.js').DesktopApp[];
     utilities: Array<Record<string, any>>;
+    skills: Array<{
+        name: string;
+        installedVersion: string | null;
+        source: string | null;
+        commit?: string;
+        sourceType?: string;
+        updatedAt?: string;
+    }>;
     ecosystemSummary: {
         mcps: number;
         skills: number;
