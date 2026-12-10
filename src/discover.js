@@ -1302,8 +1302,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((u) => isEntrySupported(u, 'utility'))
     .map((u) => {
       const defaultInstall = resolveInstall(u, 'utility');
+      // Host probes are off in a sandbox session (#443), so its fixture inventory decides.
+      const inFixtures =
+        Boolean(process.env.HM_SANDBOX_ROOT) &&
+        (state.utilities || []).some((s) => s.installed && `util-${s.id}` === u.id);
       const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => isCommandInstalled(cmd));
       const present = Boolean(
+        inFixtures ||
         (u.checkCmd && isCommandInstalled(u.checkCmd)) ||
           altPresent ||
           (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))

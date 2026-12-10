@@ -21,6 +21,7 @@ import { getVersionCachePath } from '../src/versions.js';
 import { resolveHomebrewExecutable } from '../src/registry.js';
 import { scanLsps } from '../src/ecosystem/lsps.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
+import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
 import { applyDoctorFix } from '../src/doctor-fixers.js';
 import { parseStartupArgs, analyzeStartup } from '../src/cli/dispatch.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -371,17 +372,48 @@ test('#443: a sandbox root that cannot be made private is removed and refused', 
   assert.equal(fs.existsSync(seen), false);
 });
 
-test('#443: Discover reports nothing from the host as installed', (t) => {
-  const previous = process.env.HM_SANDBOX_ROOT;
-  process.env.HM_SANDBOX_ROOT = tempDir(t);
+test('#443: Discover takes installed utilities from the fixtures, never from the host', (t) => {
+  const previous = { root: process.env.HM_SANDBOX_ROOT, path: process.env.PATH };
+  const bin = tempDir(t);
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'rg.cmd' : 'rg'), '', { mode: 0o755 });
+  process.env.HM_SANDBOX_ROOT = bin;
+  process.env.PATH = bin;
   t.after(() => {
-    if (previous === undefined) delete process.env.HM_SANDBOX_ROOT;
-    else process.env.HM_SANDBOX_ROOT = previous;
+    process.env.PATH = previous.path;
+    if (previous.root === undefined) delete process.env.HM_SANDBOX_ROOT;
+    else process.env.HM_SANDBOX_ROOT = previous.root;
   });
-  const catalog = buildDiscoverCatalog({ harnesses: [], utilities: [] }, { includeInstalledApps: true, includeInstalledHarnesses: true });
+  const catalog = buildDiscoverCatalog(
+    { harnesses: [], utilities: sandboxUtilities('bundled-utils') },
+    { includeInstalledApps: true, includeInstalledHarnesses: true }
+  );
   const items = Array.isArray(catalog) ? catalog : catalog.items;
   assert.ok(items.length > 10);
-  assert.deepEqual(items.filter((i) => i.installed).map((i) => i.id), []);
+  assert.deepEqual(items.filter((i) => i.alreadyInstalled).map((i) => i.id).sort(), ['util-fd', 'util-uv']);
+});
+
+test('#443: bundled-utils includes the harnesses that own the bundled copies', async () => {
+  const { harnesses } = await buildSandboxServices('bundled-utils').scanHostHarnesses();
+  const ids = new Set(harnesses.filter((h) => h.installed).map((h) => h.id));
+  for (const util of sandboxUtilities('bundled-utils')) assert.ok(ids.has(util.bundledByHarnessId), util.id);
+});
+
+test('#443: the child env fixes the icon mode before startup can scan for fonts', (t) => {
+  assert.equal(makeSandbox(t, null).env.HM_ICONS, 'unicode');
+  const explicit = createSandbox({ hostEnv: { HM_ICONS: 'ascii' }, sessionDir: tempDir(t) });
+  t.after(() => explicit.remove());
+  assert.equal(explicit.env.HM_ICONS, 'ascii');
+});
+
+test('#443: a sandbox child that was already cancelled starts no session', (t) => {
+  const sandbox = createSandbox({ sessionDir: tempDir(t) });
+  t.after(() => sandbox.remove());
+  const moduleUrl = new URL('../src/remote/sandbox.js', import.meta.url).href;
+  const script = `const { runSandboxForeground } = await import(${JSON.stringify(moduleUrl)});
+    await runSandboxForeground({ signal: AbortSignal.abort() }).catch((e) => process.stdout.write(e.name));`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: sandbox.env, cwd: sandbox.cwd, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(res.stdout, 'AbortError', res.stderr);
+  assert.equal(fs.existsSync(sandbox.root), false);
 });
 
 test('#443: automatic icon mode does not scan host terminal profiles', () => {
@@ -391,3 +423,13 @@ test('#443: automatic icon mode does not scan host terminal profiles', () => {
   assert.equal(resolveIconMode('auto', 'ascii', { env: {} }).mode, 'ascii');
   assert.equal(resolveIconMode('nerd', null, { env: {} }).mode, 'nerd');
 });
+
+test('#443 E2E: a refused browser action is not reported as opened', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'offline', (remote) => {
+    remote('action', 'tab', 'discover');
+    remote('key', 'o');
+    const screen = remote('screen');
+    assert.match(screen, /Could not open/);
+    assert.doesNotMatch(screen, /Opened http/);
+  })
+);

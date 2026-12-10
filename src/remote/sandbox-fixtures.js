@@ -6,8 +6,15 @@ const HARNESSES = [
   ['opencode', 'OpenCode', 'Anomaly', '1.0.0', 'opencode-ai', 'sst/opencode'],
 ];
 
-export function sandboxHarnesses() {
-  return HARNESSES.map(([id, name, vendor, version, pkg, githubRepo]) => ({
+// The harnesses whose bundled utilities `bundled-utils` shows.
+const BUNDLE_OWNERS = [
+  ['pi', 'Pi Coding Agent', 'Community', '1.0.0', '@mariozechner/pi-coding-agent', 'badlogic/pi-mono', '~/.pi/agent/bin/pi'],
+  ['hermes', 'Hermes Agent', 'Nous Research', '1.0.0', 'hermes-agent', 'NousResearch/hermes-agent', '~/.hermes/bin/hermes'],
+];
+
+export function sandboxHarnesses(scenario) {
+  const rows = scenario === 'bundled-utils' ? [...HARNESSES, ...BUNDLE_OWNERS] : HARNESSES;
+  return rows.map(([id, name, vendor, version, pkg, githubRepo, activePath]) => ({
     id,
     name,
     vendor,
@@ -20,7 +27,7 @@ export function sandboxHarnesses() {
     latestSource: { type: 'npm', pkg },
     githubRepo,
     source: 'sandbox fixture',
-    activePath: `~/.local/bin/${id}`,
+    activePath: activePath || `~/.local/bin/${id}`,
     duplicates: [],
     updateAction: { label: `${id} update`, cmd: id, args: ['update'] },
   }));

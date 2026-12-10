@@ -135,6 +135,8 @@ export function createSandbox({
       CODEX_HOME: path.join(home, '.codex'),
       PATH: path.join(root, 'bin'),
       HM_NO_WELCOME: '1',
+      // Set before startup, which would otherwise scan system fonts to pick a mode.
+      HM_ICONS: ['ascii', 'nerd', 'unicode'].includes(hostEnv.HM_ICONS) ? hostEnv.HM_ICONS : 'unicode',
       HM_SANDBOX_ROOT: root,
       HM_SANDBOX_OWNER: owner,
       // The descriptor goes where the caller's `hm remote sessions` looks; nothing else leaves the root.
@@ -198,7 +200,7 @@ const HOST_SERVICES = [
 export function buildSandboxServices(scenario) {
   const scanHarnesses = async (opts = {}) => {
     const only = Array.isArray(opts.onlyIds) ? new Set(opts.onlyIds) : null;
-    return { harnesses: sandboxHarnesses().filter((h) => !only || only.has(h.id)), artifacts: [] };
+    return { harnesses: sandboxHarnesses(scenario).filter((h) => !only || only.has(h.id)), artifacts: [] };
   };
   return {
     ...Object.fromEntries(HOST_SERVICES.map((name) => [name, refuse])),
@@ -243,6 +245,8 @@ async function runInsideSandbox(opts) {
     } catch {}
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   });
+  // A signal that arrived during startup went to the CLI handler and will not be delivered again.
+  if (opts.signal?.aborted) throw abortError();
   // Before the TUI installs its handlers, a signal would skip the `exit` cleanup.
   const early = () => process.exit(143);
   process.once('SIGTERM', early);
