@@ -233,8 +233,8 @@ main()
     if (DEBUG_ENABLED && err?.stack) {
       console.error(cErr.gray(redactMultilineText(err.stack)));
     }
-    const safeIssueUrl = sanitizeCliErrorText(buildBugReportUrl(err, cmd));
-    console.error(`\nPlease report this bug: ${linkUrl(safeIssueUrl, safeIssueUrl, process.stderr)}`);
+    const safeIssueUrl = sanitizeCliErrorText(buildBugReportUrl(err, cmd)).replace(/[\r\n\x00-\x1f\x7f]+/g, '');
+    process.stderr.write(`\nPlease report this bug: ${linkUrl(safeIssueUrl, safeIssueUrl, process.stderr)}\n`);
     console.error(`Or run 'hm bug-report --open' to send full redacted diagnostics.`);
     process.exitCode = 1;
   })
