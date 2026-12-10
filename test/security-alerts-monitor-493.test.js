@@ -79,12 +79,14 @@ test('#493: queries open alerts, with code scanning scoped to main and secrets h
     assert.equal(get(tail).get('state'), 'open', tail);
   }
   assert.equal(get('secret-scanning/alerts').get('hide_secret'), 'true');
+  // GitHub filters on the affected package's severity, which can differ from the advisory's.
+  assert.equal(get('dependabot/alerts').get('severity'), 'medium,high,critical');
 });
 
 test('#493: medium+ alerts create one labeled, assigned issue with counts only', async () => {
   const gh = fakeGitHub({
     code: [codeAlert('high'), codeAlert('low'), codeAlert(null, 'error'), codeAlert(null, 'note')],
-    dependabot: [depAlert('medium'), depAlert('low')],
+    dependabot: [depAlert('medium')],
     secrets: [secretAlert()],
   });
   const result = await run(gh);
@@ -104,7 +106,7 @@ test('#493: medium+ alerts create one labeled, assigned issue with counts only',
 });
 
 test('#493: only low or note severity alerts do not open an issue', async () => {
-  const gh = fakeGitHub({ code: [codeAlert('low'), codeAlert(null, 'note')], dependabot: [depAlert('low')] });
+  const gh = fakeGitHub({ code: [codeAlert('low'), codeAlert(null, 'note')] });
   assert.equal((await run(gh)).action, 'none');
 });
 
@@ -179,6 +181,24 @@ test('#493: the issue stays open while a source that had alerts cannot be read',
     const gh = fakeGitHub({ secrets: () => json({}, { status: 403 }), issues: [botIssue(30, body)] });
     assert.equal((await run(gh)).action, 'updated', `run ${i + 1}`);
     body = gh.writes()[0].body.body;
+  }
+});
+
+test('#493: every Dependabot alert the filtered query returns is counted', async () => {
+  const gh = fakeGitHub({ dependabot: [{ security_advisory: { severity: 'low' }, security_vulnerability: { severity: 'medium' } }] });
+  assert.equal((await run(gh)).counts.dependabot, 1);
+});
+
+test('#493: an unreadable source with no saved count keeps the issue open', async () => {
+  for (const damaged of [ISSUE_MARKER, `${ISSUE_MARKER}\n<!-- security-alerts-state: {broken} -->`]) {
+    let body = damaged;
+    // Two runs: "unknown" must not turn into a saved zero.
+    for (let i = 0; i < 2; i++) {
+      const gh = fakeGitHub({ secrets: () => json({}, { status: 403 }), issues: [botIssue(30, body)] });
+      assert.equal((await run(gh)).action, 'updated', `run ${i + 1}`);
+      body = gh.writes()[0].body.body;
+      assert.match(body, /last count unknown/);
+    }
   }
 });
 

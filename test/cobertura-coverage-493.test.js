@@ -124,6 +124,19 @@ test('#493: whitespace in file names survives XML attribute normalization', () =
   assert.match(formatCobertura({ files: [file] }), /filename="src\/a&#9;b&#13;&#10;c\.js"/);
 });
 
+test('#493: a file name that XML 1.0 cannot represent is left out and reported', () => {
+  const entry = (file) => ({ file, lineHits: [[1, 1]], branchesFound: 0, branchesHit: 0 });
+  const skipped = [];
+  const xml = formatCobertura(
+    { files: [entry('src/ok.js'), entry('src/v\x0Btab.js'), entry('src/lone\uD800.js')] },
+    { onSkip: (file) => skipped.push(file) }
+  );
+  assertWellFormed(xml);
+  assert.deepEqual(skipped, ['src/v\x0Btab.js', 'src/lone\uD800.js']);
+  assert.match(xml, /lines-covered="1" lines-valid="1"/);
+  assert.equal(xml.match(/<class /g).length, 1);
+});
+
 test('#493: a report without per-line data cannot be serialized', () => {
   const report = { files: [{ file: 'src/a.js', linesFound: 1, linesHit: 1, branchesFound: 0, branchesHit: 0 }] };
   assert.throws(() => formatCobertura(report), /per-line/);
@@ -163,21 +176,29 @@ function jobBlock(id) {
 
 const FORK_GUARD = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
 
-test('#493: the ubuntu Node 22 leg writes Cobertura XML from the PR head commit', () => {
+test('#493: the required test matrix still checks the merge commit', () => {
   const block = jobBlock('test');
-  assert.ok(block.includes('npm run test:coverage -- --cobertura coverage/cobertura.xml'));
-  assert.ok(block.includes("ref: ${{ matrix.os == 'ubuntu-latest' && matrix.node-version == '22' && github.event.pull_request.head.sha || github.sha }}"));
-  assert.ok(block.includes('path: coverage/cobertura.xml'));
-  assert.match(block, /- name: Save Cobertura report\n(?: {8}.*\n)*? {8}continue-on-error: true\n/);
-  // A PR head that predates the flag still runs its tests.
+  assert.doesNotMatch(block, /ref:|cobertura/i);
+});
+
+test('#493: coverage-report writes Cobertura XML from the PR head commit', () => {
+  const block = jobBlock('coverage-report');
+  assert.ok(block.includes('runs-on: ubuntu-latest'));
+  assert.ok(block.includes("node-version: '22'"));
+  assert.ok(block.includes('ref: ${{ github.event.pull_request.head.sha || github.sha }}'));
+  assert.ok(block.includes('persist-credentials: false'));
+  // A PR head that predates the flag publishes nothing.
   assert.ok(block.includes("if grep -q -- '--cobertura' scripts/check-coverage.mjs; then"));
-  assert.match(block, /\n {10}else\n {12}npm run test:coverage\n/);
+  assert.ok(block.includes('npm run test:coverage -- --cobertura coverage/cobertura.xml'));
+  // The XML is written before the threshold gate, so keep it when the gate fails.
+  assert.match(block, /- name: Save Cobertura report\n {8}if: \$\{\{ !cancelled\(\) \}\}\n/);
+  assert.ok(block.includes('path: coverage/cobertura.xml'));
   assert.doesNotMatch(block, /\n +code-quality:/, 'the job that runs PR code gets no write scope');
 });
 
 test('#493: coverage-upload uses the SHA-pinned action with code-quality: write and a fork guard', () => {
   const block = jobBlock('coverage-upload');
-  assert.match(block, /\n {4}needs: test\n/);
+  assert.match(block, /\n {4}needs: coverage-report\n {4}if: \$\{\{ !cancelled\(\) \}\}\n/);
   assert.match(block, /\n {4}permissions:\n {6}contents: read\n {6}code-quality: write\n/);
   assert.match(block, /uses: actions\/upload-code-coverage@[0-9a-f]{40} # v1\n/);
   assert.ok(block.includes(`if: ${FORK_GUARD}\n`), 'download is fork-guarded');
@@ -191,5 +212,5 @@ test('#493: coverage-upload uses the SHA-pinned action with code-quality: write 
 });
 
 test('#493: coverage publishing is not part of the required CI gate', () => {
-  assert.doesNotMatch(jobBlock('ci-gate'), /coverage-upload|COVERAGE_UPLOAD/);
+  assert.doesNotMatch(jobBlock('ci-gate'), /coverage-(upload|report)|COVERAGE_/);
 });

@@ -11,7 +11,7 @@ flowchart TD
   PR --> M[macOS / Node 22<br/>coverage]
   PR --> W[Windows / Node 22<br/>shards 1/2 and 2/2]
   SA --> G{CI Gate}
-  U --> COV[Upload code coverage<br/>Cobertura XML from ubuntu / Node 22]
+  PR --> COV[Coverage report on the PR head<br/>upload to Code Quality, not gated]
   U --> G
   M --> G
   W --> G
@@ -61,13 +61,13 @@ npm run test:coverage
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
 ## Code coverage upload
-The ubuntu / Node 22 leg runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
+The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
 
 - Only `coverage-upload` has `code-quality: write`, and it runs no repository code.
-- On a pull request, the coverage leg checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The other test legs still test the merge commit.
+- On a pull request, `coverage-report` checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The `test` matrix still tests the merge commit.
 - Fork pull requests skip the upload because their token is read-only.
-- Publishing is best-effort: `coverage-upload` is not part of `CI Gate`, so a failed transfer or upload never blocks the merge. Test and coverage threshold failures still block.
-- A PR head that predates `--cobertura` runs the plain coverage command and publishes nothing.
+- Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
+- A PR head that predates `--cobertura` publishes nothing.
 - `coverage/` is git-ignored.
 
 ## Security alerts monitor
@@ -93,7 +93,7 @@ The `Protect main` ruleset requires a pull request, blocks force pushes and dele
 | `CodeQL` | CodeQL default setup |
 | `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
 
-Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node24-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node24-lts`, and `full-e2e` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks, except best-effort publishing jobs such as `coverage-upload`.
+Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node24-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node24-lts`, and `full-e2e` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks, except the publishing jobs `coverage-report` and `coverage-upload`.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 

@@ -72,12 +72,8 @@ jobs:
             node-version: '22'
 
     steps:
-      # The coverage leg (ubuntu, Node 22) checks out the PR head, because Code Quality maps line
-      # coverage to the head commit. The other legs keep testing the merge commit.
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.os == 'ubuntu-latest' && matrix.node-version == '22' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v7
@@ -113,23 +109,38 @@ jobs:
         run: npm run lint
 
       - name: Run test suite with coverage
-        if: matrix.os != 'ubuntu-latest' || matrix.node-version != '22'
         run: npm run test:coverage
 
-      - name: Run test suite with coverage and Cobertura report
-        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'
-        # The checkout is the PR head, which can predate the --cobertura flag.
+
+  # Coverage publishing for GitHub Code Quality. Neither job is in the CI Gate: publishing must never
+  # block a merge, and the `test` matrix already enforces the thresholds on the merge commit. This job
+  # checks out the PR head, because Code Quality maps line coverage to the head commit.
+  coverage-report:
+    name: Coverage report (PR head)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Run test suite with Cobertura report
         run: |
           if grep -q -- '--cobertura' scripts/check-coverage.mjs; then
             npm run test:coverage -- --cobertura coverage/cobertura.xml
           else
-            npm run test:coverage
+            echo '::notice::This head predates --cobertura; no coverage report to publish.'
           fi
 
       - name: Save Cobertura report
-        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'
-        # Coverage publishing is best-effort; the tests and thresholds above still block.
-        continue-on-error: true
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: cobertura-coverage
@@ -138,11 +149,11 @@ jobs:
           retention-days: 7
 
   # A separate job, so that no repository code runs with code-quality: write. Fork PRs have a
-  # read-only token, so their upload steps are skipped. Deliberately not in the CI Gate: publishing
-  # coverage must never block a merge.
+  # read-only token, so their upload steps are skipped.
   coverage-upload:
     name: Upload code coverage
-    needs: test
+    needs: coverage-report
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -166,7 +177,7 @@ jobs:
           file: coverage/cobertura.xml
           language: JavaScript
           label: code-coverage/node-test
-          # An upload outage must not block merges; the action still annotates the error.
+          # An upload outage shows as an error annotation, not a red check.
           fail-on-error: false
 
   # Windows runs the suite in 2 parallel shards without V8 coverage collection.
@@ -391,7 +402,7 @@ jobs:
 
       - name: Upload TUI smoke report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smoke-remote-${{ matrix.os }}
           path: ${{ runner.temp }}/smoke-remote

@@ -32,9 +32,10 @@ const SOURCES = [
     key: 'dependabot',
     title: 'Dependabot',
     scope: 'medium or higher',
-    path: 'dependabot/alerts?state=open&per_page=100',
+    // GitHub filters on the affected package's severity.
+    path: 'dependabot/alerts?state=open&severity=medium,high,critical&per_page=100',
     link: 'security/dependabot',
-    tracked: (alert) => (alert.security_advisory?.severity ?? alert.security_vulnerability?.severity) !== 'low',
+    tracked: () => true,
   },
   {
     key: 'secretScanning',
@@ -109,7 +110,10 @@ function readState(body) {
 function formatIssueBody(results, repoUrl) {
   const state = Object.fromEntries(results.map((r) => [r.key, r.count ?? r.carried]));
   const rows = results.map((r) => {
-    const cell = r.count ?? `not checked (HTTP ${r.status})${r.carried ? `, ${r.carried} at last check` : ''}`;
+    let last = '';
+    if (r.carried === null) last = ', last count unknown';
+    else if (r.carried) last = `, ${r.carried} at last check`;
+    const cell = r.count ?? `not checked (HTTP ${r.status})${last}`;
     return `| ${r.title} (${r.scope}) | ${cell} | [view](${repoUrl}/${r.link}) |`;
   });
   return [
@@ -154,9 +158,14 @@ export async function runMonitor({ env = process.env, fetchImpl = fetch, log = c
     .sort((a, b) => a.number - b.number)[0];
 
   // An unreadable source keeps its last recorded count, so lost access never closes the issue.
+  // `null` means an issue exists but its saved count is gone, which also keeps it open.
   const previous = readState(tracking?.body);
-  for (const r of results) r.carried = r.count === null ? Number(previous[r.key]) || 0 : 0;
-  const total = results.reduce((sum, r) => sum + (r.count ?? r.carried), 0);
+  for (const r of results) {
+    if (r.count !== null) r.carried = 0;
+    else if (!tracking) r.carried = 0;
+    else r.carried = Number.isInteger(previous[r.key]) ? previous[r.key] : null;
+  }
+  const total = results.reduce((sum, r) => sum + (r.count ?? r.carried ?? 1), 0);
   const counts = Object.fromEntries(results.map((r) => [r.key, r.count]));
 
   const graphql = async (mutation, issueId) => {

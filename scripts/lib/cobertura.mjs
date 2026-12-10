@@ -17,6 +17,9 @@ const XML_ENTITIES = {
 
 const attr = (value) => String(value).replace(/[&<>"'\t\n\r]/g, (c) => XML_ENTITIES[c]);
 
+// Characters that XML 1.0 cannot carry, even as references: most controls and lone surrogates.
+const XML_FORBIDDEN_RE = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+
 const rate = (hit, found) => (found > 0 ? hit / found : 1).toFixed(4);
 
 function tally(files) {
@@ -43,17 +46,26 @@ function formatClass(file) {
   ].join('\n');
 }
 
+function warnSkipped(file) {
+  console.warn(`[coverage] Left out of the Cobertura report (name not valid in XML): ${JSON.stringify(file)}`);
+}
+
 /**
  * Serialize a `parseLcovReport()` result as Cobertura XML. File names are repo-relative.
  * All rates derive from the emitted `<line>` elements, so the document is self-consistent.
  *
  * @param {{ files: Array<{ file: string, lineHits?: Array<[number, number]>, branchesFound: number, branchesHit: number }> }} report
- * @param {{ timestamp?: number }} [opts]
+ * @param {{ timestamp?: number, onSkip?: (file: string) => void }} [opts]
  * @returns {string}
  */
-export function formatCobertura(report, { timestamp = Date.now() } = {}) {
+export function formatCobertura(report, { timestamp = Date.now(), onSkip = warnSkipped } = {}) {
+  const files = report.files.filter((file) => {
+    if (!XML_FORBIDDEN_RE.test(file.file)) return true;
+    onSkip(file.file);
+    return false;
+  });
   const packages = new Map();
-  for (const file of report.files) {
+  for (const file of files) {
     if (!Array.isArray(file.lineHits)) {
       throw new Error(`Cobertura output needs per-line coverage data (missing for ${file.file})`);
     }
@@ -62,7 +74,7 @@ export function formatCobertura(report, { timestamp = Date.now() } = {}) {
     packages.get(dir).push(file);
   }
 
-  const total = tally(report.files);
+  const total = tally(files);
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd">',
