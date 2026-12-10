@@ -86,26 +86,37 @@ function resolveTargetOrThrow(ctx, env) {
   }
 }
 
-const CLIENT_OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const CLIENT_OSC_RE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?/g;
+const CLIENT_C1_OSC_RE = /\x9d[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?/g;
+const CLIENT_DCS_RE = /(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c\n]*(?:\x1b\\|\x9c)?/g;
 const CLIENT_ANY_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const CLIENT_C1_CSI_RE = /\x9b[0-?]*[ -/]*[@-~]/g;
 const CLIENT_VALID_SGR_RE = /^\x1b\[[0-9;]*m$/;
 const CLIENT_ESC_RE = /\x1b[@-Z\\-_]/g;
-const CLIENT_C0_PLAIN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-const CLIENT_C0_ANSI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]/g;
+const CLIENT_STRAY_ESC_RE = /\x1b(?!\[[0-9;]*m)/g;
+const CLIENT_C0_PLAIN_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
+const CLIENT_C0_ANSI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/g;
 
-function sanitizeRemoteScreenOutput(text, ansi) {
+export function sanitizeRemoteScreenOutput(text, ansi) {
   const raw = String(text ?? '').replace(/\r\n?/g, '\n');
   if (!ansi) {
     return stripAnsi(raw)
       .replace(CLIENT_OSC_RE, '')
+      .replace(CLIENT_C1_OSC_RE, '')
+      .replace(CLIENT_DCS_RE, '')
+      .replace(CLIENT_C1_CSI_RE, '')
       .replace(CLIENT_ANY_CSI_RE, '')
       .replace(CLIENT_ESC_RE, '')
       .replace(CLIENT_C0_PLAIN_RE, '');
   }
   return raw
     .replace(CLIENT_OSC_RE, '')
+    .replace(CLIENT_C1_OSC_RE, '')
+    .replace(CLIENT_DCS_RE, '')
+    .replace(CLIENT_C1_CSI_RE, '')
     .replace(CLIENT_ANY_CSI_RE, (seq) => (CLIENT_VALID_SGR_RE.test(seq) ? seq : ''))
     .replace(CLIENT_ESC_RE, '')
+    .replace(CLIENT_STRAY_ESC_RE, '')
     .replace(CLIENT_C0_ANSI_RE, '');
 }
 
@@ -617,7 +628,7 @@ export async function cmdRemote(ctx) {
     if (sub === 'screen' && flags.has('--geometry')) {
       const screen = await call('screen');
       assertCapturableSize(screen);
-      const report = analyzeScreenGeometry(screen.text || '', screen);
+      const report = cleanRemoteValue(analyzeScreenGeometry(screen.text || '', screen));
       console.log(jsonMode ? JSON.stringify(report, null, 2) : formatGeometrySummary(report));
       return;
     }
@@ -626,13 +637,16 @@ export async function cmdRemote(ctx) {
       const ansi = flags.has('--ansi');
       const hitmap = flags.has('--hitmap');
       const res = await callRemote(target, 'screen', { ansi, hitmap }, { timeoutMs: reqTimeoutMs, signal });
+      const safeText = sanitizeRemoteScreenOutput(res.text || '', ansi);
       if (jsonMode) {
-        console.log(JSON.stringify(res, null, 2));
+        const cleaned = cleanRemoteValue({ ...res, text: '' });
+        cleaned.text = safeText;
+        console.log(JSON.stringify(cleaned, null, 2));
         return;
       }
       // A captured TUI screen is cell-accurate data: client-side `--ascii` folding (`—` -> `--`)
-    // would shift its columns, so print it verbatim in text and ANSI modes too (#331).
-    process.stdout.write(`${asciiVerbatim(sanitizeRemoteScreenOutput(res.text || '', ansi))}\n`);
+      // would shift its columns, so print it verbatim in text and ANSI modes too (#331).
+      process.stdout.write(`${asciiVerbatim(safeText)}\n`);
       return;
     }
 

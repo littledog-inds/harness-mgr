@@ -355,6 +355,24 @@ function sendJson(res, statusCode, payload) {
   res.end(body);
 }
 
+export function acceptHttpConnection(sock, { insecureLan = false, perIp, activeSockets }) {
+  const ip = rateLimitKey(sock.remoteAddress);
+  const open = perIp.get(ip) || 0;
+  if ((insecureLan && !isLanSourceAllowed(sock.remoteAddress)) || open >= REMOTE_SERVER_LIMITS.maxConnectionsPerIp) {
+    sock.destroy();
+    return false;
+  }
+  perIp.set(ip, open + 1);
+  activeSockets.add(sock);
+  sock.on('close', () => {
+    activeSockets.delete(sock);
+    const left = (perIp.get(ip) || 1) - 1;
+    if (left > 0) perIp.set(ip, left);
+    else perIp.delete(ip);
+  });
+  return true;
+}
+
 /**
  * Start an opt-in debug remote control server attached to a live TUI controller bridge.
  *
@@ -1402,20 +1420,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     httpServer.keepAliveTimeout = REMOTE_SERVER_LIMITS.keepAliveTimeout;
     const perIp = new Map();
     httpServer.on('connection', (sock) => {
-      const ip = rateLimitKey(sock.remoteAddress);
-      const open = perIp.get(ip) || 0;
-      if ((insecureLan && !isLanSourceAllowed(sock.remoteAddress)) || open >= REMOTE_SERVER_LIMITS.maxConnectionsPerIp) {
-        sock.destroy();
-        return;
-      }
-      perIp.set(ip, open + 1);
-      activeSockets.add(sock);
-      sock.on('close', () => {
-        activeSockets.delete(sock);
-        const left = (perIp.get(ip) || 1) - 1;
-        if (left > 0) perIp.set(ip, left);
-        else perIp.delete(ip);
-      });
+      acceptHttpConnection(sock, { insecureLan, perIp, activeSockets });
     });
 
     await new Promise((resolve, reject) => {
