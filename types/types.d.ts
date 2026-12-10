@@ -491,6 +491,7 @@ export type HmConfig = {
     reducedMotion: boolean;
     showWhatsNew: boolean;
     bugReportEnabled: boolean;
+    remoteControlEnabled: boolean;
     activityLogEnabled: boolean;
     autoBackupEnabled: boolean;
     autoBackupIntervalHours: number;
@@ -1153,6 +1154,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
+ * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours

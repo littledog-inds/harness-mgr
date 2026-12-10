@@ -6,8 +6,14 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { visibleLength } from '../text.js';
+import { stripAnsi, visibleLength } from '../text.js';
 import { writeFileAtomic } from '../fs-safe.js';
+import { REMOTE_RESIZE_LIMITS } from './protocol.js';
+
+// A remote server controls the frame and its dimensions, so rendering work is bounded.
+const MAX_FRAME_CHARS = 1024 * 1024;
+const MAX_PNG_BYTES = 32 * 1024 * 1024;
+const MAX_PNG_SIDE = 8192;
 
 const SVG_FONT_STACK =
   '"JetBrainsMono Nerd Font", "CascadiaMono Nerd Font", "MesloLGS NF", ui-monospace, monospace';
@@ -204,10 +210,26 @@ function layoutSvg(ansi, opts) {
   const cellW = fontSize * 0.6;
   const lineH = Math.round(fontSize * 1.25);
   const pad = 12;
-  const lines = parseCells(ansi);
+  // A caller with its own hard bound (tape animation) may raise the live-capture limit.
+  const { maxCols, maxRows } = opts.limits || REMOTE_RESIZE_LIMITS;
+  const tooLarge = () =>
+    Object.assign(new Error(`Screen content exceeds the ${maxCols}x${maxRows} capture limit.`), {
+      code: 'CAPTURE_TOO_LARGE',
+      hint: 'Shrink the session first with `hm remote resize <cols> <rows>`.',
+    });
+  const text = String(ansi ?? '');
+  if (text.length > MAX_FRAME_CHARS) throw tooLarge();
+  // Cheap size check first: parsing and redacting cells is the expensive part. A cell can be several
+  // code units (emoji, combining marks), hence the slack.
+  const rough = stripAnsi(text).replace(/\r\n?/g, '\n').split('\n');
+  while (rough.length > 1 && !rough[rough.length - 1]) rough.pop();
+  if (rough.length > maxRows || rough.some((line) => line.length > maxCols * 32)) throw tooLarge();
+  const lines = parseCells(text);
+  while (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
   const widest = lines.reduce((max, line) => Math.max(max, line.reduce((s, c) => s + c.width, 0)), 0);
-  const cols = Math.max(1, Number(opts.cols) || 0, widest);
-  const rows = Math.max(1, Number(opts.rows) || 0, lines.length);
+  if (lines.length > maxRows || widest > maxCols) throw tooLarge();
+  const cols = Math.min(maxCols, Math.max(1, Number(opts.cols) || 0, widest));
+  const rows = Math.min(maxRows, Math.max(1, Number(opts.rows) || 0, lines.length));
   return {
     lines,
     fontSize,
@@ -322,8 +344,23 @@ export function cropPngHeight(png, height) {
   const channels = { 2: 3, 6: 4 }[ihdr?.[9]];
   if (!ihdr || ihdr.length < 13 || ihdr[8] !== 8 || !channels || ihdr[12] !== 0) return png;
   if (!(height > 0 && height < ihdr.readUInt32BE(4))) return png;
-  const stride = ihdr.readUInt32BE(0) * channels + 1;
-  const pixels = zlib.inflateSync(concatBytes(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)));
+  const fullWidth = ihdr.readUInt32BE(0);
+  const fullHeight = ihdr.readUInt32BE(4);
+  const undecodable = (why) =>
+    Object.assign(new Error(`Browser did not produce a usable PNG (${why}).`), {
+      code: 'PNG_RENDER_FAILED',
+      hint: 'Save an SVG instead (`--out screen.svg`).',
+    });
+  if (fullWidth > MAX_PNG_SIDE || fullHeight > MAX_PNG_SIDE) throw undecodable('image too large');
+  const stride = fullWidth * channels + 1;
+  let pixels;
+  try {
+    pixels = zlib.inflateSync(concatBytes(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)), {
+      maxOutputLength: Math.max(1, stride * fullHeight),
+    });
+  } catch {
+    throw undecodable('pixel data is corrupt or oversized');
+  }
   const header = Buffer.from(ihdr);
   header.writeUInt32BE(height, 4);
   return concatBytes([
@@ -385,7 +422,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
       child.once('exit', (code, sig) => resolve(code === 0 ? null : `exit ${code ?? sig}`));
     });
     // Some browser builds linger after writing the screenshot; a complete file still counts.
-    const png = fs.existsSync(pngPath) ? fs.readFileSync(pngPath) : null;
+    const png = fs.existsSync(pngPath) && fs.statSync(pngPath).size <= MAX_PNG_BYTES ? fs.readFileSync(pngPath) : null;
     if (!png || png.subarray(1, 4).toString() !== 'PNG') {
       throw Object.assign(new Error(`Browser did not produce a PNG (${failure || 'no output file'}).`), {
         code: 'PNG_RENDER_FAILED',
