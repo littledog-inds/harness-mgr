@@ -12,7 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
 
-export function createVirtualTty({ cols = 120, rows = 34 } = {}) {
+function createVirtualTty({ cols = 120, rows = 34 } = {}) {
   const safeCols = Math.max(60, Math.min(500, Math.floor(Number(cols) || 120)));
   const safeRows = Math.max(18, Math.min(200, Math.floor(Number(rows) || 34)));
 

@@ -22,13 +22,13 @@ import {
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from './input.js';
 import { fuzzyScore } from './palette.js';
 
-export const ICON_MODES = ['auto', 'nerd', 'unicode', 'ascii'];
-export const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
-export const NETWORK_TIMEOUT_OPTIONS = [null, 5000, 10000, 15000, 30000, 60000, 120000];
-export const VIEW_MODES = ['simple', 'full'];
-export const DENSITY_MODES = ['comfortable', 'compact'];
-export const INSPECTOR_MODES = [null, 'popup', 'split'];
-export const TRI_BOOL_MODES = [null, true, false];
+const ICON_MODES = ['auto', 'nerd', 'unicode', 'ascii'];
+const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
+const NETWORK_TIMEOUT_OPTIONS = [null, 5000, 10000, 15000, 30000, 60000, 120000];
+const VIEW_MODES = ['simple', 'full'];
+const DENSITY_MODES = ['comfortable', 'compact'];
+const INSPECTOR_MODES = [null, 'popup', 'split'];
+const TRI_BOOL_MODES = [null, true, false];
 
 export const SETTINGS_CATEGORIES = [
   {

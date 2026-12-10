@@ -7,8 +7,8 @@ import path from 'node:path';
 
 export const DEFAULT_LIST_LIMIT = 100;
 export const MAX_LIST_LIMIT = 500;
-export const DEFAULT_DIFF_MAX_LINES = 400;
-export const MAX_DIFF_MAX_LINES = 2000;
+const DEFAULT_DIFF_MAX_LINES = 400;
+const MAX_DIFF_MAX_LINES = 2000;
 export const MAX_DIFF_FILES = 100;
 const MAX_DIFF_LINE_CHARS = 2000;
 const MAX_TEXT_FIELD_CHARS = 300;

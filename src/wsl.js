@@ -189,7 +189,7 @@ function isWorkspaceRelativeWslPath(cmd) {
  * Return the merged LSP catalog probed inside WSL: active registry `lsps` first
  * (preserving exact IDs/names/languages from `scanLsps()`), plus common Linux LSPs.
  */
-export function getWslLspCatalog(registry = null) {
+function getWslLspCatalog(registry = null) {
   const reg = registry || getActiveRegistry();
   const seenCmds = new Set();
   const seenIds = new Set();

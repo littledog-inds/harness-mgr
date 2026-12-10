@@ -3,7 +3,7 @@
 import os from 'node:os';
 import { realpathSafe } from '../fs-safe.js';
 import { redactSensitiveOutput } from '../redaction.js';
-import { asciiSafe, asciiVerbatim, asciiVerbatimData } from '../ansi.js';
+import { asciiSafe, asciiVerbatim, asciiVerbatimData } from '../text.js';
 import { runDoctorDiagnostics } from './diagnostics.js';
 import { formatCleanupCommandText } from './install-cleanup.js';
 

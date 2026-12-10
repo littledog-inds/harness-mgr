@@ -1,6 +1,6 @@
 // Layout geometry auditor for captured TUI frames (#447)
 
-import { visibleLength } from '../ansi.js';
+import { visibleLength } from '../text.js';
 import { HOME_PATH_RE } from './ansi-render.js';
 
 const BOX_STYLES = [

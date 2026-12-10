@@ -14,7 +14,7 @@ import {
   checkGhCliAvailabilityAsync,
   submitBugReportViaGh,
   openBugReportInBrowser,
-} from '../tui/bug-report.js';
+} from '../bug-report.js';
 import { resolveCatalogUtilityInstallAction } from '../discover.js';
 import { resolveStandaloneInstallerCommand } from '../utilities.js';
 import { runStreamingCommand } from '../updater.js';

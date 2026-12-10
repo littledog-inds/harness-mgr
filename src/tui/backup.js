@@ -48,16 +48,6 @@ export function createBackupModalState({
   };
 }
 
-export function clampBackupModalState(bm) {
-  if (!bm || typeof bm !== 'object') return;
-  const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
-  bm.selectedSnap = snaps.length > 0 ? Math.max(0, Math.min(bm.selectedSnap || 0, snaps.length - 1)) : 0;
-  const entries = Array.isArray(bm.activeSnapshot?.entries) ? bm.activeSnapshot.entries : [];
-  bm.selectedFile = entries.length > 0 ? Math.max(0, Math.min(bm.selectedFile || 0, entries.length - 1)) : 0;
-  const diffLen = Array.isArray(bm.diffLines) ? bm.diffLines.length : 0;
-  bm.diffScroll = Math.max(0, Math.min(bm.diffScroll || 0, Math.max(0, diffLen - 1)));
-}
-
 export function scrollBackupModal(bm, delta, maxScroll = 0) {
   if (!bm || typeof bm !== 'object') return false;
   const step = Math.trunc(Number(delta) || 0);

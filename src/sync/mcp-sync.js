@@ -783,7 +783,7 @@ const MCP_JSON_ROOT_KEYS = Object.freeze(['mcpServers', 'mcp', 'servers', 'mcp_s
  * @param {readonly string[]} [keys]
  * @returns {string | null} the problem, or `null` when a recognized key is present
  */
-export function findMissingMcpServerMap(obj, keys = MCP_JSON_ROOT_KEYS) {
+function findMissingMcpServerMap(obj, keys = MCP_JSON_ROOT_KEYS) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 'document is not a JSON object';
   if (keys.some((key) => Object.hasOwn(obj, key))) return null;
   const expected = keys.map((k) => `"${k}"`).join(' or ');
@@ -797,7 +797,7 @@ export function findMissingMcpServerMap(obj, keys = MCP_JSON_ROOT_KEYS) {
  * @param {Iterable<string>} rawNames
  * @returns {string[]} one message per problem
  */
-export function findMcpServerNameProblems(rawNames) {
+function findMcpServerNameProblems(rawNames) {
   /** @type {string[]} */
   const problems = [];
   /** @type {Map<string, string>} */
@@ -827,7 +827,7 @@ export function findMcpServerNameProblems(rawNames) {
  * @param {readonly string[]} [keys]
  * @returns {string[]} one message per malformed map
  */
-export function findMalformedMcpServerMaps(obj, keys = MCP_JSON_ROOT_KEYS) {
+function findMalformedMcpServerMaps(obj, keys = MCP_JSON_ROOT_KEYS) {
   const problems = [];
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return problems;
   for (const key of keys) {

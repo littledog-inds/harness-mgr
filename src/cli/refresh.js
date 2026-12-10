@@ -6,8 +6,6 @@ import { loadConfig } from '../config.js';
 import { CliError, cleanSingleLine, findCommandSpec, raceWithAbort, throwIfAborted } from './shared.js';
 import { isQuietMode } from './plain.js';
 
-export const REFRESH_SCOPES = Object.freeze(['smart', 'item', 'local', 'versions', 'all']);
-
 function conflict(message, hint) {
   return new CliError(message, {
     exitCode: 2,

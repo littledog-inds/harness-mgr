@@ -64,7 +64,7 @@ import {
   getListForTab,
 } from './lists.js';
 
-export function buildWindowedPillBar({ items, activeIndex = -1, manualOffset = null, maxWidth, startCol, isAscii = false }) {
+function buildWindowedPillBar({ items, activeIndex = -1, manualOffset = null, maxWidth, startCol, isAscii = false }) {
   const list = Array.isArray(items) ? items : [];
   const n = list.length;
   const budget = Math.max(4, Math.floor(Number(maxWidth) || 0));

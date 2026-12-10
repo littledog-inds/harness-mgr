@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { IS_WIN, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
-import { sanitizeText } from './ansi.js';
+import { sanitizeText } from './text.js';
 import {
   isProtectedAuthFile,
   isRemoteOrWslUncPath,
@@ -18,7 +18,16 @@ import {
   computeLineDiff,
   renderUnifiedDiff,
 } from './diff.js';
-import { writeFileAtomic } from './fs-safe.js';
+import {
+  writeFileAtomic,
+  sleepSyncMs,
+  isPidAlive,
+  readRegularFileNoFollowSafe,
+  parseLockOwner,
+  createLockToken,
+  tryCreateLockFile,
+  releaseFileLock,
+} from './fs-safe.js';
 import { redactSecretsText } from './redaction.js';
 import { getAppVersion } from './app-version.js';
 
@@ -69,7 +78,6 @@ const EPHEMERAL_DIR_SEGMENTS = new Set(['registry-cache']);
 const BINARY_EXT_RE =
   /\.(?:exe|dll|so|dylib|bin|node|wasm|o|obj|a|lib|zip|tar|gz|bz2|xz|7z|png|jpe?g|gif|webp|ico|pdf|mp3|mp4|wav|mov|avi|sqlite|sqlite3|db|pyc|pyo|class|jar)$/i;
 
-const sleepBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
 
@@ -130,32 +138,6 @@ function sleepAsyncMs(ms, signal = null) {
       resolve();
     }, dur);
   });
-}
-
-function writeFullSync(fd, data) {
-  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-  let offset = 0;
-  while (offset < buf.length) {
-    const written = fs.writeSync(fd, buf, offset, buf.length - offset);
-    if (written <= 0) {
-      throw Object.assign(new Error('Short write while writing lock payload'), { code: 'EIO' });
-    }
-    offset += written;
-  }
-}
-
-function sleepSyncMs(ms) {
-  const dur = Math.max(1, Math.min(200, Math.floor(Number(ms) || 10)));
-  if (sleepBuf) {
-    try {
-      Atomics.wait(sleepBuf, 0, 0, dur);
-      return;
-    } catch {}
-  }
-  const end = Date.now() + dur;
-  while (Date.now() < end) {
-    // fallback only if SharedArrayBuffer unavailable
-  }
 }
 
 /**
@@ -662,69 +644,8 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
   return { ok: true, exists: true, storeDir: absStore, blobsDir, snapshotsDir };
 }
 
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
-function readLockFileSingleFd(lockPath) {
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  let fd = null;
-  try {
-    fd = fs.openSync(lockPath, openFlags);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) {
-      return { status: 'invalid', st: null, raw: null };
-    }
-    if (IS_WIN) {
-      // On Windows O_NOFOLLOW is 0; reject symlinks/reparse points by comparing canonical target to store dir
-      const expected = path.join(fs.realpathSync.native(path.dirname(lockPath)), path.basename(lockPath));
-      const actual = fs.realpathSync.native(lockPath);
-      if (exactFsKey(actual) !== exactFsKey(expected)) {
-        return { status: 'invalid', st: null, raw: null };
-      }
-    }
-    const maxLen = Math.min(Math.max(Number(st.size) || 0, 0), 8192);
-    const buf = Buffer.allocUnsafe(maxLen);
-    let offset = 0;
-    while (offset < maxLen) {
-      const n = fs.readSync(fd, buf, offset, maxLen - offset, offset);
-      if (n <= 0) break;
-      offset += n;
-    }
-    return {
-      status: 'ok',
-      st,
-      raw: buf.subarray(0, offset).toString('utf8'),
-    };
-  } catch (err) {
-    if (err?.code === 'ELOOP') return { status: 'invalid', st: null, raw: null };
-    // Windows can deny opening a directory, or report ENOENT for a dangling link.
-    // Check the entry itself before treating an inconclusive read as contention.
-    if (IS_WIN && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
-      try {
-        if (!fs.lstatSync(lockPath).isFile()) return { status: 'invalid', st: null, raw: null };
-      } catch (statErr) {
-        if (statErr?.code === 'ENOENT') return { status: 'missing', st: null, raw: null };
-      }
-    } else if (err?.code === 'ENOENT') {
-      return { status: 'missing', st: null, raw: null };
-    }
-    return { status: 'error', st: null, raw: null };
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
-    }
-  }
-}
-
 function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
-  const initial = readLockFileSingleFd(lockPath);
+  const initial = readRegularFileNoFollowSafe(lockPath);
   if (initial.status === 'missing') return { ok: true, missing: true };
   if (initial.status === 'invalid') {
     return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
@@ -738,14 +659,10 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
     return { ok: true, reclaimed: false };
   }
   const prevRaw = initial.raw;
-  let parsedLock = null;
-  try {
-    parsedLock = JSON.parse(prevRaw);
-  } catch {}
-  const hasValidPid = parsedLock && Number.isInteger(parsedLock.pid) && parsedLock.pid > 0;
+  const owner = parseLockOwner(prevRaw);
   // NEVER reclaim a lock whose owner PID is still alive (Round 2 H2)
-  const deadOwner = hasValidPid && !isPidAlive(parsedLock.pid);
-  const corruptOld = !hasValidPid && ageMs >= staleLockMs * 2;
+  const deadOwner = owner !== null && !isPidAlive(owner.pid);
+  const corruptOld = owner === null && ageMs >= staleLockMs * 2;
   if (!deadOwner && !corruptOld) {
     return { ok: true, reclaimed: false };
   }
@@ -753,35 +670,16 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
   // Serialize stale-lock reclamation under a secondary atomic guard lock so two concurrent
   // processes cannot unlink a freshly acquired lock created by the other (Round 3 H2).
   const reclaimPath = path.join(storeDir, '.lock.reclaim');
-  const reclaimToken = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
-  let reclaimFd = null;
-  let createdReclaimLock = false;
-  try {
-    reclaimFd = fs.openSync(
-      reclaimPath,
-      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-      0o600
-    );
-    createdReclaimLock = true;
-    writeFullSync(reclaimFd, JSON.stringify({ pid: process.pid, token: reclaimToken, createdAt: Date.now() }) + '\n');
-    fs.closeSync(reclaimFd);
-    reclaimFd = null;
-  } catch (reclaimErr) {
-    if (reclaimFd !== null) {
-      try { fs.closeSync(reclaimFd); } catch {}
-      reclaimFd = null;
-    }
-    if (createdReclaimLock) {
-      try { fs.unlinkSync(reclaimPath); } catch {}
-    }
+  const reclaimToken = createLockToken();
+  const guard = tryCreateLockFile(reclaimPath, reclaimToken);
+  if (guard.ok !== true) {
+    const reclaimErr = guard.error;
     if (reclaimErr?.code === 'EEXIST') {
       try {
-        const rRead = readLockFileSingleFd(reclaimPath);
+        const rRead = readRegularFileNoFollowSafe(reclaimPath);
         if (rRead.status === 'ok' && rRead.st && Date.now() - rRead.st.mtimeMs >= staleLockMs) {
-          let rParsed = null;
-          try { rParsed = JSON.parse(rRead.raw); } catch {}
-          const rValid = rParsed && Number.isInteger(rParsed.pid) && rParsed.pid > 0;
-          if ((rValid && !isPidAlive(rParsed.pid)) || (!rValid && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2)) {
+          const rOwner = parseLockOwner(rRead.raw);
+          if ((rOwner && !isPidAlive(rOwner.pid)) || (!rOwner && Date.now() - rRead.st.mtimeMs >= staleLockMs * 2)) {
             fs.unlinkSync(reclaimPath);
           }
         }
@@ -792,7 +690,7 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
 
   try {
     // Re-read via single FD and verify lockfile is STILL the exact dead lock observed before unlinking
-    const current = readLockFileSingleFd(lockPath);
+    const current = readRegularFileNoFollowSafe(lockPath);
     if (current.status === 'missing') return { ok: true, missing: true };
     if (current.status === 'invalid') {
       return { ok: false, code: 'EACCES', error: 'Refused symlinked or invalid backup store lockfile' };
@@ -817,20 +715,8 @@ function tryReclaimStaleLock(storeDir, lockPath, staleLockMs) {
     if (err?.code === 'ENOENT') return { ok: true, missing: true };
     return { ok: true, reclaimed: false };
   } finally {
-    releaseOwnedLock(reclaimPath, reclaimToken);
+    releaseFileLock(reclaimPath, reclaimToken);
   }
-}
-
-function releaseOwnedLock(lockPath, token) {
-  try {
-    const read = readLockFileSingleFd(lockPath);
-    if (read.status === 'ok') {
-      const raw = JSON.parse(read.raw);
-      if (raw && raw.pid === process.pid && raw.token === token) {
-        fs.unlinkSync(lockPath);
-      }
-    }
-  } catch {}
 }
 
 function hasExplicitBackupStoreOverride(opts = {}) {
@@ -900,39 +786,30 @@ function ensureDefaultBackupStoreMigrated(storeDir, opts = {}) {
 
 // Both callers use the same acquisition and retry decisions. Only the wait differs.
 function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, retryReclaimed = true) {
-  let fd;
-  try {
-    fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
-    writeFullSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n');
-    fs.closeSync(fd);
-    return { ok: true, acquired: true };
-  } catch (err) {
-    const acquireError = { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch {}
-      try { fs.unlinkSync(lockPath); } catch {}
-      return acquireError;
-    }
-    const sharingDenied = IS_WIN && err?.code === 'EACCES';
-    if (err?.code !== 'EEXIST' && !sharingDenied) return acquireError;
+  const created = tryCreateLockFile(lockPath, token);
+  if (created.ok === true) return { ok: true, acquired: true };
+  const err = created.error;
+  const acquireError = { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
+  if (created.opened) return acquireError;
+  const sharingDenied = IS_WIN && err?.code === 'EACCES';
+  if (err?.code !== 'EEXIST' && !sharingDenied) return acquireError;
 
-    const reclaim = tryReclaimStaleLock(path.dirname(lockPath), lockPath, staleLockMs);
-    if (!reclaim.ok) return reclaim;
-    // A successful reclaim gets one immediate acquisition attempt, even with a zero timeout.
-    if (retryReclaimed && (reclaim.reclaimed || (reclaim.missing && !sharingDenied))) {
-      return tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, false);
-    }
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      if (sharingDenied && reclaim.missing) return acquireError;
-      return {
-        ok: false,
-        code: 'ELOCKED',
-        error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
-      };
-    }
-    return { ok: true, acquired: false, waitMs: Math.min(backoffMs, remainingMs) };
+  const reclaim = tryReclaimStaleLock(path.dirname(lockPath), lockPath, staleLockMs);
+  if (!reclaim.ok) return reclaim;
+  // A successful reclaim gets one immediate acquisition attempt, even with a zero timeout.
+  if (retryReclaimed && (reclaim.reclaimed || (reclaim.missing && !sharingDenied))) {
+    return tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs, false);
   }
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    if (sharingDenied && reclaim.missing) return acquireError;
+    return {
+      ok: false,
+      code: 'ELOCKED',
+      error: `Backup store is locked by another hm process (${lockPath}); try again shortly.`,
+    };
+  }
+  return { ok: true, acquired: false, waitMs: Math.min(backoffMs, remainingMs) };
 }
 
 /**
@@ -961,7 +838,7 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
       : DEFAULT_STALE_LOCK_MS;
 
   const deadline = Date.now() + lockTimeoutMs;
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const token = createLockToken();
   let backoffMs = 15;
   while (true) {
     const attempt = tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs);
@@ -974,7 +851,7 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
   try {
     return fn(dirs);
   } finally {
-    releaseOwnedLock(lockPath, token);
+    releaseFileLock(lockPath, token);
   }
 }
 
@@ -1010,7 +887,7 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
       : DEFAULT_STALE_LOCK_MS;
 
   const deadline = Date.now() + lockTimeoutMs;
-  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+  const token = createLockToken();
   let backoffMs = 15;
   while (true) {
     if (signal?.aborted) {
@@ -1026,7 +903,7 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   try {
     return await fn(dirs);
   } finally {
-    releaseOwnedLock(lockPath, token);
+    releaseFileLock(lockPath, token);
   }
 }
 

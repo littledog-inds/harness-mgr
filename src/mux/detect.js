@@ -10,8 +10,8 @@ import { isExecutableFile, isPathInsideDir } from '../fs-safe.js';
 import { IS_WSL } from '../platform.js';
 import { captureSubprocess, normalizeExitOutcome, terminateChildProcess } from '../subprocess.js';
 
-export const DEFAULT_MUX_TIMEOUT_MS = 2000;
-export const DEFAULT_TAIL_CAPTURE_BYTES = 256 * 1024;
+const DEFAULT_MUX_TIMEOUT_MS = 2000;
+const DEFAULT_TAIL_CAPTURE_BYTES = 256 * 1024;
 export const SPLIT_HANDOFF_BACKENDS = new Set(['herdr', 'rex', 'tmux']);
 export const LIVE_PANE_BACKENDS = new Set(['herdr', 'rex', 'tmux']);
 
@@ -586,7 +586,7 @@ const MAX_MUX_STDOUT_BYTES = 128 * 1024;
  * @param {string} text
  * @returns {string}
  */
-export function dropLeadingLogicalLine(text) {
+function dropLeadingLogicalLine(text) {
   const str = String(text ?? '');
   const firstNl = str.indexOf('\n');
   return firstNl === -1 ? '' : str.slice(firstNl + 1);
@@ -971,7 +971,7 @@ export function safeJsonParse(raw) {
  *
  * @param {Record<string, any>} [opts]
  */
-export function detectTmux(opts = {}) {
+function detectTmux(opts = {}) {
   const env = opts.env || process.env;
   const tmuxEnv = typeof env?.TMUX === 'string' ? env.TMUX.trim() : '';
   const binary = resolveMuxBinary('tmux', opts);
@@ -997,7 +997,7 @@ export function detectTmux(opts = {}) {
  *
  * @param {Record<string, any>} [opts]
  */
-export async function detectHerdr(opts = {}) {
+async function detectHerdr(opts = {}) {
   const env = opts.env || process.env;
   const envPane =
     (typeof env?.HERDR_PANE_ID === 'string' && env.HERDR_PANE_ID.trim()) ||
@@ -1115,7 +1115,7 @@ export async function detectHerdr(opts = {}) {
  *
  * @param {Record<string, any>} [opts]
  */
-export async function detectRex(opts = {}) {
+async function detectRex(opts = {}) {
   const env = opts.env || process.env;
   const envSession =
     (typeof env?.REX_SESSION === 'string' && env.REX_SESSION.trim()) ||
@@ -1213,7 +1213,7 @@ export async function detectRex(opts = {}) {
  *
  * @param {Record<string, any>} [opts]
  */
-export function detectWindowsTerminal(opts = {}) {
+function detectWindowsTerminal(opts = {}) {
   const env = opts.env || process.env;
   const wtSession = typeof env?.WT_SESSION === 'string' ? env.WT_SESSION.trim() : '';
   const binary = wtSession ? resolveMuxBinary('wt', opts) : null;

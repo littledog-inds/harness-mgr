@@ -7,8 +7,8 @@ import zlib from 'node:zlib';
 export const MIN_TIMEOUT_MS = 100;
 export const MAX_TIMEOUT_MS = 300_000;
 export const DEFAULT_NETWORK_TIMEOUT_MS = 10_000;
-export const DEFAULT_MAX_REDIRECTS = 5;
-export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB hard memory cap for proxied responses
+const DEFAULT_MAX_REDIRECTS = 5;
+const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10 MiB hard memory cap for proxied responses
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;

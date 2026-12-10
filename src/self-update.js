@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { getCacheDir, isHomebrewCellarPath } from './platform.js';
-import { stripAnsi } from './ansi.js';
+import { stripAnsi } from './text.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { beginProtectedSwap, hasActiveProtectedSwap } from './runtime-lifecycle.js';
 import { HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getRepoRoot, setCachedAppVersion } from './app-version.js';

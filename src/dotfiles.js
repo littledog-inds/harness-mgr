@@ -7,7 +7,16 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { resolveAuthoritativeWindowsSystemRoot } from './platform.js';
-import { writeFileAtomic, isPathInsideDir, lstatSafe, realpathSafe } from './fs-safe.js';
+import {
+  writeFileAtomic,
+  isPathInsideDir,
+  lstatSafe,
+  realpathSafe,
+  isPidAlive,
+  readRegularFileNoFollowSafe,
+  parseLockOwner,
+  acquireFileLock,
+} from './fs-safe.js';
 import {
   redactPemBlocks,
   redactJsonSecretValues,
@@ -39,9 +48,9 @@ const {
 /** @type {Record<string, any>} */
 const { execCapture } = await import(SCANNER_MOD_URL.href);
 
-export const DOTFILES_STATE_VERSION = 1;
-export const DOTFILES_MANIFEST_VERSION = 1;
-export const MAX_DOTFILE_BYTES = 2 * 1024 * 1024; // 2 MiB
+const DOTFILES_STATE_VERSION = 1;
+const DOTFILES_MANIFEST_VERSION = 1;
+const MAX_DOTFILE_BYTES = 2 * 1024 * 1024; // 2 MiB
 const MAX_DIR_DEPTH = 8;
 const MAX_DIR_ENTRIES = 2000;
 // `redactSensitiveOutput` drops the head of inputs over 256 KiB; larger configs are redacted in line-aligned chunks below that bound.
@@ -211,7 +220,7 @@ const SYMLINK_FALLBACK_CODES = new Set(['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS', 
  */
 
 /** @type {readonly PortableFileSpec[]} */
-export const PORTABLE_FILE_SPECS = Object.freeze([
+const PORTABLE_FILE_SPECS = Object.freeze([
   // Rules / Instructions
   {
     repoRel: 'rules/claude/CLAUDE.md',
@@ -428,7 +437,7 @@ export const PORTABLE_FILE_SPECS = Object.freeze([
 ]);
 
 /** @type {readonly PortableDirSpec[]} */
-export const PORTABLE_DIR_SPECS = Object.freeze([
+const PORTABLE_DIR_SPECS = Object.freeze([
   // Skills (each immediate subdirectory is linked as a dir unit -> supports NTFS junctions on Windows)
   {
     repoRel: 'skills/agents',
@@ -719,21 +728,6 @@ function isSamePhysicalFile(a, b, env) {
   }
 }
 
-/** @param {number} ms */
-function sleepSyncMs(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.max(1, ms));
-}
-
-/** @param {number} pid */
-function isPidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
-
 /**
  * Hold `<configDir>/dotfiles.lock` (exclusive create) across a whole read -> plan -> mutate -> save
  * lifecycle. A lock whose owner pid is dead is reclaimed; a lock without a readable owner record is
@@ -753,50 +747,31 @@ function withDotfilesLock(env, opts, fn) {
     Number.isFinite(Number(opts.lockTimeoutMs)) && Number(opts.lockTimeoutMs) >= 0
       ? Number(opts.lockTimeoutMs)
       : DOTFILES_LOCK_TIMEOUT_MS;
-  const token = `${process.pid}-${crypto.randomBytes(8).toString('hex')}`;
-  const deadline = Date.now() + timeoutMs;
   try {
     fs.mkdirSync(env.configDir, { recursive: true });
   } catch {}
 
   /** @returns {{ raw: string, ino: number, stale: boolean } | null} */
   const readLock = () => {
-    let fd = null;
     try {
       // The record is opened once and its type, inode and bytes all come from that descriptor.
-      const noFollow = fs.constants.O_NOFOLLOW || 0;
-      let st;
-      let raw = '';
-      try {
-        fd = fs.openSync(lockPath, fs.constants.O_RDONLY | noFollow | (fs.constants.O_NONBLOCK || 0));
-        st = fs.fstatSync(fd);
-        // Without `O_NOFOLLOW` (Windows) a symlink is followed by the open; it is treated as a non-file record.
-        const link = noFollow === 0 ? fs.lstatSync(lockPath) : null;
-        if (link?.isSymbolicLink()) st = link;
-        else if (st.isFile()) raw = fs.readFileSync(fd, 'utf8');
-      } catch (err) {
-        if (err?.code === 'ENOENT') return null;
+      const read = readRegularFileNoFollowSafe(lockPath, { maxBytes: 1024 * 1024 });
+      // A record too large to read in full may name a live owner, so it is never reclaimed.
+      if (read.status === 'missing' || (read.status === 'ok' && read.truncated)) return null;
+      let st = read.st;
+      if (!st) {
         // A symlink or directory record has no readable owner and is recovered by age; an unreadable file is not.
         st = fs.lstatSync(lockPath);
         if (st.isFile()) return null;
       }
-      let owner = null;
-      try {
-        owner = JSON.parse(raw);
-      } catch {}
+      const raw = read.raw ?? '';
       // An identified owner keeps its lock for as long as its process lives, whatever the lock's age.
       // Age-based recovery is reserved for incomplete or unreadable lock records.
-      const hasOwner = Boolean(owner) && Number.isInteger(owner.pid) && owner.pid > 0;
-      const stale = hasOwner ? !isPidAlive(owner.pid) : Date.now() - st.mtimeMs > DOTFILES_LOCK_STALE_MS;
+      const owner = parseLockOwner(raw);
+      const stale = owner ? !isPidAlive(owner.pid) : Date.now() - st.mtimeMs > DOTFILES_LOCK_STALE_MS;
       return { raw, ino: Number(st.ino), stale };
     } catch {
       return null;
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
     }
   };
 
@@ -837,40 +812,27 @@ function withDotfilesLock(env, opts, fn) {
     }
   };
 
-  for (;;) {
-    let fd = null;
-    try {
-      fd = fs.openSync(lockPath, 'wx', 0o600);
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: new Date().toISOString() }));
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST') {
-        return { lockError: `Failed to acquire dotfiles lock (${lockPath}): ${err?.message || String(err)}` };
-      }
+  const lock = acquireFileLock(lockPath, {
+    timeoutMs,
+    retryMs: 40,
+    reclaim: () => {
       const seen = readLock();
-      if (seen && seen.stale && reclaimStaleLock(seen)) continue;
-      if (Date.now() >= deadline) {
-        return {
-          lockError: `Another hm dotfiles link/unlink is in progress (${lockPath}); try again shortly.`,
-        };
-      }
-      sleepSyncMs(40);
-    } finally {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
-    }
+      return Boolean(seen?.stale) && reclaimStaleLock(seen);
+    },
+  });
+  if (lock.ok !== true) {
+    return {
+      lockError:
+        lock.reason === 'timeout'
+          ? `Another hm dotfiles link/unlink is in progress (${lockPath}); try again shortly.`
+          : `Failed to acquire dotfiles lock (${lockPath}): ${lock.error?.message || String(lock.error)}`,
+    };
   }
 
   try {
     return fn();
   } finally {
-    try {
-      const owner = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-      if (owner && owner.token === token) fs.unlinkSync(lockPath);
-    } catch {}
+    lock.release();
   }
 }
 
@@ -934,17 +896,6 @@ export function resolveDotfilesEnv(opts = {}) {
     isWin,
     fsOps,
   };
-}
-
-/**
- * Return the path to the managed dotfiles tracking state file (`<configDir>/dotfiles-state.json`).
- *
- * @param {Record<string, any>} [opts]
- * @returns {string}
- */
-export function getDotfilesStatePath(opts = {}) {
-  const env = resolveDotfilesEnv(opts);
-  return path.join(env.configDir, 'dotfiles-state.json');
 }
 
 /**
@@ -1022,7 +973,7 @@ export function loadDotfilesState(opts = {}) {
  * @feature config-writes
  * @boundary Atomically writes <configDir>/dotfiles-state.json with mode 0600.
  */
-export function saveDotfilesState(state, opts = {}) {
+function saveDotfilesState(state, opts = {}) {
   const env = resolveDotfilesEnv(opts);
   const statePath = path.join(env.configDir, 'dotfiles-state.json');
   const payload = {
@@ -2482,7 +2433,7 @@ function inspectAndHashDirectory(dirPath, opts = {}) {
  *   wslRel: string | null,
  * } | null}
  */
-export function resolveAllowlistedSourceRelPath(rawRel, env) {
+function resolveAllowlistedSourceRelPath(rawRel, env) {
   // Reject nonportable components on the RAW path, before any separator conversion.
   if (typeof rawRel !== 'string' || !rawRel || rawRel.includes('\0')) return null;
   if (!env.isWin && rawRel.includes('\\')) return null;
@@ -3610,7 +3561,7 @@ function publishStagedExclusive(stagePath, entry, method, env) {
  * @feature config-writes
  * @boundary Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first.
  */
-export function applyCrossPlatformLink(entry, env, opts = {}) {
+function applyCrossPlatformLink(entry, env, opts = {}) {
   // Checked BEFORE any mkdir/replace/remove: physical containment in the host roots, no protected
   // physical parent or destination, and no equal/nested physical source and target (replacing the
   // target would destroy the source).

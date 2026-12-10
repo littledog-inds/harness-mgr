@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigPath, loadConfigReadOnly } from './config.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { writeFileAtomic, sleepSyncMs } from './fs-safe.js';
 import { IS_WIN } from './platform.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -13,7 +13,6 @@ export const ACTIVITY_LOG_FILENAME = 'activity.jsonl';
 export const ACTIVITY_LOG_MAX_ENTRIES = 500;
 export const ACTIVITY_LOG_MAX_BYTES = 512 * 1024;
 
-export const ACTIVITY_SOURCES = Object.freeze(['cli', 'tui']);
 export const ACTIVITY_ACTIONS = Object.freeze([
   'install',
   'update',
@@ -26,7 +25,7 @@ export const ACTIVITY_ACTIONS = Object.freeze([
   'config',
   'wsl',
 ]);
-export const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'dry-run']);
+const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'dry-run']);
 
 const MAX_RAW_FIELD_CHARS = 8192;
 const MAX_SUMMARY_CHARS = 300;
@@ -146,7 +145,7 @@ export function sanitizeActivityEntry(raw, opts = {}) {
  * @param {{ configDir?: string }} [opts]
  * @returns {string}
  */
-export function getActivityLogPath(opts = {}) {
+function getActivityLogPath(opts = {}) {
   return path.join(path.dirname(getConfigPath(opts)), ACTIVITY_LOG_FILENAME);
 }
 
@@ -283,12 +282,6 @@ const LOCK_MAX_DELAY_MS = 32;
 // Windows reports these for a file that is being deleted, renamed over, or briefly held by a scanner.
 const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const WIN_IO_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160];
-
-function sleepSyncMs(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  } catch {}
-}
 
 // Run one filesystem step, retrying transient Windows contention errors. Other platforms run it once.
 function retryWinTransient(step, isWin) {

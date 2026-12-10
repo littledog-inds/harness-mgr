@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { killProcessTree, resolveWindowsPowerShellExe } from '../updater.js';
 import { buildSafeHandoffEnv } from './troubleshoot.js';
+import { sleepSyncMs } from '../fs-safe.js';
 
 const TRUSTED_POSIX_BIN_DIRS = ['/bin', '/usr/bin', '/sbin', '/usr/sbin', '/run/current-system/sw/bin'];
 const TRUSTED_LINUX_PYTHON3_PATHS = [
@@ -992,17 +993,6 @@ const WINDOWS_JOB_LAUNCHER_COMPACT = WINDOWS_JOB_LAUNCHER_PS.split(/\r?\n/)
   .join('\n');
 const WINDOWS_JOB_LAUNCHER_ENCODED = Buffer.from(WINDOWS_JOB_LAUNCHER_COMPACT, 'utf16le').toString('base64');
 
-function sleepSyncMs(ms) {
-  const waitMs = Math.max(1, Math.floor(Number(ms) || 1));
-  if (typeof SharedArrayBuffer === 'function') {
-    try {
-      const buf = new Int32Array(new SharedArrayBuffer(4));
-      Atomics.wait(buf, 0, 0, waitMs);
-      return;
-    } catch {}
-  }
-}
-
 /**
  * Quote a single argument for Win32 CreateProcessW following Microsoft CRT CommandLineToArgvW rules.
  */
@@ -1249,7 +1239,7 @@ export function readPosixProcessTable(opts = {}) {
   return { procs, childrenByParent };
 }
 
-export function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
+function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
   const out = new Map();
   if (!Number.isInteger(rootPid) || rootPid <= 0) return out;
   try {
@@ -1271,7 +1261,7 @@ export function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
   return out;
 }
 
-export function reapVerifiedPosixProcs(targetProcs, opts = {}) {
+function reapVerifiedPosixProcs(targetProcs, opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32') return;
   const killFn = opts.killFn || ((pid, sig) => process.kill(pid, sig));

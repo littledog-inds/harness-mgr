@@ -834,7 +834,7 @@ export function shouldGroupDiscoverBySubCategory(state) {
   return GROUPABLE_DISCOVER_SORTS.has(sortId);
 }
 
-export function groupDiscoverItemsBySubCategory(items, filterId) {
+function groupDiscoverItemsBySubCategory(items, filterId) {
   if (!Array.isArray(items) || items.length === 0) return [];
   const subCats = getSubCategoriesForKind(filterId);
   if (subCats.length === 0) return items;

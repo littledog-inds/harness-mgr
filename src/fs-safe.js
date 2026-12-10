@@ -3,18 +3,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { IS_WIN } from './platform.js';
 
+// This module imports only Node built-ins, so `platform.js` can use its primitives without a cycle.
+const IS_WIN = process.platform === 'win32';
 const RETRYABLE_WIN_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const IGNORABLE_FSYNC_CODES = new Set(['EINVAL', 'EROFS', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EBADF']);
 const WIN_RETRY_DELAYS_MS = [10, 25, 50];
 
 /**
- * Synchronous bounded delay used only for transient Windows rename contention (`EPERM`/`EBUSY`).
+ * Block the thread for `ms` milliseconds. Non-positive and non-finite values return at once.
  *
  * @param {number} ms
  */
-function sleepSyncMs(ms) {
+export function sleepSyncMs(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return;
   try {
     const sab = new SharedArrayBuffer(4);
@@ -283,5 +284,172 @@ export function isExecutableFile(candidate, opts = {}) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether a process with this PID exists. `EPERM` means it exists but belongs to another user.
+ *
+ * @param {unknown} pid
+ * @returns {boolean}
+ */
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || /** @type {number} */ (pid) <= 0) return false;
+  try {
+    process.kill(/** @type {number} */ (pid), 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+/**
+ * Read at most `maxBytes` of a regular file through one descriptor, without following a symlink
+ * and without blocking on a FIFO. `invalid` means the entry is not a plain file; `error` means
+ * the read was inconclusive (for example a Windows sharing violation).
+ *
+ * @param {string} filePath
+ * @param {{ maxBytes?: number }} [opts]
+ * @returns {{ status: 'ok', st: { mtimeMs: number, size: number, ino: number, isFile: () => boolean }, raw: string, truncated: boolean } | { status: 'missing' | 'invalid' | 'error', st: null, raw: null }}
+ */
+export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192 } = {}) {
+  const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return fail('invalid');
+    if (!fs.constants.O_NOFOLLOW) {
+      // Windows has no O_NOFOLLOW. Reject a symlink first: a case-sensitive directory can hold a
+      // target that differs from the link only by case. Then compare the canonical target.
+      if (fs.lstatSync(filePath).isSymbolicLink()) return fail('invalid');
+      const expected = path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath));
+      if (fs.realpathSync.native(filePath).toLowerCase() !== expected.toLowerCase()) return fail('invalid');
+    }
+    const len = Math.min(Math.max(Number(st.size) || 0, 0), maxBytes);
+    const buf = Buffer.allocUnsafe(len);
+    let offset = 0;
+    while (offset < len) {
+      const n = fs.readSync(fd, buf, offset, len - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { status: 'ok', st, raw: buf.subarray(0, offset).toString('utf8'), truncated: st.size > maxBytes };
+  } catch (err) {
+    if (err?.code === 'ELOOP') return fail('invalid');
+    // Windows can deny opening a directory, or report ENOENT for a dangling link.
+    // Check the entry itself before treating an inconclusive read as contention.
+    if (IS_WIN && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
+      try {
+        if (!fs.lstatSync(filePath).isFile()) return fail('invalid');
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') return fail('missing');
+      }
+    } else if (err?.code === 'ENOENT') {
+      return fail('missing');
+    }
+    return fail('error');
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Parse a PID lock record.
+ *
+ * @param {string | null} raw
+ * @returns {{ pid: number, token?: string } | null} `null` when the record names no valid owner PID
+ */
+export function parseLockOwner(raw) {
+  try {
+    const owner = JSON.parse(String(raw));
+    return owner && Number.isInteger(owner.pid) && owner.pid > 0 ? owner : null;
+  } catch {
+    return null;
+  }
+}
+
+/** @returns {string} a token that identifies one acquisition by this process */
+export function createLockToken() {
+  return `${process.pid}-${Date.now()}-${crypto.randomBytes(8).toString('hex')}`;
+}
+
+/**
+ * Create a PID lockfile once, with `O_CREAT | O_EXCL` and mode 0600. A lockfile that was created but
+ * could not be written is removed.
+ *
+ * @param {string} lockPath
+ * @param {string} token
+ * @returns {{ ok: true } | { ok: false, error: Error & { code?: string }, opened: boolean }}
+ * @feature config-writes
+ * @boundary Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written.
+ */
+export function tryCreateLockFile(lockPath, token) {
+  let fd = null;
+  let opened = false;
+  try {
+    fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+    opened = true;
+    const buf = Buffer.from(JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n', 'utf8');
+    let offset = 0;
+    while (offset < buf.length) {
+      const written = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (written <= 0) throw Object.assign(new Error('Short write while writing lock payload'), { code: 'EIO' });
+      offset += written;
+    }
+    fs.closeSync(fd);
+    return { ok: true };
+  } catch (error) {
+    if (opened) {
+      try {
+        fs.closeSync(/** @type {number} */ (fd));
+      } catch {}
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {}
+    }
+    return { ok: false, error, opened };
+  }
+}
+
+/**
+ * Remove a PID lockfile only when it still carries this process's PID and `token`.
+ *
+ * @param {string} lockPath
+ * @param {string} token
+ * @feature config-writes
+ * @boundary Removes a PID lockfile only when its owner record matches this process and token.
+ */
+export function releaseFileLock(lockPath, token) {
+  const owner = parseLockOwner(readRegularFileNoFollowSafe(lockPath).raw);
+  if (owner?.pid !== process.pid || owner.token !== token) return;
+  try {
+    fs.unlinkSync(lockPath);
+  } catch {}
+}
+
+/**
+ * Take an exclusive PID lockfile, waiting up to `timeoutMs`. The caller owns the staleness policy:
+ * `reclaim()` runs on contention and returns `true` after it removed a stale lock.
+ *
+ * @param {string} lockPath
+ * @param {{ timeoutMs: number, retryMs?: number, reclaim?: () => boolean }} opts
+ * @returns {{ ok: true, release: () => void } | { ok: false, reason: 'timeout' | 'error', error: Error & { code?: string } }}
+ */
+export function acquireFileLock(lockPath, { timeoutMs, retryMs = 20, reclaim }) {
+  const token = createLockToken();
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const attempt = tryCreateLockFile(lockPath, token);
+    if (attempt.ok === true) return { ok: true, release: () => releaseFileLock(lockPath, token) };
+    if (attempt.opened || attempt.error?.code !== 'EEXIST') return { ok: false, reason: 'error', error: attempt.error };
+    if (reclaim?.()) continue;
+    if (Date.now() >= deadline) return { ok: false, reason: 'timeout', error: attempt.error };
+    sleepSyncMs(Math.min(retryMs, deadline - Date.now()));
   }
 }
