@@ -109,9 +109,9 @@ export function validateInvocation(spec, flags, positional) {
 /**
  * Whether bare `hm repair` may ask for (or was given) confirmation. Startup and the handler share this.
  */
-export function canConfirmBareRepair(ctx, isInteractive = canPromptInteractively) {
+export function canConfirmBareRepair(ctx, isInteractive) {
   const { flags } = ctx;
-  return Boolean(isInteractive(ctx)) && (!flags.has('--json') || flags.has('--yes') || flags.has('-y'));
+  return Boolean((isInteractive || canPromptInteractively)(ctx)) && (!flags.has('--json') || flags.has('--yes') || flags.has('-y'));
 }
 
 /**
