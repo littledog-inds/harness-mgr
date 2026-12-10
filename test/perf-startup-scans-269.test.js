@@ -6,6 +6,7 @@ import path from 'node:path';
 import Module from 'node:module';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
+import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { resolveIconMode } from '../src/fonts.js';
@@ -187,14 +188,13 @@ for (const method of ['readdirSync', 'openSync', 'readFileSync', 'statSync', 'ls
         encoding: 'utf8',
         shell: false,
         windowsHide: true,
-        env: {
-          ...process.env,
+        env: withoutV8Coverage({ ...process.env,
           HM_CONFIG_DIR: cfgDir,
           HM_269_SPY_LOG: spyLog,
           HM_269_THEMES_DIR: themesDir,
           HM_TRACE_269_FILE: traceFile,
           TERM: 'xterm-256color',
-        },
+        }),
       });
       assert.equal(res.status, 0, `hm ${args.join(' ')} failed: ${res.stderr}`);
       const themeReads = fs.readFileSync(spyLog, 'utf8').trim();
@@ -319,7 +319,7 @@ test('#269 AC1: extracted app-version/runtime-lifecycle modules and lazy TUI bac
           encoding: 'utf8',
           shell: false,
           windowsHide: true,
-          env: { ...process.env, HM_TRACE_269_FILE: traceFile },
+          env: withoutV8Coverage({ ...process.env, HM_TRACE_269_FILE: traceFile }),
         }
       );
       assert.equal(res.status, 0, res.stderr);
@@ -498,8 +498,7 @@ test('#269 AC3: hm mcp, hm skills, and hm lsp invoke only their respective ecosy
         encoding: 'utf8',
         shell: false,
         windowsHide: true,
-        env: {
-          ...process.env,
+        env: withoutV8Coverage({ ...process.env,
           HOME: home,
           USERPROFILE: home,
           APPDATA: path.join(tmpDir, 'appdata'),
@@ -508,7 +507,7 @@ test('#269 AC3: hm mcp, hm skills, and hm lsp invoke only their respective ecosy
           HM_TRACE_269_FILE: traceFile,
           NO_COLOR: '1',
           CI: '1',
-        },
+        }),
       });
       assert.equal(res.status, 0, `hm ${c.args.join(' ')} failed: ${res.stderr}`);
       c.validate(JSON.parse(res.stdout));

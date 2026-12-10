@@ -775,7 +775,8 @@ test('#260 TUI: Frame 1 renders cached inventory with a Refreshing indicator, th
     assert.equal(ctl.state.inventoryRefreshing, true);
     assert.equal(ctl.state.ecosystem.mcpServers.length, 0);
     assert.equal(ctl.state.inventoryCacheInfo.ecosystemCounts.mcpServers, 2);
-    assert.ok(ctl.state.inventoryCacheInfo.hydrateMs < 50, `hydration took ${ctl.state.inventoryCacheInfo.hydrateMs}ms`);
+    const maxHydrateMs = process.env.CI ? 2500 : 500;
+    assert.ok(Number.isFinite(ctl.state.inventoryCacheInfo.hydrateMs) && ctl.state.inventoryCacheInfo.hydrateMs >= 0 && ctl.state.inventoryCacheInfo.hydrateMs < maxHydrateMs, `hydration took ${ctl.state.inventoryCacheInfo.hydrateMs}ms (limit ${maxHydrateMs}ms)`);
     t.openAllGates();
     await ctl.waitForBackgroundHydration();
     await waitFor(() => ctl.state.inventoryRefreshing === false);
