@@ -1963,13 +1963,13 @@ export async function cmdLsp(ctx) {
 }
 
 export async function cmdMcpServer(ctx) {
-  const { positional, signal, appVersion, debugLog } = ctx;
+  const { positional, signal, appVersion, debugLog, flags } = ctx;
   if (Array.isArray(positional) && positional.length > 0) {
     throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
       exitCode: 2,
       code: 'INVALID_ARG',
-      usage: 'hm mcp-server',
-      examples: ['hm mcp-server'],
+      usage: 'hm mcp-server [--allow-write]',
+      examples: ['hm mcp-server', 'hm mcp-server --allow-write'],
       hint: "Run 'hm mcp-server --help' for usage.",
     });
   }
@@ -1982,6 +1982,8 @@ export async function cmdMcpServer(ctx) {
     appVersion,
     debugLog,
     guardConsole: true,
+    // Write tools exist only when the flag is passed explicitly; no config key or env var enables them.
+    allowWrite: Boolean(flags?.has?.('--allow-write')),
   });
   // The client stopped reading stdout: the blocked pipe write would keep this process alive.
   // Deferred one turn so the caller sets the signal exit code first.

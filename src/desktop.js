@@ -1430,7 +1430,8 @@ export function isLinuxZedEditorBinary(binPath, opts = {}) {
     }
   } catch {}
 
-  // Metadata-only callers (the read-only MCP server) never execute the binary: identity stays unknown.
+  // Metadata-only callers (the read-only MCP server) never execute the binary. With no positive
+  // evidence left to gather, an ambiguous `zed` path fails closed and is reported as not Zed Editor.
   if (opts.noExec === true) return false;
   // Probe `zed --version` (Zed Editor outputs "Zed <version>"; ZFS Event Daemon rejects `--version` or prints ZFS/Usage)
   if (signal?.aborted) return false;

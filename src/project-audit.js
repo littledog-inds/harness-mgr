@@ -282,6 +282,26 @@ export function buildGitCheckArgs(gitRoot, { repoOnly = true, lsSpecs = [], igno
 }
 
 /**
+ * True when `dir` is a filesystem root, the user's home directory, or a parent of the home
+ * directory. Such a process working directory holds the system and user tool directories.
+ *
+ * @param {string} dir
+ * @returns {boolean}
+ */
+function isBroadProcessRoot(dir) {
+  const resolved = path.resolve(dir);
+  if (path.parse(resolved).root === resolved) return true;
+  let home = '';
+  try {
+    home = os.homedir();
+  } catch {}
+  if (!home) return false;
+  const candidates = [resolved, realpathSafe(resolved)].filter(Boolean);
+  const homes = [path.resolve(home), realpathSafe(home)].filter(Boolean);
+  return candidates.some((c) => homes.some((h) => isPathInsideDir(h, c)));
+}
+
+/**
  * Resolve a trusted `git` executable outside the audited repository/working directory before spawning,
  * preventing checkout-local binary shadowing (e.g., `./git.exe` on Windows).
  *
@@ -297,10 +317,19 @@ function resolveGitExecutableOutsideRepo(gitRoot, targetDir, requestedBin = 'git
 
   // Also exclude the process working directory and its checkout: a server started in checkout A
   // that audits checkout B must not run a `git` supplied by A (e.g. `node_modules/.bin` on PATH).
-  const processCwd = process.cwd();
-  const processGitRoot = isRemoteOrWslUncPath(processCwd) ? null : findGitRepoRoot(processCwd).gitRoot;
+  // A working directory that no longer exists makes `process.cwd()` throw: nothing to exclude then.
+  let processCwd = null;
+  try {
+    processCwd = process.cwd();
+  } catch {}
+  const processGitRoot =
+    !processCwd || isRemoteOrWslUncPath(processCwd) ? null : findGitRepoRoot(processCwd).gitRoot;
+  // A server started in `/`, `$HOME`, or a parent of `$HOME` is not "inside a checkout": excluding
+  // that directory would reject every `git` on PATH (`/usr/bin/git`, `~/.local/bin/git`). The
+  // audited repository and target directory stay excluded whatever they are.
+  const processRoots = [processCwd, processGitRoot].filter((r) => r && !isBroadProcessRoot(r));
   const blockedRoots = [];
-  for (const r of [gitRoot, targetDir, processCwd, processGitRoot]) {
+  for (const r of [gitRoot, targetDir, ...processRoots]) {
     if (!r) continue;
     blockedRoots.push(path.resolve(r));
     const rr = realpathSafe(r);
