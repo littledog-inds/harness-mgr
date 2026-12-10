@@ -28,6 +28,7 @@ import {
   checkNpmPackAllowlist,
   resolveNpmCommand,
   checkSecurityAdvisories,
+  checkSecurityAlerts,
   runReleaseChecks,
   parseCliArgs as parseCheckCliArgs,
 } from '../scripts/check-release.mjs';
@@ -698,6 +699,376 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   assert.match(rateLimitRes.errors.join('\n'), /rate limit/i);
 });
 
+test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEASE_ACK_ALERTS_VERSION, low-only warnings, pagination, and fail-closed errors', () => {
+  const REPO = 'ookla-ariel-ride/harness-mgr';
+  const http200 = (payload, extraHeaders = []) => ({
+    status: 0,
+    stdout: ['HTTP/2.0 200 OK', 'Content-Type: application/json', ...extraHeaders, '', JSON.stringify(payload)].join('\r\n'),
+    stderr: '',
+  });
+  const makeAlertsGh = (handlers, seen = []) => (args) => {
+    seen.push(args);
+    const endpoint = args[args.length - 1];
+    if (endpoint.includes('/code-scanning/alerts')) {
+      return typeof handlers.codeScanning === 'function' ? handlers.codeScanning(endpoint, args) : http200([]);
+    }
+    if (endpoint.includes('/dependabot/alerts')) {
+      return typeof handlers.dependabot === 'function' ? handlers.dependabot(endpoint, args) : http200([]);
+    }
+    if (endpoint.includes('/secret-scanning/alerts')) {
+      return typeof handlers.secretScanning === 'function' ? handlers.secretScanning(endpoint, args) : http200([]);
+    }
+    return { status: 1, stdout: '', stderr: `Unexpected endpoint: ${endpoint}` };
+  };
+
+  // 1. Zero open alerts across all 3 endpoints -> PASS and verifies pinned github.com + ref=refs/heads/main
+  const seenCalls = [];
+  const cleanRes = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({}, seenCalls),
+  });
+  assert.equal(cleanRes.ok, true, cleanRes.errors.join('\n'));
+  assert.equal(cleanRes.warnings.length, 0);
+  assert.equal(cleanRes.codeScanning.total, 0);
+  assert.equal(cleanRes.dependabot.total, 0);
+  assert.equal(cleanRes.secretScanning.total, 0);
+  assert.equal(seenCalls.length, 3);
+  for (const call of seenCalls) {
+    const idx = call.indexOf('--hostname');
+    assert.ok(idx >= 0 && call[idx + 1] === 'github.com', 'must pin --hostname github.com');
+  }
+  assert.ok(seenCalls[0].at(-1).includes('code-scanning/alerts?state=open&ref=refs/heads/main'));
+  assert.ok(seenCalls[1].at(-1).includes('dependabot/alerts?state=open'));
+  assert.ok(seenCalls[2].at(-1).includes('secret-scanning/alerts?state=open'));
+
+  // 2. Open Secret Scanning alert is a HARD FAILURE (cannot be bypassed by RELEASE_ACK_ALERTS_VERSION or acknowledgedVersion, and never leaks secret value)
+  const leakedSecret = 'FAKE-SECRET-PAYLOAD-DO-NOT-ECHO';
+  const secretFail = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    acknowledgedVersion: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      secretScanning: () => http200([{ number: 1, state: 'open', secret: leakedSecret }]),
+    }),
+  });
+  assert.equal(secretFail.ok, false);
+  assert.equal(secretFail.secretScanning.total, 1);
+  assert.match(secretFail.errors.join('\n'), /1 open Secret Scanning alert/i);
+  assert.ok(!secretFail.errors.join('\n').includes(leakedSecret), 'must never echo secret payload');
+
+  // 3. Medium+ Code Scanning and Dependabot ("moderate" / "high" / "critical") fail without matching ack
+  const mediumFail = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([{ number: 72, rule: { id: 'js/log-injection', security_severity_level: 'medium' } }]),
+      dependabot: () => http200([{ number: 3, security_advisory: { severity: 'moderate' } }]),
+    }),
+  });
+  assert.equal(mediumFail.ok, false);
+  assert.equal(mediumFail.codeScanning.blocking, 1);
+  assert.equal(mediumFail.dependabot.blocking, 1);
+  assert.match(mediumFail.errors.join('\n'), /2 open medium\+ alert/i);
+  assert.match(mediumFail.errors.join('\n'), /RELEASE_ACK_ALERTS_VERSION=2\.12\.0/);
+
+  // Stale RELEASE_ACK_ALERTS_VERSION does NOT bypass the gate
+  const staleAckFail = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.11.0' },
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([{ number: 91, rule: { security_severity_level: 'high' } }]),
+    }),
+  });
+  assert.equal(staleAckFail.ok, false);
+  assert.equal(staleAckFail.acknowledged, false);
+
+  // 4. Matching RELEASE_ACK_ALERTS_VERSION acknowledges medium+ Code Scanning / Dependabot alerts with warning
+  const envAckPass = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([{ number: 91, rule: { security_severity_level: 'high' } }]),
+      dependabot: () => http200([{ number: 4, security_advisory: { severity: 'critical' } }]),
+    }),
+  });
+  assert.equal(envAckPass.ok, true, envAckPass.errors.join('\n'));
+  assert.equal(envAckPass.acknowledged, true);
+  assert.match(envAckPass.warnings.join('\n'), /acknowledged for v2\.12\.0/i);
+
+  // 5. Low-only alerts pass with non-blocking warning
+  const lowOnlyPass = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([{ number: 101, rule: { security_severity_level: 'low' } }, { number: 102, rule: { severity: 'note' } }]),
+      dependabot: () => http200([{ number: 5, security_advisory: { severity: 'low' } }]),
+    }),
+  });
+  assert.equal(lowOnlyPass.ok, true, lowOnlyPass.errors.join('\n'));
+  assert.equal(lowOnlyPass.codeScanning.blocking, 0);
+  assert.equal(lowOnlyPass.codeScanning.low, 2);
+  assert.equal(lowOnlyPass.dependabot.blocking, 0);
+  assert.equal(lowOnlyPass.dependabot.low, 1);
+  assert.match(lowOnlyPass.warnings.join('\n'), /3 open low-severity/i);
+
+  // 6. Pagination follows Link: <...>; rel="next" cleanly across multiple pages (including GitHub's /repositories/<id>/... URLs)
+  const pageCalls = [];
+  const paginatedFail = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh(
+      {
+        codeScanning: (endpoint) => {
+          if (!endpoint.includes('page=2')) {
+            return http200(
+              [{ number: 1, rule: { security_severity_level: 'low' } }],
+              [`Link: <https://api.github.com/repositories/123456789/code-scanning/alerts?state=open&ref=refs%2Fheads%2Fmain&per_page=100&page=2>; rel="next"`]
+            );
+          }
+          return http200([{ number: 2, rule: { security_severity_level: 'medium' } }]);
+        },
+      },
+      pageCalls
+    ),
+  });
+  assert.equal(paginatedFail.ok, false);
+  assert.equal(paginatedFail.codeScanning.pages, 2);
+  assert.equal(paginatedFail.codeScanning.total, 2);
+  assert.equal(paginatedFail.codeScanning.low, 1);
+  assert.equal(paginatedFail.codeScanning.blocking, 1);
+  assert.ok(pageCalls.some((c) => c.at(-1).includes('repositories/123456789/code-scanning/alerts') && c.at(-1).includes('page=2')));
+
+  // Untrusted Link header host is rejected fail-closed
+  const badLinkRes = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([], ['Link: <https://evil.example/repos/ookla-ariel-ride/harness-mgr/code-scanning/alerts?page=2>; rel="next"']),
+    }),
+  });
+  assert.equal(badLinkRes.ok, false);
+  assert.match(badLinkRes.errors.join('\n'), /invalid pagination Link header/i);
+
+  // Malformed rel="next" link without angle brackets must fail closed (never treated as last page)
+  const malformedLinkRes = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      codeScanning: () => http200([], ['Link: https://api.github.com/repos/ookla-ariel-ride/harness-mgr/code-scanning/alerts?page=2; rel="next"']),
+    }),
+  });
+  assert.equal(malformedLinkRes.ok, false);
+  assert.match(malformedLinkRes.errors.join('\n'), /invalid pagination Link header/i);
+
+  // 7. API error handling (500, 429 rate limit, 403, missing gh, malformed JSON, spawn error, CI GITHUB_TOKEN secret-scanning 403)
+  const serverErr = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      dependabot: () => ({ status: 1, stdout: 'HTTP/2.0 500 Internal Server Error\r\n\r\n{"message":"boom"}', stderr: 'gh: HTTP 500' }),
+    }),
+  });
+  assert.equal(serverErr.ok, false);
+  assert.match(serverErr.errors.join('\n'), /HTTP 500/);
+
+  const rateErr = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      codeScanning: () => ({ status: 1, stdout: '', stderr: 'gh: API rate limit exceeded (HTTP 429)' }),
+    }),
+  });
+  assert.equal(rateErr.ok, false);
+  assert.match(rateErr.errors.join('\n'), /rate limit/i);
+
+  const localSecret403 = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      secretScanning: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+      }),
+    }),
+  });
+  assert.equal(localSecret403.ok, false, 'local 403 on secret-scanning must fail closed');
+
+  // CI 403 on Dependabot/Secret Scanning WITHOUT RELEASE_VERIFIED_ALERTS_VERSION (even if RELEASE_ACK_ADVISORIES_VERSION is set!) MUST fail closed
+  const ci403NoSignoff = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { GITHUB_ACTIONS: 'true', RELEASE_ACK_ADVISORIES_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      dependabot: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+      }),
+      secretScanning: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+      }),
+    }),
+  });
+  assert.equal(ci403NoSignoff.ok, false, 'CI 403 without RELEASE_VERIFIED_ALERTS_VERSION sign-off must fail closed');
+  assert.match(ci403NoSignoff.errors.join('\n'), /RELEASE_VERIFIED_ALERTS_VERSION=2\.12\.0/);
+
+  // HTTP 404 with integration text must NOT be treated as CI HTTP 403 warning even with sign-off
+  const ci404Integration = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { GITHUB_ACTIONS: 'true', RELEASE_VERIFIED_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      dependabot: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 404)',
+      }),
+    }),
+  });
+  assert.equal(ci404Integration.ok, false, 'HTTP 404 must never pass as HTTP 403 CI warning');
+
+  // CI 403 on Dependabot/Secret Scanning WITH exact version RELEASE_VERIFIED_ALERTS_VERSION warns and passes
+  // (even when GH_DEBUG=api includes X-RateLimit-Remaining: 4999 on stderr)
+  const ciSecretAndDep403 = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { GITHUB_ACTIONS: 'true', RELEASE_VERIFIED_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      dependabot: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 4999\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'X-RateLimit-Remaining: 4999\ngh: Resource not accessible by integration (HTTP 403)',
+      }),
+      secretScanning: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 4998\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'X-RateLimit-Remaining: 4998\ngh: Resource not accessible by integration (HTTP 403)',
+      }),
+    }),
+  });
+  assert.equal(ciSecretAndDep403.ok, true, ciSecretAndDep403.errors.join('\n'));
+  assert.equal(ciSecretAndDep403.dependabot.unverifiedInCi, true);
+  assert.equal(ciSecretAndDep403.secretScanning.unverifiedInCi, true);
+  assert.match(ciSecretAndDep403.warnings.join('\n'), /dependabot.*GITHUB_TOKEN/i);
+  assert.match(ciSecretAndDep403.warnings.join('\n'), /secret-scanning.*GITHUB_TOKEN/i);
+
+  // Local 403 on Dependabot must STILL fail closed
+  const localDep403 = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      dependabot: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+      }),
+    }),
+  });
+  assert.equal(localDep403.ok, false, 'local 403 on dependabot must fail closed');
+
+  // Secret alert on page 1 followed by page 2 integration 403 in CI must STILL HARD FAIL and report lower bound
+  const secretPage1Then403 = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { GITHUB_ACTIONS: 'true', RELEASE_VERIFIED_ALERTS_VERSION: '2.12.0', RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: makeAlertsGh({
+      secretScanning: (endpoint) => {
+        if (!endpoint.includes('page=2')) {
+          return http200(
+            [{ number: 7, state: 'open', secret: leakedSecret }],
+            [`Link: <https://api.github.com/repositories/123456789/secret-scanning/alerts?state=open&per_page=100&page=2>; rel="next"`]
+          );
+        }
+        return {
+          status: 1,
+          stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+          stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+        };
+      },
+    }),
+  });
+  assert.equal(secretPage1Then403.ok, false, 'open secret alert on page 1 must never be masked by later-page 403');
+  assert.equal(secretPage1Then403.secretScanning.total, 1);
+  assert.equal(secretPage1Then403.secretScanning.truncated, true);
+  assert.equal(secretPage1Then403.secretScanning.unverifiedInCi, false);
+  assert.match(secretPage1Then403.errors.join('\n'), /at least 1 open Secret Scanning alert/i);
+
+  // HTTP 204 and HTTP 200 with empty body must FAIL CLOSED (never treated as zero alerts)
+  const http204Res = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      codeScanning: () => ({ status: 0, stdout: 'HTTP/2.0 204 No Content\r\n\r\n', stderr: '' }),
+    }),
+  });
+  assert.equal(http204Res.ok, false);
+  assert.match(http204Res.errors.join('\n'), /HTTP 204/);
+
+  const empty200Res = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      dependabot: () => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n   ', stderr: '' }),
+    }),
+  });
+  assert.equal(empty200Res.ok, false);
+  assert.match(empty200Res.errors.join('\n'), /empty API response/i);
+
+  // Code Scanning 403 must STILL fail closed in CI
+  const ciCodeScan403 = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { GITHUB_ACTIONS: 'true' },
+    runGh: makeAlertsGh({
+      codeScanning: () => ({
+        status: 1,
+        stdout: 'HTTP/2.0 403 Forbidden\r\n\r\n{"message":"Resource not accessible by integration"}',
+        stderr: 'gh: Resource not accessible by integration (HTTP 403)',
+      }),
+    }),
+  });
+  assert.equal(ciCodeScan403.ok, false);
+
+  const missingGhRes = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: { RELEASE_ACK_ALERTS_VERSION: '2.12.0' },
+    runGh: () => ({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), missingGh: true }),
+  });
+  assert.equal(missingGhRes.ok, false);
+  assert.match(missingGhRes.errors.join('\n'), /gh CLI not found/);
+
+  const badJsonRes = checkSecurityAlerts({
+    repoSlug: REPO,
+    version: '2.12.0',
+    env: {},
+    runGh: makeAlertsGh({
+      secretScanning: () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\n\r\nnot-json-${leakedSecret}`, stderr: '' }),
+    }),
+  });
+  assert.equal(badJsonRes.ok, false);
+  assert.ok(!badJsonRes.errors.join('\n').includes(leakedSecret), 'parse failure must never echo raw body');
+});
+
 test('#250: runReleaseChecks and check-release CLI pass on the live repository with isolated npm cache', () => {
   const tmpDir = makeTempDir('hm-npm-pack-iso-');
   try {
@@ -736,7 +1107,31 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
       '--allow-advisories-for-version without --check-advisories must fail'
     );
     assert.equal(parseCheckCliArgs(['--check-advisories', '--allow-advisories-for-version', 'bad']).error !== null, true);
+    assert.equal(parseCheckCliArgs(['--check-alerts']).checkAlerts, true);
+    assert.equal(
+      parseCheckCliArgs(['--check-alerts', '--allow-alerts-for-version', '2.12.0']).allowAlertsForVersion,
+      '2.12.0'
+    );
+    assert.equal(
+      parseCheckCliArgs(['--check-alerts', '--allow-alerts-for-version=2.12.0-rc.1']).allowAlertsForVersion,
+      '2.12.0-rc.1'
+    );
+    assert.equal(
+      parseCheckCliArgs(['--allow-alerts-for-version', '2.12.0']).error !== null,
+      true,
+      '--allow-alerts-for-version without --check-alerts must fail'
+    );
+    assert.equal(parseCheckCliArgs(['--check-alerts', '--allow-alerts-for-version', 'bad']).error !== null, true);
     assert.equal(parseCheckCliArgs(['--bad-flag']).error !== null, true);
+
+    const withAlerts = runReleaseChecks({
+      repoRoot: REPO_ROOT,
+      env: isolatedEnv,
+      checkAlerts: true,
+      runGh: () => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' }),
+    });
+    assert.equal(withAlerts.ok, true, withAlerts.errors.join('\n'));
+    assert.ok(withAlerts.summary.some((s) => s.includes('security-alerts: OK')));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -759,7 +1154,10 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(releaseWorkflow.includes('HM_REQUIRE_TSC'));
   assert.ok(releaseWorkflow.includes('advisory-gate:'));
   assert.ok(releaseWorkflow.includes('needs: [advisory-gate]'));
-  assert.ok(releaseWorkflow.includes('npm run release:check'));
+  assert.ok(releaseWorkflow.includes('security-events: read'));
+  assert.ok(releaseWorkflow.includes('RELEASE_VERIFIED_ALERTS_VERSION'));
+  assert.ok(releaseWorkflow.includes('RELEASE_ACK_ALERTS_VERSION'));
+  assert.ok(releaseWorkflow.includes('npm run release:check -- --check-alerts'));
   assert.ok(!releaseWorkflow.includes('SECURITY_ADVISORIES_TOKEN'), 'tag-loaded release workflow must never reference a classic admin PAT');
   assert.ok(releaseWorkflow.includes('RELEASE_ACK_ADVISORIES_VERSION'));
   assert.ok(releaseWorkflow.includes('Private security-advisory sign-off required'));
