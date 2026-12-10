@@ -161,6 +161,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
 
   const childEnv = {
     ...process.env,
+    // The parent already printed any Node.js deprecation notice (#502).
+    HM_NO_DEPRECATION: '1',
     HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
     TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
     ...opts.env,
@@ -174,6 +176,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     env: childEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
+
+  opts.onChild?.(child);
 
   const killChildQuietly = () => {
     try {

@@ -1084,11 +1084,102 @@ function buildSandboxFixture(customDir, fixtureOpts, created) {
   return { root, homeDir, binDir, workDir, hmConfigDir, hmBackupDir, npmPrefixDir, npmCacheDir, npmLogsDir, env, autoCreated, preview, previewOf, cleanup };
 }
 
+const SAFE_BARE_COMMAND_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const DISALLOWED_BARE_SHELLS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'fish',
+  'csh',
+  'tcsh',
+  'ksh',
+  'cmd',
+  'cmd.exe',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'pwsh.exe',
+]);
+const SPAWN_CTRL_RE = /[\0\r\n\x00-\x1f\x7f]/;
+
+/**
+ * Validate executable and argument array before spawning with `shell: false`.
+ * Accepts either a host-platform absolute executable path or a safe bare command
+ * name outside the interactive shell blocklist. Checks the exact executable string
+ * without trimming so control chars or surrounding whitespace are never silently altered.
+ */
+export function validateSpawnCommand(command, args, opts = {}) {
+  if (typeof command !== 'string') {
+    return { ok: false, error: 'Refused to spawn non-string command.' };
+  }
+  if (!command || !command.trim() || SPAWN_CTRL_RE.test(command)) {
+    return { ok: false, error: 'Refused to spawn empty or control-character command.' };
+  }
+  const isWin = opts.isWin ?? IS_WIN;
+  // On Windows, require a fully qualified drive (`C:\...`) or UNC (`\\server\share\...`) path;
+  // drive-relative rooted paths like `\tools\hm.exe` depend on the current drive.
+  const isAbs = isWin
+    ? /^[A-Za-z]:[\\/]/.test(command) || /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(command)
+    : path.posix.isAbsolute(command);
+  if (!isAbs) {
+    if (!SAFE_BARE_COMMAND_RE.test(command)) {
+      return { ok: false, error: `Refused to spawn unsafe bare command "${command}".` };
+    }
+    const baseLower = command.toLowerCase().replace(/\.(?:exe|cmd|bat|com)$/, '');
+    if (DISALLOWED_BARE_SHELLS.has(command.toLowerCase()) || DISALLOWED_BARE_SHELLS.has(baseLower)) {
+      return { ok: false, error: `Refused to spawn bare shell "${command}" in spawnCapture.` };
+    }
+  }
+  if (args !== undefined && args !== null && !Array.isArray(args)) {
+    return { ok: false, error: 'Refused to spawn command with non-array arguments.' };
+  }
+  const argv = Array.isArray(args) ? args : [];
+  const safeArgs = [];
+  for (const a of argv) {
+    const s = String(a);
+    if (s.includes('\0')) {
+      return { ok: false, error: 'Refused to spawn command with NUL byte in arguments.' };
+    }
+    safeArgs.push(s);
+  }
+  return { ok: true, command, args: safeArgs };
+}
+
+function writeStreamSafe(stream, text) {
+  const onErr = () => {};
+  stream.once('error', onErr);
+  try {
+    stream.write(text, (cbErr) => {
+      // Keep the error listener attached when write fails so Node's subsequent `error` event is handled.
+      if (!cbErr) stream.off('error', onErr);
+    });
+  } catch {
+    stream.off('error', onErr);
+  }
+}
+
 /**
  * Spawn a child process with shell: false, proper UTF-8 Buffer decoding, timeout,
  * abort support, and active-child tracking for clean SIGINT/SIGTERM teardown.
  */
 export function spawnCapture(command, args, opts = {}) {
+  // Always validate executable paths against the real host OS that calls `spawn`;
+  // `opts.isWin` is strictly a test seam for the process-tree cleanup branch.
+  const checked = validateSpawnCommand(command, args, { isWin: IS_WIN });
+  if (!checked.ok) {
+    return Promise.resolve({
+      ok: false,
+      exitCode: null,
+      signal: null,
+      stdout: '',
+      stderr: checked.error,
+      errorCode: 'ERR_INVALID_COMMAND',
+      timedOut: false,
+      aborted: false,
+      durationMs: 0,
+    });
+  }
   const timeoutMs = Math.max(500, Math.floor(Number(opts.timeoutMs) || DEFAULT_CMD_TIMEOUT_MS));
   const maxCaptureBytes = Math.max(1, Math.floor(Number(opts.maxCaptureBytes) || MAX_CAPTURE_BYTES));
   const activeChildren = opts.activeChildren || null;
@@ -1126,7 +1217,7 @@ export function spawnCapture(command, args, opts = {}) {
 
     let child;
     try {
-      child = spawn(command, args, {
+      child = spawn(checked.command, checked.args, {
         cwd: opts.cwd || REPO_ROOT,
         env: opts.env || process.env,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1134,7 +1225,7 @@ export function spawnCapture(command, args, opts = {}) {
         windowsHide: true,
         // Own process group on POSIX so timeout/signal cleanup kills descendants too
         detached: !isWin,
-        ...(opts.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        windowsVerbatimArguments: Boolean(opts.windowsVerbatimArguments),
       });
     } catch (err) {
       resolve({
@@ -3952,10 +4043,10 @@ export async function main(argv = process.argv.slice(2)) {
       process.exitCode = report.ok ? EXIT_OK : EXIT_FAIL;
     }
   } catch (err) {
-    const safeErr = redactText(err?.message || String(err)).replace(/[\r\n]+/g, ' ');
-    console.error(`[test-live-mutate] Fatal error: ${safeErr}`);
+    const safeErr = redactText(err?.message || String(err)).replace(/[\r\n\x00-\x1f\x7f]+/g, ' ');
+    writeStreamSafe(process.stderr, `[test-live-mutate] Fatal error: ${safeErr}\n`);
     if (opts.json) {
-      console.log(JSON.stringify({ ok: false, exitCode: EXIT_FAIL, error: safeErr }, null, 2));
+      writeStreamSafe(process.stdout, JSON.stringify({ ok: false, exitCode: EXIT_FAIL, error: safeErr }, null, 2) + '\n');
     }
     process.exitCode = EXIT_FAIL;
   }
@@ -3972,7 +4063,8 @@ function isDirectExecution() {
 
 if (isDirectExecution()) {
   main().catch((err) => {
-    console.error(`[test-live-mutate] Fatal error: ${redactText(err?.message || String(err))}`);
+    const safeErr = redactText(err?.message || String(err)).replace(/[\r\n\x00-\x1f\x7f]+/g, ' ');
+    writeStreamSafe(process.stderr, `[test-live-mutate] Fatal error: ${safeErr}\n`);
     process.exitCode = EXIT_FAIL;
   });
 }

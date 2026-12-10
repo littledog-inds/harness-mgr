@@ -160,6 +160,7 @@ function createSandbox({ seedCaches = true, extraPathDirs = [], extraEnv = {}, c
   env.HM_CONFIG_DIR = configDir;
   env.HM_BACKUP_DIR = path.join(configDir, 'backups');
   env.HM_NO_WELCOME = '1';
+  env.HM_NO_DEPRECATION = '1';
   env.CI = '1';
   Object.assign(env, extraEnv);
 

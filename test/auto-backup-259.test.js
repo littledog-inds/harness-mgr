@@ -1181,3 +1181,24 @@ test('a config.json that is not an object skips the periodic backup', async (t) 
     assert.equal((await runAutoBackup(s.opts)).status, 'error', body);
   }
 });
+
+test('a soak session never writes to the caller backup store', async (t) => {
+  const { startIsolatedSession } = await import('../src/remote/soak-session.js');
+  const s = sandbox(t);
+  const external = path.join(s.root, 'callers-backups');
+  fs.mkdirSync(external);
+  const saved = process.env.HM_BACKUP_DIR;
+  process.env.HM_BACKUP_DIR = external;
+  t.after(() => {
+    if (saved === undefined) delete process.env.HM_BACKUP_DIR;
+    else process.env.HM_BACKUP_DIR = saved;
+  });
+  const session = await startIsolatedSession({ cols: 100, rows: 30 });
+  try {
+    // The first automatic backup is scheduled 1.5s after startup.
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+  } finally {
+    await session.stop();
+  }
+  assert.deepEqual(fs.readdirSync(external), []);
+});

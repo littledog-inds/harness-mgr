@@ -41,11 +41,11 @@ test('#424: main keeps Node 20 on macOS and Windows', () => {
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
-test('#468: main runs Node 24 LTS on Ubuntu, macOS and Windows', () => {
-  const block = jobBlock('test-node24-lts');
+test('#468, #502: main runs Node 24 and 26 LTS on Ubuntu, macOS and Windows', () => {
+  const block = jobBlock('test-node-lts');
   assert.ok(block.includes("if: github.event_name != 'pull_request'"));
   assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(block.includes("node-version: ['24']"));
+  assert.ok(block.includes("node-version: ['24', '26']"));
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
@@ -54,15 +54,15 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node24-lts, full-e2e]'));
-  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node24-lts', 'full-e2e']) {
+  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e]'));
+  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
   assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
   assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
-  assert.ok(block.includes('check test-node24-lts "${RESULT_TEST_NODE24_LTS}" "${compat_skip}"'));
+  assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"'));
   assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi'));
   // No expression is interpolated into the gate script itself.
@@ -103,4 +103,31 @@ test('#469: release depends on a credential-free job that runs the live suites',
   const release = jobBlock('release', releaseYml);
   assert.match(release, /\n {4}needs: \[[^\]]*\blive-e2e\b[^\]]*\]\n/);
   assert.doesNotMatch(release, /\n {4}if:/, 'release must not override a failed dependency');
+});
+
+const readWorkflow = (name) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', name), 'utf8').replace(/\r\n/g, '\n');
+
+test('#503: every workflow uses the Node 24 artifact actions', () => {
+  const dir = path.join(REPO_ROOT, '.github', 'workflows');
+  const seen = [];
+  for (const name of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
+    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(\S+)/g)) {
+      assert.equal(ref, action === 'upload' ? 'v7' : 'v8', `${name}: actions/${action}-artifact@${ref}`);
+      seen.push(`${name}:${action}`);
+    }
+  }
+  assert.ok(seen.includes('release.yml:upload'));
+  assert.ok(seen.includes('release.yml:download'));
+});
+
+test('#503: distro matrix covers each package manager on a non-EOL image', () => {
+  const pairs = [...readWorkflow('distro-pkg-matrix.yml').matchAll(/- image: (\S+)\n\s+expect: (\S+)/g)].map(([, image, expect]) => `${image} ${expect}`);
+  assert.deepEqual(pairs, [
+    'debian:bookworm-slim apt',
+    'fedora:44 dnf',
+    'rockylinux:9 dnf',
+    'opensuse/leap:16.0 zypper',
+    'archlinux:latest pacman',
+    'alpine:3.23 apk',
+  ]);
 });

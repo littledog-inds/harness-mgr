@@ -1667,6 +1667,10 @@ export async function runTui(opts = {}) {
     return !state.loading && !state.busy && activeBusyOps === 0 && bgHydrationController === null;
   }
 
+  // Paint timing for `hm remote soak` (#446).
+  let firstPaintMs = null;
+  const paintProbes = new Set();
+
   function renderFrameNow(renderOpts) {
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
@@ -1684,6 +1688,8 @@ export async function runTui(opts = {}) {
     // Atomic synchronized output to eliminate flicker in Windows Terminal
     if (diffRes.output) {
       stdout.write(diffRes.output);
+      firstPaintMs ??= process.uptime() * 1000;
+      for (const probe of paintProbes) probe();
     }
     syncTerminalOsc();
     remoteServer?.notifyRender?.();
@@ -4093,6 +4099,22 @@ export async function runTui(opts = {}) {
           getLastFrame: () => lastRenderedFrame,
           getLastHitMap: () => lastHitMap,
           getDims: () => ({ cols: lastCols, rows: lastRows }),
+          getFirstPaintMs: () => firstPaintMs,
+          // Returns a reader for the delay until the first frame painted after this call (null: none yet).
+          // With concurrent inputs one paint resolves every open probe; the soak sends one at a time.
+          armPaintProbe: () => {
+            const t0 = performance.now();
+            let paintMs = null;
+            const probe = () => {
+              paintMs = Math.round((performance.now() - t0) * 100) / 100;
+              paintProbes.delete(probe);
+            };
+            paintProbes.add(probe);
+            return () => {
+              paintProbes.delete(probe);
+              return paintMs;
+            };
+          },
           injectInput: async (seq) => {
             if (exited || tuiSuspended) return;
             // A bare Esc reaches the keypress handler only after the demuxer and readline timeouts

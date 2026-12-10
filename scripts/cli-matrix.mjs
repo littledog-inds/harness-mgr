@@ -1035,7 +1035,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
-    '--cols', '--rows', '--out', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+    '--cols', '--rows', '--out', '--actions', '--thresholds', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
 
@@ -2623,8 +2623,11 @@ const REAL_WSL_SKIP_REASON =
 // Registered flags that the matrix deliberately does not execute. Every other registered flag needs at
 // least one execution case; `evaluateFlagCoverage` fails a flag that has neither.
 const SKIP_REMOTE_SPAWN = '`hm remote spawn` starts a detached TUI process with a remote-control server';
+// `hm remote soak` (the owner of --actions/--thresholds) spawns that process too.
 const SKIP_ROOT_REMOTE = 'the flag starts the interactive TUI with a debug remote-control server';
 export const FLAG_COVERAGE_SKIPS = Object.freeze({
+  '--actions': SKIP_REMOTE_SPAWN,
+  '--thresholds': SKIP_REMOTE_SPAWN,
   '--cols': SKIP_REMOTE_SPAWN,
   '--rows': SKIP_REMOTE_SPAWN,
   '--http': SKIP_REMOTE_SPAWN,
@@ -3179,6 +3182,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'screenshot without --out', args: ['remote', 'screenshot'] },
     { command: 'remote', option: 'record without --out', args: ['remote', 'record'] },
     { command: 'remote', option: 'replay without tape', args: ['remote', 'replay'] },
+    { command: 'remote', option: 'animate without tape', args: ['remote', 'animate'] },
+    { command: 'remote', option: 'soak --actions 0', args: ['remote', 'soak', '--actions', '0'] },
+    { command: 'remote', option: 'soak --thresholds missing file', args: ['remote', 'soak', '--thresholds', 'hm-absent-thresholds.json'] },
     // `--plain --json` fails before either output mode is chosen: stderr diagnostic only, no JSON payload.
     { command: 'status', option: '--plain --json (conflict)', args: ['status', '--plain', '--json', '--no-desktop'], expectJsonError: false },
     { command: 'root', option: '--simple --full (conflict)', args: ['--simple', '--full'] },
