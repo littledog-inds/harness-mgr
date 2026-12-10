@@ -46,6 +46,7 @@ import {
   getTopActiveModal,
   batchKeyForItem,
   isBatchSelectableItem,
+  formatFreshnessLine,
 } from './state.js';
 import {
   hasSkillDoctorDiagnostic,
@@ -1600,6 +1601,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
   }
 
+  // Per-bucket freshness (#266): which layer of this view is stale. Hidden until a bucket was refreshed.
+  const freshnessLine = formatFreshnessLine(state?.freshness, { ascii: getIconMode() === 'ascii' });
+  if (freshnessLine) {
+    content.push(truncateVisible(` ${theme.muted(freshnessLine)}`, innerW));
+  }
+
   // Scrollable Inspector viewport
   // Keep five metadata rows in a short stacked pane when there is no description or remediation.
   const hasDetail = item.description || item.healthDetail || item.healthNote || item.updateWithheldReason;
@@ -1779,7 +1786,7 @@ export function buildFooter(state, width) {
         : [['f', 'fix'], ['a', 'ask agent']]),
       ['r', 'refresh'],
       ['B', 'doctors'],
-      ['R', 'report'],
+      ['c', 'report'],
       ['Enter', 'actions'],
       ['V', viewToggleLabel],
       ['q', 'quit'],
@@ -1807,9 +1814,12 @@ export function buildFooter(state, width) {
     }
   }
   const hintBar = fittedParts.join('  ');
+  // An idle status bar shows per-bucket freshness (#266); a status message always wins the slot.
+  const idleStatus = state?.statusMessage ? '' : formatFreshnessLine(state?.freshness, { ascii: isAscii });
+  const statusText = state?.statusMessage ? sanitizeText(state.statusMessage) : idleStatus;
   const status =
-    state?.statusMessage && safeW - usedW >= 6
-      ? `  ${theme.accent(isAscii ? '|' : '·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
+    statusText && safeW - usedW >= (state?.statusMessage ? 6 : visibleLength(statusText) + 4)
+      ? `  ${theme.accent(isAscii ? '|' : '·')} ${(state?.statusMessage ? theme.subtle : theme.muted)(statusText)}`
       : '';
   return truncateVisible(' ' + hintBar + status, safeW);
 }

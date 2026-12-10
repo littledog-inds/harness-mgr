@@ -7,13 +7,13 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 99 across 30 source files and 8 active domains
+- **Annotated entrypoints:** 100 across 31 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
 | Domain | Entrypoints | Files | Scope |
 | --- | ---: | ---: | --- |
-| [`network`](#network) | 14 | 7 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
+| [`network`](#network) | 15 | 8 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 21 | 10 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 15 | 7 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
@@ -30,12 +30,13 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 3. When adding or modifying code that touches outbound networking, subprocesses, secret redaction, backups, config/file writes, WSL probing, self-update, remote control, or telemetry, annotate the entrypoint with JSDoc `@feature <domain>` and `@boundary <what it reads, writes, executes, or sends>` tags and run `npm run trust:generate`.
 
 <a id="network"></a>
-## `network` — Network (14)
+## `network` — Network (15)
 
 Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
+| `runScopedRefresh` | [src/cli/refresh.js#L304](../src/cli/refresh.js#L304) | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 | `probeHttpMcpServer` | [src/live-probes.js#L3597](../src/live-probes.js#L3597) | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
 | `resolveProxyUrl` | [src/net.js#L618](../src/net.js#L618) | Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
@@ -49,7 +50,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `getGithubApiAuthHeaders` | [src/versions.js#L911](../src/versions.js#L911) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 | `resolveGithubLatestReleaseRedirect` | [src/versions.js#L971](../src/versions.js#L971) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
 | `fetchJson` | [src/versions.js#L1085](../src/versions.js#L1085) | Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback. |
-| `fetchReleaseNotes` | [src/versions.js#L1423](../src/versions.js#L1423) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
+| `fetchReleaseNotes` | [src/versions.js#L1424](../src/versions.js#L1424) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
 
 <a id="subprocess"></a>
 ## `subprocess` — Subprocess Execution (21)
@@ -133,7 +134,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L110](../src/cli/config.js#L110) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L124](../src/cli/config.js#L124) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L43](../src/cli/log.js#L43) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1432](../src/cli/shared.js#L1432) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1434](../src/cli/shared.js#L1434) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L718](../src/config.js#L718) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1050](../src/config.js#L1050) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1064](../src/config.js#L1064) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |

@@ -376,6 +376,8 @@ export function createInitialTuiState(overrides = {}) {
     inventoryStale: false,
     inventoryCacheInfo: null,
     inventoryStream: {},
+    // Per-bucket freshness (#266): epoch ms of the last live refresh of each layer, 0 = not yet refreshed.
+    freshness: { local: 0, versions: 0, wsl: 0 },
     ...overrides,
   };
 }
@@ -920,6 +922,81 @@ export function harnessRowSignature(h) {
     h?.installed, h?.installedVersion, h?.activePath, h?.source, h?.arch, h?.health, h?.inPath,
     Boolean(h?.fromInventoryCache),
   ].join('\u0001');
+}
+
+/** Record when a refresh bucket (`local`, `versions`, `wsl`) last came from a live source (#266). */
+export function markBucketFresh(state, bucket, at = Date.now()) {
+  if (!state || typeof state !== 'object') return;
+  const ts = Number(at);
+  if (!Number.isFinite(ts) || ts <= 0) return;
+  state.freshness = { local: 0, versions: 0, wsl: 0, ...state.freshness, [bucket]: ts };
+}
+
+/** Oldest upstream check among installed rows: the Versions bucket is only as fresh as its stalest answer. */
+export function oldestLatestCheckedAt(harnesses, fallback = Date.now()) {
+  let oldest = Infinity;
+  for (const h of Array.isArray(harnesses) ? harnesses : []) {
+    if (!h?.installed) continue;
+    const ts = Number(h.latestCheckedAt);
+    if (Number.isFinite(ts) && ts > 0 && ts < oldest) oldest = ts;
+  }
+  return Number.isFinite(oldest) ? Math.min(oldest, fallback) : fallback;
+}
+
+/** Compact age label: `now`, `12s ago`, `6m ago`, `2h ago`, `3d ago`. */
+export function formatFreshnessAge(at, now = Date.now()) {
+  const ts = Number(at);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  const sec = Math.max(0, Math.floor((now - ts) / 1000));
+  if (sec < 2) return 'now';
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}
+
+/** `Local: 12s ago · Versions: 6m ago · WSL: 2h ago` for the buckets that were refreshed at least once. */
+export function formatFreshnessLine(freshness, { now = Date.now(), ascii = false } = {}) {
+  const parts = [];
+  for (const [bucket, label] of [['local', 'Local'], ['versions', 'Versions'], ['wsl', 'WSL']]) {
+    const age = formatFreshnessAge(freshness?.[bucket], now);
+    if (age) parts.push(`${label}: ${age}`);
+  }
+  return parts.join(ascii ? ' | ' : ' · ');
+}
+
+/**
+ * Map the selected row to the narrowest refresh that covers it (#266):
+ * one harness, one utility, one WSL distro, one bucket, or the local host when nothing narrower exists.
+ *
+ * @returns {{ kind: 'harness' | 'utility', id: string, name: string }
+ *   | { kind: 'wsl', distro: string, running: boolean, name: string }
+ *   | { kind: 'bucket', bucket: 'desktopApps' | 'ecosystem', name: string }
+ *   | { kind: 'local', name: string }}
+ */
+export function resolveRefreshTarget(item, tabId = 'installed') {
+  const local = { kind: /** @type {'local'} */ ('local'), name: 'local host' };
+  if (!item || typeof item !== 'object') return local;
+  const name = String(item.name || item.title || item.id || '').trim();
+  if (item.distro && (item.kind === 'distro' || item.kind === 'wsl-harness' || item.kind === 'wsl-lsp')) {
+    return {
+      kind: 'wsl',
+      distro: item.distro.name,
+      running: item.distro.state === 'Running',
+      name: `WSL ${item.distro.name}`,
+    };
+  }
+  if (tabId === 'ecosystem') return { kind: 'bucket', bucket: 'ecosystem', name: 'ecosystem' };
+  if (tabId === 'doctor') {
+    const h = item.harness;
+    return h?.id ? { kind: 'harness', id: h.id, name: h.name || h.id } : local;
+  }
+  const kind = tabId === 'discover' ? item.discoverKind || 'cli' : item.itemKind || 'cli';
+  if ((kind === 'cli' || kind === 'tui') && item.id) return { kind: 'harness', id: item.id, name: name || item.id };
+  if (kind === 'utility' && item.id) return { kind: 'utility', id: item.id, name: name || item.id };
+  if (kind === 'app') return { kind: 'bucket', bucket: 'desktopApps', name: 'desktop apps' };
+  if (kind === 'mcp' || kind === 'skill' || kind === 'lsp') return { kind: 'bucket', bucket: 'ecosystem', name: 'ecosystem' };
+  return local;
 }
 
 /** Record that a streamed bucket without stable rows (`processes`, `versions`, `wsl`, `ecosystem`) landed. */

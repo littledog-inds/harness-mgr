@@ -2323,7 +2323,10 @@ export function buildUtilityScanContext(opts = {}) {
 
 function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const registry = opts.registry || getActiveRegistry();
-  const catalogUtilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
+  // `onlyIds` (#266) narrows the scan to the listed utilities: no other binary is resolved or probed.
+  const onlyIds = Array.isArray(opts.onlyIds) ? new Set(opts.onlyIds) : null;
+  const allCatalogUtilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
+  const catalogUtilities = onlyIds ? allCatalogUtilities.filter((u) => onlyIds.has(u?.id)) : allCatalogUtilities;
   const { homeDir, rawLocalAppData, npmBinDir, pathDirs, excludedRoots, wellKnownDirs, safeProbeEnv, winExts } = scanCtx;
 
   const probeVersions = opts.probeVersions !== false;

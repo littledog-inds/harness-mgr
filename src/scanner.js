@@ -3179,6 +3179,12 @@ export function resolveHealthWithPath(probe, primaryInPath, primaryDir) {
   };
 }
 
+function normalizeOnlyIds(raw) {
+  if (!Array.isArray(raw) && !(raw instanceof Set)) return null;
+  const ids = [...raw].filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim().toLowerCase());
+  return new Set(ids);
+}
+
 /**
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
@@ -3191,9 +3197,14 @@ export async function scanHostHarnesses(opts = {}) {
   const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
   const cacheOpts = cacheDir ? { cacheDir } : {};
+  // Tiered refresh (#266): `onlyIds` narrows the scan to the listed harnesses (no other binary is probed, no
+  // artifact sweep); `bypassVersionCache` drops the binary-signature version fallback so a probe is never masked.
+  const onlyIds = normalizeOnlyIds(opts?.onlyIds);
+  const bypassVersionCache = Boolean(opts?.bypassVersionCache);
 
   const cfg = opts?.config && typeof opts.config === 'object' ? opts.config : loadConfig();
-  const catalog = getEffectiveCatalog(cfg.customHarnesses);
+  const fullCatalog = getEffectiveCatalog(cfg.customHarnesses);
+  const catalog = onlyIds ? fullCatalog.filter((h) => onlyIds.has(String(h.id).toLowerCase())) : fullCatalog;
   const ignoredSet = new Set(
     (Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
       .filter((s) => typeof s === 'string')
@@ -3307,7 +3318,8 @@ export async function scanHostHarnesses(opts = {}) {
 
       const meta = classifyInstall(primaryHit, harness, globalNpm, discovery.npmBinDirs);
       const binarySig = allHits.length > 0 ? getBinaryFileSignature(primaryHit.path) : null;
-      const cachedEntry = binarySig ? getCachedInstalledVersion(harness.id, binarySig, versionCache) : null;
+      const cachedEntry =
+        binarySig && !bypassVersionCache ? getCachedInstalledVersion(harness.id, binarySig, versionCache) : null;
 
       let probe;
       if (allHits.length > 0) {
@@ -3536,7 +3548,7 @@ export async function scanHostHarnesses(opts = {}) {
   }
 
   const artifacts =
-    useCachedInstalledOnly || signal?.aborted
+    useCachedInstalledOnly || onlyIds || signal?.aborted
       ? []
       : scanLeftoverArtifacts({
           config: cfg,

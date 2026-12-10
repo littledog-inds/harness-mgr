@@ -106,6 +106,8 @@ export function createDoctorFixActions(ctx) {
     waitForDoctorDiagnostics,
     invalidateInventory = () => {},
   } = core;
+  // Post-mutation (#266): rescan the local host only; a Doctor fix never changes upstream versions.
+  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
 
   function confirmFixArch(harness) {
     const act = harness?.fixArchAction;
@@ -321,7 +323,7 @@ export function createDoctorFixActions(ctx) {
             }
             return { ok: Boolean(r.ok), error: r.error };
           });
-          await refreshAll(false);
+          await refreshAfterMutation();
           return;
         }
         const res = await applyDoctorFix(plan, {
@@ -338,7 +340,7 @@ export function createDoctorFixActions(ctx) {
         } else {
           setNotice('ok', res.message || `Applied fix for ${item.kind}`);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();
@@ -396,7 +398,7 @@ export function createDoctorFixActions(ctx) {
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
           return { ok: allOk };
         });
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();

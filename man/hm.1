@@ -151,27 +151,31 @@ Force an online version check for all installed harnesses
 .br
 \ \ hm check \-\-json
 .TP
-.B hm refresh [\-\-json]
-Force\-refresh online versions, Discover catalog, and hm self\-update cache
+.B hm refresh [id] [\-\-local|\-\-versions|\-\-all [\-\-wsl]] [\-\-json]
+Refresh local scans and upstream versions (all, one <id>, \-\-local, \-\-versions, or \-\-all to bypass caches)
 .br
 \fBAliases:\fR sync
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-local (Refresh the local host inventory only on `hm refresh` (no network, safe offline)); \-\-versions (Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-fresh (Bypass local caches and fetch live data); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm refresh
 .br
-\ \ hm refresh \-q
+\ \ hm refresh claude
 .br
-\ \ hm refresh \-\-json
+\ \ hm refresh \-\-local
+.br
+\ \ hm refresh \-\-versions \-\-json
+.br
+\ \ hm refresh \-\-all \-\-wsl
 .TP
 .B hm update <id|\-\-all> [\-\-json]
 Update a specific harness or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -225,7 +229,7 @@ Repair broken harness environments and verify with doctor
 .br
 \fBAliases:\fR fix
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -247,7 +251,7 @@ Remove duplicate installations of a harness
 .B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
 .br
 \fBExamples:\fR
 .br
@@ -567,7 +571,7 @@ Inspect, export, link, and unlink portable secret\-safe agent dotfiles across OS
 .br
 \fBAliases:\fR dots
 .br
-\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without \-\-scan)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

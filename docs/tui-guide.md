@@ -46,7 +46,8 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `V` | Toggle Simple View and Full View |
 | `v` | Preview changelog (`Installed`/`Discover`) or `SKILL.md` / redacted config (`Ecosystem`/`Doctor`) |
 | `b` / `*` / `B` | Toggle row checkbox (`b`/`*`) or batch-toggle visible outdated items (`Installed`) / first 10 visible installable items (`Discover`) (`B`) |
-| `r` | Force refresh local scan, online versions, and Discover registry |
+| `r` | Refresh only the selected item, bypassing its caches (the local host when nothing is selected) |
+| `R` | Full refresh: local host, online versions, and Discover registry, bypassing caches (stopped WSL distros stay stopped) |
 | `t` | Open live-preview Theme Selector |
 | `M` | Open Live Processes & Memory modal |
 | `N` | Open Activity & Notices log |
@@ -68,8 +69,8 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Discover` | `i` / `o` / `H` / `L` | Install selected or batched items / open homepage / hide installed / cycle category cap (`10` -> `20` -> `All`) |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |
 | `Doctor` | `v` / `a` | Preview the redacted file and remediation steps for a `[manual]` finding / Ask Agent |
-| `Doctor` | `d` / `D` / `c` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
-| `Doctor` | `B` / `R` / `K` | Run batch native doctors / copy redacted Markdown report / prune bloated cache |
+| `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
+| `Doctor` | `B` / `c` / `K` | Run batch native doctors / copy redacted Markdown report / prune bloated cache |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
 | `Ecosystem` | `o` / `p` / `i` / `d` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill |
 | Output modal | `x` / `Ctrl+C` / `G` / `c` / `a` | Cancel command / toggle log follow / copy redacted output / hand off to AI agent |

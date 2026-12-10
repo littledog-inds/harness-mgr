@@ -45,16 +45,28 @@ import {
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { resolveRefreshScope, runScopedRefresh, buildCachedHarnessRows, scanWslForRefresh } from './refresh.js';
 
+/**
+ * `hm refresh` (#266): smart refresh by default; `<id>`, `--local`, `--versions` and `--all` narrow or widen the scope.
+ */
 export async function cmdRefresh(ctx) {
   const { flags, debugLog, signal } = ctx;
   throwIfAborted(signal);
+  const scopeInfo = resolveRefreshScope(flags, ctx.positional);
+  if (scopeInfo.scope === 'item' || scopeInfo.scope === 'local') {
+    await runScopedRefresh(ctx, scopeInfo);
+    return;
+  }
+  const scope = scopeInfo.scope;
+  const hostScan = scope !== 'versions';
+  const bypassCaches = scope === 'all';
   const cfg = loadConfig();
   const registryUrl = cfg.registryUrl || DEFAULT_REGISTRY_URL;
   const safeRegistryUrl = redactUrlForLog(registryUrl);
   const isJson = flags.has('--json');
   const quiet = isQuietMode(ctx);
-  debugLog('refresh:start', { registryUrl: safeRegistryUrl });
+  debugLog('refresh:start', { scope, registryUrl: safeRegistryUrl });
 
   const progress = createCliProgress({
     flags,
@@ -72,12 +84,20 @@ export async function cmdRefresh(ctx) {
   let harnesses;
   let registryRes;
   let selfUpdateRes;
+  let wslRes = { requested: false };
+  let inventoryCacheCleared = false;
 
-  progress.start('Refreshing harnesses, catalog, and CLI status...');
+  progress.start(
+    scope === 'versions'
+      ? 'Refreshing upstream versions and catalog...'
+      : bypassCaches
+        ? 'Refreshing everything (bypassing caches)...'
+        : 'Refreshing harnesses, catalog, and CLI status...'
+  );
   try {
     const [
       { scanHostHarnesses },
-      { checkLatestVersions, compareSemver: cmpSemver },
+      { checkLatestVersions, compareSemver: cmpSemver, readVersionCache },
       {
         getRegistryStatus: getRegStatus,
         readCachedRemoteRegistry: readCachedReg,
@@ -95,11 +115,27 @@ export async function cmdRefresh(ctx) {
     readCachedRemoteRegistry = readCachedReg;
     throwIfAborted(signal);
 
+    if (bypassCaches) {
+      // The TUI's stale-while-revalidate inventory snapshot is a cache too: drop it so the next start scans live.
+      const { invalidateInventoryCache } = await import('../inventory-cache.js');
+      inventoryCacheCleared = invalidateInventoryCache().ok === true;
+    }
+
     [harnesses, registryRes, selfUpdateRes] = await raceWithAbort(
       Promise.all([
         (async () => {
           throwIfAborted(signal);
-          const { harnesses: scanned } = await raceWithAbort(scanHostHarnesses({ signal, discoveryRoots: ctx.discoveryRoots }), signal);
+          let scanned;
+          if (hostScan) {
+            ({ harnesses: scanned } = await raceWithAbort(
+              scanHostHarnesses({ signal, discoveryRoots: ctx.discoveryRoots, bypassVersionCache: bypassCaches }),
+              signal
+            ));
+          } else {
+            // `--versions`: rows come from the catalog and version-cache.json; the host disk and PATH stay untouched.
+            const { getEffectiveCatalog } = await import('../catalog.js');
+            scanned = buildCachedHarnessRows(getEffectiveCatalog(cfg.customHarnesses), readVersionCache());
+          }
           throwIfAborted(signal);
           await raceWithAbort(checkLatestVersions(scanned, { force: true, includeStars: false, signal }), signal);
           return scanned;
@@ -124,6 +160,10 @@ export async function cmdRefresh(ctx) {
       signal
     );
     throwIfAborted(signal);
+    if (scopeInfo.wsl) {
+      wslRes = await raceWithAbort(scanWslForRefresh(signal), signal);
+      throwIfAborted(signal);
+    }
   } catch (err) {
     if (!(err instanceof CliError) && !isAbortError(err) && !signal?.aborted) {
       progress.fail(err?.message || 'Refresh failed');
@@ -187,6 +227,7 @@ export async function cmdRefresh(ctx) {
 
   debugLog('refresh:done', {
     ok,
+    scope,
     installed: installed.length,
     actionableUpdates: outdated.length,
     manualUpdates: manualOutdated.length,
@@ -210,7 +251,10 @@ export async function cmdRefresh(ctx) {
       JSON.stringify(
         {
           ok,
+          scope,
           refreshedAt,
+          hostScan,
+          ...(bypassCaches ? { caches: { bypassed: true, inventoryCacheCleared }, wsl: wslRes } : {}),
           harnesses: {
             installed: installed.length,
             actionableUpdates: outdated.length,
@@ -262,7 +306,13 @@ export async function cmdRefresh(ctx) {
     return;
   }
 
-  console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}\n`);
+  const scopeNote =
+    scope === 'versions'
+      ? ` ${c.gray('(upstream versions only, no host scan)')}`
+      : bypassCaches
+        ? ` ${c.gray('(everything, caches bypassed)')}`
+        : '';
+  console.log(`\n${c.bold(c.cyan('Harness Manager Refresh'))}${scopeNote}\n`);
   const summaryParts = [];
   if (outdated.length > 0) summaryParts.push(c.yellow(`${outdated.length} actionable update(s)`));
   if (manualOutdated.length > 0) summaryParts.push(c.yellow(`${manualOutdated.length} manual update(s)`));
@@ -290,7 +340,7 @@ export async function cmdRefresh(ctx) {
   } else if (skippedOutdated.length > 0) {
     summaryParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));
   }
-  console.log(`  Harnesses:  ${c.bold(`${installed.length} installed`)} · ${summaryParts.join(' · ')}`);
+  console.log(`  Harnesses:  ${c.bold(hostScan ? `${installed.length} installed` : `${installed.length} installed (cached)`)} · ${summaryParts.join(' · ')}`);
 
   if (regOk) {
     const updatedPart = regUpdatedAt ? c.gray(` · updatedAt ${regUpdatedAt}`) : '';
@@ -315,6 +365,16 @@ export async function cmdRefresh(ctx) {
     );
   } else {
     console.log(`  hm CLI:     ${c.green(`v${currentVersion} (up to date)`)}`);
+  }
+  if (bypassCaches) {
+    if (!wslRes.requested) {
+      if (IS_WIN) console.log(`  WSL:       ${c.gray('skipped (pass --wsl to scan distros; that can start stopped ones)')}`);
+    } else if (!wslRes.available) {
+      console.log(`  WSL:       ${c.gray('not available on this host')}`);
+    } else {
+      const scannedCount = wslRes.distros.filter((d) => d.scanned).length;
+      console.log(`  WSL:       ${scannedCount} of ${wslRes.distros.length} distro(s) scanned`);
+    }
   }
   console.log('');
 }

@@ -40,6 +40,8 @@ export function createBackupActions(ctx) {
     trackActiveBackupRestore,
     invalidateInventory = () => {},
   } = core;
+  // Post-restore (#266): rescan the local host only; a restore never changes upstream versions.
+  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
 
   let backupListReqId = 0;
   let backupFilesReqId = 0;
@@ -447,7 +449,7 @@ export function createBackupActions(ctx) {
         } else {
           setNotice('ok', `Restored ${res.restored.length} file(s) from ${safeSnapId}${prePart}`);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();

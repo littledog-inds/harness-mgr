@@ -58,7 +58,7 @@ import {
   resolveInstallItemOutsideCheckout,
 } from './utilities.js';
 import { refreshRemoteRegistry } from './registry.js';
-import { checkLatestVersions, fetchReleaseNotes } from './versions.js';
+import { checkLatestVersions, fetchReleaseNotes, hydrateHarnessesFromVersionCache } from './versions.js';
 import {
   listWslDistros,
   scanWslDistro,
@@ -113,6 +113,9 @@ import {
   harnessRowSignature,
   patchInventoryBucket,
   markInventoryBucketStreamed,
+  markBucketFresh,
+  oldestLatestCheckedAt,
+  resolveRefreshTarget,
   verifyNoSymlinkedAncestors,
   getTopActiveModal,
   dismissActiveModal,
@@ -454,6 +457,14 @@ export async function runTui(opts = {}) {
   const loadInventoryCacheSvc = inventoryService('loadInventoryCache', loadInventoryCache);
   const saveInventoryCacheSvc = inventoryService('saveInventoryCache', saveInventoryCache);
   const invalidateInventoryCacheSvc = inventoryService('invalidateInventoryCache', invalidateInventoryCache);
+  // Local-only refresh (#266) reads upstream versions from version-cache.json. A caller that injects a mock
+  // version checker gets a no-op unless it injects this too, so fixtures never read the real cache.
+  const hydrateFromVersionCache =
+    typeof rawServices.hydrateHarnessesFromVersionCache === 'function'
+      ? rawServices.hydrateHarnessesFromVersionCache
+      : typeof rawServices.checkLatestVersions === 'function'
+        ? () => {}
+        : hydrateHarnessesFromVersionCache;
   const freshLaunch = Boolean(opts.fresh || (opts.flags && typeof opts.flags.has === 'function' && opts.flags.has('--fresh')));
   const needsLazyHandoff =
     typeof rawServices.capturePosixTermios !== 'function' ||
@@ -863,6 +874,8 @@ export async function runTui(opts = {}) {
     prevFrameState = null;
   };
 
+  // In-flight targeted refreshes (#266). A full refresh or exit aborts them: its scan covers their rows.
+  const targetRefreshControllers = new Set();
   const cancelRefreshAbort = () => {
     if (refreshAbortController) {
       try {
@@ -870,6 +883,12 @@ export async function runTui(opts = {}) {
       } catch {}
       refreshAbortController = null;
     }
+    for (const ctrl of targetRefreshControllers) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    targetRefreshControllers.clear();
   };
 
   const cancelBackgroundHydration = () => {
@@ -1732,8 +1751,12 @@ export async function runTui(opts = {}) {
     runPromise = (async () => {
     const deferBackgroundScans = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans);
     const suppressRefreshNotice = Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice);
+    // Tiered scopes (#266): `scope: 'local'` never opens a socket; `bypassCaches` drops every cache first.
+    const localOnly = !forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.scope === 'local');
+    const bypassCaches = forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.bypassCaches);
     const reqId = refreshTracker.next();
     const catalogGen = catalogTracker.next();
+    if (bypassCaches) invalidateInventory();
     const inventoryGen = inventoryGeneration;
     doctorFsReady = false;
     cancelRefreshAbort();
@@ -1757,7 +1780,15 @@ export async function runTui(opts = {}) {
     };
     state.catalogGen = catalogGen;
     state.loading = state.harnesses.length === 0;
-    beginBusy(forceOnline ? 'Refreshing online versions…' : 'Scanning harnesses…');
+    beginBusy(
+      bypassCaches
+        ? 'Refreshing everything (bypassing caches)…'
+        : forceOnline
+          ? 'Refreshing online versions…'
+          : localOnly
+            ? 'Scanning local host…'
+            : 'Scanning harnesses…'
+    );
     render();
 
     try {
@@ -1788,7 +1819,9 @@ export async function runTui(opts = {}) {
       // Stream each discovery bucket into the UI as it resolves (#260): no bucket waits for the slowest scanner.
       const isRefreshCurrent = () => !exited && !signal.aborted && refreshTracker.isCurrent(reqId);
       let harnesses = null;
-      const harnessTask = Promise.resolve(scanHostHarnesses()).then(async (res) => {
+      const harnessTask = Promise.resolve(
+        bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses()
+      ).then(async (res) => {
         if (!isRefreshCurrent()) return;
         if (!Array.isArray(res?.harnesses)) throw new Error('host scan returned no harness list');
         const scanned = res.harnesses;
@@ -1815,6 +1848,7 @@ export async function runTui(opts = {}) {
           reuseUnchanged: false,
         }).items;
         state.harnesses = harnesses;
+        markBucketFresh(state, 'local');
         refreshInventoryStale();
         if (inventoryGen === inventoryGeneration) inventoryLive.harnesses = harnesses;
         state.artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
@@ -1840,6 +1874,7 @@ export async function runTui(opts = {}) {
           registry: state.latestRemoteRegistry || undefined,
           probeVersions: true,
           signal,
+          ...(bypassCaches ? { useVersionCache: false } : {}),
         })
       ).then((utilities) => {
         if (!isRefreshCurrent()) return;
@@ -1857,7 +1892,7 @@ export async function runTui(opts = {}) {
         state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
       }
       state.loading = false;
-      state.statusMessage = 'Checking latest versions…';
+      state.statusMessage = localOnly ? 'Reading cached versions…' : 'Checking latest versions…';
       render();
 
       const footprintTask = Promise.resolve()
@@ -1873,10 +1908,15 @@ export async function runTui(opts = {}) {
         });
 
       const activeCfg = loadConfig();
-      const shouldRefreshCatalog = catalogTracker.isCurrent(catalogGen);
+      const shouldRefreshCatalog = !localOnly && catalogTracker.isCurrent(catalogGen);
       let regRes = null;
       let regError = null;
-      await Promise.all([
+      if (localOnly) {
+        // Zero network: upstream versions come from version-cache.json, the registry and self-update stay as they are.
+        hydrateFromVersionCache(state.harnesses);
+        await Promise.all([footprintTask, checkUtilityLatestVersions(state.utilities, { cacheOnly: true })]);
+      }
+      await Promise.all(localOnly ? [] : [
         footprintTask,
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
@@ -1894,7 +1934,11 @@ export async function runTui(opts = {}) {
           : Promise.resolve(),
       ]);
       if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
-      markInventoryBucketStreamed(state, 'versions');
+      if (!localOnly) {
+        markInventoryBucketStreamed(state, 'versions');
+        // A forced check is fresh now; a cache-served check is as old as its stalest cached answer.
+        markBucketFresh(state, 'versions', forceOnline ? Date.now() : oldestLatestCheckedAt(state.harnesses));
+      }
       const postCheckCfg = loadConfig();
       applyConfigPinsAndIgnores(state.harnesses, postCheckCfg);
       if (state.config && typeof state.config === 'object') {
@@ -1950,6 +1994,7 @@ export async function runTui(opts = {}) {
           })
         );
         if (exited || signal.aborted || !refreshTracker.isCurrent(reqId)) return;
+        markBucketFresh(state, 'wsl');
       }
 
       let bgRes = null;
@@ -1979,6 +2024,12 @@ export async function runTui(opts = {}) {
           }
         } else {
           setNotice(summary.level, summary.text);
+        }
+      } else if (localOnly && !suppressRefreshNotice && !exited && refreshTracker.isCurrent(reqId)) {
+        if (bgRes?.errors?.length) {
+          setNotice('warn', `Local host refreshed with errors (${bgRes.errors.join('; ')})`);
+        } else {
+          setNotice('ok', 'Local host refreshed (no network; upstream versions unchanged)');
         }
       }
     } catch (err) {
@@ -2014,6 +2065,247 @@ export async function runTui(opts = {}) {
     })();
     activeRefreshPromise = runPromise;
     return runPromise;
+  }
+
+  /** Wait for a running full refresh, so a narrower refresh never races its wholesale row replacement. */
+  async function settleActiveRefresh() {
+    if (activeRefreshPromise) await activeRefreshPromise.catch(() => {});
+  }
+
+  /** Scope `versions` (#266): upstream versions, registry and self-update only. No host disk or PATH scan. */
+  async function refreshVersionsOnly() {
+    await settleActiveRefresh();
+    if (exited) return;
+    const reqId = refreshTracker.current();
+    const catalogGen = catalogTracker.next();
+    state.catalogGen = catalogGen;
+    // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
+    const controller = new AbortController();
+    targetRefreshControllers.add(controller);
+    const { signal } = controller;
+    const stillCurrent = () => !exited && !signal.aborted && refreshTracker.current() === reqId;
+    beginBusy('Refreshing upstream versions…');
+    render();
+    try {
+      const activeCfg = loadConfig();
+      let regRes = null;
+      let regError = null;
+      await Promise.all([
+        checkLatestVersions(state.harnesses, { force: true, signal }),
+        checkUtilityLatestVersions(state.utilities, { force: true, signal }),
+        checkSelfUpdate({ force: true }).then((su) => {
+          if (stillCurrent()) state.selfUpdate = su;
+        }),
+        refreshRemoteRegistry({ force: true, registryUrl: activeCfg.registryUrl || undefined })
+          .then((r) => {
+            regRes = r;
+          })
+          .catch((err) => {
+            regError = err;
+          }),
+      ]);
+      if (!stillCurrent()) return;
+      applyConfigPinsAndIgnores(state.harnesses, loadConfig());
+      markInventoryBucketStreamed(state, 'versions');
+      markBucketFresh(state, 'versions');
+      const catalogCurrent = catalogTracker.isCurrent(catalogGen);
+      if (catalogCurrent && regRes?.registry) state.latestRemoteRegistry = regRes.registry;
+      await loadDoctorWorkerModule();
+      if (!stillCurrent()) return;
+      recomputeDoctorDiagnostics();
+      rebuildDiscoverCatalog();
+      persistInventoryCache();
+      const summary = summarizeManualRefreshNotice({
+        regRes: catalogCurrent ? regRes : null,
+        regError: catalogCurrent ? regError : null,
+        catalogSuperseded: !catalogCurrent,
+        harnesses: state.harnesses,
+      });
+      setNotice(summary.level, summary.text);
+    } catch (err) {
+      if (stillCurrent()) setNotice('error', `Version refresh failed: ${err?.message || err}`);
+    } finally {
+      const current = stillCurrent();
+      targetRefreshControllers.delete(controller);
+      endBusy(current);
+      render();
+    }
+  }
+
+  /**
+   * Targeted refresh (#266): re-probe one harness, utility, WSL distro or bucket and patch it in place.
+   * Nothing else is rescanned. Selection, scroll and filter stay where they are.
+   * `target` comes from `resolveRefreshTarget`; `{ quiet: true }` keeps the status bar silent (post-mutation).
+   */
+  async function refreshTarget(target, targetOpts = {}) {
+    const quiet = Boolean(targetOpts && targetOpts.quiet);
+    if (!target || target.kind === 'local') {
+      return refreshAll(false, { scope: 'local', suppressRefreshNotice: quiet });
+    }
+    if (target.kind === 'wsl' && !target.running) {
+      // Never wake a stopped distro from a refresh: starting it stays an explicit action.
+      if (!quiet) setNotice('info', `${target.name} is stopped. Press [w] to start and scan it.`);
+      render();
+      return undefined;
+    }
+    if (target.kind === 'bucket' && target.bucket === 'desktopApps' && !state.detectDesktopApps) {
+      if (!quiet) setNotice('info', 'Desktop app detection is off. Press [a] to turn it on.');
+      render();
+      return undefined;
+    }
+    await settleActiveRefresh();
+    if (exited) return undefined;
+    const reqId = refreshTracker.current();
+    const inventoryGen = inventoryGeneration;
+    const controller = new AbortController();
+    targetRefreshControllers.add(controller);
+    const { signal } = controller;
+    const stillCurrent = () => !exited && !signal.aborted && refreshTracker.current() === reqId;
+    const startedAt = Date.now();
+    let fallbackToLocal = false;
+    beginBusy(`Refreshing ${target.name}…`);
+    render();
+    try {
+      if (target.kind === 'harness') {
+        const res = await scanHostHarnesses({ onlyIds: [target.id], bypassVersionCache: true, signal });
+        if (!stillCurrent()) return undefined;
+        const row = Array.isArray(res?.harnesses) ? res.harnesses.find((h) => h?.id === target.id) : null;
+        if (!row) {
+          fallbackToLocal = true;
+          return undefined;
+        }
+        const desktopInfo = state.detectDesktopApps ? state.desktopInfo : null;
+        attachDesktopApps([row], desktopInfo || null);
+        if (state.processInfo) attachProcessInfo([row], desktopInfo, state.processInfo);
+        await Promise.all([
+          checkLatestVersions([row], { force: true, signal }),
+          Promise.resolve()
+            .then(() => attachDiskFootprints([row], { signal }))
+            .catch(() => {}),
+        ]);
+        await loadDoctorWorkerModule();
+        if (!stillCurrent()) return undefined;
+        const idx = state.harnesses.findIndex((h) => h?.id === target.id);
+        state.harnesses = idx >= 0 ? state.harnesses.map((h, i) => (i === idx ? row : h)) : [...state.harnesses, row];
+        if (inventoryGen === inventoryGeneration && !state.harnesses.some((h) => h?.fromInventoryCache)) {
+          inventoryLive.harnesses = state.harnesses;
+        }
+      } else if (target.kind === 'utility') {
+        const list = await scanInstalledUtilitiesAsync({
+          registry: state.latestRemoteRegistry || undefined,
+          installedHarnesses: state.harnesses,
+          probeVersions: true,
+          useVersionCache: false,
+          onlyIds: [target.id],
+          signal,
+        });
+        if (!stillCurrent()) return undefined;
+        const row = Array.isArray(list) ? list.find((u) => u?.id === target.id) : null;
+        if (!row) {
+          fallbackToLocal = true;
+          return undefined;
+        }
+        await checkUtilityLatestVersions([row], { force: true, signal });
+        await loadDoctorWorkerModule();
+        if (!stillCurrent()) return undefined;
+        const idx = state.utilities.findIndex((u) => u?.id === target.id);
+        state.utilities = idx >= 0 ? state.utilities.map((u, i) => (i === idx ? row : u)) : [...state.utilities, row];
+        if (inventoryGen === inventoryGeneration && !state.utilities.some((u) => u?.fromInventoryCache)) {
+          inventoryLive.utilities = state.utilities;
+        }
+      } else if (target.kind === 'wsl') {
+        const res = await scanWslDistro(target.distro, { signal });
+        if (!stillCurrent()) return undefined;
+        state.wslScans.set(target.distro, res);
+        markBucketFresh(state, 'wsl');
+      } else if (target.kind === 'bucket' && target.bucket === 'desktopApps') {
+        const desktopInfo = await scanDesktopApps({ signal });
+        if (!stillCurrent() || !state.detectDesktopApps || !desktopInfo) return undefined;
+        const desktopPatch = patchInventoryBucket(state, 'desktopApps', state.desktopInfo?.apps, desktopInfo.apps);
+        const installedIds = new Set((desktopInfo.installed || []).map((a) => a?.id));
+        state.desktopInfo = {
+          ...desktopInfo,
+          apps: desktopPatch.items,
+          installed: desktopPatch.items.filter((a) => a && installedIds.has(a.id)),
+        };
+        if (inventoryGen === inventoryGeneration) inventoryLive.desktopApps = state.desktopInfo;
+        attachDesktopApps(state.harnesses, state.desktopInfo);
+        if (state.processInfo) attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
+      } else if (target.kind === 'bucket' && target.bucket === 'ecosystem') {
+        const eco = await runEcosystemScan({ signal });
+        if (!stillCurrent() || !eco) return undefined;
+        state.ecosystem = eco;
+        if (inventoryGen === inventoryGeneration) inventoryLive.ecosystem = eco;
+        markInventoryBucketStreamed(state, 'ecosystem');
+      } else {
+        fallbackToLocal = true;
+        return undefined;
+      }
+      // Pins and ignores saved by another process apply to every row: it is one config read, no rescan (#305).
+      const latestCfg = loadConfig();
+      applyConfigPinsAndIgnores(state.harnesses, latestCfg);
+      if (state.config && typeof state.config === 'object') {
+        state.config = {
+          ...state.config,
+          pinnedVersions: latestCfg.pinnedVersions,
+          ignoredHarnesses: latestCfg.ignoredHarnesses,
+        };
+      }
+      if (state.settingsModal) syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
+      refreshInventoryStale();
+      recomputeDoctorDiagnostics();
+      rebuildDiscoverCatalog();
+      persistInventoryCache();
+      if (!quiet) setNotice('ok', `Refreshed ${target.name} (${Date.now() - startedAt}ms)`);
+    } catch (err) {
+      if (stillCurrent()) setNotice('error', `Refresh of ${target.name} failed: ${err?.message || err}`);
+    } finally {
+      targetRefreshControllers.delete(controller);
+      endBusy(stillCurrent() && !fallbackToLocal);
+      render();
+    }
+    if (fallbackToLocal && !exited) {
+      // The row is not in the catalog any more (or the scan returned nothing): rescan the local host.
+      return refreshAll(false, { scope: 'local', suppressRefreshNotice: quiet });
+    }
+    return undefined;
+  }
+
+  /** `r` (#266): refresh the selected item only, or the local host when nothing is selected. */
+  function refreshSelected() {
+    const tid = getTabId(state.tab, state);
+    return refreshTarget(resolveRefreshTarget(getActiveItem(tid), tid));
+  }
+
+  /** `R` (#266): full hard refresh. Every cache is bypassed; stopped WSL distros still never wake. */
+  function refreshEverything(everythingOpts = {}) {
+    return refreshAll(true, { ...everythingOpts, bypassCaches: true });
+  }
+
+  /**
+   * Post-mutation refresh (#266): re-probe only what the action touched. `target` is a modal `versionTarget`
+   * (`harness`, `utility`, `wsl`, `self`) or a refresh target; without one the local host is rescanned, offline.
+   */
+  async function refreshAfterMutation(target = null) {
+    if ((target?.kind === 'harness' || target?.kind === 'utility') && target.id) {
+      return refreshTarget({ kind: target.kind, id: target.id, name: target.name || target.id }, { quiet: true });
+    }
+    if (target?.kind === 'wsl' && target.distro) {
+      return refreshTarget(
+        { kind: 'wsl', distro: target.distro, running: true, name: `WSL ${target.distro}` },
+        { quiet: true }
+      );
+    }
+    if (target?.kind === 'bucket') return refreshTarget(target, { quiet: true });
+    if (target?.kind === 'self') {
+      try {
+        const su = await checkSelfUpdate({ force: true });
+        if (!exited) state.selfUpdate = su;
+      } catch {}
+      render();
+      return undefined;
+    }
+    return refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
   }
 
   async function refreshDiscoverCatalog(force = true) {
@@ -2130,6 +2422,8 @@ export async function runTui(opts = {}) {
       _hasCommandOutput: false,
       _probeController: null,
       _noticeEmitted: false,
+      // What the command touched (#266): closing the modal re-probes only this, not every tool.
+      refreshTarget: modalOpts.refreshTarget || modalOpts.versionTarget || null,
       onClose: typeof modalOpts.onClose === 'function' ? modalOpts.onClose : null,
     };
     state.modal = modal;
@@ -2627,6 +2921,11 @@ export async function runTui(opts = {}) {
     render,
     recomputeDoctorDiagnostics,
     refreshAll,
+    refreshSelected,
+    refreshEverything,
+    refreshVersionsOnly,
+    refreshTarget,
+    refreshAfterMutation,
     refreshDiscoverCatalog,
     runInModal,
     launchTroubleshootingAgent,
@@ -3519,6 +3818,8 @@ export async function runTui(opts = {}) {
       catalog: getEffectiveCatalog(cfg.customHarnesses),
     });
     if (hydration.hydrated) {
+      // Cached rows are as old as the snapshot: the freshness line says so until the live scan lands.
+      markBucketFresh(state, 'local', state.inventoryCacheInfo?.savedAt);
       inventoryCarry = { ...cachedInventory.buckets };
       if (hydration.buckets.includes('harnesses')) {
         applyConfigPinsAndIgnores(state.harnesses, cfg);
