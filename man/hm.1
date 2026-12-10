@@ -71,6 +71,12 @@ Disable automatic TTY paging for long outputs (also disabled when PAGER="" or no
 .B \-\-no\-input
 Disable interactive prompts and TUI; fail fast if confirmation is required
 .TP
+.B \-\-ci
+Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)
+.TP
+.B \-d
+Log timestamped diagnostic details to stderr (alias for \-\-debug)
+.TP
 .B \-\-debug
 Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)
 .TP
@@ -85,7 +91,7 @@ Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set 
 .SH ROOT OPTIONS
 .TP
 .B \-\-update
-Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-apply, \-\-force, \-\-yes|\-y, \-\-json)
+Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-apply, \-\-force|\-f, \-\-yes|\-y, \-\-json)
 .TP
 .B \-U
 Shorthand for hm update, which updates hm itself (alias for \-\-update)
@@ -182,12 +188,12 @@ Refresh local scans and upstream versions (all, one <id>, \-\-local, \-\-version
 .br
 \ \ hm refresh \-\-all \-\-wsl
 .TP
-.B hm update [self|hm|<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
+.B hm update [self|hm|<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
 Update hm itself (no argument), one harness, or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -205,10 +211,10 @@ Update hm itself (no argument), one harness, or all outdated harnesses
 .br
 \ \ hm update opencode \-\-json
 .TP
-.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
+.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
 .br
-\fBOptions:\fR \-\-fix (Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-dry\-run, \-\-yes)); \-\-fix\-path (Fix multiple `hm` installs on PATH (same as `\-\-fix hm\-shadowed`; optional \-\-dry\-run, \-\-yes)); \-\-safe\-only (Restrict `hm doctor \-\-fix` to Tier 1 safe\-auto fixes only (never prompts or mutates Tier 2)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-bug\-report (Generate a strictly redacted GitHub bug report draft from Doctor diagnostics); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-live (Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only Tier\-1 auth health probes); \-\-allow\-workspace\-mcp (Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers); \-\-project (Run a fast, read\-only, repo\-only project audit without scanning home directories or WSL); \-\-ci (Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-format (Output format for doctor audit (<text|json|github>)); \-\-strict (Fail with exit code 1 on warnings as well as errors in CI/project doctor mode); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-fix (Run automated Doctor fixes (Tier 1 safe\-auto + confirmed Tier 2; optional <kind>, \-\-safe\-only, \-\-dry\-run, \-\-yes)); \-\-fix\-path (Fix multiple `hm` installs on PATH (same as `\-\-fix hm\-shadowed`; optional \-\-dry\-run, \-\-yes)); \-\-safe\-only (Restrict `hm doctor \-\-fix` to Tier 1 safe\-auto fixes only (never prompts or mutates Tier 2)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-report (Output a strictly redacted Markdown diagnostic report); \-\-bug\-report (Generate a strictly redacted GitHub bug report draft from Doctor diagnostics); \-\-open (Open the pre\-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub account and `gh auth login`; prompts unless \-\-yes)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>, or `\-` for stdout)); \-\-output (Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-o (Write command output to a local file (<path>, alias for \-\-output / \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-live (Run opt\-in live MCP server handshakes, context\-token estimates, and read\-only Tier\-1 auth health probes); \-\-allow\-workspace\-mcp (Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers); \-\-project (Run a fast, read\-only, repo\-only project audit without scanning home directories or WSL); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-format (Output format for doctor audit (<text|json|github>)); \-\-strict (Fail with exit code 1 on warnings as well as errors in CI/project doctor mode); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -259,27 +265,31 @@ Repair broken harness environments and verify with doctor
 .br
 \ \ hm repair \-\-all \-\-dry\-run
 .TP
-.B hm dedupe [id] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force]
+.B hm dedupe [id] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json]
 Remove duplicate installations of a harness
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command))
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm dedupe claude \-\-dry\-run
 .br
+\ \ hm dedupe claude \-\-dry\-run \-\-json
+.br
 \ \ hm dedupe claude \-\-yes
 .TP
-.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y]
+.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm clean \-\-dry\-run
 .br
 \ \ hm clean
+.br
+\ \ hm clean \-\-dry\-run \-\-json
 .br
 \ \ hm clean \-\-purge \-\-yes
 .br
@@ -308,14 +318,16 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm install <id> [\-\-yes] [\-\-json] [\-\-desktop|\-\-no\-desktop]
+.B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
 .br
 \fBExamples:\fR
 .br
 \ \ hm install gemini
+.br
+\ \ hm install gemini \-\-dry\-run
 .br
 \ \ hm install util\-tokenade
 .br
@@ -351,10 +363,10 @@ Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM
 .br
 \ \ hm ps \-\-json
 .TP
-.B hm launch <agent> [\-\-cwd <dir>] [\-\-split|\-\-window|\-\-session] [\-\-dry\-run|\-n] [\-\-json]
+.B hm launch <agent> [\-\-cwd <dir>] [\-\-split|\-\-window|\-\-new\-session|\-\-session] [\-\-dry\-run|\-n] [\-\-json]
 Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) or directly after pre\-flight health check
 .br
-\fBOptions:\fR \-\-cwd (Target repository/workspace directory (<dir>)); \-\-split (Launch agent in a split pane inside the active multiplexer); \-\-window (Launch agent in a new multiplexer window or tab); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-cwd (Target repository/workspace directory (<dir>)); \-\-split (Launch agent in a split pane inside the active multiplexer); \-\-window (Launch agent in a new multiplexer window or tab); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-new\-session (Launch agent in a new multiplexer session (unambiguous alias for \-\-session on hm launch)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -364,7 +376,7 @@ Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) o
 .br
 \ \ hm launch codex \-\-window
 .br
-\ \ hm launch gemini \-\-session \-\-dry\-run \-\-json
+\ \ hm launch gemini \-\-new\-session \-\-dry\-run \-\-json
 .TP
 .B hm workspace <list|up [name]> [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Open a declarative per\-repo pane layout in rex, tmux, or herdr (repo\-defined layouts need confirmation)
@@ -517,10 +529,10 @@ List recent local sessions across harnesses with resume commands
 .br
 \ \ hm sessions \-\-usage \-\-days 14 \-\-json
 .TP
-.B hm usage [id] [\-\-days <N>] [\-\-json]
+.B hm usage [id] [\-\-days <N>] [\-\-plain|\-\-json]
 Summarize local daily/weekly token usage and estimated cost from on\-disk session logs (offline, read\-only)
 .br
-\fBOptions:\fR \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-days (Number of daily usage rows to show (<N>, 1\-90; default 7)); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -529,6 +541,8 @@ Summarize local daily/weekly token usage and estimated cost from on\-disk sessio
 \ \ hm usage claude
 .br
 \ \ hm usage \-\-days 14
+.br
+\ \ hm usage \-\-plain
 .br
 \ \ hm usage \-\-json
 .TP
@@ -548,7 +562,7 @@ Preview latest release notes or changelog for a harness
 .B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command))
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force))
 .br
 \fBExamples:\fR
 .br
@@ -660,12 +674,12 @@ Inspect or refresh the remote Discover catalog registry
 .br
 \ \ hm registry update \-\-json
 .TP
-.B hm self\-update [\-\-check|\-\-apply] [\-\-force] [\-\-yes|\-y] [\-\-json]
+.B hm self\-update [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
 Deprecated alias for hm update: self\-update via git, release installer, or global npm
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -694,12 +708,12 @@ Inspect WSL distros, native Linux harnesses, and WSL LSPs
 .br
 \ \ hm wsl \-\-json
 .TP
-.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
+.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-output|\-o|\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
 Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report (read\-only by default)
 .br
 \fBAliases:\fR bug, diagnostics
 .br
-\fBOptions:\fR \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-diagnostics (Include the full redacted diagnostic snapshot in the bug report (default)); \-\-no\-diagnostics (Omit full host/doctor scans for an instant environment\-only bug report); \-\-scope (Diagnostic detail in the bug report (<focused|full>; default full for general reports)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-diagnostics (Include the full redacted diagnostic snapshot in the bug report (default)); \-\-no\-diagnostics (Omit full host/doctor scans for an instant environment\-only bug report); \-\-scope (Diagnostic detail in the bug report (<focused|full>; default full for general reports)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub account and `gh auth login`; prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>, or `\-` for stdout)); \-\-output (Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-o (Write command output to a local file (<path>, alias for \-\-output / \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -711,16 +725,18 @@ Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report
 .br
 \ \ hm bug\-report \-\-save ./hm\-diagnostics.md
 .br
+\ \ hm bug\-report \-o \-
+.br
 \ \ hm bug\-report \-\-no\-diagnostics \-\-json
 .br
 \ \ hm bug\-report \-\-scope focused
 .TP
-.B hm remote <sessions|spawn|info|screen|screenshot|resize|record|replay|animate|soak|state|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
+.B hm remote <sessions|spawn|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
 Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (opt\-in debugging)
 .br
 \fBAliases:\fR ctl
 .br
-\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-geometry (Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks); \-\-out (Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg), and `soak` (.json or .md) (<path>)); \-\-actions (Number of keystrokes and resizes for `hm remote soak` (<n>, 5..10000, default 500)); \-\-thresholds (JSON file of upper limits for `hm remote soak`: ttffMs, keyP50Ms, keyP95Ms, resizeP95Ms, rssDeltaMb (<path>)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-sandbox (Run `hm remote spawn` on a temporary home with fixture data, no network, and host changes disabled); \-\-scenario (Sandbox preset for `hm remote spawn \-\-sandbox`: bundled\-utils, shadowed\-path, offline, slow\-net, http\-429, corrupt\-cache, dense\-200 (<name>)); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-remote\-ttl (Expire the remote auth token after <duration> (e.g. 30m, 8h; default 8h on insecure LAN)); \-\-show\-token (Print the bearer token in `hm remote spawn` output (hidden by default)); \-\-allow\-insecure\-http (Allow sending the bearer token to a non\-loopback http:// remote URL); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-url (Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)); \-\-token\-file (Path to a file containing the remote bearer auth token (<path>)); \-\-pid (Target a specific local remote\-control hm session by PID (<pid>)); \-\-session (Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)); \-\-session\-file (Target a local remote session descriptor JSON file (<path>, unambiguous alias for \-\-session on hm remote)); \-\-ca (Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)); \-\-ansi (Preserve ANSI escape codes in `hm remote screen` output); \-\-hitmap (Include TUI mouse hit\-map bounds in `hm remote screen \-\-json` output); \-\-geometry (Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks); \-\-out (Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg), and `soak` (.json or .md) (<path>)); \-\-output (Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-o (Write command output to a local file (<path>, alias for \-\-output / \-\-out / \-\-save; use `\-` for stdout on text outputs)); \-\-actions (Number of keystrokes and resizes for `hm remote soak` (<n>, 5..10000, default 500)); \-\-thresholds (JSON file of upper limits for `hm remote soak`: ttffMs, keyP50Ms, keyP95Ms, resizeP95Ms, rssDeltaMb (<path>)); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>, or `\-` for stdout)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub account and `gh auth login`; prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-cols (Virtual terminal width in columns for `hm remote spawn` (60..500)); \-\-rows (Virtual terminal height in rows for `hm remote spawn` (18..200)); \-\-http (Enable loopback HTTP(S) remote control for `hm remote spawn`); \-\-lan (Enable LAN HTTP(S) remote control (0.0.0.0) for `hm remote spawn` (requires TLS unless \-\-allow\-insecure\-lan)); \-\-readonly (Start `hm remote spawn` in read\-only observer mode); \-\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`); \-\-foreground (Run `hm remote spawn` in the foreground instead of detaching); \-\-skip\-refresh (Skip initial host/online scans in `hm remote spawn` for fast debugging); \-\-sandbox (Run `hm remote spawn` on a temporary home with fixture data, no network, and host changes disabled); \-\-scenario (Sandbox preset for `hm remote spawn \-\-sandbox`: bundled\-utils, shadowed\-path, offline, slow\-net, http\-429, corrupt\-cache, dense\-200 (<name>)); \-\-remote\-http (Opt\-in: also bind an authenticated loopback HTTP(S) debug remote control server); \-\-remote\-lan (Opt\-in: bind an authenticated LAN HTTP(S) debug remote control server (0.0.0.0)); \-\-remote\-listen (Opt\-in: bind authenticated HTTP(S) debug remote control on <host:port>); \-\-remote\-readonly (Restrict debug remote control to read\-only inspection (block key/mouse/action control)); \-\-remote\-allow\-insecure\-lan (Explicitly allow unencrypted HTTP on non\-loopback LAN binds (otherwise TLS is required)); \-\-remote\-tls\-cert (TLS certificate PEM file path for HTTPS remote control (<path>)); \-\-remote\-tls\-key (TLS private key PEM file path for HTTPS remote control (<path>)); \-\-remote\-ttl (Expire the remote auth token after <duration> (e.g. 30m, 8h; default 8h on insecure LAN)); \-\-show\-token (Print the bearer token in `hm remote spawn` output (hidden by default)); \-\-allow\-insecure\-http (Allow sending the bearer token to a non\-loopback http:// remote URL); \-\-idle (Wait until the remote TUI finishes loading and busy work); \-\-tab (Wait until the remote TUI switches to <tab>); \-\-modal (Wait until the remote TUI shows <modal> (or `none`)); \-\-text (Wait until the remote TUI screen contains <text>); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
