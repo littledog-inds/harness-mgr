@@ -417,9 +417,11 @@ function buildOverviewLines(whatsNew, innerW, isAscii) {
   return out;
 }
 
+const userFacing = (items) => (items || []).filter((it) => it.category.toLowerCase() !== 'internal');
+
 function buildReleaseLines(whatsNew, innerW, isAscii) {
   const out = calloutLines(whatsNew?.important, innerW, isAscii);
-  const items = (whatsNew?.items || []).filter((it) => it.category.toLowerCase() !== 'internal');
+  const items = userFacing(whatsNew?.items);
   if (items.length > 0 && out.length > 0) out.push('');
   out.push(...groupedLines(items, innerW, isAscii));
   return out;
@@ -431,7 +433,9 @@ const historyCache = new WeakMap();
 /** Every release, with the row offset of each version header for `[` / `]` jumps. */
 function buildHistoryLines(wm, innerW, isAscii) {
   const releases = wm?.whatsNew?.releases || [];
-  const key = [innerW, getIconMode(), getTheme()?.id, theme.accent('x'), wm?.lastSeenVersion].join('|');
+  // Sample every color used below: a custom theme can reload with new colors under the same id.
+  const colors = ['accent', 'accent2', 'ok', 'warn', 'info', 'text', 'muted'].map((name) => theme[name]('x'));
+  const key = [innerW, getIconMode(), wm?.lastSeenVersion, ...colors].join('|');
   const cached = historyCache.get(releases);
   if (cached?.key === key) return cached;
   const lines = [];
@@ -447,7 +451,7 @@ function buildHistoryLines(wm, innerW, isAscii) {
     const mark = isNew ? `  ${theme.ok(`${isAscii ? '*' : icons.ok} new since your last version`)}` : '';
     lines.push(clipLine(` ${c.bold(theme.accent(`${name}${date}`))}${mark}`, innerW, isAscii));
     lines.push(...calloutLines(release.important, innerW, isAscii));
-    lines.push(...groupedLines(release.items, innerW, isAscii));
+    lines.push(...groupedLines(userFacing(release.items), innerW, isAscii));
   }
   const built = { key, lines, offsets };
   historyCache.set(releases, built);

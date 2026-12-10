@@ -202,6 +202,16 @@ test('#513 Full Changelog renders every bundled release', () => {
   });
 });
 
+test('#513 Full Changelog hides Internal notes like the other tabs', () => {
+  withDisplay({}, () => {
+    const wm = sampleState();
+    wm.tab = 2;
+    const { text } = render(wm, 110, 80);
+    assert.ok(text.includes('A security hardening.'));
+    assert.doesNotMatch(text, /SECRET_INTERNAL|Internal/);
+  });
+});
+
 test('#513 [ and ] jump between release headers on Full Changelog', () => {
   withDisplay({}, () => {
     const wm = sampleState();
@@ -277,7 +287,7 @@ test('#513 card widens to 96 columns from 104 and stays 82 below', () => {
 
 for (const icons of ['unicode', 'ascii']) {
   for (const color of [false, true]) {
-    test(`#513 every tab and mode fits 60x18, 110x32, 140x40 (${icons}, color ${color ? 'on' : 'off'})`, () => {
+    test(`#513 every tab and mode fits the bodies of 60x18, 110x32, 140x40 terminals (${icons}, color ${color ? 'on' : 'off'})`, () => {
       withDisplay({ icons, color }, () => {
         const whatsNew = loadBundledWhatsNew('2.11.0');
         for (const mode of ['first-run', 'whats-new', 'manual']) {
