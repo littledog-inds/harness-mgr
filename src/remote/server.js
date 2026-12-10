@@ -458,6 +458,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       uptimeMs: Math.max(0, Date.now() - startedMs),
       mode,
       readonly,
+      // A headless session has no keyboard of its own: every input arrives through this server.
+      headless: Boolean(opts.headless),
+      conditionalInput: true,
       environmentId: envMeta.environmentId,
       environmentIdOptedOut: envMeta.environmentIdOptedOut,
       systemInfoOptedOut: envMeta.systemInfoOptedOut,
@@ -814,8 +817,13 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         reservedBytes: frame ? Buffer.byteLength(JSON.stringify(frame)) : 0,
       }),
       ...(frame ? { frame } : {}),
+      input: { generation: inputGeneration, inFlight: inputsInFlight },
     };
   }
+
+  // Counted when an input request arrives, so a slow or failed one is visible before it is recorded.
+  let inputGeneration = 0;
+  let inputsInFlight = 0;
 
   async function dispatchRpc(methodRaw, params = {}) {
     const method = String(methodRaw || '').trim().toLowerCase();
@@ -834,7 +842,14 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     if (!RECORDED_METHODS.has(method)) return runRpc(method, params, []);
     const textEntry = [];
     const t0 = performance.now();
-    const result = await runRpc(method, params, textEntry);
+    inputGeneration++;
+    inputsInFlight++;
+    let result;
+    try {
+      result = await runRpc(method, params, textEntry);
+    } finally {
+      inputsInFlight--;
+    }
     const isQuit = method === 'action' && String(params.action || params.name).toLowerCase() === 'quit';
     if (!isQuit) recordEvent(method, params, textEntry, Math.round((performance.now() - t0) * 100) / 100);
     return result;
@@ -861,6 +876,16 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           const err = new Error(`Unknown key spec "${spec}"`);
           err.statusCode = 400;
           throw err;
+        }
+        // `ifSeq`: send only if no other input arrived since generation `ifSeq` and no text field is open.
+        if (params.ifSeq !== undefined) {
+          // This request is already counted.
+          if (params.ifSeq !== inputGeneration - 1 || inputsInFlight > 1 || isTakingText(bridge.state)) {
+            const err = new Error('Key not sent: the session received other input or has a text field open');
+            err.statusCode = 409;
+            err.code = 'INPUT_CONFLICT';
+            throw err;
+          }
         }
         textEntry.push(isTakingText(bridge.state));
         const paintMs = bridge.armPaintProbe?.();
@@ -913,8 +938,12 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       }
       case 'action':
         return executeAction(params);
-      case 'resize':
+      case 'resize': {
+        // `ifCols`/`ifRows`: resize only while the viewport still has that size.
+        const dims = bridge.getDims();
+        if (params.ifCols !== undefined && (params.ifCols !== dims.cols || params.ifRows !== dims.rows)) return { resized: false, ...dims };
         return resizeViewport(params.cols, params.rows);
+      }
       case 'quit':
         return executeAction({ action: 'quit' });
       case 'wait': {
