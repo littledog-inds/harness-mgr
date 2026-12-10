@@ -28,6 +28,8 @@
     "src/catalog.js",
     "src/arch.js",
     "src/diff.js",
+    "src/backup.js",
+    "src/auto-backup.js",
     "src/doctor-fixers.js",
     "src/doctor-fix-dup-paragraph.js",
     "src/doctor-worker.js",

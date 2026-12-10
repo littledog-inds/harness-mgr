@@ -15,7 +15,7 @@ import { scrubRedactedCopyText } from '../render.js';
 export async function handleBackupModalKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
   const { render, setNotice, copyTextToClipboard } = core;
-  const { createManualBackupAction, openBackupSnapshotFiles, openBackupFileDiff, confirmRestoreBackup } = actions;
+  const { createManualBackupAction, toggleBackupPinAction, openBackupSnapshotFiles, openBackupFileDiff, confirmRestoreBackup } = actions;
   const bm = state.backupModal;
   const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
   if (key?.name === 'escape' || str === 'q') {
@@ -141,6 +141,10 @@ export async function handleBackupModalKeypress(ctx, str, key) {
   const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
   if (str === 'n' || str === 'N') {
     createManualBackupAction?.('TUI checkpoint');
+    return true;
+  }
+  if (str === 'p' || str === 'P') {
+    await toggleBackupPinAction?.(bm);
     return true;
   }
   if (isUpKey(key) || str === 'k') {

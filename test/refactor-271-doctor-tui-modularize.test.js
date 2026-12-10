@@ -127,6 +127,7 @@ const EXPECTED_ACTION_KEYS = [
   'openNoticesModal',
   'openBackupsModal',
   'createManualBackupAction',
+    'toggleBackupPinAction',
   'openBackupSnapshotFiles',
   'openBackupFileDiff',
   'confirmRestoreBackup',

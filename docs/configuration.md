@@ -35,6 +35,8 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `detectDesktopApps` | `true` | Include companion desktop apps in scans |
 | `showWhatsNew` | `true` | Show What's New card after upgrading `hm` |
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
+| `autoBackupEnabled` | `true` | Take change-detected snapshots in the background while the TUI runs (`hm config auto-backup <on\|off>`). Restore is always manual |
+| `autoBackupIntervalHours` | `24` | Minimum hours between automatic snapshots, 1 to 8760 (`hm config auto-backup <hours>` or TUI Preferences) |
 | `activityLogEnabled` | `true` | Persist the secret-redacted activity log to `<configDir>/activity.jsonl` for `hm log` and the TUI Activity & Notices popup (`hm config activity-log <on\|off>`; `false` disables all disk writes) |
 | `environmentId` | `null` | Random UUIDv4 uniquely identifying this `hm` environment (never hardware-derived; view/regenerate/clear with `hm config env-id <show\|regenerate\|clear>`) |
 | `shareEnvironmentId` | `true` | Include `environmentId` in transparent redacted diagnostics, bug reports, and remote control info (`hm config share-env-id <on\|off>`) |
@@ -160,7 +162,13 @@ Several instruction files can apply to one CLI, and some replace others. `hm rul
 
 ## Local backups and security model
 
-`hm backup` stores gzip-compressed content-addressable blobs and JSON manifests under `<configDir>/backups/` (`0600` permissions on POSIX, protected by an exclusive store lock). Automatic safety snapshots run before `hm config reset`, `hm config purge`, restore operations, Tier 2 `hm doctor --fix` config/skill edits, backup-eligible `state-bloat` files (`<= 2 MiB` and not excluded binary/`.log`/temp/backup extensions; excluded files are recorded in a prune manifest with path, size, and mtime only, and Codex turn-diff refs are recorded by ref name and commit OID only), and TUI duplicate-skill or stale-lock removal.
+`hm backup` stores gzip-compressed content-addressable blobs and JSON manifests under `<configDir>/backups/` (`0600` permissions on POSIX, protected by an exclusive store lock). Automatic safety snapshots run before `hm config reset`, `hm config purge`, restore operations, Tier 2 `hm doctor --fix` config/skill edits, backup-eligible `state-bloat` files (`<= 2 MiB` and not excluded binary/`.log`/temp/backup extensions; excluded files are recorded in a prune manifest with path, size, and mtime only, and Codex turn-diff refs are recorded by ref name and commit OID only), and TUI duplicate-skill or stale-lock removal. They also run before `hm config` writes (and TUI preference changes; one snapshot per open Preferences window).
+
+While the TUI runs, `hm` also takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours`. Restore is never automatic.
+
+If a backup fails before `hm config reset` or `hm config purge`, the command stops; pass `--force` to continue. In the TUI, repeat the reset to continue. Other config writes warn and continue.
+
+Retention keeps the newest 20 pre-change snapshots, plus 14 daily and 8 weekly automatic ones, within 50 MiB. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Pin a snapshot with `p` in the TUI Backups window.
 
 Known auth and credential files (`.env`, API key files, OAuth token stores, SSH and PEM keys) are excluded from backups. Accepted config files (such as MCP configs that may contain embedded API keys) keep their original bytes inside `0600`-protected backup blobs, so treat exported snapshots as sensitive. Doctor reports, copied logs, Ask Agent bundles, diffs, and bug reports redact tokens, bearer headers, and API keys before writing or copying.
 

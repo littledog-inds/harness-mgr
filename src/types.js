@@ -531,6 +531,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
  * @property {boolean} activityLogEnabled
+ * @property {boolean} autoBackupEnabled
+ * @property {number} autoBackupIntervalHours
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo
