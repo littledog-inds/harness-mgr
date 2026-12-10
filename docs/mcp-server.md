@@ -150,7 +150,7 @@ To expose the two write tools, add `--allow-write` to the arguments, for example
 
 ## Tool reference
 
-Each result is JSON, in both `content[0].text` and `structuredContent`. The samples below are trimmed: real results carry more fields.
+Check `isError` first. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.
 
 The `limit`-based list tools (`hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`) return `totalCount`, `returnedCount`, and `truncated`.
 
@@ -235,7 +235,7 @@ The bundled or cached Discover catalog.
 | `category` | string | none | `all`, `workflow`, `writing`, `frontend`, `backend`, `cloud`, `security`, `testing`, `ai`. Skill categories; needs `kind` `all` or `skills` |
 | `onlyNew` | boolean | `false` | Only recently added or trending entries that are not archived |
 | `trending` | boolean | `false` | Sort by star momentum |
-| `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit |
+| `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
 
 Prompt: *"Find a testing skill I don't have yet."*
 
