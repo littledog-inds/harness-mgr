@@ -1,6 +1,7 @@
 // TUI action controller: About modal (#482)
 
 import { buildAboutInfo, describeUpdateStatus, formatAboutClipboardText } from '../about.js';
+import { mergeSelfUpdate } from '../state.js';
 
 /**
  * Open the About modal and run its quick actions.
@@ -60,8 +61,7 @@ export function createAboutActions(ctx) {
     checking = false;
     if (state.aboutModal) state.aboutModal.checking = false;
     if (runtime.exited) return;
-    // A failed check must not erase a version that is already known.
-    if (result?.latestVersion || !state.selfUpdate?.latestVersion) state.selfUpdate = result;
+    state.selfUpdate = mergeSelfUpdate(state.selfUpdate, result);
     if (result?.updateAvailable) {
       let next = 'press Ctrl+U to update';
       if (state.aboutModal) {

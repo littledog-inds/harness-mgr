@@ -420,6 +420,11 @@ export function itemKey(tabIdxOrId, item, state = null) {
 
 const MAX_NOTICE_HISTORY = 50;
 
+/** A failed update check (no `latestVersion`) never erases a version that is already known. */
+export function mergeSelfUpdate(prev, next) {
+  return next?.latestVersion || !prev?.latestVersion ? next : prev;
+}
+
 export function recordNoticeEntry(state, level, text, opts = {}) {
   if (!state || typeof state !== 'object') return null;
   const rawStr = String(text ?? '');

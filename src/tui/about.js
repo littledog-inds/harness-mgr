@@ -57,6 +57,11 @@ function resolveBackupDir() {
   return override ? path.resolve(override) : path.join(resolveConfigDir(), 'backups');
 }
 
+// A WSL-mounted Windows profile (`/mnt/c/Users/Jane Smith`) can contain spaces, so cut the whole segment first.
+function redactPath(p) {
+  return redactDoctorHomePath(String(p).replace(/^\/mnt\/[a-z]\/Users\/[^/]+/i, '~'));
+}
+
 /**
  * Snapshot of everything the About modal shows. Every path is redacted to `~` here, so neither the
  * renderer nor the clipboard text ever sees a raw home directory.
@@ -83,10 +88,10 @@ export function buildAboutInfo({
     theme: String(themeName || 'default'),
     icons: String(iconMode || 'unicode'),
     installMode: installMode || 'detecting',
-    installPath: redactDoctorHomePath(installDir),
-    configDir: redactDoctorHomePath(configDir),
-    cacheDir: redactDoctorHomePath(cacheDir),
-    backupDir: redactDoctorHomePath(backupDir),
+    installPath: redactPath(installDir),
+    configDir: redactPath(configDir),
+    cacheDir: redactPath(cacheDir),
+    backupDir: redactPath(backupDir),
   };
 }
 

@@ -1435,7 +1435,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   // ── 5. Keycap Footer Bar (active modals own their internal footer; preserve notices only) ──
   if (topModal) {
-    lines.push(renderState?.notice ? renderFooterNotice(renderState.notice, W) : '');
+    // About reports copy/update results as info toasts, so it shows them on the notice line too.
+    const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
+    lines.push(notice ? renderFooterNotice(notice, W) : '');
   } else {
     lines.push(buildFooter(renderState, W));
   }

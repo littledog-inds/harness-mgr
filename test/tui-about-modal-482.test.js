@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { renderFrame } from '../src/tui/render.js';
+import { mergeSelfUpdate, recordNoticeEntry } from '../src/tui/state.js';
 import { createInitialTuiState, getTopActiveModal, dismissActiveModal } from '../src/tui/state.js';
 import { createKeypressHandler } from '../src/tui/keypress.js';
 import { createMouseHandler } from '../src/tui/mouse.js';
@@ -297,6 +298,37 @@ test('#482: an install that cannot self-update is not promised an update', async
   h.actions.openAboutModal();
   await h.key('u');
   assert.match(h.calls.notices.at(-1).text, /upgrade instructions/);
+});
+
+test('#482: WSL-mounted Windows profile names with spaces are fully redacted', () => {
+  const info = buildAboutInfo({
+    configDir: '/mnt/c/Users/Jane Smith/AppData/Local/harness-mgr',
+    cacheDir: '/mnt/d/Users/Jane Smith',
+  });
+  assert.equal(info.configDir, '~/AppData/Local/harness-mgr');
+  assert.equal(info.cacheDir, '~');
+});
+
+test('#482: a later failed refresh cannot erase a known update', () => {
+  const known = { updateAvailable: true, latestVersion: '99.0.0' };
+  const failed = { updateAvailable: false, latestVersion: null, error: 'timeout' };
+  assert.equal(mergeSelfUpdate(known, failed), known);
+  assert.equal(mergeSelfUpdate(null, failed), failed);
+  const newer = { updateAvailable: false, latestVersion: '1.0.0' };
+  assert.equal(mergeSelfUpdate(known, newer), newer);
+});
+
+test('#482: info and ok feedback is visible while About is open', () => {
+  setIconMode('unicode');
+  const h = harness();
+  h.actions.openAboutModal();
+  recordNoticeEntry(h.state, 'ok', 'Copied version and system info');
+  assert.match(frameFor(h.state, 60, 18).text, /Copied version and system info/);
+});
+
+test('#482: remote recordings treat About as navigation-only', () => {
+  const src = fs.readFileSync(new URL('../src/remote/server.js', import.meta.url), 'utf8');
+  assert.match(src, /NAVIGATION_ONLY_MODALS = new Set\(\[[^\]]*'about'/);
 });
 
 test('#482: unknown keys are swallowed and a click outside closes', async () => {
