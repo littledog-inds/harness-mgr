@@ -2589,14 +2589,17 @@ export async function runSmokeSuite(opts) {
         }
         // Help may be open even when its probe failed (lost response), so ask the target.
         if (aboutSkip || !helpProbe.opened) {
-          const stLeft = await remoteJson(['state']);
-          if (!stLeft.ok) {
+          let stLeft = await remoteJson(['state']);
+          if (stLeft.data?.activeModal === 'help') {
+            await sendKey('Escape');
+            stLeft = await remoteJson(['state']);
+          }
+          if (!stLeft.ok || stLeft.data?.activeModal !== null) {
             // Help would swallow every later key, so stop driving rather than report false failures.
-            recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'state RPC failed; Help may still be open');
+            recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'Help not confirmed closed');
             screenStateUnknown = true;
             break;
           }
-          if (stLeft.data?.activeModal === 'help') await sendKey('Escape');
         }
 
         if (isPrimary) {
@@ -2846,6 +2849,16 @@ export async function runSmokeSuite(opts) {
         outDir
       );
       recordCheck(checks, 'visual-report', gallery.length > 0, `${gallery.length} capture(s) in index.html`);
+    }
+
+    // Never leave an earlier run's gallery beside this run's bundle.
+    if (opts.visualReport && screenStateUnknown) {
+      writeFilePrivate(
+        path.join(outDir, 'index.html'),
+        '<!doctype html>\n<meta charset="utf-8">\n<title>hm visual report</title>\n<p>Gallery unavailable: Help was not confirmed closed.</p>\n',
+        outDir
+      );
+      recordCheck(checks, 'visual-report', false, 'skipped: Help not confirmed closed');
     }
 
     // 6. remote diagnostics & remote bug-report preview

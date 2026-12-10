@@ -2797,17 +2797,21 @@ test('#506: when state is unreadable with Help open, no further keys are probed 
     },
   });
   const saved = process.env.HM_TEST_HELP_TOKEN;
+  const outDir = path.join(tmpBase, 'out');
+  fs.mkdirSync(outDir, { mode: 0o700 });
+  fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
   try {
     process.env.HM_TEST_HELP_TOKEN = mock.token;
     const res = await runSmokeSuite({
       mode: 'url',
       url: mock.baseUrl,
       tokenEnv: 'HM_TEST_HELP_TOKEN',
-      outDir: path.join(tmpBase, 'out'),
+      outDir,
       visualReport: true,
     });
     assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
-    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report'), undefined);
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.match(fs.readFileSync(path.join(outDir, 'index.html'), 'utf8'), /Gallery unavailable/);
     assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
   } finally {
     if (saved === undefined) delete process.env.HM_TEST_HELP_TOKEN;
@@ -2816,3 +2820,44 @@ test('#506: when state is unreadable with Help open, no further keys are probed 
     rmTemp(tmpBase);
   }
 });
+
+for (const [title, hooks] of [
+  ['the state reply omits activeModal', { reply: { ok: true, result: {} } }],
+  ['Escape is rejected and Help stays open', { dropEscape: true }],
+]) {
+  test(`#506: no further keys are probed when ${title}`, async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-stuck-'));
+    let helpSent = false;
+    const mock = await startMockRemoteServer({
+      onRequest: ({ req, res, method, params }) => {
+        if (method === 'key' && params.key === '?') helpSent = true;
+        if (helpSent && hooks.reply && method === 'state') {
+          res.end(JSON.stringify(hooks.reply));
+          return true;
+        }
+        if (helpSent && hooks.dropEscape && method === 'key' && params.key === 'Escape') {
+          req.socket.destroy();
+          return true;
+        }
+        return false;
+      },
+    });
+    const saved = process.env.HM_TEST_STUCK_TOKEN;
+    try {
+      process.env.HM_TEST_STUCK_TOKEN = mock.token;
+      const res = await runSmokeSuite({
+        mode: 'url',
+        url: mock.baseUrl,
+        tokenEnv: 'HM_TEST_STUCK_TOKEN',
+        outDir: path.join(tmpBase, 'out'),
+      });
+      assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
+      assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
+    } finally {
+      if (saved === undefined) delete process.env.HM_TEST_STUCK_TOKEN;
+      else process.env.HM_TEST_STUCK_TOKEN = saved;
+      await mock.close();
+      rmTemp(tmpBase);
+    }
+  });
+}
