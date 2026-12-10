@@ -126,7 +126,7 @@ const isDryRunSync =
   positional[0].toLowerCase() === 'sync' &&
   (flags.has('--dry-run') || flags.has('-n')) &&
   !isMetaHelpOrVersion;
-const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
+const isReadOnlyCommand = ['bug-report', 'workspace'].includes(resolvedCmdName) && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
 // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
 const isDotfilesReadOnly =
@@ -139,7 +139,7 @@ const shouldSkipConfigLoad =
   isDryRunDoctorFix ||
   isDryRunLaunch ||
   isDryRunSync ||
-  isBugReportReadOnly ||
+  isReadOnlyCommand ||
   isMcpServerReadOnly ||
   isDotfilesReadOnly ||
   startupError !== null;
@@ -255,7 +255,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
+  'self-update', 'install', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
 ]);
 
 const willLaunchTui =
@@ -436,6 +436,7 @@ async function main() {
     case 'desktop': await (await import('../src/cli/status.js')).cmdDesktop(ctx); break;
     case 'ps': await (await import('../src/cli/status.js')).cmdPs(ctx); break;
     case 'launch': await (await import('../src/cli/launch.js')).cmdLaunch(ctx); break;
+    case 'workspace': await (await import('../src/cli/workspace.js')).cmdWorkspace(ctx); break;
     case 'ecosystem': await (await import('../src/cli/ecosystem.js')).cmdEcosystem(ctx); break;
     case 'mcp': await (await import('../src/cli/ecosystem.js')).cmdMcp(ctx); break;
     case 'mcp-server': await (await import('../src/cli/ecosystem.js')).cmdMcpServer(ctx); break;

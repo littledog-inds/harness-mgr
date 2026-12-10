@@ -117,9 +117,39 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Hard pre-publish gate. The live suites execute host binaries, so they run in their own job with
+  # no OIDC or write permission, on a checkout that is never packed.
+  live-e2e:
+    name: Live E2E pre-publish gate
+    needs: [advisory-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact event commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Run CLI command and flag matrix
+        run: npm run test:cli:matrix
+
+      - name: Run headless TUI remote smoke (sandbox)
+        run: npm run test:smoke:remote
+
+      - name: Run live mutating E2E (sandbox)
+        run: npm run test:e2e:live -- --sandbox --live-mutate
+
   release:
     name: Validate, pack, GitHub Release & npm publish
-    needs: [advisory-gate, build-windows-launchers]
+    needs: [advisory-gate, build-windows-launchers, live-e2e]
     runs-on: ubuntu-latest
     permissions:
       contents: write

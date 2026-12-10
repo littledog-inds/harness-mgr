@@ -427,5 +427,19 @@ export function encodeMouseSgr(action, col, row) {
 }
 
 export const READONLY_ALLOWED_METHODS = Object.freeze(
-  new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait'])
+  new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait', 'record'])
 );
+
+export const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
+
+/** Strict integer viewport validation shared by `hm remote resize` and the resize RPC. */
+export function parseViewportSize(cols, rows) {
+  const { minCols, maxCols, minRows, maxRows } = REMOTE_RESIZE_LIMITS;
+  const toInt = (v) => (/^\d{1,4}$/.test(String(v ?? '')) ? Number(v) : NaN);
+  const c = toInt(cols);
+  const r = toInt(rows);
+  if (!(c >= minCols && c <= maxCols && r >= minRows && r <= maxRows)) {
+    return { ok: false, error: `resize requires integer cols (${minCols}..${maxCols}) and rows (${minRows}..${maxRows}).` };
+  }
+  return { ok: true, cols: c, rows: r };
+}

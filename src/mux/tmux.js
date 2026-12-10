@@ -85,6 +85,9 @@ function buildTmuxDirectExecTail(cmd, args) {
  *   detached?: boolean,
  *   insideTmux?: boolean,
  *   safePath?: string | null,
+ *   direction?: 'right' | 'down',
+ *   anchorPane?: string | null,
+ *   printPaneId?: boolean,
  * }} params
  * @returns {string[]}
  */
@@ -103,15 +106,19 @@ export function buildTmuxLaunchArgs(params) {
       : null;
   const envArgs = safePath ? ['-e', escapeTmuxArg(`PATH=${safePath}`)] : [];
 
+  // `-P -F` makes tmux print the new pane ID so later splits can target it
+  const printArgs = params.printPaneId ? ['-P', '-F', '#{pane_id}'] : [];
+
   if (mode === 'split') {
-    const argv = ['split-window', '-h', ...envArgs];
+    const anchorArgs = params.anchorPane ? ['-t', validatePaneId(params.anchorPane)] : [];
+    const argv = ['split-window', params.direction === 'down' ? '-v' : '-h', ...anchorArgs, ...printArgs, ...envArgs];
     if (cwd) argv.push('-c', escapeTmuxCwd(cwd));
     argv.push(...execTail);
     return argv;
   }
 
   if (mode === 'window') {
-    const argv = ['new-window', ...envArgs];
+    const argv = ['new-window', ...printArgs, ...envArgs];
     if (safeWindowTitle) argv.push('-n', safeWindowTitle);
     if (cwd) argv.push('-c', escapeTmuxCwd(cwd));
     argv.push(...execTail);
@@ -203,6 +210,9 @@ export async function launchTmux(cmd, args = [], opts = {}) {
     detached: Boolean(opts.detached),
     insideTmux,
     safePath: typeof opts.safePath === 'string' ? opts.safePath : buildSafeMuxPath(opts),
+    direction: opts.direction,
+    anchorPane: opts.anchorPane ?? null,
+    printPaneId: Boolean(opts.printPaneId),
   });
   const argv = [binary, ...muxArgs];
 
@@ -227,7 +237,7 @@ export async function launchTmux(cmd, args = [], opts = {}) {
     dryRun: false,
     argv,
     steps: [argv],
-    paneId: null,
+    paneId: res.ok && opts.printPaneId ? res.stdout.trim() || null : null,
     error: res.ok ? null : (res.error || res.stderr.trim() || `tmux ${mode} failed`),
   };
 }

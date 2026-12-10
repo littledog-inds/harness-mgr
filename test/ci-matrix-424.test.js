@@ -7,12 +7,12 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 
-/** Returns the YAML block of one top-level job in ci.yml. */
-function jobBlock(id) {
-  const start = ciYml.indexOf(`\n  ${id}:\n`);
-  assert.notEqual(start, -1, `ci.yml must define job ${id}`);
-  const next = ciYml.slice(start + 1).search(/\n {2}[a-z0-9-]+:\n/);
-  return next === -1 ? ciYml.slice(start) : ciYml.slice(start, start + 1 + next);
+/** Returns the YAML block of one top-level job in a workflow (default ci.yml). */
+function jobBlock(id, yml = ciYml) {
+  const start = yml.indexOf(`\n  ${id}:\n`);
+  assert.notEqual(start, -1, `workflow must define job ${id}`);
+  const next = yml.slice(start + 1).search(/\n {2}[a-z0-9-]+:\n/);
+  return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
 test('#424: PR matrix keeps the ubuntu coverage gate and macOS Node 22', () => {
@@ -35,27 +35,72 @@ test('#424: Windows Node 22 runs in 2 shards with WinGet validation on shard 1',
 
 test('#424: main keeps Node 20 on macOS and Windows', () => {
   const block = jobBlock('test-node20-compat');
-  assert.ok(block.includes("if: github.event_name == 'push'"));
+  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
   assert.ok(block.includes('os: [macos-latest, windows-latest]'));
   assert.ok(block.includes("node-version: ['20']"));
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
-test('#424: CI Gate aggregates every job and permits a skip only for test-node20-compat on pull_request', () => {
+test('#468: main runs Node 24 LTS on Ubuntu, macOS and Windows', () => {
+  const block = jobBlock('test-node24-lts');
+  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
+  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(block.includes("node-version: ['24']"));
+  assert.ok(block.includes('run: npm run test:coverage'));
+});
+
+test('#424: CI Gate aggregates every job and permits a skip only for main-only jobs on pull_request', () => {
   const block = jobBlock('ci-gate');
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat]'));
-  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat']) {
+  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node24-lts, full-e2e]'));
+  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node24-lts', 'full-e2e']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
   assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
   assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
+  assert.ok(block.includes('check test-node24-lts "${RESULT_TEST_NODE24_LTS}" "${compat_skip}"'));
+  assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi'));
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));
   assert.ok(!script.includes('${{'));
+});
+
+// `persist-credentials: false` must sit inside the checkout step's own `with` block.
+const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@v7\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
+
+const LIVE_SUITES = [
+  'npm run test:cli:matrix',
+  'npm run test:smoke:remote',
+  'npm run test:e2e:live -- --sandbox --live-mutate',
+];
+
+test('#469: full-e2e runs the live suites on all 3 OSes for every non-PR event', () => {
+  assert.match(ciYml, /\n {2}workflow_dispatch:\n/);
+  const block = jobBlock('full-e2e');
+  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
+  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(block.includes("node-version: '22'"));
+  assert.match(block, CHECKOUT_WITHOUT_CREDENTIALS);
+  const smokeOut = ' -- --out "${RUNNER_TEMP}/smoke-remote"';
+  for (const cmd of LIVE_SUITES) {
+    const line = cmd === 'npm run test:smoke:remote' ? cmd + smokeOut : cmd;
+    assert.ok(block.includes(`run: ${line}\n`), `full-e2e must run ${line}`);
+  }
+});
+
+test('#469: release depends on a credential-free job that runs the live suites', () => {
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const gate = jobBlock('live-e2e', releaseYml);
+  for (const cmd of LIVE_SUITES) assert.ok(gate.includes(`run: ${cmd}\n`), `live-e2e must run ${cmd}`);
+  assert.match(gate, /\n {4}permissions:\n {6}contents: read\n {4}steps:/);
+  assert.match(gate, CHECKOUT_WITHOUT_CREDENTIALS);
+  assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
+  const release = jobBlock('release', releaseYml);
+  assert.match(release, /\n {4}needs: \[[^\]]*\blive-e2e\b[^\]]*\]\n/);
+  assert.doesNotMatch(release, /\n {4}if:/, 'release must not override a failed dependency');
 });

@@ -1035,7 +1035,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
-    '--cols', '--rows', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+    '--cols', '--rows', '--out', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
 
@@ -3122,6 +3122,10 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'info --url --token-file --ca --json', args: ['remote', 'info', '--url', 'http://127.0.0.1:1', '--token-file', remoteTokenFile, '--ca', remoteTokenFile, '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'screen --ansi --hitmap --pid', args: ['remote', 'screen', '--ansi', '--hitmap', '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'wait --idle --tab --modal --text --pid', args: ['remote', 'wait', '--idle', '--tab', 'discover', '--modal', 'none', '--text', 'matrix', '--pid', '999999'], expectExit: [1] },
+    { command: 'remote', option: 'screen --geometry --pid', args: ['remote', 'screen', '--geometry', '--pid', '999999'], expectExit: [1] },
+    { command: 'remote', option: 'resize 100 30 --pid', args: ['remote', 'resize', '100', '30', '--pid', '999999'], expectExit: [1] },
+    { command: 'remote', option: 'screenshot --out --pid', args: ['remote', 'screenshot', '--out', path.join(sandbox.outDir, 'matrix.svg'), '--pid', '999999'], expectExit: [1] },
+    { command: 'remote', option: 'record --out --pid', args: ['remote', 'record', '--out', path.join(sandbox.outDir, 'matrix-tape.json'), '--pid', '999999'], expectExit: [1] },
     { command: 'wsl', option: '--scan --json', args: ['wsl', '--scan', '--json'], expectExit: [0], expectJson: true },
     { command: 'wsl', option: '--stop --dry-run --json', args: ['wsl', '--stop', '--dry-run', '--json'], expectExit: wslDryRunExit, expectJson: true },
   ];
@@ -3168,6 +3172,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'unknown subaction', args: ['remote', 'not-a-subaction'] },
     { command: 'remote', option: 'spawn --cols 10', args: ['remote', 'spawn', '--cols', '10'] },
     { command: 'remote', option: 'spawn --rows 5', args: ['remote', 'spawn', '--rows', '5'] },
+    { command: 'remote', option: 'resize 10 10', args: ['remote', 'resize', '10', '10'] },
+    { command: 'remote', option: 'resize non-integer', args: ['remote', 'resize', '80.5', '30'] },
+    { command: 'remote', option: 'screenshot without --out', args: ['remote', 'screenshot'] },
+    { command: 'remote', option: 'record without --out', args: ['remote', 'record'] },
+    { command: 'remote', option: 'replay without tape', args: ['remote', 'replay'] },
     // `--plain --json` fails before either output mode is chosen: stderr diagnostic only, no JSON payload.
     { command: 'status', option: '--plain --json (conflict)', args: ['status', '--plain', '--json', '--no-desktop'], expectJsonError: false },
     { command: 'root', option: '--simple --full (conflict)', args: ['--simple', '--full'] },

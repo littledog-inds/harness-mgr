@@ -50,7 +50,7 @@ function loadRuntimeModule(relPath) {
  * @param {readonly string[]} argv
  * @returns {string}
  */
-function formatArgvPreview(argv) {
+export function formatArgvPreview(argv) {
   return argv
     .map((tok) => (/[\s"'\\]/.test(tok) ? JSON.stringify(tok) : tok))
     .join(' ');
