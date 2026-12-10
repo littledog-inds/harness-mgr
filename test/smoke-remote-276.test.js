@@ -2888,3 +2888,63 @@ test('#506: a target that never becomes idle replaces an earlier gallery', async
     rmTemp(tmpBase);
   }
 });
+
+test('#506: the gallery never captures a modal already open on a shared target', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-open-'));
+  const mock = await startMockRemoteServer({
+    onRequest: ({ mockState }) => {
+      mockState.activeModal = 'about';
+      return false;
+    },
+  });
+  const saved = process.env.HM_TEST_OPEN_TOKEN;
+  try {
+    process.env.HM_TEST_OPEN_TOKEN = mock.token;
+    const outDir = path.join(tmpBase, 'out');
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_OPEN_TOKEN',
+      outDir,
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_OPEN_TOKEN;
+    else process.env.HM_TEST_OPEN_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});
+
+test('#506: the gallery skips a screen reply that does not confirm no modal is open', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-nomodal-'));
+  const mock = await startMockRemoteServer({
+    alwaysBusy: false,
+    onRequest: ({ res, method, params }) => {
+      if (method !== 'screen' || !params?.ansi) return false;
+      res.end(JSON.stringify({ ok: true, result: { text: 'About harness-mgr', cols: 80, rows: 20 } }));
+      return true;
+    },
+  });
+  const saved = process.env.HM_TEST_NOMODAL_TOKEN;
+  try {
+    process.env.HM_TEST_NOMODAL_TOKEN = mock.token;
+    const outDir = path.join(tmpBase, 'out');
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_NOMODAL_TOKEN',
+      outDir,
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_NOMODAL_TOKEN;
+    else process.env.HM_TEST_NOMODAL_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});

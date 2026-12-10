@@ -7,7 +7,7 @@ import { renderFrame } from '../src/tui/render.js';
 import { createInitialTuiState, getTopActiveModal } from '../src/tui/state.js';
 import { buildAboutInfo } from '../src/tui/about.js';
 import { createSettingsModalState } from '../src/tui/settings.js';
-import { aboutProbeSkipReason, removeStaleAboutCaptures } from '../scripts/smoke-remote.mjs';
+import { aboutProbeSkipReason, removeStaleAboutCaptures, closeHelpAndAbout } from '../scripts/smoke-remote.mjs';
 import { analyzeScreenGeometry } from '../src/remote/geometry.js';
 import {
   compositeCenteredOverlay,
@@ -114,4 +114,26 @@ test('#506: smoke removes About captures left in a reused output directory', () 
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('#506: closeHelpAndAbout dismisses a stuck modal and only reports success once it is gone', async () => {
+  const run = async (states, aboutProbed = true) => {
+    let escapes = 0;
+    const ok = await closeHelpAndAbout({
+      aboutProbed,
+      readState: async () => states.shift(),
+      sendEscape: async () => void escapes++,
+    });
+    return { ok, escapes };
+  };
+  const st = (activeModal) => ({ ok: true, data: { activeModal } });
+  assert.deepEqual(await run([st(null)]), { ok: true, escapes: 0 });
+  assert.deepEqual(await run([st('about'), st(null)]), { ok: true, escapes: 1 });
+  assert.deepEqual(await run([st('help'), st(null)]), { ok: true, escapes: 1 });
+  assert.deepEqual(await run([st('about'), st('about')]), { ok: false, escapes: 1 });
+  assert.deepEqual(await run([{ ok: false, data: null }]), { ok: false, escapes: 0 });
+  assert.deepEqual(await run([{ ok: true, data: {} }]), { ok: false, escapes: 0 });
+  // An About the suite never opened belongs to the shared user: leave it and stop.
+  assert.deepEqual(await run([st('about')], false), { ok: false, escapes: 0 });
+  assert.deepEqual(await run([st('help'), st(null)], false), { ok: true, escapes: 1 });
 });

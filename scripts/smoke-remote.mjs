@@ -1788,6 +1788,19 @@ export function aboutProbeSkipReason({ mode, systemInfoOptedOut }) {
   return null;
 }
 
+/**
+ * Dismiss Help, or an About the suite itself tried to open. True only when the target confirms no modal.
+ * @param {{ readState: () => Promise<any>, sendEscape: () => Promise<unknown>, aboutProbed: boolean }} io
+ */
+export async function closeHelpAndAbout({ readState, sendEscape, aboutProbed }) {
+  let st = await readState();
+  if (st.data?.activeModal === 'help' || (aboutProbed && st.data?.activeModal === 'about')) {
+    await sendEscape();
+    st = await readState();
+  }
+  return Boolean(st.ok && st.data?.activeModal === null);
+}
+
 /** An earlier run's About frames hold system details this run may have to withhold. */
 export function removeStaleAboutCaptures(framesDir) {
   for (const name of fs.readdirSync(framesDir)) {
@@ -2587,19 +2600,17 @@ export async function runSmokeSuite(opts) {
         } else {
           recordCheck(checks, `modal-about:${vp.spec}`, false, 'skipped: Help did not open');
         }
-        // Help may be open even when its probe failed (lost response), so ask the target.
-        if (aboutSkip || !helpProbe.opened) {
-          let stLeft = await remoteJson(['state']);
-          if (stLeft.data?.activeModal === 'help') {
-            await sendKey('Escape');
-            stLeft = await remoteJson(['state']);
-          }
-          if (!stLeft.ok || stLeft.data?.activeModal !== null) {
-            // Help would swallow every later key, so stop driving rather than report false failures.
-            recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'Help not confirmed closed');
-            screenStateUnknown = true;
-            break;
-          }
+        // A lost response or rejected Escape can leave Help or About open, so ask the target.
+        const closed = await closeHelpAndAbout({
+          readState: () => remoteJson(['state']),
+          sendEscape: () => sendKey('Escape'),
+          aboutProbed: !aboutSkip && helpProbe.opened,
+        });
+        if (!closed) {
+          // An open modal would swallow every later key, so stop driving rather than report false failures.
+          recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'Help/About not confirmed closed');
+          screenStateUnknown = true;
+          break;
         }
 
         if (isPrimary) {
@@ -2832,7 +2843,8 @@ export async function runSmokeSuite(opts) {
           checkCancelled();
           if (tab) await remoteRpc('action', { action: 'tab', value: tab.id });
           const shot = await remoteRpc('screen', { ansi: true });
-          if (!shot.ok || typeof shot.data?.text !== 'string') continue;
+          // An open modal on a shared target may show details this run must not store.
+          if (!shot.ok || typeof shot.data?.text !== 'string' || shot.data.activeModal !== null) continue;
           const label = `visual-${tab?.id || shot.data.activeTab}-${shot.data.cols}x${shot.data.rows}`;
           const ansi = redactSmokeText(shot.data.text, getRedactOpts());
           const dims = { cols: shot.data.cols, rows: shot.data.rows };
