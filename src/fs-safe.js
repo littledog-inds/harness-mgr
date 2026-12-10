@@ -450,6 +450,6 @@ export function acquireFileLock(lockPath, { timeoutMs, retryMs = 20, reclaim }) 
     if (attempt.opened || attempt.error?.code !== 'EEXIST') return { ok: false, reason: 'error', error: attempt.error };
     if (reclaim?.()) continue;
     if (Date.now() >= deadline) return { ok: false, reason: 'timeout', error: attempt.error };
-    sleepSyncMs(retryMs);
+    sleepSyncMs(Math.min(retryMs, deadline - Date.now()));
   }
 }

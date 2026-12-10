@@ -755,7 +755,7 @@ function withDotfilesLock(env, opts, fn) {
   const readLock = () => {
     try {
       // The record is opened once and its type, inode and bytes all come from that descriptor.
-      const read = readRegularFileNoFollowSafe(lockPath);
+      const read = readRegularFileNoFollowSafe(lockPath, { maxBytes: 1024 * 1024 });
       // A record too large to read in full may name a live owner, so it is never reclaimed.
       if (read.status === 'missing' || (read.status === 'ok' && read.truncated)) return null;
       let st = read.st;

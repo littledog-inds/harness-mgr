@@ -14,7 +14,7 @@ import * as fsSafe from '../src/fs-safe.js';
 import { terminateChildProcess } from '../src/subprocess.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const read = (rel) => fs.readFileSync(path.resolve(ROOT, rel), 'utf8');
 
 function listSources(dir = 'src') {
   return fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
@@ -348,7 +348,7 @@ test('dotfiles keeps a live lock whose record is too large to read in full', asy
   const configDir = path.join(home, 'cfg');
   fs.mkdirSync(configDir);
   const lockPath = path.join(configDir, 'dotfiles.lock');
-  const record = JSON.stringify({ pid: process.pid, token: 'live', pad: 'x'.repeat(10_000) });
+  const record = JSON.stringify({ pid: process.pid, token: 'live', pad: 'x'.repeat(2_000_000) });
   fs.writeFileSync(lockPath, record);
   const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
   fs.utimesSync(lockPath, old, old);
@@ -359,5 +359,25 @@ test('dotfiles keeps a live lock whose record is too large to read in full', asy
 test('the import scan sees side-effect imports', (t) => {
   const file = path.join(tmpDir(t), 'm.js');
   fs.writeFileSync(file, "import './ansi.js';\nimport { a } from './b.js';\n");
-  assert.deepEqual(staticImports(path.relative(ROOT, file)).map((i) => i.spec).sort(), ['./ansi.js', './b.js']);
+  assert.deepEqual(staticImports(file).map((i) => i.spec).sort(), ['./ansi.js', './b.js']);
+});
+
+test('dotfiles recovers an oversized lock whose owner is dead', async (t) => {
+  const { unlinkDotfiles } = await import('../src/dotfiles.js');
+  const home = tmpDir(t);
+  const configDir = path.join(home, 'cfg');
+  fs.mkdirSync(configDir);
+  const lockPath = path.join(configDir, 'dotfiles.lock');
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: deadPid(), token: 'dead', pad: 'x'.repeat(10_000) }));
+  unlinkDotfiles({ homeDir: home, configDir, lockTimeoutMs: 0 });
+  assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('acquireFileLock never sleeps past its timeout', (t) => {
+  const lockPath = path.join(tmpDir(t), 'x.lock');
+  const first = fsSafe.acquireFileLock(lockPath, { timeoutMs: 0 });
+  const start = Date.now();
+  assert.equal(fsSafe.acquireFileLock(lockPath, { timeoutMs: 20, retryMs: 5000 }).ok, false);
+  assert.ok(Date.now() - start < 2000);
+  first.release();
 });
