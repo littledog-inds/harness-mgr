@@ -35,7 +35,7 @@ jobs:
             expect: apt
             node: host
             install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq
-          - image: fedora:41
+          - image: fedora:44
             expect: dnf
             node: host
             install: dnf install -y ripgrep jq
@@ -43,7 +43,7 @@ jobs:
             expect: dnf
             node: host
             install: dnf install -y epel-release && dnf install -y ripgrep jq
-          - image: opensuse/leap:15.6
+          - image: opensuse/leap:16.0
             expect: zypper
             node: host
             install: zypper --non-interactive install ripgrep jq
@@ -52,7 +52,7 @@ jobs:
             node: host
             install: pacman -Syu --noconfirm --disable-sandbox ripgrep jq
           # musl: the runner's glibc Node cannot run here, so use Alpine's own.
-          - image: alpine:3.21
+          - image: alpine:3.23
             expect: apk
             node: distro
             install: apk add --no-cache ripgrep jq nodejs
