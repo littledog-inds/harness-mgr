@@ -1,3 +1,4 @@
+import { cErr } from '../ansi.js';
 import { setDefaultNetworkTimeoutMs, parseTimeoutDurationMs, validateEnvTimeout } from '../net.js';
 import {
   parseCliArgs,
@@ -15,6 +16,15 @@ import {
   DUMB_TERMINAL_FALLBACK_HINT,
 } from './shared.js';
 import { deleteRemoteEnv, getRemoteDisableReason, isRemoteControlEnvOn, parseRemoteTtl } from '../remote/policy.js';
+import {
+  assertVersionFlagIsRootOnly,
+  hasHelpFlag,
+  hasVersionFlag,
+  isUsageErrorInvocation,
+  validateInvocation,
+} from './safety.js';
+
+export { resolveUpdateRoute } from './safety.js';
 import {
   loadStatus,
   loadDoctor,
@@ -104,28 +114,20 @@ const SIGNAL_AWARE_COMMANDS = new Set([
  */
 export function analyzeStartup(parsed) {
   const { cmd, flags, positional } = parsed;
-  const isHelpRequest = flags.has('-h') || flags.has('--help') || cmd === 'help';
-  const isVersionRequest = flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version';
+  const isHelpFlag = hasHelpFlag(flags);
+  const isHelpRequest = isHelpFlag || cmd === 'help';
+  const isVersionRequest = hasVersionFlag(flags) || cmd === 'version';
   const isMetaHelpOrVersion = isHelpRequest || isVersionRequest;
 
   const dumbTerminal = isDumbTerminal(process.env, process.stdout);
 
   // Reject malformed args, flag conflicts, and invalid --limit BEFORE loadConfig()
   // so malformed invocations never migrate or mutate user state.
-  const startupError = resolveStartupError(parsed, isMetaHelpOrVersion);
+  // `-h` / `--help` always wins: no value, conflict, timeout, or theme error can pre-empt it (#522).
+  const startupError = isHelpFlag ? null : resolveStartupError(parsed, isMetaHelpOrVersion);
 
   const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
   const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
-  const isDryRunDoctorFix =
-    resolvedCmdName === 'doctor' && flags.has('--fix') && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
-  const isDryRunLaunch =
-    resolvedCmdName === 'launch' && (flags.has('--dry-run') || flags.has('-n')) && !isMetaHelpOrVersion;
-  const isDryRunSync =
-    (resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
-    typeof positional[0] === 'string' &&
-    positional[0].toLowerCase() === 'sync' &&
-    (flags.has('--dry-run') || flags.has('-n')) &&
-    !isMetaHelpOrVersion;
   const isReadOnlyCommand = ['bug-report', 'workspace'].includes(resolvedCmdName) && !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
@@ -137,17 +139,17 @@ export function analyzeStartup(parsed) {
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
+  // Previews and usage errors must never migrate legacy directories, even from deep inside a handler.
+  const isReadOnlyInvocation =
+    flags.has('--dry-run') || flags.has('-n') || startupError !== null || isUsageErrorInvocation(parsed);
   const shouldSkipConfigLoad =
+    isReadOnlyInvocation ||
     isMetaHelpOrVersion ||
     isProjectDoctorFastPath ||
-    isDryRunDoctorFix ||
-    isDryRunLaunch ||
-    isDryRunSync ||
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
-    isIsolatedRemote ||
-    startupError !== null;
+    isIsolatedRemote;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =
@@ -173,6 +175,8 @@ export function analyzeStartup(parsed) {
             positional[0].toLowerCase() === 'sync'))));
 
   return {
+    isHelpFlag,
+    isReadOnlyInvocation,
     isMetaHelpOrVersion,
     dumbTerminal,
     startupError,
@@ -186,41 +190,13 @@ export function analyzeStartup(parsed) {
   };
 }
 
-const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
-const HARNESS_UPDATE_FLAGS = ['--all', '--json'];
 const SELF_UPDATE_DEPRECATION_NOTICE =
   'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
 
-/**
- * Decide whether `hm update` targets hm itself or installed harnesses (#517).
- *
- * @param {Set<string>} flags
- * @param {string[]} positional
- * @returns {{ self: boolean, positional: string[] }} `positional` excludes a consumed `self` / `hm` target.
- */
-export function resolveUpdateRoute(flags, positional) {
-  const target = positional[0]?.toLowerCase();
-  if (target !== undefined && SELF_UPDATE_TARGETS.has(target)) return { self: true, positional: positional.slice(1) };
-  const self = target === undefined && !flags.has('--all');
-  return { self, positional };
-}
-
-/** Validate `hm update` against the flags of the route it takes, so `hm update <id> --check` stays an error. */
-function validateUpdateRoute(spec, flags, positional) {
-  const route = resolveUpdateRoute(flags, positional);
-  if (route.self) {
-    const { allowedFlags } = findCommandSpec('self-update');
-    validateFlagsForSpec({ ...spec, allowedFlags, maxPositionals: 0 }, flags, route.positional);
-  } else {
-    validateFlagsForSpec({ ...spec, allowedFlags: HARNESS_UPDATE_FLAGS }, flags, positional);
-  }
-  return route;
-}
-
-function warnSelfUpdateDeprecated(flags) {
+function warnDeprecated(flags, notice) {
   if (process.env.HM_NO_DEPRECATION === '1') return;
   if (['--json', '--plain', '-q', '--quiet'].some((f) => flags.has(f))) return;
-  process.stderr.write(`${SELF_UPDATE_DEPRECATION_NOTICE}\n`);
+  process.stderr.write(`${notice}\n`);
 }
 
 /**
@@ -231,7 +207,10 @@ function warnSelfUpdateDeprecated(flags) {
 export function runHelpOrVersion(ctx, cmd) {
   const { flags, positional } = ctx;
   if (cmd === 'help') {
-    validateFlagsForSpec(findCommandSpec('help'), flags);
+    if (!hasHelpFlag(flags)) {
+      assertVersionFlagIsRootOnly(cmd, flags);
+      validateFlagsForSpec(findCommandSpec('help'), flags);
+    }
     const topic = positional[0];
     if (topic) {
       const targetSpec = findCommandSpec(topic);
@@ -241,7 +220,7 @@ export function runHelpOrVersion(ctx, cmd) {
       printCommandHelp(targetSpec);
       return true;
     }
-    if (flags.has('-h') || flags.has('--help')) {
+    if (hasHelpFlag(flags)) {
       printCommandHelp(findCommandSpec('help'));
     } else {
       printHelp();
@@ -262,10 +241,9 @@ export function runHelpOrVersion(ctx, cmd) {
     return true;
   }
 
-  if (flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version') {
-    if (cmd === 'version') {
-      validateFlagsForSpec(findCommandSpec('version'), flags, positional);
-    }
+  if (hasVersionFlag(flags) || cmd === 'version') {
+    assertVersionFlagIsRootOnly(cmd, flags);
+    validateFlagsForSpec(cmd ? findCommandSpec('version') : null, flags, cmd ? positional : null);
     console.log(`hm v${ctx.appVersion}`);
     return true;
   }
@@ -361,8 +339,10 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
   if (spec.name !== 'remote') deleteRemoteEnv(process.env);
 
-  const updateRoute = spec.name === 'update' ? validateUpdateRoute(spec, flags, positional) : null;
-  if (!updateRoute) validateFlagsForSpec(spec, flags, positional);
+  const updateRoute = validateInvocation(spec, flags, positional);
+  if (String(cmd).toLowerCase() === 'fix') {
+    warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.`);
+  }
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
   switch (spec.name) {
@@ -405,7 +385,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
     case 'self-update':
-      warnSelfUpdateDeprecated(flags);
+      warnDeprecated(flags, SELF_UPDATE_DEPRECATION_NOTICE);
       await (await loadPackages()).cmdSelfUpdate(ctx);
       break;
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;
