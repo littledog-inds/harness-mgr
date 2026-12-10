@@ -44,12 +44,17 @@ test('#477: discover records drop empty values and redundant installers but keep
   assert.deepEqual(noDefault.install, { label: 'x', cmd: 'brew' }, 'the only installer is never dropped');
 });
 
-test('#477: every bundled catalog record stays contract-valid after compaction', () => {
+test('#477: every bundled catalog record keeps its identity and nullable contract fields', () => {
   const registry = loadBundledRegistry();
   const items = buildDiscoverCatalog({ harnesses: [], desktopInfo: { apps: [], installed: [] }, ecosystem: {} }, { registry });
   assert.ok(items.length > 20);
-  for (const it of items.map(projectDiscoverRecord)) {
+  for (const raw of items) {
+    const it = projectDiscoverRecord(raw);
     assert.ok(it.id && typeof it.name === 'string' && it.discoverKind);
+    // MCP items report "no restriction" as `null` (unlike `hm discover --json`, `worksWith` may be null).
+    for (const key of ['platforms', 'worksWith']) {
+      if (key in raw) assert.ok(key in it, `${it.id}.${key} is kept`);
+    }
     for (const [key, val] of Object.entries(it)) {
       if (key !== 'platforms' && key !== 'worksWith') assert.ok(val !== null && val !== '', `${it.id}.${key}`);
     }

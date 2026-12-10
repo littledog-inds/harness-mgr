@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 const REQUEST_TIMEOUT_MS = 90_000;
-const DISCOVER_MAX_BYTES = 96 * 1024;
+const DISCOVER_MAX_BYTES = 128 * 1024;
 // The sandbox user name. It must never reach the client: home paths are reported as `~`.
 const USER_MARKER = 'hmleakuser477';
 // Synthetic, assembled at run time so secret scanners do not flag this file.
@@ -114,6 +114,8 @@ function startServer(sandbox, extraArgs) {
   child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
   const pending = new Map();
   const transcript = [];
+  // Kept so noise that arrives while nothing is pending still fails `close()`.
+  let protocolError = null;
   const failAll = (err) => {
     for (const { reject } of pending.values()) reject(err);
     pending.clear();
@@ -132,7 +134,8 @@ function startServer(sandbox, extraArgs) {
     try {
       msg = JSON.parse(line);
     } catch {
-      failAll(new Error(`non-JSON line on stdout: ${line.slice(0, 200)}`));
+      protocolError ??= new Error(`non-JSON line on stdout: ${line.slice(0, 200)}`);
+      failAll(protocolError);
       return;
     }
     pending.get(msg.id)?.resolve(msg);
@@ -185,13 +188,18 @@ function startServer(sandbox, extraArgs) {
       const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
       const code = await closed;
       clearTimeout(timer);
+      assert.ifError(protocolError);
       assert.equal(code, 0, `exit code; stderr: ${stderr}`);
       assert.equal(stderr, '', 'no stderr noise');
       const output = transcript.join('\n');
       assert.equal(output.includes(SECRET), false, 'planted secret leaked');
       assert.equal(output.includes(USER_MARKER), false, 'user name / home path leaked');
     },
-    kill: () => child.kill('SIGKILL'),
+    /** Kill and wait, so the sandbox is not removed under a live process. */
+    async kill() {
+      child.kill('SIGKILL');
+      await closed;
+    },
   };
 }
 
@@ -229,8 +237,10 @@ async function runReadOnlySession(server, snapshotId) {
   await server.initialize();
   assert.deepEqual(await server.toolNames(), READ_TOOLS);
 
+  // Harmless arguments: if the refusal ever regresses, the probe must not change host state.
+  const probes = { hm_backup_create: {}, hm_doctor_fix: { dryRun: true, kind: 'hook-crlf' } };
   for (const name of WRITE_TOOLS) {
-    const msg = await server.request('tools/call', { name, arguments: {} });
+    const msg = await server.request('tools/call', { name, arguments: probes[name] });
     assert.equal(msg.error?.code, -32010, `${name} is refused`);
   }
   for (const args of [{ bogus: true }, { limit: 999 }]) {
@@ -247,13 +257,13 @@ async function runReadOnlySession(server, snapshotId) {
   const args = { hm_backup_diff: { id: snapshotId }, hm_discover: { limit: 10 } };
   for (const name of READ_TOOLS) {
     const payload = await server.call(name, args[name]);
-    if (name === 'hm_discover') {
-      assert.ok(payload.returnedCount > 0);
-      const bytes = Buffer.byteLength(JSON.stringify(payload));
-      assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
-    }
+    if (name === 'hm_discover') assert.ok(payload.returnedCount > 0);
     if (name === 'hm_mcp_list') assert.ok(payload.totalCount >= 2, 'the planted MCP servers are listed');
   }
+  // The size budget applies to the default request (20 items per category).
+  const payload = await server.call('hm_discover');
+  const bytes = Buffer.byteLength(JSON.stringify(payload));
+  assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
 }
 
 const sandbox = createSandbox();
@@ -267,7 +277,7 @@ try {
   await server.close();
   console.log('MCP E2E passed');
 } catch (err) {
-  server?.kill();
+  await server?.kill();
   console.error(`MCP E2E failed: ${err?.stack || err}`);
   process.exitCode = 1;
 } finally {

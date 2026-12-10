@@ -237,7 +237,7 @@ The bundled or cached Discover catalog.
 | `trending` | boolean | `false` | Sort by star momentum |
 | `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
 
-An item omits fields that are `null` or empty (`platforms` and `worksWith` stay). When `defaultInstall` is present, `install`, `installWin`, and `installMac` are omitted.
+An item omits fields that are `null` or an empty string (`platforms` and `worksWith` stay). When `defaultInstall` is present, `install`, `installWin`, and `installMac` are omitted.
 
 Prompt: *"Find a testing skill I don't have yet."*
 
