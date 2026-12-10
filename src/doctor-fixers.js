@@ -40,6 +40,7 @@ export {
 };
 
 const BACKUP_MOD_URL = new URL('./backup.js', import.meta.url);
+const AUTO_BACKUP_MOD_URL = new URL('./auto-backup.js', import.meta.url);
 const DOCTOR_MOD_URL = new URL('./doctor.js', import.meta.url);
 const UPDATER_MOD_URL = new URL('./updater.js', import.meta.url);
 const SESSIONS_MOD_URL = new URL('./sessions.js', import.meta.url);
@@ -1911,12 +1912,18 @@ async function planArtifactFix(item, opts = {}) {
 }
 
 async function applyArtifactFix(plan, opts) {
-  const { cleanLeftoverArtifacts } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const updater = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
-  const res = cleanLeftoverArtifacts(list, {
+  const res = await createGuardedMutators(updater, null).cleanLeftoverArtifacts(list, {
     includeDirs: Boolean(plan.includeDirs),
     keepLatestOld: false,
+    signal: opts.signal,
   });
+  if (res.cancelled) return { ...plan, ok: false, status: 'failed', error: 'Cancelled' };
+  if (!res.errors.length && res.removedCount === 0 && res.backupWarning) {
+    return { ...plan, ok: false, status: 'failed', error: res.backupWarning };
+  }
   if (res.errors?.length) {
     return {
       ...plan,
@@ -2501,7 +2508,10 @@ async function applyRepairFix(plan, opts = {}) {
   let repairFn = opts.repairHostHarness;
   if (typeof repairFn !== 'function') {
     const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
-    repairFn = updaterMod.repairHostHarness;
+    const { harnessBackupTargets, withPreMutationSnapshot } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+    repairFn = withPreMutationSnapshot('repair', (h) => harnessBackupTargets([h?.id]), updaterMod.repairHostHarness, {
+      onWarn: (message) => opts.onLine?.(message, true),
+    });
   }
   const res = await repairFn(plan.item.harness, opts.onLine || (() => {}), {
     runDoctorAfter: true,
@@ -5272,6 +5282,30 @@ async function planDuplicateHarnessFix(item) {
   };
 }
 
+/**
+ * Run a duplicate removal only after its pre-mutation backup succeeded (#259).
+ * @param {any} harness
+ * @param {any} opts
+ * @param {() => Promise<any>} remove
+ */
+export async function applyDuplicateWithBackup(harness, opts, remove) {
+  const preBackup =
+    opts.preBackup ||
+    (async () => {
+      const auto = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+      return auto.snapshotBeforeMutation('dedupe', auto.harnessBackupTargets([harness?.id]), { signal: opts.signal });
+    });
+  const backup = await preBackup();
+  if (opts.signal?.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
+  if (!backup.ok && !opts.force) {
+    return {
+      ok: false,
+      error: `Pre-mutation backup failed (${backup.error}); nothing was removed. Use \`hm dedupe ${harness?.id} --force\` to override.`,
+    };
+  }
+  return remove();
+}
+
 async function applyDuplicateHarnessFix(plan, opts = {}) {
   const h = plan.item?.harness;
   const dup = plan.item?.duplicate;
@@ -5280,12 +5314,23 @@ async function applyDuplicateHarnessFix(plan, opts = {}) {
     return { ...plan, ok: false, status: 'failed', error: `Aborted duplicate removal: ${unsafeReason}` };
   }
   const { runDedupeRemovalPlan, removeInstallAction } = await loadLazyMod('updater', UPDATER_MOD_URL);
-  const res = await runDedupeRemovalPlan([dup], {
-    onLine: opts.onLine || (() => {}),
-    signal: opts.signal,
-    showHeaders: false,
-    removeAction: opts.removeInstallAction || removeInstallAction,
-  });
+  const remove = () =>
+    runDedupeRemovalPlan([dup], {
+      onLine: opts.onLine || (() => {}),
+      signal: opts.signal,
+      showHeaders: false,
+      removeAction: opts.removeInstallAction || removeInstallAction,
+    });
+  const { watchKeptInstall } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+  const checkKept = h?.activePath && fs.existsSync(h.activePath) ? watchKeptInstall(h.activePath) : null;
+  const removeIfStillSafe = async () => {
+    // The backup takes time: repeat the kept-copy and overlap checks right before removal.
+    const reason = (await checkDuplicateActiveCopySafety(h, dup)) ?? checkKept?.([dup?.removeAction]);
+    return reason ? { ok: false, error: `Aborted duplicate removal: ${reason}` } : remove();
+  };
+  // An injected remover brings its own guard (tests, embedding callers).
+  const res =
+    opts.removeInstallAction && !opts.preBackup ? await remove() : await applyDuplicateWithBackup(h, opts, removeIfStillSafe);
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || 'Duplicate removal failed' };
   }
