@@ -201,8 +201,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `unlinkDotfilesUnlocked` | [src/dotfiles.js#L4513](../src/dotfiles.js#L4513) | Renames hm-managed link targets aside, removes them, and restores the originals. |
 | `syncWslDotfiles` | [src/dotfiles.js#L5689](../src/dotfiles.js#L5689) | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
 | `writeFileAtomic` | [src/fs-safe.js#L67](../src/fs-safe.js#L67) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `tryCreateLockFile` | [src/fs-safe.js#L394](../src/fs-safe.js#L394) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
-| `releaseFileLock` | [src/fs-safe.js#L430](../src/fs-safe.js#L430) | Removes a PID lockfile only when its owner record matches this process and token. |
+| `tryCreateLockFile` | [src/fs-safe.js#L395](../src/fs-safe.js#L395) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `releaseFileLock` | [src/fs-safe.js#L431](../src/fs-safe.js#L431) | Removes a PID lockfile only when its owner record matches this process and token. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |

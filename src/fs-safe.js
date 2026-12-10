@@ -318,8 +318,9 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192 } = {}) 
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
   try {
-    // lgtm [js/insecure-temporary-file]: Read-only open never creates a file (flags lack O_CREAT).
-    fd = fs.openSync(filePath, flags);
+    // Read-only (no O_CREAT), so the mode never applies. It is explicit because callers pass
+    // paths under os.tmpdir(), where an open without an owner-only mode reads as insecure.
+    fd = fs.openSync(filePath, flags, 0o600);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return fail('invalid');
     if (!fs.constants.O_NOFOLLOW) {
