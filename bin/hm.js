@@ -48,7 +48,7 @@ const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
 const startup = analyzeStartup(parsed);
 const {
-  isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
+  isHelpFlag, isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
   shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
 } = startup;
 let { startupError } = startup;
@@ -114,7 +114,10 @@ async function ensureThemeAndIconsConfigured() {
   if (!startupError && parsed.cliThemeOverride !== null) {
     const allThemes = listThemes();
     const matchedTheme = allThemes.find((t) => t.id === parsed.cliThemeOverride.toLowerCase());
-    if (!matchedTheme) {
+    if (!matchedTheme && isHelpFlag) {
+      parsed.cliThemeOverride = null;
+      ctx.cliThemeOverride = null;
+    } else if (!matchedTheme) {
       const safeVal = cleanSingleLine(parsed.cliThemeOverride);
       startupError = new CliError(`Unknown theme "${safeVal}" for \`--theme\`.`, {
         exitCode: 2,

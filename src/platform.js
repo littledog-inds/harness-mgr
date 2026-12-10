@@ -86,6 +86,12 @@ export function getLegacyCacheDir() {
 }
 
 const migratedLegacyPairs = new Set();
+let legacyMigrationSuspended = false;
+
+/** Suspend legacy directory migration for this process: `--dry-run` previews and usage errors stay read-only. */
+export function setLegacyMigrationSuspended(suspended) {
+  legacyMigrationSuspended = Boolean(suspended);
+}
 
 function realpathSafeNative(fsOps, p) {
   try {
@@ -873,6 +879,7 @@ export function migrateLegacyAppDirs(opts = {}) {
     errors: [],
     removedLegacyDirs: [],
   };
+  if (legacyMigrationSuspended) return summary;
 
   try {
     const fsOps = opts.fs || fs;

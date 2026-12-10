@@ -1,0 +1,276 @@
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-522-'));
+process.env.HM_CONFIG_DIR = path.join(ROOT, 'in-process');
+const { cmdRepair } = await import('../src/cli/doctor.js');
+const { parseCliArgs, createCliContext } = await import('../src/cli/shared.js');
+const { readActivityLog } = await import('../src/activity-log.js');
+
+after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+
+const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
+let seq = 0;
+
+/** Isolated HOME with default (non-overridden) config dirs, so legacy migration is observable. */
+function sandbox({ legacy = false } = {}) {
+  const dir = path.join(ROOT, `sb-${++seq}`);
+  const home = path.join(dir, 'home');
+  const cfgBase = path.join(dir, 'config');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(cfgBase, { recursive: true });
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: cfgBase,
+    XDG_CACHE_HOME: path.join(dir, 'cache'),
+    LOCALAPPDATA: cfgBase,
+    APPDATA: cfgBase,
+    HM_DISABLE_HOST_DISCOVERY: '1',
+    NO_COLOR: '1',
+  };
+  for (const k of ['HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'HM_THEME', 'HM_TIMEOUT', 'FORCE_COLOR']) delete env[k];
+  const legacyDir = path.join(cfgBase, 'harness-manager');
+  const currentDir = path.join(cfgBase, 'harness-mgr');
+  if (legacy) {
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'config.json'), '{"density":"compact"}\n', { mode: 0o600 });
+  }
+  return { env, home, legacyDir, currentDir };
+}
+
+function hm(args, sb = sandbox()) {
+  return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env: sb.env, timeout: 60_000 });
+}
+
+function assertUsage(args, code) {
+  const res = hm([...args, '--json']);
+  assert.equal(res.status, 2, `hm ${args.join(' ')}: ${res.stdout}${res.stderr}`);
+  assert.equal(JSON.parse(res.stdout).code, code, `hm ${args.join(' ')}`);
+}
+
+// ── 1. version flags are root-only ──────────────────────────────────────────
+test('#522 version flags on a subcommand exit 2 with ROOT_ONLY_OPTION', () => {
+  for (const args of [
+    ['install', 'nonexistent', '-v'],
+    ['update', '--all', '-v'],
+    ['status', '-V'],
+    ['clean', '--version'],
+    ['help', '-v'],
+    ['--update', '--version'],
+  ]) {
+    assertUsage(args, 'ROOT_ONLY_OPTION');
+  }
+});
+
+test('#522 root --version still works and rejects unknown flags', () => {
+  for (const args of [['--version'], ['-v'], ['-V'], ['version'], ['version', '-v']]) {
+    const res = hm(args);
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /^hm v\d/);
+  }
+  assertUsage(['--version', '--bogus'], 'UNKNOWN_OPTION');
+});
+
+test('#522 help describes the version flags as root-only', () => {
+  const res = hm(['status', '--help']);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
+});
+
+// ── 2. bare repair is guarded ───────────────────────────────────────────────
+test('#522 bare repair/fix off-TTY, --no-input, and --ci fail with MISSING_ARG', () => {
+  for (const args of [['repair'], ['fix'], ['repair', '--no-input'], ['repair', '--ci'], ['repair', '-y']]) {
+    assertUsage(args, 'MISSING_ARG');
+  }
+});
+
+test('#522 fix alias warns on stderr; repair does not', () => {
+  const fix = hm(['fix', '--all']);
+  assert.equal(fix.status, 0, fix.stderr);
+  assert.match(fix.stderr, /`hm fix` is deprecated.*`hm repair`/);
+  assert.doesNotMatch(fix.stdout, /deprecated/);
+  assert.doesNotMatch(hm(['repair', '--all']).stderr, /deprecated/);
+});
+
+test('#522 repair -n/--dry-run is accepted off-TTY', () => {
+  for (const args of [['repair', '-n'], ['repair', '--all', '--dry-run'], ['fix', '-n']]) {
+    const res = hm(args);
+    assert.equal(res.status, 0, res.stderr);
+  }
+});
+
+const broken = (id) => ({
+  id,
+  name: id.toUpperCase(),
+  installed: true,
+  commands: [id],
+  health: 'needs-repair',
+  repairAction: { cmd: id, args: ['repair'], label: `${id} repair` },
+});
+
+async function repair(argv, { answer = false, interactive = true } = {}) {
+  const ctx = createCliContext(parseCliArgs(argv));
+  const ran = [];
+  const asked = [];
+  const out = [];
+  const { log } = console;
+  const write = process.stderr.write;
+  const savedExit = process.exitCode;
+  console.log = (line = '') => out.push(String(line));
+  process.stderr.write = (chunk) => (out.push(String(chunk)), true);
+  try {
+    await cmdRepair(ctx, [broken('alpha'), broken('beta')], false, {
+      isInteractive: () => interactive,
+      promptConfirm: async (q) => (asked.push(q), answer),
+      repairHostHarness: async (h) => (ran.push(h.id), { ok: true, code: 0 }),
+    });
+  } finally {
+    console.log = log;
+    process.stderr.write = write;
+    process.exitCode = savedExit;
+  }
+  return { ran, asked, out: out.join('\n') };
+}
+
+test('#522 bare repair on a TTY prompts and does nothing when declined', async () => {
+  const res = await repair(['repair'], { answer: false });
+  assert.equal(res.asked.length, 1);
+  assert.match(res.asked[0], /2 /);
+  assert.deepEqual(res.ran, []);
+});
+
+test('#522 bare repair on a TTY repairs after confirmation', async () => {
+  const res = await repair(['repair'], { answer: true });
+  assert.deepEqual(res.ran, ['alpha', 'beta']);
+});
+
+test('#522 -y skips the prompt; explicit <id> and --all never prompt', async () => {
+  for (const [argv, expected] of [
+    [['repair', '-y'], ['alpha', 'beta']],
+    [['repair', '--yes'], ['alpha', 'beta']],
+    [['repair', '--all'], ['alpha', 'beta']],
+    [['repair', 'beta'], ['beta']],
+  ]) {
+    const res = await repair(argv);
+    assert.deepEqual(res.asked, [], argv.join(' '));
+    assert.deepEqual(res.ran, expected, argv.join(' '));
+  }
+});
+
+test('#522 repair --dry-run lists commands, runs nothing, and logs no activity', async () => {
+  const before = readActivityLog().entries.length;
+  const res = await repair(['repair', '-n']);
+  assert.deepEqual([res.ran, res.asked], [[], []]);
+  assert.match(res.out, /alpha repair/);
+  assert.match(res.out, /beta repair/);
+  const json = await repair(['repair', '--all', '--dry-run', '--json']);
+  const payload = JSON.parse(json.out);
+  assert.equal(payload.dryRun, true);
+  assert.deepEqual(payload.planned.map((p) => p.id), ['alpha', 'beta']);
+  assert.equal(readActivityLog().entries.length, before);
+});
+
+// ── 3. conflicting operands ─────────────────────────────────────────────────
+test('#522 conflicting operands exit 2 before scanning', () => {
+  assertUsage(['update', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  assertUsage(['upgrade', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  assertUsage(['update', 'claude', 'other'], 'UNEXPECTED_ARG');
+  assertUsage(['repair', 'claude', '--all'], 'CONFLICTING_OPTIONS');
+  assertUsage(['repair', 'claude', 'other'], 'UNEXPECTED_ARG');
+  assertUsage(['wsl', '--stop', 'Ubuntu', '--shutdown', '-y'], 'CONFLICTING_OPTIONS');
+  assertUsage(['wsl', '--shutdown', 'Ubuntu', '-y'], 'UNEXPECTED_ARG');
+  assertUsage(['wsl', '--stop', 'Ubuntu', 'Debian', '-y'], 'UNEXPECTED_ARG');
+});
+
+// ── 4. help always wins ─────────────────────────────────────────────────────
+test('#522 -h/--help wins over malformed and conflicting flags', () => {
+  for (const args of [
+    ['--plain', '--json', '--help'],
+    ['discover', '--limit', '--help'],
+    ['discover', '--limit', 'abc', '-h'],
+    ['status', '--theme', '-h'],
+    ['status', '--theme', 'no-such-theme', '--help'],
+    ['status', '--timeout', 'soon', '--help'],
+    ['status', '--bogus', '--help'],
+    ['status', '-v', '--help'],
+    ['--version', '--bogus', '--help'],
+    ['update', 'claude', '--all', '--help'],
+    ['wsl', '--stop', '--shutdown', '-h'],
+    ['remote', 'wait', '--text', '--help'],
+    ['rules', 'sync', '--on-drift', 'nope', '--help'],
+    ['help', '--bogus', '--help'],
+    ['--mouse', '--no-mouse', '-h'],
+  ]) {
+    const res = hm(args);
+    assert.equal(res.status, 0, `hm ${args.join(' ')}: ${res.stderr}${res.stdout}`);
+    assert.match(res.stdout, /Usage:/i, `hm ${args.join(' ')}`);
+  }
+});
+
+// ── 5. previews and usage errors are read-only ──────────────────────────────
+test('#522 positive control: a normal command migrates the legacy config dir', () => {
+  const sb = sandbox({ legacy: true });
+  assert.equal(hm(['config', 'show'], sb).status, 0);
+  assert.equal(fs.existsSync(path.join(sb.currentDir, 'config.json')), true);
+});
+
+test('#522 dry-run previews and usage errors never migrate or write activity', () => {
+  for (const args of [
+    ['clean', '--dry-run'],
+    ['clean', '-n'],
+    ['dedupe', '-n'],
+    ['repair', '-n'],
+    ['doctor', '--fix', '-n'],
+    ['backup', 'restore', 'no-such-snapshot', '-n'],
+    ['wsl', '--shutdown', '-n'],
+    ['update', 'claude', '--all'],
+    ['update', 'claude', 'other'],
+    ['repair'],
+    ['status', '--bogus'],
+    ['no-such-command'],
+    ['clean', '-v'],
+  ]) {
+    const sb = sandbox({ legacy: true });
+    hm(args, sb);
+    assert.equal(fs.existsSync(path.join(sb.legacyDir, 'config.json')), true, `hm ${args.join(' ')} moved legacy config`);
+    assert.equal(fs.existsSync(sb.currentDir), false, `hm ${args.join(' ')} created the config dir`);
+  }
+});
+
+test('#522 clean -n with leftovers appends nothing to activity.jsonl', () => {
+  const sb = sandbox();
+  sb.env.HM_CONFIG_DIR = sb.currentDir;
+  const created = hm(['backup', 'create', '--json'], sb);
+  assert.equal(created.status, 0, created.stderr);
+  const logPath = path.join(sb.currentDir, 'activity.jsonl');
+  const before = fs.readFileSync(logPath, 'utf8');
+  const id = JSON.parse(created.stdout).snapshot.id;
+  for (const args of [['backup', 'restore', id, '-n'], ['clean', '-n']]) {
+    const res = hm(args, sb);
+    assert.equal(res.status, 0, res.stderr);
+  }
+  assert.equal(fs.readFileSync(logPath, 'utf8'), before);
+});
+
+test('#522 backup restore -n previews a snapshot still in the legacy store without migrating it', () => {
+  const sb = sandbox({ legacy: true });
+  const store = path.join(sb.legacyDir, 'backups');
+  const target = path.join(sb.home, '.claude', 'settings.json');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, '{}\n');
+  const created = hm(['backup', 'create', '--json'], { ...sb, env: { ...sb.env, HM_CONFIG_DIR: sb.legacyDir } });
+  assert.equal(created.status, 0, created.stderr);
+  const id = JSON.parse(created.stdout).snapshot.id;
+  assert.equal(fs.existsSync(store), true);
+  const res = hm(['backup', 'restore', id, '-n'], sb);
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(fs.existsSync(store), true);
+  assert.equal(fs.existsSync(sb.currentDir), false);
+});

@@ -24,6 +24,8 @@ import {
   throwIfAborted,
   streamLineVerbatim,
   withCliActivity,
+  throwMissingArgumentError,
+  findCommandSpec,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isQuietMode } from './plain.js';
@@ -2520,16 +2522,27 @@ export async function runDoctorFixCli(
   process.exitCode = ok ? 0 : 1;
 }
 
-export async function cmdRepair(ctx, preScanned = null, fixAll = false) {
-  return withCliActivity(ctx, { action: 'repair' }, () => runRepairCommand(ctx, preScanned, fixAll));
+export async function cmdRepair(ctx, preScanned = null, fixAll = false, deps = null) {
+  return withCliActivity(ctx, { action: 'repair' }, () => runRepairCommand(ctx, preScanned, fixAll, deps));
 }
 
-async function runRepairCommand(ctx, preScanned = null, fixAll = false) {
+async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   const { flags, positional } = ctx;
-  const [{ scanHostHarnesses }, { repairHostHarness }] = await Promise.all([
+  const dryRun = isDryRun(ctx);
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  // Neither <id> nor --all: repairing everything needs an interactive confirmation (#522).
+  const isBare = !fixAll && !flags.has('--all') && !positional[0];
+  if (isBare && !dryRun) {
+    const isInteractive = deps?.isInteractive ? deps.isInteractive(ctx) : canPromptInteractively(ctx);
+    if (!isInteractive || (flags.has('--json') && !autoYes)) {
+      throwMissingArgumentError(findCommandSpec('repair'), 'Missing required harness <id> (or pass --all).');
+    }
+  }
+  const [{ scanHostHarnesses }, { repairHostHarness: defaultRepair }] = await Promise.all([
     import('../scanner.js'),
     import('../updater.js'),
   ]);
+  const repairHostHarness = deps?.repairHostHarness || defaultRepair;
   const harnesses = preScanned || (await scanHostHarnesses()).harnesses;
   const installed = harnesses.filter((h) => h.installed);
   const targetId = fixAll ? null : positional[0]?.toLowerCase();
@@ -2576,6 +2589,33 @@ async function runRepairCommand(ctx, preScanned = null, fixAll = false) {
       });
     }
     targets = [found];
+  }
+
+  if (dryRun) {
+    const planned = targets.map((h) => ({ id: h.id, name: h.name, command: h.repairAction.label || h.repairAction.cmd }));
+    if (isJson) {
+      console.log(JSON.stringify({ ok: true, dryRun: true, planned, repaired: [] }, null, 2));
+    } else if (!quiet) {
+      console.log(c.bold('Dry-run preview (nothing will be repaired):'));
+      for (const p of planned) {
+        console.log(`  Would repair ${cleanSingleLine(p.name)}: ${c.cyan(asciiVerbatim(cleanSingleLine(p.command)))}`);
+      }
+    }
+    return;
+  }
+
+  if (isBare && !autoYes) {
+    const output = ctx.stderr || process.stderr;
+    for (const h of targets) {
+      output.write(`  ${cleanSingleLine(h.name)}: ${asciiVerbatim(cleanSingleLine(h.repairAction.label || h.repairAction.cmd))}\n`);
+    }
+    const confirmFn =
+      deps?.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output, signal: ctx.signal }));
+    if (!(await confirmFn(`Repair ${targets.length} broken harness(es)? [y/N] `))) {
+      ctx.activity?.set({ outcome: 'cancelled' });
+      if (!quiet) console.log(c.gray('Cancelled.'));
+      return;
+    }
   }
 
   ctx.activity?.set({ targets: targets.map((h) => h.id) });
@@ -2943,7 +2983,7 @@ async function runCleanCommand(ctx, deps = null) {
   const keepLatestCfg =
     deps && typeof deps.keepLatestOldBackup === 'boolean'
       ? deps.keepLatestOldBackup
-      : Boolean(loadConfig().keepLatestOldBackup);
+      : Boolean((dryRun ? loadConfigReadOnly() : loadConfig()).keepLatestOldBackup);
   const keepLatestOld = !purge && keepLatestCfg;
 
   if (artifacts.length === 0) {
