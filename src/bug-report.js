@@ -232,8 +232,8 @@ function buildEnvironmentLines({
   bundleEnvironment,
 }) {
   if (bundleEnvironment && typeof bundleEnvironment === 'object') {
-    const ver = redactSingleLine(bundleEnvironment.appVersion || appVersion || getAppVersion() || 'unknown', { maxLen: 40 });
-    const plat = redactSingleLine(bundleEnvironment.platform || platform || process.platform, { maxLen: 32 });
+    const ver = redactSingleLine(bundleEnvironment.appVersion || appVersion || getAppVersion() || 'unknown', { homeDir, maxLen: 40 });
+    const plat = redactSingleLine(bundleEnvironment.platform || platform || process.platform, { homeDir, maxLen: 32 });
     const lines = [
       '### Environment',
       `- **hm version:** v${ver.replace(/^v/i, '')}`,
@@ -241,21 +241,21 @@ function buildEnvironmentLines({
     if (bundleEnvironment.environmentIdOptedOut) {
       lines.push('- **Environment GUID:** _(opted out)_');
     } else if (bundleEnvironment.environmentId) {
-      lines.push(`- **Environment GUID:** \`${redactSingleLine(bundleEnvironment.environmentId, { maxLen: 64 })}\``);
+      lines.push(`- **Environment GUID:** \`${redactSingleLine(bundleEnvironment.environmentId, { homeDir, maxLen: 64 })}\``);
     }
     if (bundleEnvironment.systemInfoOptedOut) {
       lines.push(`- **OS / Platform:** ${plat} _(extended system info opted out)_`);
     } else {
-      const cpuArch = redactSingleLine(bundleEnvironment.arch || arch || process.arch, { maxLen: 32 });
+      const cpuArch = redactSingleLine(bundleEnvironment.arch || arch || process.arch, { homeDir, maxLen: 32 });
       const osExtra = bundleEnvironment.osRelease
         ? ` - ${redactSingleLine(bundleEnvironment.osFamily || plat, { homeDir, maxLen: 32 })} ${redactSingleLine(bundleEnvironment.osRelease, { homeDir, maxLen: 48 })}`
         : '';
       const osBuild = bundleEnvironment.osVersion
         ? ` - ${redactSingleLine(bundleEnvironment.osVersion, { homeDir, maxLen: 96 })}`
         : '';
-      const nodeVer = redactSingleLine(bundleEnvironment.nodeVersion || nodeVersion || process.version, { maxLen: 32 });
-      const v8Part = bundleEnvironment.v8Version ? ` (V8 ${redactSingleLine(bundleEnvironment.v8Version, { maxLen: 32 })})` : '';
-      const wslText = redactSingleLine(bundleEnvironment.wslSummary || 'N/A', { maxLen: 80 });
+      const nodeVer = redactSingleLine(bundleEnvironment.nodeVersion || nodeVersion || process.version, { homeDir, maxLen: 32 });
+      const v8Part = bundleEnvironment.v8Version ? ` (V8 ${redactSingleLine(bundleEnvironment.v8Version, { homeDir, maxLen: 32 })})` : '';
+      const wslText = redactSingleLine(bundleEnvironment.wslSummary || 'N/A', { homeDir, maxLen: 80 });
       lines.push(
         `- **OS / Platform:** ${plat} (${cpuArch})${osExtra}${osBuild}`,
         `- **Node.js:** ${nodeVer}${v8Part}`,

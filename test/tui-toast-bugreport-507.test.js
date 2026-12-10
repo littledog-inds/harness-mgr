@@ -107,6 +107,7 @@ test('#507: bundle OS build string is redacted against the supplied home directo
   const homeDir = '/srv/fixture-homes/someone';
   const bundle = buildDiagnosticBundleFromState({ state });
   bundle.environment.osVersion = `build at ${homeDir}/kernel`;
+  for (const key of ['nodeVersion', 'v8Version', 'wslSummary', 'arch']) bundle.environment[key] = `${homeDir}/x`;
   const draft = buildBugReportDraft({ state, includeDiagnostics: true, diagnosticsBundle: bundle, homeDir });
   assert.match(draft.body, /build at /);
   assert.equal(draft.body.includes(homeDir), false, draft.body);
