@@ -1551,7 +1551,7 @@ function buildMainView(sm, dims, currentThemeName) {
   const searchQuery = isSearching ? sm.searchQuery.trim() : '';
 
   if (isTwoPane) {
-    const catW = Math.min(24, Math.max(20, Math.floor(innerW * 0.27)));
+    const catW = settingsCategoryWidth(innerW);
     const rightW = Math.max(20, innerW - catW - 1);
     const isCatFocused = !isItemsFocused;
     const teeDown = g.isAscii ? '+' : '┬';
@@ -2080,6 +2080,12 @@ function buildConfirmResetView(sm, dims) {
     firstItemOffset: 0,
     confirmBtns,
   });
+}
+
+/** Left category rail width. Wide modals (#508) fit the longest label plus its modified dot. */
+export function settingsCategoryWidth(innerW) {
+  if (innerW >= 80) return 28;
+  return Math.min(24, Math.max(20, Math.floor(innerW * 0.27)));
 }
 
 /**
