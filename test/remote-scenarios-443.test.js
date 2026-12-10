@@ -62,6 +62,7 @@ test('#443: the sandbox env points every home inside the temp root and drops hos
     assert.ok(env[key].startsWith(root + path.sep), `${key} escapes the sandbox: ${env[key]}`);
   }
   assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.equal(env.HM_NO_DEPRECATION, '1', 'the parent already printed any Node.js notice');
   assert.equal(env.HM_REMOTE_TOKEN, undefined, 'a sandbox must get its own token');
   assert.equal(env.HTTPS_PROXY, undefined);
   assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
@@ -438,9 +439,12 @@ test('#443 E2E: a refused browser action is not reported as opened', { timeout: 
     remote('key', 'down');
     remote('key', 'down');
     remote('key', 'o');
-    assert.match(refusals(), /^Could not open http/);
-    assert.notEqual(refusals(), first);
-    assert.doesNotMatch(remote('screen'), /Opened http/);
+    const second = refusals();
+    assert.match(second, /^Could not open http/);
+    assert.notEqual(second, first);
+    const screen = remote('screen');
+    assert.ok(screen.includes(second), `the screen does not show "${second}":\n${screen}`);
+    assert.doesNotMatch(screen, /Opened http/);
   })
 );
 

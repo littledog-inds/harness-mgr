@@ -92,7 +92,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `validateInstallAction` | [src/registry.js#L414](../src/registry.js#L414) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `renderAnsiToPng` | [src/remote/ansi-render.js#L344](../src/remote/ansi-render.js#L344) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L149](../src/remote/headless.js#L149) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
-| `runSandboxForeground` | [src/remote/sandbox.js#L295](../src/remote/sandbox.js#L295) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
+| `runSandboxForeground` | [src/remote/sandbox.js#L297](../src/remote/sandbox.js#L297) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 | `execCapture` | [src/scanner.js#L385](../src/scanner.js#L385) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
 | `runSelfUpdate` | [src/self-update.js#L3864](../src/self-update.js#L3864) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `openSessionInTerminal` | [src/sessions.js#L1525](../src/sessions.js#L1525) | Spawns a terminal emulator with shell: false to resume a session in a new window or tab. |
