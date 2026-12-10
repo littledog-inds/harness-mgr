@@ -169,6 +169,9 @@ ${flagDescEntries}
       if ('--update' -like "$wordToComplete*") {
         $results += [System.Management.Automation.CompletionResult]::new('--update', '--update', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}')
       }
+      if ('-U' -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new('-U', '-U', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}')
+      }
     } else {
       foreach ($kv in $subcommands.GetEnumerator()) {
         if ($kv.Key -like "$wordToComplete*") {
@@ -313,7 +316,7 @@ _hm_completions() {
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags --update" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --update -U" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
@@ -417,6 +420,7 @@ ${cmdDescs}
   _arguments -C \\
     ${globalSpecs} \\
     '--update[${escZsh(ROOT_FLAG_DESCRIPTIONS['--update'])}]' \\
+    '-U[${escZsh(ROOT_FLAG_DESCRIPTIONS['-U'])}]' \\
     '1:command:->cmd' \\
     '*::arg:->args'
 
@@ -551,6 +555,7 @@ complete -c harness-mgr -w hm
 # Subcommands
 ${commandLines}
 complete -c hm -n __hm_no_command -l update -d '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}'
+complete -c hm -n __hm_no_command -s U -d '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}'
 
 # Global options
 ${globalLines}

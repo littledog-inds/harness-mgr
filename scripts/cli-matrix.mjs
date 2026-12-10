@@ -2650,7 +2650,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--remote-tls-cert': SKIP_ROOT_REMOTE,
   '--remote-tls-key': SKIP_ROOT_REMOTE,
   '--remote-ttl': SKIP_ROOT_REMOTE,
-  '--apply': '`hm self-update --apply` replaces the installed hm',
+  '--apply': '`hm update --apply` replaces the installed hm',
   '--open': 'the flag opens the default browser on the host',
   '--gh': 'the flag files a real GitHub issue through the host `gh` login',
 });
@@ -2873,6 +2873,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'registry', option: 'status --json', args: ['registry', 'status', '--json'], expectExit: [0] },
     { command: 'registry', option: 'update --json', args: ['registry', 'update', '--json'], expectExit: [0] },
     { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },
+    { command: 'update', option: '--check --json', args: ['update', '--check', '--json'], expectExit: [0, 1] },
     { command: 'wsl', option: '--json', args: ['wsl', '--json'], expectExit: [0] },
     { command: 'wsl', option: '--shutdown --dry-run --json', args: ['wsl', '--shutdown', '--dry-run', '--json'], expectExit: wslDryRunExit },
     { command: 'bug-report', option: '--scope focused --json', args: ['bug-report', '--scope', 'focused', '--json'], expectExit: [0], expectJson: true },
@@ -3120,8 +3121,12 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
-    // #254: root `hm --update` dispatches to `hm self-update`.
-    { command: 'self-update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
+    // #517: bare `hm update` is the self-update command; `--check` keeps these read-only.
+    { command: 'update', option: '--check --force', args: ['update', '--check', '--force'], expectExit: [0, 1] },
+    { command: 'update', option: 'self --check --yes -y', args: ['update', 'self', '--check', '--yes', '-y'], expectExit: [0, 1] },
+    // #254: root `hm --update` / `-U` dispatch to `hm update`.
+    { command: 'update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
+    { command: 'update', option: 'root -U --check', args: ['-U', '--check'], expectExit: [0, 1] },
     { command: 'wsl', option: '--shutdown -n', args: ['wsl', '--shutdown', '-n'], expectExit: wslDryRunExit },
     { command: 'bug-report', option: '--no-diagnostics --save', args: ['bug-report', '--no-diagnostics', '--save', saveBugReportFile], expectExit: [0] },
     { command: 'bug-report', option: '--diagnostics --cwd', args: ['bug-report', '--diagnostics', '--cwd', sandbox.work, '--json'], expectExit: [0], expectJson: true },
@@ -3175,7 +3180,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'version', option: 'stray positional', args: ['version', 'foo'] },
     { command: 'completion', option: 'missing arg', args: ['completion'] },
     { command: 'install', option: 'missing arg', args: ['install'] },
-    { command: 'update', option: 'missing arg', args: ['update'] },
+    { command: 'update', option: '--check on a harness', args: ['update', 'claude', '--check'] },
     { command: 'changelog', option: 'missing arg', args: ['changelog'] },
     { command: 'registry', option: 'missing arg', args: ['registry'] },
     { command: 'backup', option: 'missing arg', args: ['backup'] },

@@ -483,7 +483,7 @@ test('#255 CLI wiring: mutating commands append redacted records; read-only comm
   // Read-only commands and usage errors leave no record.
   assert.equal(runHm(['config', 'show'], dir).status, 0);
   assert.equal(runHm(['backup', 'list'], dir).status, 0);
-  assert.equal(runHm(['update'], dir).status, 2);
+  assert.equal(runHm(['update', '--all', '--bogus'], dir).status, 2);
   assert.equal(runHm(['install'], dir).status, 2);
   assert.equal(runHm(['clean', '--dry-run'], dir).status, 0);
 
