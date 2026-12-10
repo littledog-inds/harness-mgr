@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
-import { visibleLength } from '../ansi.js';
+import { visibleLength } from '../text.js';
 import { writeFileAtomic } from '../fs-safe.js';
 
 export const SVG_FONT_STACK =

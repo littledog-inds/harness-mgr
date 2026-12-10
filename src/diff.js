@@ -2,17 +2,8 @@
 // CodeQL TOCTOU-safe single-FD reads + linear-time secret redaction before diffing.
 
 import fs from 'node:fs';
-import {
-  c,
-  theme,
-  BOX,
-  padRight,
-  truncateVisible,
-  sanitizeText,
-  sanitizeTextKeepVerbatim,
-  asciiVerbatim,
-  isColorEnabled,
-} from './ansi.js';
+import { c, theme, BOX, padRight, isColorEnabled } from './ansi.js';
+import { truncateVisible, sanitizeText, sanitizeTextKeepVerbatim, asciiVerbatim } from './text.js';
 import { redactSecretsText } from './redaction.js';
 
 export { redactSecretsText };
