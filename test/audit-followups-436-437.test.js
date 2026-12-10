@@ -470,7 +470,7 @@ test('#436: docs/cli-reference.md documents the Code line and every usage-error 
 test('#436: package.json "main" equals exports["."] and resolves to the programmatic API', async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.main, './src/api.js');
-  assert.equal(pkg.main, pkg.exports['.']);
+  assert.equal(pkg.main, pkg.exports['.'].default);
   assert.ok(fs.statSync(path.join(REPO_ROOT, pkg.main)).isFile());
   assert.equal(pkg.bin.hm, 'bin/hm.js', 'The CLI entry stays on "bin"');
   assert.deepEqual(pkg.dependencies, {}, 'Zero runtime dependencies');

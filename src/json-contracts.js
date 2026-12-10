@@ -5,6 +5,7 @@
  * Zero runtime dependencies, zero I/O or stdout/stderr side effects on import.
  */
 
+/** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
 
 /**
@@ -157,6 +158,7 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
   }),
 });
 
+/** Canonical command names that have a `--json` contract. */
 export const CLI_JSON_COMMAND_NAMES = Object.freeze(Object.keys(CLI_JSON_CONTRACTS));
 
 /** @type {Map<string, string>} */
