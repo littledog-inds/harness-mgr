@@ -18,7 +18,7 @@ import {
   visibleLength,
 } from '../ansi.js';
 import { getAppVersion, getRepoRoot } from '../app-version.js';
-import { IS_WSL, WSL_DISTRO, getCacheDir, getConfigDir, getPlatformLabel } from '../platform.js';
+import { IS_WIN, IS_WSL, WSL_DISTRO, getCacheDir, getConfigDir, getPlatformLabel } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
 
 let cachedPkg = null;
@@ -52,6 +52,24 @@ function resolveConfigDir() {
   return path.resolve(process.env.HM_CONFIG_DIR?.trim() || getConfigDir());
 }
 
+function resolveCacheDir() {
+  return path.resolve(process.env.HM_CACHE_DIR?.trim() || getCacheDir());
+}
+
+/**
+ * About `WSL` row. On a Windows host it reports the same distro list as the header chip;
+ * running inside a distro is labeled as such.
+ * @param {{ available?: boolean, error?: string | null, distros?: Array<{ state?: string }> } | null} [wslInfo]
+ */
+export function describeWslStatus(wslInfo, { isWin = IS_WIN, isWsl = IS_WSL, distro = WSL_DISTRO } = {}) {
+  if (isWsl) return `inside WSL (${distro})`;
+  if (!isWin) return 'no';
+  if (wslInfo?.available) {
+    return `available (${(wslInfo.distros || []).filter((d) => d.state === 'Running').length} running)`;
+  }
+  return wslInfo?.error ? 'not available' : 'not checked yet';
+}
+
 // Mirrors getBackupStoreDir() without loading backup.js on the TUI startup path (#269); a test pins parity.
 function resolveBackupDir() {
   const override = process.env.HM_BACKUP_DIR?.trim();
@@ -77,11 +95,12 @@ export function buildAboutInfo({
   appVersion = getAppVersion(),
   installDir = getRepoRoot(),
   configDir = resolveConfigDir(),
-  cacheDir = getCacheDir(),
+  cacheDir = resolveCacheDir(),
   backupDir = resolveBackupDir(),
   installMode = null,
   iconMode = getIconMode(),
   themeName = getTheme()?.name,
+  wslInfo = null,
 } = {}) {
   const pkg = readPackageJson();
   return {
@@ -91,7 +110,7 @@ export function buildAboutInfo({
     ...getPackageLinks(pkg),
     node: process.version,
     os: `${getPlatformLabel()} (${process.platform}/${process.arch})`,
-    wsl: IS_WSL ? `yes (${WSL_DISTRO})` : 'no',
+    wsl: describeWslStatus(wslInfo),
     theme: String(themeName || 'default'),
     icons: String(iconMode || 'unicode'),
     installMode: installMode || 'detecting',
