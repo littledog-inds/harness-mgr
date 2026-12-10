@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { NODE_DEPRECATION_NOTICE, getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
 
@@ -49,6 +49,10 @@ function sandboxEnv(t, extra = {}) {
     ...process.env,
     HOME: dir,
     USERPROFILE: dir,
+    XDG_CONFIG_HOME: path.join(dir, 'xdg-config'),
+    XDG_CACHE_HOME: path.join(dir, 'xdg-cache'),
+    APPDATA: path.join(dir, 'appdata'),
+    LOCALAPPDATA: path.join(dir, 'localappdata'),
     HM_CONFIG_DIR: path.join(dir, 'config'),
     HM_CACHE_DIR: path.join(dir, 'cache'),
     HM_DISABLE_HOST_DISCOVERY: '1',
@@ -56,7 +60,9 @@ function sandboxEnv(t, extra = {}) {
     NO_COLOR: '1',
     ...extra,
   };
-  if (!Object.hasOwn(extra, 'HM_NO_DEPRECATION')) delete env.HM_NO_DEPRECATION;
+  for (const key of ['HM_NO_DEPRECATION', 'HM_DEBUG', 'DEBUG']) {
+    if (!Object.hasOwn(extra, key)) delete env[key];
+  }
   return env;
 }
 
@@ -118,6 +124,20 @@ test('#502: a usage error still reports the notice once and keeps exit code 2', 
   assert.equal(res.stdout, '');
 });
 
+test('#502: a closed stderr pipe does not fail the command', async (t) => {
+  const child = spawn(process.execPath, ['--import', fakeNode('22.12.0'), HM, '--version'], {
+    env: sandboxEnv(t),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: false,
+  });
+  child.stderr.destroy();
+  let stdout = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk));
+  const status = await new Promise((resolve) => child.on('close', resolve));
+  assert.equal(status, 0);
+  assert.match(stdout, /^hm v/);
+});
+
 // Runs the TUI in a real pseudo-terminal, quits with `q`, and returns everything the terminal received.
 const PTY_DRIVER = `
 import os, pty, select, sys, time
@@ -147,7 +167,7 @@ sys.exit(os.waitstatus_to_exitcode(status) & 255)
 `;
 
 test('#502: the TUI prints the notice before the alternate screen and still starts and quits', (t) => {
-  if (process.platform === 'win32' || spawnSync('python3', ['-c', 'import pty']).status !== 0) {
+  if (process.platform === 'win32' || spawnSync('python3', ['-c', 'import os, pty; os.waitstatus_to_exitcode']).status !== 0) {
     t.skip('POSIX python3 pty not available');
     return;
   }

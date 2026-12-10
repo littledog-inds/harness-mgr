@@ -91,7 +91,14 @@ const deprecation = getNodeDeprecationNotice({
   resolvedCmdName,
   isMachineFormat,
 });
-if (deprecation) process.stderr.write(`${cErr.yellow(deprecation)}\n`);
+if (deprecation) {
+  // Best effort: a closed stderr pipe (EPIPE) must not fail the command.
+  const ignore = () => {};
+  process.stderr.once('error', ignore);
+  process.stderr.write(`${cErr.yellow(deprecation)}\n`, (err) => {
+    if (!err) process.stderr.off('error', ignore);
+  });
+}
 
 const applyAsciiTextMode = (explicitAscii) =>
   applyCliAsciiTextMode(explicitAscii, { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui });
