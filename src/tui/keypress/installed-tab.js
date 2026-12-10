@@ -13,13 +13,18 @@ export function describeUpdateUnavailable(item) {
   const withheld = pick(item?.updateWithheldReason);
   const guidance = pick(item?.updateGuidance);
   const bundled = pick(item?.bundledByHarnessName) || pick(item?.bundledByHarnessId);
+  // Harnesses carry manual guidance in `updateAction.label` / `.note` with `cmd: null`.
+  const manual = [pick(item?.updateAction?.label), pick(item?.updateAction?.note)]
+    .filter(Boolean)
+    .map((s) => (/[.!?]$/.test(s) ? s : `${s}.`))
+    .join(' ');
   const reason =
     withheld ||
     (guidance
       ? `Update with \`${guidance}\`.`
       : bundled
         ? `Bundled with ${bundled} — update ${bundled} or install a standalone copy.`
-        : `No automatic update command (${pick(item?.source) || 'managed externally'}).`);
+        : manual || `No automatic update command (${pick(item?.source) || 'managed externally'}).`);
   return `${item?.name || 'This item'}: ${reason} Press [Enter] for actions.`;
 }
 

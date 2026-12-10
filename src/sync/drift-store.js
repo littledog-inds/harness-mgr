@@ -837,6 +837,9 @@ export function assertSafeProjectPath(projectRoot, candidatePath, opts = {}) {
     const canonTarget = canonicalizeKeepLeaf(absTarget);
     if (canonTarget && isPathInsideDir(canonTarget, realRoot)) {
       absTarget = path.join(absRoot, path.relative(realRoot, canonTarget));
+    } else if (isSameFilePath(realpathSafe(absTarget) || absTarget, realRoot)) {
+      // The candidate is an alias of the root itself.
+      absTarget = absRoot;
     }
   }
 

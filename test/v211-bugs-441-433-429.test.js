@@ -143,6 +143,17 @@ test('#441 u on an osPackageManager utility surfaces the update command; manual 
   assert.equal(run.state.statusMessage, 'tool: No automatic update command (user-bin). Press [Enter] for actions.');
 
   assert.match(describeUpdateUnavailable({ name: 'x', bundledByHarnessId: 'pi' }), /Bundled with pi/);
+
+  // Harnesses keep manual guidance in updateAction.label / .note with cmd: null.
+  const harness = { id: 'opencode', name: 'OpenCode', itemKind: 'cli', installed: true, health: 'ok', source: 'npm-global' };
+  run = makeKeypressCtx({ ...harness, updateAction: { cmd: null, label: 'Run `brew upgrade` manually' } });
+  await handleInstalledTabKeypress(run.ctx, 'u', {});
+  assert.deepEqual(run.calls.modal, []);
+  assert.equal(run.state.statusMessage, 'OpenCode: Run `brew upgrade` manually. Press [Enter] for actions.');
+  assert.equal(
+    describeUpdateUnavailable({ ...harness, updateAction: { cmd: null, label: 'Auto-updates via Cursor app', note: 'No CLI updater.' } }),
+    'OpenCode: Auto-updates via Cursor app. No CLI updater. Press [Enter] for actions.'
+  );
   assert.match(describeUpdateUnavailable({ name: 'x', updateWithheldReason: '  ', updateGuidance: ' ' }), /managed externally/);
 });
 
@@ -297,6 +308,10 @@ test('#429 absolute path inside a symlinked project root is accepted in both spe
   res = assertSafeProjectPath(linkProject, realProject);
   assert.equal(res.ok, true, res.error);
   assert.equal(res.relPath, '.');
+  res = assertSafeProjectPath(realProject, linkProject);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.relPath, '.');
+  assert.equal(res.absPath, realProject);
 });
 
 test('#429 escapes outside the real project root are still refused', (t) => {
