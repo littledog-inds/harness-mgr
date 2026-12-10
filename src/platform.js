@@ -99,6 +99,10 @@ function verifyNonSymlinkChildRealpath(fsOps, parentReal, childPath, childName) 
   return normalizeFsPath(childReal) === normalizeFsPath(path.join(parentReal, childName));
 }
 
+/**
+ * @feature config-writes
+ * @boundary Creates a 0700 migration target directory.
+ */
 function ensureSafeTargetDir(fsOps, targetDir) {
   try {
     fsOps.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
@@ -210,6 +214,10 @@ function releaseOwnedBackupLockLocal(fsOps, lockPath, token) {
   } catch {}
 }
 
+/**
+ * @feature config-writes
+ * @boundary Writes a reclaim marker and deletes a stale backup migration lock.
+ */
 function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs) {
   const initial = readBackupLockSingleFdLocal(fsOps, lockPath);
   if (initial.status === 'missing') return { ok: true, reclaimed: true };
@@ -294,6 +302,10 @@ function tryReclaimStaleBackupLockLocal(fsOps, backupsDir, lockPath, staleLockMs
   }
 }
 
+/**
+ * @feature config-writes
+ * @boundary Creates the exclusive backup migration lockfile.
+ */
 function acquireExclusiveBackupMigrationLock(fsOps, backupsDir, staleLockMs = BACKUP_MIGRATE_STALE_LOCK_MS) {
   const constants = fsOps.constants || fs.constants;
   const createExclFlags =
@@ -338,6 +350,10 @@ function isSameOrInsidePath(candidatePath, rootPath) {
   return normCand.startsWith(normRoot + sep);
 }
 
+/**
+ * @feature config-writes
+ * @boundary Copies one file into place without following symlinks.
+ */
 function copyFileSingleFdNoFollow(
   fsOps,
   srcPath,
@@ -490,6 +506,10 @@ function copyFileSingleFdNoFollow(
   }
 }
 
+/**
+ * @feature config-writes
+ * @boundary Recursively copies a directory without following symlinks.
+ */
 function copyDirNoFollowSafe(
   fsOps,
   srcDir,
@@ -559,6 +579,10 @@ function copyDirNoFollowSafe(
   return { ok: true, hadSkipped };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Moves a legacy hm directory to its new location and removes the emptied source.
+ */
 function migrateLegacyDirPair(
   legacyDir,
   targetDir,
@@ -1318,6 +1342,8 @@ function getClipboardCandidates(opts = {}) {
  * Copy text to the system clipboard across Windows, WSL, Linux (Wayland/X11), and macOS.
  * Waits synchronously for exit status/errors (with a short timeout) so missing or failing
  * Linux/WSL clipboard backends fall through cleanly to the next candidate.
+ * @feature subprocess
+ * @boundary Pipes text to a platform clipboard command with shell: false.
  */
 export function copyToClipboard(text, opts = {}) {
   if (!text) return false;
@@ -1438,6 +1464,8 @@ function tryCopyCandidateAsync(spawnFn, cmd, args, payload, timeoutMs, abortSign
  * Asynchronously copy text to the system clipboard without blocking the event loop.
  * Enforces a per-candidate timeout and optional AbortSignal, kills stalled clipboard children
  * cleanly, ignores stdin EPIPE errors, and falls through to the next candidate on failure or timeout.
+ * @feature subprocess
+ * @boundary Asynchronously pipes text to a platform clipboard command with a per-candidate timeout.
  */
 export async function copyToClipboardAsync(text, opts = {}) {
   const signal = opts.signal || null;
@@ -1533,6 +1561,8 @@ export function buildOpenExternalInvocation(target, selectFile = false, opts = {
 
 /**
  * Open a URL, file, or folder in the platform's file manager / browser.
+ * @feature subprocess
+ * @boundary Spawns the platform file manager or browser to open a URL, file, or folder.
  */
 export function openExternalTarget(target, selectFile = false, opts = {}) {
   if (!target) return false;

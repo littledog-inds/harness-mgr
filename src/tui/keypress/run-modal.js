@@ -22,6 +22,8 @@ import { buildRedactedModalText } from '../render.js';
  * @param {string} str
  * @param {any} key
  * @returns {Promise<boolean>} true when the key was consumed.
+ * @feature subprocess
+ * @boundary Relaunches hm with the current Node executable and arguments, shell: false.
  */
 export async function handleRunModalKeypress(ctx, str, key) {
   const { state, runtime, services, core, actions } = ctx;

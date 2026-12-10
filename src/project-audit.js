@@ -1015,6 +1015,8 @@ function buildGitPathspecs(candidates) {
  *
  * @param {string} cwd
  * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined>, signal?: AbortSignal | null }} [opts]
+ * @feature subprocess
+ * @boundary Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files.
  */
 export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
   const repoOnly = opts.repoOnly !== false;
@@ -1087,6 +1089,8 @@ export async function checkGitignoreLeaksAsync(cwd, opts = {}) {
  *
  * @param {string} cwd
  * @param {{ gitBin?: string, timeoutMs?: number, repoOnly?: boolean, env?: Record<string, string | undefined> }} [opts]
+ * @feature subprocess
+ * @boundary Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files.
  */
 export function checkGitignoreLeaksSync(cwd, opts = {}) {
   const repoOnly = opts.repoOnly === true;
