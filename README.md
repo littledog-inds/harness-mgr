@@ -252,6 +252,7 @@ Offline CLI help is always available via `hm help [subcommand]` and `man hm`. Fu
 | [Configuration](./docs/configuration.md) | `config.json` keys, the `hm.json` project manifest, environment variables, custom themes, local backups, and security model |
 | [Changelog](./CHANGELOG.md) | Release history and version comparison links |
 | [Roadmap](./ROADMAP.md) | Upcoming milestones and planned work |
+| [CI and Releases](./docs/ci.md) | CI matrix, required checks, workflows, release pipeline, and troubleshooting |
 | [Contributing](./CONTRIBUTING.md) | Local development, lint, typecheck, tests, and PR workflow |
 | [Security](./SECURITY.md) | Vulnerability reporting and security scope |
 | [Trust & Code Index](./docs/trust-index.md) | CI-verified map of security-boundary entrypoints across `bin/` and `src/` |

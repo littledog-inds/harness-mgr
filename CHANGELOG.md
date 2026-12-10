@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
+- `docs/ci.md` documents the CI matrix, `CI Gate`, required checks, workflows, and release pipeline, with a test that keeps it in sync (#467).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
 - `hm completion fish` prints Fish completions, and `hm completion powershell` is an alias for `pwsh` (#436).

@@ -38,6 +38,8 @@ Individual test suites can be run with `npm run test:unit`, `npm run test:integr
 3. Commit through the repository pre-commit hook (do not bypass with `--no-verify`).
 4. Open a PR using the repository PR template and link any resolved issue with `Closes #<number>`.
 
+See [CI and release pipeline](./docs/ci.md) for the checks a pull request must pass and how to troubleshoot them.
+
 ## Security reports
 
 Do **not** open public issues for security vulnerabilities. Follow [SECURITY.md](./SECURITY.md) to submit a private GitHub Security Advisory.
