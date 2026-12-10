@@ -105,6 +105,7 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
 | `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr`, and WSL2 memory usage |
 | `hm launch <agent> [--cwd <dir>] [--split\|--window\|--session] [-n\|--dry-run] [--json]` | | Check an installed CLI, then open it in the active multiplexer or directly (see [Launching agents](#launching-agents)) |
+| `hm workspace <list\|up [name]> [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Open a pane layout in rex, tmux, or herdr (see [Workspace layouts](#workspace-layouts)) |
 | `hm sessions [id]` | | List recent local coding sessions with resume commands |
 | `hm usage [id] [--days <N>] [--json]` | `hm sessions --usage` | Summarize daily (last 7 days, or `--days <N>` up to 90) and weekly (last 4 weeks) token counts and estimated USD cost per harness and model, read offline from local session logs (Claude Code, Codex, Gemini CLI, OpenCode) |
 | `hm changelog <id>` | `notes` | Preview latest release notes for a harness (paged on TTY) |
@@ -210,6 +211,46 @@ Register it in any MCP client that takes a command, for example in `.mcp.json`:
   }
 }
 ```
+
+
+## Workspace layouts
+
+`hm workspace up [name]` opens a set of panes in a new window (tab in herdr) of the `rex`, `tmux`, or `herdr` session you are in. `hm` creates the panes and then exits; it does not supervise what runs in them.
+
+```bash
+hm workspace list            # built-in and repo layouts
+hm workspace up --dry-run    # preview every multiplexer command
+hm workspace up pair         # Claude Code left, Codex right, hm below
+```
+
+Built-in layouts are `pair` and `solo` (Claude Code left, a shell right). A repository can define its own in `.hm-workspace.json`, looked up from the working directory to the repository root:
+
+```json
+{
+  "version": 1,
+  "default": "dev",
+  "layouts": {
+    "dev": {
+      "description": "Claude left, tests right, hm below",
+      "panes": [
+        { "position": "main", "harness": "claude" },
+        { "position": "right", "command": "test-watch" },
+        { "position": "bottom", "command": "hm" }
+      ]
+    }
+  }
+}
+```
+
+- `position` is `main` (required), `right`, or `bottom`, each used at most once.
+- Each pane has exactly one of `harness` (a catalog ID, as in `hm launch`) or `command`.
+- `command` is `hm` (the dashboard), `shell` (your `$SHELL`, `cmd.exe` on Windows), or `test-watch` (`node --test --watch`, which runs the repository's test code).
+- Any other key or value is rejected. A layout cannot set a command line, arguments, environment variables, or a directory.
+- A repository layout starts its panes in the directory that holds `.hm-workspace.json`. A built-in layout starts them in the working directory (or `--cwd`).
+- On Windows, herdr accepts only paths without spaces or shell characters, so a layout that runs Node from `C:\Program Files` (including `pair`) is refused before any pane opens. Use rex there.
+- A repository layout hides a built-in layout with the same name. With no name, `hm` uses `default`, then the only repository layout. A repository with several layouts and no `default` needs a name. With no repository layouts, `hm` uses `pair`.
+
+Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. Without a prompt (`--json`, `--no-input`, or no TTY), pass `-y`/`--yes`. Every harness must be installed before any pane opens. If a split fails, `hm` reports it and leaves the open panes in place.
 
 ## Configuration, backups, and shell completions
 

@@ -344,6 +344,21 @@ Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) o
 .br
 \ \ hm launch gemini \-\-session \-\-dry\-run \-\-json
 .TP
+.B hm workspace <list|up [name]> [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+Open a declarative per\-repo pane layout in rex, tmux, or herdr (repo\-defined layouts need confirmation)
+.br
+\fBOptions:\fR \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm workspace list
+.br
+\ \ hm workspace up \-\-dry\-run
+.br
+\ \ hm workspace up pair
+.br
+\ \ hm workspace up dev \-\-yes \-\-cwd ./my\-repo
+.TP
 .B hm ecosystem [\-\-plain|\-\-json]
 Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks
 .br

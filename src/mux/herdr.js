@@ -84,6 +84,8 @@ export function buildHerdrPaneCommand(cmd, args, safePath) {
  *   mode?: 'split' | 'window' | 'session',
  *   paneId?: string | null,
  *   safePath?: string | null,
+ *   direction?: 'right' | 'down',
+ *   anchorPane?: string | null,
  * }} params
  * @returns {{ primaryArgs: string[], runArgsTemplate: string[] }}
  */
@@ -95,7 +97,8 @@ export function buildHerdrLaunchPlanArgs(params) {
   const runArgsTemplate = ['pane', 'run', targetPlaceholder, '--', buildHerdrPaneCommand(cmd, args, params.safePath)];
 
   if (mode === 'split') {
-    const splitArgs = ['pane', 'split', '--direction', 'right'];
+    const anchorArgs = params.anchorPane ? ['--pane', validatePaneId(params.anchorPane)] : [];
+    const splitArgs = ['pane', 'split', ...anchorArgs, '--direction', params.direction === 'down' ? 'down' : 'right'];
     if (cwd) splitArgs.push('--cwd', cwd);
     return { primaryArgs: splitArgs, runArgsTemplate };
   }
@@ -380,6 +383,8 @@ export async function launchHerdr(cmd, args = [], opts = {}) {
     cwd: opts.cwd ?? null,
     mode,
     safePath,
+    direction: opts.direction,
+    anchorPane: opts.anchorPane ?? null,
   });
   const firstStep = [binary, ...plan.primaryArgs];
   const secondStepTemplate = [binary, ...plan.runArgsTemplate];

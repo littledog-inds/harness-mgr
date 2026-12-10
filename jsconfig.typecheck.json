@@ -34,6 +34,8 @@
     "src/cli/shared.js",
     "src/cli/completion.js",
     "src/cli/launch.js",
+    "src/cli/workspace.js",
+    "src/workspace-layout.js",
     "src/cli/dotfiles.js",
     "src/dotfiles.js",
     "src/mux/detect.js",
