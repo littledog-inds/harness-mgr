@@ -19,6 +19,7 @@ import {
   runGallery,
   sandboxEnv,
 } from '../scripts/ux-gallery.mjs';
+import { buildDiscoverCatalog } from '../src/discover.js';
 import { BUILTIN_THEMES } from '../src/themes.js';
 
 const ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-448-')));
@@ -206,7 +207,7 @@ test('runGallery trusts the server color flag when redaction already dropped col
     }),
   });
   assert.ok(manifest.frames.filter((f) => f.noColor).every((f) => f.colorLeak));
-  assert.ok(manifest.frames.filter((f) => !f.noColor).every((f) => !f.colorLeak));
+  assert.ok(manifest.frames.filter((f) => !f.noColor).every((f) => !f.colorLeak && f.redactionDegraded));
 });
 
 test('runGallery records a modal or scan that never settles instead of saving it', async () => {
@@ -252,6 +253,7 @@ test('real headless sessions: resize applies, themes color the frame, NO_COLOR d
     screens: SCREENS.filter((s) => ['installed', 'help'].includes(s.id)),
     png: false,
     nerdFont: false,
+    identityTokens: [],
   });
   assert.deepEqual(manifest.failures, []);
   assert.equal(manifest.frames.length, 8);
@@ -264,4 +266,11 @@ test('real headless sessions: resize applies, themes color the frame, NO_COLOR d
     assert.match(read('text'), frame.screen === 'help' ? /Help|Keyboard|Shortcuts/i : /Claude Code/, frame.id);
     assert.equal(frame.redactionDegraded, false, frame.id);
   }
+});
+
+test('buildDiscoverCatalog with hostProbes: false ignores what is installed on this machine', () => {
+  const registry = { utilities: [{ id: 'util-node', name: 'Node', checkCmd: 'node', platforms: ['windows', 'macos', 'linux'] }] };
+  const node = (opts) => buildDiscoverCatalog({}, { registry, ...opts }).find((i) => i.id === 'util-node');
+  assert.notEqual(node({ hostProbes: false }), undefined);
+  assert.ok(!node({ hostProbes: false }).installed);
 });

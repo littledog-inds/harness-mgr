@@ -513,6 +513,7 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
   state.discoverCatalog = buildDiscoverCatalog(state, {
     registry: buildDeterministicRegistry(),
     useRemoteCache: false,
+    hostProbes: false,
   });
   return state;
 }

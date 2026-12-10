@@ -14,6 +14,8 @@ const { values } = parseArgs({
 const icons = values.ascii ? 'ascii' : values.nerd ? 'nerd' : 'unicode';
 const themeId = String(values.theme || 'copper-slate');
 const sample = buildSampleState({ viewMode: 'full', themeId });
+// Keeps this machine's OS and Node versions out of the bug-report preview.
+sample.config = { ...sample.config, shareSystemInfo: false };
 
 const nothing = async () => null;
 const none = async () => [];
@@ -27,6 +29,9 @@ const ctl = await runHeadlessRemoteTui({
   viewModeOverride: 'full',
   initialState: sample,
   services: {
+    // Modals reload the config; without this they would swap in the empty sandbox's defaults.
+    loadConfig: () => structuredClone(sample.config),
+    discoverOptions: { hostProbes: false },
     loadWslCache: () => ({}),
     listWslDistros: none,
     scanWslDistro: nothing,

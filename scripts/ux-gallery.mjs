@@ -330,7 +330,8 @@ export async function runGallery({
               tightPuaGlyphs: geometry.tightPuaGlyphs.length,
               // `hasColor` comes from the server's unredacted frame.
               colorLeak: variant.noColor && Boolean(shot.hasColor || COLOR_SGR_RE.test(shot.text || '')),
-              redactionDegraded: degraded,
+              // The server also drops every color when it redacts a frame.
+              redactionDegraded: degraded || Boolean(!variant.noColor && shot.hasColor && !COLOR_SGR_RE.test(shot.text || '')),
               files,
             };
             frames.push(frame);
