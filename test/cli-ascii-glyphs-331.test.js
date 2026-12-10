@@ -35,6 +35,7 @@ import {
   wrapIndentedText,
   wrapSegments,
 } from '../src/cli/layout.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -161,7 +162,7 @@ function createSandbox(parentDir = os.tmpdir()) {
     },
     cleanup() {
       // Windows: a just-exited child can still hold its cwd handle (EBUSY on rmdir).
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 15, retryDelay: 50 });
+      rmTemp(tmp);
     },
   };
 }
@@ -655,7 +656,7 @@ test('#331 setAsciiLiterals keeps registered literal paths verbatim while chrome
 test('#331 CLI: `config --ascii` prints a Unicode HM_CONFIG_DIR verbatim and folds only UI glyphs', (t) => {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-331-Ren\u00e9e \u2014 dir-'));
   const sandbox = createSandbox(parent);
-  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  t.after(() => rmTemp(parent));
 
   const label = 'hm config --ascii --no-color (Unicode HM_CONFIG_DIR)';
   const result = sandbox.run(['config', '--ascii', '--no-color'], { COLUMNS: '400' });

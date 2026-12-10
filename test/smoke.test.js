@@ -13,6 +13,7 @@ import {
   writeCachedRemoteRegistry,
 } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +24,10 @@ const PKG = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'ut
 const SEMVER_LINE_RE = /^hm v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
 const UNICODE_BOX_RE = /[\u2500-\u257f]/;
 const SUBPROCESS_TIMEOUT_MS = 20_000;
+// Per-step PTY wait (#475). Every wait returns as soon as its condition holds, so only a stuck TUI pays it:
+// a loaded CI runner can keep the event loop busy for seconds while startup scans run.
+const PTY_STEP_TIMEOUT_S = 30;
+const PTY_SESSION_TIMEOUT_MS = 180_000;
 
 function buildMinimalPath() {
   const dirs = [path.dirname(process.execPath)];
@@ -233,7 +238,7 @@ test('smoke: CLI help, version, and invalid flag POSIX exit codes', () => {
     assert.equal(badThemeRes.status, 2, `hm status --theme nonexistent-theme-xyz should exit 2, got ${badThemeRes.status}`);
     assert.ok((badThemeRes.stderr || '').trim().length > 0, 'invalid --theme should write to stderr');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -368,7 +373,7 @@ test('smoke: CLI read-only JSON & plain subcommands across isolated sandbox', ()
     assert.ok(doctorReportRes.stdout.trim().length > 0, 'doctor --report should produce non-empty report');
     assert.ok(doctorReportRes.stdout.includes('#'), 'doctor --report should output Markdown headings');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -430,7 +435,7 @@ test('smoke: CLI shell completions & isolated config mutations', () => {
     assert.equal(restored.config.icons, 'auto');
     assert.equal(restored.config.reducedMotion, false);
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -440,6 +445,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     'node_bin, hm_bin = sys.argv[1], sys.argv[2]',
     'mode = os.environ.get("HM_PTY_MODE", "interactive")',
     'child_env = {k: v for k, v in os.environ.items() if k != "HM_PTY_MODE"}',
+    'step_s = float(sys.argv[3])',
     'master_fd, slave_fd = pty.openpty()',
     'proc = None',
     'buf = bytearray()',
@@ -472,8 +478,20 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    idx = buf.find(b"\\x1b[?1049h")',
     '    if idx == -1:',
     '        return False',
+    '    end = buf.find(b"\\x1b[?2026l", idx)',
+    '    if end == -1:',
+    '        return False',
     '    plain = strip_ansi(bytes(buf[idx:]))',
     '    return ("Installed" in plain) or ("Harness Manager" in plain)',
+    'def in_raw_mode():',
+    '    return not (termios.tcgetattr(slave_fd)[3] & (termios.ICANON | termios.ECHO))',
+    'def saw_since(start, text):',
+    '    return text in strip_ansi(bytes(buf[start:]))',
+    'def press_escape():',
+    '    start = len(buf)',
+    '    os.write(master_fd, b"\\x1b")',
+    '    drain(5.0, lambda: saw_since(start, "Installed"))',
+    '    drain(0.5)',
     'try:',
     '    fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))',
     '    initial_lflag = termios.tcgetattr(slave_fd)[3]',
@@ -488,7 +506,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '        start_new_session=True,',
     '        close_fds=True,',
     '    )',
-    '    drain(8.0, has_initial_frame)',
+    '    drain(step_s, lambda: has_initial_frame() and in_raw_mode())',
     '    rendered_initial = has_initial_frame()',
     '    if rendered_initial:',
     '        drain(0.2)',
@@ -499,36 +517,38 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    saw_preferences = False',
     '    saw_notices = False',
     '    if rendered_initial and proc.poll() is None:',
-    '        active_lflag = termios.tcgetattr(slave_fd)[3]',
-    '        raw_mode_entered = (not bool(active_lflag & termios.ICANON)) and (not bool(active_lflag & termios.ECHO))',
+    '        raw_mode_entered = in_raw_mode()',
     '        if mode == "interactive":',
     '            resize_start = len(buf)',
     '            fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 34, 120, 0, 0))',
-    '            try:',
-    '                os.kill(proc.pid, signal.SIGWINCH)',
-    '            except OSError:',
-    '                pass',
     '            def has_resized_frame():',
-    '                chunk = strip_ansi(bytes(buf[resize_start:]))',
-    '                if not chunk:',
-    '                    return False',
-    '                return max((len(line) for line in chunk.splitlines()), default=0) >= 115',
-    '            drain(3.0, has_resized_frame)',
+    '                chunk = bytes(buf[resize_start:])',
+    '                # Only a complete full redraw counts: diff repaints join rows into one long line.',
+    '                for part in chunk.split(b"\\x1b[2J")[1:]:',
+    '                    frame, closed, _ = part.partition(b"\\x1b[?2026l")',
+    '                    if closed and max((len(line) for line in strip_ansi(frame).splitlines()), default=0) >= 115:',
+    '                        return True',
+    '                return False',
+    '            resize_deadline = time.monotonic() + step_s',
+    '            while not has_resized_frame() and proc.poll() is None and time.monotonic() < resize_deadline:',
+    '                try:',
+    '                    os.kill(proc.pid, signal.SIGWINCH)',
+    '                except OSError:',
+    '                    pass',
+    '                drain(1.0, has_resized_frame)',
     '            rendered_after_resize = has_resized_frame()',
     '            alive_after_resize = proc.poll() is None',
     '            resized_rows, resized_cols = struct.unpack("HHHH", fcntl.ioctl(slave_fd, termios.TIOCGWINSZ, b"\\x00" * 8))[:2]',
     '            pref_start = len(buf)',
     '            os.write(master_fd, b"P")',
-    '            drain(3.0, lambda: "Preferences" in strip_ansi(bytes(buf[pref_start:])))',
-    '            saw_preferences = "Preferences" in strip_ansi(bytes(buf[pref_start:]))',
-    '            os.write(master_fd, b"\\x1b")',
-    '            drain(1.0)',
+    '            drain(step_s, lambda: saw_since(pref_start, "Preferences"))',
+    '            saw_preferences = saw_since(pref_start, "Preferences")',
+    '            press_escape()',
     '            notices_start = len(buf)',
     '            os.write(master_fd, b"N")',
-    '            drain(3.0, lambda: "Notices" in strip_ansi(bytes(buf[notices_start:])))',
-    '            saw_notices = "Notices" in strip_ansi(bytes(buf[notices_start:]))',
-    '            os.write(master_fd, b"\\x1b")',
-    '            drain(1.0)',
+    '            drain(step_s, lambda: saw_since(notices_start, "Notices"))',
+    '            saw_notices = saw_since(notices_start, "Notices")',
+    '            press_escape()',
     '            os.write(master_fd, b"q")',
     '        elif mode == "ctrl-c":',
     '            os.write(master_fd, b"\\x03")',
@@ -538,7 +558,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '            except OSError:',
     '                pass',
     '    timed_out = False',
-    '    exit_deadline = time.monotonic() + 5.0',
+    '    exit_deadline = time.monotonic() + step_s',
     '    while proc.poll() is None:',
     '        rem = exit_deadline - time.monotonic()',
     '        if rem <= 0:',
@@ -597,12 +617,12 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     HM_PTY_MODE: mode,
   };
 
-  const res = spawnSync(pyBin, ['-c', pyScript, process.execPath, HM_BIN], {
+  const res = spawnSync(pyBin, ['-c', pyScript, process.execPath, HM_BIN, String(PTY_STEP_TIMEOUT_S)], {
     cwd: sandbox.work,
     env,
     encoding: 'utf8',
     shell: false,
-    timeout: SUBPROCESS_TIMEOUT_MS + 10_000,
+    timeout: PTY_SESSION_TIMEOUT_MS,
   });
 
   assert.equal(res.error, undefined, `PTY helper (${mode}) spawn error: ${res.error?.message}`);
@@ -656,8 +676,8 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
   try {
     // 1. Interactive session: startup -> SIGWINCH resize (100x30 -> 120x34) -> Preferences -> Notices -> q exit
     const interactive = runPosixPtySession(pyBin, sandbox, 'interactive');
-    assert.equal(interactive.payload.timedOut, false, 'TUI did not exit within 5s timeout after sending q');
-    assert.equal(interactive.payload.renderedInitial, true, 'TUI did not emit alt-screen + initial frame within 8s');
+    assert.equal(interactive.payload.timedOut, false, 'TUI did not exit in time after sending q');
+    assert.equal(interactive.payload.renderedInitial, true, 'TUI did not emit alt-screen + initial frame in time');
     assert.equal(interactive.payload.exitCode, 0, `TUI exited with code ${interactive.payload.exitCode} instead of 0`);
     assert.equal(interactive.payload.aliveAfterResize, true, 'TUI must stay alive after TIOCSWINSZ + SIGWINCH resize');
     assert.equal(interactive.payload.renderedAfterResize, true, 'TUI must re-render after TIOCSWINSZ + SIGWINCH resize');
@@ -669,14 +689,14 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
 
     // 2. Ctrl+C (\x03) exit restores termios, alt-screen, cursor, mouse tracking, and OSC 9;4 progress
     const ctrlC = runPosixPtySession(pyBin, sandbox, 'ctrl-c');
-    assert.equal(ctrlC.payload.timedOut, false, 'TUI did not exit within 5s timeout after sending Ctrl+C (\\x03)');
+    assert.equal(ctrlC.payload.timedOut, false, 'TUI did not exit in time after sending Ctrl+C (\\x03)');
     assert.equal(ctrlC.payload.renderedInitial, true, 'Ctrl+C session did not render initial frame');
     assert.equal(ctrlC.payload.exitCode, 0, `TUI Ctrl+C exited with code ${ctrlC.payload.exitCode} instead of 0`);
     assertPtyCleanRestore(ctrlC.payload, ctrlC.ptyOutput, 'PTY Ctrl+C (\\x03) exit');
 
     // 3. SIGTERM signal exit restores termios, alt-screen, cursor, mouse tracking, and OSC 9;4 progress
     const sigterm = runPosixPtySession(pyBin, sandbox, 'sigterm');
-    assert.equal(sigterm.payload.timedOut, false, 'TUI did not exit within 5s timeout after SIGTERM');
+    assert.equal(sigterm.payload.timedOut, false, 'TUI did not exit in time after SIGTERM');
     assert.equal(sigterm.payload.renderedInitial, true, 'SIGTERM session did not render initial frame');
     const expectedSigtermCode = 128 + (os.constants.signals.SIGTERM || 15);
     assert.equal(
@@ -686,6 +706,6 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
     );
     assertPtyCleanRestore(sigterm.payload, sigterm.ptyOutput, 'PTY SIGTERM exit');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });

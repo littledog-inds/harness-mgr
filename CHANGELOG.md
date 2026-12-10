@@ -44,9 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
 - Doctor diff previews redact the symlink target path in the identical-file callout (#433).
+- Parallel `hm` processes no longer drop activity-log records under contention: the writer lock retries transient Windows `EPERM`/`EBUSY`/`EACCES` errors and waits up to 3 s for another writer (#475).
 - `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).
 
 ### Internal
+- Fixed CI flakes: test temp-dir cleanup retries Windows `EBUSY`, and the POSIX PTY smoke test waits for complete frames before it sends input (#475).
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).
 
 ## [2.10.0] - 2026-12-09

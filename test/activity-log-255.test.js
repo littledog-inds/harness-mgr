@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so nothing touches the developer's real directories.
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-255-'));
@@ -31,7 +32,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ROOT, { recursive: true, force: true });
+  rmTemp(ROOT);
 });
 
 const [activityLog, { stripAnsi, setIconMode }, { buildNoticesModal }, tuiActions, shared, { DEFAULT_CONFIG, normalizeConfig }] =
@@ -177,15 +178,16 @@ test('#255 concurrency: parallel writers at the rotation boundary lose no record
   // A live lock held by another writer: the append still lands (without rotating), the foreign lock survives,
   // and `clear` refuses rather than race an in-flight rotation.
   fs.writeFileSync(lockPath, 'other-process-token');
-  assert.equal(appendActivity({ action: 'clean', summary: 'while locked' }, opts).written, true);
+  const impatient = { ...opts, lockWaitMs: 50 };
+  assert.equal(appendActivity({ action: 'clean', summary: 'while locked' }, impatient).written, true);
   assert.equal(fs.readFileSync(lockPath, 'utf8'), 'other-process-token');
-  const busy = clearActivityLog({ configDir: dir });
+  const busy = clearActivityLog({ configDir: dir, lockWaitMs: 50 });
   assert.deepEqual([busy.ok, busy.removed, busy.code], [false, false, 'EBUSY']);
   assert.equal(readActivityLog({ configDir: dir }).entries.at(-1).summary, 'while locked');
   const full = makeConfigDir();
   for (let i = 0; i < ACTIVITY_LOG_MAX_ENTRIES; i++) appendActivity({ action: 'update', summary: `f${i}` }, { configDir: full, enabled: true });
   fs.writeFileSync(`${logFile(full)}.lock`, 'other-process-token');
-  appendActivity({ action: 'update', summary: 'unlocked overflow' }, { configDir: full, enabled: true });
+  appendActivity({ action: 'update', summary: 'unlocked overflow' }, { configDir: full, enabled: true, lockWaitMs: 50 });
   assert.equal(readActivityLog({ configDir: full }).entries.at(-1).summary, 'unlocked overflow');
   assert.equal(fs.readFileSync(logFile(full), 'utf8').trimEnd().split('\n').length, ACTIVITY_LOG_MAX_ENTRIES + 1, 'no rotation without the lock');
   fs.rmSync(`${logFile(full)}.lock`);
@@ -193,6 +195,44 @@ test('#255 concurrency: parallel writers at the rotation boundary lose no record
   assert.ok(fs.readFileSync(logFile(full), 'utf8').trimEnd().split('\n').length <= ACTIVITY_LOG_MAX_ENTRIES);
   fs.rmSync(lockPath);
   assert.equal(clearActivityLog({ configDir: dir }).removed, true);
+});
+
+function fillToCap(dir) {
+  for (let i = 0; i < ACTIVITY_LOG_MAX_ENTRIES; i++) appendActivity({ action: 'update', summary: `f${i}` }, { configDir: dir, enabled: true });
+}
+const lineCount = (dir) => fs.readFileSync(logFile(dir), 'utf8').trimEnd().split('\n').length;
+
+test('#475 lock: transient Windows EPERM/EBUSY/EACCES on the lock file is retried, not treated as fatal', (t) => {
+  const dir = makeConfigDir();
+  fillToCap(dir);
+  const realOpen = fs.openSync;
+  const codes = ['EPERM', 'EBUSY', 'EACCES'];
+  t.mock.method(fs, 'openSync', (file, ...rest) => {
+    if (String(file).endsWith('.lock') && codes.length) throw Object.assign(new Error('delete pending'), { code: codes.shift() });
+    return realOpen(file, ...rest);
+  });
+  assert.equal(appendActivity({ action: 'update', summary: 'contended' }, { configDir: dir, enabled: true, platform: 'win32' }).written, true);
+  assert.equal(codes.length, 0);
+  assert.ok(lineCount(dir) <= ACTIVITY_LOG_MAX_ENTRIES, 'the writer got the lock, so it rotated');
+});
+
+test('#475 lock: a writer waits out a live holder that is slower than a quarter second', async () => {
+  const dir = makeConfigDir();
+  fillToCap(dir);
+  const holder = `
+    const fs = require('node:fs');
+    const lock = process.argv[1];
+    fs.writeFileSync(lock, process.pid + '.slowholder', { flag: 'wx' });
+    process.stdout.write('held');
+    setTimeout(() => fs.unlinkSync(lock), 700);
+  `;
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', holder, `${logFile(dir)}.lock`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = new Promise((resolve) => child.on('exit', resolve));
+  await new Promise((resolve) => child.stdout.once('data', resolve));
+  assert.equal(appendActivity({ action: 'update', summary: 'patient' }, { configDir: dir, enabled: true }).written, true);
+  await exited;
+  assert.ok(lineCount(dir) <= ACTIVITY_LOG_MAX_ENTRIES, 'the writer got the lock, so it rotated');
 });
 
 test('#255 schema: rejects unknown actions and normalizes source, outcome, and target fields', () => {
