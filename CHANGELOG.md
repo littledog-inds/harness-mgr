@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Welcome and What's New card keeps its action hints, intro, and title whole at `60x18` and keeps the hint row on shorter viewports (#437).
 
 ### Fixed
+- Symlinks into OS package paths (`/usr/local/bin/bat` to `/usr/bin/batcat`) report the owning package manager, and utility Actions offer `Install standalone copy` only for harness-bundled utilities and only when the installer is present (#458).
 - Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
 - Doctor diff previews redact the symlink target path in the identical-file callout (#433).
 - Parallel `hm` processes are much less likely to drop activity-log records under contention: the writer lock retries transient Windows `EPERM`/`EBUSY`/`EACCES` errors and waits up to 3 s for another writer (#475).

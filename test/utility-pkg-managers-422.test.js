@@ -422,13 +422,11 @@ test('#422 Actions modal: [1] is Copy update command; cargo install is omitted w
   assert.equal(notices.at(-1).level, 'ok');
 });
 
-test('#422 Actions modal: with cargo installed, standalone copy is secondary to the OS-manager command', () => {
+test('#458 Actions modal: with cargo installed, an OS-managed utility still gets no shadowed standalone copy', () => {
   const { actions } = openUtilityMenu({ ...APT_RIPGREP }, { installerAvailable: true });
   const labels = actions.map((a) => a.label);
   assert.equal(labels[0], 'Copy update command', JSON.stringify(labels));
-  const standaloneIdx = labels.indexOf('Install standalone copy');
-  assert.ok(standaloneIdx >= 1, JSON.stringify(labels));
-  assert.match(actions[standaloneIdx].hint, /^cargo install ripgrep/);
+  assert.ok(!labels.includes('Install standalone copy'), JSON.stringify(labels));
 });
 
 test('#422 Actions modal: every OS-managed source keeps guidance first and gates the standalone installer', () => {
