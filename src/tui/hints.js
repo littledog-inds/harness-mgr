@@ -20,16 +20,15 @@ export function fitActionHints(hints, width) {
       .map((h) => `${theme.keyCap(h.key)} ${(h.style || theme.text)((useShort && h.short) || h.label)}`)
       .join(gap);
   const list = [...hints];
-  for (const [gap, useShort] of [['  ', false], [' ', false], [' ', true]]) {
-    const line = render(list, gap, useShort);
-    if (visibleLength(line) <= width) return line;
-  }
-  while (list.length > 1) {
+  const steps = [['  ', false], [' ', false], [' ', true]];
+  for (;;) {
+    for (const [gap, useShort] of steps) {
+      const line = render(list, gap, useShort);
+      if (visibleLength(line) <= width) return line;
+    }
+    if (list.length <= 1) return truncateVisible(render(list, ' ', true), width);
     list.splice(list.length - 2, 1);
-    const line = render(list, ' ', true);
-    if (visibleLength(line) <= width) return line;
   }
-  return truncateVisible(render(list, ' ', true), width);
 }
 
 /**
@@ -64,7 +63,12 @@ export function truncatePathMiddle(value, width) {
   const base = parts.pop() || '';
   if (!parts.length || !base) return truncateVisible(value, width);
   const dots = isAsciiMode() || getIconMode() === 'ascii' ? '...' : '…';
-  const head = parts.shift();
+  let head = parts.shift();
+  // UNC paths split into two leading empty segments; keep the `\\server` marker.
+  if (!head && parts[0] === '') {
+    parts.shift();
+    head = `${sep}${sep}${parts.shift() || ''}`;
+  }
   let prefix = `${head}${sep}${dots}${sep}`;
   if (visibleLength(prefix + base) > width) prefix = `${dots}${sep}`;
   if (visibleLength(prefix + base) > width) return truncateVisible(base, width);

@@ -87,6 +87,7 @@ test('truncatePathMiddle handles both separators, fits the width, and respects A
   assert.equal(truncatePathMiddle('/a/b', 20), '/a/b');
   assert.equal(truncatePathMiddle('~\\.local\\share\\tools\\bin\\claude.exe', 20), '~\\…\\bin\\claude.exe');
   assert.equal(truncatePathMiddle('/usr/local/lib/node/bin/claude', 14), '/…/bin/claude');
+  assert.equal(truncatePathMiddle('\\\\server\\share\\a\\long\\dir\\tool.exe', 24), '\\\\server\\…\\dir\\tool.exe');
   for (let w = 1; w < 40; w++) {
     assert.ok(visibleLength(truncatePathMiddle('/usr/local/lib/node/bin/claude', w)) <= w, `width ${w}`);
   }
@@ -111,6 +112,9 @@ test('fitActionHints tightens, shortens, then drops secondaries but keeps the pr
     assert.match(line, /Enter\W+actions$/, `width ${w}: ${line}`);
   }
   assert.match(stripAnsi(fitActionHints(hints, 60)), /preview.*open.*actions/);
+  // Dropping a hint frees room, so full labels come back.
+  const long = [hints[0], { key: 'o', label: 'open in external editor' }, hints[2]];
+  assert.match(stripAnsi(fitActionHints(long, 36)), /preview.*Enter\W+actions$/);
 });
 
 test('packSegments never splits a segment (#508)', () => {

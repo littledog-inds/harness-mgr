@@ -2082,16 +2082,16 @@ function buildConfirmResetView(sm, dims) {
   });
 }
 
-/**
- * Pure renderer for the categorized [,] Preferences modal across all 5 modes.
- * Strictly bounded to totalW x totalH, NO_COLOR-safe, and ASCII-safe.
- */
 /** Left category rail width. Wide modals (#508) fit the longest label plus its modified dot. */
 export function settingsCategoryWidth(innerW) {
   if (innerW >= 80) return 28;
   return Math.min(24, Math.max(20, Math.floor(innerW * 0.27)));
 }
 
+/**
+ * Pure renderer for the categorized [,] Preferences modal across all 5 modes.
+ * Strictly bounded to totalW x totalH, NO_COLOR-safe, and ASCII-safe.
+ */
 export function buildSettingsModal(sm, totalW, totalH, currentThemeName) {
   const state = sm || createSettingsModalState(DEFAULT_CONFIG, []);
   const isMain = !state.mode || state.mode === 'main';
