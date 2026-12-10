@@ -326,6 +326,10 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} [truncated]
  * @property {string} [installedVersion]
  * @property {string} [lockSource]
+ * @property {string} [commit] Full commit SHA from a skill lockfile.
+ * @property {string} [skillFolderHash]
+ * @property {string} [sourceType]
+ * @property {string} [updatedAt]
  */
 
 /**
@@ -353,6 +357,10 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} versionMismatch
  * @property {string[]} copyVersions
  * @property {boolean} [truncated]
+ * @property {string} [commit] Full commit SHA from a skill lockfile.
+ * @property {string} [skillFolderHash]
+ * @property {string} [sourceType]
+ * @property {string} [updatedAt]
  */
 
 /**

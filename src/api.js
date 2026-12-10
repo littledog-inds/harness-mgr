@@ -44,6 +44,7 @@ const INTERNAL_MODULE_URLS = Object.freeze({
   doctorFixers: new URL('./doctor-fixers.js', import.meta.url),
   doctorWorker: new URL('./doctor-worker.js', import.meta.url),
   ecosystem: new URL('./ecosystem.js', import.meta.url),
+  skills: new URL('./ecosystem/skills.js', import.meta.url),
   liveProbes: new URL('./live-probes.js', import.meta.url),
   net: new URL('./net.js', import.meta.url),
   processes: new URL('./processes.js', import.meta.url),
@@ -836,6 +837,7 @@ function projectDoctorDiagnostics(diagnostics, getItemFixTier) {
  *   artifacts: Array<Record<string, any>>,
  *   desktopApps: import('./types.js').DesktopApp[],
  *   utilities: Array<Record<string, any>>,
+ *   skills: Array<{ name: string, installedVersion: string | null, source: string | null, commit?: string, sourceType?: string, updatedAt?: string }>,
  *   ecosystemSummary: { mcps: number, skills: number, lsps: number, hooks: number },
  * }>>}
  */
@@ -849,6 +851,7 @@ export async function scanStatus(opts = {}) {
       { scanEcosystemAsync },
       { checkLatestVersions },
       netMod,
+      { toSkillStatusRecord },
     ] = await Promise.all([
       loadInternalModule('config'),
       loadInternalModule('scanner'),
@@ -857,6 +860,7 @@ export async function scanStatus(opts = {}) {
       loadInternalModule('ecosystem'),
       loadInternalModule('versions'),
       loadInternalModule('net'),
+      loadInternalModule('skills'),
     ]);
     assertNotAborted(signal);
 
@@ -989,6 +993,7 @@ export async function scanStatus(opts = {}) {
       artifacts: cloneSnapshot(artifacts),
       desktopApps: cloneSnapshot(desktopInfo?.installed || []),
       utilities: cloneSnapshot(utilities),
+      skills: (ecosystem.skills || []).map(toSkillStatusRecord),
       ecosystemSummary: {
         mcps: ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0,
         skills: ecosystem.skills?.length || 0,

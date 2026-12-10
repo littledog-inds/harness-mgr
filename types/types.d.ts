@@ -295,6 +295,13 @@ export type SkillCopyRecord = {
     truncated?: boolean;
     installedVersion?: string;
     lockSource?: string;
+    /**
+     * Full commit SHA from a skill lockfile.
+     */
+    commit?: string;
+    skillFolderHash?: string;
+    sourceType?: string;
+    updatedAt?: string;
 };
 export type SkillRecord = {
     id: string;
@@ -319,6 +326,13 @@ export type SkillRecord = {
     versionMismatch: boolean;
     copyVersions: string[];
     truncated?: boolean;
+    /**
+     * Full commit SHA from a skill lockfile.
+     */
+    commit?: string;
+    skillFolderHash?: string;
+    sourceType?: string;
+    updatedAt?: string;
 };
 export type LspRecord = {
     id: string;
@@ -965,6 +979,10 @@ export type CliJsonValidationResult = {
  * @property {boolean} [truncated]
  * @property {string} [installedVersion]
  * @property {string} [lockSource]
+ * @property {string} [commit] Full commit SHA from a skill lockfile.
+ * @property {string} [skillFolderHash]
+ * @property {string} [sourceType]
+ * @property {string} [updatedAt]
  */
 /**
  * Discovered agent skill with deduplication, override, and provenance metadata.
@@ -991,6 +1009,10 @@ export type CliJsonValidationResult = {
  * @property {boolean} versionMismatch
  * @property {string[]} copyVersions
  * @property {boolean} [truncated]
+ * @property {string} [commit] Full commit SHA from a skill lockfile.
+ * @property {string} [skillFolderHash]
+ * @property {string} [sourceType]
+ * @property {string} [updatedAt]
  */
 /**
  * Discovered Language Server Protocol (LSP) binary or harness configuration entry.
