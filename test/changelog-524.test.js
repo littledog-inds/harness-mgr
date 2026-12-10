@@ -58,7 +58,7 @@ test('#524: transient release-note failures are never written to version-cache.j
     const recovered = await fetchReleaseNotes(harness, {
       ...cacheOpts,
       fetchJson: async (url) => {
-        if (url.includes('api.github.com')) {
+        if (new URL(url).hostname === 'api.github.com') {
           return {
             tag_name: 'v0.176.0',
             published_at: '2026-12-10T10:00:00Z',
@@ -129,7 +129,7 @@ test('#524: Claude Code release notes fall back cleanly to raw GitHub CHANGELOG.
     assert.equal(notes.publishedAt, '2026-12-09');
     assert.equal(notes.url, 'https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md');
     assert.match(notes.body, /Improved sandbox reliability/);
-    assert.equal(seenUrls.some((u) => u.includes('registry.npmjs.org')), false, 'should not need slow npm packument once CHANGELOG.md succeeds');
+    assert.equal(seenUrls.some((u) => new URL(u).hostname === 'registry.npmjs.org'), false, 'should not need slow npm packument once CHANGELOG.md succeeds');
   } finally {
     rmTemp(tempRoot);
   }
