@@ -11,7 +11,65 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `0` | Success |
 | `1` | Runtime error, command failure, target not found, or CI audit findings meeting failure threshold (`hm doctor --ci` / `hm doctor --project --ci` exits `1` on errors or on warnings with `--strict`; plain `hm doctor --json` exits `0` when the scan succeeds) |
 | `2` | Invalid arguments, unknown flag, or missing `--yes` in non-interactive / `--no-input` mode |
+| `129` | Hung up by `SIGHUP` (terminal closed or `kill -HUP`; macOS, Linux, and WSL) |
 | `130` | Interrupted by `SIGINT` (`Ctrl+C`) |
+| `143` | Terminated by `SIGTERM` |
+
+The first `SIGINT`, `SIGTERM`, or `SIGHUP` cancels the running command so it can clean up. A second signal exits at once.
+
+### Error codes
+
+A failed command prints `Error: <message>`, an optional `Usage:` block and `Try:` hint, then a `Code:` line. The code is the same stable identifier that `--json` returns in the `"code"` field, so scripts can branch on it and bug reports can cite it.
+
+```console
+$ hm status bogus --plain
+Error: Unexpected argument "bogus": `hm status` takes no positional arguments.
+
+Usage:
+  hm status [--fresh] [--desktop|--no-desktop] [--plain|--json]
+
+Try: Run 'hm status --help' for details.
+Code: UNEXPECTED_ARG
+```
+
+Usage errors (exit `2`):
+
+| Code | Meaning |
+|---|---|
+| `UNKNOWN_COMMAND` | The subcommand does not exist (the message suggests the closest match) |
+| `UNKNOWN_OPTION` | The flag does not exist or the subcommand does not accept it |
+| `UNEXPECTED_ARG` | A positional argument was passed to a command that takes none (`status`, `check`, `refresh`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `bug-report`, `version`) |
+| `UNKNOWN_ARG` | `hm remote` got a subcommand it does not know |
+| `MISSING_ARG` | A required argument or subcommand is missing |
+| `INVALID_ARG` / `INVALID_ARGUMENT` | An argument has a value the command does not accept |
+| `INVALID_OPTION` | A flag has an invalid value, such as `--limit nope` |
+| `CONFLICTING_OPTIONS` | Two flags cannot be combined |
+| `ROOT_UPDATE_WITH_COMMAND` | Root `--update` was combined with a subcommand |
+| `CONFIRMATION_REQUIRED` | The action needs an interactive confirmation that `--no-input` or a non-TTY stream rules out |
+| `INTERACTION_DISABLED` | The command needs an interactive terminal and input is disabled |
+
+Runtime errors (exit `1`):
+
+| Code | Meaning |
+|---|---|
+| `NOT_FOUND` | The id matches no known item |
+| `NOT_INSTALLED` / `HARNESS_NOT_INSTALLED` | The target is known and is not installed on this machine |
+| `AMBIGUOUS_ID` / `AMBIGUOUS_SKILL` | The id or query matches more than one item |
+| `UNSUPPORTED_PLATFORM` | The item is not available for this platform |
+| `MISSING_PREREQUISITE` / `PREREQUISITE_INSTALL_FAILED` | A required tool is absent or could not be installed |
+| `NO_REPAIR_ACTION` / `NO_DUPLICATES` / `NOTHING_TO_DIFF` | The command had nothing it could act on |
+| `LAUNCH_FAILED` | `hm launch` could not start the agent |
+| `SELF_UPDATE_CHECK_FAILED` / `REGISTRY_UPDATE_FAILED` | An update check or registry refresh failed |
+| `DRIFT_CONFLICT` / `AMBIGUOUS_PULL` / `PULL_FAILED` | `hm rules sync` or `hm mcp sync` stopped on local drift (see `--on-drift`) |
+| `SOURCE_NOT_FOUND` / `SOURCE_READ_ERROR` / `INVALID_SOURCE` | The sync source is missing, unreadable, or invalid |
+| `UNSAFE_PATH` / `UNSAFE_DEDUPE` | `hm` refused to act on a path or duplicate it could not prove safe |
+| `CONFIG_WRITE_FAILED` / `CACHE_WRITE_FAILED` / `BASELINE_SAVE_FAILED` | A config, cache, or sync baseline file could not be written |
+| `CORRUPT_STORE` | The backup store has unreadable snapshots |
+| `GH_UNAVAILABLE` / `GH_INSTALL_FAILED` / `GH_SUBMIT_FAILED` | `hm bug-report --gh` could not use the GitHub CLI |
+| `DISTRO_NOT_FOUND` | `hm wsl --stop <distro>` named a distro that does not exist |
+| `PAGER_FAILED` | The configured pager failed |
+
+Less common codes appear only in the commands that raise them; the `Code:` line always shows the exact value.
 
 ## Global options
 
@@ -165,7 +223,7 @@ Register it in any MCP client that takes a command, for example in `.mcp.json`:
 | `hm config purge [-y\|--yes]` | | Remove `hm` config and cache files cleanly (takes a best-effort pre-purge backup) |
 | `hm backup <create\|list\|show\|diff\|restore\|export\|delete\|prune>` | `backups` | Manage local content-addressable snapshots (`--json`; `-n`/`--dry-run` on `restore`; `-y`/`--yes` on `restore` and `delete`) |
 | `hm log [--limit <N\|all>] [--action <type>] [--json] [--clear [-y\|--yes]]` | `activity` | Show the persistent secret-redacted activity log of past mutations (newest first, 20 by default), filter by action type, or delete it with `--clear` (`activityLogEnabled` / `hm config activity-log <on\|off>` controls recording) |
-| `hm completion <pwsh\|bash\|zsh>` | | Print opt-in shell completion script for PowerShell, Bash, or Zsh |
+| `hm completion <pwsh\|bash\|zsh\|fish>` | | Print opt-in shell completion script for PowerShell (`powershell` is an alias for `pwsh`), Bash, Zsh, or Fish |
 
 ### Installing shell completions
 
@@ -186,6 +244,11 @@ Zsh (add to `~/.zshrc`, after `compinit`):
 ```zsh
 autoload -Uz compinit && compinit
 eval "$(hm completion zsh)"
+```
+Fish (add to `~/.config/fish/config.fish`, or save the output as `~/.config/fish/completions/hm.fish`):
+
+```sh
+hm completion fish | source
 ```
 
 ## Support tiers

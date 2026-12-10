@@ -2525,7 +2525,7 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
     assert.equal(compHelp.status, 0);
     assert.match(compHelp.stdout, /hm completion/i);
     assert.match(compHelp.stdout, /Usage:/i);
-    assert.match(compHelp.stdout, /hm completion <pwsh\|bash\|zsh>/i);
+    assert.match(compHelp.stdout, /hm completion <pwsh\|bash\|zsh\|fish>/i);
 
     // 3. Non-TTY stdout automatically omits ANSI escape codes; --no-color overrides FORCE_COLOR=1
     const nonTty = runIsolatedHm(['registry', 'status'], sb.isoEnv);
@@ -2541,7 +2541,7 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
     assert.equal(noColorOverride.status, 0);
     assert.equal(/\x1b\[/.test(noColorOverride.stdout), false, '--no-color must suppress ANSI even with FORCE_COLOR=1');
 
-    // 4. Shell completions: pwsh, bash, zsh exit 0 with scripts; unsupported fish exits 2
+    // 4. Shell completions: pwsh, bash, zsh, fish exit 0 with scripts; unsupported tcsh exits 2
     const pwshComp = runIsolatedHm(['completion', 'pwsh'], sb.isoEnv);
     assert.equal(pwshComp.status, 0);
     assert.ok(pwshComp.stdout.trim().length > 0);
@@ -2558,8 +2558,12 @@ test('cli: POSIX exit codes, scoped help, non-TTY/--no-color ANSI suppression, c
     assert.ok(zshComp.stdout.includes('#compdef hm'));
 
     const fishComp = runIsolatedHm(['completion', 'fish'], sb.isoEnv);
-    assert.equal(fishComp.status, 2);
-    assert.match(fishComp.stderr, /Unsupported shell/i);
+    assert.equal(fishComp.status, 0);
+    assert.ok(fishComp.stdout.includes('complete -c hm'));
+
+    const badComp = runIsolatedHm(['completion', 'tcsh'], sb.isoEnv);
+    assert.equal(badComp.status, 2);
+    assert.match(badComp.stderr, /Unsupported shell/i);
 
     // 5. `hm registry status --json` returns valid JSON with expected fields & expanded utility catalog
     const regStatusRes = runIsolatedHm(['registry', 'status', '--json'], sb.isoEnv);

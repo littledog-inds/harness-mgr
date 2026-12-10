@@ -309,6 +309,10 @@ function resolveLspProbeInvocation(activePath, { env = process.env, versionArgs 
   return { runCmd, runArgs, windowsVerbatimArguments };
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs a detected language server binary with a version flag and a timeout.
+ */
 function probeLspBinaryVersionSync(
   activePath,
   {
@@ -335,6 +339,10 @@ function probeLspBinaryVersionSync(
   return extractLspSemver(combined);
 }
 
+/**
+ * @feature subprocess
+ * @boundary Asynchronously runs a detected language server binary with a version flag and a timeout.
+ */
 async function probeLspBinaryVersionAsync(
   activePath,
   {

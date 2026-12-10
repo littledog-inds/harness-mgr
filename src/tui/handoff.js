@@ -1089,6 +1089,10 @@ export function resolveTrustedPosixPython3(opts = {}) {
   return null;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs ps with shell: false to check foreground terminal ownership.
+ */
 export function isPosixForegroundTty(opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32' || opts.isTTY === false || opts.isProcessStdin === false) return true;
@@ -1139,6 +1143,10 @@ export function isPosixForegroundTty(opts = {}) {
   return !failClosed;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs stty with shell: false to capture terminal settings.
+ */
 export function capturePosixTermios(opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32') return null;
@@ -1160,6 +1168,10 @@ export function capturePosixTermios(opts = {}) {
   return '';
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs stty with shell: false to restore terminal settings.
+ */
 export function restorePosixTermios(savedMode, opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32' || opts.isTTY === false || savedMode === null || savedMode === undefined) return false;
@@ -1179,6 +1191,10 @@ export function restorePosixTermios(savedMode, opts = {}) {
   }
 }
 
+/**
+ * @feature subprocess
+ * @boundary Reads the process table, running ps with shell: false when needed.
+ */
 export function readPosixProcessTable(opts = {}) {
   const platform = opts.platform || process.platform;
   const fsOps = opts.fs || fs;
@@ -1422,6 +1438,10 @@ function parseWindowsJobStatusFile(statusFile) {
  *   to the Job Object inside CreateProcessW (closing spawn-to-assign races, cancellation micro-windows,
  *   and PID-reuse risks), and falls back cleanly to direct `spawn` + `killProcessTree` only if Job
  *   Object / attribute-list setup or job-attributed process creation fails before any child executes.
+ * @feature subprocess
+ * @boundary Spawns and supervises an interactive troubleshooting agent with shell: false.
+ * @feature config-writes
+ * @boundary Creates and removes a temporary status file for the supervised handoff.
  */
 export function startInteractiveHandoff(agent, args = [], opts = {}) {
   const platform = opts.platform || process.platform;

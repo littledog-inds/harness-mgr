@@ -265,6 +265,7 @@ export const COMMAND_SPECS = [
     summary: 'Show installed harnesses, versions, and update status',
     usage: 'hm status [--fresh] [--desktop|--no-desktop] [--plain|--json]',
     allowedFlags: ['--fresh', '--desktop', '--no-desktop', '--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm status', 'hm status --fresh', 'hm status --plain', 'hm status --json'],
   },
   {
@@ -274,6 +275,7 @@ export const COMMAND_SPECS = [
     summary: 'Force an online version check for all installed harnesses',
     usage: 'hm check [--desktop|--no-desktop] [--plain|--json]',
     allowedFlags: ['--fresh', '--desktop', '--no-desktop', '--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm check', 'hm check --plain', 'hm check --json'],
   },
   {
@@ -344,6 +346,7 @@ export const COMMAND_SPECS = [
     summary: 'Remove leftover .old backup binaries and .broken-* directories',
     usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y]',
     allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y'],
+    maxPositionals: 0,
     examples: ['hm clean --dry-run', 'hm clean', 'hm clean --purge --yes', 'hm clean --all --yes'],
   },
   {
@@ -372,6 +375,7 @@ export const COMMAND_SPECS = [
     summary: 'Detect companion AI desktop apps and linked CLIs',
     usage: 'hm desktop [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm desktop', 'hm desktop --plain', 'hm desktop --json'],
   },
   {
@@ -381,6 +385,7 @@ export const COMMAND_SPECS = [
     summary: 'Show live running AI harnesses, desktop apps, live mux agent panes, and WSL2 RAM usage',
     usage: 'hm ps [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm ps', 'hm ps --plain', 'hm ps --json'],
   },
   {
@@ -404,6 +409,7 @@ export const COMMAND_SPECS = [
     summary: 'Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hooks',
     usage: 'hm ecosystem [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm ecosystem', 'hm ecosystem --plain', 'hm ecosystem --json'],
   },
   {
@@ -431,6 +437,7 @@ export const COMMAND_SPECS = [
     summary: 'Start a secret-redacted local stdio MCP server (JSON-RPC 2.0); read-only unless --allow-write is passed',
     usage: 'hm mcp-server [--allow-write]',
     allowedFlags: ['--allow-write'],
+    maxPositionals: 0,
     examples: ['hm mcp-server', 'hm mcp-server --allow-write'],
   },
   {
@@ -449,6 +456,7 @@ export const COMMAND_SPECS = [
     summary: 'List installed and harness-configured Language Servers (LSPs)',
     usage: 'hm lsp [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm lsp', 'hm lsp --plain', 'hm lsp --json'],
   },
   {
@@ -478,6 +486,7 @@ export const COMMAND_SPECS = [
     summary: 'List detected harness hooks, plugins, custom commands, and agent configs',
     usage: 'hm hooks [--plain|--json]',
     allowedFlags: ['--plain', '--json'],
+    maxPositionals: 0,
     examples: ['hm hooks', 'hm hooks --plain', 'hm hooks --json'],
   },
   {
@@ -592,6 +601,7 @@ export const COMMAND_SPECS = [
     summary: 'Check for hm updates and self-update safely via git, release installer, or global npm',
     usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
+    maxPositionals: 0,
     examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json', 'hm --update --check'],
   },
   {
@@ -617,6 +627,7 @@ export const COMMAND_SPECS = [
     summary: 'Generate a strictly redacted diagnostic bundle and pre-filled GitHub bug report (read-only by default)',
     usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--open|--gh [--yes|-y]] [--save <path>] [--cwd <dir>] [--json]',
     allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--open', '--gh', '--yes', '-y', '--save', '--cwd', '--json'],
+    maxPositionals: 0,
     examples: [
       'hm bug-report',
       'hm bug-report --title "Claude detection mismatch" --open',
@@ -654,11 +665,11 @@ export const COMMAND_SPECS = [
     name: 'completion',
     aliases: [],
     group: 'Config & Tools',
-    summary: 'Generate opt-in shell completion scripts for pwsh, bash, or zsh',
-    usage: 'hm completion <pwsh|bash|zsh>',
+    summary: 'Generate opt-in shell completion scripts for pwsh (alias: powershell), bash, zsh, or fish',
+    usage: 'hm completion <pwsh|bash|zsh|fish>',
     allowedFlags: [],
-    subactions: ['pwsh', 'bash', 'zsh'],
-    examples: ['hm completion pwsh', 'hm completion bash', 'hm completion zsh'],
+    subactions: ['pwsh', 'bash', 'zsh', 'fish'],
+    examples: ['hm completion pwsh', 'hm completion bash', 'hm completion zsh', 'hm completion fish'],
   },
   {
     name: 'help',
@@ -676,6 +687,7 @@ export const COMMAND_SPECS = [
     summary: 'Show installed hm version',
     usage: 'hm version',
     allowedFlags: [],
+    maxPositionals: 0,
     examples: ['hm version', 'hm --version'],
   },
 ];
@@ -1547,9 +1559,11 @@ export function raceWithAbort(promise, signal) {
 }
 
 /**
- * Install uniform SIGINT/SIGTERM cancellation handlers for signal-aware non-TUI CLI commands.
- * 1st SIGINT (exit 130) or SIGTERM (exit 143) prints a concise stderr notice and aborts `controller`.
- * Any subsequent SIGINT/SIGTERM while cancellation is already in progress skips remaining cleanup,
+ * Install uniform SIGINT/SIGTERM/SIGHUP cancellation handlers for signal-aware non-TUI CLI commands.
+ * 1st SIGINT (exit 130), SIGTERM (exit 143), or SIGHUP (exit 129, POSIX only) prints a concise stderr
+ * notice and aborts `controller`. SIGHUP is not trapped on Windows, where Node raises it for a closed
+ * console window and the OS ends the process regardless.
+ * Any subsequent SIGINT/SIGTERM/SIGHUP while cancellation is already in progress skips remaining cleanup,
  * invokes registered force-exit hooks (e.g. SIGKILLing active streaming process groups), and exits immediately
  * unless a protected atomic swap is active (in which case force-exit is deferred until the swap finishes).
  *
@@ -1560,6 +1574,7 @@ export function raceWithAbort(promise, signal) {
  *   exitFn?: (code: number) => unknown,
  *   onForceExit?: () => unknown,
  *   runGlobalHooks?: boolean,
+ *   platform?: string,
  * }} [opts]
  * @returns {{
  *   getCancelExitCode: () => number | null,
@@ -1618,16 +1633,25 @@ export function installCliSignalHandlers(controller, opts = {}) {
     } catch {}
     if (!controller.signal.aborted) {
       controller.abort(
-        createAbortError(sigName === 'SIGINT' ? 'Interrupted by SIGINT' : 'Terminated by SIGTERM')
+        createAbortError(
+          sigName === 'SIGINT'
+            ? 'Interrupted by SIGINT'
+            : sigName === 'SIGHUP'
+              ? 'Hung up by SIGHUP'
+              : 'Terminated by SIGTERM'
+        )
       );
     }
   };
 
   const onSigint = () => handleSignal('SIGINT', 130);
   const onSigterm = () => handleSignal('SIGTERM', 143);
+  const onSighup = () => handleSignal('SIGHUP', 129);
+  const trapSighup = (opts.platform || process.platform) !== 'win32';
 
   signalTarget.on('SIGINT', onSigint);
   signalTarget.on('SIGTERM', onSigterm);
+  if (trapSighup) signalTarget.on('SIGHUP', onSighup);
 
   const detach = (ev, fn) => {
     if (typeof signalTarget.off === 'function') {
@@ -1643,6 +1667,7 @@ export function installCliSignalHandlers(controller, opts = {}) {
     cleanup: () => {
       detach('SIGINT', onSigint);
       detach('SIGTERM', onSigterm);
+      if (trapSighup) detach('SIGHUP', onSighup);
     },
   };
 }
@@ -2151,6 +2176,10 @@ export function formatCliError(err, { jsonMode = false, color = isStderrColorEna
       lines.push('');
     }
     lines.push(styleDim(`Try: ${safeHint}`));
+  }
+  // The stable code that `--json` reports as "code", so scripts and bug reports can cite one identifier.
+  if (safeCode) {
+    lines.push(styleDim(`Code: ${safeCode}`));
   }
   return lines.join('\n');
 }
@@ -2713,6 +2742,10 @@ function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
   return false;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows.
+ */
 function killWindowsProcessTree(pid, env) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   const sysRoot = env?.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
@@ -2749,6 +2782,8 @@ function killWindowsProcessTree(pid, env) {
  *   killTreeFn?: ((pid: number, env: Record<string, string | undefined>) => unknown) | null,
  * }} [opts]
  * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
+ * @feature subprocess
+ * @boundary Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it.
  */
 export async function writePagedOutput(text, ctx = null, opts = {}) {
   // Fold before measuring rows or piping to a pager child: its stdin bypasses the stdout filter (#331).
@@ -3199,7 +3234,7 @@ export function createUnknownCommandError(rawCmd) {
   });
 }
 
-export function validateFlagsForSpec(spec, flags) {
+export function validateFlagsForSpec(spec, flags, positional = null) {
   const allowed = spec ? new Set([...GLOBAL_FLAGS, ...spec.allowedFlags]) : ROOT_ALLOWED_FLAGS;
   for (const f of flags) {
     if (!allowed.has(f)) {
@@ -3226,7 +3261,32 @@ export function validateFlagsForSpec(spec, flags) {
       });
     }
   }
+  if (positional) validatePositionalsForSpec(spec, positional);
   return true;
+}
+
+/**
+ * Reject stray positional arguments for commands whose spec declares `maxPositionals` (exit 2).
+ * Specs without the field keep validating their own positionals.
+ *
+ * @param {import('../types.js').CliCommandSpec | null | undefined} spec
+ * @param {string[]} positional
+ * @returns {true}
+ */
+export function validatePositionalsForSpec(spec, positional) {
+  const max = spec?.maxPositionals;
+  const args = Array.isArray(positional) ? positional : [];
+  if (!Number.isInteger(max) || args.length <= max) return true;
+  const stray = cleanSingleLine(args[max]);
+  const extraCount = args.length - max - 1;
+  const more = extraCount > 0 ? ` (and ${extraCount} more)` : '';
+  const takes = max === 0 ? 'takes no positional arguments' : `takes at most ${max} positional argument${max === 1 ? '' : 's'}`;
+  throw new CliError(`Unexpected argument "${stray}"${more}: \`hm ${spec.name}\` ${takes}.`, {
+    exitCode: 2,
+    code: 'UNEXPECTED_ARG',
+    usage: spec.usage,
+    hint: `Run 'hm ${spec.name} --help' for details.`,
+  });
 }
 
 function formatHelpOptions(flags, describe = (flag) => FLAG_DESCRIPTIONS[flag] || '') {
@@ -3292,7 +3352,7 @@ const HELP_COMMAND_SIGNATURES = {
   log: 'hm log [--limit <N|all>] [--clear]',
   'bug-report': 'hm bug-report [--open|--gh|--save <path>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
-  completion: 'hm completion <pwsh|bash|zsh>',
+  completion: 'hm completion <pwsh|bash|zsh|fish>',
   help: 'hm help [subcommand]',
   version: 'hm version',
 };

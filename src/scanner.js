@@ -378,6 +378,8 @@ export function resolveInstallAction(harness, opts = {}) {
 /**
  * Run a short probe command with timeout and capture stdout + stderr.
  * Kills the entire process tree on timeout so lingering child processes cannot hang the CLI.
+ * @feature subprocess
+ * @boundary Runs a short probe command through captureSubprocess with a timeout and process-tree teardown.
  */
 export function execCapture(cmd, args = [], opts = {}) {
   return captureSubprocess(cmd, args, opts);

@@ -415,7 +415,7 @@ test('cli-matrix: POSIX exit code 2 on invalid flags, unknown commands, and bad 
     const invalidCases = [
       ['config', 'view', 'badval'],
       ['discover', '--limit', 'nope'],
-      ['completion', 'fish'],
+      ['completion', 'tcsh'],
       ['completion'],
       ['unknown-cmd-xyz'],
       ['status', '--unknown-flag-xyz'],

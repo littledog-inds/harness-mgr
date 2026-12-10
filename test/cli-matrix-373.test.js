@@ -863,6 +863,7 @@ test('cli-matrix-373 review P2#9: parity mode reports every failed or empty help
       captures.map((f) => f.id).sort(),
       [
         'parity:live-capture:completion-bash',
+        'parity:live-capture:completion-fish',
         'parity:live-capture:completion-pwsh',
         'parity:live-capture:completion-zsh',
         'parity:live-capture:help-backup',

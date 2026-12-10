@@ -287,6 +287,10 @@ export function loadWslCache(cacheFileOrOpts) {
   }
 }
 
+/**
+ * @feature config-writes
+ * @boundary Atomically writes the WSL distro inventory cache file.
+ */
 export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
   if (!distroName || !scanResult?.scanned || scanResult.complete === false) return;
   const targetFile = resolveCacheFile(cacheFileOrOpts);

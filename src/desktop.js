@@ -788,6 +788,8 @@ export async function runExecCapture(execFn, cmd, args = [], opts = {}) {
 /**
  * Single batched PowerShell probe to query MSIX packages + PE VersionInfo.ProductVersion
  * for detected desktop executables. Gracefully degrades if Appx is restricted.
+ * @feature subprocess
+ * @boundary Runs one batched PowerShell query for MSIX package and executable version metadata.
  */
 export async function probeWindowsDesktopMeta(appxNames, exePaths, opts = {}) {
   const signal = opts.signal || null;
@@ -1386,6 +1388,8 @@ export function isUsrSbinMerged(fsOps = fs) {
 /**
  * Guard against the ZFS Event Daemon (`/usr/sbin/zed` or `/usr/bin/zed` on usr-merged Linux distros)
  * being misclassified as Zed Editor. Requires Zed-Editor-specific evidence for `/usr/bin/zed`.
+ * @feature subprocess
+ * @boundary Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon.
  */
 export function isLinuxZedEditorBinary(binPath, opts = {}) {
   const signal = opts.signal || null;
@@ -2118,6 +2122,8 @@ function readBoundedFileBuffer(filePath, maxBytes, fsOps = fs) {
 /**
  * Parse a macOS `.app/Contents/Info.plist` file (supports XML and binary `bplist00` natively,
  * with a safe `/usr/bin/plutil` fallback on macOS for exotic formats).
+ * @feature subprocess
+ * @boundary Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively.
  */
 export function parseInfoPlist(plistPath, opts = {}) {
   const signal = opts.signal || null;
@@ -2935,6 +2941,8 @@ export function attachDesktopApps(harnesses, desktopResult) {
 
 /**
  * Launch a detected desktop app detached from the terminal.
+ * @feature subprocess
+ * @boundary Spawns a detected desktop app detached from the terminal with shell: false.
  */
 export function launchDesktopApp(app, opts = {}) {
   const action = app?.launchAction;

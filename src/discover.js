@@ -652,6 +652,10 @@ export function resolveWindowsRegExe(opts = {}) {
   return authRoot ? `${authRoot}\\System32\\reg.exe` : null;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs reg.exe query with shell: false to read the Windows registry Path values.
+ */
 function readWindowsRegistryPathDirs(env = process.env) {
   if (!IS_WIN) return [];
   const regExe = resolveWindowsRegExe();

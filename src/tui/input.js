@@ -334,6 +334,139 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
   return uninstall;
 }
 
+/**
+ * POSIX job-control suspend/resume for the main TUI (#437).
+ *
+ * `suspend()` runs `onSuspend` (leave raw mode and the alternate screen), then stops the foreground
+ * process group with SIGTSTP, as the terminal driver does for Ctrl+Z in cooked mode. `SIGCONT` runs
+ * `onResume` (re-enter raw mode and the alternate screen, repaint). The kernel discards SIGTSTP for an
+ * orphaned process group, so a short fallback timer resumes when no stop happened; `resume` is idempotent.
+ * An external `kill -TSTP` takes the same path. A `SIGCONT` that arrives while not suspended (after
+ * `kill -STOP`/`-CONT`) calls `onContinue` so the caller can re-assert terminal modes and repaint.
+ * Windows has no job control: `suspend()` returns false and no listener is attached.
+ *
+ * @param {{
+ *   target?: { on: Function, off?: Function, removeListener?: Function },
+ *   platform?: string,
+ *   killFn?: ((pid: number, signal: string) => unknown) | null,
+ *   onSuspend?: () => unknown,
+ *   onResume?: () => unknown,
+ *   onContinue?: () => unknown,
+ *   fallbackMs?: number,
+ * }} [options]
+ * @returns {{ supported: boolean, suspend: () => boolean, isSuspended: () => boolean, dispose: () => void }}
+ */
+export function createJobControlSuspender(options = {}) {
+  const {
+    target = process,
+    platform = process.platform,
+    killFn = null,
+    onSuspend = null,
+    onResume = null,
+    onContinue = null,
+    fallbackMs = 250,
+  } = options || {};
+  const supported = platform !== 'win32' && typeof killFn === 'function' && typeof target?.on === 'function';
+  let suspended = false;
+  let disposed = false;
+  let fallbackTimer = null;
+  let tstpAttached = false;
+
+  const detach = (event, handler) => {
+    try {
+      if (typeof target.off === 'function') target.off(event, handler);
+      else if (typeof target.removeListener === 'function') target.removeListener(event, handler);
+    } catch {}
+  };
+  const safeCall = (fn) => {
+    if (typeof fn !== 'function') return;
+    try {
+      fn();
+    } catch {
+      // A failed terminal write must not leave the suspend state machine stuck
+    }
+  };
+  const clearFallback = () => {
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+  const attachTstp = () => {
+    if (tstpAttached || disposed) return;
+    try {
+      target.on('SIGTSTP', onTstp);
+      tstpAttached = true;
+    } catch {}
+  };
+  const detachTstp = () => {
+    if (!tstpAttached) return;
+    tstpAttached = false;
+    detach('SIGTSTP', onTstp);
+  };
+
+  const resume = () => {
+    if (!suspended) return;
+    suspended = false;
+    clearFallback();
+    attachTstp();
+    if (!disposed) safeCall(onResume);
+  };
+
+  const suspend = () => {
+    if (!supported || disposed || suspended) return false;
+    suspended = true;
+    safeCall(onSuspend);
+    // A listener suppresses the default stop action, so ours comes off before the signal is raised.
+    detachTstp();
+    // The timer is ref'd on purpose: stdin is paused while suspended, and it keeps the loop alive.
+    fallbackTimer = setTimeout(resume, Math.max(0, Number(fallbackMs) || 0));
+    try {
+      killFn(0, 'SIGTSTP');
+    } catch {
+      resume();
+    }
+    return true;
+  };
+
+  function onTstp() {
+    suspend();
+  }
+  const onCont = () => {
+    if (disposed) return;
+    if (suspended) resume();
+    else safeCall(onContinue);
+  };
+
+  if (supported) {
+    attachTstp();
+    try {
+      target.on('SIGCONT', onCont);
+    } catch {}
+  }
+
+  return {
+    supported,
+    suspend,
+    isSuspended: () => suspended,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      suspended = false;
+      clearFallback();
+      detachTstp();
+      if (supported) detach('SIGCONT', onCont);
+    },
+  };
+}
+
+/**
+ * True for Ctrl+Z as raw mode delivers it: the SUB byte, with no SIGTSTP from the terminal driver.
+ */
+export function isSuspendKey(key, str) {
+  return str === '\x1a' || Boolean(key?.ctrl && !key?.meta && key?.name === 'z');
+}
+
 export function isEnterKey(key, str) {
   return key?.name === 'return' || key?.name === 'enter' || str === '\r' || str === '\n';
 }

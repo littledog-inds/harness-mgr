@@ -10,6 +10,8 @@ let cachedMacHostArch = null;
  * - Windows: handles Node running under WoW64/Prism emulation via PROCESSOR_ARCHITEW6432
  * - macOS: detects Rosetta 2 translation (`sysctl.proc_translated === 1`) so x64 Node
  *   running on Apple Silicon still reports `arm64`.
+ * @feature subprocess
+ * @boundary Runs a short host command to detect the true OS architecture under emulation.
  */
 export function getHostArch(opts = {}) {
   const hasOverrides = Boolean(opts && Object.keys(opts).length > 0);

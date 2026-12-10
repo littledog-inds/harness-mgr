@@ -355,7 +355,7 @@ async function main() {
 
   if (flags.has('-v') || flags.has('-V') || flags.has('--version') || cmd === 'version') {
     if (cmd === 'version') {
-      validateFlagsForSpec(findCommandSpec('version'), flags);
+      validateFlagsForSpec(findCommandSpec('version'), flags, positional);
     }
     console.log(`hm v${ctx.appVersion}`);
     return;
@@ -418,7 +418,7 @@ async function main() {
     throw createUnknownCommandError(cmd);
   }
 
-  validateFlagsForSpec(spec, flags);
+  validateFlagsForSpec(spec, flags, positional);
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
   switch (spec.name) {

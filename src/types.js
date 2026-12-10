@@ -640,6 +640,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} usage
  * @property {string[]} allowedFlags
  * @property {string[]} [subactions]
+ * @property {number} [maxPositionals] Reject positional arguments beyond this count with exit 2 (`UNEXPECTED_ARG`).
  * @property {string[]} examples
  */
 

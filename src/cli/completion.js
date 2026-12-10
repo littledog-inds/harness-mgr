@@ -426,10 +426,135 @@ fi
 `;
 }
 
+/**
+ * Value-taking flags, in the order of the pwsh and bash skip lists above (a unit test keeps the three equal).
+ * Fish uses the list to skip flag values when it counts positionals and to mark flags that need an argument.
+ */
+export const COMPLETION_VALUE_FLAGS = Object.freeze([
+  '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--title',
+  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows',
+  '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text', '--source',
+  '--targets', '--on-drift', '--days', '--repo',
+]);
+
+const FISH_PATH_VALUE_FLAGS = new Set([
+  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo',
+]);
+
+export function generateFishCompletion() {
+  const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const themeStr = BUILTIN_THEME_IDS.join(' ');
+  const fixedValues = {
+    '--timeout': '5s 10s 30s 60s 2m',
+    '--theme': themeStr,
+    '--format': 'text json github',
+    '--on-drift': 'keep-local pull overwrite',
+  };
+  // `--session` takes a value on `hm remote` and is a boolean launch target on `hm launch`.
+  const takesValue = (flag, cmdName) =>
+    COMPLETION_VALUE_FLAGS.includes(flag) && !(flag === '--session' && cmdName === 'launch');
+  const flagLine = (flag, condition, cmdName = null) => {
+    const opt = flag.startsWith('--') ? `-l ${flag.slice(2)}` : `-s ${flag.slice(1)}`;
+    const cond = condition ? ` -n '${condition}'` : '';
+    let value = '';
+    if (takesValue(flag, cmdName)) {
+      if (fixedValues[flag]) value = ` -x -a '${esc(fixedValues[flag])}'`;
+      else if (FISH_PATH_VALUE_FLAGS.has(flag)) value = ' -r -F';
+      else value = ' -x';
+    }
+    const desc = FLAG_DESCRIPTIONS[flag] || ROOT_FLAG_DESCRIPTIONS[flag] || '';
+    return `complete -c hm${cond} ${opt}${value}${desc ? ` -d '${esc(desc)}'` : ''}`;
+  };
+
+  const globalSet = new Set(GLOBAL_FLAGS);
+  const commandLines = COMMAND_SPECS.map(
+    (s) => `complete -c hm -n __hm_no_command -a '${esc(s.name)}' -d '${esc(s.summary)}'`
+  ).join('\n');
+  const globalLines = GLOBAL_FLAGS.map((f) => flagLine(f, '')).join('\n');
+  const perCommandLines = COMMAND_SPECS.flatMap((s) => {
+    const names = [s.name, ...s.aliases].join(' ');
+    return [...new Set(s.allowedFlags)]
+      .filter((f) => !globalSet.has(f))
+      .map((f) => flagLine(f, `__hm_using_command ${names}`, s.name));
+  }).join('\n');
+  const subactionLines = COMMAND_SPECS.filter((s) => Array.isArray(s.subactions) && s.subactions.length > 0)
+    .map((s) => ({ names: [s.name, ...s.aliases].join(' '), values: s.subactions }))
+    .concat([{ names: 'help', values: COMMAND_SPECS.map((s) => s.name) }])
+    .map(({ names, values }) => `complete -c hm -n '__hm_needs_subaction ${names}' -a '${esc(values.join(' '))}'`)
+    .join('\n');
+  const configValueLines = buildConfigKeyValueCompletionEntries()
+    .map(({ key, values }) => `complete -c hm -n '__hm_config_value_for ${esc(key)}' -a '${esc(values.join(' '))}'`)
+    .join('\n');
+
+  return `# Fish completion for harness-mgr (hm)
+# Opt-in install: hm completion fish | source
+# Or save to: ~/.config/fish/completions/hm.fish
+
+# Print the positional words typed so far (subcommand first), skipping flags and flag values.
+function __hm_positionals
+    set -l tokens (commandline -opc)
+    set -e tokens[1]
+    set -l skip 0
+    for tok in $tokens
+        if test $skip -eq 1
+            set skip 0
+            continue
+        end
+        switch $tok
+            case ${COMPLETION_VALUE_FLAGS.join(' ')}
+                set skip 1
+            case '-*'
+                continue
+            case '*'
+                echo $tok
+        end
+    end
+end
+
+function __hm_no_command
+    test (count (__hm_positionals)) -eq 0
+end
+
+function __hm_using_command
+    set -l pos (__hm_positionals)
+    test (count $pos) -ge 1; and contains -- $pos[1] $argv
+end
+
+function __hm_needs_subaction
+    set -l pos (__hm_positionals)
+    test (count $pos) -eq 1; and contains -- $pos[1] $argv
+end
+
+function __hm_config_value_for
+    set -l pos (__hm_positionals)
+    test (count $pos) -eq 2; and test "$pos[1]" = config; and test (string lower -- $pos[2]) = "$argv[1]"
+end
+
+complete -c hm -f
+complete -c harness-mgr -w hm
+
+# Subcommands
+${commandLines}
+complete -c hm -n __hm_no_command -l update -d '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}'
+
+# Global options
+${globalLines}
+
+# Subcommand options
+${perCommandLines}
+
+# Subcommand arguments
+${subactionLines}
+
+# Config values
+${configValueLines}
+`;
+}
+
 export function cmdCompletion(ctx) {
   const { positional } = ctx;
   const shell = positional[0]?.toLowerCase();
-  if (shell === 'pwsh') {
+  if (shell === 'pwsh' || shell === 'powershell') {
     process.stdout.write(generatePwshCompletion());
     return;
   }
@@ -441,14 +566,18 @@ export function cmdCompletion(ctx) {
     process.stdout.write(generateZshCompletion());
     return;
   }
+  if (shell === 'fish') {
+    process.stdout.write(generateFishCompletion());
+    return;
+  }
   const spec = findCommandSpec('completion');
   if (!shell) {
-    throwMissingArgumentError(spec, 'Missing required shell <pwsh|bash|zsh>.');
+    throwMissingArgumentError(spec, 'Missing required shell <pwsh|bash|zsh|fish>.');
   }
-  throw new CliError(`Unsupported shell "${cleanSingleLine(shell)}". Supported shells: pwsh, bash, zsh.`, {
+  throw new CliError(`Unsupported shell "${cleanSingleLine(shell)}". Supported shells: pwsh (alias: powershell), bash, zsh, fish.`, {
     exitCode: 2,
     code: 'INVALID_ARG',
-    usage: spec?.usage || 'hm completion <pwsh|bash|zsh>',
+    usage: spec?.usage || 'hm completion <pwsh|bash|zsh|fish>',
     examples: spec?.examples?.slice(0, 2) || ['hm completion pwsh', 'hm completion bash'],
     hint: "Run 'hm completion --help' for details.",
   });

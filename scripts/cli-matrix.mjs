@@ -1275,7 +1275,7 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
  *   repoRoot?: string,
  *   liveRootHelp?: string | null,
  *   liveHelpByCmd?: Map<string, string> | Record<string, string> | null,
- *   liveCompletions?: { pwsh?: string, bash?: string, zsh?: string } | null,
+ *   liveCompletions?: { pwsh?: string, bash?: string, zsh?: string, fish?: string } | null,
  * }} [options]
  */
 /**
@@ -1315,7 +1315,7 @@ export function extractCompletionTopLevelCommands(shell, scriptText) {
   if (shell === 'fish') {
     const names = new Set();
     for (const line of lines) {
-      if (!/^\s*complete\b/.test(line) || !/__fish_use_subcommand/.test(line)) continue;
+      if (!/^\s*complete\b/.test(line) || !/__fish_use_subcommand|__hm_no_command/.test(line)) continue;
       const m = /\s-a\s+(?:(["'])([^"']*)\1|(\S+))/.exec(line);
       if (m) for (const n of (m[2] ?? m[3]).split(/\s+/).filter(Boolean)) names.add(n);
     }
@@ -2801,7 +2801,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   }
 
   // Capture live completions for parity check
-  for (const sh of ['pwsh', 'bash', 'zsh']) {
+  for (const sh of ['pwsh', 'bash', 'zsh', 'fish']) {
     add({
       id: `completion:${sh}`,
       category: 'options',
@@ -2984,6 +2984,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'completion', option: 'pwsh --ascii', args: ['completion', 'pwsh', '--ascii'] },
     { command: 'completion', option: 'bash --ascii', args: ['completion', 'bash', '--ascii'] },
     { command: 'completion', option: 'zsh --ascii', args: ['completion', 'zsh', '--ascii'] },
+    { command: 'completion', option: 'fish --ascii', args: ['completion', 'fish', '--ascii'] },
+    { command: 'completion', option: 'powershell --ascii', args: ['completion', 'powershell', '--ascii'] },
     { command: 'help', option: 'doctor --ascii', args: ['help', 'doctor', '--ascii'] },
     { command: 'version', option: '--ascii', args: ['version', '--ascii'] },
   ];
@@ -3151,7 +3153,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'status', option: '--grouped (wrong cmd)', args: ['status', '--grouped'] },
     { command: 'lsp', option: '--budget (wrong cmd)', args: ['lsp', '--budget'] },
     { command: 'completion', option: '--json (wrong cmd)', args: ['completion', 'pwsh', '--json'] },
-    { command: 'completion', option: 'unsupported shell', args: ['completion', 'fish'] },
+    { command: 'completion', option: 'unsupported shell', args: ['completion', 'tcsh'] },
+    { command: 'status', option: 'stray positional', args: ['status', 'bogus-positional', '--plain'] },
+    { command: 'desktop', option: 'stray positional', args: ['desktop', 'foo'] },
+    { command: 'ecosystem', option: 'stray positional', args: ['ecosystem', 'foo'] },
+    { command: 'version', option: 'stray positional', args: ['version', 'foo'] },
     { command: 'completion', option: 'missing arg', args: ['completion'] },
     { command: 'install', option: 'missing arg', args: ['install'] },
     { command: 'update', option: 'missing arg', args: ['update'] },
@@ -3884,7 +3890,7 @@ export async function runCliMatrix(opts) {
     // missing inputs are captured here. Every capture must succeed with non-empty stdout; a failed
     // capture is a reported finding, never a silently skipped comparison.
     const filtered = Boolean(opts.command || opts.caseId);
-    const missingShells = ['pwsh', 'bash', 'zsh'].filter((sh) => !liveCompletions[sh]);
+    const missingShells = ['pwsh', 'bash', 'zsh', 'fish'].filter((sh) => !liveCompletions[sh]);
     const missingHelpSpecs = meta.commandSpecs.filter((spec) => !liveHelpByCmd.has(spec.name));
     const needsCapture =
       inputsOk && (!execRes || filtered) && (!liveRootHelp || missingShells.length > 0 || missingHelpSpecs.length > 0);
