@@ -39,7 +39,11 @@ Every `hm` command runs non-interactively in scripts and pipelines, uses exit co
 | `hm` | | Launch interactive TUI (falls back to `hm status` when `TERM=dumb`, `--no-input`, or `--json`) |
 | `hm status [--fresh] [--desktop\|--no-desktop] [--plain\|--json]` | `ls`, `list` | List installed AI coding CLIs, versions, sources, and architecture/app notes (`--json` includes catalog `tier: 1 \| 2` and package-manager classification) |
 | `hm check` | | Force an online version check for all detected CLIs |
-| `hm refresh [--json]` | `sync` | Force-refresh local scans, online versions, Discover registry, and `hm` self-update cache |
+| `hm refresh [--json]` | `sync` | Refresh local scans, online versions, Discover registry, and `hm` self-update cache |
+| `hm refresh <id> [--local] [--json]` | | Re-probe one harness or utility, bypassing its caches; `--local` skips its upstream check |
+| `hm refresh --local [--json]` | | Rescan the local host only, with no network |
+| `hm refresh --versions [--json]` | | Fetch upstream versions and the Discover registry only, with no host scan |
+| `hm refresh --all [--wsl] [--json]` | `--fresh` | Bypass every cache; `--wsl` also scans WSL distros and can start stopped ones |
 | `hm desktop` | `desktops`, `apps` | List detected companion desktop apps, versions, architectures, and linked CLIs |
 | `hm ps` | `ram` | Show running AI CLIs, companion desktop apps, live agent panes in `rex`, `tmux`, or `herdr`, and WSL2 memory usage |
 | `hm launch <agent> [--cwd <dir>] [--split\|--window\|--session] [-n\|--dry-run] [--json]` | | Check an installed CLI, then open it in the active multiplexer or directly (see [Launching agents](#launching-agents)) |

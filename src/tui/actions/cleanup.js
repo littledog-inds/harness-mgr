@@ -19,6 +19,8 @@ export function createCleanupActions(ctx) {
   const { state, services, core, actions } = ctx;
   const { pruneHarnessCache, createPreMutationBackup, createPreMutationBackupAsync } = services;
   const { setNotice, render, refreshAll } = core;
+  // Post-mutation (#266): rescan the local host only; a cleanup never changes upstream versions.
+  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
 
   function getAllowedSkillRootSpecs() {
     const home = path.resolve(os.homedir());
@@ -256,7 +258,7 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove skill copy', [{ path: recheck.skillDir, error: err?.message || String(err) }]);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();
@@ -412,7 +414,7 @@ export function createCleanupActions(ctx) {
         } catch (err) {
           actions.showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();
@@ -475,7 +477,7 @@ export function createCleanupActions(ctx) {
         } else {
           setNotice('ok', `Cleared ${r.removedCount} cache item(s), freed ${formatBytes(r.freedBytes)}`);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();

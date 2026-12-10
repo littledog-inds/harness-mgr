@@ -527,7 +527,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       : '';
   const rightActions =
     innerW >= 62
-      ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('R')} ${theme.muted('report')}`
+      ? `${theme.keyCap('B')} ${theme.muted('doctors')} ${theme.keyCap('c')} ${theme.muted('report')}`
       : '';
   const sumLeft = ` ${errChip}  ${warnChip}${toolPart}`;
   if (rightActions && visibleLength(sumLeft) + visibleLength(rightActions) + 2 <= innerW) {
@@ -575,7 +575,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
       );
       content.push('');
       content.push(
-        `  ${theme.keyCap('B')} ${theme.subtle('batch native doctors')}   ${theme.keyCap('R')} ${theme.subtle('copy redacted report')}`
+        `  ${theme.keyCap('B')} ${theme.subtle('batch native doctors')}   ${theme.keyCap('c')} ${theme.subtle('copy redacted report')}`
       );
     }
   } else {
@@ -685,7 +685,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push('');
     content.push(sep);
     content.push(truncateVisible(` ${theme.keyCap('B')} ${theme.text('batch doctors')}`, innerW));
-    content.push(truncateVisible(` ${theme.keyCap('R')} ${theme.text('copy redacted report')}`, innerW));
+    content.push(truncateVisible(` ${theme.keyCap('c')} ${theme.text('copy redacted report')}`, innerW));
     const maxScroll = Math.max(0, content.length - innerH);
     const scrollOff = Math.max(0, Math.min(Math.floor(Number(state?.inspectorScroll) || 0), maxScroll));
     const sliced = content.slice(scrollOff, scrollOff + innerH);
@@ -1234,7 +1234,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Type', theme.subtle(sanitizeText(art.type || 'artifact')), innerW));
     content.push(kvRow('Size', theme.warn(formatBytes(art.sizeBytes ?? item.sizeBytes ?? 0)), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(art.path || item.path || '—')), innerW));
-    actionRows.push(`${theme.keyCap('c')} ${theme.text('clean .old')}  ${theme.keyCap('C')} ${theme.text('clean all')}`);
+    actionRows.push(`${theme.keyCap('O')} ${theme.text('clean .old')}  ${theme.keyCap('C')} ${theme.text('clean all')}`);
   } else {
     content.push(` ${c.bold(theme.text(sanitizeText(item.title || 'Diagnostic')))}`);
     content.push(sep);
@@ -1282,7 +1282,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   // Reserve room for action footer at bottom of Inspector / Popup
   // Repeat [a] ask agent here only when no action row shows it.
   const askHint = actionRows.some((r) => r.includes('ask agent')) ? '' : `${theme.keyCap('a')} ${theme.accent2('ask agent')}  `;
-  const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('R')} ${theme.subtle('copy report')}`;
+  const globalRow = `${askHint}${theme.keyCap('B')} ${theme.subtle('batch doctors')}  ${theme.keyCap('c')} ${theme.subtle('copy report')}`;
   const footerLines = isPopup
     ? [sep, popupFooterLine]
     : [sep, ...actionRows.map((r) => ' ' + truncateVisible(r, innerW - 1)), ' ' + truncateVisible(globalRow, innerW - 1)];

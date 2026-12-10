@@ -22,7 +22,7 @@ import {
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
-import { getTabId } from './state.js';
+import { getTabId, resolveRefreshTarget } from './state.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
@@ -238,6 +238,18 @@ export function createActionMenuController({ state, services, core, actions }) {
     }
   }
 
+  /** `Refresh <item>` (#266): the same targeted refresh as `[r]`, scoped to the row the menu was opened on. */
+  function buildRefreshAction(item, tabId) {
+    if (typeof core.refreshTarget !== 'function') return null;
+    const target = resolveRefreshTarget(item, tabId);
+    return {
+      id: 'refresh-item',
+      label: `Refresh ${target.name}`,
+      hint: '[r]',
+      run: () => core.refreshTarget(target),
+    };
+  }
+
   function openActionMenu() {
     const tabId = getTabId(state.tab, state);
     const list = getListForTab(state, tabId);
@@ -256,7 +268,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         }
         docActions.push({
           label: 'Copy redacted Doctor report',
-          hint: '[R] Markdown',
+          hint: '[c] Markdown',
           run: () => copyRedactedDoctorReport(),
         });
         if (typeof openBackupsModal === 'function') {
@@ -309,6 +321,8 @@ export function createActionMenuController({ state, services, core, actions }) {
         onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
       });
       if (menu && menu.actions.length > 0) {
+        const ecoRefresh = buildRefreshAction(item, tabId);
+        if (ecoRefresh) menu.actions.push(ecoRefresh);
         if (typeof openBackupsModal === 'function') {
           menu.actions.push({
             id: 'backups',
@@ -1383,7 +1397,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       }
       actions.push({
         label: 'Copy redacted Doctor report',
-        hint: '[R] Markdown',
+        hint: '[c] Markdown',
         run: () => copyRedactedDoctorReport(),
       });
       if (typeof openBackupsModal === 'function') {
@@ -1396,6 +1410,8 @@ export function createActionMenuController({ state, services, core, actions }) {
     }
 
     if (actions.length === 0) return;
+    const refreshAction = buildRefreshAction(item, tabId);
+    if (refreshAction) actions.push(refreshAction);
     if (typeof openBugReportModal === 'function') {
       actions.push({
         label: 'Report issue / Send diagnostics',

@@ -517,13 +517,38 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     },
 
     // ── Actions & Refreshes ──
+    // Tiered refresh scopes (#266): the same four scopes as `hm refresh <id>|--local|--versions|--all`.
+    {
+      id: 'action:refresh-selected',
+      category: 'Actions',
+      label: 'Refresh: Selected Item',
+      hint: 'r',
+      keywords: ['refresh', 'reload', 'rescan', 'selected', 'item', 'targeted', 'single', 'probe', 'current'],
+      run: () => act.refreshSelected?.(),
+    },
+    {
+      id: 'action:refresh-local',
+      category: 'Actions',
+      label: 'Refresh: Local Host Only',
+      hint: 'offline',
+      keywords: ['refresh', 'reload', 'rescan', 'local', 'host', 'offline', 'scan', 'inventory', 'path', 'no network'],
+      run: () => act.refreshLocal?.(),
+    },
+    {
+      id: 'action:refresh-versions',
+      category: 'Actions',
+      label: 'Refresh: Upstream Versions Only',
+      hint: 'online',
+      keywords: ['refresh', 'sync', 'versions', 'upstream', 'latest', 'online', 'check', 'registry', 'updates'],
+      run: () => act.refreshVersions?.(),
+    },
     {
       id: 'action:refresh',
       category: 'Actions',
-      label: 'Refresh Online Versions & Scans',
-      hint: 'r',
-      keywords: ['refresh', 'reload', 'rescan', 'sync', 'versions', 'online', 'check', 'scan'],
-      run: () => act.refreshAll?.(),
+      label: 'Refresh: Everything (Bypass Caches)',
+      hint: 'R',
+      keywords: ['refresh', 'reload', 'rescan', 'sync', 'versions', 'online', 'check', 'scan', 'everything', 'all', 'full', 'hard', 'bypass', 'cache', 'fresh'],
+      run: () => (act.refreshEverything ? act.refreshEverything() : act.refreshAll?.()),
     },
     {
       id: 'action:refresh-discover',

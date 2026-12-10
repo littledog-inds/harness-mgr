@@ -174,7 +174,9 @@ export const FLAG_DESCRIPTIONS = {
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
   '--no-desktop': 'Skip companion AI desktop app detection',
-  '--all': 'Apply to all eligible items (including .broken-* dirs for clean)',
+  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; on `hm refresh`, bypass all caches)',
+  '--local': 'Refresh the local host inventory only on `hm refresh` (no network, safe offline)',
+  '--versions': 'Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)',
   '--fix': 'Run automated Doctor fixes (Tier 1 safe-auto + confirmed Tier 2; optional <kind>, --safe-only, --dry-run, --yes)',
   '--safe-only': 'Restrict `hm doctor --fix` to Tier 1 safe-auto fixes only (never prompts or mutates Tier 2)',
   '--report': 'Output a strictly redacted Markdown diagnostic report',
@@ -251,7 +253,7 @@ export const FLAG_DESCRIPTIONS = {
   '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
   '--source': 'Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)',
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
-  '--wsl': 'Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without --scan)',
+  '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
 };
 
@@ -278,10 +280,10 @@ export const COMMAND_SPECS = [
     name: 'refresh',
     aliases: ['sync'],
     group: 'Core',
-    summary: 'Force-refresh online versions, Discover catalog, and hm self-update cache',
-    usage: 'hm refresh [--json]',
-    allowedFlags: ['--json'],
-    examples: ['hm refresh', 'hm refresh -q', 'hm refresh --json'],
+    summary: 'Refresh local scans and upstream versions (all, one <id>, --local, --versions, or --all to bypass caches)',
+    usage: 'hm refresh [id] [--local|--versions|--all [--wsl]] [--json]',
+    allowedFlags: ['--local', '--versions', '--all', '--fresh', '--wsl', '--json'],
+    examples: ['hm refresh', 'hm refresh claude', 'hm refresh --local', 'hm refresh --versions --json', 'hm refresh --all --wsl'],
   },
   {
     name: 'update',
@@ -3260,7 +3262,7 @@ export function printCommandHelp(spec) {
 const HELP_COMMAND_SIGNATURES = {
   status: 'hm status [--fresh] [--plain|--json]',
   check: 'hm check [--plain|--json]',
-  refresh: 'hm refresh [-q] [--json]',
+  refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
   update: 'hm update <id|--all> [-q]',
   install: 'hm install <id> [-q]',
   launch: 'hm launch <agent> [--split|--window]',

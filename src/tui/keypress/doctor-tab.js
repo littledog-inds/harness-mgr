@@ -33,6 +33,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     cleanLeftoverArtifacts,
   } = services;
   const { setNotice, getActiveItem, render, refreshAll, runInModal } = core;
+  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
   const {
     openDedupePicker,
     showErrorDetails,
@@ -56,7 +57,8 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     await runBatchNativeDoctors();
     return true;
   }
-  if (str === 'R') {
+  // `c` copies everywhere else too; `R` is the global full refresh (#266) and never reaches this handler.
+  if (str === 'c') {
     copyRedactedDoctorReport();
     return true;
   }
@@ -241,7 +243,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     }
     return true;
   }
-  if (str === 'c' || str === 'C') {
+  if (str === 'O' || str === 'C') {
     const includeDirs = str === 'C';
     const keepLatestOld = !includeDirs && Boolean(loadConfig().keepLatestOldBackup);
     const candidates = state.artifacts.filter((a) => includeDirs || !a.isDirectory);
@@ -282,7 +284,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
           const keptNote = res.keptCount ? ` (kept ${res.keptCount} latest for rollback)` : '';
           setNotice('ok', `Cleaned ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}${keptNote}`);
         }
-        await refreshAll(false);
+        await refreshAfterMutation();
       },
     };
     render();

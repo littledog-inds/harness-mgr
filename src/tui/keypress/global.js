@@ -379,8 +379,13 @@ export async function handleViewKeypress(ctx, str, _key) {
     }
     return true;
   }
+  // Tiered refresh (#266): `r` re-probes the selected item only, `R` is the full cache-bypassing refresh.
   if (str === 'r') {
-    await refreshAll(true);
+    await (core.refreshSelected ? core.refreshSelected() : refreshAll(true));
+    return true;
+  }
+  if (str === 'R') {
+    await (core.refreshEverything ? core.refreshEverything() : refreshAll(true));
     return true;
   }
   if (str === 'n') {

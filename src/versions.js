@@ -1342,6 +1342,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
       item.latestCheckStatus = checkStatus;
       item.latestCheckFailed = Boolean(latestRes.liveFailed);
       item.latestCheckError = latestRes.liveFailed ? latestRes.error : null;
+      item.latestCheckedAt = latest && Number.isFinite(latestCheckedAt) ? latestCheckedAt : null;
       if (starsRes.stars !== null) item.stars = starsRes.stars;
 
       if (id && latest && sourceKey) {

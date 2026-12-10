@@ -241,6 +241,10 @@ export function createModalActions(ctx) {
         render();
       },
       refreshAll: () => refreshAll(true),
+      refreshSelected: () => (core.refreshSelected ? core.refreshSelected() : refreshAll(true)),
+      refreshLocal: () => refreshAll(false, { scope: 'local' }),
+      refreshVersions: () => (core.refreshVersionsOnly ? core.refreshVersionsOnly() : refreshAll(true)),
+      refreshEverything: () => (core.refreshEverything ? core.refreshEverything() : refreshAll(true)),
       refreshDiscover: () => refreshDiscoverCatalog(true),
       selfUpdate: () => actions.confirmSelfUpdate(),
       runAllDoctors: () => actions.runBatchNativeDoctors(),

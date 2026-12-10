@@ -603,8 +603,8 @@ test('#261 interactive TUI: z-order mouse/paste isolation, help/selfUpdate filte
     ctl.state.effectiveUi = { ...ctl.state.effectiveUi, visibleTabIds: ['installed', 'discover', 'doctor', 'ecosystem'] };
     ctl.state.tab = 2; // doctor
     ctl.render();
-    await sendKey(tty.stdin, 'c');
-    assert.ok(ctl.state.confirm, 'Doctor c must open clean confirmation');
+    await sendKey(tty.stdin, 'O');
+    assert.ok(ctl.state.confirm, 'Doctor O must open clean confirmation');
     assert.equal(ctl.state.confirm.destructive, true);
     assert.equal(ctl.state.confirm.selected, 1, 'Doctor clean confirm must default to Cancel');
     assert.ok(ctl.state.confirm.lines.some((l) => stripAnsi(l).includes('and 2 more')), 'Doctor clean confirm must append "… and N more"');

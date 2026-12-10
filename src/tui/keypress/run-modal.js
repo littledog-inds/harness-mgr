@@ -264,7 +264,12 @@ export async function handleRunModalKeypress(ctx, str, key) {
       }
     }
     state.modal = null;
-    await refreshAll(shouldForceRefresh, { suppressRefreshNotice: Boolean(m.done) });
+    // Targeted post-mutation refresh (#266): a command that names what it touched re-probes only that.
+    if (m.refreshTarget && typeof core.refreshAfterMutation === 'function') {
+      await core.refreshAfterMutation(m.refreshTarget);
+    } else {
+      await refreshAll(shouldForceRefresh, { suppressRefreshNotice: Boolean(m.done) });
+    }
     if (typeof m.onClose === 'function') {
       m.onClose(m);
     }

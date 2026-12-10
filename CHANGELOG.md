@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The TUI shows the last known harnesses, desktop apps, and utilities on the first frame from a non-sensitive inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) while the live scan runs; `hm --fresh` skips the cache and `hm config purge` removes it (#260).
 - Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
 - Persistent, secret-redacted activity log: mutating CLI and TUI actions append bounded JSON Lines records to `<configDir>/activity.jsonl`; `hm log` (`--limit`, `--action`, `--json`, `--clear`) shows or clears it, the TUI Activity & Notices modal (`N`) lists saved history, and `hm config activity-log on|off` controls recording (#255).
+- Tiered refresh: `hm refresh <id>|--local|--versions|--all [--wsl]`; in the TUI `r` refreshes the selected item, `R` refreshes everything, freshness ages show per layer, and actions re-probe only what they touched. Doctor copy report moves from `R` to `c`, and clean `.old` from `c` to `O` (#266).
 
 ### Changed
 - TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).
