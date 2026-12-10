@@ -81,8 +81,6 @@ test('#517 resolveUpdateRoute picks self-update or harness update', () => {
   for (const [positional, flags] of [
     [[], []], [['self'], []], [['hm'], []], [['HM'], []], [[], ['--check']], [[], ['--apply']],
     [[], ['--json']], [[], ['--force']], [['self'], ['--check']],
-    // Self-update-only flags win over a stray flag value.
-    [['beta'], ['--channel']], [['npm'], ['--method']],
     // An explicit `self` target wins over --all, which then fails validation.
     [['self'], ['--all']],
   ]) {
@@ -166,7 +164,10 @@ test('#517 the deprecation notice is suppressed for quiet and machine output', (
     assert.equal(res.status, 0, res.stderr);
     assert.ok(!res.stderr.includes(NOTICE), flag);
   }
-  assert.ok(!hm(dir, ['self-update', '--check', '--plain']).stderr.includes(NOTICE));
+  // self-update has no --plain output: it stays a usage error, with no notice added to it.
+  const plain = hm(dir, ['self-update', '--check', '--plain']);
+  assert.equal(plain.status, 2);
+  assert.ok(!plain.stderr.includes(NOTICE));
   assert.ok(!hm(dir, ['self-update', '--check'], { HM_NO_DEPRECATION: '1' }).stderr.includes(NOTICE));
 });
 

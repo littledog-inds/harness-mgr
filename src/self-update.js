@@ -4035,7 +4035,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   if (isVersionBelowExpected(afterVer, expectedVersion)) {
     if (branch !== 'main') {
       onLine(
-        `\n! Still at v${afterVer} on branch \`${branch}\` (expected v${expectedVersion}). Switch to \`main\` (\`git checkout main\`) and re-run \`hm self-update\`.`,
+        `\n! Still at v${afterVer} on branch \`${branch}\` (expected v${expectedVersion}). Switch to \`main\` (\`git checkout main\`) and re-run \`hm update\`.`,
         true
       );
       return {

@@ -186,8 +186,6 @@ export function analyzeStartup(parsed) {
 }
 
 const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
-// #517 routes these to self-update even when a stray value follows; bare `--check` / `--apply` already route there.
-const SELF_UPDATE_ONLY_FLAGS = ['--channel', '--method'];
 const HARNESS_UPDATE_FLAGS = ['--all', '--json'];
 const SELF_UPDATE_DEPRECATION_NOTICE =
   'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
@@ -202,8 +200,7 @@ const SELF_UPDATE_DEPRECATION_NOTICE =
 export function resolveUpdateRoute(flags, positional) {
   const target = positional[0]?.toLowerCase();
   if (target !== undefined && SELF_UPDATE_TARGETS.has(target)) return { self: true, positional: positional.slice(1) };
-  const self =
-    !flags.has('--all') && (target === undefined || SELF_UPDATE_ONLY_FLAGS.some((f) => flags.has(f)));
+  const self = target === undefined && !flags.has('--all');
   return { self, positional };
 }
 
