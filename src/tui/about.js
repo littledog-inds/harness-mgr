@@ -59,14 +59,14 @@ function resolveBackupDir() {
 }
 
 // A WSL-mounted Windows profile (`/mnt/c/Users/Jane Smith`) can contain spaces, so cut the whole segment first.
+// The real home may sit above or below that profile; the longer matching prefix wins so no name is left over.
 function redactPath(p) {
   const raw = String(p);
-  const home = os.homedir();
-  // The exact home goes first: it may itself be nested under a mounted Windows profile.
-  if (home.length > 1 && (raw === home || raw.startsWith(`${home}/`))) {
-    return redactDoctorHomePath(`~${raw.slice(home.length)}`);
-  }
-  return redactDoctorHomePath(raw.replace(/^\/mnt\/[a-z]\/Users\/[^/]+/i, '~'));
+  const home = os.homedir().replace(/\/+$/, '');
+  const homeLen = home && (raw === home || raw.startsWith(`${home}/`)) ? home.length : 0;
+  const profileLen = raw.match(/^\/mnt\/[a-z]\/Users\/[^/]+/i)?.[0].length || 0;
+  const cut = Math.max(homeLen, profileLen);
+  return redactDoctorHomePath(cut ? `~${raw.slice(cut)}` : raw);
 }
 
 /**

@@ -90,7 +90,9 @@ test('#482: backup directory matches getBackupStoreDir, with and without env ove
       delete process.env.HM_BACKUP_DIR;
       delete process.env.HM_CONFIG_DIR;
       Object.assign(process.env, env);
-      assert.equal(buildAboutInfo().backupDir, buildAboutInfo({ backupDir: getBackupStoreDir() }).backupDir);
+      const expected = getBackupStoreDir();
+      assert.match(expected, /(backups|bk)$/);
+      assert.equal(buildAboutInfo().backupDir, buildAboutInfo({ backupDir: expected }).backupDir);
     }
   } finally {
     for (const [k, v] of Object.entries(saved)) {
@@ -316,6 +318,11 @@ test('#482: the real home wins over the WSL profile rule when it is nested under
     process.env.HOME = home;
     os.homedir = () => home;
     assert.equal(buildAboutInfo({ configDir: `${home}/.config/harness-mgr` }).configDir, '~/.config/harness-mgr');
+    os.homedir = () => `${home}/`;
+    assert.equal(buildAboutInfo({ configDir: `${home}/.config` }).configDir, '~/.config');
+    // a home above the profile directory must not leave the profile name behind
+    os.homedir = () => '/mnt/c/Users';
+    assert.equal(buildAboutInfo({ configDir: '/mnt/c/Users/Jane Smith/AppData' }).configDir, '~/AppData');
   } finally {
     os.homedir = savedHomedir;
     if (saved === undefined) delete process.env.HOME;
