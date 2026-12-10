@@ -10,10 +10,99 @@ import { getIconMode, isColorEnabled, isCiEnv } from './ansi.js';
 import { getTopActiveModal, getVisibleTabs, getTabId } from './tui/state.js';
 
 export const DIAGNOSTIC_SCHEMA_VERSION = 1;
+export * from './diagnostic-scope.js';
 
 const MAX_DIAG_HARNESSES = 30;
 const MAX_DIAG_FINDINGS = 15;
 const MAX_DIAG_NOTICES = 15;
+const MAX_FOCUSED_HARNESSES = 3;
+const MAX_FOCUSED_FINDINGS = 5;
+const ECOSYSTEM_ROW_KINDS = new Set(['mcp', 'mcp-group', 'skill', 'lsp', 'config', 'rule', 'hook']);
+
+function normalizeMatchPath(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const p = value.trim().replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+  return /^[A-Za-z]:\//.test(p) ? p.toLowerCase() : p;
+}
+
+const harnessRefId = (ref) => (typeof ref === 'string' ? ref : ref?.id) || null;
+
+/**
+ * Narrow harnesses and Doctor findings to those that directly concern the selected item
+ * (by `key`, `id`, owning harness, MCP/skill/LSP name, or normalized path).
+ */
+function selectFocusedDiagnostics({ item, contextKind, harnesses, doctorDiagnostics }) {
+  const it = item && typeof item === 'object' ? item : null;
+  const allHarnesses = Array.isArray(harnesses) ? harnesses.filter(Boolean) : [];
+  const findings = Array.isArray(doctorDiagnostics?.items) ? doctorDiagnostics.items.filter(Boolean) : [];
+  // WSL rows live inside a distro: host harnesses and host findings with the same id are unrelated.
+  const isWsl = String(it?.itemKind || '').startsWith('wsl');
+  if (!it || isWsl) {
+    return { harnesses: [], findings: it && it.key ? findings.filter((f) => f.key === it.key) : [] };
+  }
+
+  const isFinding = contextKind === 'doctor';
+  // Installed/Discover rows carry `itemKind`/`discoverKind`; Ecosystem rows carry `kind`.
+  const rawKind = it.itemKind || it.discoverKind || (ECOSYSTEM_ROW_KINDS.has(it.kind) ? it.kind : '');
+  const kind = it.mcpGroup ? 'mcp-group' : rawKind;
+  const isMcp = kind === 'mcp' || kind === 'mcp-group';
+  const isSubItem = /^(mcp|skill|lsp|utility|util|app|config|rule|hook)/.test(kind);
+  // Config, rule, hook, and MCP ids collide with harness ids, so they never match by id.
+  const matchesById = !isFinding && !isMcp && !['config', 'rule', 'hook'].includes(kind);
+  const selfIds = new Set(matchesById ? [it.id, it.skill?.id, it.lsp?.id].filter(Boolean) : []);
+  const isHarness = !isFinding && !isSubItem && allHarnesses.some((h) => h.id === (it.id || harnessRefId(it.harness)));
+  const mcpEntries = (isFinding ? [] : it.mcpGroup ? it.mcpGroup.entries || [] : [it.mcp]).filter(Boolean);
+  const ownerIds = new Set(
+    [
+      harnessRefId(it.harness),
+      it.harnessId,
+      it.mcp?.harnessId,
+      it.skill?.harnessId,
+      it.lsp?.harnessId,
+      it.config?.harness,
+      ...(it.mcpGroup?.harnesses || []),
+      ...mcpEntries.map((e) => e.harnessId),
+      isHarness ? it.id : null,
+    ].filter(Boolean)
+  );
+  // Only a harness row pulls in all of that harness's findings.
+  const harnessMatchIds = isHarness ? ownerIds : new Set();
+  const paths = new Set(
+    [it.path, it.activePath, it.filePath, it.installPath, it.config?.filePath, it.skill?.path]
+      // An MCP server's path is a shared config file; match it by server identity instead.
+      .map((p) => (isMcp ? null : normalizeMatchPath(p)))
+      .filter(Boolean)
+  );
+  const subName = ['mcp', 'skill', 'lsp'].includes(kind) ? it.mcp?.name || it.skill?.name || it.lsp?.name || it.name : null;
+
+  const differs = (a, b) => Boolean(a && b && a !== b);
+  const isSameServer = (e, f) =>
+    e.name === f.mcp.name &&
+    !differs(e.harnessId || e.source, f.mcp.harnessId || f.mcp.source || harnessRefId(f.harness)) &&
+    !differs(normalizeMatchPath(e.configPath), normalizeMatchPath(f.mcp.configPath)) &&
+    (e.projectPath || '') === (f.mcp.projectPath || '');
+
+  const isSelected = (f) => Boolean(it.key && f.key === it.key) || (isFinding && f.title === it.title && f.kind === it.kind && f.path === it.path);
+  const matches = (f) => {
+    if (isSelected(f)) return true;
+    // A single Doctor finding reports itself, never its siblings.
+    if (isFinding) return false;
+    if (isMcp && mcpEntries.length) return Boolean(f.mcp && mcpEntries.some((e) => isSameServer(e, f)));
+    const key = String(f.key || '');
+    const idCompatible = !['skill', 'lsp'].includes(kind) || key.startsWith(kind);
+    if (idCompatible && (selfIds.has(f.id) || selfIds.has(key.slice(key.indexOf(':') + 1)))) return true;
+    if (harnessMatchIds.has(harnessRefId(f.harness) || f.harnessId)) return true;
+    const p = normalizeMatchPath(f.path);
+    if (p && paths.has(p)) return true;
+    return Boolean(subName && f[kind]?.name === subName);
+  };
+  const matched = findings.filter(matches).sort((a, b) => Number(isSelected(b)) - Number(isSelected(a)));
+
+  return {
+    harnesses: allHarnesses.filter((h) => h.installed && ownerIds.has(h.id)).slice(0, MAX_FOCUSED_HARNESSES),
+    findings: matched,
+  };
+}
 const SAFE_DISTRO_NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 
 function scrubText(value, opts = {}) {
@@ -384,10 +473,31 @@ export function buildDiagnosticBundleFromState(opts = {}) {
     iconMode: opts.iconMode || state.iconInfo?.mode,
   });
 
-  const harnesses = summarizeHarnesses(opts.harnesses ?? state.harnesses, homeDir);
-  const ecosystem = summarizeEcosystem(opts.ecosystem ?? state.ecosystem);
-  const doctor = summarizeDoctor(opts.doctorDiagnostics ?? state.doctorDiagnostics, homeDir);
-  const recentNotices = summarizeNotices(opts.noticeHistory ?? state.noticeHistory, homeDir);
+  const focused = opts.diagnosticScope === 'focused';
+  let rawHarnesses = opts.harnesses ?? state.harnesses;
+  let rawDoctor = opts.doctorDiagnostics ?? state.doctorDiagnostics;
+  if (focused) {
+    const match = selectFocusedDiagnostics({
+      item: opts.item,
+      contextKind: opts.contextKind,
+      harnesses: rawHarnesses,
+      doctorDiagnostics: rawDoctor,
+    });
+    rawHarnesses = match.harnesses;
+    if (rawDoctor) {
+      const shown = match.findings.slice(0, MAX_FOCUSED_FINDINGS);
+      rawDoctor = {
+        pendingFsScan: rawDoctor.pendingFsScan,
+        items: shown,
+        omitted: match.findings.length - shown.length,
+      };
+    }
+  }
+  const harnesses = summarizeHarnesses(rawHarnesses, homeDir);
+  const ecosystem = focused ? null : summarizeEcosystem(opts.ecosystem ?? state.ecosystem);
+  const doctor = summarizeDoctor(rawDoctor, homeDir);
+  if (focused && rawDoctor?.omitted > 0) doctor.truncated = true;
+  const recentNotices = focused ? [] : summarizeNotices(opts.noticeHistory ?? state.noticeHistory, homeDir);
   const tui =
     opts.includeTuiState === false
       ? null
@@ -398,6 +508,7 @@ export function buildDiagnosticBundleFromState(opts = {}) {
 
   return {
     schemaVersion: DIAGNOSTIC_SCHEMA_VERSION,
+    scope: focused ? 'focused' : 'full',
     generatedAt: typeof opts.generatedAt === 'string' ? opts.generatedAt : new Date().toISOString(),
     transparency: {
       optOutCommands: ['hm config share-env-id off', 'hm config system-info off', 'hm config bug-report off'],
@@ -517,6 +628,20 @@ export async function collectDiagnosticBundle(opts = {}) {
   });
 }
 
+function formatHarnessLine(h) {
+  const ver = h.version ? `v${h.version.replace(/^v/i, '')}` : 'unknown';
+  const meta = [h.source, h.arch, h.health && h.health !== 'ok' ? `health:${h.health}` : null, h.duplicateCount > 0 ? `${h.duplicateCount + 1} copies` : null]
+    .filter(Boolean)
+    .join(', ');
+  return `- \`${h.id || h.name}\`: ${ver}${meta ? ` (${meta})` : ''}`;
+}
+
+function formatFindingLine(f) {
+  const tierTag = f.fixTier ? ` [${f.fixTier}]` : '';
+  const detailPart = f.detail ? ` - ${f.detail}` : '';
+  return `- [${f.severity.toUpperCase()}] \`${f.kind}\`${tierTag}: ${f.title}${detailPart}`;
+}
+
 /**
  * Format a redacted diagnostic bundle into concise, readable Markdown suitable for GitHub issues
  * and support attachments. Double-scrubs output through `redactSensitiveOutput` + `redactSecretsText`.
@@ -581,6 +706,18 @@ export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
     );
   }
 
+  if (b.scope === 'focused') {
+    lines.push('- **Diagnostic Scope:** focused (selected item only)');
+    if (har.items?.length > 0) {
+      lines.push('', '#### Matching Harness', ...har.items.map(formatHarnessLine));
+    }
+    if (doc.topFindings?.length > 0) {
+      lines.push('', '#### Matching Doctor Findings', ...doc.topFindings.map(formatFindingLine));
+      if (doc.truncated) lines.push('- _(additional matching findings omitted)_');
+    }
+    return scrubText(lines.join('\n'), { homeDir });
+  }
+
   const unknownPart = har.unknownUpdate > 0 ? `, ${har.unknownUpdate} update-status-unknown` : '';
   lines.push(
     `- **Installed Harnesses:** ${har.installed} installed (${har.outdated} outdated${unknownPart}, ${har.needsRepair} needs-repair, ${har.duplicates} with duplicates)`,
@@ -589,13 +726,7 @@ export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
 
   if (Array.isArray(har.items) && har.items.length > 0) {
     lines.push('', '#### Installed Harnesses');
-    for (const h of har.items) {
-      const ver = h.version ? `v${h.version.replace(/^v/i, '')}` : 'unknown';
-      const meta = [h.source, h.arch, h.health && h.health !== 'ok' ? `health:${h.health}` : null, h.duplicateCount > 0 ? `${h.duplicateCount + 1} copies` : null]
-        .filter(Boolean)
-        .join(', ');
-      lines.push(`- \`${h.id || h.name}\`: ${ver}${meta ? ` (${meta})` : ''}`);
-    }
+    lines.push(...har.items.map(formatHarnessLine));
     if (har.truncated) {
       lines.push('- _(additional harnesses omitted)_');
     }
@@ -606,11 +737,7 @@ export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
     const incompleteTag = doc.pendingFsScan ? ' — incomplete (filesystem scan still running)' : '';
     lines.push('', `#### Doctor Summary (${s.total} total: ${s.errors} errors, ${s.warnings} warnings, ${s.info} info${incompleteTag})`);
     if (Array.isArray(doc.topFindings) && doc.topFindings.length > 0) {
-      for (const f of doc.topFindings) {
-        const tierTag = f.fixTier ? ` [${f.fixTier}]` : '';
-        const detailPart = f.detail ? ` - ${f.detail}` : '';
-        lines.push(`- [${f.severity.toUpperCase()}] \`${f.kind}\`${tierTag}: ${f.title}${detailPart}`);
-      }
+      lines.push(...doc.topFindings.map(formatFindingLine));
       if (doc.truncated) {
         lines.push('- _(additional findings omitted)_');
       }

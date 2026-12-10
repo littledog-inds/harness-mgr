@@ -19,7 +19,12 @@ import {
 } from './tui/welcome.js';
 import { handleCommandPalettePaste } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
-import { buildDiagnosticBundleFromState } from './diagnostics.js';
+import {
+  buildDiagnosticBundleFromState,
+  resolveDiagnosticScope,
+  nextDiagnosticScope,
+  DIAGNOSTIC_SCOPE_LABELS,
+} from './diagnostics.js';
 import { loadInventoryCache, saveInventoryCache, invalidateInventoryCache } from './inventory-cache.js';
 import { getEffectiveCatalog } from './catalog.js';
 import { getAppVersion } from './app-version.js';
@@ -3107,11 +3112,15 @@ export async function runTui(opts = {}) {
 
   function openBugReportModalWithMod(bugReportMod, bugOpts, modalId) {
     const enabled = bugReportMod.isBugReportEnabled(state);
-    const includeDiagnostics = Boolean(bugOpts.includeDiagnostics);
-    const diagBundle = includeDiagnostics ? collectLiveDiagnostics() : null;
+    const diagnosticScope = resolveDiagnosticScope(bugOpts);
+    const includeDiagnostics = diagnosticScope !== 'off';
+    const diagBundle = includeDiagnostics
+      ? collectLiveDiagnostics({ diagnosticScope, contextKind: bugOpts.contextKind, item: bugOpts.item })
+      : null;
     const draftOpts = {
       ...bugOpts,
       includeDiagnostics,
+      diagnosticScope,
       ...(diagBundle ? { diagnosticsBundle: diagBundle } : {}),
       config: state.config,
       doctorDiagnostics: bugOpts.doctorDiagnostics ?? state.doctorDiagnostics,
@@ -3223,23 +3232,27 @@ export async function runTui(opts = {}) {
 
   function toggleBugReportDiagnosticsWithMod(bugReportMod, bm) {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
-    const nextInclude = !bm.includeDiagnostics;
-    const bundle = nextInclude ? collectLiveDiagnostics() : null;
-    const rebuilt = bugReportMod.rebuildBugReportDraftWithDiagnostics(bm, nextInclude, bundle);
+    const scope = nextDiagnosticScope(resolveDiagnosticScope(bm));
+    const bundle =
+      scope === 'off'
+        ? null
+        : collectLiveDiagnostics({ diagnosticScope: scope, contextKind: bm.contextKind, item: bm._draftOpts?.item });
+    const rebuilt = bugReportMod.rebuildBugReportDraftWithDiagnostics(bm, scope, bundle);
+    // A later description edit rebuilds from `_draftOpts`, so keep the bundle now on screen.
+    if (bundle) bm._draftOpts = { ...bm._draftOpts, diagnosticsBundle: bundle };
     bm.title = rebuilt.title;
     bm.body = rebuilt.body;
     bm.bodyTruncated = rebuilt.bodyTruncated;
     bm.githubUrl = rebuilt.githubUrl;
     bm.urlTruncated = rebuilt.urlTruncated;
     bm.includeDiagnostics = rebuilt.includeDiagnostics;
+    bm.diagnosticScope = rebuilt.diagnosticScope;
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
     bm.scrollOffset = 0;
     bm.statusKind = 'ok';
-    bm.statusMessage = nextInclude
-      ? 'Full redacted diagnostics attached'
-      : 'Full diagnostics detached';
+    bm.statusMessage = `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[scope]}`;
     if (bm.bugReportEnabled !== false && bugReportMod.canSubmitBugReportViaGh(bm) && bm.ghStatus === 'browser-only') {
       probeGhForBugReportWithMod(bugReportMod, bm);
       return;
@@ -3274,6 +3287,7 @@ export async function runTui(opts = {}) {
     bm.githubUrl = rebuilt.githubUrl;
     bm.urlTruncated = rebuilt.urlTruncated;
     bm.includeDiagnostics = rebuilt.includeDiagnostics;
+    bm.diagnosticScope = rebuilt.diagnosticScope;
     bm.description = rebuilt.description;
     bm.autoDescription = rebuilt.autoDescription;
     bm.userDescription = rebuilt.userDescription;
@@ -3676,7 +3690,7 @@ export async function runTui(opts = {}) {
     getCommandPaletteActions: () => ({
       ...baseActions.getCommandPaletteActions(),
       openBugReport: () => openBugReportModal({ contextKind: 'general' }),
-      sendFullDiagnostics: () => openBugReportForActiveContext({ includeDiagnostics: true }),
+      sendFullDiagnostics: () => openBugReportForActiveContext({ includeDiagnostics: true, diagnosticScope: 'full' }),
       openRemoteInfo: () => openRemoteInfoModal(),
     }),
   };
