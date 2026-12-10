@@ -182,7 +182,7 @@ export function scrubPlainScreenFrame(rawFrame) {
 }
 
 const RECORDED_METHODS = new Set(['key', 'keys', 'type', 'paste', 'mouse', 'action', 'resize']);
-const NAVIGATION_ONLY_MODALS = new Set(['help', 'about', 'theme', 'notices', 'ps', 'confirm', 'action-menu']);
+const NAVIGATION_ONLY_MODALS = new Set(['help', 'about', 'theme', 'notices', 'processes', 'confirm', 'actionMenu']);
 
 /** Is a printable key about to land in a free-text field? Unknown modals count as yes. */
 function isTakingText(state) {
@@ -192,6 +192,16 @@ function isTakingText(state) {
   if (modal !== 'settings') return true;
   const sm = state.settingsModal;
   return Boolean(sm?.searchMode || (sm?.mode && sm.mode !== 'main'));
+}
+
+const TYPED_TEXT_FIELDS = ['query', 'searchQuery', 'inputBuffer', 'editBuffer'];
+
+/** Does a filter or a modal hold typed text? (A submitted Preferences search stays visible.) */
+function holdsTypedText(state) {
+  if (state.filter) return true;
+  return [state, ...Object.values(state)].some(
+    (o) => o && typeof o === 'object' && TYPED_TEXT_FIELDS.some((k) => typeof o[k] === 'string' && o[k] !== '')
+  );
 }
 
 function summarizeItemRedacted(item) {
@@ -607,9 +617,10 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       throw Object.assign(new Error(size.error), { statusCode: 400, code: 'INVALID_ARG' });
     }
     const t0 = performance.now();
+    const paintMs = bridge.armPaintProbe?.();
     bridge.resize(size.cols, size.rows);
     await new Promise((r) => setImmediate(r));
-    return { ok: true, cols: size.cols, rows: size.rows, renderMs: Math.round((performance.now() - t0) * 100) / 100 };
+    return { ok: true, cols: size.cols, rows: size.rows, paintMs: paintMs?.() ?? null, renderMs: Math.round((performance.now() - t0) * 100) / 100 };
   }
 
   async function executeAction(params = {}) {
@@ -727,18 +738,34 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     }
   }
 
+  // Entered text can be saved and shown anywhere later (a registry URL, a notice), so the first
+  // actual text turns frame capture off for the rest of the session. An open but still empty text
+  // field only pauses it.
+  let sawText = false;
+  function screenMayShowText() {
+    sawText ||= holdsTypedText(bridge.state);
+    return sawText || isTakingText(bridge.state);
+  }
+
   function recordEvent(method, params, textEntry, renderMs) {
     try {
       const dims = bridge.getDims();
       const plain = scrubPlainScreenFrame(bridge.getLastFrame());
       const geometry = analyzeScreenGeometry(plain, dims);
+      const state = buildStatePayload();
+      // Half-typed text slips past secret patterns, so such frames are never stored.
+      const payload = redactRecordedPayload(method, params, { textEntry });
+      // `redacted` covers typed and pasted text, and keys that went into a text field.
+      sawText ||= payload.redacted === true;
+      const typing = screenMayShowText() || textEntry.some(Boolean);
       recorder.record({
+        ...(typing ? {} : { frame: scrubAnsiScreenFrame(bridge.getLastFrame()) }),
         type: method,
-        payload: redactRecordedPayload(method, params, { textEntry }),
+        payload,
         cols: dims.cols,
         rows: dims.rows,
         renderMs,
-        stateHash: computeStateHash(buildStatePayload()),
+        stateHash: computeStateHash(state),
         screenDigest: sha256Short(plain),
         geometry: { ok: geometry.ok, boxCount: geometry.boxes.length },
       });
@@ -749,14 +776,27 @@ export async function startRemoteControlServer(bridge, opts = {}) {
 
   function buildTape(params) {
     const dims = bridge.getDims();
+    const frame =
+      params.frame === false
+        ? null
+        : {
+            cols: dims.cols,
+            rows: dims.rows,
+            // A screen that may show typed text is not written to the tape at all.
+            ...(screenMayShowText()
+              ? { ansi: '', textEntry: true }
+              : { ansi: scrubAnsiScreenFrame(bridge.getLastFrame()), textEntry: false }),
+          };
     return {
       schemaVersion: TAPE_SCHEMA_VERSION,
       createdAt: new Date().toISOString(),
       appVersion: bridge.state.appVersion,
-      ...recorder.snapshot({ tail: Number(params.tail) || undefined }),
-      ...(params.frame === false
-        ? {}
-        : { frame: { cols: dims.cols, rows: dims.rows, ansi: scrubAnsiScreenFrame(bridge.getLastFrame()) } }),
+      ...recorder.snapshot({
+        tail: Number(params.tail) || undefined,
+        frames: Boolean(frame),
+        reservedBytes: frame ? Buffer.byteLength(JSON.stringify(frame)) : 0,
+      }),
+      ...(frame ? { frame } : {}),
     };
   }
 
@@ -788,7 +828,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       case 'record':
         return buildTape(params);
       case 'ping':
-        return { pong: true, pid: process.pid, protocolVersion: REMOTE_PROTOCOL_VERSION };
+        return { pong: true, pid: process.pid, protocolVersion: REMOTE_PROTOCOL_VERSION, rssBytes: process.memoryUsage.rss(), firstPaintMs: bridge.getFirstPaintMs?.() ?? null };
       case 'info':
         return buildInfoPayload();
       case 'screen':
@@ -806,8 +846,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           throw err;
         }
         textEntry.push(isTakingText(bridge.state));
+        const paintMs = bridge.armPaintProbe?.();
         await bridge.injectInput(seq);
-        return { sent: spec, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
+        return { sent: spec, paintMs: paintMs?.() ?? null, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
       }
       case 'keys': {
         const list = Array.isArray(params.keys) ? params.keys : [];
@@ -1200,7 +1241,10 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     lanUrls,
     sessionFile,
     getInfo: buildInfoPayload,
-    notifyRender: () => emitEvent('render'),
+    notifyRender: () => {
+      screenMayShowText(); // also catches text typed at the local keyboard
+      emitEvent('render');
+    },
     notifyNotice: (level, text) => emitEvent('notice', { level, text: scrubPayloadText(text) }),
     notifyKey: (name) => emitEvent('key', { key: name || null }),
     close,

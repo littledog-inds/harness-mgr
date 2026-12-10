@@ -20,6 +20,8 @@
     "src/remote/ansi-render.js",
     "src/remote/geometry.js",
     "src/remote/recorder.js",
+    "src/remote/animate.js",
+    "src/remote/soak.js",
     "src/subprocess.js",
     "src/live-probes.js",
     "src/themes.js",

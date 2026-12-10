@@ -10,6 +10,9 @@ import { renderAnsiToSvg, renderAnsiToPng } from '../remote/ansi-render.js';
 import { analyzeScreenGeometry } from '../remote/geometry.js';
 import { parseTape, replayTape, MAX_TAPE_BYTES } from '../remote/recorder.js';
 import { resolveRemoteTarget, callRemote, watchRemoteEvents } from '../remote/client.js';
+import { renderTapeToAnimatedSvg } from '../remote/animate.js';
+import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, parseSoakThresholds, runSoak } from '../remote/soak.js';
+import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
 import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
@@ -26,6 +29,8 @@ export const REMOTE_SUBCOMMANDS = Object.freeze([
   'resize',
   'record',
   'replay',
+  'animate',
+  'soak',
   'state',
   'diagnostics',
   'bug-report',
@@ -93,20 +98,35 @@ function usageError(message, code = 'INVALID_ARG') {
   return new CliError(message, { exitCode: 2, code, hint: "Run 'hm remote --help' for details." });
 }
 
-function readTapeFile(rawPath) {
-  const resolved = path.resolve(rawPath);
+/** Check and read through one descriptor, so the file cannot be swapped between the two. */
+function readBoundedFile(rawPath, maxBytes) {
   let fd = null;
   try {
     // Check and read through one descriptor so the file cannot be swapped in between.
     // O_NOFOLLOW rejects a symlink; O_NONBLOCK keeps a FIFO from blocking the open.
-    fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    fd = fs.openSync(path.resolve(rawPath), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_TAPE_BYTES) throw new Error('not a regular file within the size limit');
-    return parseTape(fs.readFileSync(fd, 'utf8'));
-  } catch (err) {
-    throw usageError(`Cannot read tape "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_TAPE');
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error('not a regular file within the size limit');
+    // Read at most one byte past the limit: the file can grow after the stat.
+    const buf = Buffer.alloc(maxBytes + 1);
+    let length = 0;
+    let read;
+    do {
+      read = fs.readSync(fd, buf, length, buf.length - length, null);
+      length += read;
+    } while (read > 0 && length < buf.length);
+    if (length > maxBytes) throw new Error('not a regular file within the size limit');
+    return buf.toString('utf8', 0, length);
   } finally {
     if (fd !== null) fs.closeSync(fd);
+  }
+}
+
+function readTapeFile(rawPath) {
+  try {
+    return parseTape(readBoundedFile(rawPath, MAX_TAPE_BYTES));
+  } catch (err) {
+    throw usageError(`Cannot read tape "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_TAPE');
   }
 }
 
@@ -133,6 +153,59 @@ function prepareVisualArgs(sub, rest, ctx) {
     throw usageError('`hm remote screenshot --out` must end in `.svg` or `.png`.', 'INVALID_OPTION');
   }
   return { outPath, ext };
+}
+
+const MAX_SOAK_ACTIONS = 10_000;
+
+function cmdRemoteAnimate(rest, ctx) {
+  if (rest.length > 1) throw usageError(`Unexpected argument "${cleanSingleLine(rest[1])}" for \`hm remote animate\`.`);
+  if (!rest[0]) throw usageError('`hm remote animate` requires a tape file (e.g. `hm remote animate tape.json --out replay.svg`).', 'MISSING_ARG');
+  if (!ctx.cliOutPath) throw usageError('`hm remote animate` requires `--out <file.svg>`.', 'MISSING_ARG');
+  const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
+  if (path.extname(outPath).toLowerCase() !== '.svg') throw usageError('`hm remote animate --out` must end in `.svg`.', 'INVALID_OPTION');
+  let replay;
+  try {
+    replay = renderTapeToAnimatedSvg(readTapeFile(rest[0]));
+  } catch (err) {
+    if (err?.code !== 'NO_FRAMES') throw err;
+    throw usageError(err.message, 'INVALID_TAPE');
+  }
+  writeFileAtomic(outPath, replay.svg, { mode: 0o600, tmpPrefix: '.hm-remote-anim' });
+  const summary = { ok: true, path: outPath, frames: replay.frames, durationMs: replay.durationMs };
+  if (ctx.jsonMode) console.log(JSON.stringify(summary, null, 2));
+  else console.log(c.green(`Saved ${replay.frames}-frame animated replay to ${asciiVerbatim(outPath)}`));
+}
+
+function readSoakThresholds(rawPath) {
+  try {
+    return parseSoakThresholds(readBoundedFile(rawPath, 64 * 1024));
+  } catch (err) {
+    throw usageError(`Cannot read thresholds "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_OPTION');
+  }
+}
+
+async function cmdRemoteSoak(rest, ctx) {
+  if (rest.length) throw usageError(`Unexpected argument "${cleanSingleLine(rest[0])}" for \`hm remote soak\`.`);
+  const intOption = (raw, name, fallback, min, max) => {
+    if (!raw) return fallback;
+    const n = /^\d{1,5}$/.test(raw) ? Number(raw) : NaN;
+    if (!(n >= min && n <= max)) throw usageError(`Invalid ${name} value "${cleanSingleLine(raw)}". Expected ${min}..${max}.`, 'INVALID_OPTION');
+    return n;
+  };
+  const actions = intOption(ctx.cliSoakActions, '--actions', DEFAULT_SOAK_ACTIONS, 5, MAX_SOAK_ACTIONS);
+  const cols = intOption(ctx.cliCols, '--cols', 120, 60, 300);
+  const rows = intOption(ctx.cliRows, '--rows', 34, 18, 120);
+  const thresholds = ctx.cliThresholdsPath ? readSoakThresholds(ctx.cliThresholdsPath) : DEFAULT_SOAK_THRESHOLDS;
+  const outPath = ctx.cliOutPath ? resolveSafeSavePath(ctx.cliOutPath, '--out') : null;
+  const ext = outPath ? path.extname(outPath).toLowerCase() : null;
+  if (outPath && ext !== '.json' && ext !== '.md') throw usageError('`hm remote soak --out` must end in `.json` or `.md`.', 'INVALID_OPTION');
+
+  const report = await runSoak({ actions, cols, rows, thresholds, signal: ctx.signal, start: startIsolatedSession });
+  const json = JSON.stringify(report, null, 2);
+  const markdown = formatSoakMarkdown(report);
+  if (outPath) writeFileAtomic(outPath, `${ext === '.json' ? json : markdown}\n`, { mode: 0o600, tmpPrefix: '.hm-remote-soak' });
+  console.log(ctx.jsonMode ? json : markdown);
+  if (!report.ok) process.exitCode = 1;
 }
 
 function formatGeometrySummary(g) {
@@ -261,6 +334,7 @@ export async function cmdRemote(ctx) {
         themeOverride: ctx.cliThemeOverride,
         viewModeOverride: ctx.cliViewModeOverride,
       });
+      watchSoakParent(ctl);
       if (ctl?.waitForExit) {
         await ctl.waitForExit();
       }
@@ -308,6 +382,15 @@ export async function cmdRemote(ctx) {
       console.log(c.gray(`  Stop session:     hm remote --pid ${desc.pid} quit`));
     }
     return;
+  }
+
+  if (sub === 'animate' || sub === 'soak') {
+    try {
+      return await (sub === 'animate' ? cmdRemoteAnimate(rest, ctx) : cmdRemoteSoak(rest, ctx));
+    } catch (err) {
+      if (err instanceof CliError || err?.name === 'AbortError') throw err;
+      throw new CliError(err?.message || 'Remote command failed.', { exitCode: 1, code: err?.code || 'REMOTE_ERROR' });
+    }
   }
 
   if (!REMOTE_SUBCOMMANDS.includes(sub)) {

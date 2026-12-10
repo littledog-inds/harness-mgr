@@ -29,6 +29,7 @@ import {
   applyCliAsciiTextMode,
   isExplicitAsciiRequest,
 } from '../src/cli/shared.js';
+import { getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
 import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../src/cli/dispatch.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -81,6 +82,23 @@ if (flags.has('--ci') && !flags.has('--color')) {
 setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
+
+// Advance notice for the v3.0.0 Node.js baseline (#502): once, on stderr, before any TUI alternate screen.
+const deprecation = getNodeDeprecationNotice({
+  nodeVersion: process.versions.node,
+  flags,
+  env: process.env,
+  resolvedCmdName,
+  isMachineFormat,
+});
+if (deprecation) {
+  // Best effort: a closed stderr pipe (EPIPE) must not fail the command.
+  const ignore = () => {};
+  process.stderr.once('error', ignore);
+  process.stderr.write(`${cErr.yellow(deprecation)}\n`, (err) => {
+    if (!err) process.stderr.off('error', ignore);
+  });
+}
 
 const applyAsciiTextMode = (explicitAscii) =>
   applyCliAsciiTextMode(explicitAscii, { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui });
@@ -233,8 +251,8 @@ main()
     if (DEBUG_ENABLED && err?.stack) {
       console.error(cErr.gray(redactMultilineText(err.stack)));
     }
-    const safeIssueUrl = sanitizeCliErrorText(buildBugReportUrl(err, cmd));
-    console.error(`\nPlease report this bug: ${linkUrl(safeIssueUrl, safeIssueUrl, process.stderr)}`);
+    const safeIssueUrl = sanitizeCliErrorText(buildBugReportUrl(err, cmd)).replace(/[\r\n\x00-\x1f\x7f]+/g, '');
+    process.stderr.write(`\nPlease report this bug: ${linkUrl(safeIssueUrl, safeIssueUrl, process.stderr)}\n`);
     console.error(`Or run 'hm bug-report --open' to send full redacted diagnostics.`);
     process.exitCode = 1;
   })

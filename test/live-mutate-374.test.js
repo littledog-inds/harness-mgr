@@ -48,6 +48,7 @@ import {
   runLiveMutateSuite,
   spawnCapture,
   validateRemoteUrl,
+  validateSpawnCommand,
   verifySnapshotCoverage,
 } from '../scripts/live-mutate-e2e.mjs';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
@@ -864,7 +865,12 @@ test('#374 review P1-4: baseline scans are read-only in --dry-run and before the
 });
 
 test('#374 review P1-5: spawnCapture timeout kills the whole process group, including descendants', { skip: process.platform === 'win32' }, async () => {
-  const res = await spawnCapture('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeoutMs: 600 });
+  const spawnSleeperAndWait =
+    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); console.log(c.pid); c.on('exit', () => {});";
+  const res = await spawnCapture(process.execPath, ['-e', spawnSleeperAndWait], {
+    env: withoutV8Coverage(),
+    timeoutMs: 600,
+  });
   assert.equal(res.timedOut, true);
   const grandchild = Number(String(res.stdout).trim());
   assert.ok(Number.isInteger(grandchild) && grandchild > 0, `no grandchild pid in ${JSON.stringify(res.stdout)}`);
@@ -1360,7 +1366,13 @@ test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipe
     }
   };
   // Leader exits at once; the descendant keeps stdout open for 30 s
-  const drained = await spawnCapture('sh', ['-c', 'sleep 30 & echo $!; exit 0'], { timeoutMs: 20_000, pipeDrainMs: 300 });
+  const spawnSleeperAndExit =
+    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n', () => process.exit(0));";
+  const drained = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
+    env: withoutV8Coverage(),
+    timeoutMs: 20_000,
+    pipeDrainMs: 300,
+  });
   assert.equal(drained.pipesAbandoned, true);
   assert.equal(drained.exitCode, 0);
   // R3 P2-7: the capture is incomplete, so it is not a success, and the owned group is killed
@@ -1373,7 +1385,11 @@ test('#374 R2 P1-4: spawnCapture never hangs on a descendant that holds the pipe
   assert.equal(alive(orphan), false, 'descendant that held the pipes must be killed before the pipes are abandoned');
 
   // Timeout arrives AFTER the leader exited: the owned group is still signalled
-  const timed = await spawnCapture('sh', ['-c', 'sleep 30 & echo $!; exit 0'], { timeoutMs: 600, pipeDrainMs: 15_000 });
+  const timed = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
+    env: withoutV8Coverage(),
+    timeoutMs: 600,
+    pipeDrainMs: 15_000,
+  });
   assert.equal(timed.timedOut, true);
   assert.equal(timed.ok, false);
   assert.ok(timed.durationMs < 5_000, `took ${timed.durationMs}ms`);
@@ -2284,7 +2300,10 @@ test('#374 R5 H3: Flow 5 never updates from a stale latest version (latestCheckF
 test('#374 R5 H4: an exited launcher pid is never tree-killed on Windows; the drain failure is still reported', { skip: process.platform === 'win32' }, async () => {
   const kills = [];
   // Windows branch on POSIX: the leader exits at once, a descendant holds the pipes, then the timeout arrives
-  const res = await spawnCapture('sh', ['-c', 'sleep 30 & echo $!; exit 0'], {
+  const spawnSleeperAndExit =
+    "const { spawn } = require('node:child_process'); const c = spawn('sleep', ['30'], { stdio: 'inherit' }); c.unref(); process.stdout.write(String(c.pid) + '\\n', () => process.exit(0));";
+  const res = await spawnCapture(process.execPath, ['-e', spawnSleeperAndExit], {
+    env: withoutV8Coverage(),
     timeoutMs: 500,
     pipeDrainMs: 900,
     isWin: true,
@@ -2491,6 +2510,27 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
   assert.equal(big.ok, false, 'a truncated capture is never a success');
 
   assert.throws(() => parseCliArgs(['--local', '--dry-run', '--hm-bin', path.join(ABSENT_EXTERNAL_DIR, 'x.js'), '--use-path-hm']), /Conflicting options: `--hm-bin` and `--use-path-hm`/);
+});
+
+test('#492: validateSpawnCommand and spawnCapture reject bare shells, unsafe command names, control chars, and NUL bytes', async () => {
+  assert.equal(validateSpawnCommand(process.execPath, ['--version']).ok, true);
+  assert.equal(validateSpawnCommand('hm', ['status']).ok, true);
+  for (const bad of ['', '   ', ' hm', 'hm ', 'hm\n', 'sh', 'sh.exe', 'bash', 'bash.exe', 'CMD.EXE', 'pwsh', 'pwsh.exe', 'hm;id', '../evil', 'hm\nfoo', 'hm\0']) {
+    assert.equal(validateSpawnCommand(bad, []).ok, false, `expected ${JSON.stringify(bad)} to be rejected`);
+  }
+  assert.equal(validateSpawnCommand('C:/tools/hm', [], { isWin: false }).ok, false, 'Windows drive path must be rejected on POSIX');
+  assert.equal(validateSpawnCommand('C:/tools/hm', [], { isWin: true }).ok, true, 'Windows drive path accepted on Windows');
+  assert.equal(validateSpawnCommand('\\\\server\\share\\hm.exe', [], { isWin: true }).ok, true, 'Windows UNC path accepted on Windows');
+  assert.equal(validateSpawnCommand('\\tools\\hm.exe', [], { isWin: true }).ok, false, 'Windows drive-relative path must be rejected');
+  assert.equal(validateSpawnCommand('/tools/hm.exe', [], { isWin: true }).ok, false, 'Windows slash-rooted path without drive must be rejected');
+  const posixSpace = validateSpawnCommand('/usr/local/bin/tool ', [], { isWin: false });
+  assert.equal(posixSpace.ok, true);
+  assert.equal(posixSpace.command, '/usr/local/bin/tool ', 'exact POSIX path must be preserved without trimming');
+  assert.equal(validateSpawnCommand('hm', ['ok', 'bad\0arg']).ok, false);
+  assert.equal(validateSpawnCommand(process.execPath, '--version').ok, false, 'non-array args must be rejected');
+  const blocked = await spawnCapture('sh', ['-c', 'echo nope']);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.errorCode, 'ERR_INVALID_COMMAND');
 });
 
 test('#374 R6: POSIX home names with spaces are redacted whole, and a dry-run does not report an unlisted target as not installed', async () => {
