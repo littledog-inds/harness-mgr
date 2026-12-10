@@ -1035,7 +1035,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
-    '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+    '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
 
@@ -2639,6 +2639,8 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   // Their rejection paths run as invalid cases; test/remote-scenarios-443.test.js runs real sessions.
   '--sandbox': SKIP_REMOTE_SPAWN,
   '--scenario': SKIP_REMOTE_SPAWN,
+  '--show-token': SKIP_REMOTE_SPAWN,
+  '--allow-insecure-http': 'only changes behaviour when sending a token to a non-loopback http:// host',
   '--remote-control': SKIP_ROOT_REMOTE,
   '--remote-http': SKIP_ROOT_REMOTE,
   '--remote-lan': SKIP_ROOT_REMOTE,
@@ -2647,6 +2649,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--remote-allow-insecure-lan': SKIP_ROOT_REMOTE,
   '--remote-tls-cert': SKIP_ROOT_REMOTE,
   '--remote-tls-key': SKIP_ROOT_REMOTE,
+  '--remote-ttl': SKIP_ROOT_REMOTE,
   '--apply': '`hm self-update --apply` replaces the installed hm',
   '--open': 'the flag opens the default browser on the host',
   '--gh': 'the flag files a real GitHub issue through the host `gh` login',

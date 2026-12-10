@@ -198,6 +198,7 @@ export function formatSmokeHelp() {
     'Options:',
     '  --distro <name>         WSL distro name (only valid with --wsl)',
     '  --token-env <VAR>       Env var name holding bearer token for --url (default: HM_REMOTE_TOKEN)',
+    '  --allow-insecure-http   Send the token to a non-loopback http:// --url (trusted networks only)',
     '  --out <dir>             Output directory for redacted capture-bundle.json and frames/*.txt',
     '  --viewports <list>      Comma-separated COLSxROWS list (default: 60x18,110x32,140x40)',
     '  --visual-report         Also write frames/*.ansi + *.svg captures and a self-contained <out>/index.html',
@@ -245,6 +246,7 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
   let url = null;
   let distro = null;
   let tokenEnv = 'HM_REMOTE_TOKEN';
+  let allowInsecureHttp = false;
   let outDir = null;
   let viewports = [...DEFAULT_VIEWPORTS];
   let fileBugs = false;
@@ -308,6 +310,10 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
         normalizedUrl = normalizedUrl.slice(0, -1);
       }
       url = normalizedUrl;
+      continue;
+    }
+    if (arg === '--allow-insecure-http') {
+      allowInsecureHttp = true;
       continue;
     }
     if (arg === '--token' || arg.startsWith('--token=')) {
@@ -394,6 +400,7 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
     url,
     distro,
     tokenEnv,
+    allowInsecureHttp,
     outDir,
     viewports,
     visualReport,
@@ -2000,8 +2007,9 @@ export async function runSmokeSuite(opts) {
         ['HM_REMOTE_TOKEN', token],
         ['HM_REMOTE_URL', null],
       ]);
-      targetArgs = ['--url', validatedUrl];
-      remoteTarget = resolveRemoteTarget({ url: validatedUrl, token });
+      const allowInsecureHttp = Boolean(opts?.allowInsecureHttp);
+      targetArgs = ['--url', validatedUrl, ...(allowInsecureHttp ? ['--allow-insecure-http'] : [])];
+      remoteTarget = resolveRemoteTarget({ url: validatedUrl, token, allowInsecureHttp });
     } else if (mode === 'wsl') {
       baseEnv = buildChildEnv(process.env, [
         ['HM_REMOTE_URL', null],
@@ -2033,7 +2041,7 @@ export async function runSmokeSuite(opts) {
       targetArgs = session.sessionFile ? ['--session', session.sessionFile] : ['--pid', String(session.pid)];
       remoteTarget = resolveRemoteTarget(
         session.sessionFile
-          ? { sessionFile: session.sessionFile, token: session.token }
+          ? { sessionFile: session.sessionFile, sessionDir: path.dirname(session.sessionFile), token: session.token }
           : { url: session.httpUrl, token: session.token }
       );
       recordCheck(checks, 'remote-spawn', true, `Spawned PID ${session.pid} at ${firstVp.spec}`);

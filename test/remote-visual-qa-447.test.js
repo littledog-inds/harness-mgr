@@ -403,12 +403,12 @@ test('live session: resize, screenshot, geometry, record and replay', async (t) 
     }
     const clean = { schemaVersion: 1, baseline: { cols: 100, rows: 30 }, events: steps };
     fs.writeFileSync(tapePath, JSON.stringify(clean));
-    const ok = await cli('replay', tapePath);
+    const ok = await cli('replay', tapePath, '--yes');
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 
     clean.events[2] = { ...clean.events[2], stateHash: 'tampered' };
     fs.writeFileSync(tapePath, JSON.stringify(clean));
-    const bad = await cli('replay', tapePath, '--json');
+    const bad = await cli('replay', tapePath, '--yes', '--json');
     assert.equal(bad.status, 1, bad.stderr);
     assert.equal(JSON.parse(bad.stdout).ok, false);
   });
