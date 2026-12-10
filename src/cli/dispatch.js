@@ -14,6 +14,7 @@ import {
   CliError,
   DUMB_TERMINAL_FALLBACK_HINT,
 } from './shared.js';
+import { deleteRemoteEnv, getRemoteDisableReason, isRemoteControlEnvOn, parseRemoteTtl } from '../remote/policy.js';
 import {
   loadStatus,
   loadDoctor,
@@ -287,8 +288,20 @@ function remoteControlOptions(ctx) {
     flags.has('--remote-readonly') ||
     flags.has('--remote-allow-insecure-lan') ||
     Boolean(ctx.cliRemoteTlsCert) ||
-    Boolean(ctx.cliRemoteTlsKey);
+    Boolean(ctx.cliRemoteTlsKey) ||
+    Boolean(ctx.cliRemoteTtl);
+  if (hasAnyRemoteFlags || isRemoteControlEnvOn(process.env)) {
+    const reason = getRemoteDisableReason();
+    if (reason) throw new CliError(reason, { exitCode: 2, code: 'REMOTE_DISABLED' });
+  }
   if (!hasAnyRemoteFlags) return {};
+  const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
+  if (ctx.cliRemoteTtl && !ttlMs) {
+    throw new CliError(`Invalid --remote-ttl value "${cleanSingleLine(ctx.cliRemoteTtl)}". Use e.g. 30m or 8h (max 7d).`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
   return {
     remoteControl: {
       enabled: remoteEnabled,
@@ -299,6 +312,7 @@ function remoteControlOptions(ctx) {
       readonly: flags.has('--remote-readonly'),
       tlsCert: ctx.cliRemoteTlsCert || null,
       tlsKey: ctx.cliRemoteTlsKey || null,
+      ttlMs,
     },
   };
 }
@@ -311,6 +325,10 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   const { flags, positional } = ctx;
   if (!cmd) {
     validateFlagsForSpec(null, flags);
+    // Checked before choosing TUI or plain status so a disabled flag never silently falls through.
+    const remote = remoteControlOptions(ctx);
+    // The TUI reads and then drops these itself; the status fallbacks spawn harness binaries.
+    if (!willLaunchTui || dumbTerminal) deleteRemoteEnv(process.env);
     if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await loadStatus();
@@ -325,7 +343,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
         flags,
         noColorFlag: ctx.noColor,
         colorFlag: ctx.forceColor,
-        ...remoteControlOptions(ctx),
+        ...remote,
       });
     } else {
       const { cmdStatus } = await loadStatus();
@@ -338,6 +356,8 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   if (!spec) {
     throw createUnknownCommandError(cmd);
   }
+  // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
+  if (spec.name !== 'remote') deleteRemoteEnv(process.env);
 
   const updateRoute = spec.name === 'update' ? validateUpdateRoute(spec, flags, positional) : null;
   if (!updateRoute) validateFlagsForSpec(spec, flags, positional);

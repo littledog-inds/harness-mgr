@@ -270,6 +270,7 @@ export async function cmdConfig(ctx) {
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  autoBackupEnabled: ${(cfg.autoBackupEnabled ?? true) ? c.green('on') : c.yellow('off')} ${c.gray(`(Automatic backups, at most every ${cfg.autoBackupIntervalHours ?? 24}h)`)}`);
+    console.log(`  remoteControlEnabled: ${(cfg.remoteControlEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
@@ -712,6 +713,34 @@ export async function cmdConfig(ctx) {
     logWrite(
       `Automatic backups are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
+    return;
+  }
+
+  if (key === 'remote-control' || key === 'remotecontrol' || key === 'remotecontrolenabled') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config remote-control <on|off>',
+        ['hm config remote-control off', 'hm config remote-control on'],
+        'Missing required value <on|off> for `hm config remote-control`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid remote-control setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config remote-control <on|off>',
+        examples: ['hm config remote-control off', 'hm config remote-control on'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { remoteControlEnabled: enabled }, 'save remote-control setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'remoteControlEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    logWrite(`Remote control is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
     return;
   }
 
