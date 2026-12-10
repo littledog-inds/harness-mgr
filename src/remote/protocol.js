@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { getCacheDir, IS_WIN } from '../platform.js';
+import { getCacheDir, resolveAuthoritativeWindowsSystemRoot, IS_WIN } from '../platform.js';
 import { writeFileAtomic, lstatSafe, isPathInsideDir, isPidAlive as isProcessAlive } from '../fs-safe.js';
 
 export { isProcessAlive };
@@ -15,7 +15,7 @@ const hardenedWinDirs = new Set();
 
 function resolveCurrentWinUserSid() {
   if (cachedWinUserSid) return cachedWinUserSid;
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const systemRoot = resolveAuthoritativeWindowsSystemRoot() || process.env.SystemRoot || 'C:\\Windows';
   const whoamiExe = path.join(systemRoot, 'System32', 'whoami.exe');
   const res = spawnSync(whoamiExe, ['/user', '/fo', 'csv', '/nh'], {
     encoding: 'utf8',
@@ -37,7 +37,7 @@ function enforceWindowsPrivateDirAcl(dirPath) {
   if (!sid) {
     throw new Error('Unable to determine current Windows user SID to restrict remote session directory ACL.');
   }
-  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const systemRoot = resolveAuthoritativeWindowsSystemRoot() || process.env.SystemRoot || 'C:\\Windows';
   const icaclsExe = path.join(systemRoot, 'System32', 'icacls.exe');
   // Clear any preexisting explicit ACEs first (/reset), then strip inheritance and grant full control ONLY to current user SID
   const resetRes = spawnSync(icaclsExe, [resolved, '/reset'], {

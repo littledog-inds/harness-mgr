@@ -131,8 +131,10 @@ export function analyzeStartup(parsed) {
     resolvedCmdName === 'dotfiles' &&
     !isMetaHelpOrVersion &&
     (!['link', 'unlink', 'export'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
-  // `hm remote soak` runs an isolated child; the parent must not migrate the caller's config either.
-  const isRemoteSoak = resolvedCmdName === 'remote' && String(positional[0] || '').toLowerCase() === 'soak';
+  // `hm remote soak` and `spawn --sandbox` run an isolated child; the parent must not migrate the caller's config either.
+  const isIsolatedRemote =
+    resolvedCmdName === 'remote' &&
+    (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
   const shouldSkipConfigLoad =
     isMetaHelpOrVersion ||
     isProjectDoctorFastPath ||
@@ -142,7 +144,7 @@ export function analyzeStartup(parsed) {
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
-    isRemoteSoak ||
+    isIsolatedRemote ||
     startupError !== null;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 

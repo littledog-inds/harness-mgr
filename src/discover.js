@@ -394,6 +394,8 @@ function buildWorksWithFields(primary, fallback, installedHarnesses) {
 }
 
 function isCommandInstalled(cmdName) {
+  // A sandbox session (#443) takes "installed" from its fixtures only.
+  if (process.env.HM_SANDBOX_ROOT) return false;
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
   const extraDirs = IS_WIN
@@ -432,7 +434,7 @@ function isCommandInstalled(cmdName) {
 }
 
 function isGlobalNpmPkgInstalled(pkgName) {
-  if (!pkgName) return false;
+  if (!pkgName || process.env.HM_SANDBOX_ROOT) return false;
   const bases = IS_WIN
     ? [path.join(APPDATA, 'npm', 'node_modules')]
     : [
@@ -601,6 +603,8 @@ function getStandardPrerequisiteBinDirs(opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
   const home = opts.homeDir || HOME;
+  // A sandbox session (#443) sees no system-wide tool directories.
+  if (env.HM_SANDBOX_ROOT) return [];
   if (isWin) {
     const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
@@ -724,8 +728,10 @@ export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
   const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin });
   if (fromExtra) return fromExtra;
 
-  const shouldReadRegistry =
-    typeof opts.readWindowsRegistryPath === 'boolean'
+  // The registry holds the real user's PATH, which a sandbox session (#443) must not see.
+  const shouldReadRegistry = env.HM_SANDBOX_ROOT
+    ? false
+    : typeof opts.readWindowsRegistryPath === 'boolean'
       ? opts.readWindowsRegistryPath
       : isWin && (opts.env === undefined || opts.env === process.env) && opts.searchDirs === undefined;
   if (shouldReadRegistry) {
@@ -1302,8 +1308,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((u) => isEntrySupported(u, 'utility'))
     .map((u) => {
       const defaultInstall = resolveInstall(u, 'utility');
+      // Host probes are off in a sandbox session (#443), so its fixture inventory decides.
+      const inFixtures =
+        Boolean(process.env.HM_SANDBOX_ROOT) &&
+        (state.utilities || []).some((s) => s.installed && `util-${s.id}` === u.id);
       const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => hasCommand(cmd));
       const present = Boolean(
+        inFixtures ||
         (u.checkCmd && hasCommand(u.checkCmd)) ||
           altPresent ||
           (u.npmPkg && hasNpmPkg(u.npmPkg))

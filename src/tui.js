@@ -17,7 +17,7 @@ import {
   determineWelcomeMode,
   createWelcomeModalState,
 } from './tui/welcome.js';
-import { handleCommandPalettePaste } from './tui/palette.js';
+import { handleCommandPalettePaste, buildCommandPaletteItems, filterPaletteItems } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
 import {
   buildDiagnosticBundleFromState,
@@ -431,7 +431,7 @@ export async function runTui(opts = {}) {
     refreshRemoteRegistry,
     fetchReleaseNotes,
     copyToClipboardAsync,
-    openExternalTarget,
+    openExternalTarget: openExternalTargetService,
     checkGhCliAvailability,
     submitBugReportViaGh,
     updateHostHarness,
@@ -481,6 +481,20 @@ export async function runTui(opts = {}) {
     // Nothing to preload then, so keys must not wait for the import.
     ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
     ...rawServices,
+  };
+  // Most callers announce success unconditionally, so a refusal replaces that notice once they return.
+  const openExternalTarget = (...args) => {
+    const before = state.notice;
+    const opened = openExternalTargetService(...args);
+    if (opened === false) {
+      queueMicrotask(() => {
+        // A caller that checks the result has just raised its own, more specific notice.
+        if (state.notice !== before && state.notice?.text.startsWith('Could not')) return;
+        setNotice('warn', `Could not open ${args[0]}`);
+        render();
+      });
+    }
+    return opened;
   };
   const runEcosystemScan =
     typeof rawServices.scanEcosystem === 'function'
@@ -1683,6 +1697,8 @@ export async function runTui(opts = {}) {
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
+    // QA tooling sees every paint, including ones the next paint replaces at once (#444).
+    opts.onFrame?.(frame, cols, rows);
     lastHitMap = nextHitMap;
     const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
     const diffRes = buildFrameDiffPayload(prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
@@ -4102,6 +4118,8 @@ export async function runTui(opts = {}) {
           getLastHitMap: () => lastHitMap,
           getDims: () => ({ cols: lastCols, rows: lastRows }),
           getFirstPaintMs: () => firstPaintMs,
+          getPaletteLength: () =>
+            filterPaletteItems(buildCommandPaletteItems(state, actions.getCommandPaletteActions()), state.paletteModal?.query).length,
           // Returns a reader for the delay until the first frame painted after this call (null: none yet).
           // With concurrent inputs one paint resolves every open probe; the soak sends one at a time.
           armPaintProbe: () => {

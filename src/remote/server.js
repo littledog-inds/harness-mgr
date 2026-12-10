@@ -505,6 +505,16 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       selectedIndex,
       selectedItem,
       listLength: list.length,
+      // Raw (unclamped) indices, so QA tooling can catch a selection that left its list (#444).
+      selections: [
+        { name: 'list', index: state.selected?.[slot] ?? 0, length: list.length },
+        ...[['actionMenu', 'actions'], ['picker', 'copies'], ['themeModal', 'themes']].flatMap(([name, items]) =>
+          state[name] ? [{ name, index: state[name].selected, length: state[name][items]?.length ?? 0 }] : []
+        ),
+        ...(state.paletteModal && bridge.getPaletteLength
+          ? [{ name: 'palette', index: state.paletteModal.selected ?? 0, length: bridge.getPaletteLength() }]
+          : []),
+      ],
       visibleItems,
       statusMessage: scrubPayloadText(state.statusMessage || ''),
       notice: state.notice

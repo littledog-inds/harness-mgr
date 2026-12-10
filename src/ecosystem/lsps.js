@@ -557,6 +557,8 @@ function resolveLspProbeDeadlineMs(opts = {}) {
  * `opts.probeVersions === true`, probes cache-missed trusted binaries with `shell: false` and persists results.
  */
 export function scanLsps(opts = {}) {
+  // Language servers are searched in system directories too, so a sandbox session (#443) skips the scan.
+  if ((opts.env || process.env).HM_SANDBOX_ROOT) return [];
   const home = opts.homeDir || HOME;
   const registry = opts.registry || getActiveRegistry();
   const pathDirs = parsePathEnvDirs(opts.pathEnv);
