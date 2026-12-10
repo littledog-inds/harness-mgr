@@ -47,7 +47,26 @@ const REMOTE_SUBCOMMANDS = Object.freeze([
   'quit',
 ]);
 
+function validateRemoteTargetSelectors(ctx) {
+  const selectors = [];
+  if (ctx.cliRemoteUrl) selectors.push('--url');
+  if (ctx.cliPid) selectors.push('--pid');
+  if (ctx.flags?.has('--session')) selectors.push('--session');
+  if (ctx.flags?.has('--session-file')) selectors.push('--session-file');
+  if (selectors.length > 1) {
+    throw new CliError(
+      `Conflicting remote target options \`${selectors[0]}\` and \`${selectors[1]}\` cannot be used together.`,
+      {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Pass at most one remote target selector (`--url`, `--pid`, `--session`, or `--session-file`).',
+      }
+    );
+  }
+}
+
 function resolveTargetOrThrow(ctx, env) {
+  validateRemoteTargetSelectors(ctx);
   try {
     return resolveRemoteTarget({
       env,
@@ -177,13 +196,17 @@ function prepareVisualArgs(sub, rest, ctx) {
     }
     return { tape: readTapeFile(rest[0]) };
   }
-  if (!ctx.cliOutPath) throw usageError(`\`hm remote ${sub}\` requires \`--out <file>\`.`, 'MISSING_ARG');
+  if (!ctx.cliOutPath) throw usageError(`\`hm remote ${sub}\` requires \`--out <file>\` (or \`-o <file>\`).`, 'MISSING_ARG');
+  if (ctx.cliOutPath === '-') {
+    if (sub === 'record') return { outPath: null, outStdout: true, ext: '.json' };
+    throw usageError('`hm remote screenshot` requires a file path ending in `.svg` or `.png` (stdout `-` is not supported).', 'INVALID_OPTION');
+  }
   const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
   const ext = path.extname(outPath).toLowerCase();
   if (sub === 'screenshot' && ext !== '.svg' && ext !== '.png') {
     throw usageError('`hm remote screenshot --out` must end in `.svg` or `.png`.', 'INVALID_OPTION');
   }
-  return { outPath, ext };
+  return { outPath, outStdout: false, ext };
 }
 
 const MAX_SOAK_ACTIONS = 10_000;
@@ -191,7 +214,10 @@ const MAX_SOAK_ACTIONS = 10_000;
 function cmdRemoteAnimate(rest, ctx) {
   if (rest.length > 1) throw usageError(`Unexpected argument "${cleanSingleLine(rest[1])}" for \`hm remote animate\`.`);
   if (!rest[0]) throw usageError('`hm remote animate` requires a tape file (e.g. `hm remote animate tape.json --out replay.svg`).', 'MISSING_ARG');
-  if (!ctx.cliOutPath) throw usageError('`hm remote animate` requires `--out <file.svg>`.', 'MISSING_ARG');
+  if (!ctx.cliOutPath) throw usageError('`hm remote animate` requires `--out <file.svg>` (or `-o <file.svg>`).', 'MISSING_ARG');
+  if (ctx.cliOutPath === '-') {
+    throw usageError('`hm remote animate` requires a file path ending in `.svg` (stdout `-` is not supported).', 'INVALID_OPTION');
+  }
   const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
   if (path.extname(outPath).toLowerCase() !== '.svg') throw usageError('`hm remote animate --out` must end in `.svg`.', 'INVALID_OPTION');
   let replay;
@@ -227,7 +253,8 @@ async function cmdRemoteSoak(rest, ctx) {
   const cols = intOption(ctx.cliCols, '--cols', 120, 60, 300);
   const rows = intOption(ctx.cliRows, '--rows', 34, 18, 120);
   const thresholds = ctx.cliThresholdsPath ? readSoakThresholds(ctx.cliThresholdsPath) : DEFAULT_SOAK_THRESHOLDS;
-  const outPath = ctx.cliOutPath ? resolveSafeSavePath(ctx.cliOutPath, '--out') : null;
+  const outStdout = ctx.cliOutPath === '-';
+  const outPath = ctx.cliOutPath && !outStdout ? resolveSafeSavePath(ctx.cliOutPath, '--out') : null;
   const ext = outPath ? path.extname(outPath).toLowerCase() : null;
   if (outPath && ext !== '.json' && ext !== '.md') throw usageError('`hm remote soak --out` must end in `.json` or `.md`.', 'INVALID_OPTION');
 
@@ -466,6 +493,7 @@ export async function cmdRemote(ctx) {
     });
   }
 
+  validateRemoteTargetSelectors(ctx);
   const visual = prepareVisualArgs(sub, rest, ctx);
   const target = resolveTargetOrThrow(ctx, remoteEnv);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
@@ -546,7 +574,12 @@ export async function cmdRemote(ctx) {
 
     if (sub === 'record') {
       const tape = await call('record');
-      writeFileAtomic(visual.outPath, `${JSON.stringify(tape, null, 2)}\n`, { mode: 0o600, tmpPrefix: '.hm-remote-tape' });
+      const serialized = `${JSON.stringify(tape, null, 2)}\n`;
+      if (visual.outStdout) {
+        process.stdout.write(serialized);
+        return;
+      }
+      writeFileAtomic(visual.outPath, serialized, { mode: 0o600, tmpPrefix: '.hm-remote-tape' });
       const count = tape.events?.length || 0;
       if (jsonMode) console.log(JSON.stringify({ ok: true, path: visual.outPath, events: count }, null, 2));
       else console.log(c.green(`Saved ${count} recorded event(s) to ${asciiVerbatim(visual.outPath)}`));
@@ -612,9 +645,14 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'diagnostics') {
-      const safeSavePath = ctx.cliSavePath ? resolveSafeSavePath(ctx.cliSavePath) : null;
+      const saveToStdout = ctx.cliSavePath === '-';
+      const safeSavePath = ctx.cliSavePath && !saveToStdout ? resolveSafeSavePath(ctx.cliSavePath) : null;
       const bundle = await callClean('diagnostics', {});
       const md = formatDiagnosticBundleMarkdown(bundle);
+      if (saveToStdout) {
+        process.stdout.write(jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`);
+        return;
+      }
       if (safeSavePath) {
         const content = jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`;
         writeFileAtomic(safeSavePath, content, { mode: 0o600, tmpPrefix: '.hm-remote-diag' });

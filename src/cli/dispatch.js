@@ -155,6 +155,7 @@ export function analyzeStartup(parsed) {
     !isMetaHelpOrVersion &&
     !dumbTerminal &&
     !flags.has('--no-input') &&
+    !flags.has('--ci') &&
     !flags.has('--json') &&
     !flags.has('--plain') &&
     !flags.has('-q') &&
@@ -231,7 +232,7 @@ function warnSelfUpdateDeprecated(flags) {
 export function runHelpOrVersion(ctx, cmd) {
   const { flags, positional } = ctx;
   if (cmd === 'help') {
-    validateFlagsForSpec(findCommandSpec('help'), flags);
+    validateFlagsForSpec(findCommandSpec('help'), flags, positional);
     const topic = positional[0];
     if (topic) {
       const targetSpec = findCommandSpec(topic);

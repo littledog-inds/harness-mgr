@@ -153,11 +153,19 @@ export async function runBugReportCli(ctx, opts = {}) {
       hint: 'Use either `--open` (browser) or `--gh` (GitHub CLI).',
     });
   }
+  if (savePathRaw === '-' && (openInBrowser || submitViaGh)) {
+    throw new CliError('Conflicting options: writing the report to stdout (`-`) cannot be combined with `--open` or `--gh`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Pass a file path (e.g. `-o ./report.md`) to save a copy alongside `--open`/`--gh`, or omit `--open`/`--gh` to write to stdout.',
+    });
+  }
 
   // Keep read-only previews strictly non-mutating: read existing config without creating config.json.
   const cfg = opts.config || loadConfigReadOnly();
   const enabled = isBugReportEnabled(cfg);
-  const saveTarget = savePathRaw !== null ? resolveSafeSavePath(savePathRaw) : null;
+  const saveToStdout = savePathRaw === '-';
+  const saveTarget = savePathRaw !== null && !saveToStdout ? resolveSafeSavePath(savePathRaw) : null;
   const validatedCwd = ctx.cliCwd !== null && ctx.cliCwd !== undefined ? resolveSafeWorkspaceCwd(ctx.cliCwd) : process.cwd();
 
   if ((openInBrowser || submitViaGh) && !enabled) {
@@ -248,7 +256,7 @@ export async function runBugReportCli(ctx, opts = {}) {
     appVersion: diagnosticsBundle?.environment?.appVersion || ctx.appVersion,
   });
 
-  if (saveTarget) {
+  if (saveTarget || saveToStdout) {
     const payload = jsonMode
       ? JSON.stringify(
           {
@@ -268,7 +276,14 @@ export async function runBugReportCli(ctx, opts = {}) {
           2
         ) + '\n'
       : `# ${draft.title}\n\n${draft.body}\n`;
-    writeFileAtomic(saveTarget, payload, { mode: 0o600, tmpPrefix: '.hm-bug-report' });
+    if (saveToStdout) {
+      if (!openInBrowser && !submitViaGh) {
+        process.stdout.write(payload);
+        return;
+      }
+    } else if (saveTarget) {
+      writeFileAtomic(saveTarget, payload, { mode: 0o600, tmpPrefix: '.hm-bug-report' });
+    }
   }
 
   // Handle explicit `--gh` submission (with TTY confirmation unless `--yes`)

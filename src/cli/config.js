@@ -1310,13 +1310,13 @@ export async function cmdConfig(ctx) {
       });
       if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file')) {
         backupId = snap.snapshot.id;
-      } else if (!flags.has('--force')) {
+      } else if (!flags.has('--force') && !flags.has('-f')) {
         recordConfigActivity('failed', [], 'pre-mutation backup failed', 'reset');
         const reason = cleanSingleLine(snap?.error || 'config.json was not captured');
         throw new CliError(`Aborting config reset: pre-mutation backup failed (${reason}).`, {
           exitCode: 1,
           code: 'PRE_BACKUP_FAILED',
-          hint: 'Fix the backup store, or pass --force to continue without a backup.',
+          hint: 'Fix the backup store, or pass --force (-f) to continue without a backup.',
         });
       }
     }
@@ -1471,12 +1471,13 @@ export async function cmdConfig(ctx) {
     }
     // A symlink is backed up as a link. When its target is purged too, capture the target's bytes.
     const { purgeLinkTargets } = await import('../auto-backup.js');
+    const forcePurge = flags.has('--force') || flags.has('-f');
     const linked = purgeLinkTargets(purgePlans, prePurgeTargets);
-    if (linked.error && !flags.has('--force')) {
+    if (linked.error && !forcePurge) {
       throw new CliError(`Aborting purge: ${cleanSingleLine(linked.error)}`, {
         exitCode: 1,
         code: 'PRE_BACKUP_FAILED',
-        hint: 'Remove the link, or pass --force to purge without backing it up.',
+        hint: 'Remove the link, or pass --force (-f) to purge without backing it up.',
       });
     }
     // First, because capture keeps one entry per physical file and the bytes matter more.
@@ -1515,13 +1516,13 @@ export async function cmdConfig(ctx) {
           };
       const snap = createPreMutationBackup('config-purge', prePurgeTargets, {
         ...snapOpts,
-        requireComplete: !flags.has('--force'),
+        requireComplete: !forcePurge,
         // A linked config.json is a dotfiles setup: purge reports the unlink and leaves its target.
         droppableLinks: purgePlans
           .map((plan) => path.resolve(plan.dir, 'config.json'))
           .filter((p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()),
       });
-      if ((!snap?.ok || !snap.snapshot) && !flags.has('--force')) {
+      if ((!snap?.ok || !snap.snapshot) && !forcePurge) {
         const lockMsg = cleanSingleLine(snap?.error || 'Backup store is locked; refusing to purge without a safety backup.');
         throw new CliError(`Aborting purge: ${lockMsg}`, {
           exitCode: 1,

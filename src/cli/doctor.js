@@ -125,13 +125,22 @@ export async function cmdDoctor(ctx) {
 
   if (
     !isBugReportMode &&
-    (flags.has('--open') || flags.has('--gh') || flags.has('--save') || flags.has('--title') || flags.has('--description'))
+    (flags.has('--open') ||
+      flags.has('--gh') ||
+      flags.has('--save') ||
+      flags.has('--output') ||
+      flags.has('-o') ||
+      flags.has('--title') ||
+      flags.has('--description'))
   ) {
-    throw new CliError('Options `--open`, `--gh`, `--save`, `--title`, and `--description` on `hm doctor` require `--bug-report`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'.",
-    });
+    throw new CliError(
+      'Options `--open`, `--gh`, `--save`, `--output`, `-o`, `--title`, and `--description` on `hm doctor` require `--bug-report`.',
+      {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: "Run 'hm doctor --bug-report --open' or standalone 'hm bug-report --open'.",
+      }
+    );
   }
   if (isBugReportMode && (isFixMode || flags.has('--report') || isProjectMode)) {
     throw new CliError('Option `--bug-report` cannot be combined with `--fix`, `--report`, or `--project`.', {
@@ -2731,6 +2740,7 @@ async function runDedupeCommand(ctx, deps = null) {
   const withDups = harnesses.filter((h) => h.installed && h.duplicates?.length > 0);
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
+  const isJson = Boolean(ctx.jsonMode || flags.has('--json'));
   const quiet = isQuietMode(ctx);
   const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
   const isInteractive =
@@ -2740,6 +2750,10 @@ async function runDedupeCommand(ctx, deps = null) {
 
   if (withDups.length === 0) {
     ctx.activity?.skip();
+    if (isJson) {
+      console.log(JSON.stringify({ ok: true, dryRun, duplicatesFound: false, targets: [], removed: [] }, null, 2));
+      return;
+    }
     if (!quiet) {
       console.log(c.green('No duplicate harness installations detected.'));
     }
@@ -2759,6 +2773,22 @@ async function runDedupeCommand(ctx, deps = null) {
   } else if (withDups.length === 1) {
     target = withDups[0];
   } else {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            dryRun,
+            duplicatesFound: true,
+            requiresTargetSelection: true,
+            harnesses: withDups.map((h) => ({ id: h.id, name: h.name, copies: h.duplicates.length + 1 })),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
     console.log(`\n${c.bold(c.cyan('Harnesses with duplicate installations:'))}\n`);
     for (const h of withDups) {
       console.log(`  ${padRight(c.cyan(h.id), 12)} ${h.name} (${h.duplicates.length + 1} copies)`);
@@ -2788,7 +2818,7 @@ async function runDedupeCommand(ctx, deps = null) {
     })),
   ];
 
-  const willPromptInteractively = !dryRun && !autoYes && !flags.has('--json') && isInteractive;
+  const willPromptInteractively = !dryRun && !autoYes && !isJson && isInteractive;
   const promptOut = ctx?.stderr || process.stderr;
   const writePromptLine = (line) => {
     if (quiet) {
@@ -2798,7 +2828,7 @@ async function runDedupeCommand(ctx, deps = null) {
     }
   };
 
-  if (!quiet || willPromptInteractively) {
+  if (!isJson && (!quiet || willPromptInteractively)) {
     const pal = quiet ? cErr : c;
     writePromptLine(`\n${pal.bold(pal.cyan(`Deduplicate ${target.name}`))} (${copies.length} installs found)\n`);
     for (const cp of copies) {
@@ -2811,9 +2841,37 @@ async function runDedupeCommand(ctx, deps = null) {
     writePromptLine('');
   }
 
+  const serializeCopy = (cp) => ({
+    index: cp.index,
+    role: cp.role,
+    source: cp.source,
+    version: cp.version,
+    path: cp.path,
+    sizeBytes: cp.sizeBytes ?? null,
+    command: cp.removeAction?.label || null,
+  });
+
   if (dryRun) {
+    const defaultRemove = copies.slice(1);
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            dryRun: true,
+            duplicatesFound: true,
+            target: target.id,
+            name: target.name,
+            keep: serializeCopy(copies[0]),
+            wouldRemove: defaultRemove.map(serializeCopy),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
     if (!quiet) {
-      const defaultRemove = copies.slice(1);
       console.log(c.bold('Dry-run preview (if keeping [1] Active):'));
       for (const r of defaultRemove) {
         console.log(`  Would run: ${c.cyan(asciiVerbatim(r.removeAction?.label || 'Manual'))}`);
@@ -2824,13 +2882,24 @@ async function runDedupeCommand(ctx, deps = null) {
   }
 
   const executeRemoval = async (keep, toRemove, { printPlan = true } = {}) => {
-    if (printPlan && !quiet) {
+    if (printPlan && !quiet && !isJson) {
       console.log(`\n  ${c.green('KEEP:')}   [${keep.index}] ${keep.source} (${asciiVerbatim(keep.path)})`);
       for (const r of toRemove) {
         console.log(`  ${c.red('REMOVE:')} [${r.index}] ${r.source} -> ${c.cyan(asciiVerbatim(r.removeAction?.label || 'Manual'))}`);
       }
     }
+    /** @type {Map<any, string[]>} */
+    const itemErrLines = new Map();
+    let activeItem = null;
     const onLine = (line, isErr, meta) => {
+      if (isJson) {
+        if (isErr && activeItem) {
+          const list = itemErrLines.get(activeItem) || [];
+          if (list.length < 20) list.push(cleanSingleLine(String(line ?? '')));
+          itemErrLines.set(activeItem, list);
+        }
+        return;
+      }
       const text = streamLineVerbatim(line, meta);
       if (isErr) {
         console.error(cErr.red(text));
@@ -2843,18 +2912,64 @@ async function runDedupeCommand(ctx, deps = null) {
       signal,
       removeAction: removeInstallAction,
       onItemStart: (r) => {
-        if (!quiet) {
+        activeItem = r;
+        if (!quiet && !isJson) {
           console.log(c.bold(c.cyan(`\n=== Removing [${r.index}] ${r.source} ===`)));
         }
       },
     });
+    const planEntries = Array.isArray(planRes.results) ? planRes.results : [];
+    const removedList = planEntries.filter((entry) => entry?.res?.ok).map((entry) => serializeCopy(entry.item));
+    const failedList = planEntries
+      .filter((entry) => !entry?.res?.ok)
+      .map((entry) => ({
+        ...serializeCopy(entry.item),
+        code: entry?.res?.code ?? null,
+        error:
+          cleanSingleLine(entry?.res?.error || (itemErrLines.get(entry.item) || []).join(' | ') || 'Removal failed'),
+      }));
     if (planRes.cancelled) {
       ctx.activity?.set({ outcome: 'cancelled' });
-      if (!quiet) console.log(c.gray('\nCancelled.'));
+      if (isJson) {
+        console.log(
+          JSON.stringify(
+            {
+              ok: false,
+              cancelled: true,
+              dryRun: false,
+              target: target.id,
+              name: target.name,
+              kept: serializeCopy(keep),
+              removed: removedList,
+              failed: failedList,
+            },
+            null,
+            2
+          )
+        );
+      } else if (!quiet) {
+        console.log(c.gray('\nCancelled.'));
+      }
       process.exitCode = 130;
       return;
     }
-    if (!quiet) {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: Boolean(planRes.ok),
+            dryRun: false,
+            target: target.id,
+            name: target.name,
+            kept: serializeCopy(keep),
+            removed: removedList,
+            failed: failedList,
+          },
+          null,
+          2
+        )
+      );
+    } else if (!quiet) {
       console.log(planRes.ok ? c.green(`\nDone! ${target.name} is now deduplicated.`) : c.yellow('\nFinished with some warnings/errors above.'));
     }
     process.exitCode = planRes.ok ? 0 : 1;
@@ -2938,6 +3053,7 @@ async function runCleanCommand(ctx, deps = null) {
   const purge = flags.has('--purge') || includeDirs;
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
+  const isJson = Boolean(ctx.jsonMode || flags.has('--json'));
   const quiet = isQuietMode(ctx);
   const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
   const keepLatestCfg =
@@ -2948,6 +3064,16 @@ async function runCleanCommand(ctx, deps = null) {
 
   if (artifacts.length === 0) {
     ctx.activity?.skip();
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          { ok: true, dryRun, removedCount: 0, freedBytes: 0, keptCount: 0, skippedDirsCount: 0, toRemove: [], errors: [] },
+          null,
+          2
+        )
+      );
+      return;
+    }
     if (!quiet) {
       console.log(c.green('No leftover backup artifacts to clean.'));
     }
@@ -2955,6 +3081,28 @@ async function runCleanCommand(ctx, deps = null) {
   }
   const plan = planBackupCleanup(artifacts, { includeDirs, keepLatestOld });
   if (dryRun) {
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            dryRun: true,
+            wouldRemoveCount: plan.toRemove.length,
+            bytesToFree: plan.bytesToFree,
+            toRemove: plan.toRemove.map((item) => ({
+              path: item.path,
+              sizeBytes: item.sizeBytes || 0,
+              isDirectory: Boolean(item.isDirectory),
+            })),
+            keptCount: plan.kept.length,
+            skippedDirsCount: plan.skippedDirs.length,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
     if (!quiet) {
       console.log(c.bold('Dry-run preview (no files will be deleted):'));
       if (plan.toRemove.length === 0) {
@@ -3050,6 +3198,27 @@ async function runCleanCommand(ctx, deps = null) {
     }
   }
   const res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
+  const hasProblems = res.errors.length > 0 || skippedChanged.length > 0;
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: !hasProblems,
+          dryRun: false,
+          removedCount: res.removedCount,
+          freedBytes: res.freedBytes,
+          keptCount: res.keptCount,
+          skippedDirsCount: !includeDirs ? artifacts.filter((a) => a.isDirectory).length : 0,
+          skippedChanged,
+          errors: res.errors.map((e) => ({ path: e.path, error: cleanSingleLine(e.error) })),
+        },
+        null,
+        2
+      )
+    );
+    if (hasProblems) process.exitCode = 1;
+    return;
+  }
   if (!quiet) {
     console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
     if (res.keptCount > 0) {

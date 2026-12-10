@@ -2023,13 +2023,6 @@ export async function cmdUsage(ctx) {
   const { collectSessionUsage, parseUsageDays, DEFAULT_USAGE_DAYS, MAX_USAGE_DAYS, USAGE_HARNESSES } = await import(
     '../session-usage.js'
   );
-  if (flags.has('--plain')) {
-    throw new CliError('Option `--plain` is not supported with the usage summary.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: 'Use `--json` for machine-readable usage output.',
-    });
-  }
   let days = DEFAULT_USAGE_DAYS;
   if (flags.has('--days')) {
     const parsed = parseUsageDays(ctx.cliDays);
@@ -2054,6 +2047,25 @@ export async function cmdUsage(ctx) {
   const usage = collectSessionUsage({ days, harnessId });
   if (flags.has('--json')) {
     console.log(JSON.stringify(usage, null, 2));
+    return;
+  }
+  if (isPlainMode(ctx)) {
+    const records = [];
+    for (const bucket of usage.daily) {
+      for (const h of bucket.harnesses) {
+        records.push([
+          bucket.date,
+          h.harnessId || h.harnessName,
+          String(h.tokens.input),
+          String(h.tokens.output),
+          String(h.tokens.cacheRead),
+          String(h.tokens.cacheWrite),
+          String(h.tokens.total),
+          formatUsageCost(h.cost, h.tokens),
+        ]);
+      }
+    }
+    writePlainRecords(records);
     return;
   }
 

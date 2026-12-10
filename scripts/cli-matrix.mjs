@@ -670,17 +670,26 @@ function extractFlagDescriptionKeys(sharedSrc) {
 }
 
 function extractValueFlagsFromParser(sharedSrc) {
-  const fnMatch = /export\s+function\s+parseCliArgs\s*\(/.exec(sharedSrc);
-  if (!fnMatch) return { valueFlags: new Set(), parsedFlags: new Set() };
-  const braceOpen = sharedSrc.indexOf('{', fnMatch.index);
-  const braceClose = braceOpen !== -1 ? findMatchingDelimiter(sharedSrc, braceOpen, '{', '}') : -1;
-  if (braceClose === -1) return { valueFlags: new Set(), parsedFlags: new Set() };
-
-  const body = sharedSrc.slice(braceOpen, braceClose + 1);
   const valueFlags = new Set();
   const parsedFlags = new Set();
 
-  for (const m of body.matchAll(/a\.startsWith\(\s*['"](--[a-z0-9-]+)=['"]\s*\)/g)) {
+  const valueFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+VALUE_FLAGS\s*=\s*Object\.freeze\(\[/, '[', ']');
+  if (valueFlagsBlock) {
+    for (const m of valueFlagsBlock.matchAll(/\bflag\s*:\s*['"](--?[A-Za-z0-9-]+)['"]/g)) {
+      valueFlags.add(m[1]);
+      parsedFlags.add(m[1]);
+    }
+  }
+
+  const fnMatch = /export\s+function\s+parseCliArgs\s*\(/.exec(sharedSrc);
+  if (!fnMatch) return { valueFlags, parsedFlags };
+  const braceOpen = sharedSrc.indexOf('{', fnMatch.index);
+  const braceClose = braceOpen !== -1 ? findMatchingDelimiter(sharedSrc, braceOpen, '{', '}') : -1;
+  if (braceClose === -1) return { valueFlags, parsedFlags };
+
+  const body = sharedSrc.slice(braceOpen, braceClose + 1);
+
+  for (const m of body.matchAll(/a\.startsWith\(\s*['"](--?[A-Za-z0-9-]+)=['"]\s*\)/g)) {
     valueFlags.add(m[1]);
     parsedFlags.add(m[1]);
   }
@@ -728,24 +737,28 @@ function extractDispatchedCommands(binSrc) {
   return dispatched;
 }
 
-function extractCompletionValueSkipFlags(compSrc) {
+function extractCompletionValueSkipFlags(compSrc, sharedValueFlags = null) {
   const pwshFlags = new Set();
   const bashFlags = new Set();
 
-  // PowerShell: $tok -eq '--theme' -or $tok -eq '--limit' ...
+  // PowerShell: literal `$tok -eq '--theme' ... $skipNext = $true` or derived from `COMPLETION_VALUE_FLAGS`
   const pwshLine = compSrc.match(/\$tok\s+-eq\s+'--[^'\n]+[^\n]*\$skipNext\s*=\s*\$true/);
   if (pwshLine) {
-    for (const m of pwshLine[0].matchAll(/'(--[a-z0-9-]+)'/g)) {
+    for (const m of pwshLine[0].matchAll(/'(--?[A-Za-z0-9-]+)'/g)) {
       pwshFlags.add(m[1]);
     }
+  } else if (sharedValueFlags && /COMPLETION_VALUE_FLAGS\.map\([^\n]*\$tok -eq/.test(compSrc)) {
+    for (const f of sharedValueFlags) pwshFlags.add(f);
   }
 
-  // Bash: --theme|--limit|... )
+  // Bash: literal `--theme|--limit|...)` or derived from `COMPLETION_VALUE_FLAGS.join('|')`
   const bashLine = compSrc.match(/(--theme\|[^\n)]+)\)/);
   if (bashLine) {
-    for (const m of bashLine[1].matchAll(/(--[a-z0-9-]+)/g)) {
+    for (const m of bashLine[1].matchAll(/(--?[A-Za-z0-9-]+)/g)) {
       bashFlags.add(m[1]);
     }
+  } else if (sharedValueFlags && /COMPLETION_VALUE_FLAGS\.join\(\s*['"]\|['"]\s*\)/.test(compSrc)) {
+    for (const f of sharedValueFlags) bashFlags.add(f);
   }
 
   return { pwshFlags, bashFlags };
@@ -1033,8 +1046,8 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
 
   // Extract flags and first non-flag subcommand token (skipping values of known value flags)
   const VALUE_FLAGS = new Set([
-    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
-    '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
+    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
+    '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
@@ -1078,6 +1091,9 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     }
     if (/^-[a-zA-Z]$/.test(stripped)) {
       flags.push(stripped);
+      if (VALUE_FLAGS.has(stripped)) {
+        skipNext = true;
+      }
       continue;
     }
     if (!command) {
@@ -1226,7 +1242,7 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
   const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
   const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
-  const completionValueFlags = extractCompletionValueSkipFlags(compSrc);
+  const completionValueFlags = extractCompletionValueSkipFlags(compSrc, valueFlags);
 
   /** @type {Map<string, Set<string>>} */
   const implementedFlagsByFile = new Map();
@@ -2863,6 +2879,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
     { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
+    { command: 'usage', option: '--json', args: ['usage', '--json'], expectExit: [0] },
+    { command: 'dedupe', option: '--dry-run --json', args: ['dedupe', '--dry-run', '--json'], expectExit: [0] },
+    { command: 'clean', option: '--dry-run --json', args: ['clean', '--dry-run', '--json'], expectExit: [0] },
     { command: 'log', option: '--json', args: ['log', '--json'], expectExit: [0] },
     { command: 'changelog', option: 'claude --json', args: ['changelog', 'claude', '--json'], expectExit: [0, 1] },
     { command: 'config', option: '--json', args: ['config', '--json'], expectExit: [0] },
@@ -3063,7 +3082,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   const optionSweepCases = [
     // Global flags accepted on commands
     { command: 'status', option: '--debug', args: ['status', '--no-desktop', '--debug'], expectExit: [0], expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '-d', args: ['status', '--no-desktop', '-d'], expectExit: [0], expectStderrContains: '[hm:debug' },
     { command: 'status', option: '--debug --json', args: ['status', '--no-desktop', '--debug', '--json'], expectExit: [0], expectJson: true, expectStderrContains: '[hm:debug' },
+    { command: 'status', option: '--ci', args: ['status', '--no-desktop', '--ci', '--json'], expectExit: [0], expectJson: true },
     { command: 'status', option: '--no-pager', args: ['status', '--no-desktop', '--no-pager'], expectExit: [0] },
     { command: 'status', option: '--no-input', args: ['status', '--no-desktop', '--no-input'], expectExit: [0] },
     { command: 'status', option: '--timeout 5s', args: ['status', '--no-desktop', '--timeout', '5s'], expectExit: [0] },
@@ -3084,7 +3105,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
     // #299: the usage summary reads only local session logs under the sandbox home.
     { command: 'usage', option: '--days --json', args: ['usage', '--days', '7', '--json'], expectExit: [0] },
+    { command: 'usage', option: '--plain', args: ['usage', '--plain'], expectExit: [0] },
     { command: 'sessions', option: '--usage', args: ['sessions', '--usage'], expectExit: [0] },
+    { command: 'sessions', option: '--usage --plain', args: ['sessions', '--usage', '--plain'], expectExit: [0] },
     { command: 'sessions', option: '--usage --days --json', args: ['sessions', '--usage', '--days', '14', '--json'], expectExit: [0] },
     // #290: `hm dotfiles status` is read-only. The `--wsl` row is skipped on Windows unless real WSL is allowed.
     { command: 'dotfiles', option: 'status --repo --json', args: ['dotfiles', 'status', '--repo', sandbox.work, '--json'], expectExit: [0, 1] },
@@ -3094,6 +3117,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'launch', option: '--dry-run --split', args: ['launch', 'claude', '--dry-run', '--split', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'launch', option: '--dry-run --window', args: ['launch', 'claude', '--dry-run', '--window', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'launch', option: '--dry-run --session', args: ['launch', 'claude', '--dry-run', '--session', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
+    { command: 'launch', option: '--dry-run --new-session', args: ['launch', 'claude', '--dry-run', '--new-session', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },
     { command: 'check', option: '--fresh', args: ['check', '--fresh', '--no-desktop'], expectExit: [0] },
     { command: 'doctor', option: '--project --ci --format github', args: ['doctor', '--project', '--ci', '--format', 'github', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'doctor', option: '--project --ci --strict', args: ['doctor', '--project', '--ci', '--strict', '--cwd', sandbox.work], expectExit: [0, 1] },
@@ -3121,20 +3145,25 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
+    { command: 'self-update', option: '--check -f', args: ['self-update', '--check', '-f'], expectExit: [0, 1] },
     // #517: bare `hm update` is the self-update command; `--check` keeps these read-only.
     { command: 'update', option: '--check --force', args: ['update', '--check', '--force'], expectExit: [0, 1] },
+    { command: 'update', option: '--check -f', args: ['update', '--check', '-f'], expectExit: [0, 1] },
     { command: 'update', option: 'self --check --yes -y', args: ['update', 'self', '--check', '--yes', '-y'], expectExit: [0, 1] },
     // #254: root `hm --update` / `-U` dispatch to `hm update`.
     { command: 'update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
     { command: 'update', option: 'root -U --check', args: ['-U', '--check'], expectExit: [0, 1] },
     { command: 'wsl', option: '--shutdown -n', args: ['wsl', '--shutdown', '-n'], expectExit: wslDryRunExit },
     { command: 'bug-report', option: '--no-diagnostics --save', args: ['bug-report', '--no-diagnostics', '--save', saveBugReportFile], expectExit: [0] },
+    { command: 'bug-report', option: '--no-diagnostics --output -', args: ['bug-report', '--no-diagnostics', '--output', '-'], expectExit: [0] },
+    { command: 'bug-report', option: '--no-diagnostics -o -', args: ['bug-report', '--no-diagnostics', '-o', '-'], expectExit: [0] },
     { command: 'bug-report', option: '--diagnostics --cwd', args: ['bug-report', '--diagnostics', '--cwd', sandbox.work, '--json'], expectExit: [0], expectJson: true },
     // Flag coverage: confirmation flags on dry runs, and remote client flags against targets that do not exist
     { command: 'dedupe', option: '--dry-run --yes', args: ['dedupe', '--dry-run', '--yes'], expectExit: [0] },
     { command: 'clean', option: '-n -y', args: ['clean', '-n', '-y'], expectExit: [0] },
     { command: 'remote', option: 'info --pid --json', args: ['remote', 'info', '--pid', '999999', '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'info --session --json', args: ['remote', 'info', '--session', missingSessionFile, '--json'], expectExit: [1], expectJson: true },
+    { command: 'remote', option: 'info --session-file --json', args: ['remote', 'info', '--session-file', missingSessionFile, '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'info --url --token-file --ca --json', args: ['remote', 'info', '--url', 'http://127.0.0.1:1', '--token-file', remoteTokenFile, '--ca', remoteTokenFile, '--json'], expectExit: [1], expectJson: true },
     { command: 'remote', option: 'screen --ansi --hitmap --pid', args: ['remote', 'screen', '--ansi', '--hitmap', '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'wait --idle --tab --modal --text --pid', args: ['remote', 'wait', '--idle', '--tab', 'discover', '--modal', 'none', '--text', 'matrix', '--pid', '999999'], expectExit: [1] },
