@@ -105,6 +105,24 @@ test('#514 skill objects expose lockfile provenance and drop malformed values', 
   }
 });
 
+test('#514 version and provenance come from a single lockfile; free-text timestamps are dropped', (t) => {
+  const home = sandbox(t);
+  addSkill(home, 'twice');
+  addSkill(home, 'loose-date');
+  writeLock(home, { twice: lockEntry(), 'loose-date': lockEntry({ updatedAt: 'foo 1' }) });
+  write(
+    path.join(home, '.agents', 'skills', 'skills-lock.json'),
+    JSON.stringify({ skills: { twice: { version: '0.0.1' } } })
+  );
+  write(path.join(home, '.agents', '.skills-lock.json'), JSON.stringify({ skills: {} }));
+
+  const skills = byName(home);
+  // ~/.agents/skills is searched first, so its record wins whole: no commit borrowed from the other file.
+  assert.equal(skills.get('twice').installedVersion, '0.0.1');
+  assert.equal('commit' in skills.get('twice'), false);
+  assert.equal('updatedAt' in skills.get('loose-date'), false);
+});
+
 test('#514 a symlink from another agent root inherits the ~/.agents lock entry', (t) => {
   const home = sandbox(t);
   const target = addSkill(home, 'linked');

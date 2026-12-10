@@ -137,6 +137,8 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
 
 const SKILL_LOCK_FILES = ['.skill-lock.json', '.skills-lock.json', 'skills-lock.json'];
 const SKILL_LOCK_HEX_RE = /^[0-9a-f]{7,64}$/i;
+// `Date.parse` alone accepts free text such as "foo 1".
+const SKILL_LOCK_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})$/;
 const SKILL_LOCK_PROVENANCE_KEYS = ['commit', 'skillFolderHash', 'sourceType', 'updatedAt'];
 
 function sanitizeLockHex(raw) {
@@ -152,7 +154,8 @@ function readLockProvenance(val) {
     commit: sanitizeLockHex(val.commit),
     skillFolderHash: sanitizeLockHex(val.skillFolderHash),
     sourceType,
-    updatedAt: updatedAt && !Number.isNaN(Date.parse(updatedAt)) ? updatedAt : null,
+    updatedAt:
+      updatedAt && SKILL_LOCK_TIMESTAMP_RE.test(updatedAt) && !Number.isNaN(Date.parse(updatedAt)) ? updatedAt : null,
   };
   return Object.fromEntries(Object.entries(fields).filter(([, v]) => v));
 }
@@ -198,9 +201,12 @@ function readSkillsLockMap(candidateDirs) {
         if (!prev) {
           lockMap.set(key, { lockVersion, lockSource, provenance });
         } else {
-          if (!prev.lockVersion && lockVersion) prev.lockVersion = lockVersion;
+          // Version and provenance come from one file so a record never mixes two installs.
+          if (!prev.lockVersion && Object.keys(prev.provenance).length === 0) {
+            prev.lockVersion = lockVersion;
+            prev.provenance = provenance;
+          }
           if (!prev.lockSource && lockSource) prev.lockSource = lockSource;
-          prev.provenance = { ...provenance, ...prev.provenance };
         }
       };
 
@@ -289,12 +295,16 @@ const MAX_SKILL_PLUGIN_PARENT_WALK = 4;
  * Version of the Claude plugin that owns a skill inside `~/.claude/plugins`:
  * the `installed_plugins.json` record first, then the nearest parent `plugin.json`.
  */
-function readParentPluginVersion(realSkillDir, pluginsDir) {
+function readParentPluginVersion(realSkillDir, plugins) {
+  const pluginsDir = plugins?.dir;
   if (!realSkillDir || !pluginsDir || isRemoteOrWslUncPath(realSkillDir)) return null;
   const root = resolveSymlinkTargetSafe(pluginsDir, { rejectProtectedAuth: false }) || pluginsDir;
   if (!isLspInsideOrEqualDir(realSkillDir, root)) return null;
 
-  const installed = readJsonBoundedSafe(path.join(root, 'installed_plugins.json'));
+  if (plugins.installed === undefined) {
+    plugins.installed = readJsonBoundedSafe(path.join(root, 'installed_plugins.json'));
+  }
+  const { installed } = plugins;
   for (const records of Object.values(installed?.plugins || {})) {
     for (const rec of Array.isArray(records) ? records : [records]) {
       if (typeof rec?.installPath !== 'string' || !path.isAbsolute(rec.installPath)) continue;
@@ -481,14 +491,14 @@ function resolveSkillFallbackVersion(
   resolvedRealPath = null,
   gitCache = null,
   disallowedContainers = null,
-  pluginsDir = null
+  plugins = null
 ) {
   const realSkillDir = resolvedRealPath
     ? path.dirname(resolvedRealPath)
     : resolveSymlinkTargetSafe(skillDir, { rejectProtectedAuth: false }) || skillDir;
   const manifestVer = readSkillManifestVersion(skillDir, realSkillDir);
   if (manifestVer) return manifestVer;
-  const pluginVer = readParentPluginVersion(realSkillDir, pluginsDir);
+  const pluginVer = readParentPluginVersion(realSkillDir, plugins);
   if (pluginVer) return pluginVer;
   const realGitVer = readSkillGitHeadVersion(realSkillDir, gitCache, disallowedContainers);
   if (realGitVer) return realGitVer;
@@ -579,6 +589,19 @@ function hasSymlinkBelowAnchor(anchorDir, targetPath) {
   return false;
 }
 
+/** Additive status payload (CLI `--json` and API) skill entry: identity plus lockfile provenance when recorded. */
+export function toSkillStatusRecord(sk) {
+  const { name, installedVersion, source, commit, sourceType, updatedAt } = sk;
+  return {
+    name,
+    installedVersion: installedVersion || sk.version || null,
+    source: source || null,
+    ...(commit ? { commit } : {}),
+    ...(sourceType ? { sourceType } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
 export function scanSkills(params = {}) {
   const home = params.home || params.homeDir || HOME;
   const localAppData =
@@ -620,7 +643,8 @@ export function scanSkills(params = {}) {
   const skillGitCache = new Map();
   const globalDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, skillRoots);
   const workspaceDisallowedSkillGitContainers = buildDisallowedSkillGitContainers(home, []);
-  const claudePluginsDir = path.join(home, '.claude', 'plugins');
+  // `installed` is filled on first use so one scan reads installed_plugins.json at most once.
+  const claudePlugins = { dir: path.join(home, '.claude', 'plugins'), installed: undefined };
   // `skills.sh` locks its canonical copies in ~/.agents; other agent roots reach them through symlinks.
   const agentsSkillsDir = path.join(home, '.agents', 'skills');
   const agentsSkillsReal =
@@ -815,7 +839,7 @@ export function scanSkills(params = {}) {
               resolvedRealPath,
               skillGitCache,
               rootDisallowedGitContainers,
-              claudePluginsDir
+              claudePlugins
             ) ||
             // Last resort: the locked folder hash identifies the revision when nothing names one.
             (lockInfo?.provenance.skillFolderHash

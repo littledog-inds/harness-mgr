@@ -238,6 +238,7 @@ Promise<ApiResult<{
   artifacts: Array<Record<string, any>>,
   desktopApps: DesktopApp[],
   utilities: Array<Record<string, any>>,
+  skills: Array<{ name: string, installedVersion: string | null, source: string | null, commit?: string, sourceType?: string, updatedAt?: string }>,
   ecosystemSummary: { mcps: number, skills: number, lsps: number, hooks: number },
 }>>
 ```

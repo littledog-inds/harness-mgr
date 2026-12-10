@@ -45,20 +45,8 @@ import {
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { toSkillStatusRecord } from '../ecosystem/skills.js';
 import { resolveRefreshScope, runScopedRefresh, buildCachedHarnessRows, scanWslForRefresh } from './refresh.js';
-
-/** Additive `hm status --json` skill entry: identity plus lockfile provenance when recorded. */
-function toSkillStatusRecord(sk) {
-  const { name, installedVersion, source, commit, sourceType, updatedAt } = sk;
-  return {
-    name,
-    installedVersion: installedVersion || sk.version || null,
-    source: source || null,
-    ...(commit ? { commit } : {}),
-    ...(sourceType ? { sourceType } : {}),
-    ...(updatedAt ? { updatedAt } : {}),
-  };
-}
 
 /**
  * `hm refresh` (#266): smart refresh by default; `<id>`, `--local`, `--versions` and `--all` narrow or widen the scope.
