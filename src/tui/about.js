@@ -2,6 +2,7 @@
 // `buildAboutInfo` gathers a snapshot once when the modal opens; `buildAboutModal` is a pure renderer.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   c,
@@ -59,7 +60,13 @@ function resolveBackupDir() {
 
 // A WSL-mounted Windows profile (`/mnt/c/Users/Jane Smith`) can contain spaces, so cut the whole segment first.
 function redactPath(p) {
-  return redactDoctorHomePath(String(p).replace(/^\/mnt\/[a-z]\/Users\/[^/]+/i, '~'));
+  const raw = String(p);
+  const home = os.homedir();
+  // The exact home goes first: it may itself be nested under a mounted Windows profile.
+  if (home.length > 1 && (raw === home || raw.startsWith(`${home}/`))) {
+    return redactDoctorHomePath(`~${raw.slice(home.length)}`);
+  }
+  return redactDoctorHomePath(raw.replace(/^\/mnt\/[a-z]\/Users\/[^/]+/i, '~'));
 }
 
 /**

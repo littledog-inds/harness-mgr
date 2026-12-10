@@ -1437,7 +1437,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
   if (topModal) {
     // About reports copy/update results as info toasts, so it shows them on the notice line too.
     const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
-    lines.push(notice ? renderFooterNotice(notice, W) : '');
+    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about' }) : '');
   } else {
     lines.push(buildFooter(renderState, W));
   }

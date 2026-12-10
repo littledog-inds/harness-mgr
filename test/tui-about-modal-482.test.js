@@ -14,7 +14,6 @@ import { buildCommandPaletteItems } from '../src/tui/palette.js';
 import { getSettingsRows, getVisibleSettingsRows, handleSettingsModalKey, createSettingsModalState } from '../src/tui/settings.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { getBackupStoreDir } from '../src/backup.js';
-import { redactDoctorHomePath } from '../src/doctor-tier3.js';
 import { getIconMode, setIconMode, setColorEnabled, isColorEnabled, stripAnsi, visibleLength } from '../src/ansi.js';
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -91,7 +90,7 @@ test('#482: backup directory matches getBackupStoreDir, with and without env ove
       delete process.env.HM_BACKUP_DIR;
       delete process.env.HM_CONFIG_DIR;
       Object.assign(process.env, env);
-      assert.equal(buildAboutInfo().backupDir, redactDoctorHomePath(getBackupStoreDir()));
+      assert.equal(buildAboutInfo().backupDir, buildAboutInfo({ backupDir: getBackupStoreDir() }).backupDir);
     }
   } finally {
     for (const [k, v] of Object.entries(saved)) {
@@ -309,6 +308,21 @@ test('#482: WSL-mounted Windows profile names with spaces are fully redacted', (
   assert.equal(info.cacheDir, '~');
 });
 
+test('#482: the real home wins over the WSL profile rule when it is nested under one', () => {
+  const saved = process.env.HOME;
+  const home = '/mnt/c/Users/SharedAccount/wsl-profiles/Jane Smith';
+  const savedHomedir = os.homedir;
+  try {
+    process.env.HOME = home;
+    os.homedir = () => home;
+    assert.equal(buildAboutInfo({ configDir: `${home}/.config/harness-mgr` }).configDir, '~/.config/harness-mgr');
+  } finally {
+    os.homedir = savedHomedir;
+    if (saved === undefined) delete process.env.HOME;
+    else process.env.HOME = saved;
+  }
+});
+
 test('#482: a later failed refresh cannot erase a known update', () => {
   const known = { updateAvailable: true, latestVersion: '99.0.0' };
   const failed = { updateAvailable: false, latestVersion: null, error: 'timeout' };
@@ -323,7 +337,9 @@ test('#482: info and ok feedback is visible while About is open', () => {
   const h = harness();
   h.actions.openAboutModal();
   recordNoticeEntry(h.state, 'ok', 'Copied version and system info');
-  assert.match(frameFor(h.state, 60, 18).text, /Copied version and system info/);
+  const text = frameFor(h.state, 60, 18).text;
+  assert.match(text, /Copied version and system info/);
+  assert.doesNotMatch(text, /dismiss/); // Esc closes About, so the notice must not claim otherwise
 });
 
 test('#482: remote recordings treat About as navigation-only', () => {
