@@ -383,7 +383,7 @@ export async function cmdRefresh(ctx) {
     console.log(`  hm CLI:     v${currentVersion} -> v${latestVersion} · ${c.red('self-update cache write failed')}`);
   } else if (updateAvailable) {
     console.log(
-      `  hm CLI:     ${c.yellow(`v${currentVersion} -> v${latestVersion} available`)} ${c.gray('(run `hm self-update`)')}`
+      `  hm CLI:     ${c.yellow(`v${currentVersion} -> v${latestVersion} available`)} ${c.gray('(run `hm update`)')}`
     );
   } else {
     console.log(`  hm CLI:     ${c.green(`v${currentVersion} (up to date)`)}`);

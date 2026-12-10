@@ -1626,7 +1626,7 @@ async function runSelfUpdateCommand(ctx) {
       console.log(
         c.yellow(`Update available: hm v${check.currentVersion} → v${check.latestVersion} (${linkUrl(check.releaseUrl)})`)
       );
-      console.log(`Run ${c.bold('hm self-update')} to update.`);
+      console.log(`Run ${c.bold('hm update')} to update.`);
     } else {
       console.log(c.green(`hm v${check.currentVersion} is up to date.`));
     }

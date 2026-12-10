@@ -214,6 +214,15 @@ hm backup delete <snapshot-id> --yes
 
 </details>
 
+## Update `hm`
+```sh
+hm update            # update hm itself
+hm update --check    # only check for a newer version
+hm update claude     # update one tool
+hm update --all      # update every outdated tool
+```
+`hm self-update` still works through v2.x, but it is deprecated.
+
 ## What it does
 
 `hm doctor` validates JSON, JSONC, TOML, and YAML configs, flags shadowed or oversized instruction files (`CLAUDE.md`, `AGENTS.md`, `.cursor/rules/*.mdc`, `SKILL.md` frontmatter, broken `@import` targets), and detects Windows MCP `npx`/`cmd` quoting issues, Codex TOML escaping bugs, CRLF hook shebangs, shadowed `hm` binaries on `PATH`, cloud-synced git checkouts, `.gitignore` leaks, multi-GB cache bloat, plaintext secrets (without printing values), and loose POSIX credential permissions. Use `hm doctor --fix` (`--safe-only`, `-n`/`--dry-run`) to apply tiered auto-fixes and confirm-with-diff repairs (with pre-mutation content backups for edited configs, skills, and backup-eligible `state-bloat` files, plus prune manifests for excluded files and Codex turn-diff refs), `hm doctor --live` for opt-in MCP JSON-RPC handshakes and Tier-1 auth health probes, and `hm doctor --project --ci` (`--format github`) for fast repo-only CI checks.

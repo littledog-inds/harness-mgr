@@ -9,16 +9,25 @@ import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 
 import {
   DEFAULT_CLAUDE_MODEL,
+  DEFAULT_MAX_ROUNDS,
   MAX_CLAUDE_DIFF_CHARS,
   buildClaudeArgs,
   buildCodexArgs,
+  buildReviewerChildEnv,
+  clearReviewRoundState,
   detectCodexFallbackReason,
+  didReviewPass,
   extractPreCommitAssessment,
   finalizeReviewResult,
   isCodexQuotaOrUnavailable,
   parseCliArgs,
   prepareClaudeDiffPayload,
+  readReviewRoundState,
+  recordBlockedReviewRound,
+  resolveReviewRoundDir,
   resolveSafeCliBin,
+  resolveStagedEffort,
+  shouldCountBlockedRound,
 } from '../scripts/adversarial-review.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -49,6 +58,11 @@ const REVIEW_OVERRIDE_ENV_VARS = new Set([
   'HM_REVIEWER',
   'HM_REVIEW_FALLBACK',
   'HM_REVIEW_CLAUDE_MODEL',
+  'HM_REVIEW_EFFORT',
+  'HM_REVIEW_MAX_ROUNDS',
+  'HM_REVIEW_RESET_ROUNDS',
+  'HM_REVIEW_GIT_DIR',
+  'HM_REVIEW_HEAD_OID',
   'SKIP_CODEX_REVIEW',
   'CODEX_REVIEW_FAIL_OPEN',
   'CLAUDE_CODE_SAFE_MODE',
@@ -1034,6 +1048,8 @@ test('subprocess: Codex usage limit falls back to hardened Claude with inline di
       'Read,Grep,Glob',
       '--allowedTools',
       'Read,Grep,Glob',
+      '--effort',
+      'low',
     ]);
     assert.equal(claudeCall.safeModeEnv, '1');
     assert.match(claudeCall.stdin, /Perform a strict, adversarial code review/);
@@ -1458,6 +1474,353 @@ test('subprocess: Codex unavailable -> Claude oversized diff fails closed by def
     assert.equal(fs.existsSync(codexRec), true);
     assert.equal(fs.existsSync(claudeRec), false);
     assert.match(rateLimitedFailOpen.stderr, /Claude fallback exceeded its inline diff size cap/i);
+  } finally {
+    rmTemp(tempRoot);
+  }
+});
+
+test('#527: resolveStagedEffort, parseCliArgs effort/maxRounds validation, and buildCodexArgs effort flag', () => {
+  assert.equal(DEFAULT_MAX_ROUNDS, 3);
+  assert.equal(resolveStagedEffort(1, 3), 'low');
+  assert.equal(resolveStagedEffort(2, 3), 'medium');
+  assert.equal(resolveStagedEffort(3, 3), 'high');
+  assert.equal(resolveStagedEffort(4, 3), 'high');
+  assert.equal(resolveStagedEffort(1, 2), 'low');
+  assert.equal(resolveStagedEffort(2, 2), 'high');
+  assert.equal(resolveStagedEffort(1, 1), 'high');
+
+  const def = parseCliArgs([], {});
+  assert.equal(def.effort, null);
+  assert.equal(def.maxRounds, 3);
+  assert.equal(def.resetRounds, false);
+
+  const envParsed = parseCliArgs([], {
+    HM_REVIEW_EFFORT: 'medium',
+    HM_REVIEW_MAX_ROUNDS: '4',
+    HM_REVIEW_RESET_ROUNDS: '1',
+  });
+  assert.equal(envParsed.effort, 'medium');
+  assert.equal(envParsed.maxRounds, 4);
+  assert.equal(envParsed.resetRounds, true);
+
+  const cliOverride = parseCliArgs(['--effort', 'low'], { HM_REVIEW_EFFORT: 'high' });
+  assert.equal(cliOverride.effort, 'low');
+
+  assert.throws(() => parseCliArgs(['--effort', 'turbo'], {}), /Invalid --effort/);
+  assert.throws(() => parseCliArgs([], { HM_REVIEW_EFFORT: 'max' }), /Invalid HM_REVIEW_EFFORT/);
+  assert.throws(() => parseCliArgs([], { HM_REVIEW_MAX_ROUNDS: '0' }), /Invalid HM_REVIEW_MAX_ROUNDS/);
+  assert.throws(() => parseCliArgs([], { HM_REVIEW_MAX_ROUNDS: '99' }), /Invalid HM_REVIEW_MAX_ROUNDS/);
+
+  assert.deepEqual(buildCodexArgs({ model: null, effort: null }), ['review', '-']);
+  assert.deepEqual(buildCodexArgs({ model: null, effort: 'low' }), [
+    'review',
+    '-c',
+    'model_reasoning_effort="low"',
+    '-',
+  ]);
+  assert.deepEqual(buildCodexArgs({ model: 'gpt-6', effort: 'high' }), [
+    'review',
+    '-c',
+    'model="gpt-6"',
+    '-c',
+    'model_reasoning_effort="high"',
+    '-',
+  ]);
+});
+
+test('#527: Codex [P2]/[P3]-only missing-verdict passes as advisory, while [P1]/HIGH/fenced/Claude still fail closed', () => {
+  const p3Only = [
+    'codex',
+    '- [P3] Reset terminal styling only when truncation keeps a style code — src/text.js:636-637',
+    '  LOW: Extra reset clears surrounding terminal style.',
+  ].join('\n');
+  const p3Res = extractPreCommitAssessment(p3Only, 'codex');
+  assert.equal(p3Res.isBlock, false);
+  assert.equal(p3Res.hasNativeAdvisoryOnly, true);
+  assert.equal(
+    finalizeReviewResult(
+      { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: '' },
+      { reviewer: 'codex', isPreCommit: true, env: {} }
+    ),
+    0
+  );
+
+  // Partial [P3] advisory output followed by quota error on stderr MUST still trigger Claude fallback
+  assert.ok(
+    detectCodexFallbackReason(
+      { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: 'HTTP 429 Too Many Requests\n' },
+      { isPreCommit: true }
+    )
+  );
+  assert.equal(
+    finalizeReviewResult(
+      { notFound: false, spawnError: null, code: 0, signal: null, stdout: p3Only, stderr: 'HTTP 429 Too Many Requests\n' },
+      { reviewer: 'codex', isPreCommit: true, env: {} }
+    ),
+    1
+  );
+
+  // [P1] alongside [P3] (with `-`, `*`, heading `### [P1]`, colon `- [P1]:`, or Markdown link `- [P1](...)`) must still block
+  for (const p1AndP3 of [
+    'codex\n- [P3] Minor nit\n- [P1] Real security bug\n',
+    'codex\n- [P3] Minor nit\n* [P1] Real security bug\n',
+    'codex\n- [P2] Minor nit\n### [P1] Data loss\n',
+    'codex\nFull review comments:\n- [P1]: Corrupts the index\n',
+    'codex\nFull review comments:\n- [P1](file.js#L10) Fix data loss\n',
+  ]) {
+    const res = extractPreCommitAssessment(p1AndP3, 'codex');
+    assert.equal(res.isBlock, true);
+    assert.equal(res.hasNativeAdvisoryOnly, false);
+    assert.equal(
+      finalizeReviewResult(
+        { notFound: false, spawnError: null, code: 0, signal: null, stdout: p1AndP3, stderr: '' },
+        { reviewer: 'codex', isPreCommit: true, env: {} }
+      ),
+      1
+    );
+  }
+
+  // Added diff line `+[P1] example` inside a fenced diff hunk must NOT block a clean VERDICT: PASS
+  const diffAddedP1 = 'codex\n```diff\n@@ -1,1 +1,2 @@\n old\n+[P1] example\n```\nVERDICT: PASS\n';
+  const diffAddedRes = extractPreCommitAssessment(diffAddedP1, 'codex');
+  assert.equal(diffAddedRes.isBlock, false);
+  assert.equal(diffAddedRes.isPass, true);
+
+  // Strict whitelist: top-level prose, mixed-case `High severity:`, or unclassified bullets alongside [P3] must NOT pass
+  for (const mixed of [
+    'codex\n- [P3] Minor nit\nHIGH: Real unlabelled bug\n',
+    'codex\n- [P3] Minor nit\nHigh: Required files are deleted.\n',
+    'codex\n- [P3] Minor nit\nHigh severity: this can delete staged changes.\n',
+    'codex\n- [P3] Minor nit\n  High severity: indented high finding.\n',
+    'codex\n- [P3] Minor nit\n- Severity: HIGH\n',
+    'codex\n- [P3] Minor nit\n- **Severity:** HIGH\n',
+    'codex\n- [P3] Minor nit\n- Unclassified bullet finding\n',
+    'codex\n- [P3] Minor nit\n* Unclassified star finding\n',
+  ]) {
+    assert.equal(extractPreCommitAssessment(mixed, 'codex').hasNativeAdvisoryOnly, false);
+    assert.equal(
+      finalizeReviewResult(
+        { notFound: false, spawnError: null, code: 0, signal: null, stdout: mixed, stderr: '' },
+        { reviewer: 'codex', isPreCommit: true, env: {} }
+      ),
+      1
+    );
+  }
+
+  // didReviewPass distinguishes real pass from CODEX_REVIEW_FAIL_OPEN=1 unavailable/error exits
+  assert.equal(
+    didReviewPass({ notFound: false, spawnError: null, code: 0, signal: null, stdout: 'VERDICT: PASS\n', stderr: '' }, 'codex'),
+    true
+  );
+  assert.equal(
+    didReviewPass({ notFound: true, spawnError: null, code: null, signal: null, stdout: '', stderr: '' }, 'codex'),
+    false
+  );
+  assert.equal(
+    didReviewPass({ notFound: false, spawnError: null, code: 1, signal: null, stdout: '', stderr: 'HTTP 429' }, 'codex'),
+    false
+  );
+
+  // Reviewer child env strips live Git metadata variables
+  const childEnv = buildReviewerChildEnv({
+    PATH: '/usr/bin',
+    HM_REVIEW_GIT_DIR: '/live/.git',
+    HM_REVIEW_HEAD_OID: 'a'.repeat(40),
+  });
+  assert.equal('HM_REVIEW_GIT_DIR' in childEnv, false);
+  assert.equal('HM_REVIEW_HEAD_OID' in childEnv, false);
+  assert.equal(childEnv.PATH, '/usr/bin');
+
+  // Claude args also receive --effort when staged/specified
+  assert.ok(buildClaudeArgs({ effort: 'medium' }).includes('--effort'));
+  assert.equal(buildClaudeArgs({ effort: 'medium' }).at(-1), 'medium');
+
+  // Infra / HTTP 429 nonzero exit does NOT consume a blocked round, but explicit VERDICT: BLOCK on nonzero or signal exit DOES
+  assert.equal(
+    shouldCountBlockedRound(
+      { notFound: false, spawnError: null, code: 1, signal: null, stdout: 'HTTP 429 Too Many Requests\n', stderr: '' },
+      'codex'
+    ),
+    false
+  );
+  assert.equal(
+    shouldCountBlockedRound(
+      { notFound: false, spawnError: null, code: 1, signal: null, stdout: 'codex\n- [P1] Real bug\nVERDICT: BLOCK\n', stderr: '' },
+      'codex'
+    ),
+    true
+  );
+  assert.equal(
+    shouldCountBlockedRound(
+      { notFound: false, spawnError: null, code: null, signal: 'SIGTERM', stdout: '', stderr: 'codex\nVERDICT: BLOCK\n' },
+      'codex'
+    ),
+    true
+  );
+  assert.equal(
+    shouldCountBlockedRound(
+      { notFound: false, spawnError: null, code: null, signal: 'SIGTERM', stdout: 'Partial output', stderr: '' },
+      'codex'
+    ),
+    false
+  );
+
+  // Refuses unrecognized foreign files in per-HEAD round dir and tracks immutable blocked records
+  const guardDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-rev-guard-'));
+  try {
+    const repoKey = '0'.repeat(16);
+    const roundsRoot = path.join(guardDir, 'hm-review-rounds', repoKey);
+    const headA = 'a'.repeat(40);
+    const dirA = path.join(roundsRoot, headA);
+    fs.mkdirSync(dirA, { recursive: true });
+    const foreign = path.join(dirA, 'foreign.json');
+    fs.writeFileSync(foreign, '{"foreign":true}\n', 'utf8');
+    assert.equal(readReviewRoundState(dirA, headA).invalidFile, true);
+    clearReviewRoundState(dirA, headA);
+    assert.equal(fs.readFileSync(foreign, 'utf8'), '{"foreign":true}\n');
+
+    const headB = 'b'.repeat(40);
+    const dirB = path.join(roundsRoot, headB);
+    assert.equal(recordBlockedReviewRound(dirB, { headOid: headB, effort: 'low' }), true);
+    assert.equal(recordBlockedReviewRound(dirB, { headOid: headB, effort: 'medium' }), true);
+    assert.equal(readReviewRoundState(dirB, headB).roundsBlocked, 2);
+    clearReviewRoundState(dirB, headB);
+    assert.equal(fs.existsSync(dirB), false);
+  } finally {
+    rmTemp(guardDir);
+  }
+
+  // Fenced [P3] must NOT authorize advisory pass
+  const fencedP3 = 'codex\n```text\n- [P3] Example finding inside code fence\n```\n';
+  assert.equal(extractPreCommitAssessment(fencedP3, 'codex').hasNativeAdvisoryOnly, false);
+
+  // Claude must NOT bypass strict terminal verdict via Codex [P3] syntax
+  assert.equal(extractPreCommitAssessment(p3Only, 'claude').hasNativeAdvisoryOnly, false);
+});
+
+test('#527 subprocess: stages effort low -> medium -> high across 3 blocked rounds, stops at round 4, preserves history on fail-open, and resets on HEAD change or PASS', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-rev-staged-rounds-'));
+  try {
+    const repoDir = createTempGitRepo(tempRoot);
+    const gitDir = createIsolatedGitPathDir(tempRoot);
+    const mockBinDir = path.join(tempRoot, 'mock-bin');
+    const codexRec = path.join(tempRoot, 'codex.json');
+    const stateGitDir = path.join(tempRoot, 'git-state');
+    const stateCacheDir = path.join(tempRoot, 'user-cache');
+    fs.mkdirSync(stateGitDir, { recursive: true });
+    fs.mkdirSync(stateCacheDir, { recursive: true });
+    const head1 = '1'.repeat(40);
+    const head2 = '2'.repeat(40);
+    const cacheEnv = {
+      HM_REVIEW_GIT_DIR: stateGitDir,
+      XDG_CACHE_HOME: stateCacheDir,
+      LOCALAPPDATA: stateCacheDir,
+    };
+    const stateDir1 = resolveReviewRoundDir(SYSTEM_GIT_BIN, cacheEnv, head1);
+    const stateDir2 = resolveReviewRoundDir(SYSTEM_GIT_BIN, cacheEnv, head2);
+    assert.ok(stateDir1 && stateDir2);
+
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stdout: 'codex\n- [P1] Bug found.\nVERDICT: BLOCK\n',
+        exitCode: 0,
+      })
+    );
+
+    const runRound = (extraEnv = {}) =>
+      runReviewSubprocess({
+        cwd: repoDir,
+        args: ['--pre-commit'],
+        pathDirs: [mockBinDir, gitDir],
+        extraEnv: {
+          ...cacheEnv,
+          HM_REVIEW_HEAD_OID: head1,
+          ...extraEnv,
+        },
+      });
+
+    // Round 1 -> low
+    const r1 = runRound();
+    assert.equal(r1.status, 1);
+    assert.match(r1.stdout, /Round 1\/3 \(effort: low\)/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
+      'review',
+      '-c',
+      'model_reasoning_effort="low"',
+      '-',
+    ]);
+    fs.unlinkSync(codexRec);
+
+    // Round 2 -> medium
+    const r2 = runRound();
+    assert.equal(r2.status, 1);
+    assert.match(r2.stdout, /Round 2\/3 \(effort: medium\)/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
+      'review',
+      '-c',
+      'model_reasoning_effort="medium"',
+      '-',
+    ]);
+    fs.unlinkSync(codexRec);
+
+    // Round 3 -> high + ROUND LIMIT REACHED banner
+    const r3 = runRound();
+    assert.equal(r3.status, 1);
+    assert.match(r3.stdout, /Round 3\/3 \(effort: high\)/);
+    assert.match(r3.stderr, /ROUND LIMIT REACHED \(3\/3\)/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(codexRec, 'utf8')).argv, [
+      'review',
+      '-c',
+      'model_reasoning_effort="high"',
+      '-',
+    ]);
+    fs.unlinkSync(codexRec);
+
+    // Round 4 on same HEAD -> fails fast WITHOUT invoking codex
+    const r4 = runRound();
+    assert.equal(r4.status, 1);
+    assert.equal(fs.existsSync(codexRec), false, 'Round 4 must fail fast without calling codex');
+    assert.match(r4.stderr, /ROUND LIMIT REACHED \(3\/3\)/);
+    assert.match(r4.stderr, /HM_REVIEW_RESET_ROUNDS=1/);
+
+    // HEAD 2: record 1 block -> fail-open exit MUST preserve block record -> real PASS MUST remove stateDir2 while keeping stateDir1
+    const r2Block = runRound({ HM_REVIEW_HEAD_OID: head2 });
+    assert.equal(r2Block.status, 1);
+    assert.match(r2Block.stdout, /Round 1\/3 \(effort: low\)/);
+    assert.equal(fs.existsSync(stateDir2), true, 'Blocked round on HEAD 2 must create stateDir2');
+    fs.unlinkSync(codexRec);
+
+    const r2FailOpen = runReviewSubprocess({
+      cwd: repoDir,
+      args: ['--pre-commit', '--reviewer', 'codex'],
+      pathDirs: [gitDir],
+      extraEnv: {
+        ...cacheEnv,
+        HM_REVIEW_HEAD_OID: head2,
+        CODEX_REVIEW_FAIL_OPEN: '1',
+      },
+    });
+    assert.equal(r2FailOpen.status, 0, r2FailOpen.stderr);
+    assert.equal(readReviewRoundState(stateDir2, head2).roundsBlocked, 1, 'CODEX_REVIEW_FAIL_OPEN=1 must preserve prior block records');
+
+    createMockCli(
+      mockBinDir,
+      'codex',
+      makeMockScript({
+        recordFile: codexRec,
+        stdout: 'codex\nAll clean.\nVERDICT: PASS\n',
+        exitCode: 0,
+      })
+    );
+    const r2Pass = runRound({ HM_REVIEW_HEAD_OID: head2 });
+    assert.equal(r2Pass.status, 0, r2Pass.stderr);
+    assert.match(r2Pass.stdout, /Round 2\/3 \(effort: medium\)/);
+    assert.equal(fs.existsSync(stateDir2), false, 'PASS must clear existing round state directory for HEAD 2');
+    assert.equal(fs.existsSync(stateDir1), true, 'HEAD 2 PASS must not clobber HEAD 1 per-HEAD state');
+    assert.equal(fs.existsSync(path.join(stateGitDir, 'hm-review-rounds')), false, 'Per-user cache must not write into shared .git dir');
   } finally {
     rmTemp(tempRoot);
   }
