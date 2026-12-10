@@ -8,7 +8,7 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clickable top-bar telemetry chips (self-update, available updates, Doctor count, WSL status, AI RAM usage), and a right-hand split Inspector pane. Pass `--simple` or `--full` for a single session, or persist your default with `hm config view <simple|full>`.
 
-On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, then shortens labels to `Inst`, `Disc`, `Doc`, and `Eco`. If the tabs still do not fit, the strip scrolls so the active tab stays on screen, and the toast shrinks so it does not cover the Inspector.
+On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, then shortens labels to `Inst`, `Disc`, `Doc`, and `Eco`. If the tabs still do not fit, the strip scrolls so the active tab stays on screen. At every size, a toast sits on the bottom border row and covers no content.
 
 ## Tabs
 

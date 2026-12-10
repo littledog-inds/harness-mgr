@@ -645,6 +645,7 @@ function formatFindingLine(f) {
 /**
  * Format a redacted diagnostic bundle into concise, readable Markdown suitable for GitHub issues
  * and support attachments. Double-scrubs output through `redactSensitiveOutput` + `redactSecretsText`.
+ * `opts.omitHostIdentity` drops the GUID, OS, and Node lines for callers that already print them.
  */
 export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
   const b = bundle && typeof bundle === 'object' ? bundle : buildDiagnosticBundleFromState();
@@ -661,14 +662,15 @@ export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
     `- **Schema:** v${b.schemaVersion || DIAGNOSTIC_SCHEMA_VERSION}`,
   ];
 
-  if (env.environmentIdOptedOut) {
+  const identity = !opts.omitHostIdentity;
+  if (identity && env.environmentIdOptedOut) {
     lines.push('- **Environment GUID:** _(opted out via `shareEnvironmentId: false`)_');
-  } else if (env.environmentId) {
+  } else if (identity && env.environmentId) {
     lines.push(`- **Environment GUID:** \`${env.environmentId}\``);
   }
 
   if (env.systemInfoOptedOut) {
-    lines.push('- **Extended System Info:** _(opted out via `shareSystemInfo: false`)_');
+    if (identity) lines.push('- **Extended System Info:** _(opted out via `shareSystemInfo: false`)_');
   } else {
     const osParts = [
       env.osFamily || env.platform || 'unknown',
@@ -676,10 +678,10 @@ export function formatDiagnosticBundleMarkdown(bundle, opts = {}) {
       env.osVersion ? env.osVersion : null,
       env.arch ? `(${env.arch})` : null,
     ].filter(Boolean);
-    lines.push(`- **System / OS:** ${osParts.join(' - ')}`);
+    if (identity) lines.push(`- **System / OS:** ${osParts.join(' - ')}`);
     const rtParts = [
-      env.nodeVersion ? `Node ${env.nodeVersion}` : null,
-      env.v8Version ? `V8 ${env.v8Version}` : null,
+      identity && env.nodeVersion ? `Node ${env.nodeVersion}` : null,
+      identity && env.v8Version ? `V8 ${env.v8Version}` : null,
       env.shell ? `shell=${env.shell}` : null,
       env.locale ? `locale=${env.locale}` : null,
       env.cpuCount ? `${env.cpuCount} CPUs` : null,
