@@ -126,10 +126,12 @@ test('#514 version and provenance come from a single lockfile; free-text timesta
 test('#514 a lockfile that names no revision yields to one that does', (t) => {
   const home = sandbox(t);
   addSkill(home, 'split');
-  writeLock(home, { split: { sourceType: 'github', skillFolderHash: HASH } });
+  writeLock(home, { split: { source: 'acme/fork', sourceType: 'github', skillFolderHash: HASH } });
   write(path.join(home, '.agents', '.skills-lock.json'), JSON.stringify({ skills: { split: { version: '1.2.0' } } }));
 
   assert.equal(byName(home).get('split').installedVersion, '1.2.0');
+  // The repo is never borrowed from the record that lost.
+  assert.equal(byName(home).get('split').lockSource, null);
 });
 
 test('#514 lockfile @sha and checkout git:sha are the same revision', (t) => {

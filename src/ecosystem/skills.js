@@ -164,6 +164,12 @@ function pickLockProvenance(record) {
   return Object.fromEntries(SKILL_LOCK_PROVENANCE_KEYS.filter((k) => record?.[k]).map((k) => [k, record[k]]));
 }
 
+/** A named revision (version or commit) beats a folder hash, which beats bare metadata. */
+function rankLockRecord(rec) {
+  if (rec.lockVersion || rec.provenance.commit) return 2;
+  return rec.provenance.skillFolderHash ? 1 : 0;
+}
+
 function readSkillsLockMap(candidateDirs) {
   const lockMap = new Map();
   const seenFiles = new Set();
@@ -199,13 +205,8 @@ function readSkillsLockMap(candidateDirs) {
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
         const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
-        // A record that names a revision (version or commit) is taken whole, so two installs never mix.
-        const namesRevision = (rec) => Boolean(rec.lockVersion || rec.provenance.commit);
-        if (!prev || (!namesRevision(prev) && namesRevision(next))) {
-          lockMap.set(key, { ...next, lockSource: lockSource || prev?.lockSource || null });
-        } else if (!prev.lockSource && !namesRevision(next)) {
-          prev.lockSource = lockSource;
-        }
+        // The most specific record is taken whole, so source and revision never come from two installs.
+        if (!prev || rankLockRecord(next) > rankLockRecord(prev)) lockMap.set(key, next);
       };
 
       const container = parsed.skills || parsed.packages || null;
