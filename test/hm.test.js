@@ -7191,10 +7191,10 @@ test('waveB #47: floating bottom-right compositeToastPill, bounded noticeHistory
     for (let r = 0; r < 14; r++) {
       assert.equal(visibleLength(composited[r]), 84, `composited row ${r} must be exact width 84`);
     }
-    assert.ok(stripAnsi(composited[12]).includes('LEFT-CONTENT-ROW-12'), 'left background must stay visible');
-    assert.ok(stripAnsi(composited[12]).includes('Copied report'), 'toast message must appear in bottom-right');
-    assert.ok(stripAnsi(composited[12]).includes('[N]'), 'toast pill should include [N] hint when space allows');
-    assert.equal(composited[0], bgLines[0], 'rows above the 3-row pill remain untouched');
+    assert.ok(stripAnsi(composited[13]).includes('LEFT-CONTENT-ROW-13'), 'left background must stay visible');
+    assert.ok(stripAnsi(composited[13]).includes('Copied report'), 'toast message must appear in bottom-right');
+    assert.ok(stripAnsi(composited[13]).includes('[N]'), 'toast pill should include [N] hint when space allows');
+    assert.deepEqual(composited.slice(0, 13), bgLines.slice(0, 13), 'rows above the banner remain untouched');
 
     // Small-screen clamp (<60x8) returns bodyLines unmodified
     const tinyLines = ['abc', 'def'];
@@ -7209,7 +7209,8 @@ test('waveB #47: floating bottom-right compositeToastPill, bounded noticeHistory
       assert.equal(visibleLength(row), 84);
       assert.equal(/\x1b\[/.test(row), false, 'NO_COLOR toast pill must emit zero ANSI escapes');
     }
-    assert.ok(monoPill[11].includes('+'), 'ASCII toast pill uses ASCII box borders');
+    assert.ok(monoPill[13].includes('Fallback mode active'));
+    assert.ok(!/[^\x20-\x7e]/.test(monoPill[13]), 'ASCII toast banner is pure ASCII');
 
     // 3. buildNoticesModal empty state + populated scrollable state
     setColorEnabled(true);
