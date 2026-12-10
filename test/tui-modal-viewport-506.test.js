@@ -106,11 +106,11 @@ test('#506: smoke skips the About probe on shared --url sessions and when system
 test('#506: smoke removes About captures left in a reused output directory', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-506-frames-'));
   try {
-    for (const f of ['modal-about-60x18.txt', 'modal-about-110x32.ansi', 'modal-about-110x32.svg', 'modal-help-60x18.txt']) {
+    for (const f of ['modal-about-60x18.txt', 'modal-about-110x32.ansi', 'modal-about-110x32.svg', 'modal-help-60x18.txt', 'modal-about-notes.txt']) {
       fs.writeFileSync(path.join(dir, f), 'x');
     }
     removeStaleAboutCaptures(dir);
-    assert.deepEqual(fs.readdirSync(dir), ['modal-help-60x18.txt']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['modal-about-notes.txt', 'modal-help-60x18.txt']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

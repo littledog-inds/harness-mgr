@@ -2782,3 +2782,37 @@ test('redactSmokeText redacts whole remote profile names with spaces or apostrop
     );
   }
 });
+
+test('#506: when state is unreadable with Help open, no further keys are probed and no gallery is saved', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-help-'));
+  let helpSent = false;
+  const mock = await startMockRemoteServer({
+    onRequest: ({ req, method, params }) => {
+      if (method === 'key' && params.key === '?') helpSent = true;
+      if (method === 'state' && helpSent) {
+        req.socket.destroy();
+        return true;
+      }
+      return false;
+    },
+  });
+  const saved = process.env.HM_TEST_HELP_TOKEN;
+  try {
+    process.env.HM_TEST_HELP_TOKEN = mock.token;
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_HELP_TOKEN',
+      outDir: path.join(tmpBase, 'out'),
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report'), undefined);
+    assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_HELP_TOKEN;
+    else process.env.HM_TEST_HELP_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});

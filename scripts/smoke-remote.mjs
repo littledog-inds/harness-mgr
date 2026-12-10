@@ -1791,7 +1791,7 @@ export function aboutProbeSkipReason({ mode, systemInfoOptedOut }) {
 /** An earlier run's About frames hold system details this run may have to withhold. */
 export function removeStaleAboutCaptures(framesDir) {
   for (const name of fs.readdirSync(framesDir)) {
-    if (/^modal-about-.*\.(?:txt|ansi|svg)$/.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
+    if (/^modal-about-\d+x\d+\.(?:txt|ansi|svg)$/.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
   }
 }
 
@@ -2337,6 +2337,9 @@ export async function runSmokeSuite(opts) {
       }
     }
 
+    // Set when a modal may be stuck open: later screens would be wrong, so they are not taken.
+    let screenStateUnknown = false;
+
     // 5. Viewport & Read-Only TUI Feature Journey (skip if target never became idle)
     if (idleOk) {
       for (let vpIdx = 0; vpIdx < activeViewports.length; vpIdx++) {
@@ -2587,6 +2590,12 @@ export async function runSmokeSuite(opts) {
         // Help may be open even when its probe failed (lost response), so ask the target.
         if (aboutSkip || !helpProbe.opened) {
           const stLeft = await remoteJson(['state']);
+          if (!stLeft.ok) {
+            // Help would swallow every later key, so stop driving rather than report false failures.
+            recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'state RPC failed; Help may still be open');
+            screenStateUnknown = true;
+            break;
+          }
           if (stLeft.data?.activeModal === 'help') await sendKey('Escape');
         }
 
@@ -2792,7 +2801,7 @@ export async function runSmokeSuite(opts) {
     }
 
     // 5b. Live resize through the dedicated RPC, then an optional visual gallery (never resizes a --url target)
-    if (mode !== 'url' && idleOk) {
+    if (mode !== 'url' && idleOk && !screenStateUnknown) {
       const probe = { cols: 96, rows: 28 };
       const resized = await remoteRpc('resize', probe);
       const after = await remoteJson(['screen']);
@@ -2809,7 +2818,7 @@ export async function runSmokeSuite(opts) {
       recordCheck(checks, 'live-resize', reflowed, `${after.data?.cols || '?'}x${after.data?.rows || '?'} renderMs=${resized.data?.renderMs ?? '?'}`);
     }
 
-    if (opts.visualReport && idleOk) {
+    if (opts.visualReport && idleOk && !screenStateUnknown) {
       const gallery = [];
       const targets = mode === 'url' ? [null] : activeViewports;
       for (const vp of targets) {
