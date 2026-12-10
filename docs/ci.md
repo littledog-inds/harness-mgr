@@ -11,6 +11,7 @@ flowchart TD
   PR --> M[macOS / Node 22<br/>coverage]
   PR --> W[Windows / Node 22<br/>shards 1/2 and 2/2]
   SA --> G{CI Gate}
+  U --> COV[Upload code coverage<br/>Cobertura XML from ubuntu / Node 22]
   U --> G
   M --> G
   W --> G
@@ -32,7 +33,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20 and 22. Win
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, push to `main` | Static analysis, test matrix, WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, push to `main` | Static analysis, test matrix, coverage upload to GitHub Code Quality, WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the base branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request | Fails on moderate or higher advisories and on any runtime, peer, optional, or bundled dependency | `npm run lint` checks `package.json`; the advisory review runs only on GitHub |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
@@ -40,11 +41,12 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20 and 22. Win
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`dependabot-auto-merge.yml`](../.github/workflows/dependabot-auto-merge.yml) | `pull_request_target` from Dependabot | Enables squash auto-merge for GitHub Actions updates | None |
+| [`security-alerts-monitor.yml`](../.github/workflows/security-alerts-monitor.yml) | Mondays 06:37 UTC, manual (`main` only) | Keeps one tracking issue while security alerts are open (see [Security alerts monitor](#security-alerts-monitor)) | None. Run it on GitHub with `gh workflow run security-alerts-monitor.yml --ref main`; a local run would create issues under your own account, which later runs ignore |
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened by the owner, or an owner's `/triage` comment | Shared AI triage workflow using GitHub Models | None |
 
-CodeQL has no workflow file. It runs through GitHub's code scanning default setup and reports the `Analyze (...)` and `CodeQL` checks.
+CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
 Before you push, run:
 
@@ -58,6 +60,27 @@ npm run test:coverage
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
+## Code coverage upload
+The ubuntu / Node 22 leg runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
+
+- Only `coverage-upload` has `code-quality: write`, and it runs no repository code.
+- On a pull request, the coverage leg checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The other test legs still test the merge commit.
+- Fork pull requests skip the upload because their token is read-only.
+- Publishing is best-effort: `coverage-upload` is not part of `CI Gate`, so a failed transfer or upload never blocks the merge. Test and coverage threshold failures still block.
+- A PR head that predates `--cobertura` runs the plain coverage command and publishes nothing.
+- `coverage/` is git-ignored.
+
+## Security alerts monitor
+`scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.
+
+- If any count is above 0, it creates or updates one issue marked `<!-- security-alerts-monitor -->`, labeled `type: chore`, `priority: P1`, and `area: cli`, assigned to the repository owner, and tries to pin it. Only an issue created by `github-actions[bot]` counts.
+- When every count is 0, it closes that issue with a comment.
+- The issue lists counts and Security tab links only, because the repository is public.
+- `GITHUB_TOKEN` cannot read secret scanning alerts, so without an extra token that source shows as "not checked". To include it:
+  1. In **Settings > Environments**, open `security-monitor` and limit its deployment branches to `main`.
+  2. Create a fine-grained token with read access to **Secret scanning alerts**. Save it as `SECURITY_ALERTS_TOKEN` in that environment. Do not save it at repository level, where the workflows of every branch can read it.
+- A source that returns 403 or 404 is skipped. If it had open alerts at the last successful check, the issue stays open. Rate limits, other errors, and a run that can read no source fail the workflow without changing issues.
+
 ## Branch protection
 
 The `Protect main` ruleset requires a pull request, blocks force pushes and deletion, and requires the branch to be up to date with these checks passing:
@@ -70,7 +93,7 @@ The `Protect main` ruleset requires a pull request, blocks force pushes and dele
 | `CodeQL` | CodeQL default setup |
 | `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
 
-Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, and `test-node20-compat`, and fails unless each succeeded. The only skip it accepts is `test-node20-compat` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks.
+Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node24-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node24-lts`, and `full-e2e` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks, except best-effort publishing jobs such as `coverage-upload`.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 

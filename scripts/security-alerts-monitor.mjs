@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+// Weekly security-alerts drift monitor (#493): keeps one tracking issue while Code Scanning,
+// Dependabot, or Secret Scanning alerts are open. The repository is public, so the issue carries
+// counts and links only, never alert details.
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+export const ISSUE_MARKER = '<!-- security-alerts-monitor -->';
+const STATE_RE = /<!-- security-alerts-state: (\{[^\n]*?\}) -->/;
+const ISSUE_TITLE = 'chore(security): open security alerts on main';
+const ISSUE_LABELS = ['type: chore', 'priority: P1', 'area: cli'];
+const ISSUE_ASSIGNEES = ['ookla-ariel-ride'];
+const BOT_LOGIN = 'github-actions[bot]';
+const TRACKED_SEVERITIES = new Set(['medium', 'high', 'critical']);
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_PAGES = 50;
+
+const SOURCES = [
+  {
+    key: 'codeScanning',
+    title: 'Code scanning',
+    scope: 'medium or higher, `main`',
+    path: 'code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100',
+    link: 'security/code-scanning',
+    // Quality rules carry no security severity: count their `warning` and `error` levels.
+    tracked: ({ rule }) =>
+      rule?.security_severity_level
+        ? TRACKED_SEVERITIES.has(rule.security_severity_level)
+        : !['note', 'none'].includes(rule?.severity),
+  },
+  {
+    key: 'dependabot',
+    title: 'Dependabot',
+    scope: 'medium or higher',
+    path: 'dependabot/alerts?state=open&per_page=100',
+    link: 'security/dependabot',
+    tracked: (alert) => (alert.security_advisory?.severity ?? alert.security_vulnerability?.severity) !== 'low',
+  },
+  {
+    key: 'secretScanning',
+    title: 'Secret scanning',
+    scope: 'all',
+    path: 'secret-scanning/alerts?state=open&hide_secret=true&per_page=100',
+    link: 'security/secret-scanning',
+    tracked: () => true,
+    tokenEnv: 'SECURITY_ALERTS_TOKEN',
+  },
+];
+
+/** A 403 can be a rate limit; secondary limits may only say so in the body. */
+async function isRateLimited(res) {
+  if (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')) return true;
+  return /rate limit|abuse detection/i.test(await res.clone().text());
+}
+
+function createClient({ apiUrl, fetchImpl }) {
+  const origin = new URL(apiUrl).origin;
+
+  async function request(token, url, { method = 'GET', body } = {}) {
+    const target = new URL(url, `${apiUrl}/`);
+    if (target.origin !== origin) {
+      throw new Error(`Refusing to send the token to another origin: ${target.origin}`);
+    }
+    return fetchImpl(target.href, {
+      method,
+      headers: {
+        accept: 'application/vnd.github+json',
+        authorization: `Bearer ${token}`,
+        'user-agent': 'security-alerts-monitor',
+        'x-github-api-version': '2022-11-28',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  }
+
+  async function send(token, url, options) {
+    const res = await request(token, url, options);
+    if (!res.ok) throw new Error(`${options?.method || 'GET'} ${url} failed: HTTP ${res.status}`);
+    return res.json();
+  }
+
+  /** Fetch every page. `denied` lists statuses returned to the caller instead of thrown. */
+  async function list(token, url, denied = []) {
+    const items = [];
+    let next = url;
+    for (let page = 0; next; page++) {
+      if (page >= MAX_PAGES) throw new Error(`GET ${url} exceeded ${MAX_PAGES} pages`);
+      const res = await request(token, next);
+      if (denied.includes(res.status) && !(await isRateLimited(res))) return { status: res.status };
+      if (!res.ok) throw new Error(`GET ${url} failed: HTTP ${res.status}`);
+      items.push(...(await res.json()));
+      next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1];
+    }
+    return { items };
+  }
+
+  return { send, list };
+}
+
+function readState(body) {
+  try {
+    return JSON.parse(STATE_RE.exec(body || '')?.[1] ?? '{}');
+  } catch {
+    return {};
+  }
+}
+
+function formatIssueBody(results, repoUrl) {
+  const state = Object.fromEntries(results.map((r) => [r.key, r.count ?? r.carried]));
+  const rows = results.map((r) => {
+    const cell = r.count ?? `not checked (HTTP ${r.status})${r.carried ? `, ${r.carried} at last check` : ''}`;
+    return `| ${r.title} (${r.scope}) | ${cell} | [view](${repoUrl}/${r.link}) |`;
+  });
+  return [
+    ISSUE_MARKER,
+    `<!-- security-alerts-state: ${JSON.stringify(state)} -->`,
+    'Security alerts are open. Fix or dismiss them in the Security tab.',
+    '',
+    '| Source | Open alerts | Details |',
+    '| --- | --- | --- |',
+    ...rows,
+    '',
+    'The weekly `security-alerts-monitor.yml` workflow updates this issue and closes it when no tracked alert is open.',
+  ].join('\n');
+}
+
+export async function runMonitor({ env = process.env, fetchImpl = fetch, log = console.log } = {}) {
+  const token = env.GITHUB_TOKEN;
+  const repo = env.GITHUB_REPOSITORY;
+  if (!token || !repo) throw new Error('GITHUB_TOKEN and GITHUB_REPOSITORY are required');
+  const apiUrl = env.GITHUB_API_URL || 'https://api.github.com';
+  const repoUrl = `${env.GITHUB_SERVER_URL || 'https://github.com'}/${repo}`;
+  const { send, list } = createClient({ apiUrl, fetchImpl });
+  const api = `${apiUrl}/repos/${repo}`;
+
+  const results = [];
+  for (const source of SOURCES) {
+    const sourceToken = (source.tokenEnv && env[source.tokenEnv]) || token;
+    // 403: the token lacks the scope. 404: the feature is off or has no analysis yet.
+    const { items, status } = await list(sourceToken, `${api}/${source.path}`, [403, 404]);
+    const count = items ? items.filter(source.tracked).length : null;
+    log(`[security-alerts] ${source.title}: ${count ?? `not checked (HTTP ${status})`}`);
+    results.push({ ...source, count, status });
+  }
+  if (results.every((r) => r.count === null)) {
+    throw new Error('No alert source could be read; check the workflow token permissions');
+  }
+
+  // Only issues this workflow's token created count: anyone can paste the marker into an issue.
+  const { items: botIssues } = await list(token, `${api}/issues?state=open&creator=${encodeURIComponent(BOT_LOGIN)}&per_page=100`);
+  const tracking = botIssues
+    .filter((i) => !i.pull_request && i.user?.login === BOT_LOGIN && i.body?.includes(ISSUE_MARKER))
+    .sort((a, b) => a.number - b.number)[0];
+
+  // An unreadable source keeps its last recorded count, so lost access never closes the issue.
+  const previous = readState(tracking?.body);
+  for (const r of results) r.carried = r.count === null ? Number(previous[r.key]) || 0 : 0;
+  const total = results.reduce((sum, r) => sum + (r.count ?? r.carried), 0);
+  const counts = Object.fromEntries(results.map((r) => [r.key, r.count]));
+
+  const graphql = async (mutation, issueId) => {
+    // Pinning is cosmetic (the repository allows 3 pins), so a failure only logs.
+    try {
+      const query = `mutation($id: ID!) { ${mutation}(input: { issueId: $id }) { clientMutationId } }`;
+      const reply = await send(token, `${apiUrl}/graphql`, { method: 'POST', body: { query, variables: { id: issueId } } });
+      if (reply.errors) throw new Error(reply.errors[0]?.message);
+    } catch (err) {
+      log(`[security-alerts] ${mutation} skipped: ${err.message}`);
+    }
+  };
+
+  if (total > 0) {
+    const body = formatIssueBody(results, repoUrl);
+    if (tracking) {
+      await send(token, `${api}/issues/${tracking.number}`, { method: 'PATCH', body: { body } });
+      log(`[security-alerts] Updated issue #${tracking.number}`);
+      return { action: 'updated', counts };
+    }
+    const created = await send(token, `${api}/issues`, {
+      method: 'POST',
+      body: { title: ISSUE_TITLE, body, labels: ISSUE_LABELS, assignees: ISSUE_ASSIGNEES },
+    });
+    await graphql('pinIssue', created.node_id);
+    log(`[security-alerts] Created issue #${created.number}`);
+    return { action: 'created', counts };
+  }
+
+  if (!tracking) return { action: 'none', counts };
+
+  const skipped = results.filter((r) => r.count === null).map((r) => r.title);
+  const comment =
+    'Closing: there are no open tracked alerts (code scanning and Dependabot medium or higher, secret scanning all).' +
+    (skipped.length ? `\n\nNot checked: ${skipped.join(', ')} (the workflow token cannot read it).` : '');
+  await send(token, `${api}/issues/${tracking.number}/comments`, { method: 'POST', body: { body: comment } });
+  await send(token, `${api}/issues/${tracking.number}`, {
+    method: 'PATCH',
+    body: { state: 'closed', state_reason: 'completed' },
+  });
+  await graphql('unpinIssue', tracking.node_id);
+  log(`[security-alerts] Closed issue #${tracking.number}`);
+  return { action: 'closed', counts };
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  runMonitor().catch((err) => {
+    console.error(`[security-alerts] ${err.message}`);
+    process.exitCode = 1;
+  });
+}

@@ -72,8 +72,12 @@ jobs:
             node-version: '22'
 
     steps:
+      # The coverage leg (ubuntu, Node 22) checks out the PR head, because Code Quality maps line
+      # coverage to the head commit. The other legs keep testing the merge commit.
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.os == 'ubuntu-latest' && matrix.node-version == '22' && github.event.pull_request.head.sha || github.sha }}
 
       - name: Setup Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v7
@@ -109,8 +113,61 @@ jobs:
         run: npm run lint
 
       - name: Run test suite with coverage
+        if: matrix.os != 'ubuntu-latest' || matrix.node-version != '22'
         run: npm run test:coverage
 
+      - name: Run test suite with coverage and Cobertura report
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'
+        # The checkout is the PR head, which can predate the --cobertura flag.
+        run: |
+          if grep -q -- '--cobertura' scripts/check-coverage.mjs; then
+            npm run test:coverage -- --cobertura coverage/cobertura.xml
+          else
+            npm run test:coverage
+          fi
+
+      - name: Save Cobertura report
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '22'
+        # Coverage publishing is best-effort; the tests and thresholds above still block.
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cobertura-coverage
+          path: coverage/cobertura.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+  # A separate job, so that no repository code runs with code-quality: write. Fork PRs have a
+  # read-only token, so their upload steps are skipped. Deliberately not in the CI Gate: publishing
+  # coverage must never block a merge.
+  coverage-upload:
+    name: Upload code coverage
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      code-quality: write
+
+    steps:
+      - name: Download Cobertura report
+        id: download
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: cobertura-coverage
+          path: coverage
+
+      - name: Upload coverage to GitHub Code Quality
+        # The download is skipped on fork PRs, so this also keeps the fork guard.
+        if: steps.download.outcome == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1
+        with:
+          file: coverage/cobertura.xml
+          language: JavaScript
+          label: code-coverage/node-test
+          # An upload outage must not block merges; the action still annotates the error.
+          fail-on-error: false
 
   # Windows runs the suite in 2 parallel shards without V8 coverage collection.
   test-windows:
