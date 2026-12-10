@@ -903,10 +903,27 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     if (item.subtitle) content.push(kvRow('Status', headerColor(sanitizeText(item.subtitle)), innerW));
     if (item.sizeBytes > 0) content.push(kvRow('Size', theme.subtle(formatBytes(item.sizeBytes)), innerW));
-    if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    const dup = item.duplicateParagraph;
+    if (dup) {
+      content.push(kvRow('Class', headerColor(sanitizeText(dup.classification)), innerW));
+      content.push(kvRow('Loaded by', theme.accent2(sanitizeText(dup.consumers.join(', ') || '—')), innerW));
+      for (const occ of dup.occurrences.slice(0, 5)) {
+        const at = `${redactDoctorText(occ.path)}:${occ.lineStart}`;
+        content.push(kvRow('At', theme.muted(sanitizeText(at)), innerW));
+      }
+      if (dup.occurrences.length > 5) content.push(' ' + theme.muted(`… and ${dup.occurrences.length - 5} more`));
+      content.push('');
+      pushWrapped(content, `“${dup.preview}”`, innerW, theme.text);
+    } else if (item.path) {
+      content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+    }
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
-    if (item.path) {
+    if (dup) {
+      actionRows.push(
+        `${theme.keyCap('f')} ${theme.accent2('dedupe (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
+    } else if (item.path) {
       actionRows.push(
         `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );

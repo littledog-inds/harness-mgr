@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
 - `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).

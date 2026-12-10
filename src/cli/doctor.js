@@ -35,6 +35,7 @@ import {
   getFixTierBadge,
   getItemFixTier,
   isValidDoctorKind,
+  planDoctorFix,
   planDoctorFixes,
   planHmShadowedFix,
   applyDoctorFix,
@@ -2161,8 +2162,22 @@ export async function runDoctorFixCli(
   }
 
   // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
-  for (const plan of tier2Plans) {
+  for (let plan of tier2Plans) {
     throwIfAborted(signal);
+
+    // Global + project duplicates: the project copy is kept unless the user picks otherwise (#459)
+    if (plan.kind === 'instruction-hygiene' && plan.stripChoice && !assumeYes && !isJson && isInteractive) {
+      const choice = await askLine('Duplicated in global and project instructions. Strip which copy? [G]lobal (default) / [p]roject: ');
+      throwIfAborted(signal);
+      if (/^p/i.test(String(choice || '').trim())) {
+        const replanned = await planDoctorFix(plan.item, { cwd: targetCwd, dupItems: plan.items, dupStrip: 'project' });
+        if (replanned.status !== 'planned') {
+          skipped.push(projectPlanRecord(replanned));
+          continue;
+        }
+        plan = replanned;
+      }
+    }
 
     // Special interactive chooser + strict safety gate for `hm-shadowed` (#362)
     if (plan.kind === 'hm-shadowed') {

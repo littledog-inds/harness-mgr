@@ -6,6 +6,7 @@ import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, statSafe } from '../fs-safe.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
+import { scanProseParagraphs } from './rules-paragraphs.js';
 import {
   HOME,
   LOCAL_APPDATA,
@@ -1081,48 +1082,25 @@ export function resolveBudgetImportTarget(spec, sourcePath, homeDir, allowedRoot
 
 /**
  * Extract normalized significant paragraphs from instruction markdown text for duplicate detection.
- * Ignores YAML frontmatter, tiny lines (<40 chars), and single markdown headings.
+ * Only standalone prose counts (see `scanProseParagraphs`); tiny paragraphs (<40 chars) are ignored.
+ * Every occurrence is returned, including repeats within the same file.
  *
  * @param {string} text
- * @param {boolean} isMdc
- * @returns {Array<{ hash: string, charLength: number, estimatedTokens: number, preview: string }>}
  */
-function extractSignificantParagraphs(text, isMdc = false) {
+export function extractSignificantParagraphs(text) {
   if (typeof text !== 'string' || !text.trim()) return [];
-  let body = text.replace(/^\uFEFF/, '');
-  if (isMdc) {
-    const fm = parseMdcFrontmatter(body);
-    if (fm.hasFrontmatter && !fm.unclosed) {
-      body = fm.body;
-    }
-  }
-  const rawBlocks = body.split(/\r?\n[ \t]*\r?\n+/);
-  /** @type {Array<{ hash: string, charLength: number, estimatedTokens: number, preview: string }>} */
   const out = [];
-  const seenInFile = new Set();
-
-  for (const block of rawBlocks) {
-    const trimmed = block.trim();
-    if (!trimmed) continue;
-    const blockLines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    if (blockLines.length === 1 && /^#{1,6}\s+/.test(blockLines[0]) && blockLines[0].length < 80) {
-      continue;
-    }
-    // Ignore bare @import directive blocks
-    if (blockLines.every((l) => /^@\S+$/.test(l))) {
-      continue;
-    }
-    const normalized = trimmed.replace(/\s+/g, ' ').trim();
+  for (const block of scanProseParagraphs(text)) {
+    const normalized = block.raw.replace(/\s+/g, ' ').trim();
     if (normalized.length < MIN_DUP_PARAGRAPH_CHARS) continue;
     const key = normalized.toLowerCase();
     const hash = crypto.createHash('sha256').update(key, 'utf8').digest('hex').slice(0, 16);
-    if (seenInFile.has(hash)) continue;
-    seenInFile.add(hash);
-
     const safePreview = redactSecretsText(normalized).replace(/[\r\n\t]+/g, ' ').trim();
     const preview = safePreview.length > 72 ? `${safePreview.slice(0, 69)}...` : safePreview;
     out.push({
+      ...block,
       hash,
+      normalized,
       charLength: normalized.length,
       estimatedTokens: estimateRuleTokens(Buffer.byteLength(normalized, 'utf8')),
       preview,
@@ -1179,6 +1157,10 @@ function extractSignificantParagraphs(text, isMdc = false) {
  *     scopes: string[],
  *     files: string[],
  *     crossScope: boolean,
+ *     classification: 'double-load' | 'maintenance-duplicate',
+ *     consumers: string[],
+ *     sameFile: boolean,
+ *     occurrences: Array<{ path: string, scope: string, lineStart: number, lineEnd: number, harnessIds: string[] }>,
  *   }>,
  *   deprecatedRules: Array<{
  *     path: string,
@@ -1298,6 +1280,8 @@ export function auditRulesBudget({
   /** @type {Array<{ path: string, fileName: string, harnessId: string, message: string }>} */
   const deprecatedRules = [];
   const seenDeprecated = new Set();
+  /** @type {Map<string, Set<string>>} canonical file -> harness ids whose startup chain loads it */
+  const harnessesByFile = new Map();
   let totalImportVisits = 0;
   let totalRetainedTextBytes = 0;
   let traversalCapped = false;
@@ -1333,6 +1317,9 @@ export function auditRulesBudget({
       const readRes = readCached(item.path, targetRoots);
       if (!readRes || !readRes.ok || !readRes.realPath) return;
       const canonKey = normalizeFsPath(readRes.realPath);
+      let consumers = harnessesByFile.get(canonKey);
+      if (!consumers) harnessesByFile.set(canonKey, (consumers = new Set()));
+      consumers.add(harnessId);
 
       if (!seenInChain.has(canonKey)) {
         seenInChain.add(canonKey);
@@ -1772,13 +1759,13 @@ export function auditRulesBudget({
     }
   }
 
-  // Detect duplicate paragraphs across unique files (global vs workspace, and across distinct instruction files)
-  /** @type {Map<string, { hash: string, charLength: number, estimatedTokens: number, preview: string, scopes: Set<string>, files: string[] }>} */
+  // Detect duplicate paragraphs across unique files, and repeats within one file
+  /** @type {Map<string, { hash: string, charLength: number, estimatedTokens: number, preview: string, scopes: Set<string>, files: string[], occurrences: any[] }>} */
   const paraIndex = new Map();
-  for (const [, fileInfo] of uniqueFilesMap) {
+  for (const [canonKey, fileInfo] of uniqueFilesMap) {
     if (!fileInfo.text) continue;
-    const paras = extractSignificantParagraphs(fileInfo.text, fileInfo.isMdc);
-    for (const p of paras) {
+    const harnessIds = [...(harnessesByFile.get(canonKey) || [])];
+    for (const p of extractSignificantParagraphs(fileInfo.text)) {
       let bucket = paraIndex.get(p.hash);
       if (!bucket) {
         bucket = {
@@ -1788,6 +1775,7 @@ export function auditRulesBudget({
           preview: p.preview,
           scopes: new Set(),
           files: [],
+          occurrences: [],
         };
         paraIndex.set(p.hash, bucket);
       }
@@ -1795,15 +1783,27 @@ export function auditRulesBudget({
       if (!bucket.files.includes(fileInfo.path)) {
         bucket.files.push(fileInfo.path);
       }
+      bucket.occurrences.push({
+        path: fileInfo.path,
+        scope: fileInfo.scope,
+        lineStart: p.lineStart,
+        lineEnd: p.lineEnd,
+        harnessIds,
+      });
     }
   }
 
   const duplicateParagraphs = [...paraIndex.values()]
-    .filter((b) => b.files.length > 1)
+    .filter((b) => b.occurrences.length > 1)
     .map((b) => {
       const scopes = [...b.scopes];
       const hasGlobalOrAnc = scopes.includes('global') || scopes.includes('ancestor');
       const hasProject = scopes.includes('workspace') || scopes.includes('import');
+      /** @type {Map<string, number>} copies each harness loads in one session */
+      const copies = new Map();
+      for (const occ of b.occurrences) {
+        for (const id of occ.harnessIds) copies.set(id, (copies.get(id) || 0) + 1);
+      }
       return {
         hash: b.hash,
         charLength: b.charLength,
@@ -1812,9 +1812,20 @@ export function auditRulesBudget({
         scopes,
         files: b.files,
         crossScope: hasGlobalOrAnc && hasProject,
+        classification: /** @type {'double-load' | 'maintenance-duplicate'} */ (
+          [...copies.values()].some((n) => n > 1) ? 'double-load' : 'maintenance-duplicate'
+        ),
+        consumers: [...copies.keys()],
+        sameFile: b.occurrences.length > b.files.length,
+        occurrences: b.occurrences,
       };
     })
-    .sort((a, b) => Number(b.crossScope) - Number(a.crossScope) || b.estimatedTokens - a.estimatedTokens);
+    .sort(
+      (a, b) =>
+        Number(b.classification === 'double-load') - Number(a.classification === 'double-load') ||
+        Number(b.crossScope) - Number(a.crossScope) ||
+        b.estimatedTokens - a.estimatedTokens
+    );
 
   let totalLines = 0;
   let totalBytes = 0;
