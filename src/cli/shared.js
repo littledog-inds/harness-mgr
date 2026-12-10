@@ -408,6 +408,7 @@ export const COMMAND_SPECS = [
     group: 'Core',
     summary: 'Open a declarative per-repo pane layout in rex, tmux, or herdr (repo-defined layouts need confirmation)',
     usage: 'hm workspace <list|up [name]> [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--json]',
+    subactions: ['list', 'up'],
     allowedFlags: ['--cwd', '--dry-run', '-n', '--yes', '-y', '--json'],
     examples: [
       'hm workspace list',

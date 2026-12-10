@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { asciiVerbatim, c } from '../ansi.js';
 import { getEffectiveCatalog } from '../catalog.js';
 import { loadConfigReadOnly } from '../config.js';
+import { isExecutableFile } from '../fs-safe.js';
 import {
   collectExcludedCheckoutDirs,
   detectActiveMux,
@@ -85,7 +86,8 @@ function trustedShell(env, platform, cwd, processCwd, systemRootFs) {
   if (platform === 'win32') return windowsSystemShell(systemRootFs);
   const shell = env.SHELL;
   const excluded = collectExcludedCheckoutDirs({ env, platform, cwd, processCwd }, fs, false);
-  return shell && path.posix.isAbsolute(shell) && !isPathInsideExcludedCheckout(shell, excluded, fs, false)
+  // A pane with a missing shell closes at once, after tmux already reported success
+  return shell && path.posix.isAbsolute(shell) && isExecutableFile(shell) && !isPathInsideExcludedCheckout(shell, excluded, fs, false)
     ? shell
     : '/bin/sh';
 }
@@ -289,8 +291,15 @@ export async function cmdWorkspace(ctx, deps = null) {
 
   const opened = [];
   let mainPaneId = null;
-  for (const pane of panes) {
+  const stopIfCancelled = () => {
+    if (signal?.aborted && opened.length) {
+      const writeErr = d.writeStderr || ((s) => process.stderr.write(s));
+      writeErr(`Cancelled. Panes already open: ${opened.join(', ')} (close them in ${backend}).\n`);
+    }
     throwIfAborted(signal);
+  };
+  for (const pane of panes) {
+    stopIfCancelled();
     let result;
     try {
       result = await openPane(pane, mainPaneId, launchFn, { ...launchOpts, dryRun: false });
@@ -307,7 +316,7 @@ export async function cmdWorkspace(ctx, deps = null) {
       }
     }
     if (error) {
-      throwIfAborted(signal);
+      stopIfCancelled();
       throw new CliError(
         `Could not open the ${pane.position} pane: ${cleanSingleLine(error)}${opened.length ? ` (already open: ${opened.join(', ')})` : ''}`,
         { exitCode: 1, code: 'LAUNCH_FAILED', hint: `Check that ${backend} is running, then close any extra panes and retry.` }
@@ -317,7 +326,7 @@ export async function cmdWorkspace(ctx, deps = null) {
     planned[opened.length - 1] = { ...pane, steps: result.steps, paneId: result.paneId || null };
   }
 
-  return emit({ ok: true, dryRun: false, ...base, panes: planned }, [
-    `${c.green('Opened')} workspace ${c.bold(layout.name)} in ${c.cyan(backend)} (${opened.join(', ')})`,
-  ]);
+  const payload = { ok: true, dryRun: false, ...base, panes: planned };
+  if (!isJson && (flags.has('-q') || flags.has('--quiet'))) return payload;
+  return emit(payload, [`${c.green('Opened')} workspace ${c.bold(layout.name)} in ${c.cyan(backend)} (${opened.join(', ')})`]);
 }

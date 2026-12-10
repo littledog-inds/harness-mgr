@@ -28,7 +28,10 @@ function fail(message) {
 
 /** Quote an untrusted value for an error message without control characters. */
 function shown(value) {
-  const text = typeof value === 'string' ? value : String(JSON.stringify(value));
+  // Never serialize an object: deep nesting overflows the stack
+  if (Array.isArray(value)) return 'an array';
+  if (value && typeof value === 'object') return 'an object';
+  const text = String(value);
   return JSON.stringify(text.slice(0, 60)).replace(/[\x7f-\x9f]/g, '?');
 }
 

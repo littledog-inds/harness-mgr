@@ -14,6 +14,7 @@ import {
   resolveWorkspaceLayout,
 } from '../src/workspace-layout.js';
 import { cmdWorkspace } from '../src/cli/workspace.js';
+import { findCommandSpec } from '../src/cli/shared.js';
 import { buildTmuxLaunchArgs, buildRexLaunchArgs, buildHerdrLaunchPlanArgs } from '../src/mux/index.js';
 
 const HM_BIN = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
@@ -430,4 +431,51 @@ test('#301 a pane harness matches by exact ID, not by another entry\'s command a
   ];
   const { payload } = await run(repo, ['up'], { catalog, backend: null, flags: ['-n'] });
   assert.deepEqual(payload.panes[0].argv, ['/opt/bin/second']);
+});
+
+test('#301 shell pane falls back to /bin/sh when $SHELL cannot run', { skip: process.platform === 'win32' }, async (t) => {
+  const repo = makeRepo(t, layoutWith({ position: 'main', command: 'shell' }));
+  const { payload } = await run(repo, ['up'], { env: { SHELL: '/nonexistent/zsh' }, backend: null, flags: ['-n'] });
+  assert.deepEqual(payload.panes[0].argv, ['/bin/sh']);
+});
+
+test('#301 a cancel after the first pane reports what stays open', async (t) => {
+  const repo = makeRepo(t, REPO_CONFIG);
+  const controller = new AbortController();
+  const errors = [];
+  const runner = async () => (controller.abort(), { ok: true, code: 0, stdout: '%1\n' });
+  const ctx = { positional: ['up'], flags: new Set(['--yes']), signal: controller.signal, cliCwd: null };
+  await assert.rejects(
+    cmdWorkspace(ctx, {
+      cwd: repo,
+      env: { PATH: '/usr/bin:/bin' },
+      platform: 'linux',
+      runner,
+      binaries: { tmux: '/usr/bin/tmux' },
+      detectActiveMux: async () => ({ active: true, inSessionEnv: true, backend: 'tmux', binary: '/usr/bin/tmux' }),
+      preflightHarnessBinary: async (e) => ({ ok: true, launchCmd: `/opt/bin/${e.id}`, launchPrefixArgs: [] }),
+      writeStdout: () => {},
+      writeStderr: (s) => errors.push(s),
+    }),
+    { name: 'AbortError' }
+  );
+  assert.match(errors.join(''), /already open: main/);
+});
+
+test('#301 schema: a deeply nested value is a config error, not a stack overflow', () => {
+  const nested = `${'['.repeat(20000)}${']'.repeat(20000)}`;
+  const text = `{"version":1,"layouts":{"x":{"panes":[{"position":"main","harness":${nested}}]}}}`;
+  assert.throws(() => parseWorkspaceConfig(text), /an array is not a known harness/);
+});
+
+test('#301 --quiet prints nothing after a successful up', async (t) => {
+  const repo = makeRepo(t, REPO_CONFIG);
+  const { runner } = recorder('tmux');
+  const { payload, text } = await run(repo, ['up'], { flags: ['--yes', '--quiet'], runner });
+  assert.equal(payload.ok, true);
+  assert.equal(text, '');
+});
+
+test('#301 shell completion offers the list and up actions', () => {
+  assert.deepEqual(findCommandSpec('workspace').subactions, ['list', 'up']);
 });
