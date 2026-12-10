@@ -519,7 +519,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
   const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
 
-  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   if (skipFilterPills) {
@@ -1644,7 +1644,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   });
 }
 
-export function renderFooterNotice(n, width) {
+export function renderFooterNotice(n, width, { dismissible = true } = {}) {
   const isAscii = getIconMode() === 'ascii';
   const badge =
     n.level === 'error'
@@ -1655,7 +1655,7 @@ export function renderFooterNotice(n, width) {
           ? theme.ok(`${icons.check}`)
           : theme.info(isAscii ? '*' : '·');
   const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
-  const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
+  const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
   const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
   return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
 }

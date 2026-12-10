@@ -12,6 +12,7 @@ import { createSystemActions } from './actions/system.js';
 import { createSettingsActions } from './actions/settings.js';
 import { createBackupActions } from './actions/backup.js';
 import { createMuxActions } from './actions/mux.js';
+import { createAboutActions } from './actions/about.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
@@ -33,6 +34,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createSettingsActions(ctx),
     createBackupActions(ctx),
     createMuxActions(ctx),
+    createAboutActions(ctx),
   );
 
   return {
@@ -105,5 +107,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     focusSelectedMuxPane: actions.focusSelectedMuxPane,
     peekSelectedMuxPane: actions.peekSelectedMuxPane,
     launchHarnessItem: actions.launchHarnessItem,
+    openAboutModal: actions.openAboutModal,
+    runAboutAction: actions.runAboutAction,
   };
 }
