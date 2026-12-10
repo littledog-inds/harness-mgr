@@ -378,7 +378,7 @@ test('#371: compact toast is a one-row banner that preserves every other row and
       for (const level of ['info', 'ok', 'warn', 'error']) {
         for (const text of ['Copied', longText]) {
           const label = `${mode.label} ${level} "${text.slice(0, 12)}"`;
-          const out = compositeToastPill(body, { level, text }, W, H, { compact: true });
+          const out = compositeToastPill(body, { level, text }, W, H);
           assert.equal(out.length, H, label);
           for (const [i, row] of out.entries()) {
             assert.equal(visibleLength(row), W, `${label}: row ${i} width`);
@@ -397,16 +397,12 @@ test('#371: compact toast is a one-row banner that preserves every other row and
     // Newlines collapse, empty text is a no-op, and the size guard still applies.
     setIconMode('unicode');
     setColorEnabled(true);
-    const multi = stripAnsi(compositeToastPill(body, { text: 'line one\nline two' }, W, H, { compact: true })[H - 1]);
+    const multi = stripAnsi(compositeToastPill(body, { text: 'line one\nline two' }, W, H)[H - 1]);
     assert.ok(multi.includes('line one line two'), multi);
-    assert.equal(compositeToastPill(body, { text: '   ' }, W, H, { compact: true }), body);
-    assert.equal(compositeToastPill(body, { text: 'Hi' }, 50, H, { compact: true }), body);
-    assert.equal(compositeToastPill(body, { text: 'Hi' }, W, 6, { compact: true }), body);
+    assert.equal(compositeToastPill(body, { text: '   ' }, W, H), body);
+    assert.equal(compositeToastPill(body, { text: 'Hi' }, 50, H), body);
+    assert.equal(compositeToastPill(body, { text: 'Hi' }, W, 6), body);
 
-    // Default (non-compact) behaviour is unchanged: a 3-row framed pill.
-    const pill = compositeToastPill(body, { level: 'ok', text: 'Copied' }, W, H);
-    const changed = pill.map((row, i) => stripAnsi(row) !== body[i]);
-    assert.deepEqual(changed.map((c, i) => (c ? i : -1)).filter((i) => i >= 0), [H - 3, H - 2, H - 1]);
   });
 });
 
@@ -441,14 +437,6 @@ test('#371: an active toast never covers list rows or Inspector lines on narrow 
         }
       }
     }
-
-    // Roomy viewports keep the 3-row floating pill.
-    setIconMode('unicode');
-    setColorEnabled(true);
-    const base = renderChecked(makeState({ tab: 'doctor' }), 110, 32, 'roomy base');
-    const toasted = renderChecked(makeState({ tab: 'doctor', toast }), 110, 32, 'roomy toast');
-    const diff = base.lines.map((l, i) => (l === toasted.lines[i] ? -1 : i)).filter((i) => i >= 0);
-    assert.deepEqual(diff, [28, 29, 30]);
   });
 });
 
