@@ -2079,7 +2079,11 @@ export async function runTui(opts = {}) {
     const reqId = refreshTracker.current();
     const catalogGen = catalogTracker.next();
     state.catalogGen = catalogGen;
-    const stillCurrent = () => !exited && refreshTracker.current() === reqId;
+    // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
+    const controller = new AbortController();
+    targetRefreshControllers.add(controller);
+    const { signal } = controller;
+    const stillCurrent = () => !exited && !signal.aborted && refreshTracker.current() === reqId;
     beginBusy('Refreshing upstream versions…');
     render();
     try {
@@ -2087,8 +2091,8 @@ export async function runTui(opts = {}) {
       let regRes = null;
       let regError = null;
       await Promise.all([
-        checkLatestVersions(state.harnesses, { force: true }),
-        checkUtilityLatestVersions(state.utilities, { force: true }),
+        checkLatestVersions(state.harnesses, { force: true, signal }),
+        checkUtilityLatestVersions(state.utilities, { force: true, signal }),
         checkSelfUpdate({ force: true }).then((su) => {
           if (stillCurrent()) state.selfUpdate = su;
         }),
@@ -2121,7 +2125,9 @@ export async function runTui(opts = {}) {
     } catch (err) {
       if (stillCurrent()) setNotice('error', `Version refresh failed: ${err?.message || err}`);
     } finally {
-      endBusy(stillCurrent());
+      const current = stillCurrent();
+      targetRefreshControllers.delete(controller);
+      endBusy(current);
       render();
     }
   }
@@ -2199,7 +2205,7 @@ export async function runTui(opts = {}) {
           fallbackToLocal = true;
           return undefined;
         }
-        await checkUtilityLatestVersions([row], { force: true });
+        await checkUtilityLatestVersions([row], { force: true, signal });
         await loadDoctorWorkerModule();
         if (!stillCurrent()) return undefined;
         const idx = state.utilities.findIndex((u) => u?.id === target.id);
