@@ -41,7 +41,9 @@ function writeFile(file, text) {
 }
 
 function createSandbox() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-e2e-mcp-')));
+  // `.native` also expands Windows 8.3 names (`RUNNER~1`): HOME must be spelled the way the OS
+  // reports paths under it, as a real profile directory is.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-e2e-mcp-')));
   const home = path.join(root, 'Users', USER_MARKER);
   const work = path.join(home, 'work');
   const dirs = {
@@ -196,7 +198,8 @@ function startServer(sandbox, extraArgs) {
       assert.equal(stderr, '', 'no stderr noise');
       const output = transcript.join('\n');
       assert.equal(output.includes(SECRET), false, 'planted secret leaked');
-      assert.equal(output.includes(USER_MARKER), false, 'user name / home path leaked');
+      const at = output.toLowerCase().indexOf(USER_MARKER);
+      assert.equal(at, -1, `user name / home path leaked: …${output.slice(Math.max(0, at - 200), at + 60)}…`);
     },
     /** Kill and wait, so the sandbox is not removed under a live process. */
     async kill() {
