@@ -1783,6 +1783,36 @@ export function evaluateViewModeRoundtrip({ keyResults = [], states = [] } = {})
   };
 }
 
+/**
+ * Why the About probe must not run, or null. `a` toggles a saved preference if Help closes first, so
+ * it is never sent to a shared --url session; the About frame shows Node/OS/WSL details.
+ */
+export function aboutProbeSkipReason({ mode, systemInfoOptedOut }) {
+  if (mode === 'url') return 'shared --url session';
+  if (systemInfoOptedOut) return 'system info opted out';
+  return null;
+}
+
+/**
+ * Dismiss Help, or an About the suite itself tried to open. True only when the target confirms no modal.
+ * @param {{ readState: () => Promise<any>, sendEscape: () => Promise<unknown>, aboutProbed: boolean }} io
+ */
+export async function closeHelpAndAbout({ readState, sendEscape, aboutProbed }) {
+  let st = await readState();
+  if (st.data?.activeModal === 'help' || (aboutProbed && st.data?.activeModal === 'about')) {
+    await sendEscape();
+    st = await readState();
+  }
+  return Boolean(st.ok && st.data?.activeModal === null);
+}
+
+/** An earlier run's About frames hold system details this run may have to withhold. */
+export function removeStaleAboutCaptures(framesDir) {
+  for (const name of fs.readdirSync(framesDir)) {
+    if (/^modal-about-\d+x\d+\.(?:txt|ansi|svg)$/.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
+  }
+}
+
 export async function runSmokeSuite(opts) {
   const mode = opts?.mode === undefined || opts?.mode === null ? 'sandbox' : String(opts.mode);
   if (!VALID_SMOKE_MODES.has(mode)) {
@@ -1836,6 +1866,7 @@ export async function runSmokeSuite(opts) {
     label: 'frames directory',
     expectedParentDir: outDir,
   });
+  removeStaleAboutCaptures(framesDir);
 
   const abortController = new AbortController();
   const externalSignal = opts?.signal || null;
@@ -2324,6 +2355,9 @@ export async function runSmokeSuite(opts) {
       }
     }
 
+    // Set when a modal may be stuck open: later screens would be wrong, so they are not taken.
+    let screenStateUnknown = false;
+
     // 5. Viewport & Read-Only TUI Feature Journey (skip if target never became idle)
     if (idleOk) {
       for (let vpIdx = 0; vpIdx < activeViewports.length; vpIdx++) {
@@ -2542,14 +2576,47 @@ export async function runSmokeSuite(opts) {
           }
         }
 
-        // Help modal (? -> verify activeModal === 'help' -> Escape)
-        await probeModal({
+        // Help modal (? -> verify activeModal === 'help'); stays open as the entry point to About.
+        const helpProbe = await probeModal({
           checkName: `modal-help:${vp.spec}`,
           frameLabel: 'modal-help',
           key: '?',
           expectedModal: 'help',
           vp,
+          dismiss: false,
         });
+
+        // About modal (a from Help -> verify activeModal === 'about' -> Escape). `a` is sent only once
+        // Help is confirmed, so it can never reach the main screen.
+        const aboutSkip = aboutProbeSkipReason({
+          mode,
+          systemInfoOptedOut: systemInfoOptedOut || hostSystemInfoOptedOut,
+        });
+        if (aboutSkip) {
+          recordCheck(checks, `modal-about:${vp.spec}`, true, `skipped (${aboutSkip})`);
+        } else if (helpProbe.opened) {
+          await probeModal({
+            checkName: `modal-about:${vp.spec}`,
+            frameLabel: 'modal-about',
+            key: 'a',
+            expectedModal: 'about',
+            vp,
+          });
+        } else {
+          recordCheck(checks, `modal-about:${vp.spec}`, false, 'skipped: Help did not open');
+        }
+        // A lost response or rejected Escape can leave Help or About open, so ask the target.
+        const closed = await closeHelpAndAbout({
+          readState: () => remoteJson(['state']),
+          sendEscape: () => sendKey('Escape'),
+          aboutProbed: !aboutSkip && helpProbe.opened,
+        });
+        if (!closed) {
+          // An open modal would swallow every later key, so stop driving rather than report false failures.
+          recordCheck(checks, `help-dismiss:${vp.spec}`, false, 'Help/About not confirmed closed');
+          screenStateUnknown = true;
+          break;
+        }
 
         if (isPrimary) {
           // Theme Picker (t -> verify activeModal === 'theme' -> preview -> Escape + verify live ANSI colors reverted!)
@@ -2753,7 +2820,7 @@ export async function runSmokeSuite(opts) {
     }
 
     // 5b. Live resize through the dedicated RPC, then an optional visual gallery (never resizes a --url target)
-    if (mode !== 'url' && idleOk) {
+    if (mode !== 'url' && idleOk && !screenStateUnknown) {
       const probe = { cols: 96, rows: 28 };
       const resized = await remoteRpc('resize', probe);
       const after = await remoteJson(['screen']);
@@ -2770,7 +2837,7 @@ export async function runSmokeSuite(opts) {
       recordCheck(checks, 'live-resize', reflowed, `${after.data?.cols || '?'}x${after.data?.rows || '?'} renderMs=${resized.data?.renderMs ?? '?'}`);
     }
 
-    if (opts.visualReport && idleOk) {
+    if (opts.visualReport && idleOk && !screenStateUnknown) {
       const gallery = [];
       const targets = mode === 'url' ? [null] : activeViewports;
       for (const vp of targets) {
@@ -2781,7 +2848,8 @@ export async function runSmokeSuite(opts) {
           checkCancelled();
           if (tab) await remoteRpc('action', { action: 'tab', value: tab.id });
           const shot = await remoteRpc('screen', { ansi: true });
-          if (!shot.ok || typeof shot.data?.text !== 'string') continue;
+          // An open modal on a shared target may show details this run must not store.
+          if (!shot.ok || typeof shot.data?.text !== 'string' || shot.data.activeModal !== null) continue;
           const label = `visual-${tab?.id || shot.data.activeTab}-${shot.data.cols}x${shot.data.rows}`;
           const ansi = redactSmokeText(shot.data.text, getRedactOpts());
           const dims = { cols: shot.data.cols, rows: shot.data.rows };
@@ -2798,6 +2866,17 @@ export async function runSmokeSuite(opts) {
         outDir
       );
       recordCheck(checks, 'visual-report', gallery.length > 0, `${gallery.length} capture(s) in index.html`);
+    }
+
+    // Never leave an earlier run's gallery beside this run's bundle.
+    if (opts.visualReport && (!idleOk || screenStateUnknown)) {
+      const why = idleOk ? 'Help was not confirmed closed' : 'could not confirm idle state';
+      writeFilePrivate(
+        path.join(outDir, 'index.html'),
+        `<!doctype html>\n<meta charset="utf-8">\n<title>hm visual report</title>\n<p>Gallery unavailable: ${why}.</p>\n`,
+        outDir
+      );
+      recordCheck(checks, 'visual-report', false, `skipped: ${why}`);
     }
 
     // 6. remote diagnostics & remote bug-report preview

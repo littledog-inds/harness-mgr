@@ -1193,6 +1193,8 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
   const topPad = Math.max(0, Math.floor((H - modalH) / 2));
   const leftPad = Math.max(0, Math.floor((W - modalW) / 2));
   const rightStart = leftPad + modalW;
+  // A 1-column margin shows only the backdrop's border/scrollbar next to the modal border: blank it.
+  const tightMargins = modalW < W && leftPad <= 1;
 
   const colorOn = isColorEnabled();
   const useShadow =
@@ -1243,7 +1245,9 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     }
 
     let leftPart = '';
-    if (leftPad > 0) {
+    if (tightMargins) {
+      leftPart = ' '.repeat(leftPad);
+    } else if (leftPad > 0) {
       if (useNoColorHalo) {
         const leftBgEnd = Math.max(0, leftPad - 1);
         leftPart =
@@ -1257,7 +1261,13 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     const centerPart = colorOn ? `\x1b[0m${rawCenter}\x1b[0m` : rawCenter;
 
     let rightPart = '';
-    if (rightStart < W) {
+    if (tightMargins) {
+      // A second column is the backdrop's outer border, separated by the blank: keep it.
+      if (rightStart < W) rightPart = ' ';
+      if (rightStart + 1 < W) {
+        rightPart += styleDimBackdrop(sliceVisible(bgPlain, rightStart + 1, W, { plain: true, pad: true }));
+      }
+    } else if (rightStart < W) {
       if (useNoColorHalo) {
         const restStart = rightStart + 1;
         rightPart =
