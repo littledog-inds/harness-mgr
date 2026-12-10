@@ -33,9 +33,9 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, push to `main` | Static analysis, test matrix, coverage upload to GitHub Code Quality, WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, merge group, push to `main` | Static analysis, test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the base branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
-| [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request | Fails on moderate or higher advisories and on any runtime, peer, optional, or bundled dependency | `npm run lint` checks `package.json`; the advisory review runs only on GitHub |
+| [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
@@ -97,7 +97,7 @@ The `Protect main` ruleset requires a pull request, blocks force pushes and dele
 | `CodeQL` | CodeQL default setup |
 | `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
 
-Matrix jobs are not required individually. Their check names change whenever the matrix changes, and some do not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node-lts`, and `full-e2e` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks, except the publishing jobs `coverage-report` and `coverage-upload`.
+Matrix jobs are not required individually. Their check names change whenever the matrix changes, and some do not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node-lts`, and `full-e2e` on a pull request or merge group. Add any new `ci.yml` job to the gate's `needs` list and result checks, except the publishing jobs `coverage-report` and `coverage-upload`.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 

@@ -64,7 +64,7 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
   assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"'));
   assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"'));
-  assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi'));
+  assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then compat_skip=1; fi'));
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));
   assert.ok(!script.includes('${{'));
