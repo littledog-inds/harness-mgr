@@ -1303,12 +1303,6 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
     }
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
-    if (isSkill) {
-      // `item.source` lists scopes for skills; the upstream repo lives on the skill record.
-      const repo = item.skill?.lockSource || item.skill?.source;
-      if (repo) content.push(kvRow('Repo', theme.subtle(sanitizeText(repo)), innerW));
-      pushSkillProvenanceFields(content, item.skill, innerW);
-    }
     if (isMultiCopySkill) {
       const copies = skVerInfo.copies;
       content.push(kvRow('Copies', theme.subtle(`${copies.length} locations`), innerW));
@@ -1336,6 +1330,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       }
     } else if (item.activePath) {
       content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    }
+    if (isSkill) {
+      // `item.source` lists scopes for skills; the upstream repo lives on the skill record.
+      const repo = item.skill?.lockSource || item.skill?.source;
+      if (repo) content.push(kvRow('Repo', theme.subtle(sanitizeText(repo)), innerW));
+      pushSkillProvenanceFields(content, item.skill, innerW);
     }
     if (item.itemKind === 'utility') {
       if (item.updateAction?.cmd && item.updateAction.label) {

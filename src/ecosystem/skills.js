@@ -197,16 +197,14 @@ function readSkillsLockMap(candidateDirs) {
                 ? val.sourceUrl.trim()
                 : null;
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
+        const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
-        if (!prev) {
-          lockMap.set(key, { lockVersion, lockSource, provenance });
-        } else {
-          // Version and provenance come from one file so a record never mixes two installs.
-          if (!prev.lockVersion && Object.keys(prev.provenance).length === 0) {
-            prev.lockVersion = lockVersion;
-            prev.provenance = provenance;
-          }
-          if (!prev.lockSource && lockSource) prev.lockSource = lockSource;
+        // A record that names a revision (version or commit) is taken whole, so two installs never mix.
+        const namesRevision = (rec) => Boolean(rec.lockVersion || rec.provenance.commit);
+        if (!prev || (!namesRevision(prev) && namesRevision(next))) {
+          lockMap.set(key, { ...next, lockSource: lockSource || prev?.lockSource || null });
+        } else if (!prev.lockSource && !namesRevision(next)) {
+          prev.lockSource = lockSource;
         }
       };
 
@@ -291,6 +289,13 @@ function readSkillManifestVersion(skillDir, realSkillDir = null) {
 
 const MAX_SKILL_PLUGIN_PARENT_WALK = 4;
 
+/** Claude records a bare commit SHA for unversioned plugins; show it as a revision, not a number. */
+function formatPluginVersion(raw) {
+  const ver = sanitizeSkillFallbackVersion(raw);
+  if (!ver || ver === 'unknown') return null;
+  return SKILL_LOCK_HEX_RE.test(ver) && /[a-f]/i.test(ver) ? `@${ver.slice(0, 7).toLowerCase()}` : ver;
+}
+
 /**
  * Version of the Claude plugin that owns a skill inside `~/.claude/plugins`:
  * the `installed_plugins.json` record first, then the nearest parent `plugin.json`.
@@ -314,8 +319,8 @@ function readParentPluginVersion(realSkillDir, plugins) {
       // A record that points at or above the plugins root would claim every plugin skill.
       if (isLspInsideOrEqualDir(root, installPath)) continue;
       if (!isLspInsideOrEqualDir(realSkillDir, installPath)) continue;
-      const ver = sanitizeSkillFallbackVersion(rec.version);
-      if (ver && ver !== 'unknown') return ver;
+      const ver = formatPluginVersion(rec.version);
+      if (ver) return ver;
     }
   }
 
@@ -323,7 +328,7 @@ function readParentPluginVersion(realSkillDir, plugins) {
   for (let depth = 0; depth < MAX_SKILL_PLUGIN_PARENT_WALK; depth++) {
     if (!isLspInsideOrEqualDir(cur, root) || normalizeFsPath(cur) === normalizeFsPath(root)) break;
     for (const rel of ['plugin.json', path.join('.claude-plugin', 'plugin.json')]) {
-      const ver = sanitizeSkillFallbackVersion(readJsonBoundedSafe(path.join(cur, rel), 64 * 1024)?.version);
+      const ver = formatPluginVersion(readJsonBoundedSafe(path.join(cur, rel), 64 * 1024)?.version);
       if (ver) return ver;
     }
     cur = path.dirname(cur);
@@ -595,7 +600,8 @@ export function toSkillStatusRecord(sk) {
   return {
     name,
     installedVersion: installedVersion || sk.version || null,
-    source: source || null,
+    // The lockfile repo is the one `commit` belongs to; frontmatter may name an upstream.
+    source: sk.lockSource || source || null,
     ...(commit ? { commit } : {}),
     ...(sourceType ? { sourceType } : {}),
     ...(updatedAt ? { updatedAt } : {}),
@@ -927,7 +933,8 @@ export function scanSkills(params = {}) {
       for (const c of physicalCopies) {
         const rawV = typeof c?.version === 'string' && c.version.trim() ? c.version.trim() : null;
         if (!rawV) continue;
-        const normV = rawV.replace(/^v(?=\d)/i, '').toLowerCase();
+        // `@sha` (lockfile) and `git:sha` (checkout) name the same revision.
+        const normV = rawV.replace(/^v(?=\d)/i, '').replace(/^git:/i, '@').toLowerCase();
         if (!seenVersionKeys.has(normV)) {
           seenVersionKeys.add(normV);
           distinctVersions.push(rawV);

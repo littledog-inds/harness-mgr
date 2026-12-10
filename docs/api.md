@@ -127,7 +127,7 @@ Known limits of the isolation options:
 
 | Function | Signature | Returns `data` shape |
 |---|---|---|
-| `scanStatus` | `scanStatus(opts?)` | `{ harnesses, artifacts, desktopApps, utilities, ecosystemSummary }` |
+| `scanStatus` | `scanStatus(opts?)` | `{ harnesses, artifacts, desktopApps, utilities, skills, ecosystemSummary }` |
 | `scanEcosystem` | `scanEcosystem(opts?)` | `{ configs, mcpServers, mcpGroups, skills, lsps, rules, hooks }` |
 | `runDoctor` | `runDoctor(opts?)` | Host diagnostics (`summary`, `items`, `configSyntax`, `pathHygiene`, `hmInstall`, `toolchains`, `authPresence`, `nativeDoctorTargets`, optional `liveProbes`) or repo-only project audit when `{ mode: 'project' }` |
 | `listDiscoverCatalog` | `listDiscoverCatalog(opts?)` | `{ items, total, filter: { kind, category, limit, onlyNew, trending } }` |

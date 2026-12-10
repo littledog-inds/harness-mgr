@@ -123,6 +123,27 @@ test('#514 version and provenance come from a single lockfile; free-text timesta
   assert.equal('updatedAt' in skills.get('loose-date'), false);
 });
 
+test('#514 a lockfile that names no revision yields to one that does', (t) => {
+  const home = sandbox(t);
+  addSkill(home, 'split');
+  writeLock(home, { split: { sourceType: 'github', skillFolderHash: HASH } });
+  write(path.join(home, '.agents', '.skills-lock.json'), JSON.stringify({ skills: { split: { version: '1.2.0' } } }));
+
+  assert.equal(byName(home).get('split').installedVersion, '1.2.0');
+});
+
+test('#514 lockfile @sha and checkout git:sha are the same revision', (t) => {
+  const home = sandbox(t);
+  addSkill(home, 'same');
+  writeLock(home, { same: lockEntry() });
+  const clone = addSkill(home, 'same', null, '.claude');
+  write(path.join(clone, '.git', 'HEAD'), `${COMMIT}\n`);
+
+  const sk = byName(home).get('same');
+  assert.deepEqual(sk.copyHashes.map((c) => c.version), ['@22f0b46', 'git:22f0b46']);
+  assert.equal(sk.versionMismatch, false);
+});
+
 test('#514 a symlink from another agent root inherits the ~/.agents lock entry', (t) => {
   const home = sandbox(t);
   const target = addSkill(home, 'linked');
@@ -145,6 +166,9 @@ test('#514 skills inside the Claude plugin cache fall back to the plugin version
   write(path.join(recorded, 'skills', 'rec', 'SKILL.md'), skillMd('rec'));
   write(path.join(manifest, 'skills', 'man', 'SKILL.md'), skillMd('man'));
   write(path.join(manifest, '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '2.2.0' }));
+  const unversioned = path.join(plugins, 'cache', 'market', 'sha', 'abc');
+  write(path.join(unversioned, 'skills', 'sha', 'SKILL.md'), skillMd('sha'));
+  write(path.join(unversioned, 'plugin.json'), JSON.stringify({ version: COMMIT.slice(0, 12) }));
   write(
     path.join(plugins, 'installed_plugins.json'),
     JSON.stringify({ version: 2, plugins: { 'recorded@market': [{ installPath: recorded, version: '6.0.3' }] } })
@@ -153,10 +177,12 @@ test('#514 skills inside the Claude plugin cache fall back to the plugin version
   fs.mkdirSync(root, { recursive: true });
   fs.symlinkSync(path.join(recorded, 'skills', 'rec'), path.join(root, 'rec'), 'junction');
   fs.symlinkSync(path.join(manifest, 'skills', 'man'), path.join(root, 'man'), 'junction');
+  fs.symlinkSync(path.join(unversioned, 'skills', 'sha'), path.join(root, 'sha'), 'junction');
 
   const skills = byName(home);
   assert.equal(skills.get('rec').installedVersion, '6.0.3');
   assert.equal(skills.get('man').installedVersion, '2.2.0');
+  assert.equal(skills.get('sha').installedVersion, '@22f0b46');
 });
 
 test('#514 Skill Inspector shows source repo, full commit and updatedAt', (t) => {
