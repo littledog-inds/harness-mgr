@@ -264,7 +264,16 @@ export function createInstallActions(ctx) {
   }
 
   function confirmBatchUpdateInstalled(targets) {
-    const items = targets.slice();
+    // Only queue items whose mode (repair or update) has a runnable command; the rest would fail in the modal (#441).
+    const items = targets.filter((h) =>
+      h?.health === 'needs-repair' && h.repairAction?.cmd ? true : Boolean(h?.updateAction?.cmd)
+    );
+    const skippedCount = targets.length - items.length;
+    if (items.length === 0) {
+      state.statusMessage = 'No selected item has an automatic update command — press [Enter] on an item for actions';
+      render();
+      return;
+    }
     state.confirm = {
       title: `Update Selected (${items.length})`,
       scrollOffset: 0,
@@ -277,6 +286,9 @@ export function createInstallActions(ctx) {
           const modeTag = isRepair ? theme.err('repair') : theme.ok('update');
           return `${i + 1}. ${c.bold(theme.text(sanitizeText(h.name)))} [${modeTag}] → ${theme.accent2(sanitizeText(act?.label || 'auto'))}`;
         }),
+        ...(skippedCount > 0
+          ? ['', theme.muted(`Skipped ${skippedCount} item(s) with no automatic update command.`)]
+          : []),
       ],
       onConfirm: async () => {
         clearBatchSelection(state);

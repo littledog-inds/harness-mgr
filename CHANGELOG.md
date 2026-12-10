@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recent-session scans read title snippets only for the newest sessions, and running WSL distros are probed two at a time (#269).
 - TUI modals now carry their own key hints in one consistent footer, render without non-ASCII glyphs under the ASCII icon preference and cleanly under `NO_COLOR`, share `PgUp`/`PgDn`, `C` copy, and Backspace/Left back keys, and Preferences rows show `(CLI flag)` badges for session overrides (#262).
 
+### Fixed
+- Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
+- Doctor diff previews redact the symlink target path in the identical-file callout (#433).
+- `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).
+
 ### Internal
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).
 
