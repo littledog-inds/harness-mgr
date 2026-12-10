@@ -1428,7 +1428,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     // ── 4. Responsive Main Layout ──
     let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
     if (renderState.toast?.text) {
-      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH, { compact: W < 80 || H < 22 });
+      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
     }
     lines.push(...bodyLines);
   }
