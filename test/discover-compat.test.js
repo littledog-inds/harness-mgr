@@ -13,6 +13,7 @@ import {
   getActiveRegistry,
 } from '../src/registry.js';
 import { buildDiscoverCatalog, formatWorksWith, collectInstalledCompatIds } from '../src/discover.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REGISTRY_JSON_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
@@ -164,7 +165,7 @@ test('registry: remote cache write/read and bundled merge preserve worksWith met
       'Bundled worksWith should be preserved when remote entry omits it'
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

@@ -13,6 +13,7 @@ import {
   buildEcosystemInspectorPanel,
 } from '../src/tui/ecosystem.js';
 import { stripAnsi, icons } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -117,7 +118,7 @@ test('#110 item 1: hm skills --diff rejects ambiguous partial queries with non-z
     assert.notEqual(missingJson.ambiguous, true);
     assert.equal(missingJson.skill, null);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -165,7 +166,7 @@ test('#110 item 2: hm skills --diff uses hasConfirmedDiff so truncated edits rep
     assert.equal(unverifiedJson.duplicateStatus, 'unverified');
     assert.equal(unverifiedJson.pairs[0].hasConfirmedDiff, false);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -284,7 +285,7 @@ test('#110 item 3: hm mcp (--grouped & flat) and TUI Ecosystem render disabled M
     assert.equal(fallbackPaused.isDisabled, true);
     assert.equal(fallbackPaused.hasIssue, false);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -460,6 +461,6 @@ test('#110 item 5: flat MCP row keys include projectPath so global and project o
     assert.ok(alphaInspector.includes('Project'), `Inspector should display Project field:\n${alphaInspector}`);
     assert.ok(alphaInspector.includes(projA), `Inspector should include full project path:\n${alphaInspector}`);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });

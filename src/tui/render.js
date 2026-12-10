@@ -28,6 +28,7 @@ import {
 } from './ecosystem.js';
 import { SETTINGS_CATEGORIES, buildSettingsModal } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
+import { buildAboutModal } from './about.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
 import { renderBackupModal } from './backup.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
@@ -141,9 +142,9 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
   const scrollPart = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ${theme.subtle('scroll')}  ` : '';
   const scrollPartShort = maxScroll > 0 ? `${theme.keyCap(g.arrowsUD)} ` : '';
   const helpFooterCandidates = [
-    ` ${scrollPart}${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('Esc')}/${theme.keyCap('?')} ${theme.subtle('close')}`,
-    ` ${scrollPart}${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-    ` ${scrollPartShort}${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('Esc')}/${theme.keyCap('?')} ${theme.subtle('close')}`,
+    ` ${scrollPart}${theme.keyCap('a')} ${theme.accent2('About')}  ${theme.keyCap('B')} ${theme.accent2('bug')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+    ` ${scrollPartShort}${theme.keyCap('a')} ${theme.accent2('About')} ${theme.keyCap('B')} ${theme.accent2('bug')} ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
   ];
   const helpFooter =
     helpFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
@@ -1067,6 +1068,21 @@ export function renderFrame(state, cols, rows, hitMap = null) {
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
     }
+  } else if (topModal === 'about') {
+    const bgLines = getBgLines();
+    const aboutMeta = { maxScroll: 0 };
+    const modalLines = buildAboutModal(renderState.aboutModal, renderState.selfUpdate, W, bodyH, aboutMeta);
+    const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.aboutMaxScroll = aboutMeta.maxScroll;
+      hitMap.aboutBounds = {
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+        startRow: 3 + placement.topPad,
+        endRow: 3 + placement.topPad + placement.modalH - 1,
+      };
+    }
   } else if (topModal === 'theme') {
     const bgLines = getBgLines();
     const built = buildThemeModal(renderState.themeModal, W, bodyH);
@@ -1419,7 +1435,9 @@ export function renderFrame(state, cols, rows, hitMap = null) {
 
   // ── 5. Keycap Footer Bar (active modals own their internal footer; preserve notices only) ──
   if (topModal) {
-    lines.push(renderState?.notice ? renderFooterNotice(renderState.notice, W) : '');
+    // About reports copy/update results as info toasts, so it shows them on the notice line too.
+    const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
+    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about' }) : '');
   } else {
     lines.push(buildFooter(renderState, W));
   }

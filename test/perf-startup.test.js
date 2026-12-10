@@ -24,6 +24,7 @@ import { scanLsps, probeLspVersionsAsync } from '../src/ecosystem.js';
 import { runTui, buildFrameDiffPayload } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -35,7 +36,7 @@ function makeTempDir(prefix = 'hm-perf-test-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

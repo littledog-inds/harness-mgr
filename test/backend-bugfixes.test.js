@@ -11,6 +11,7 @@ import { checkCacheAndLocks, DEFAULT_CACHE_BLOAT_BYTES, MAX_CONFIG_VALIDATION_BY
 import * as desktopMod from '../src/desktop.js';
 import * as scannerMod from '../src/scanner.js';
 import { getPlatformLabel, IS_WIN } from '../src/platform.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -132,7 +133,7 @@ test('#66/#67: hm lsp never prints literal null and labels workspace-relative Op
       `Expected "workspace" status label in hm lsp output:\n${res.stdout}`
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -221,7 +222,7 @@ test('#68: hm doctor excludes skipped/unreadable (valid: null) configs from vali
       `Expected [CONFIG] notice for skipped config file:\n${res.stdout}`
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -293,7 +294,7 @@ test('#69: hm status excludes ignored and pinned harnesses from outdated count a
       const baseMatch = baseRes.stdout.match(/(\d+) update\(s\) available/);
       baseOutdatedCount = baseMatch ? Number(baseMatch[1]) : 0;
     } finally {
-      fs.rmSync(tmpBase, { recursive: true, force: true });
+      rmTemp(tmpBase);
     }
 
     const res = runCli(['status', '--no-color'], env);
@@ -310,7 +311,7 @@ test('#69: hm status excludes ignored and pinned harnesses from outdated count a
     assert.match(res.stdout, /igntool[\s\S]*ignored/, `Expected ignored note on igntool row:\n${res.stdout}`);
     assert.match(res.stdout, /pintool[\s\S]*pinned:1\.0\.0/, `Expected pinned note on pintool row:\n${res.stdout}`);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -571,7 +572,7 @@ test('#75: fetchReleaseNotes returns sanitized release notes on cache miss match
     assert.equal(fetches, 1, 'Second call should hit cache');
     assert.deepEqual(miss, hit, 'Cache miss and cache hit must return identical sanitized data');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -610,7 +611,7 @@ test('#75: CLI modules use Installed tab copy and getPlatformLabel() instead of 
       `Expected platform label in update error:\n${updateRes.stderr}`
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -625,7 +626,7 @@ test('#75: hm repair <unknown> --json outputs structured JSON without touching h
     assert.equal(parsed.ok, false);
     assert.match(String(parsed.error || ''), /not installed/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -689,6 +690,6 @@ test('#75: mutating hm config <key> <val> --json subactions output valid JSON wi
     assert.equal(badParsed.ok, false);
     assert.equal(typeof badParsed.error, 'string');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

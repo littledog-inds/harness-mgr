@@ -1,0 +1,16 @@
+// Lazy command imports. The `string` cast keeps `tsc` from following them into modules that are
+// not yet in `jsconfig.typecheck.json`, so `dispatch.js` can be typechecked.
+export const loadStatus = () => import(/** @type {string} */ ('./status.js'));
+export const loadDoctor = () => import(/** @type {string} */ ('./doctor.js'));
+export const loadPackages = () => import(/** @type {string} */ ('./packages.js'));
+export const loadLaunch = () => import(/** @type {string} */ ('./launch.js'));
+export const loadWorkspace = () => import(/** @type {string} */ ('./workspace.js'));
+export const loadEcosystem = () => import(/** @type {string} */ ('./ecosystem.js'));
+export const loadConfig = () => import(/** @type {string} */ ('./config.js'));
+export const loadBackup = () => import(/** @type {string} */ ('./backup.js'));
+export const loadDotfiles = () => import(/** @type {string} */ ('./dotfiles.js'));
+export const loadLog = () => import(/** @type {string} */ ('./log.js'));
+export const loadBugReport = () => import(/** @type {string} */ ('./bug-report.js'));
+export const loadRemote = () => import(/** @type {string} */ ('./remote.js'));
+export const loadCompletion = () => import(/** @type {string} */ ('./completion.js'));
+export const loadTui = () => import(/** @type {string} */ ('../tui.js'));

@@ -127,6 +127,14 @@ ${flagDescEntries}
     }
     return $results
   }
+  if ($prevToken -eq '--scope') {
+    foreach ($scope in @('focused', 'full')) {
+      if ($scope -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new($scope, $scope, 'ParameterValue', "Diagnostic scope ($scope)")
+      }
+    }
+    return $results
+  }
   if ($prevToken -eq '--category') {
     foreach ($cat in $categorySlugs) {
       if ($cat -like "$wordToComplete*") {
@@ -141,7 +149,7 @@ ${flagDescEntries}
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -261,6 +269,11 @@ _hm_completions() {
     return 0
   fi
 
+  if [[ "$prev" == "--scope" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--scope" ]]; then
+    COMPREPLY=( $(compgen -W "focused full" -- "$cur") )
+    return 0
+  fi
+
   if [[ "$prev" == "--category" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--category" ]]; then
     COMPREPLY=( $(compgen -W "$category_slugs" -- "$cur") )
     return 0
@@ -276,7 +289,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
+      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -355,6 +368,7 @@ export function generateZshCompletion() {
     if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
     if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
     if (f === '--format') return `'${base}:format:(text json github)'`;
+    if (f === '--scope') return `'${base}:scope:(focused full)'`;
     if (f === '--category') return `'${base}:category:(${categoryStr})'`;
     if (f === '--cwd') return `'${base}:directory:_directories'`;
     if (f === '--save' || f === '--out') return `'${base}:file:_files'`;
@@ -431,7 +445,7 @@ fi
  * Fish uses the list to skip flag values when it counts positionals and to mark flags that need an argument.
  */
 export const COMPLETION_VALUE_FLAGS = Object.freeze([
-  '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--title',
+  '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope', '--title',
   '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out',
   '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text', '--source',
   '--targets', '--on-drift', '--days', '--repo',
@@ -448,6 +462,7 @@ export function generateFishCompletion() {
     '--timeout': '5s 10s 30s 60s 2m',
     '--theme': themeStr,
     '--format': 'text json github',
+    '--scope': 'focused full',
     '--on-drift': 'keep-local pull overwrite',
   };
   // `--session` takes a value on `hm remote` and is a boolean launch target on `hm launch`.

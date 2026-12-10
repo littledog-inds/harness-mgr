@@ -13,10 +13,11 @@ import { createInstallActions } from '../src/tui/actions/install.js';
 import { createPreviewActions } from '../src/tui/actions/preview.js';
 import { describeUpdateUnavailable, handleInstalledTabKeypress } from '../src/tui/keypress/installed-tab.js';
 import { renderDiffModal } from '../src/tui/modals.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTmp(t, prefix) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   return root;
 }
 

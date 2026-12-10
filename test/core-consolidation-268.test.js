@@ -47,6 +47,7 @@ import { checkEcosystemHealth } from '../src/doctor.js';
 import { getEcosystemItems } from '../src/tui/ecosystem.js';
 import { removeDirFromEnvPath, runDedupeRemovalPlan } from '../src/updater.js';
 import { sanitizeCliErrorText } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeFakeChild({ code = 0, signal = null, stdout = '', stderr = '', delayMs = 5 } = {}) {
   const child = new EventEmitter();
@@ -202,7 +203,7 @@ test('#268: runSelfUpdate refuses git self-update when git status preflight is s
     assert.equal(runCmdCalled, false, 'git fetch/pull must never run when git status was signal-killed');
     assert.ok(lines.some((l) => /Git check failed/i.test(l) && /SIGKILL/.test(l)));
   } finally {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    rmTemp(tmpRepo);
   }
 });
 
@@ -332,7 +333,7 @@ test('#268: writeFileAtomic writes atomically with 0600 mode, cleans temp files 
     assert.equal(renameCalls, 2);
     assert.equal(fs.readFileSync(dest, 'utf8'), '{"v":3}\n');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -370,7 +371,7 @@ test('#268: wsl and self-update cache writes are atomic with zero leftover temp 
       assert.equal(fs.statSync(selfUpdateCache).mode & 0o777, 0o600);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

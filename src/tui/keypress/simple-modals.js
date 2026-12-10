@@ -24,6 +24,10 @@ export async function handleHelpModalKeypress(ctx, str, key) {
     render();
     return true;
   }
+  if (str === 'a') {
+    actions.openAboutModal?.();
+    return true;
+  }
   if (str === 'B') {
     state.showHelp = false;
     state.helpScroll = 0;
@@ -59,6 +63,44 @@ export async function handleHelpModalKeypress(ctx, str, key) {
     state.helpScroll = maxScroll;
     render();
     return true;
+  }
+  return true;
+}
+
+// About harness-mgr overlay
+/**
+ * About modal keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleAboutModalKeypress(ctx, str, key) {
+  const { state, runtime, core, actions } = ctx;
+  const { render } = core;
+  const am = state.aboutModal;
+  if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
+    state.aboutModal = null;
+    render();
+    return true;
+  }
+  const action = { c: 'copy', u: 'update', o: 'homepage', w: 'whatsNew' }[str];
+  if (action && !key?.ctrl && !key?.meta) {
+    void actions.runAboutAction(action); // the update check must not hold up later keys
+    return true;
+  }
+  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.aboutMaxScroll) || 0));
+  const cur = Math.min(maxScroll, am.scroll || 0);
+  let next = null;
+  if (isUpKey(key) || str === 'k') next = cur - 1;
+  else if (isDownKey(key) || str === 'j') next = cur + 1;
+  else if (key?.name === 'pageup') next = cur - 6;
+  else if (key?.name === 'pagedown') next = cur + 6;
+  else if (key?.name === 'home') next = 0;
+  else if (key?.name === 'end') next = maxScroll;
+  if (next !== null) {
+    am.scroll = Math.max(0, Math.min(maxScroll, next));
+    render();
   }
   return true;
 }

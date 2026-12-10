@@ -1410,7 +1410,9 @@ export function buildDiscoverCatalog(state, opts = {}) {
       };
     });
 
-  const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps];
+  const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps].filter(
+    (item) => opts.includeArchived || item.archived !== true
+  );
   if (opts.limitPerCategory !== undefined) {
     return applyDiscoverCategoryLimit(all, opts.limitPerCategory);
   }

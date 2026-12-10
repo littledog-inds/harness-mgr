@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { isTransientV8CoverageJsonFlake } from '../scripts/check-coverage.mjs';
 import { withoutV8Coverage, disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -208,7 +209,7 @@ test('#431 disableV8CoverageForChildren: sets the variable to the empty string i
 
 test('#431 a child started with the stripped env sees an empty NODE_V8_COVERAGE and writes no coverage file', (t) => {
   const covDir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.RUNNER_TEMP || process.env.TMPDIR || process.env.TEMP || '/tmp'), 'hm-431-cov-'));
-  t.after(() => fs.rmSync(covDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  t.after(() => rmTemp(covDir));
   const probe = "process.stdout.write(String(process.env.NODE_V8_COVERAGE || ''))";
   const run = (env) => spawnSync(process.execPath, ['-e', probe], { env, encoding: 'utf8', shell: false, windowsHide: true });
 

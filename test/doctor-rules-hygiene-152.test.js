@@ -26,6 +26,7 @@ import {
   buildDoctorInspectorPanel,
 } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +74,7 @@ function tryCreateSymlink(target, linkPath, type = 'file') {
 
 test('#152: detects workspace CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md shadowing AGENTS.md with both remediations', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-shadow-ws-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Repo Agents\nFollow repo conventions.\n');
   writeFileEnsure(path.join(cwd, 'CLAUDE.md'), '# Claude Instructions\nRun tests first.\n');
@@ -100,7 +101,7 @@ test('#152: detects workspace CLAUDE.md, .claude/CLAUDE.md, CLAUDE.local.md shad
 
 test('#152: suppresses CLAUDE.md shadowing when @AGENTS.md/@./AGENTS.md imported, symlinked, or enabled in settings', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-shadow-exempt-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Shared Rules\nAlways test.\n');
 
@@ -148,7 +149,7 @@ test('#152: suppresses CLAUDE.md shadowing when @AGENTS.md/@./AGENTS.md imported
 
 test('#152: distinguishes ancestor CLAUDE.md shadowing child repo vs global ~/.claude/CLAUDE.md stacking', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-152-ancestor-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const repoCwd = path.join(homeDir, 'projects', 'child-repo');
   writeFileEnsure(path.join(repoCwd, 'AGENTS.md'), '# Child Repo Rules\n');
@@ -174,7 +175,7 @@ test('#152: distinguishes ancestor CLAUDE.md shadowing child repo vs global ~/.c
 
 test('#152: detects diverged sibling instruction files when multiple corresponding harnesses are installed', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-diverged-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Agents Rules\nUse tabs.\n');
   writeFileEnsure(path.join(cwd, 'GEMINI.md'), '# Gemini Rules\nUse 2 spaces.\n');
@@ -221,7 +222,7 @@ test('#152: detects diverged sibling instruction files when multiple correspondi
 
 test('#152: flags AGENTS.local.md and AGENTS.override.md when Claude Code is installed', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-overrides-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.local.md'), '# Local override\n');
   writeFileEnsure(path.join(cwd, 'AGENTS.override.md'), '# Codex override\n');
@@ -260,7 +261,7 @@ test('#152: flags AGENTS.local.md and AGENTS.override.md when Claude Code is ins
 
 test('#152: detects Codex AGENTS.md cumulative 32 KiB cap and respects project_doc_max_bytes in ~/.codex/config.toml', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-152-codex-cap-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES, 32768);
 
@@ -305,7 +306,7 @@ test('#152: detects Codex AGENTS.md cumulative 32 KiB cap and respects project_d
 
 test('#152: detects Claude Code CLAUDE.md >200 lines (warn) and >4 MiB (error via fstatSync before read)', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-claude-limits-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(CLAUDE_MD_WARN_LINES, 200);
   assert.equal(CLAUDE_MD_MAX_BYTES, 4 * 1024 * 1024);
@@ -340,7 +341,7 @@ test('#152: detects Claude Code CLAUDE.md >200 lines (warn) and >4 MiB (error vi
 
 test('#152: detects subdir CLAUDE.md, .claude/rules/*.md, and @imported files > 40,000 chars', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-40k-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(CLAUDE_SUB_RULE_MAX_CHARS, 40000);
   const bigMd = `${'# Big Rule\n'}${'This rule explains an important codebase standard in detail.\n'.repeat(700)}`; // >41,000 chars
@@ -363,7 +364,7 @@ test('#152: detects subdir CLAUDE.md, .claude/rules/*.md, and @imported files > 
 
 test('#152: detects Claude auto-memory MEMORY.md > 200 lines or > 25 KB', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-memory-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(CLAUDE_MEMORY_MAX_LINES, 200);
   assert.equal(CLAUDE_MEMORY_MAX_BYTES, 25 * 1024);
@@ -399,7 +400,7 @@ test('#152: detects Claude auto-memory MEMORY.md > 200 lines or > 25 KB', (t) =>
 
 test('#152: detects SKILL.md body > 500 lines after YAML frontmatter', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-skill-lines-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(SKILL_MD_BODY_MAX_LINES, 500);
 
@@ -429,7 +430,7 @@ test('#152: detects SKILL.md body > 500 lines after YAML frontmatter', (t) => {
 
 test('#152: validates @imports (missing targets, cycles, 5-hop limit, escapes) while ignoring fences, emails, and npm scopes', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-imports-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   assert.equal(CLAUDE_IMPORT_MAX_HOPS, 5);
 
@@ -515,7 +516,7 @@ test('#152: validates @imports (missing targets, cycles, 5-hop limit, escapes) w
 
 test('#152: detects dangling symlinks in rule and skill directories without following symlinks into external trees', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-dangling-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const missingTarget = path.join(root, 'gone-target');
   const dirsToTest = [
@@ -571,7 +572,7 @@ test('#152: detects dangling symlinks in rule and skill directories without foll
 
 test('#152: detects collapsed single-line Markdown, broken SKILL.md frontmatter (zero-leak), and NUL-byte corruption', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-integrity-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1) Collapsed single-line Markdown (>300 bytes on 1 line with ## / - markers)
   const collapsed =
@@ -655,7 +656,7 @@ test('#152: detects collapsed single-line Markdown, broken SKILL.md frontmatter 
 
 test('#152: honors cwd: null opt-out and performs zero live home reads when homeDir omitted', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-isolation-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Repo\n');
   writeFileEnsure(path.join(cwd, 'CLAUDE.md'), '# Shadow\n');
@@ -681,7 +682,7 @@ test('#152: honors cwd: null opt-out and performs zero live home reads when home
 
 test('#152: integrates with runDoctorDiagnostics, buildDoctorReport, TUI filters/panels, and CLI text/--json/--report', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-e2e-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Repo Rules\nUse strict mode.\n');
   writeFileEnsure(path.join(cwd, 'CLAUDE.md'), '# Claude Rules\n@./missing-rule.md\n');
@@ -787,7 +788,7 @@ test('#152: integrates with runDoctorDiagnostics, buildDoctorReport, TUI filters
 
 test('#152: accepts valid multiline YAML SKILL.md frontmatter, exact 5-hop @import chains, home @~/ imports, and renders size/hygiene TUI inspectors', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-edge-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Valid SKILL.md with multiline block-scalar description and quoted name -> zero warnings
   writeFileEnsure(
@@ -877,7 +878,7 @@ test('#152: accepts valid multiline YAML SKILL.md frontmatter, exact 5-hop @impo
 
 test('#152 R1 (findings 1, 2, 12): rejects UNC/remote @imports before FS probe, blocks parent-dir symlink escapes, and scopes 5-hop warnings to Claude roots', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r1-sec-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const outsideDir = path.join(root, 'outside-dir');
   writeFileEnsure(path.join(outsideDir, 'secret.md'), 'OUTSIDE_DIR_SECRET_TOKEN_777\n');
@@ -938,7 +939,7 @@ test('#152 R1 (findings 1, 2, 12): rejects UNC/remote @imports before FS probe, 
 
 test('#152 R1 (findings 4, 5, 6, 14): repo-wide Claude @import reachability, imported overrides, relative import hints, and strict settings keys', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r1-reach-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(path.join(cwd, 'AGENTS.md'), '# Repo Agents\n');
   writeFileEnsure(path.join(cwd, 'AGENTS.override.md'), '# Repo Override\n');
@@ -995,7 +996,7 @@ test('#152 R1 (findings 4, 5, 6, 14): repo-wide Claude @import reachability, imp
 
 test('#152 R1 (findings 7, 8): honors CODEX_HOME and project_doc_fallback_filenames (one doc per dir)', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r1-codex-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const customCodexHome = path.join(root, 'custom-codex');
   writeFileEnsure(
@@ -1031,7 +1032,7 @@ test('#152 R1 (findings 7, 8): honors CODEX_HOME and project_doc_fallback_filena
 
 test('#152 R1 (findings 9, 10, 11, 15): exact line counts on >512 KiB CLAUDE.md, large sibling hash divergence, >4 MiB SKILL.md prefix checks, and YAML comment/quoted keys', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r1-large-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 9: 600 KiB CLAUDE.md with only 50 long lines must NOT warn >200 lines!
   const longLine = 'a'.repeat(12500);
@@ -1107,7 +1108,7 @@ test('#152 R1 (findings 9, 10, 11, 15): exact line counts on >512 KiB CLAUDE.md,
 
 test('#152 R2 (findings 1, 2, 3): remote symlink targets rejected before probe, external symlinked CLAUDE.md root not read, and import probe budget returns uncertain', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r2-high-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 1: Symlink pointing to UNC/WSL share inside .claude/rules/ must NOT trigger SMB probe or dangling warning
   const remoteLinkPath = path.join(cwd, '.claude', 'rules', 'remote-unc.md');
@@ -1156,7 +1157,7 @@ test('#152 R2 (findings 1, 2, 3): remote symlink targets rejected before probe, 
 
 test('#152 R2 (findings 4, 5): Codex symlink precedence (no silent fallthrough) and project_doc_max_bytes = 0 disables check', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r2-codex-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 5: project_doc_max_bytes = 0 disables Codex project-doc loading -> no truncation warning
   writeFileEnsure(path.join(homeDir, '.codex', 'config.toml'), 'project_doc_max_bytes = 0\n');
@@ -1198,7 +1199,7 @@ test('#152 R2 (findings 4, 5): Codex symlink precedence (no silent fallthrough) 
 
 test('#152 R2 (findings 6, 7, 8, 11): transitive sibling imports, incomparable >4 MiB siblings, ancestor/nested @imports, and strict instructionFiles matching', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-152-r2-sib-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const parentDir = path.join(root, 'monorepo');
   const cwd = path.join(parentDir, 'app');
@@ -1282,7 +1283,7 @@ test('#152 R2 (findings 6, 7, 8, 11): transitive sibling imports, incomparable >
 
 test('#152 R2 (findings 9, 10, 12): SKILL.md streaming body lines past 512 KiB, truncated frontmatter info, workspace-only home isolation, and EACCES vs ENOENT', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r2-skill-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 9a: SKILL.md with valid frontmatter + 540 KiB single-line intro + 510 trailing lines past 512 KiB
   const streamSkillPath = path.join(homeDir, '.agents', 'skills', 'stream-lines', 'SKILL.md');
@@ -1344,7 +1345,7 @@ test('#152 R2 (findings 9, 10, 12): SKILL.md streaming body lines past 512 KiB, 
 
 test('#152 R3 (findings 1, 2, 7, 9): blocks external .claude symlink, validates contained symlinked CLAUDE.md imports, and preserves symlink/.. resolution order', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r3-sym-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 1 & 2: Workspace .claude symlink pointing OUTSIDE workspace/home must NEVER be read
   const outsideClaudeDir = path.join(root, 'outside-dot-claude');
@@ -1412,7 +1413,7 @@ test('#152 R3 (findings 1, 2, 7, 9): blocks external .claude symlink, validates 
 
 test('#152 R3 (findings 3, 5, 6, 8, 10): linear punct stripping, workspace-only CODEX_HOME isolation, truncated reachability uncertain, capped SKILL.md lines, and multi-backtick code spans', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-152-r3-misc-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 10 & 3: Multi-backtick inline code spans ``@AGENTS.md`` & ```` ```@missing.md``` ```` must be ignored,
   // and pathological trailing punctuation must finish in linear time without backtracking
