@@ -73,10 +73,10 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `readWindowsRegistryPathDirs` | [src/discover.js#L663](../src/discover.js#L663) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
 | `readWindowsUserPath` | [src/doctor-fixers.js#L1458](../src/doctor-fixers.js#L1458) | Runs PowerShell with shell: false to read the Windows user PATH. |
 | `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1480](../src/doctor-fixers.js#L1480) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
-| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4582](../src/doctor-fixers.js#L4582) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
-| `applyInstallFix` | [src/doctor-fixers.js#L5189](../src/doctor-fixers.js#L5189) | Runs the planned install or repair commands through the injected command runner. |
-| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7185](../src/doctor-fixers.js#L7185) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7651](../src/doctor-fixers.js#L7651) | Runs the planned npm configuration command to allow install scripts. |
+| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4588](../src/doctor-fixers.js#L4588) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
+| `applyInstallFix` | [src/doctor-fixers.js#L5195](../src/doctor-fixers.js#L5195) | Runs the planned install or repair commands through the injected command runner. |
+| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7191](../src/doctor-fixers.js#L7191) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+| `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7657](../src/doctor-fixers.js#L7657) | Runs the planned npm configuration command to allow install scripts. |
 | `execWithStdin` | [src/dotfiles.js#L5111](../src/dotfiles.js#L5111) | Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits. |
 | `probeLspBinaryVersionSync` | [src/ecosystem/lsps.js#L316](../src/ecosystem/lsps.js#L316) | Runs a detected language server binary with a version flag and a timeout. |
 | `probeLspBinaryVersionAsync` | [src/ecosystem/lsps.js#L346](../src/ecosystem/lsps.js#L346) | Asynchronously runs a detected language server binary with a version flag and a timeout. |
@@ -148,7 +148,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `runAutoBackup` | [src/auto-backup.js#L289](../src/auto-backup.js#L289) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
+| `runAutoBackup` | [src/auto-backup.js#L293](../src/auto-backup.js#L293) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
 | `isProtectedBackupAuthPath` | [src/backup.js#L320](../src/backup.js#L320) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 | `createBackupSnapshot` | [src/backup.js#L3306](../src/backup.js#L3306) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
 | `restoreBackupSnapshot` | [src/backup.js#L4772](../src/backup.js#L4772) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
@@ -181,13 +181,13 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `applyHookCrlfFix` | [src/doctor-fixers.js#L1129](../src/doctor-fixers.js#L1129) | Atomically rewrites a hook script with LF line endings. |
 | `applyPathHygieneFix` | [src/doctor-fixers.js#L1616](../src/doctor-fixers.js#L1616) | Writes a 0600 backup of the user PATH before replacing it. |
 | `applyStaleLockFix` | [src/doctor-fixers.js#L1806](../src/doctor-fixers.js#L1806) | Deletes a lockfile after re-checking that it is stale. |
-| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3580](../src/doctor-fixers.js#L3580) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
-| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3958](../src/doctor-fixers.js#L3958) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
-| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4546](../src/doctor-fixers.js#L4546) | Removes only parent directories that a prune left empty. |
-| `applyStateBloatFix` | [src/doctor-fixers.js#L4662](../src/doctor-fixers.js#L4662) | Deletes planned stale state files and atomically writes the related records. |
-| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7097](../src/doctor-fixers.js#L7097) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
-| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7185](../src/doctor-fixers.js#L7185) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L7784](../src/doctor-fixers.js#L7784) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3586](../src/doctor-fixers.js#L3586) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
+| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3964](../src/doctor-fixers.js#L3964) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
+| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4552](../src/doctor-fixers.js#L4552) | Removes only parent directories that a prune left empty. |
+| `applyStateBloatFix` | [src/doctor-fixers.js#L4668](../src/doctor-fixers.js#L4668) | Deletes planned stale state files and atomically writes the related records. |
+| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7103](../src/doctor-fixers.js#L7103) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
+| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7191](../src/doctor-fixers.js#L7191) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L7790](../src/doctor-fixers.js#L7790) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `withDotfilesLock` | [src/dotfiles.js#L744](../src/dotfiles.js#L744) | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
 | `saveDotfilesState` | [src/dotfiles.js#L976](../src/dotfiles.js#L976) | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |
 | `copyDirectorySafe` | [src/dotfiles.js#L3146](../src/dotfiles.js#L3146) | Creates directories and atomically writes each file of a validated tree into the target without following symlinks. |

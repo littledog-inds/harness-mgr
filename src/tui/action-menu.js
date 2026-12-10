@@ -1369,6 +1369,8 @@ export function createActionMenuController({ state, services, core, actions }) {
               selected: 1,
               lines: [`Path: ${theme.muted(art.path)}`, `Size: ${theme.warn(formatBytes(art.sizeBytes))}`],
               onConfirm: async () => {
+                setNotice('info', 'Backing up before cleanup…');
+                render();
                 const res = await cleanLeftoverArtifacts([art], { includeDirs: true });
                 if (res.errors?.length) {
                   showErrorDetails(

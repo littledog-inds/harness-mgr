@@ -33,6 +33,10 @@ const MAX_COOLDOWNS = 256;
 /** Skips that mean content was missed, as opposed to files excluded by design. */
 const CAPTURE_FAILURES = new Set(['read-error', 'store-cap', 'walk-limit', 'max-depth', 'exceeds-dir-cap', 'exceeds-size-cap', 'not-found']);
 const HOUR_MS = 3_600_000;
+/** Harness trees always hold some of these (`.DS_Store`, token files); they never block a change. */
+const DESIGNED_EXCLUSIONS = new Set(['binary', 'ephemeral-cache', 'protected-auth']);
+/** A leftover tree about to be deleted must not crowd real snapshots out of the store. */
+const MAX_CLEAN_SNAPSHOT_BYTES = 5 * 1024 * 1024;
 /** Raw bytes one scan may hash; text compresses well, so this is above the compressed store cap. */
 const MAX_SCAN_BYTES = 4 * MAX_STORE_BYTES;
 
@@ -614,7 +618,7 @@ function withLinkTargets(action, paths) {
   return { paths: expanded, refused };
 }
 
-function toMutationResult(res, { allowSkipped = false } = {}) {
+function toMutationResult(res, { allowSkipped = false, harnessTree = false } = {}) {
   if (!res?.ok) return { ok: false, backupId: null, error: res?.error || 'Pre-mutation backup failed' };
   const backupId = res.snapshot?.id || null;
   const skipped = (res.snapshot ? res.snapshot.skipped : res.skipped) || [];
@@ -622,7 +626,9 @@ function toMutationResult(res, { allowSkipped = false } = {}) {
   // never ones that failed to be captured.
   const missed = allowSkipped
     ? skipped.filter((s) => CAPTURE_FAILURES.has(s.reason) && s.reason !== 'exceeds-size-cap')
-    : skipped;
+    : harnessTree
+      ? skipped.filter((s) => !DESIGNED_EXCLUSIONS.has(s.reason))
+      : skipped;
   if (missed.length === 0 && (backupId || allowSkipped)) return { ok: true, backupId };
   const first = missed[0] ? `: ${missed[0].path} (${missed[0].reason})` : '';
   return { ok: false, backupId, error: `backup skipped ${missed.length} file(s)${first}` };
@@ -644,6 +650,7 @@ function mutationBackupOptions(opts, paths = []) {
     ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
     ...(opts.extraAllowedRoots ? { extraAllowedRoots: opts.extraAllowedRoots } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
+    ...(opts.maxSnapshotCompressedBytes ? { maxSnapshotCompressedBytes: opts.maxSnapshotCompressedBytes } : {}),
     stopAtStoreCap: true,
   };
 }
@@ -665,14 +672,20 @@ export async function snapshotBeforeMutation(action, targets, opts = {}) {
   const present = existingPaths(targets);
   if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
   const { paths, refused } = withLinkTargets(action, present);
-  const run = createPreMutationBackupAsync(action, paths, mutationBackupOptions(opts, paths));
+  const run = createPreMutationBackupAsync(action, paths, mutationBackupOptions({
+    ...opts,
+    ...(action === 'clean' ? { maxSnapshotCompressedBytes: MAX_CLEAN_SNAPSHOT_BYTES } : {}),
+  }, paths));
   inFlight.add(run);
   try {
-    return withDiscoveryFailures(toMutationResult(await run, opts), targets, refused);
+    return withDiscoveryFailures(toMutationResult(await run, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
   } finally {
     inFlight.delete(run);
   }
 }
+
+/** Lists built by `harnessBackupTargets` carry `missed`. */
+const isHarnessTargets = (targets) => Array.isArray(/** @type {any} */ (targets)?.missed);
 
 function withDiscoveryFailures(res, targets, refused = []) {
   const missed = [...(/** @type {any} */ (targets)?.missed || []), ...refused];
@@ -687,7 +700,7 @@ export function snapshotBeforeMutationSync(action, targets, opts = {}) {
   if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
   const { paths, refused } = withLinkTargets(action, present);
   const res = createPreMutationBackup(action, paths, { ...mutationBackupOptions(opts, paths), lockTimeoutMs: 0 });
-  return withDiscoveryFailures(toMutationResult(res, opts), targets, refused);
+  return withDiscoveryFailures(toMutationResult(res, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
 }
 
 /**
@@ -895,7 +908,8 @@ function removalBreaks(keptPath, real, removeAction) {
   const doomed = new Set(removalFootprint(removeAction, path.basename(keptPath)).map(entryKey).filter(Boolean));
   // `npm uninstall -g` without a prefix: the global root is unknown, so match its layout.
   const { type, prefix, pkg } = removeAction || {};
-  const globalLayout = type === 'npm-global' && !prefix && pkg ? `/lib/node_modules/${pkg}/` : null;
+  const root = process.platform === 'win32' ? 'npm' : 'lib';
+  const globalLayout = type === 'npm-global' && !prefix && pkg ? `/${root}/node_modules/${pkg}/` : null;
   const links = [];
   resolveLinkTarget(keptPath, links);
   return [path.resolve(keptPath), ...links, real].some((needed) => {
@@ -974,7 +988,7 @@ export function createGuardedMutators(updater, selfUpdate) {
         updater.cleanLeftoverArtifacts(list, { includeDirs: true, keepLatestOld: false }),
         signal
       );
-      const res = { ...removal, keptCount: plan.kept.length };
+      const res = { ...removal, keptCount: plan.kept.length, ...(signal?.aborted ? { cancelled: true } : {}) };
       const warnings = [
         ...(backup.ok ? [] : [`Pre-clean backup failed: ${backup.error}`]),
         ...(changed.length > 0 ? [`Kept ${changed.length} item(s) that changed or could not be checked: ${changed[0]}`] : []),

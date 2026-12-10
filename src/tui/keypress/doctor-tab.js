@@ -268,6 +268,8 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
         keepLatestOld ? theme.muted('Smart retention ON: keeps newest .old per binary for rollback (use [C] to purge all).') : '',
       ].filter(Boolean),
       onConfirm: async () => {
+        setNotice('info', 'Backing up before cleanup…');
+        render();
         const res = await cleanLeftoverArtifacts(state.artifacts, { includeDirs, keepLatestOld });
         if (res.errors?.length) {
           showErrorDetails(

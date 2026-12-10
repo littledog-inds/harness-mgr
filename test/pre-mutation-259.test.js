@@ -598,3 +598,11 @@ test('the skill-removal override applies only to the copy that was warned about'
   await attempt();
   assert.equal(fs.existsSync(skill), false);
 });
+
+test('files excluded by design in a harness tree do not block a destructive change', async (t) => {
+  const s = sandbox(t);
+  sandboxEnv(t, s);
+  s.write('.claude/hooks/.DS_Store', Buffer.from([0, 1, 2, 0]));
+  const res = await snapshotBeforeMutation('dedupe', harnessBackupTargets(['claude'], s.opts), s.opts);
+  assert.equal(res.ok, true, res.error);
+});

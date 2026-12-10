@@ -1912,12 +1912,18 @@ async function planArtifactFix(item, opts = {}) {
 }
 
 async function applyArtifactFix(plan, opts) {
-  const { cleanLeftoverArtifacts } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const updater = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
-  const res = cleanLeftoverArtifacts(list, {
+  const res = await createGuardedMutators(updater, null).cleanLeftoverArtifacts(list, {
     includeDirs: Boolean(plan.includeDirs),
     keepLatestOld: false,
+    signal: opts.signal,
   });
+  if (res.cancelled) return { ...plan, ok: false, status: 'failed', error: 'Cancelled' };
+  if (!res.errors.length && res.removedCount === 0 && res.backupWarning) {
+    return { ...plan, ok: false, status: 'failed', error: res.backupWarning };
+  }
   if (res.errors?.length) {
     return {
       ...plan,

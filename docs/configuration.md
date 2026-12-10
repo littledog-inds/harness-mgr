@@ -169,7 +169,7 @@ While the TUI runs, `hm` also takes a snapshot when watched files changed and th
 
 `hm` also takes a snapshot before `hm update`, `hm repair`, `hm self-update`, `hm clean` and `hm dedupe`, and before the matching TUI actions.
 
-If a backup fails before `hm config reset`, `hm config purge` or `hm dedupe`, the command stops; pass `--force` to continue. In the TUI, repeat a reset, dedupe or skill removal to continue without a backup. Other changes warn and continue.
+If a backup fails before `hm config reset`, `hm config purge` or `hm dedupe`, the command stops; pass `--force` to continue. In the TUI, repeat a reset, dedupe or skill removal to continue without a backup (the Doctor duplicate fix needs `hm dedupe <id> --force`). Other changes warn and continue.
 
 `hm dedupe` removes nothing if the install you keep changes during the backup, or if the removal would delete part of it.
 

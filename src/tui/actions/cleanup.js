@@ -262,7 +262,9 @@ export function createCleanupActions(ctx) {
               skippedCount = snapRes?.snapshot?.skipped?.length || 0;
             } else {
               unbackedRemovals.set(key, Date.now());
-              setNotice('warn', 'Backup failed; skill copy kept. Remove it again to delete without a backup.');
+              const skip = snapRes?.snapshot?.skipped?.[0];
+              const why = snapRes?.error || (skip ? `${skip.reason}: ${path.basename(skip.path)}` : 'incomplete');
+              setNotice('warn', `Backup failed; skill copy kept. Remove it again to delete without a backup. (${why})`);
               render();
               return;
             }

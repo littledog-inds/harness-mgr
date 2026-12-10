@@ -3088,6 +3088,12 @@ async function runCleanCommand(ctx, deps = null) {
   } else {
     res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
   }
+  if (checkedPlan && ctx.signal?.aborted) {
+    ctx.activity?.set({ outcome: 'cancelled' });
+    console.error(cErr.yellow(`Cancelled after removing ${res.removedCount} artifact(s).`));
+    process.exitCode = 130;
+    return;
+  }
   if (!quiet) {
     console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
     if (res.keptCount > 0) {
@@ -3099,7 +3105,7 @@ async function runCleanCommand(ctx, deps = null) {
   }
   for (const changedPath of skippedChanged) {
     console.error(
-      cErr.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation (re-run to confirm).`)
+      cErr.yellow(`Skipped "${asciiVerbatim(cleanSingleLine(changedPath))}": target changed while awaiting confirmation, or could not be checked (re-run to confirm).`)
     );
   }
   for (const e of res.errors) {
