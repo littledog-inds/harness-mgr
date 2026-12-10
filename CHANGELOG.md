@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `docs/mcp-server.md` documents setup for nine MCP clients and the Windows `.cmd` shim, every tool's parameters with sample output and prompts, and error codes and limits; a test fails when a tool or parameter is undocumented (#476).
+- `hm workspace list` / `hm workspace up [name]` open a declarative pane layout in rex, tmux, or herdr from built-in presets or a repo `.hm-workspace.json`; panes can run only catalog harnesses or allowlisted commands, repo-defined layouts need confirmation or `--yes`, and `-n`/`--dry-run` previews every adapter call (#301).
 - `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
 - `docs/ci.md` documents the CI matrix, `CI Gate`, required checks, workflows, and release pipeline, with a test that keeps it in sync (#467).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
 - Persistent, secret-redacted activity log: mutating CLI and TUI actions append bounded JSON Lines records to `<configDir>/activity.jsonl`; `hm log` (`--limit`, `--action`, `--json`, `--clear`) shows or clears it, the TUI Activity & Notices modal (`N`) lists saved history, and `hm config activity-log on|off` controls recording (#255).
 - Tiered refresh: `hm refresh <id>|--local|--versions|--all [--wsl]`; in the TUI `r` refreshes the selected item, `R` refreshes everything, freshness ages show per layer, and actions re-probe only what they touched. Doctor copy report moves from `R` to `c`, and clean `.old` from `c` to `O` (#266).
+- `npm run trust:check` now fails when a `src/` file spawns processes or writes to disk without a `@feature` annotation, and `docs/trust-index.md` covers the previously unannotated modules (#466).
 
 ### Changed
 - TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).

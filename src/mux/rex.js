@@ -31,6 +31,7 @@ import {
  *   mode?: 'split' | 'window' | 'session',
  *   safePath?: string | null,
  *   anchorBlock?: string | null,
+ *   direction?: 'right' | 'down',
  * }} params
  * @returns {string[]}
  */
@@ -45,7 +46,7 @@ export function buildRexLaunchArgs(params) {
 
   let argv;
   if (mode === 'split') {
-    argv = ['run', '--split=right', '--shell=none', '--json'];
+    argv = ['run', params.direction === 'down' ? '--split=below' : '--split=right', '--shell=none', '--json'];
     // Anchor the split to the pane that asked for it, not to whichever block has focus now
     const anchorBlock = normalizeRexBlockId(params.anchorBlock);
     if (anchorBlock) argv.push('--block', anchorBlock);
@@ -208,6 +209,7 @@ export async function launchRex(cmd, args = [], opts = {}) {
     mode,
     safePath: typeof opts.safePath === 'string' ? opts.safePath : buildSafeMuxPath(opts),
     anchorBlock: typeof opts.anchorBlock === 'string' ? opts.anchorBlock : (env?.REX_BLOCK ?? null),
+    direction: opts.direction,
   });
   const argv = [binary, ...muxArgs];
 

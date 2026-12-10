@@ -14,6 +14,8 @@ import { verifyNoSymlinkedAncestors } from '../state.js';
 /**
  * Guarded removal of duplicate skill copies, stale lockfiles, and harness caches.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
+ * @feature config-writes
+ * @boundary Deletes duplicate skill directories and stale lockfiles after confirmation and safety re-checks.
  */
 export function createCleanupActions(ctx) {
   const { state, services, core, actions } = ctx;

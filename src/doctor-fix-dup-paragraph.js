@@ -447,6 +447,8 @@ export function planDuplicateParagraphFix(itemOrItems, opts, io) {
  * @param {any} plan
  * @param {any} opts
  * @param {{ readFileSingleFd: Function, verifyNoSymlinkedAncestors: Function, invokeBackupStrict: Function, mergeExtraAllowedRoots: Function, maxBytes: number }} io
+ * @feature config-writes
+ * @boundary Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files.
  */
 export async function applyDuplicateParagraphFix(plan, opts, io) {
   const verify = () => {

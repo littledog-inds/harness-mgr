@@ -1,12 +1,12 @@
 # MCP server
 
-`hm mcp-server` lets an MCP client (Claude Code, Codex, OpenCode, Cursor, or any client that starts a command) read what `hm` knows about your machine: installed harnesses, Doctor findings, MCP servers, skills, LSPs, hooks, running processes, backups, and WSL distros.
+`hm mcp-server` lets an MCP client (any client that can start a command) read what `hm` knows about your machine: installed harnesses, Doctor findings, MCP servers, skills, LSPs, hooks, running processes, backups, and WSL distros.
 
-It speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`), has no runtime dependencies, and opens no network port. Every tool is read-only unless you start the server with `--allow-write`.
+It speaks JSON-RPC 2.0 over stdio ([protocol details](#protocol-errors-and-limits)), has no runtime dependencies, and opens no network port. Every tool is read-only unless you start the server with `--allow-write`.
 
 ## Client configuration
 
-Each client starts the same command: `hm mcp-server`. Use the absolute path from `command -v hm` (`where hm` on Windows) if the client does not inherit your shell `PATH`.
+Each client starts the same command: `hm mcp-server`. Use the absolute path from `command -v hm` (`where hm` on Windows) if the client does not inherit your shell `PATH`. On Windows, see [the `.cmd` shim note](#windows-cmd-shim) if the server does not start.
 
 ### Claude Code
 
@@ -63,43 +63,380 @@ Add the server to `.cursor/mcp.json` in the project, or to `~/.cursor/mcp.json` 
 }
 ```
 
+### Gemini CLI
+
+Add the server to `~/.gemini/settings.json`, or to `.gemini/settings.json` in the project:
+
+```json
+{
+  "mcpServers": {
+    "hm": { "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
+
+### VS Code / GitHub Copilot
+
+Add the server to `.vscode/mcp.json`. This file uses a `servers` key, not `mcpServers`:
+
+```json
+{
+  "servers": {
+    "hm": { "type": "stdio", "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
+
+VS Code documents this format as editor-managed. Copilot's portable format is a workspace-root `.mcp.json`, like the Claude Code example above with `"type": "stdio"` added.
+
+### Windsurf
+
+In Cascade's MCP menu, select **Open MCP config file**, then add the server. The editor's own MCP discovery reads `~/.codeium/windsurf/mcp_config.json`; Cascade's managed file can be `~/.config/devin/mcp_config.json` (`%AppData%\devin\mcp_config.json` on Windows).
+
+```json
+{
+  "mcpServers": {
+    "hm": { "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
+
+### Cline
+
+In the Cline panel, select **MCP Servers > Configure > Configure MCP Servers**. The Cline CLI reads `~/.cline/data/settings/cline_mcp_settings.json`.
+
+```json
+{
+  "mcpServers": {
+    "hm": { "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
+
+### Antigravity (`agy`)
+
+Add the server to `~/.gemini/config/mcp_config.json`, or to `.agents/mcp_config.json` in the workspace. In a session, `/mcp` shows the server.
+
+```json
+{
+  "mcpServers": {
+    "hm": { "command": "hm", "args": ["mcp-server"] }
+  }
+}
+```
+
+### Windows `.cmd` shim
+
+npm installs `hm` on Windows as `hm.cmd`. Some clients cannot start a `.cmd` file directly and report `spawn hm ENOENT` or a similar error. Run the script with Node, using absolute paths. To find them, open Command Prompt or PowerShell in your home directory (not in a project) and run `where.exe node.exe` and `npm root -g`. Pick the `node.exe` from your Node installation; `npm root -g` prints the directory that contains `harness-mgr`.
+
+```json
+{
+  "mcpServers": {
+    "hm": {
+      "command": "C:\\Program Files\\nodejs\\node.exe",
+      "args": ["C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\harness-mgr\\bin\\hm.js", "mcp-server"]
+    }
+  }
+}
+```
+
+`cmd /c hm mcp-server` (`"command": "cmd", "args": ["/c", "hm", "mcp-server"]`) also starts the shim, but **use it only if the client always starts in a directory you trust**. `cmd` and the npm shim can run an `hm.cmd` or `node.exe` found in the current directory, so an untrusted project could run its own code. An absolute path to `hm.cmd` does not prevent this.
+
+Adapt `command` and `args` to the client's format (TOML for Codex, one `command` array for OpenCode).
+
 ### Write mode
 
 To expose the two write tools, add `--allow-write` to the arguments, for example `"args": ["mcp-server", "--allow-write"]` or `claude mcp add hm -- hm mcp-server --allow-write`. No config key or environment variable turns write mode on; only the flag does.
 
 ## Tool reference
 
+Check `isError` first. A successful result is JSON, in both `content[0].text` and `structuredContent`; a failed one is plain text in `content[0].text` only. String length limits count UTF-16 code units, so one emoji can count as 2. The samples below are trimmed: real results carry more fields.
+
+The `limit`-based list tools (`hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`) return `totalCount`, `returnedCount`, and `truncated`.
+
 ### Read-only tools
 
-Always available. Each result is JSON, in both `content[0].text` and `structuredContent`.
+Always available.
 
-| Tool | Arguments | Returns |
-|---|---|---|
-| `hm_status` | `includeDesktop`, `includeUtilities`, `includeEcosystemSummary` | Installed harnesses with cached latest versions, leftover artifacts, desktop apps, utilities, and ecosystem counts |
-| `hm_doctor` | `project`, `cwd`, `includeDesktop` | Host Doctor findings with their fix tier, or a repo-only project audit when `project` is `true` |
-| `hm_ecosystem` | `section`, `cwd` | MCP servers and groups, skills, LSPs, configs, rules, and hooks in one call |
-| `hm_discover` | `kind`, `category`, `onlyNew`, `trending`, `limit` | The bundled or cached Discover catalog |
-| `hm_ps` | none | Running harnesses, desktop apps, and WSL2 VM memory |
-| `hm_backups_list` | `limit` | Backup snapshots and store size |
-| `hm_skills` | `query`, `limit`, `cwd` | Installed skills with scopes, versions, and duplicate or override state |
-| `hm_mcp_list` | `grouped`, `limit`, `cwd` | MCP servers per harness, or cross-harness sync groups when `grouped` is `true` |
-| `hm_lsp_list` | `limit`, `cwd` | Detected language servers with their PATH and config state |
-| `hm_hooks` | `limit`, `cwd` | Hooks and plugins; a command keeps only its executable name |
-| `hm_backup_diff` | `id` (required), `path`, `maxLines` | A redacted unified diff between one snapshot and the live files |
-| `hm_wsl_status` | none | WSL distros, their state, and the last cached harness scan per distro |
+#### `hm_status`
 
-The list tools return `totalCount`, `returnedCount`, and `truncated`. `limit` defaults to 100 and cannot exceed 500. `hm_backup_diff` returns at most 400 diff lines by default (`maxLines`, up to 2000) across at most 100 changed files, and counts identical files without listing them.
+Installed harnesses with cached latest versions, leftover artifacts, desktop apps, utilities, and ecosystem counts.
 
-`hm_wsl_status` reports `available: false` on macOS and Linux. On Windows it runs `wsl.exe --list --verbose` from the Windows system directory, which does not start a stopped distro, and reads harness data from the `hm` WSL cache only.
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `includeDesktop` | boolean | `false` | Detect companion AI desktop apps |
+| `includeUtilities` | boolean | `true` | Include installed AI CLI utilities |
+| `includeEcosystemSummary` | boolean | `true` | Include MCP, skill, LSP, hook, and rule counts |
+
+Prompt: *"Which coding agents are installed, and which are outdated?"*
+
+```json
+{
+  "harnesses": [{ "id": "claude", "name": "Claude Code", "vendor": "Anthropic", "installed": false, "inPath": false, "activePath": null }],
+  "artifacts": [],
+  "desktopApps": [],
+  "utilities": [{ "id": "util-tokenade", "name": "Tokenade", "installed": true, "version": "2.0.8", "outdated": false }],
+  "ecosystemSummary": { "mcps": 1, "skills": 1, "lsps": 1, "hooks": 0, "rules": 0 }
+}
+```
+
+#### `hm_doctor`
+
+Host Doctor findings with their fix tier, or a repo-only project audit.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `project` | boolean | `false` | Audit only the repository; skips home directories and WSL |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+| `includeDesktop` | boolean | `false` | Add desktop app checks to host diagnostics |
+
+Prompt: *"Run a project audit on this repo and list the errors."*
+
+```json
+{
+  "mode": "project",
+  "ok": true,
+  "cwd": "~/src/my-app",
+  "gitRoot": "~/src/my-app",
+  "summary": { "total": 0, "errors": 0, "warnings": 0, "info": 0, "filesChecked": 0, "byKind": {} },
+  "items": []
+}
+```
+
+With `project` omitted or `false`, the result has `"mode": "host"`, and each entry in `items` carries `kind`, `severity`, `fixTier`, `title`, `detail`, and `path`.
+
+#### `hm_ecosystem`
+
+MCP servers and groups, skills, LSPs, configs, rules, and hooks in one call.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `section` | string | `"all"` | `all`, `mcp`, `skills`, `lsp`, `configs`, `rules`, `hooks` |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"Show only the MCP section of my agent ecosystem. Which servers are broken?"*
+
+```json
+{
+  "section": "mcp",
+  "summary": { "mcpServers": 1, "mcpGroups": 1, "skills": 1, "lsps": 1, "configs": 10, "rules": 0, "hooks": 0 },
+  "mcpServers": [{ "name": "docs", "harnessId": "claude", "transport": "stdio", "command": "npx", "broken": true }],
+  "mcpGroups": [{ "canonicalName": "docs", "harnesses": ["claude"], "missingHarnesses": ["codex"], "status": "broken" }]
+}
+```
+
+#### `hm_discover`
+
+The bundled or cached Discover catalog.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `kind` | string | `"all"` | `all`, `new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp` |
+| `category` | string | none | `all`, `workflow`, `writing`, `frontend`, `backend`, `cloud`, `security`, `testing`, `ai`. Skill categories; needs `kind` `all` or `skills` |
+| `onlyNew` | boolean | `false` | Only recently added or trending entries that are not archived |
+| `trending` | boolean | `false` | Sort by star momentum |
+| `limit` | integer 0–500 | `20` | Maximum items per category; `0` means no limit. Core utilities do not count toward it, so a result can exceed it |
+
+Prompt: *"Find a testing skill I don't have yet."*
+
+```json
+{
+  "filter": "skill", "category": "testing", "totalCount": 3, "returnedCount": 1,
+  "items": [{ "id": "skill-playwright-cli", "name": "Playwright CLI Skills", "vendor": "Microsoft", "alreadyInstalled": false, "stars": 15695 }]
+}
+```
+
+#### `hm_ps`
+
+Running harnesses, desktop apps, and WSL2 VM memory.
+
+No parameters.
+
+Prompt: *"What are my AI tools using in RAM right now?"*
+
+```json
+{
+  "available": true,
+  "wslVm": { "running": false, "pidCount": 0, "ramBytes": 0 },
+  "totalAiRamBytes": 4032856064,
+  "activeProcesses": [{ "name": "ChatGPT Desktop", "pidCount": 213, "ramBytes": 4032856064 }]
+}
+```
+
+#### `hm_backups_list`
+
+Backup snapshots and store size.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `limit` | integer 1–500 | all snapshots | |
+
+Prompt: *"List my five most recent config backups."*
+
+```json
+{
+  "ok": true, "storeDir": "~/.config/harness-mgr/backups", "totalSnapshots": 1, "returnedSnapshots": 1,
+  "totalBlobBytes": 334,
+  "snapshots": [{ "id": "20261210T071056Z-d9f8b571", "trigger": "manual", "note": "before editing settings", "entryCount": 4 }]
+}
+```
+
+#### `hm_skills`
+
+Installed skills with scopes, versions, and duplicate or override state.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `query` | string (1–200 chars) | none | Case-insensitive substring of the skill id or name |
+| `limit` | integer 1–500 | `100` | |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"Do I have any duplicate skills?"*
+
+```json
+{
+  "query": null, "totalCount": 1, "returnedCount": 1, "truncated": false,
+  "skills": [{ "id": "release-notes", "description": "Draft release notes", "path": "~/.claude/skills/release-notes/SKILL.md", "duplicateStatus": "unique", "isOverride": false }]
+}
+```
+
+#### `hm_mcp_list`
+
+MCP servers per harness, or cross-harness sync groups.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `grouped` | boolean | `false` | Return sync groups (`mcpGroups`) instead of per-harness entries |
+| `limit` | integer 1–500 | `100` | |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"Which MCP servers does Claude Code have that Codex is missing?"*
+
+```json
+{
+  "grouped": false, "totalCount": 1, "returnedCount": 1, "truncated": false,
+  "mcpServers": [{ "name": "docs", "harnessId": "claude", "configPath": "~/.claude.json", "transport": "stdio", "command": "npx", "commandMissing": true, "broken": true }]
+}
+```
+
+#### `hm_lsp_list`
+
+Detected language servers with their PATH and config state.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `limit` | integer 1–500 | `100` | |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"Is a C++ language server available?"*
+
+```json
+{
+  "totalCount": 1, "returnedCount": 1, "truncated": false,
+  "lsps": [{ "id": "lsp-clangd", "name": "clangd", "language": "C / C++", "inPath": true, "path": "/usr/bin/clangd", "status": "ok" }]
+}
+```
+
+#### `hm_hooks`
+
+Hooks and plugins. A command keeps only its executable name; a URL keeps only its origin.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `limit` | integer 1–500 | `100` | |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"What runs before my agent executes a shell command?"*
+
+```json
+{
+  "totalCount": 1, "returnedCount": 1, "truncated": false,
+  "hooks": [{ "event": "PreToolUse", "matcher": "Bash", "type": "command", "command": "guard", "harnessId": "claude", "path": "~/.claude/settings.json" }]
+}
+```
+
+#### `hm_backup_diff`
+
+A redacted unified diff between one snapshot and the live files.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `id` | string (1–128 chars) | **required** | Snapshot id from `hm_backups_list` |
+| `path` | string (1–1024 chars) | all files | File path, or unique path suffix, inside the snapshot |
+| `maxLines` | integer 1–2000 | `400` | Diff lines across all files |
+
+At most 100 changed files are returned. Identical files are counted, not listed.
+
+Prompt: *"What changed in my Claude settings since the last backup?"*
+
+```json
+{
+  "ok": true, "snapshotId": "20261210T071056Z-d9f8b571", "totalFiles": 4, "identicalFiles": 3, "changedFiles": 1, "truncated": false,
+  "files": [{
+    "path": "~/.claude/settings.json", "status": "modified",
+    "lines": ["@@ -1,1 +1,1 @@", "-{\"model\":\"opus\"}", "+{\"model\":\"sonnet\"}"]
+  }]
+}
+```
+
+#### `hm_wsl_status`
+
+WSL distros, their state, and the last cached harness scan per distro.
+
+No parameters.
+
+On Windows it runs `wsl.exe --list --verbose` from the Windows system directory, which does not start a stopped distro, and reads harness data from the `hm` WSL cache only.
+
+Prompt: *"Which WSL distros have coding agents installed?"*
+
+```json
+{ "available": false, "platform": "darwin", "reason": "WSL exists only on Windows hosts.", "distros": [] }
+```
 
 ### Write tools (`--allow-write`)
 
 Registered and listed only when the server runs with `--allow-write`. Without the flag, a call returns JSON-RPC error `-32010` and nothing runs.
 
-| Tool | Arguments | Effect |
-|---|---|---|
-| `hm_backup_create` | `note` | Creates a backup snapshot, like `hm backup create`. Normal retention may prune the oldest snapshots. |
-| `hm_doctor_fix` | `dryRun`, `kind`, `cwd` | Applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot |
+#### `hm_backup_create`
+
+Creates a backup snapshot, like `hm backup create`. Normal retention may prune the oldest snapshots.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `note` | string (1–200 chars) | `Created by hm mcp-server` | One-line note stored with the snapshot |
+
+Prompt: *"Back up my agent configs before we edit them."*
+
+```json
+{ "ok": true, "id": "20261210T071056Z-d9f8b571", "trigger": "manual", "note": "before editing settings", "entryCount": 4, "skippedCount": 0 }
+```
+
+#### `hm_doctor_fix`
+
+Applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot.
+
+| Parameter | Type | Default | Allowed values and notes |
+| --- | --- | --- | --- |
+| `dryRun` | boolean | `false` | Return the plan; change nothing and take no backup |
+| `kind` | string | all eligible kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat` |
+| `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
+
+Prompt: *"Show me which Doctor issues you can fix safely, then wait for my OK."*
+
+Result of `{ "dryRun": true }`:
+
+```json
+{
+  "mode": "dry-run", "ok": true, "backupId": null,
+  "planned": [{ "kind": "auth-perms", "status": "planned", "summary": "chmod 0600 ~/.codex/auth.json (currently 644)", "targetPath": "~/.codex/auth.json" }],
+  "applied": [], "failed": [],
+  "summary": { "planned": 1, "applied": 0, "skipped": 0, "failed": 0 }
+}
+```
+
+Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. `backupId` names the snapshot taken first; it is `null` when no fix is eligible, because no backup is taken.
+
+#### Doctor fix order
 
 `hm_doctor_fix` works in this order:
 
@@ -114,6 +451,31 @@ With `dryRun: true` the tool stops after step 2: it returns the plan, changes no
 
 Write tools run one at a time. Restore a snapshot with `hm backup restore <id>`; the server has no restore tool.
 
+## Protocol, errors, and limits
+
+The server supports MCP protocol versions `2025-03-26` and `2024-11-05`. `initialize` echoes the version the client asks for if it is one of these, and otherwise answers `2025-03-26`. Methods: `initialize`, `ping`, `tools/list`, `tools/call`, and the `notifications/initialized` and `notifications/cancelled` notifications.
+
+| Code | Meaning |
+| --- | --- |
+| `-32700` | Parse error: the message is not valid JSON |
+| `-32600` | Invalid request, including an empty batch or a batch over 100 entries |
+| `-32601` | Unknown method |
+| `-32602` | Invalid params: unknown tool, unknown argument, missing `id` for `hm_backup_diff`, or a wrong type, range, or enum value |
+| `-32603` | Internal server error |
+| `-32000` | Server busy: 4 tool calls already run. Retry after one completes |
+| `-32010` | Read-only refusal: a write tool was called without `--allow-write` |
+| `-32800` | A batch entry was cancelled before it started |
+
+A tool that starts and then fails (for example, a `cwd` that does not exist) returns a normal result with `isError: true` and the message in `content[0].text`.
+
+| Limit | Value |
+| --- | --- |
+| Incoming message (frame) size | 1 MiB. Responses have no byte cap |
+| Concurrent tool calls | 4 |
+| JSON-RPC batch | 100 entries |
+| List `limit` | 500 maximum. Defaults differ per tool; `hm_backups_list` returns all snapshots, and `hm_ecosystem` has no `limit` |
+| `hm_backup_diff` | 400 lines by default, 2000 maximum, 100 changed files |
+
 ## Security model
 
 - **Local stdio only.** The server reads requests from stdin and writes protocol frames to stdout. Diagnostics go to stderr. It listens on no socket.
@@ -121,8 +483,8 @@ Write tools run one at a time. Restore a snapshot with `hm backup restore <id>`;
 - **Write mode is explicit.** Only `--allow-write` on the command line registers `hm_backup_create` and `hm_doctor_fix`. Each write tool sets `readOnlyHint: false` so a client can ask for approval.
 - **Secrets are redacted.** Every result and error passes through the same redaction as `hm --json`: API keys, tokens, and credential fields become `[REDACTED]`, `env` and `headers` maps keep only their key names, remote MCP and hook URLs keep only their origin, and your home directory becomes `~`. Auth files are never backed up, so they never appear in a diff.
 - **Local paths only.** A `cwd` argument must be an existing local directory. Remote, UNC, and `\\wsl.localhost` paths are refused.
-- **Bounded.** Messages are capped at 1 MiB, at most 4 tool calls run at once, a JSON-RPC batch holds at most 100 entries, and list and diff results are capped as described above.
-- **Strict input.** Each tool validates its arguments against a closed JSON Schema; an unknown argument is rejected.
+- **Bounded.** Incoming frame size, concurrency, batch size, and some results (records or diff lines) are [capped](#protocol-errors-and-limits).
+- **Strict input.** Each tool validates its arguments against a closed JSON Schema; an unknown argument is rejected with `-32602`.
 
 A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups and apply Tier 1 fixes.
 

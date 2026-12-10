@@ -1036,6 +1036,8 @@ function isSafeCacheRoot(dir) {
 
 /**
  * Safely clear only designated cache subdirectories for a harness.
+ * @feature config-writes
+ * @boundary Deletes entries only inside the designated cache subdirectories of a harness.
  */
 export function pruneHarnessCache(harness) {
   const dirs = harness?.cacheDirs || [];
@@ -1478,6 +1480,10 @@ function cleanupMacCommandLauncher(launcherPath) {
   try { fs.rmdirSync(path.dirname(launcherPath)); } catch {}
 }
 
+/**
+ * @feature config-writes
+ * @boundary Writes a private, self-deleting launcher script to a temporary directory.
+ */
 function writeMacCommandLauncher(cmd, args, cwd) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-resume-'));
   try { fs.chmodSync(dir, 0o700); } catch {}
@@ -1513,6 +1519,8 @@ function writeMacCommandLauncher(cmd, args, cwd) {
  * detected GUI terminal on Linux/macOS with strict `shell: false`), or inline with `stdio: 'inherit'`
  * when `{ interactive: true }` is passed. Returns `{ ok: false, mode: 'inline', cmd, args, cwd }`
  * on headless POSIX environments instead of silently spawning detached with `stdio: 'ignore'`.
+ * @feature subprocess
+ * @boundary Spawns a terminal emulator with shell: false to resume a session in a new window or tab.
  */
 export function openSessionInTerminal(session, opts = {}) {
   const rc = session?.resumeCmd;

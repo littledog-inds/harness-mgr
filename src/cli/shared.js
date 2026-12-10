@@ -403,6 +403,21 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'workspace',
+    aliases: [],
+    group: 'Core',
+    summary: 'Open a declarative per-repo pane layout in rex, tmux, or herdr (repo-defined layouts need confirmation)',
+    usage: 'hm workspace <list|up [name]> [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--json]',
+    subactions: ['list', 'up'],
+    allowedFlags: ['--cwd', '--dry-run', '-n', '--yes', '-y', '--json'],
+    examples: [
+      'hm workspace list',
+      'hm workspace up --dry-run',
+      'hm workspace up pair',
+      'hm workspace up dev --yes --cwd ./my-repo',
+    ],
+  },
+  {
     name: 'ecosystem',
     aliases: ['eco'],
     group: 'Ecosystem',
@@ -2742,6 +2757,10 @@ function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
   return false;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows.
+ */
 function killWindowsProcessTree(pid, env) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   const sysRoot = env?.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
@@ -2778,6 +2797,8 @@ function killWindowsProcessTree(pid, env) {
  *   killTreeFn?: ((pid: number, env: Record<string, string | undefined>) => unknown) | null,
  * }} [opts]
  * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
+ * @feature subprocess
+ * @boundary Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it.
  */
 export async function writePagedOutput(text, ctx = null, opts = {}) {
   // Fold before measuring rows or piping to a pager child: its stdin bypasses the stdout filter (#331).
@@ -3320,6 +3341,7 @@ const HELP_COMMAND_SIGNATURES = {
   update: 'hm update <id|--all> [-q]',
   install: 'hm install <id> [-q]',
   launch: 'hm launch <agent> [--split|--window]',
+  workspace: 'hm workspace <list|up [name]> [--dry-run|-n]',
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
   doctor: 'hm doctor [id|--fix|--live|--project|--report]',

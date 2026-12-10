@@ -226,6 +226,8 @@ The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a cli
 
 `hm launch <agent>` checks that an installed CLI resolves on `PATH`, then opens it in the active `rex`, `tmux`, or `herdr` session (`--split`, `--window`, or `--session`), or directly when no multiplexer is running. `hm ps` and the TUI's `M` modal list the live agent panes, where you can jump to a pane or peek at its redacted output.
 
+`hm workspace up` opens a whole pane layout in the same multiplexers, from a built-in preset or a repo `.hm-workspace.json` (confirmed before it runs). See [Workspace layouts](./docs/cli-reference.md#workspace-layouts).
+
 To keep several CLIs on the same instructions and MCP servers, run `hm rules sync` and `hm mcp sync`. The first writes a canonical `AGENTS.md` into `GEMINI.md`, `.github/copilot-instructions.md`, and `.cursor/rules/agents.mdc`, and points `CLAUDE.md` at it with an `@AGENTS.md` import. The second copies MCP server definitions between `.mcp.json`, the Gemini, OpenCode, and Cursor JSON configs, and Codex `config.toml`, and refuses to copy plaintext secrets. Both back up a file before they change it, and both ask (or follow `--on-drift`) before they touch a target you edited by hand. Commit an optional [`hm.json`](./docs/configuration.md#project-manifest-hmjson) to declare the CLIs, MCP servers, and instruction files a repository expects, and `hm doctor` reports what is missing.
 
 Agents and scripts can read the same data. `hm mcp-server` starts a read-only, secret-redacted stdio MCP server (see the [MCP server guide](./docs/mcp-server.md)), and Node.js code can import the scans from `harness-mgr` (see the [API reference](./docs/api.md)).

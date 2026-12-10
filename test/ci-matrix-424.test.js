@@ -41,19 +41,28 @@ test('#424: main keeps Node 20 on macOS and Windows', () => {
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
-test('#424: CI Gate aggregates every job and permits a skip only for test-node20-compat on pull_request', () => {
+test('#468: main runs Node 24 LTS on Ubuntu, macOS and Windows', () => {
+  const block = jobBlock('test-node24-lts');
+  assert.ok(block.includes("if: github.event_name == 'push'"));
+  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(block.includes("node-version: ['24']"));
+  assert.ok(block.includes('run: npm run test:coverage'));
+});
+
+test('#424: CI Gate aggregates every job and permits a skip only for push-only jobs on pull_request', () => {
   const block = jobBlock('ci-gate');
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat]'));
-  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat']) {
+  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node24-lts]'));
+  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node24-lts']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
   assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
   assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
+  assert.ok(block.includes('check test-node24-lts "${RESULT_TEST_NODE24_LTS}" "${compat_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi'));
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));
