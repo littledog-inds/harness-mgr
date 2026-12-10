@@ -391,6 +391,9 @@ jobs:
       - name: Run CLI command and flag matrix
         run: npm run test:cli:matrix
 
+      - name: Run live stdio MCP E2E (sandbox)
+        run: npm run test:e2e:mcp
+
       - name: Run headless TUI remote smoke (sandbox)
         shell: bash
         run: npm run test:smoke:remote -- --out "${RUNNER_TEMP}/smoke-remote"

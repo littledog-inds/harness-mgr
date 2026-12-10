@@ -56,7 +56,10 @@ npm run typecheck
 npm run man:check
 npm run trust:check
 npm run test:coverage
+npm run test:e2e:mcp
 ```
+
+Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`.
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
