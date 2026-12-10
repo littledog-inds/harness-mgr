@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { resolveIconMode } from '../fonts.js';
+import { getIconEnvOverride, resolveIconMode } from '../fonts.js';
 import { writeFileAtomic } from '../fs-safe.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
 import { loadInventoryCache, saveInventoryCache, invalidateInventoryCache } from '../inventory-cache.js';
@@ -136,7 +136,7 @@ export function createSandbox({
       PATH: path.join(root, 'bin'),
       HM_NO_WELCOME: '1',
       // Set before startup, which would otherwise scan system fonts to pick a mode.
-      HM_ICONS: ['ascii', 'nerd', 'unicode'].includes(hostEnv.HM_ICONS) ? hostEnv.HM_ICONS : 'unicode',
+      HM_ICONS: (getIconEnvOverride(hostEnv) || 'auto').replace('auto', 'unicode'),
       HM_SANDBOX_ROOT: root,
       HM_SANDBOX_OWNER: owner,
       // The descriptor goes where the caller's `hm remote sessions` looks; nothing else leaves the root.
@@ -250,6 +250,9 @@ async function runInsideSandbox(opts) {
   // Before the TUI installs its handlers, a signal would skip the `exit` cleanup.
   const early = () => process.exit(143);
   process.once('SIGTERM', early);
+  // SIGINT and SIGHUP go to the CLI handler, which sets the exit code and only aborts the signal.
+  const onAbort = () => process.exit(process.exitCode ?? 130);
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
   let ctl = null;
   // A `--foreground` wrapper holds an IPC channel; when it dies, so does the session.
   if (process.env.HM_SANDBOX_FOREGROUND) {
@@ -259,12 +262,16 @@ async function runInsideSandbox(opts) {
     process.channel?.unref();
   }
   globalThis.fetch = createSandboxFetch(opts.scenario);
-  ctl = await runHeadlessRemoteTui({
-    ...opts,
-    sessionDir: process.env.HM_SANDBOX_SESSION_DIR,
-    services: buildSandboxServices(opts.scenario),
-  });
-  process.off('SIGTERM', early);
+  try {
+    ctl = await runHeadlessRemoteTui({
+      ...opts,
+      sessionDir: process.env.HM_SANDBOX_SESSION_DIR,
+      services: buildSandboxServices(opts.scenario),
+    });
+  } finally {
+    process.off('SIGTERM', early);
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
   await ctl?.waitForExit?.();
 }
 

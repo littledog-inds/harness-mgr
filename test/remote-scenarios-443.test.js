@@ -18,7 +18,7 @@ import {
 } from '../src/remote/sandbox.js';
 import { listLocalSessions } from '../src/remote/protocol.js';
 import { getVersionCachePath } from '../src/versions.js';
-import { resolveHomebrewExecutable } from '../src/registry.js';
+import { loadBundledRegistry, resolveHomebrewExecutable } from '../src/registry.js';
 import { scanLsps } from '../src/ecosystem/lsps.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
 import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
@@ -385,7 +385,8 @@ test('#443: Discover takes installed utilities from the fixtures, never from the
   });
   const catalog = buildDiscoverCatalog(
     { harnesses: [], utilities: sandboxUtilities('bundled-utils') },
-    { includeInstalledApps: true, includeInstalledHarnesses: true }
+    // The bundled catalog only: a cached remote registry on this machine must not change the result.
+    { registry: loadBundledRegistry(), includeInstalledApps: true, includeInstalledHarnesses: true }
   );
   const items = Array.isArray(catalog) ? catalog : catalog.items;
   assert.ok(items.length > 10);
@@ -400,7 +401,7 @@ test('#443: bundled-utils includes the harnesses that own the bundled copies', a
 
 test('#443: the child env fixes the icon mode before startup can scan for fonts', (t) => {
   assert.equal(makeSandbox(t, null).env.HM_ICONS, 'unicode');
-  const explicit = createSandbox({ hostEnv: { HM_ICONS: 'ascii' }, sessionDir: tempDir(t) });
+  const explicit = createSandbox({ hostEnv: { HM_ICONS: ' ASCII ' }, sessionDir: tempDir(t) });
   t.after(() => explicit.remove());
   assert.equal(explicit.env.HM_ICONS, 'ascii');
 });
