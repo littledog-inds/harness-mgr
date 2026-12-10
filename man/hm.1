@@ -820,7 +820,10 @@ Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1
 Set to 1 to suppress the deprecation notice printed to stderr on Node.js releases older than 24.
 .TP
 .B HM_CONFIG_DIR
-Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).
+Override the directory used for hm configuration and custom theme files (the version cache also moves here unless HM_CACHE_DIR is set).
+.TP
+.B HM_CACHE_DIR
+Override the directory used for hm caches and remote session files (defaults to harness\-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows). hm config purge cleans it only when the directory is named harness\-mgr (or legacy harness\-manager, in any letter case) and is not a symlink.
 .TP
 .B HM_BACKUP_DIR
 Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).
