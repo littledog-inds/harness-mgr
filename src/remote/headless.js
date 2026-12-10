@@ -89,6 +89,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
     },
     ...(opts.services ? { services: opts.services } : {}),
     ...(opts.onFrame ? { onFrame: opts.onFrame } : {}),
+    ...(opts.onSafetyHooks ? { onSafetyHooks: opts.onSafetyHooks } : {}),
     ...(opts.initialState ? { initialState: opts.initialState } : {}),
     ...(typeof opts.exitFn === 'function' ? { exitFn: opts.exitFn } : {}),
     ...(opts.signalTarget ? { signalTarget: opts.signalTarget } : {}),

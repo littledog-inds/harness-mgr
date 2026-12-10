@@ -91,8 +91,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `checkGitignoreLeaksSync` | [src/project-audit.js#L1096](../src/project-audit.js#L1096) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `validateInstallAction` | [src/registry.js#L414](../src/registry.js#L414) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `renderAnsiToPng` | [src/remote/ansi-render.js#L395](../src/remote/ansi-render.js#L395) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
-| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L165](../src/remote/headless.js#L165) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
-| `runSandboxForeground` | [src/remote/sandbox.js#L310](../src/remote/sandbox.js#L310) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L166](../src/remote/headless.js#L166) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `runSandboxForeground` | [src/remote/sandbox.js#L317](../src/remote/sandbox.js#L317) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 | `execCapture` | [src/scanner.js#L385](../src/scanner.js#L385) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
 | `runSelfUpdate` | [src/self-update.js#L3864](../src/self-update.js#L3864) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `openSessionInTerminal` | [src/sessions.js#L1525](../src/sessions.js#L1525) | Spawns a terminal emulator with shell: false to resume a session in a new window or tab. |
@@ -273,7 +273,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `callRemote` | [src/remote/client.js#L446](../src/remote/client.js#L446) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L600](../src/remote/client.js#L600) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
 | `runHeadlessRemoteTui` | [src/remote/headless.js#L49](../src/remote/headless.js#L49) | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
-| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L165](../src/remote/headless.js#L165) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
+| `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L166](../src/remote/headless.js#L166) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `getRemoteDisableReason` | [src/remote/policy.js#L27](../src/remote/policy.js#L27) | Hard kill-switch: HM_NO_REMOTE (non-overridable), remoteControlEnabled: false, or an unparseable config.json disables every remote server and client entry point. |
 | `verifyTokenConstantTime` | [src/remote/protocol.js#L115](../src/remote/protocol.js#L115) | Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L179](../src/remote/protocol.js#L179) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |

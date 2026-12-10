@@ -380,6 +380,23 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60
   }, 'sandbox session exit');
 });
 
+// The wrapper can die while the TUI is still starting, which is a bare `process.exit()`: the
+// terminal safety hooks then tear the session down (and log it) from their own `exit` listener.
+test('#443: an exit during TUI startup leaves no sandbox root behind', { timeout: 60_000 }, (t) => {
+  const sandbox = makeSandbox(t, null);
+  const moduleUrl = new URL('../src/remote/sandbox.js', import.meta.url).href;
+  const script = `const { runSandboxForeground } = await import(${JSON.stringify(moduleUrl)});
+    await runSandboxForeground({ onFrame: (frame) => { if (JSON.stringify(frame).includes('REMOTE')) process.exit(42); } });`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: sandbox.cwd,
+    env: sandbox.env,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(res.status, 42, res.stderr);
+  assert.equal(fs.existsSync(sandbox.root), false, 'sandbox root was left behind');
+});
+
 test('#443: a sandbox root that cannot be made private is removed and refused', (t) => {
   let seen = null;
   const protectDir = (dir) => {

@@ -3969,6 +3969,7 @@ export async function runTui(opts = {}) {
       console.error(`[hm] Fatal ${kind}:`, err);
     },
   });
+  opts.onSafetyHooks?.();
   jobControl = createJobControlSuspender({
     target: signalTarget,
     platform: IS_WIN ? 'win32' : process.platform,
