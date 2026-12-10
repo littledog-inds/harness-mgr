@@ -1,10 +1,13 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { renderFrame } from '../src/tui/render.js';
 import { createInitialTuiState, getTopActiveModal } from '../src/tui/state.js';
 import { buildAboutInfo } from '../src/tui/about.js';
 import { createSettingsModalState } from '../src/tui/settings.js';
-import { aboutProbeSkipReason } from '../scripts/smoke-remote.mjs';
+import { aboutProbeSkipReason, removeStaleAboutCaptures } from '../scripts/smoke-remote.mjs';
 import { analyzeScreenGeometry } from '../src/remote/geometry.js';
 import {
   compositeCenteredOverlay,
@@ -98,4 +101,17 @@ test('#506: smoke skips the About probe on shared --url sessions and when system
   assert.equal(aboutProbeSkipReason({ mode: 'live', systemInfoOptedOut: false }), null);
   assert.match(aboutProbeSkipReason({ mode: 'url', systemInfoOptedOut: false }), /shared/);
   assert.match(aboutProbeSkipReason({ mode: 'sandbox', systemInfoOptedOut: true }), /opted out/);
+});
+
+test('#506: smoke removes About captures left in a reused output directory', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-506-frames-'));
+  try {
+    for (const f of ['modal-about-60x18.txt', 'modal-about-110x32.ansi', 'modal-about-110x32.svg', 'modal-help-60x18.txt']) {
+      fs.writeFileSync(path.join(dir, f), 'x');
+    }
+    removeStaleAboutCaptures(dir);
+    assert.deepEqual(fs.readdirSync(dir), ['modal-help-60x18.txt']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

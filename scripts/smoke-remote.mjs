@@ -1788,6 +1788,13 @@ export function aboutProbeSkipReason({ mode, systemInfoOptedOut }) {
   return null;
 }
 
+/** An earlier run's About frames hold system details this run may have to withhold. */
+export function removeStaleAboutCaptures(framesDir) {
+  for (const name of fs.readdirSync(framesDir)) {
+    if (/^modal-about-.*\.(?:txt|ansi|svg)$/.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
+  }
+}
+
 export async function runSmokeSuite(opts) {
   const mode = opts?.mode === undefined || opts?.mode === null ? 'sandbox' : String(opts.mode);
   if (!VALID_SMOKE_MODES.has(mode)) {
@@ -1841,6 +1848,7 @@ export async function runSmokeSuite(opts) {
     label: 'frames directory',
     expectedParentDir: outDir,
   });
+  removeStaleAboutCaptures(framesDir);
 
   const abortController = new AbortController();
   const externalSignal = opts?.signal || null;
@@ -2565,7 +2573,6 @@ export async function runSmokeSuite(opts) {
         });
         if (aboutSkip) {
           recordCheck(checks, `modal-about:${vp.spec}`, true, `skipped (${aboutSkip})`);
-          if (helpProbe.opened) await sendKey('Escape');
         } else if (helpProbe.opened) {
           await probeModal({
             checkName: `modal-about:${vp.spec}`,
@@ -2576,8 +2583,11 @@ export async function runSmokeSuite(opts) {
           });
         } else {
           recordCheck(checks, `modal-about:${vp.spec}`, false, 'skipped: Help did not open');
-          const stNoHelp = await remoteJson(['state']);
-          if (stNoHelp.data?.activeModal) await sendKey('Escape');
+        }
+        // Help may be open even when its probe failed (lost response), so ask the target.
+        if (aboutSkip || !helpProbe.opened) {
+          const stLeft = await remoteJson(['state']);
+          if (stLeft.data?.activeModal === 'help') await sendKey('Escape');
         }
 
         if (isPrimary) {
