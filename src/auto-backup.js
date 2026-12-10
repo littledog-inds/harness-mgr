@@ -6,6 +6,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   createPreMutationBackup,
+  createPreMutationBackupAsync,
+  discoverBackupTargetsDetailed,
   discoverBackupTargetsDetailedAsync,
   getBackupStoreDir,
   isBinaryBuffer,
@@ -400,6 +402,44 @@ function effectiveCodexHome(opts) {
   return localCodexHome(opts);
 }
 
+const HARNESS_PATH_SEGMENTS = {
+  claude: ['.claude', '.claude.json', 'claude'],
+  codex: ['.codex'],
+  opencode: ['opencode'],
+  gemini: ['.gemini'],
+  antigravity: ['.gemini'],
+  hermes: ['.hermes', 'hermes'],
+  pi: ['.pi'],
+  cursor: ['.cursor'],
+  grok: ['.grok'],
+};
+
+/**
+ * Configs, instructions, and hooks that mutating `harnessIds` could touch. An unrecognized or empty
+ * id list covers every harness, so nothing is silently left out.
+ */
+export function harnessBackupTargets(harnessIds = [], opts = {}) {
+  const found = discoverBackupTargetsDetailed({ ...opts, skipSkills: true });
+  const all = found.targets.filter((t) => ['harness-config', 'rules', 'hooks'].includes(t.category)).map((t) => t.path);
+  // An existing config outside the allowed roots stays excluded, but it is a missed capture.
+  const failures = found.skipped.filter((s) => CAPTURE_FAILURES.has(s.reason) || s.reason === 'outside-root');
+  const ids = harnessIds.map((id) => String(id || '').toLowerCase().split('-')[0]);
+  // `missed` rides along so the guard fails even when every listed file is captured.
+  if (ids.length === 0 || ids.some((id) => !Object.hasOwn(HARNESS_PATH_SEGMENTS, id))) {
+    return Object.assign(all, { missed: failures });
+  }
+  const wanted = new Set(ids.flatMap((id) => HARNESS_PATH_SEGMENTS[id]));
+  const home = path.resolve(opts.homeDir || os.homedir());
+  // OpenCode and Codex fall back to this shared instruction file.
+  const shared = ids.includes('opencode') || ids.includes('codex') ? path.join(home, '.agents', 'AGENTS.md') : null;
+  const codexHome = ids.includes('codex') ? effectiveCodexHome(opts) : null;
+  const selected = (p) =>
+    p === shared ||
+    (codexHome !== null && p.startsWith(codexHome + path.sep)) ||
+    path.relative(home, p).split(path.sep).some((seg) => wanted.has(seg.toLowerCase()));
+  return Object.assign(all.filter(selected), { missed: failures.filter((s) => selected(s.path)) });
+}
+
 /**
  * hm's own config file, only when it is (or links to) a regular file: a directory would be walked
  * into the store. Links are returned as-is so every hop is checked before their bytes are read.
@@ -560,11 +600,12 @@ function resolveLinkTarget(p, visited = []) {
 }
 
 /**
- * A symlink entry stores only the link, so also back up the regular file it points at.
- * Returns the paths to capture and the links whose bytes are refused.
+ * A symlink entry stores only the link, so also back up the regular file it points at. Never for
+ * `clean`, which only unlinks. Returns the paths to capture and the links whose bytes are refused.
  */
-function withLinkTargets(paths) {
+function withLinkTargets(action, paths) {
   const refused = [];
+  if (action === 'clean') return { paths, refused };
   const expanded = paths.flatMap((p) => {
     const link = resolveLinkTarget(p);
     if (link?.refused) refused.push({ path: p, reason: 'protected-auth' });
@@ -573,42 +614,374 @@ function withLinkTargets(paths) {
   return { paths: expanded, refused };
 }
 
-function toMutationResult(res) {
+function toMutationResult(res, { allowSkipped = false } = {}) {
   if (!res?.ok) return { ok: false, backupId: null, error: res?.error || 'Pre-mutation backup failed' };
   const backupId = res.snapshot?.id || null;
   const skipped = (res.snapshot ? res.snapshot.skipped : res.skipped) || [];
-  if (skipped.length === 0 && backupId) return { ok: true, backupId };
-  const first = skipped[0] ? `: ${skipped[0].path} (${skipped[0].reason})` : '';
-  return { ok: false, backupId, error: `backup skipped ${skipped.length} file(s)${first}` };
+  // `allowSkipped` tolerates files excluded by design (including oversized leftover binaries),
+  // never ones that failed to be captured.
+  const missed = allowSkipped
+    ? skipped.filter((s) => CAPTURE_FAILURES.has(s.reason) && s.reason !== 'exceeds-size-cap')
+    : skipped;
+  if (missed.length === 0 && (backupId || allowSkipped)) return { ok: true, backupId };
+  const first = missed[0] ? `: ${missed[0].path} (${missed[0].reason})` : '';
+  return { ok: false, backupId, error: `backup skipped ${missed.length} file(s)${first}` };
 }
 
 function mutationBackupOptions(opts, paths = []) {
+  // Anything that is not a directory now must not be walked if it becomes one before capture.
+  const fileTargets = paths.filter((p) => {
+    try {
+      return !fs.lstatSync(p).isDirectory();
+    } catch {
+      return true;
+    }
+  });
   return {
-    // Every target here is a file (see `hmConfigTargets`): never walk one that became a directory.
-    fileTargets: paths,
+    fileTargets,
     ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
     ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
     ...(opts.extraAllowedRoots ? { extraAllowedRoots: opts.extraAllowedRoots } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
     stopAtStoreCap: true,
   };
 }
 
+const inFlight = new Set();
+
+export const pendingMutationBackups = () => inFlight.size;
+
+/** Resolves once running pre-mutation backups finish, releasing the store lock. */
+export async function settleMutationBackups() {
+  await Promise.allSettled(inFlight);
+}
+
 /**
  * Snapshot whatever exists among `targets` before changing it. Nothing to back up is success.
- * Does not wait on a held lock.
- * @returns {{ ok: boolean, backupId: string | null, error?: string }}
+ * @returns {Promise<{ ok: boolean, backupId: string | null, error?: string }>}
  */
+export async function snapshotBeforeMutation(action, targets, opts = {}) {
+  const present = existingPaths(targets);
+  if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
+  const { paths, refused } = withLinkTargets(action, present);
+  const run = createPreMutationBackupAsync(action, paths, mutationBackupOptions(opts, paths));
+  inFlight.add(run);
+  try {
+    return withDiscoveryFailures(toMutationResult(await run, opts), targets, refused);
+  } finally {
+    inFlight.delete(run);
+  }
+}
+
+function withDiscoveryFailures(res, targets, refused = []) {
+  const missed = [...(/** @type {any} */ (targets)?.missed || []), ...refused];
+  if (!res.ok || missed.length === 0) return res;
+  const error = `backup could not cover ${missed.length} item(s): ${missed[0].path} (${missed[0].reason})`;
+  return { ok: false, backupId: res.backupId, error };
+}
+
+/** Synchronous variant for callers that mutate synchronously. Does not wait on a held lock. */
 export function snapshotBeforeMutationSync(action, targets, opts = {}) {
   const present = existingPaths(targets);
-  if (present.length === 0) return { ok: true, backupId: null };
-  const { paths, refused } = withLinkTargets(present);
-  const res = toMutationResult(
-    createPreMutationBackup(action, paths, { ...mutationBackupOptions(opts, paths), lockTimeoutMs: 0 })
-  );
-  if (!res.ok || refused.length === 0) return res;
-  const error = `backup could not cover ${refused.length} item(s): ${refused[0].path} (${refused[0].reason})`;
-  return { ok: false, backupId: res.backupId, error };
+  if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
+  const { paths, refused } = withLinkTargets(action, present);
+  const res = createPreMutationBackup(action, paths, { ...mutationBackupOptions(opts, paths), lockTimeoutMs: 0 });
+  return withDiscoveryFailures(toMutationResult(res, opts), targets, refused);
+}
+
+/**
+ * Wrap a non-destructive mutator (update, repair): snapshot first, warn and continue on failure.
+ * @param {string} action
+ * @param {(...args: any[]) => string[]} getTargets
+ * @param {(...args: any[]) => any} mutate
+ * @param {Record<string, any> & { onWarn?: (message: string, ...args: any[]) => void }} [opts]
+ */
+export function withPreMutationSnapshot(action, getTargets, mutate, opts = {}) {
+  return async (/** @type {any[]} */ ...args) => {
+    const signal = args.find((a) => a?.signal)?.signal;
+    let res;
+    try {
+      res = await snapshotBeforeMutation(action, getTargets(...args), { ...opts, signal });
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+    }
+    if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
+    if (!res.ok) opts.onWarn?.(`Pre-${action} backup failed: ${res.error}`, ...args);
+    return mutate(...args);
+  };
+}
+
+/**
+ * Gate for destructive TUI actions: a failed backup blocks the first attempt, and repeating the
+ * same action (same `key`) is the explicit override.
+ */
+export function createDestructiveGate({ ttlMs = 2 * 60_000, now = Date.now } = {}) {
+  const blocked = new Map();
+  return (key, result) => {
+    const since = blocked.get(key);
+    blocked.delete(key);
+    if (result?.ok) return { proceed: true };
+    // An abandoned override expires, so a much later attempt is warned afresh.
+    if (since !== undefined && now() - since <= ttlMs) return { proceed: true, overridden: true };
+    blocked.set(key, now());
+    return {
+      proceed: false,
+      error: `Backup failed (${result?.error || 'unknown error'}); nothing was removed. Repeat the action to proceed without a backup.`,
+    };
+  };
+}
+
+const MAX_IDENTITY_ENTRIES = 100_000;
+
+/** Which object sits at a path; files also pin size and mtime so a rewrite is noticed. */
+function entryIdentity(st) {
+  return st.isDirectory() ? `d:${st.dev}:${st.ino}` : `f:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
+}
+
+/**
+ * Fingerprint of a path and, for a directory, everything under it. Symlinks are described, never
+ * followed. Null when missing, unreadable, or too large to check.
+ */
+export async function treeIdentity(root, listed = null) {
+  const hash = crypto.createHash('sha256');
+  const stack = [root];
+  let seen = 0;
+  try {
+    while (stack.length > 0) {
+      const p = stack.pop();
+      if (++seen > MAX_IDENTITY_ENTRIES) return null;
+      if (seen % 500 === 0) await new Promise((resolve) => setImmediate(resolve));
+      const st = fs.lstatSync(p, { bigint: true });
+      listed?.push({ path: p, isDirectory: st.isDirectory(), id: entryIdentity(st) });
+      // ctime catches rewrites that keep the size and restore the mtime.
+      hash.update(`${p}\0${st.dev}:${st.ino}:${st.mode}:${st.size}:${st.mtimeNs}:${st.ctimeNs}\0`);
+      if (st.isDirectory()) {
+        for (const name of fs.readdirSync(p).sort()) stack.push(path.join(p, name));
+      }
+    }
+  } catch {
+    return null;
+  }
+  return hash.digest('hex');
+}
+
+/**
+ * Remove exactly the listed entries, children first, with non-recursive `rmdir`: anything added
+ * after the check keeps its directory (ENOTEMPTY) instead of being deleted unseen. Immediately
+ * before each deletion the entry and every ancestor must still be the object that was checked, so
+ * a swapped-in link is never followed.
+ * @param {{ path: string, isDirectory: boolean, id: string }[]} listed Parents precede their children.
+ */
+export function removeListedTree(listed) {
+  const checked = new Map(listed.map((e) => [e.path, e.id]));
+  const verify = (p) => {
+    if (entryIdentity(fs.lstatSync(p, { bigint: true })) !== checked.get(p)) {
+      throw Object.assign(new Error(`Stopped: ${p} changed after it was checked`), { code: 'ECHANGED' });
+    }
+  };
+  for (let i = listed.length - 1; i >= 0; i--) {
+    const { path: target, isDirectory } = listed[i];
+    for (let p = target; checked.has(p); p = path.dirname(p)) verify(p);
+    if (isDirectory) fs.rmdirSync(target);
+    else fs.unlinkSync(target);
+  }
+}
+
+/**
+ * Delete exactly the checked items (re-planning could pick an unchecked file), comparing each one
+ * with its pre-backup identity immediately before removing it. A null identity proves nothing.
+ * @param {any[]} items
+ * @param {Map<string, string | null>} before
+ * @param {(list: any[]) => { removedCount: number, freedBytes: number, errors: any[] }} remove
+ * @param {AbortSignal | null} [signal]
+ */
+export async function removeCheckedArtifacts(items, before, remove, signal = null) {
+  const total = { removedCount: 0, freedBytes: 0, errors: [], changed: [] };
+  for (const item of items) {
+    const expected = before.get(item.path);
+    const listed = [];
+    const matches = Boolean(expected) && (await treeIdentity(item.path, listed)) === expected;
+    // The scan yields: Ctrl+C may have arrived during it.
+    if (signal?.aborted) break;
+    if (!matches) {
+      total.changed.push(item.path);
+      continue;
+    }
+    let res;
+    if (item.isDirectory) {
+      try {
+        removeListedTree(listed);
+        res = { removedCount: 1, freedBytes: item.sizeBytes || 0, errors: [] };
+      } catch (err) {
+        res = { removedCount: 0, freedBytes: 0, errors: [{ path: item.path, error: err.message, code: err.code, type: item.type }] };
+      }
+    } else {
+      res = remove([item]);
+    }
+    total.removedCount += res.removedCount;
+    total.freedBytes += res.freedBytes;
+    total.errors.push(...res.errors);
+  }
+  return total;
+}
+
+/** What a path resolves to right now, or null. */
+function executableIdentity(p) {
+  try {
+    const real = fs.realpathSync(p);
+    const st = fs.statSync(real, { bigint: true });
+    return { real, id: `${real}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}` };
+  } catch {
+    return null;
+  }
+}
+
+function readBinNames(packageDir, pkg) {
+  try {
+    const { bin } = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+    if (typeof bin === 'string') return [pkg.split('/').pop()];
+    return Object.keys(bin || {});
+  } catch {
+    return null;
+  }
+}
+
+/** What `npm uninstall <pkg>` deletes below `modulesDir`, with the command links in `binDirs`. */
+function npmFootprint(modulesDir, pkg, binDirs, keptName) {
+  const packageDir = path.join(modulesDir, pkg);
+  if (!fs.existsSync(packageDir)) return [];
+  // An unreadable manifest hides the command names, so assume the kept name is one of them.
+  const names = readBinNames(packageDir, pkg) ?? [keptName.replace(/\.(cmd|ps1|exe|bat)$/i, '')];
+  const links = binDirs.flatMap((dir) => names.flatMap((n) => ['', '.cmd', '.ps1'].map((ext) => path.join(dir, n + ext))));
+  return [packageDir, ...links];
+}
+
+/**
+ * Every path a `RemoveAction` deletes, derived from the fields `removeInstallAction` acts on.
+ * @param {any} action
+ * @param {string} keptName
+ * @returns {string[]}
+ */
+function removalFootprint(action, keptName) {
+  const { type, filePath, dir, prefix, pkg } = action || {};
+  if (type === 'file') return filePath ? [filePath] : [];
+  if (type === 'npm-global') {
+    if (!prefix || !pkg) return [];
+    const bins = [path.join(prefix, 'bin'), prefix];
+    return [path.join(prefix, 'lib', 'node_modules'), path.join(prefix, 'node_modules')].flatMap((m) =>
+      npmFootprint(m, pkg, bins, keptName)
+    );
+  }
+  if (!dir) return [];
+  // Mirrors `removeInstallAction`: only a verified wrapper without `.git` is deleted whole.
+  if (type === 'local-npm-dir' && action.verifiedWrapper && !fs.existsSync(path.join(dir, '.git'))) return [dir];
+  const modules = path.join(dir, 'node_modules');
+  return pkg ? npmFootprint(modules, pkg, [path.join(modules, '.bin')], keptName) : [];
+}
+
+/** `dev:ino` of the entry itself (a link is not followed), so other spellings of a path match. */
+function entryKey(p) {
+  try {
+    const st = fs.lstatSync(p, { bigint: true });
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Running the kept executable needs its path, every link on the way, and the real file. */
+function removalBreaks(keptPath, real, removeAction) {
+  const doomed = new Set(removalFootprint(removeAction, path.basename(keptPath)).map(entryKey).filter(Boolean));
+  // `npm uninstall -g` without a prefix: the global root is unknown, so match its layout.
+  const { type, prefix, pkg } = removeAction || {};
+  const globalLayout = type === 'npm-global' && !prefix && pkg ? `/lib/node_modules/${pkg}/` : null;
+  const links = [];
+  resolveLinkTarget(keptPath, links);
+  return [path.resolve(keptPath), ...links, real].some((needed) => {
+    if (globalLayout && needed.split(path.sep).join('/').includes(globalLayout)) return true;
+    for (let p = needed; ; p = path.dirname(p)) {
+      const key = entryKey(p);
+      if (key && doomed.has(key)) return true;
+      if (p === path.dirname(p)) return false;
+    }
+  });
+}
+
+/**
+ * Record what the kept executable is now. The returned check answers, right before a removal,
+ * why it must not run: the kept path resolves elsewhere, or the removal would delete part of it.
+ * @param {string} keptPath
+ * @returns {(removeActions: any[]) => string | null}
+ */
+export function watchKeptInstall(keptPath) {
+  const before = executableIdentity(keptPath);
+  return (removeActions) => {
+    const now = executableIdentity(keptPath);
+    if (!now || now.id !== before?.id) return `the kept install is gone or now points elsewhere (${keptPath})`;
+    if (removeActions.some((a) => removalBreaks(keptPath, now.real, a))) {
+      return `removal would delete the install chosen to keep (${keptPath})`;
+    }
+    return null;
+  };
+}
+
+const gateDedupe = createDestructiveGate();
+
+/** Pre-mutation snapshots around the updater functions the TUI calls. */
+export function createGuardedMutators(updater, selfUpdate) {
+  const warnToLog = (message, _target, onLine) => onLine?.(message, true);
+  const harnessTargets = (h) => harnessBackupTargets([h?.id]);
+  return {
+    updateHostHarness: withPreMutationSnapshot('update', harnessTargets, updater.updateHostHarness, { onWarn: warnToLog }),
+    repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, updater.repairHostHarness, { onWarn: warnToLog }),
+    runSelfUpdate: withPreMutationSnapshot('self-update', () => hmConfigTargets(), selfUpdate?.runSelfUpdate, {
+      onWarn: (message, onLine) => onLine?.(message, true),
+    }),
+    removeInstallAction: async (removeAction, onLine, opts) => {
+      const ids = opts?.harnessId ? [opts.harnessId] : [];
+      const checkKept = opts?.keptPath ? watchKeptInstall(opts.keptPath) : null;
+      const backup = await snapshotBeforeMutation('dedupe', harnessBackupTargets(ids), { signal: opts?.signal });
+      // `local-npm-dir` removal never looks at the signal, so check it here.
+      if (opts?.signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
+      const unsafe = checkKept?.([removeAction]);
+      if (unsafe) {
+        const error = `Nothing was removed: ${unsafe}.`;
+        onLine?.(error, true);
+        return { ok: false, code: 1, error };
+      }
+      // Keyed by the whole action: labels repeat across directories with the same basename.
+      const gate = gateDedupe(JSON.stringify([removeAction ?? null, opts?.keptPath, opts?.harnessId]), backup);
+      if (!gate.proceed) {
+        onLine?.(gate.error, true);
+        return { ok: false, code: 1, error: gate.error };
+      }
+      return updater.removeInstallAction(removeAction, onLine, opts);
+    },
+    cleanLeftoverArtifacts: async (artifacts, opts) => {
+      const plan = updater.planBackupCleanup(artifacts, opts);
+      const doomed = plan.toRemove.map((item) => item.path);
+      const before = new Map();
+      const signal = opts?.signal;
+      const cancelled = { removedCount: 0, freedBytes: 0, errors: [], keptCount: plan.kept.length, cancelled: true };
+      for (const p of doomed) before.set(p, await treeIdentity(p));
+      if (signal?.aborted) return cancelled;
+      // Leftover binaries are excluded from backups by design, so skips are expected here.
+      const backup = await snapshotBeforeMutation('clean', doomed, { allowSkipped: true, signal });
+      if (signal?.aborted) return cancelled;
+      // Delete exactly the checked plan; re-planning could pick a file that was never checked.
+      const { changed, ...removal } = await removeCheckedArtifacts(plan.toRemove, before, (list) =>
+        updater.cleanLeftoverArtifacts(list, { includeDirs: true, keepLatestOld: false }),
+        signal
+      );
+      const res = { ...removal, keptCount: plan.kept.length };
+      const warnings = [
+        ...(backup.ok ? [] : [`Pre-clean backup failed: ${backup.error}`]),
+        ...(changed.length > 0 ? [`Kept ${changed.length} item(s) that changed or could not be checked: ${changed[0]}`] : []),
+      ];
+      return warnings.length > 0 ? { ...res, backupWarning: warnings.join('; ') } : res;
+    },
+  };
 }
 
 /**

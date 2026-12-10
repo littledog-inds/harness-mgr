@@ -174,6 +174,43 @@ function loadAutoBackupModule() {
   }
   return autoBackupModulePromise;
 }
+let guardedMutatorsPromise = null;
+function loadGuardedMutators() {
+  if (!guardedMutatorsPromise) {
+    guardedMutatorsPromise = Promise.all([loadAutoBackupModule(), loadUpdaterModule(), loadSelfUpdateModule()]).then(
+      ([auto, updater, selfUpdate]) => auto.createGuardedMutators(updater, selfUpdate)
+    );
+  }
+  return guardedMutatorsPromise;
+}
+/** Aborted when a TUI session exits, so a mutation still waiting on its backup never runs. */
+let mutationExit = new AbortController();
+function cancelPendingMutations() {
+  mutationExit.abort();
+  mutationExit = new AbortController();
+}
+/** Call a guarded mutator with `opts` (argument `optsIndex`) also cancelled by TUI exit. */
+function callGuarded(name, optsIndex, args) {
+  const exit = mutationExit.signal; // read now: loading may outlast the session
+  return loadGuardedMutators().then((m) => {
+    const opts = args[optsIndex] || {};
+    const signal = opts.signal ? anySignal(opts.signal, exit) : exit;
+    if (signal.aborted) {
+      return { ok: false, cancelled: true, code: 130, error: 'Cancelled', removedCount: 0, freedBytes: 0, errors: [] };
+    }
+    const next = [...args];
+    next[optsIndex] = { ...opts, signal };
+    return m[name](...next);
+  });
+}
+function anySignal(a, b) {
+  const both = new AbortController();
+  for (const signal of [a, b]) {
+    if (signal.aborted) both.abort(signal.reason);
+    else signal.addEventListener('abort', () => both.abort(signal.reason), { once: true });
+  }
+  return both.signal;
+}
 let sessionSnapshot = null;
 /**
  * Synchronous once the module is loaded, so it lands before the config write. Before that it returns
@@ -342,18 +379,18 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   openExternalTarget,
   checkGhCliAvailability: (...args) => loadBugReportModule().then((m) => m.checkGhCliAvailabilityAsync(...args)),
   submitBugReportViaGh: (...args) => loadBugReportModule().then((m) => m.submitBugReportViaGh(...args)),
-  updateHostHarness: (...args) => loadUpdaterModule().then((m) => m.updateHostHarness(...args)),
+  updateHostHarness: (...args) => callGuarded('updateHostHarness', 2, args),
   installDiscoverHarness: (...args) => loadUpdaterModule().then((m) => m.installDiscoverHarness(...args)),
   updateWslHarness: (...args) => loadUpdaterModule().then((m) => m.updateWslHarness(...args)),
-  repairHostHarness: (...args) => loadUpdaterModule().then((m) => m.repairHostHarness(...args)),
+  repairHostHarness: (...args) => callGuarded('repairHostHarness', 2, args),
   runNativeDoctor: (...args) => loadUpdaterModule().then((m) => m.runNativeDoctor(...args)),
   fixHarnessArch: (...args) => loadUpdaterModule().then((m) => m.fixHarnessArch(...args)),
-  removeInstallAction: (...args) => loadUpdaterModule().then((m) => m.removeInstallAction(...args)),
+  removeInstallAction: (...args) => callGuarded('removeInstallAction', 2, args),
   addDirToUserPath: (...args) => loadUpdaterModule().then((m) => m.addDirToUserPath(...args)),
-  cleanLeftoverArtifacts: (...args) => loadUpdaterModule().then((m) => m.cleanLeftoverArtifacts(...args)),
+  cleanLeftoverArtifacts: (...args) => callGuarded('cleanLeftoverArtifacts', 1, args),
   approveAndRebuildNpmScripts: (...args) => loadUpdaterModule().then((m) => m.approveAndRebuildNpmScripts(...args)),
   runStreamingCommand: (...args) => loadUpdaterModule().then((m) => m.runStreamingCommand(...args)),
-  runSelfUpdate: (...args) => loadSelfUpdateModule().then((m) => m.runSelfUpdate(...args)),
+  runSelfUpdate: (...args) => callGuarded('runSelfUpdate', 1, args),
   launchDesktopApp,
   pruneHarnessCache: (...args) => loadSessionsModule().then((m) => m.pruneHarnessCache(...args)),
   scanRecentSessions: (...args) => loadSessionsModule().then((m) => m.scanRecentSessions(...args)),
@@ -1164,6 +1201,7 @@ export async function runTui(opts = {}) {
     if (exited) return { skipTty: lastSkipTtyMutation };
     clearTimeout(autoBackupTimer);
     autoBackupAbort.abort();
+    cancelPendingMutations();
     const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
@@ -1291,14 +1329,22 @@ export async function runTui(opts = {}) {
     }
   };
 
-  const backupsBusy = () => activeBackupRestores.size > 0 || autoBackupInFlight !== null;
+  const mutationBackupsPending = () => (cachedAutoBackupModule?.pendingMutationBackups() ?? 0) > 0;
+  const backupsBusy = () => activeBackupRestores.size > 0 || autoBackupInFlight !== null || mutationBackupsPending();
   /** Wait (bounded) for restores, and for an aborted background snapshot to release the store lock. */
   const drainBackups = async () => {
     autoBackupAbort.abort();
+    // Before the wait: a cleanup whose backup finishes now must not go on to delete.
+    cancelPendingMutations();
     let timer = null;
-    const lockReleased = autoBackupInFlight
-      ? Promise.race([autoBackupInFlight, new Promise((r) => (timer = setTimeout(r, 2000)))])
-      : null;
+    const writers = [
+      autoBackupInFlight,
+      mutationBackupsPending() ? cachedAutoBackupModule.settleMutationBackups() : null,
+    ].filter(Boolean);
+    const lockReleased =
+      writers.length > 0
+        ? Promise.race([Promise.all(writers), new Promise((r) => (timer = setTimeout(r, 2000)))])
+        : null;
     try {
       const [drainResult] = await Promise.all([
         activeBackupRestores.size > 0 ? drainActiveBackupRestores(2000) : null,

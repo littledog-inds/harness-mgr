@@ -1337,7 +1337,7 @@ export function createActionMenuController({ state, services, core, actions }) {
                       onLine,
                       signal,
                       showHeaders: false,
-                      removeAction: removeInstallAction,
+                      removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId: item.harness.id, keptPath: item.harness.activePath }),
                     })
                   ),
               };
@@ -1369,7 +1369,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               selected: 1,
               lines: [`Path: ${theme.muted(art.path)}`, `Size: ${theme.warn(formatBytes(art.sizeBytes))}`],
               onConfirm: async () => {
-                const res = cleanLeftoverArtifacts([art], { includeDirs: true });
+                const res = await cleanLeftoverArtifacts([art], { includeDirs: true });
                 if (res.errors?.length) {
                   showErrorDetails(
                     `Delete ${art.name}`,
@@ -1379,6 +1379,7 @@ export function createActionMenuController({ state, services, core, actions }) {
                 } else {
                   setNotice('ok', `Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}`);
                 }
+                if (res.backupWarning) setNotice('warn', res.backupWarning);
                 await refreshAll(false);
               },
             };
@@ -1490,6 +1491,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     }
     const toRemove = pk.copies.filter((_, i) => i !== pk.selected);
     const hName = pk.harness.name;
+    const harnessId = pk.harness.id;
     state.picker = null;
     state.confirm = {
       title: `Deduplicate ${hName}`,
@@ -1508,7 +1510,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           runDedupeRemovalPlan(toRemove, {
             onLine,
             signal,
-            removeAction: removeInstallAction,
+            removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId, keptPath: keep?.path }),
           })
         );
       },
