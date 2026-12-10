@@ -75,6 +75,7 @@ const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@v7\n {8}with:\n(?:
 
 const LIVE_SUITES = [
   'npm run test:cli:matrix',
+  'npm run test:e2e:mcp',
   'npm run test:smoke:remote',
   'npm run test:e2e:live -- --sandbox --live-mutate',
 ];

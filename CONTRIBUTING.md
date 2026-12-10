@@ -20,7 +20,7 @@ npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
 ```
 
-Individual test suites can be run with `npm run test:unit`, `npm run test:integration`, and `npm run test:smoke`. `npm run test:cli:matrix` runs every documented command and flag against its help and docs, `npm run test:smoke:remote` drives the TUI through `hm remote` in a sandbox, and `npm run test:e2e:live` is an opt-in suite that changes real installs.
+Individual test suites can be run with `npm run test:unit`, `npm run test:integration`, and `npm run test:smoke`. `npm run test:cli:matrix` runs every documented command and flag against its help and docs, `npm run test:smoke:remote` drives the TUI through `hm remote` in a sandbox, `npm run test:e2e:mcp` drives `hm mcp-server` over stdio in a sandbox, and `npm run test:e2e:live` is an opt-in suite that changes real installs.
 
 ## Non-negotiable rules
 
