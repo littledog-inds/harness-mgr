@@ -354,6 +354,21 @@ test('live session: resize, screenshot, geometry, record and replay', async (t) 
     assert.match(png.stderr, /\.svg/);
   });
 
+  await t.test('escape is applied before the key RPC returns, even when timers run late', async () => {
+    await callRemote(target, 'key', { key: '?' });
+    // Stall the loop so every pending timer is overdue at once, as on a loaded Windows runner.
+    const stall = setInterval(() => {
+      const until = Date.now() + 200;
+      while (Date.now() < until);
+    }, 5);
+    try {
+      const res = await callRemote(target, 'key', { key: 'escape' });
+      assert.equal(res.activeModal, null);
+    } finally {
+      clearInterval(stall);
+    }
+  });
+
   await t.test('record writes a redacted tape and replay matches it', async () => {
     await callRemote(target, 'resize', { cols: 100, rows: 30 });
     await callRemote(target, 'action', { action: 'tab', value: 'installed' });

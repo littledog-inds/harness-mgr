@@ -8,6 +8,7 @@ export const TAPE_SCHEMA_VERSION = 1;
 export const MAX_TAPE_EVENTS = 40;
 export const MAX_TAPE_BYTES = 4 * 1024 * 1024;
 const REPLAYABLE = new Set(['resize', 'key', 'keys', 'mouse', 'action']);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // Long mixed letter+digit runs are treated as credentials even without a known prefix.
 const OPAQUE_TOKEN_RE = /(?=[A-Za-z0-9_+=-]*\d)(?=[A-Za-z0-9_+=-]*[A-Za-z])[A-Za-z0-9_+=-]{20,}/g;
 
@@ -51,18 +52,21 @@ export function redactRecordedPayload(type, params = {}, { textEntry = [] } = {}
     if (type === 'keys' && params.delayMs !== undefined) base.delayMs = Number(params.delayMs) || 0;
     return redacted ? { ...base, redacted: true } : base;
   }
-  const out = {};
   let redacted = false;
   const clean = (v) => {
     const safe = scrubValue(v);
     if (safe !== String(v)) redacted = true;
     return safe;
   };
-  for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) out[key] = value.map(clean);
-    else if (typeof value === 'string') out[key] = clean(value);
-    else if (typeof value === 'number' || typeof value === 'boolean') out[key] = value;
-  }
+  // Keys come from the remote caller: never let one reach the prototype.
+  const out = Object.fromEntries(
+    Object.entries(params).flatMap(/** @returns {[string, unknown][]} */ ([key, value]) => {
+      if (UNSAFE_KEYS.has(key)) return [];
+      if (Array.isArray(value)) return [[key, value.map(clean)]];
+      if (typeof value === 'string') return [[key, clean(value)]];
+      return typeof value === 'number' || typeof value === 'boolean' ? [[key, value]] : [];
+    })
+  );
   return redacted ? { ...out, redacted: true } : out;
 }
 

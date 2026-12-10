@@ -95,12 +95,18 @@ function usageError(message, code = 'INVALID_ARG') {
 
 function readTapeFile(rawPath) {
   const resolved = path.resolve(rawPath);
+  let fd = null;
   try {
-    const stat = fs.statSync(resolved);
+    // Check and read through one descriptor so the file cannot be swapped in between.
+    // O_NOFOLLOW rejects a symlink; O_NONBLOCK keeps a FIFO from blocking the open.
+    fd = fs.openSync(resolved, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size > MAX_TAPE_BYTES) throw new Error('not a regular file within the size limit');
-    return parseTape(fs.readFileSync(resolved, 'utf8'));
+    return parseTape(fs.readFileSync(fd, 'utf8'));
   } catch (err) {
     throw usageError(`Cannot read tape "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_TAPE');
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
 }
 
