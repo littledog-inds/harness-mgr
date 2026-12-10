@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { getAppVersion } from '../src/app-version.js';
 import { callRemote, resolveRemoteTarget } from '../src/remote/client.js';
 import { ensurePrivateDir, parseViewportSize } from '../src/remote/protocol.js';
-import { resolveSafeExternalCommand } from '../src/tui/troubleshoot.js';
+import { resolveSafeExternalCommand } from '../src/safe-env.js';
 import { renderAnsiToPng } from '../src/remote/ansi-render.js';
 import {
   assertSafeOutputDir,
