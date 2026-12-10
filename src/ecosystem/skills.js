@@ -203,6 +203,8 @@ function readSkillsLockMap(candidateDirs) {
                 ? val.sourceUrl.trim()
                 : null;
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
+        // An entry with nothing usable must not shadow a later one.
+        if (!lockVersion && !lockSource && Object.keys(provenance).length === 0) return;
         const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
         // The most specific record is taken whole, so source and revision never come from two installs.

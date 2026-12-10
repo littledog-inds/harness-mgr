@@ -129,9 +129,19 @@ test('#514 a lockfile that names no revision yields to one that does', (t) => {
   writeLock(home, { split: { source: 'acme/fork', sourceType: 'github', skillFolderHash: HASH } });
   write(path.join(home, '.agents', '.skills-lock.json'), JSON.stringify({ skills: { split: { version: '1.2.0' } } }));
 
-  assert.equal(byName(home).get('split').installedVersion, '1.2.0');
+  const sk = byName(home).get('split');
+  assert.equal(sk.installedVersion, '1.2.0');
   // The repo is never borrowed from the record that lost.
-  assert.equal(byName(home).get('split').lockSource, null);
+  assert.equal(sk.lockSource, null);
+});
+
+test('#514 an empty lock entry does not hide a later entry that has a source', (t) => {
+  const home = sandbox(t);
+  addSkill(home, 'blank');
+  writeLock(home, { blank: { source: 'acme/skills' } });
+  write(path.join(home, '.agents', 'skills', 'skills-lock.json'), JSON.stringify({ skills: { blank: {} } }));
+
+  assert.equal(byName(home).get('blank').lockSource, 'acme/skills');
 });
 
 test('#514 lockfile @sha and checkout git:sha are the same revision', (t) => {
