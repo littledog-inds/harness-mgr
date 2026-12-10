@@ -7,20 +7,20 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 175 across 48 source files and 8 active domains
+- **Annotated entrypoints:** 179 across 50 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
 | Domain | Entrypoints | Files | Scope |
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 15 | 8 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
-| [`subprocess`](#subprocess) | 54 | 26 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
-| [`secret-redaction`](#secret-redaction) | 15 | 7 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`subprocess`](#subprocess) | 55 | 27 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
+| [`secret-redaction`](#secret-redaction) | 16 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 6 | 2 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 63 | 23 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 10 | 4 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
 | [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
-| [`remote-control`](#remote-control) | 9 | 6 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
+| [`remote-control`](#remote-control) | 11 | 8 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
 | `telemetry` | 0 | 0 | Reserved domain for future opt-in telemetry boundaries (zero runtime entrypoints in the current codebase). |
 
 ## How to Audit
@@ -44,7 +44,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `validateInstallAction` | [src/registry.js#L414](../src/registry.js#L414) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `validateRegistryPayload` | [src/registry.js#L605](../src/registry.js#L605) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
 | `refreshRemoteRegistry` | [src/registry.js#L1309](../src/registry.js#L1309) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
-| `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+| `startRemoteControlServer` | [src/remote/server.js#L295](../src/remote/server.js#L295) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L417](../src/self-update.js#L417) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `submitBugReportViaGh` | [src/tui/bug-report.js#L1394](../src/tui/bug-report.js#L1394) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L913](../src/versions.js#L913) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
@@ -53,7 +53,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `fetchReleaseNotes` | [src/versions.js#L1426](../src/versions.js#L1426) | Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json. |
 
 <a id="subprocess"></a>
-## `subprocess` — Subprocess Execution (54)
+## `subprocess` — Subprocess Execution (55)
 
 Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
 
@@ -61,8 +61,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `getHostArch` | [src/arch.js#L16](../src/arch.js#L16) | Runs a short host command to detect the true OS architecture under emulation. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L2764](../src/cli/shared.js#L2764) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L2803](../src/cli/shared.js#L2803) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L2777](../src/cli/shared.js#L2777) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L2816](../src/cli/shared.js#L2816) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L794](../src/desktop.js#L794) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1394](../src/desktop.js#L1394) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -88,6 +88,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `checkGitignoreLeaksAsync` | [src/project-audit.js#L1021](../src/project-audit.js#L1021) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `checkGitignoreLeaksSync` | [src/project-audit.js#L1095](../src/project-audit.js#L1095) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `validateInstallAction` | [src/registry.js#L414](../src/registry.js#L414) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `renderAnsiToPng` | [src/remote/ansi-render.js#L344](../src/remote/ansi-render.js#L344) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `execCapture` | [src/scanner.js#L384](../src/scanner.js#L384) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
 | `runSelfUpdate` | [src/self-update.js#L3864](../src/self-update.js#L3864) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
@@ -115,7 +116,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `shutdownWsl` | [src/wsl.js#L982](../src/wsl.js#L982) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction (15)
+## `secret-redaction` — Secret Redaction (16)
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -135,6 +136,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactCliArgCredentials` | [src/redaction.js#L523](../src/redaction.js#L523) | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
 | `redactSensitiveOutput` | [src/redaction.js#L579](../src/redaction.js#L579) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
 | `redactSecretsText` | [src/redaction.js#L663](../src/redaction.js#L663) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `redactRecordedPayload` | [src/remote/recorder.js#L33](../src/remote/recorder.js#L33) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L913](../src/versions.js#L913) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
@@ -167,7 +169,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L110](../src/cli/config.js#L110) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L124](../src/cli/config.js#L124) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L43](../src/cli/log.js#L43) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1461](../src/cli/shared.js#L1461) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1474](../src/cli/shared.js#L1474) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L718](../src/config.js#L718) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1050](../src/config.js#L1050) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1064](../src/config.js#L1064) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -252,21 +254,23 @@ Install-mode classification, release version checks, and verified in-place upgra
 | `runSelfUpdate` | [src/self-update.js#L3864](../src/self-update.js#L3864) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
-## `remote-control` — Remote Control (9)
+## `remote-control` — Remote Control (11)
 
 Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `main` | [bin/hm.js#L311](../bin/hm.js#L311) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
-| `cmdRemote` | [src/cli/remote.js#L87](../src/cli/remote.js#L87) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
+| `cmdRemote` | [src/cli/remote.js#L156](../src/cli/remote.js#L156) | Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization. |
+| `renderAnsiToPng` | [src/remote/ansi-render.js#L344](../src/remote/ansi-render.js#L344) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `callRemote` | [src/remote/client.js#L406](../src/remote/client.js#L406) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |
 | `watchRemoteEvents` | [src/remote/client.js#L419](../src/remote/client.js#L419) | Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance. |
 | `runHeadlessRemoteTui` | [src/remote/headless.js#L43](../src/remote/headless.js#L43) | Runs an interactive hm TUI on virtual TTY streams with opt-in remote control attached. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L123](../src/remote/headless.js#L123) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `verifyTokenConstantTime` | [src/remote/protocol.js#L113](../src/remote/protocol.js#L113) | Performs constant-time SHA-256 bearer token verification via crypto.timingSafeEqual so token length and bytes never leak via timing. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L153](../src/remote/protocol.js#L153) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
-| `startRemoteControlServer` | [src/remote/server.js#L273](../src/remote/server.js#L273) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
+| `redactRecordedPayload` | [src/remote/recorder.js#L33](../src/remote/recorder.js#L33) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
+| `startRemoteControlServer` | [src/remote/server.js#L295](../src/remote/server.js#L295) | Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs. |
 
 ## Reserved / Zero-Entrypoint Domains
 

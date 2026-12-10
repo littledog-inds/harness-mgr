@@ -3940,18 +3940,37 @@ export async function runTui(opts = {}) {
           getDims: () => ({ cols: lastCols, rows: lastRows }),
           injectInput: async (seq) => {
             if (exited || tuiSuspended) return;
+            // A bare Esc reaches the keypress handler only after the demuxer and readline timeouts
+            // chain, so wait for the keypress itself: a fixed sleep loses that race on a loaded host.
+            const stream = routedKeyStream;
+            let onKey;
+            let fallback;
+            const escapeHandled =
+              seq === '\x1b' && stream
+                ? new Promise((resolve) => {
+                    onKey = resolve;
+                    stream.once('keypress', onKey);
+                    fallback = setTimeout(resolve, escapeCodeTimeout + 2000);
+                  })
+                : null;
             if (typeof keyStream?.feedRaw === 'function') {
               keyStream.feedRaw(seq);
             } else if (typeof stdin.write === 'function') {
               stdin.write(seq);
             }
-            const settleMs = seq === '\x1b' ? Math.max(60, escapeCodeTimeout + 45) : 25;
-            await new Promise((r) => setTimeout(r, settleMs));
+            if (escapeHandled) {
+              await escapeHandled;
+              clearTimeout(fallback);
+              stream.off('keypress', onKey);
+            }
+            await new Promise((r) => setTimeout(r, 25));
           },
           resize: (cols, rows) => {
             stdout.columns = cols;
             stdout.rows = rows;
-            onResize();
+            // Same path as a real SIGWINCH: the stream's `resize` listeners reflow and repaint.
+            if (typeof stdout.emit === 'function') stdout.emit('resize');
+            else onResize();
           },
           render,
           refreshAll,

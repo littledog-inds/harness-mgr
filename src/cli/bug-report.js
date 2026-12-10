@@ -35,9 +35,9 @@ import { createCliProgress } from './progress.js';
  * @feature config-writes
  * @boundary Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories.
  */
-export function resolveSafeSavePath(rawPath) {
+export function resolveSafeSavePath(rawPath, flag = '--save') {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
-    throw new CliError('Option `--save` requires a local output file path.', {
+    throw new CliError(`Option \`${flag}\` requires a local output file path.`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
       hint: 'Example: `hm bug-report --save ./hm-diagnostics.md`.',
@@ -45,23 +45,23 @@ export function resolveSafeSavePath(rawPath) {
   }
   const trimmed = rawPath.trim();
   if (trimmed.includes('\0') || isRemoteOrWslUncPath(trimmed)) {
-    throw new CliError(`Invalid \`--save\` path "${cleanSingleLine(rawPath)}": remote/UNC/WSL paths are disallowed.`, {
+    throw new CliError(`Invalid \`${flag}\` path "${cleanSingleLine(rawPath)}": remote/UNC/WSL paths are disallowed.`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
-      hint: 'Pass a local file path to `--save` (e.g. `./hm-diagnostics.md`).',
+      hint: `Pass a local file path to \`${flag}\`.`,
     });
   }
   const resolved = path.resolve(trimmed);
   const existing = lstatSafe(resolved);
   if (existing?.isSymbolicLink()) {
-    throw new CliError(`Refusing to write diagnostics to symlink "${cleanSingleLine(rawPath)}".`, {
+    throw new CliError(`Refusing to write output to symlink "${cleanSingleLine(rawPath)}".`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
       hint: 'Pass a regular local file path that is not a symlink.',
     });
   }
   if (existing?.isDirectory()) {
-    throw new CliError(`Target \`--save\` path "${cleanSingleLine(rawPath)}" is a directory.`, {
+    throw new CliError(`Target \`${flag}\` path "${cleanSingleLine(rawPath)}" is a directory.`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
       hint: 'Pass a file path such as `./hm-diagnostics.md`.',
@@ -70,7 +70,7 @@ export function resolveSafeSavePath(rawPath) {
   const parentDir = path.dirname(resolved);
   const parentStat = lstatSafe(parentDir);
   if (parentStat?.isSymbolicLink()) {
-    throw new CliError(`Refusing to write diagnostics inside symlinked directory "${cleanSingleLine(parentDir)}".`, {
+    throw new CliError(`Refusing to write output inside symlinked directory "${cleanSingleLine(parentDir)}".`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
       hint: 'Pass a file path inside a real local directory.',
@@ -78,10 +78,10 @@ export function resolveSafeSavePath(rawPath) {
   }
   const realParent = realpathSafe(parentDir);
   if (realParent && isRemoteOrWslUncPath(realParent)) {
-    throw new CliError(`Refusing to write diagnostics to remote/UNC parent directory.`, {
+    throw new CliError(`Refusing to write output to remote/UNC parent directory.`, {
       exitCode: 2,
       code: 'INVALID_OPTION',
-      hint: 'Pass a local file path to `--save`.',
+      hint: `Pass a local file path to \`${flag}\`.`,
     });
   }
   return resolved;
