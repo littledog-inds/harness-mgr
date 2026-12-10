@@ -35,7 +35,7 @@ export const EXIT_OK = 0;
 export const EXIT_FAIL = 1;
 export const EXIT_USAGE = 2;
 
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
+export const HM_GITHUB_REPO = 'littledog-inds/harness-mgr';
 export const SAFE_DISTRO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const SAFE_HARNESS_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_TARGET_NAMES = new Set(['local', 'wsl', 'sandbox']);

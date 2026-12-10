@@ -44,7 +44,7 @@ test('#380 refresh reports the failing harness and preserves installed, catalog 
       }
       if (url.hostname === 'pypi.org') return Response.json({ info: { version: '1.0.0' } });
       if (url.hostname === 'api.github.com') return Response.json({
-        tag_name: 'v1.0.0', html_url: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v1.0.0',
+        tag_name: 'v1.0.0', html_url: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v1.0.0',
       });
       throw new Error('Unexpected URL ' + url);
     };

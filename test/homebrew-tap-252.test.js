@@ -68,7 +68,7 @@ test('#252: generateHomebrewFormula produces deterministic, valid Homebrew Ruby 
   assert.ok(first.includes('    assert_match "hm v#{version}", shell_output("#{bin}/hm --version")\n'));
   assert.equal(
     buildTarballUrl('2.8.1'),
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz'
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz'
   );
 });
 
@@ -132,21 +132,21 @@ test('#252: generateHomebrewFormula rejects invalid semver, URLs, SHA-256 digest
 
   // Invalid tarballUrl (non-HTTPS, non-GitHub, ports, credentials, query, mismatch, traversal, Ruby injection)
   for (const badUrl of [
-    'http://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://evil.example/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://github.com.evil.example/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://github.com:8443/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://user:pass@github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz?raw=1',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz#frag',
+    'http://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+    'https://evil.example/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+    'https://github.com.evil.example/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+    'https://github.com:8443/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+    'https://user:pass@github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz?raw=1',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz#frag',
     'https://github.com/other/repo/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.0/harness-mgr-2.8.0.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.zip',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/../../evil.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/a"#{system("id")}.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/a\\nb.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/a\nb.tgz',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/a`id`.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.0/harness-mgr-2.8.0.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.zip',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/../../evil.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/a"#{system("id")}.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/a\\nb.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/a\nb.tgz',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/a`id`.tgz',
   ]) {
     assert.throws(
       () => generateHomebrewFormula({ version: '2.8.1', sha256: SAMPLE_SHA256, tarballUrl: badUrl }),
@@ -163,7 +163,7 @@ test('#252: generateHomebrewFormula rejects invalid semver, URLs, SHA-256 digest
         sha256: SAMPLE_SHA256,
         tarballName: 'other-2.8.1.tgz',
         tarballUrl:
-          'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
+          'https://github.com/littledog-inds/harness-mgr/releases/download/v2.8.1/harness-mgr-2.8.1.tgz',
       }),
     /does not match tarballName/i
   );

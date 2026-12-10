@@ -359,7 +359,7 @@ test('#268: wsl and self-update cache writes are atomic with zero leftover temp 
         status: 200,
         json: async () => ({
           tag_name: 'v2.9.0',
-          html_url: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.9.0',
+          html_url: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.9.0',
           published_at: '2026-01-01T00:00:00Z',
         }),
       }),

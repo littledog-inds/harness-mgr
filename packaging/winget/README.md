@@ -28,7 +28,7 @@ Always compute `microsoft/winget-pkgs` manifest digests from the **published Git
 
 ```powershell
 # 1. Download SHA256SUMS.txt from the published GitHub Release (replace v2.11.0)
-gh release download v2.11.0 --repo ookla-ariel-ride/harness-mgr --pattern SHA256SUMS.txt --output dist\SHA256SUMS.txt --clobber
+gh release download v2.11.0 --repo littledog-inds/harness-mgr --pattern SHA256SUMS.txt --output dist\SHA256SUMS.txt --clobber
 
 # 2. Render zero-placeholder WinGet manifests from the published release checksums
 node scripts/update-winget-manifests.mjs --version 2.11.0 --checksums dist\SHA256SUMS.txt --out-dir dist\winget-manifests

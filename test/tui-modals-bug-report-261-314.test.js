@@ -829,7 +829,7 @@ test('#314 interactive TUI: inline [E] Edit description via key & mouse click, p
       }),
       submitBugReportViaGh: async (draft) => {
         ghSubmits.push({ title: draft.title, body: draft.body });
-        return { ok: true, issueUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/999' };
+        return { ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/999' };
       },
     },
   });

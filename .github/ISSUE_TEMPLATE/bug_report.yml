@@ -9,7 +9,7 @@ body:
       value: |
         Thanks for reporting a bug in **Harness Manager (`hm`)**!
         - Please **never paste API keys, tokens, or auth files** (`auth.json`, `oauth_creds.json`, etc.).
-        - For security vulnerabilities, please report privately via [GitHub Security Advisories](https://github.com/ookla-ariel-ride/harness-mgr/security/advisories/new) instead of opening a public issue.
+        - For security vulnerabilities, please report privately via [GitHub Security Advisories](https://github.com/littledog-inds/harness-mgr/security/advisories/new) instead of opening a public issue.
 
   - type: input
     id: hm-version

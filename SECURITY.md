@@ -15,7 +15,7 @@ Please do **not** report security vulnerabilities through public GitHub issues, 
 
 Instead, report vulnerabilities privately through GitHub Security Advisories:
 
-- https://github.com/ookla-ariel-ride/harness-mgr/security/advisories/new
+- https://github.com/littledog-inds/harness-mgr/security/advisories/new
 
 Include as much of the following as practical so we can reproduce and assess the issue quickly:
 

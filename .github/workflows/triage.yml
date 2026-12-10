@@ -16,7 +16,6 @@ concurrency:
 
 jobs:
   triage:
-    uses: ookla-ariel-ride/.github/.github/workflows/triage-reusable.yml@f5d36267fe7182c7619ba7cee9de8fa4acc8346b # main
+    uses: littledog-inds/.github/.github/workflows/triage-reusable.yml@8ccd15c40dd56a16abf301f12a89e89efada206e # main
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || '') }}
-      event_action: ${{ github.event.action || '' }}

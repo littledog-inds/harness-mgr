@@ -70,7 +70,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$Script:RepoSlug = 'ookla-ariel-ride/harness-mgr'
+$Script:RepoSlug = 'littledog-inds/harness-mgr'
 $Script:RepoUrl = "https://github.com/$($Script:RepoSlug).git"
 $Script:LatestReleaseApiUrl = "https://api.github.com/repos/$($Script:RepoSlug)/releases/latest"
 $Script:ArchiveUrlTemplate = "https://github.com/$($Script:RepoSlug)/archive/refs/tags/{0}.zip"
@@ -1110,7 +1110,7 @@ function Test-HarnessManagerRemoteUrl {
     return $false
   }
   $trimmed = $RemoteUrl.Trim()
-  return ($trimmed -imatch '^(https://github\.com/ookla-ariel-ride/harness-(mgr|manager)(\.git)?/?|git@github\.com:ookla-ariel-ride/harness-(mgr|manager)(\.git)?|ssh://git@github\.com/ookla-ariel-ride/harness-(mgr|manager)(\.git)?)$')
+  return ($trimmed -imatch '^(https://github\.com/(littledog-inds|ookla-ariel-ride)/harness-(mgr|manager)(\.git)?/?|git@github\.com:(littledog-inds|ookla-ariel-ride)/harness-(mgr|manager)(\.git)?|ssh://git@github\.com/(littledog-inds|ookla-ariel-ride)/harness-(mgr|manager)(\.git)?)$')
 }
 
 function Inspect-ArchiveInstallDirectory {

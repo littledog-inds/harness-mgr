@@ -196,10 +196,10 @@ function readPackageMetadata(installDir) {
 }
 
 const GITHUB_TARBALL_PROVENANCE_RES = [
-  /^https:\/\/(?:codeload\.)?github\.com\/ookla-ariel-ride\/harness-(?:mgr|manager)(?:\/|\.git|$)/i,
-  /^github:ookla-ariel-ride\/harness-(?:mgr|manager)(?:[#/?]|$)/i,
-  /^git\+https:\/\/github\.com\/ookla-ariel-ride\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
-  /^git\+ssh:\/\/git@github\.com[:/]ookla-ariel-ride\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
+  /^https:\/\/(?:codeload\.)?github\.com\/(?:littledog-inds|ookla-ariel-ride)\/harness-(?:mgr|manager)(?:\/|\.git|$)/i,
+  /^github:(?:littledog-inds|ookla-ariel-ride)\/harness-(?:mgr|manager)(?:[#/?]|$)/i,
+  /^git\+https:\/\/github\.com\/(?:littledog-inds|ookla-ariel-ride)\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
+  /^git\+ssh:\/\/git@github\.com[:/](?:littledog-inds|ookla-ariel-ride)\/harness-(?:mgr|manager)(?:\.git)?(?:#|$)/i,
 ];
 
 function isGithubTarballProvenance(pkgMeta) {

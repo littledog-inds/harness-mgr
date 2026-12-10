@@ -12,7 +12,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-export const DEFAULT_REPO_SLUG = 'ookla-ariel-ride/harness-mgr';
+export const DEFAULT_REPO_SLUG = 'littledog-inds/harness-mgr';
 export const FORMULA_DESC = 'TUI and CLI to diagnose, update, and manage AI coding tools';
 export const SHA256_RE = /^[0-9a-f]{64}$/i;
 

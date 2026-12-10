@@ -513,7 +513,7 @@ test('#374: planBugFilings deduplicates against open GitHub issues, honors bugRe
     {
       number: 401,
       title: 'bug(e2e): Silent update failure: hm update codex exited 0 but version stayed at v1.0.0',
-      url: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/401',
+      url: 'https://github.com/littledog-inds/harness-mgr/issues/401',
       labels: [{ name: 'type: bug' }],
     },
   ];

@@ -881,8 +881,10 @@ function readLegacyCacheFile(canonicalUrl, cacheDir) {
   }
 }
 
-const LEGACY_DEFAULT_REGISTRY_URL =
-  'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/catalog/registry.json';
+const LEGACY_DEFAULT_REGISTRY_URLS = [
+  'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/catalog/registry.json',
+  'https://raw.githubusercontent.com/ookla-ariel-ride/harness-manager/main/catalog/registry.json',
+];
 
 export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const canonical = safeHttpsUrl(url);
@@ -893,16 +895,23 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const legacyFlat = readLegacyCacheFile(canonical, cacheDir);
   if (legacyFlat) return legacyFlat;
 
-  // Backward compatibility: re-key cached default registry from former harness-manager repo URL
-  // so offline users retain their Discover cache immediately after upgrading to harness-mgr.
+  // Backward compatibility: re-key cached default registry from previous repo owner/name URLs
+  // so offline users retain their Discover cache immediately after upgrading across transfers/renames.
   const defaultCanonical = safeHttpsUrl(DEFAULT_REGISTRY_URL);
-  const legacyDefaultCanonical = safeHttpsUrl(LEGACY_DEFAULT_REGISTRY_URL);
-  if (defaultCanonical && legacyDefaultCanonical && canonical === defaultCanonical) {
+  if (defaultCanonical && canonical === defaultCanonical) {
+    const findLegacyHit = () => {
+      for (const legacyUrl of LEGACY_DEFAULT_REGISTRY_URLS) {
+        const legacyCanonical = safeHttpsUrl(legacyUrl);
+        if (!legacyCanonical || legacyCanonical === defaultCanonical) continue;
+        const hit = readPerUrlCacheFile(legacyCanonical, cacheDir) || readLegacyCacheFile(legacyCanonical, cacheDir);
+        if (hit && hit.data) return hit;
+      }
+      return null;
+    };
+
     if (isReadOnlyCacheLookup(cacheDirOrOpts)) {
-      const prevHit =
-        readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
-        readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
-      if (prevHit && prevHit.data) {
+      const prevHit = findLegacyHit();
+      if (prevHit) {
         return {
           ...prevHit,
           url: canonical,
@@ -913,10 +922,8 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
 
     // Avoid creating coordination directories or taking a write lock on a plain cache miss
     // when no legacy default-registry cache file actually exists to migrate.
-    const quickLegacyHit =
-      readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
-      readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
-    if (!quickLegacyHit || !quickLegacyHit.data) return null;
+    const quickLegacyHit = findLegacyHit();
+    if (!quickLegacyHit) return null;
 
     // Hold the per-cache-dir wipe lock across the legacy read AND replacement write so a
     // concurrent cache wipe or purge cannot race between them and get repopulated.
@@ -929,10 +936,8 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
         const freshCanonical =
           readPerUrlCacheFile(canonical, cacheDir) || readLegacyCacheFile(canonical, cacheDir);
         if (freshCanonical) return freshCanonical;
-        const prevHit =
-          readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
-          readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
-        if (!prevHit || !prevHit.data) return null;
+        const prevHit = findLegacyHit();
+        if (!prevHit) return null;
         try {
           writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
         } catch {
@@ -948,10 +953,8 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
     if (lockAcquired) return migrated;
 
     // If the lock was busy/unavailable, fall back to a read-only lookup without writing.
-    const prevReadOnly =
-      readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
-      readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
-    if (prevReadOnly && prevReadOnly.data) {
+    const prevReadOnly = findLegacyHit();
+    if (prevReadOnly) {
       return {
         ...prevReadOnly,
         url: canonical,

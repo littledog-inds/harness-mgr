@@ -5,11 +5,11 @@ PackageVersion: 2.11.0
 PackageLocale: en-US
 Publisher: ookla-ariel-ride
 PublisherUrl: https://github.com/ookla-ariel-ride
-PublisherSupportUrl: https://github.com/ookla-ariel-ride/harness-mgr/issues
+PublisherSupportUrl: https://github.com/littledog-inds/harness-mgr/issues
 PackageName: Harness Manager
-PackageUrl: https://github.com/ookla-ariel-ride/harness-mgr
+PackageUrl: https://github.com/littledog-inds/harness-mgr
 License: MIT
-LicenseUrl: https://github.com/ookla-ariel-ride/harness-mgr/blob/main/LICENSE
+LicenseUrl: https://github.com/littledog-inds/harness-mgr/blob/main/LICENSE
 Copyright: Copyright (c) 2026 harness-mgr contributors
 ShortDescription: Take control of your AI coding setup. Discover, install, inspect, update, fix, and back up coding agents, configs, MCPs, skills, hooks, and LSPs from one TUI/CLI.
 Description: |-
@@ -30,9 +30,9 @@ Tags:
   - codex
   - opencode
   - nodejs
-ReleaseNotesUrl: https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.11.0
+ReleaseNotesUrl: https://github.com/littledog-inds/harness-mgr/releases/tag/v2.11.0
 Documentations:
   - DocumentLabel: README
-    DocumentUrl: https://github.com/ookla-ariel-ride/harness-mgr#readme
+    DocumentUrl: https://github.com/littledog-inds/harness-mgr#readme
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

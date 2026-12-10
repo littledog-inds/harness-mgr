@@ -434,20 +434,20 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.11.0...HEAD
-[2.11.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.10.0...v2.11.0
-[2.10.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.1...v2.10.0
-[2.9.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...v2.9.1
-[2.9.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...v2.9.0
-[2.8.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...v2.8.1
-[2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0
-[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
-[2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
-[2.6.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.5.0...v2.6.0
-[2.5.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.4.0...v2.5.0
-[2.4.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.3.0...v2.4.0
-[2.3.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.2.0...v2.3.0
-[2.2.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.1.0...v2.2.0
-[2.1.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.0.0...v2.1.0
-[2.0.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v1.0.0...v2.0.0
-[1.0.0]: https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v1.0.0
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...HEAD
+[2.11.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.10.0...v2.11.0
+[2.10.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.9.1...v2.10.0
+[2.9.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.9.0...v2.9.1
+[2.9.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.8.1...v2.9.0
+[2.8.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.8.0...v2.8.1
+[2.8.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...v2.8.0
+[2.7.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0
+[2.6.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.0...v2.6.1
+[2.6.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/littledog-inds/harness-mgr/compare/v1.0.0...v2.0.0
+[1.0.0]: https://github.com/littledog-inds/harness-mgr/releases/tag/v1.0.0

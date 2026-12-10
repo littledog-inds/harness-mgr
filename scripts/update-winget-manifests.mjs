@@ -16,7 +16,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 export const PACKAGE_IDENTIFIER = 'OoklaArielRide.HarnessManager';
 export const MANIFEST_VERSION = '1.6.0';
-export const DEFAULT_REPO_SLUG = 'ookla-ariel-ride/harness-mgr';
+export const DEFAULT_REPO_SLUG = 'littledog-inds/harness-mgr';
 export const SHA256_PLACEHOLDER = '<SHA256_PLACEHOLDER>';
 export const SHA256_RE = /^[0-9a-f]{64}$/i;
 

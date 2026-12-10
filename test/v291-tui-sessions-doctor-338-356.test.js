@@ -720,7 +720,7 @@ test('#356 interactive TUI: batched char+Enter commits bug-report description wh
         checkGhCliAvailability: async () => ({ available: true, authenticated: true, ghCmd: 'gh' }),
         submitBugReportViaGh: async (draft) => {
           ghSubmits.push(draft);
-          return { ok: true, issueUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/999' };
+          return { ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/999' };
         },
         openBugReportInBrowser: async (draft) => {
           openedUrls.push(draft);

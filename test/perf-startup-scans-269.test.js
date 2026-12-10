@@ -259,8 +259,8 @@ test('#269 AC1: resolveIconMode skips detectNerdFont() for explicit ascii/nerd/u
 
 test('#269 AC1: extracted app-version/runtime-lifecycle modules and lazy TUI backend imports', () => {
   assert.match(getAppVersion(), /^\d+\.\d+\.\d+/);
-  assert.equal(HM_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
-  assert.match(HM_RELEASES_URL, /^https:\/\/github\.com\/ookla-ariel-ride\/harness-mgr\/releases/);
+  assert.equal(HM_GITHUB_REPO, 'littledog-inds/harness-mgr');
+  assert.match(HM_RELEASES_URL, /^https:\/\/github\.com\/littledog-inds\/harness-mgr\/releases/);
   assert.equal(isDumbTerminal({ TERM: 'dumb' }), true);
   assert.equal(isDumbTerminal({ TERM: 'xterm-256color' }), false);
   assert.ok(DUMB_TERMINAL_FALLBACK_HINT.includes('TERM=dumb'));

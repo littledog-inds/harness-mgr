@@ -346,7 +346,7 @@ test('#336 interactive TUI: Ctrl+B, !, Notices [B], Text/Diff [B], Action Menu, 
       checkGhCliAvailability: async () => ({ available: true, authenticated: true, ghCmd: '/usr/bin/gh', reason: null }),
       submitBugReportViaGh: async (draft) => {
         ghSubmits.push(draft);
-        return { ok: true, issueUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/999' };
+        return { ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/999' };
       },
     },
   });

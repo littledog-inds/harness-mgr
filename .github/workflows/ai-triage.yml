@@ -20,15 +20,15 @@ jobs:
     if: >-
       (github.event_name == 'issues' &&
        github.event.issue.pull_request == null &&
-       github.event.issue.author_association == 'OWNER') ||
+       (github.event.issue.author_association == 'OWNER' || github.event.issue.author_association == 'MEMBER')) ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request == null &&
-       github.event.comment.author_association == 'OWNER' &&
+       (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER') &&
        (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))
-    uses: ookla-ariel-ride/.github/.github/workflows/ai-triage-reusable.yml@057b57171704336ea3635a76645853652e5fdbaa # main
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@8ccd15c40dd56a16abf301f12a89e89efada206e # main
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
-      helper_ref: '057b57171704336ea3635a76645853652e5fdbaa'
+      helper_ref: '8ccd15c40dd56a16abf301f12a89e89efada206e'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issue_comment' && 'command' || 'opened' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}

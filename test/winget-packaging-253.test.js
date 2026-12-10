@@ -664,7 +664,7 @@ test('#253: renderWingetManifests produces valid synchronized manifests with ARM
   assert.equal(extractTopLevelYamlScalar(rendered.localeYaml, 'ManifestType').value, 'defaultLocale');
   assert.equal(
     extractTopLevelYamlScalar(rendered.localeYaml, 'ReleaseNotesUrl').value,
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.10.0'
+    'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.10.0'
   );
   assert.equal(extractTopLevelYamlScalar(rendered.installerYaml, 'ManifestType').value, 'installer');
   assert.equal(extractTopLevelYamlScalar(rendered.installerYaml, 'ReleaseDate').value, '2026-12-10');
@@ -764,12 +764,12 @@ test('#253: renderWingetManifests produces valid synchronized manifests with ARM
   }
 
   for (const badUrl of [
-    'http://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
-    'https://evil.example/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
-    'https://user:pass@github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip?raw=1',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.0/harness-mgr-v2.9.0-win-x64.zip',
-    'https://github.com/ookla-ariel-ride/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-arm64.zip',
+    'http://github.com/littledog-inds/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
+    'https://evil.example/littledog-inds/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
+    'https://user:pass@github.com/littledog-inds/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-x64.zip?raw=1',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.9.0/harness-mgr-v2.9.0-win-x64.zip',
+    'https://github.com/littledog-inds/harness-mgr/releases/download/v2.9.1/harness-mgr-v2.9.1-win-arm64.zip',
   ]) {
     assert.throws(
       () =>

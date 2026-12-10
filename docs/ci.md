@@ -109,7 +109,7 @@ Known gap: `refresh-registry.yml` still expects the six per-matrix check names b
 - `main` adds Node 20 on macOS and Windows, and Node 24 and 26 LTS on ubuntu, macOS, and Windows (`test-node-lts`).
 - The release job publishes with Node 24, because npm Trusted Publishing needs npm 11.5.1 or newer.
 
-harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/ookla-ariel-ride/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
+harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
 
 ## Release pipeline
 
@@ -137,7 +137,7 @@ npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` 
 
 ### Windows coverage fails with "Unexpected end of JSON input"
 
-Node can truncate a V8 coverage JSON file on Windows. `scripts/check-coverage.mjs` retries once, only on Windows, and only when the test summary shows no failed or cancelled tests ([#431](https://github.com/ookla-ariel-ride/harness-mgr/issues/431)). If the retry also fails, rerun the job.
+Node can truncate a V8 coverage JSON file on Windows. `scripts/check-coverage.mjs` retries once, only on Windows, and only when the test summary shows no failed or cancelled tests ([#431](https://github.com/littledog-inds/harness-mgr/issues/431)). If the retry also fails, rerun the job.
 
 ### The PTY SIGWINCH smoke test fails
 

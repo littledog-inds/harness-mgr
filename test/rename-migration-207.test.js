@@ -484,13 +484,13 @@ test('#207: backup allowed roots include getLegacyConfigDir() when present and d
   });
 });
 
-test('#207: self-update and repo constants align on ookla-ariel-ride/harness-mgr with legacy marker & provenance compat', () => {
-  assert.equal(SHARED_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
-  assert.equal(SELF_UPDATE_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
-  assert.equal(BUG_REPORT_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
-  assert.equal(HM_RELEASES_URL, 'https://github.com/ookla-ariel-ride/harness-mgr/releases/latest');
-  assert.equal(DEFAULT_REGISTRY_URL, 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/catalog/registry.json');
-  assert.equal(GITHUB_ISSUES_NEW_URL, 'https://github.com/ookla-ariel-ride/harness-mgr/issues/new');
+test('#207: self-update and repo constants align on littledog-inds/harness-mgr with legacy marker & provenance compat', () => {
+  assert.equal(SHARED_GITHUB_REPO, 'littledog-inds/harness-mgr');
+  assert.equal(SELF_UPDATE_GITHUB_REPO, 'littledog-inds/harness-mgr');
+  assert.equal(BUG_REPORT_GITHUB_REPO, 'littledog-inds/harness-mgr');
+  assert.equal(HM_RELEASES_URL, 'https://github.com/littledog-inds/harness-mgr/releases/latest');
+  assert.equal(DEFAULT_REGISTRY_URL, 'https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/catalog/registry.json');
+  assert.equal(GITHUB_ISSUES_NEW_URL, 'https://github.com/littledog-inds/harness-mgr/issues/new');
 
   withTempDir('hm-207-self-update-', (root) => {
     // New marker: harness-mgr-installer
@@ -518,7 +518,7 @@ test('#207: self-update and repo constants align on ookla-ariel-ride/harness-mgr
       JSON.stringify({
         name: 'harness-mgr',
         version: '2.7.0',
-        _resolved: 'https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.7.0.tar.gz',
+        _resolved: 'https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.7.0.tar.gz',
       })
     );
     assert.deepEqual(
@@ -546,9 +546,9 @@ test('#207: self-update and repo constants align on ookla-ariel-ride/harness-mgr
 test('#207: package.json, WinGet manifests, and installers use harness-mgr with legacy upgrade compatibility', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'harness-mgr');
-  assert.equal(pkg.repository?.url, 'git+https://github.com/ookla-ariel-ride/harness-mgr.git');
-  assert.equal(pkg.homepage, 'https://github.com/ookla-ariel-ride/harness-mgr#readme');
-  assert.equal(pkg.bugs?.url, 'https://github.com/ookla-ariel-ride/harness-mgr/issues');
+  assert.equal(pkg.repository?.url, 'git+https://github.com/littledog-inds/harness-mgr.git');
+  assert.equal(pkg.homepage, 'https://github.com/littledog-inds/harness-mgr#readme');
+  assert.equal(pkg.bugs?.url, 'https://github.com/littledog-inds/harness-mgr/issues');
 
   const wingetInstaller = fs.readFileSync(
     path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'OoklaArielRide.HarnessManager.installer.yaml'),
@@ -562,7 +562,7 @@ test('#207: package.json, WinGet manifests, and installers use harness-mgr with 
   assert.ok(installerUrls.length >= 2, 'Expected win-x64 and win-arm64 InstallerUrl entries');
   for (const u of installerUrls) {
     assert.equal(u.origin, 'https://github.com');
-    assert.ok(u.pathname.startsWith('/ookla-ariel-ride/harness-mgr/releases/download/'));
+    assert.ok(u.pathname.startsWith('/littledog-inds/harness-mgr/releases/download/'));
     assert.ok(path.posix.basename(u.pathname).startsWith('harness-mgr-v'));
   }
   assert.ok(!wingetInstaller.includes('harness-manager'));
@@ -570,20 +570,20 @@ test('#207: package.json, WinGet manifests, and installers use harness-mgr with 
   assert.ok(localePackageUrlMatch, 'Expected PackageUrl in WinGet locale manifest');
   const localeUrl = new URL(localePackageUrlMatch[1]);
   assert.equal(localeUrl.origin, 'https://github.com');
-  assert.equal(localeUrl.pathname, '/ookla-ariel-ride/harness-mgr');
+  assert.equal(localeUrl.pathname, '/littledog-inds/harness-mgr');
   assert.ok(!wingetLocale.includes('ookla-ariel-ride/harness-manager'));
 
   const shSrc = fs.readFileSync(INSTALL_SH, 'utf8');
   const ps1Src = fs.readFileSync(INSTALL_PS1, 'utf8');
 
-  assert.ok(shSrc.includes('readonly REPO_SLUG="ookla-ariel-ride/harness-mgr"'));
+  assert.ok(shSrc.includes('readonly REPO_SLUG="littledog-inds/harness-mgr"'));
   assert.ok(shSrc.includes('harness-mgr/app'));
   assert.ok(shSrc.includes('harness-mgr-installer'));
   assert.ok(shSrc.includes('harness-manager-installer'));
   assert.ok(shSrc.includes('harness-mgr-shim'));
   assert.ok(shSrc.includes('harness-manager-shim'));
 
-  assert.ok(ps1Src.includes("$Script:RepoSlug = 'ookla-ariel-ride/harness-mgr'"));
+  assert.ok(ps1Src.includes("$Script:RepoSlug = 'littledog-inds/harness-mgr'"));
   assert.ok(ps1Src.includes('harness-mgr\\app'));
   assert.ok(ps1Src.includes("'harness-mgr-installer'"));
   assert.ok(ps1Src.includes("'harness-manager-installer'"));
@@ -617,6 +617,9 @@ $root = '${root.replace(/'/g, "''")}'
 
 # 1. Repo URL checks accept both harness-mgr and legacy harness-manager
 foreach ($u in @(
+  'https://github.com/littledog-inds/harness-mgr',
+  'https://github.com/littledog-inds/harness-mgr.git',
+  'git@github.com:littledog-inds/harness-mgr.git',
   'https://github.com/ookla-ariel-ride/harness-mgr',
   'https://github.com/ookla-ariel-ride/harness-mgr.git',
   'git@github.com:ookla-ariel-ride/harness-mgr.git',
@@ -737,6 +740,9 @@ NODE_OK=1
 
 # 1. Repo URLs
 for u in \
+  "https://github.com/littledog-inds/harness-mgr" \
+  "https://github.com/littledog-inds/harness-mgr.git" \
+  "git@github.com:littledog-inds/harness-mgr.git" \
   "https://github.com/ookla-ariel-ride/harness-mgr" \
   "https://github.com/ookla-ariel-ride/harness-mgr.git" \
   "git@github.com:ookla-ariel-ride/harness-mgr.git" \
