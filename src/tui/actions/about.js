@@ -1,6 +1,6 @@
 // TUI action controller: About modal (#482)
 
-import { buildAboutInfo, describeUpdateStatus, formatAboutClipboardText } from '../about.js';
+import { buildAboutInfo, describeUpdateStatus, describeWslStatus, formatAboutClipboardText } from '../about.js';
 import { mergeSelfUpdate } from '../state.js';
 
 /**
@@ -25,6 +25,8 @@ export function createAboutActions(ctx) {
       installMode: state.selfUpdate?.installMode,
       iconMode: state.iconInfo?.mode,
     });
+    // The WSL list streams in after startup; read it live so the modal never disagrees with the header chip.
+    Object.defineProperty(info, 'wsl', { enumerable: true, get: () => describeWslStatus(state.wslInfo) });
     state.aboutModal = { info, scroll: 0, checking };
     if (!state.selfUpdate?.installMode) {
       // self-update.js stays off the startup import path

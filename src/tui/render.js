@@ -947,7 +947,16 @@ export function renderFrame(state, cols, rows, hitMap = null) {
     const rcColor = rc.isLan ? theme.warn : theme.accent2;
     chipSpecs.push({ id: 'remote', str: theme.chip(rcLabel, rcColor) });
   }
-  const rightChips = chipSpecs.map((ch) => ch.str).join(' ') + ' ';
+  // Too narrow: drop whole chips, least important first, so `truncateVisible` never clips REMOTE (#511).
+  const joinChips = () => chipSpecs.map((ch) => ch.str).join(' ') + ' ';
+  let rightChips = joinChips();
+  for (const id of ['ram', 'platform', 'wsl', 'installed', 'doctor', 'updates']) {
+    if (visibleLength(brand) + 1 + visibleLength(rightChips) <= W) break;
+    const at = chipSpecs.findIndex((ch) => ch.id === id);
+    if (at < 0) continue;
+    chipSpecs.splice(at, 1);
+    rightChips = joinChips();
+  }
   const gap1 = Math.max(1, W - visibleLength(brand) - visibleLength(rightChips));
   lines.push(truncateVisible(brand + ' '.repeat(gap1) + rightChips, W));
 
