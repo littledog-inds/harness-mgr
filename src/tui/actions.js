@@ -84,6 +84,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     openNoticesModal: actions.openNoticesModal,
     openBackupsModal: actions.openBackupsModal,
     createManualBackupAction: actions.createManualBackupAction,
+    toggleBackupPinAction: actions.toggleBackupPinAction,
     openBackupSnapshotFiles: actions.openBackupSnapshotFiles,
     openBackupFileDiff: actions.openBackupFileDiff,
     confirmRestoreBackup: actions.confirmRestoreBackup,

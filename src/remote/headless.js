@@ -56,6 +56,8 @@ export async function runHeadlessRemoteTui(opts = {}) {
     stderr: tty.stderr,
     env,
     skipInitialRefresh: Boolean(opts.skipInitialRefresh),
+    // A real session on virtual streams: periodic backups run unless the caller injects services.
+    autoBackup: !opts.services,
     iconOverride: opts.iconOverride || null,
     themeOverride: opts.themeOverride || null,
     viewModeOverride: opts.viewModeOverride || null,

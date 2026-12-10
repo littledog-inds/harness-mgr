@@ -910,6 +910,36 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: 'Allow opening pre-filled GitHub issues or submitting via gh CLI from the bug report preview.',
     },
     {
+      key: 'autoBackupEnabled',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Automatic Backups',
+      value: cfg.autoBackupEnabled !== false,
+      displayValue: cfg.autoBackupEnabled !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.autoBackupEnabled,
+      resetPatch: { autoBackupEnabled: DEFAULT_CONFIG.autoBackupEnabled },
+      modified: (cfg.autoBackupEnabled !== false) !== DEFAULT_CONFIG.autoBackupEnabled,
+      keywords: ['auto', 'backup', 'snapshot', 'restore', 'safety'],
+      hint: 'Snapshot changed configs in the background. Restore is always manual.',
+    },
+    {
+      key: 'autoBackupIntervalHours',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'enum',
+      options: [1, 6, 12, 24, 48, 168],
+      label: 'Automatic Backup Interval',
+      value: cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours,
+      displayValue: `${cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours}h`,
+      defaultValue: DEFAULT_CONFIG.autoBackupIntervalHours,
+      resetPatch: { autoBackupIntervalHours: DEFAULT_CONFIG.autoBackupIntervalHours },
+      modified:
+        (cfg.autoBackupIntervalHours ?? DEFAULT_CONFIG.autoBackupIntervalHours) !== DEFAULT_CONFIG.autoBackupIntervalHours,
+      keywords: ['auto', 'backup', 'interval', 'hours', 'cooldown', 'frequency'],
+      hint: 'Minimum hours between automatic snapshots.',
+    },
+    {
       key: 'activityLogEnabled',
       categoryId: 'advanced',
       section: 'Catalog & Advanced',
@@ -2084,13 +2114,14 @@ function cycleEnumValue(options, currentValue, delta) {
   // If a numeric config has a custom value outside the preset steps, snap smoothly
   if (typeof currentValue === 'number' && options.every((v) => v === null || typeof v === 'number')) {
     const positive = options.filter((v) => typeof v === 'number' && v > 0).sort((a, b) => a - b);
-    const sentinel = options.includes(null) ? null : 0;
+    // "Off the end" is the list's own sentinel (null or 0); lists without one wrap around.
+    const sentinel = options.includes(null) ? null : options.includes(0) ? 0 : undefined;
     if (delta > 0) {
       const next = positive.find((v) => v > currentValue);
-      return next !== undefined ? next : sentinel;
+      return next !== undefined ? next : sentinel !== undefined ? sentinel : positive[0];
     }
     const prev = [...positive].reverse().find((v) => v < currentValue);
-    return prev !== undefined ? prev : sentinel;
+    return prev !== undefined ? prev : sentinel !== undefined ? sentinel : positive[positive.length - 1];
   }
   return options[0];
 }

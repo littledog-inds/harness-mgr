@@ -1354,7 +1354,8 @@ test('#199 review fixes (H7, H10, M17, M23): CLI --dry-run guard, scoped restore
     // M17: `hm config purge --yes` under a separate HM_CONFIG_DIR reports backupStoreDir & backupConfigDir cleanly
     const customHmDir = path.join(sb.root, 'alt-cfg', 'harness-mgr');
     writeFileEnsure(path.join(customHmDir, 'config.json'), '{"theme":"dracula"}\n', 'utf8');
-    const purgeJsonRes = runHmCli(['config', 'purge', '--yes', '--json'], sb, { HM_CONFIG_DIR: customHmDir });
+    // #259: the canonical config.json is binary here, so it cannot be backed up and needs --force.
+    const purgeJsonRes = runHmCli(['config', 'purge', '--yes', '--force', '--json'], sb, { HM_CONFIG_DIR: customHmDir });
     assert.equal(purgeJsonRes.status, 0, purgeJsonRes.stderr);
     const purgePayload = JSON.parse(purgeJsonRes.stdout);
     assert.equal(purgePayload.ok, true);
@@ -1671,7 +1672,9 @@ test('#199 round-2 cli (H3, H5, M9, M12): empty target exit 2, symlinked config 
       const extTarget = writeFileEnsure(path.join(sb.outsideDir, 'ext-cfg.json'), '{"theme":"ext"}\n', 'utf8');
       fs.unlinkSync(cfg);
       fs.symlinkSync(extTarget, cfg, 'file');
-      const resetExt = runHmCli(['config', 'reset', '--yes', '--json'], sb);
+      // #259: no backup possible, so the destructive reset is blocked unless forced.
+      assert.equal(runHmCli(['config', 'reset', '--yes', '--json'], sb).status, 1);
+      const resetExt = runHmCli(['config', 'reset', '--yes', '--force', '--json'], sb);
       assert.equal(resetExt.status, 0, resetExt.stderr);
       const resetExtParsed = JSON.parse(resetExt.stdout);
       assert.equal(resetExtParsed.backupId, undefined, 'Outside-root symlink target must not claim a backupId');
@@ -2217,6 +2220,69 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
       else process.env.USERPROFILE = origUserProfile;
     }
   } finally {
+    sb.cleanup();
+  }
+});
+
+test('#259 tui: p pins, Preferences takes a session backup, and the periodic check repeats', async () => {
+  const sb = createSandbox();
+  const { stdin, stdout } = createFakeTtyStreams(110, 30);
+  let app = null;
+  try {
+    const cfgPath = writeFileEnsure(path.join(sb.configDir, 'config.json'), '{"theme":"nord"}\n', 'utf8');
+    assert.equal(createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets: [cfgPath] }).ok, true);
+    const pins = [];
+    const sessions = [];
+    let autoRuns = 0;
+    app = await runTui({
+      stdin,
+      stdout,
+      env: sb.env,
+      escapeCodeTimeout: 5,
+      exitFn: () => {},
+      skipInitialRefresh: true,
+      autoBackupDelayMs: 5,
+      autoBackupRecheckMs: 10,
+      initialState: {
+        harnesses: [],
+        utilities: [],
+        artifacts: [],
+        ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] },
+        welcomeModal: null,
+      },
+      services: createStubTuiServices(sb, {
+        setBackupSnapshotPinned: (id, pinned) => (pins.push(pinned), { ok: true, id, pinned }),
+        snapshotSettingsSession: (session) => (sessions.push(session), null),
+        runAutoBackup: async () => ((autoRuns += 1), { status: 'cooldown' }),
+      }),
+    });
+    const waitTick = () => new Promise((r) => setTimeout(r, 30));
+    stdin.write(':');
+    await waitTick();
+    stdin.write('backups');
+    await waitTick();
+    stdin.write('\r');
+    await waitTick();
+    await waitTick();
+    assert.ok(app.state.backupModal);
+    stdin.write('p');
+    await waitTick();
+    assert.deepEqual(pins, [true]);
+    stdin.write('q');
+    await waitTick();
+    stdin.write(',');
+    await waitTick();
+    assert.ok(app.state.settingsModal, 'Preferences should open');
+    for (let i = 0; i < 4 && sessions.length === 0; i++) {
+      stdin.write(' ');
+      await waitTick();
+      stdin.write('\x1b[B');
+      await waitTick();
+    }
+    assert.ok(sessions.length > 0, 'a Preferences edit should request the session backup');
+    assert.ok(autoRuns >= 2, `periodic check ran ${autoRuns} time(s)`);
+  } finally {
+    app?.exit?.(0);
     sb.cleanup();
   }
 });

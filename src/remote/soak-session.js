@@ -123,6 +123,9 @@ export async function startIsolatedSession({ cols, rows, signal }) {
         XDG_DATA_HOME: dir('home'),
         HM_CONFIG_DIR: dir('config'),
         HM_CACHE_DIR: dir('cache'),
+        // The session takes automatic backups: keep them, and what they read, inside the root.
+        HM_BACKUP_DIR: dir('backups'),
+        CODEX_HOME: dir('home/.codex'),
         // The caller's token or first-run dialog must not reach the isolated session.
         HM_REMOTE_TOKEN: '',
         HM_NO_WELCOME: '1',

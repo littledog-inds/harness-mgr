@@ -61,13 +61,16 @@ export function createBackupActions(ctx) {
     state.detailPopup = null;
     const reqId = ++backupListReqId;
     if (typeof listBackupSnapshots !== 'function') {
-      state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0 });
+      state.backupModal = createBackupModalState({ snapshots: [], totalBlobBytes: 0, autoBackupEnabled: state.config?.autoBackupEnabled, autoBackupScope: services.currentBackupScope?.() });
       render();
       return;
     }
     const maybeRes = listBackupSnapshots();
     if (maybeRes && typeof maybeRes.then === 'function') {
-      const bm = createBackupModalState({ snapshots: [], totalBlobBytes: 0, loading: true });
+      const bm = createBackupModalState({
+        loading: true,
+        autoBackupEnabled: state.config?.autoBackupEnabled, autoBackupScope: services.currentBackupScope?.(),
+      });
       state.backupModal = bm;
       render();
       maybeRes
@@ -92,6 +95,7 @@ export function createBackupActions(ctx) {
       return;
     }
     state.backupModal = createBackupModalState({
+      autoBackupEnabled: state.config?.autoBackupEnabled, autoBackupScope: services.currentBackupScope?.(),
       snapshots: maybeRes?.snapshots || [],
       totalBlobBytes: maybeRes?.totalBlobBytes || 0,
       storeError: maybeRes?.ok === false ? (maybeRes.error || 'Unable to read backup store') : null,
@@ -118,6 +122,23 @@ export function createBackupActions(ctx) {
       bm.loading = false;
       bm.storeError = err?.message || String(err);
     }
+  }
+
+  async function toggleBackupPinAction(bm) {
+    const snap = bm?.snapshots?.[bm.selectedSnap || 0];
+    if (!snap?.id || typeof services.setBackupSnapshotPinned !== 'function') return;
+    let res;
+    try {
+      res = await services.setBackupSnapshotPinned(snap.id, !snap.pinned);
+    } catch (err) {
+      res = { ok: false, error: err?.message || String(err) };
+    }
+    // A closed window must not invalidate the list request of the one opened since.
+    if (runtime.exited || state.backupModal !== bm) return;
+    if (res?.ok) setNotice('ok', `${res.pinned ? 'Pinned' : 'Unpinned'} backup ${snap.id}`);
+    else setNotice('warn', `Could not change pin: ${res?.error || 'write error'}`);
+    await refreshBackupModalSnapshots(bm);
+    render();
   }
 
   async function createManualBackupAction(note = 'TUI checkpoint') {
@@ -460,6 +481,7 @@ export function createBackupActions(ctx) {
     openBackupsModal,
     refreshBackupModalSnapshots,
     createManualBackupAction,
+    toggleBackupPinAction,
     applyBackupSnapshotFilesResult,
     openBackupSnapshotFiles,
     applyBackupFileDiffResult,

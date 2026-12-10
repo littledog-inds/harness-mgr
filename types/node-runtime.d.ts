@@ -65,6 +65,7 @@ interface BufferConstructor {
   from(value: any, encodingOrOffset?: any, length?: number): NodeBuffer;
   alloc(size: number, fill?: any, encoding?: string): NodeBuffer;
   allocUnsafe(size: number): NodeBuffer;
+  compare(a: Uint8Array, b: Uint8Array): number;
   concat(list: readonly Uint8Array[], totalLength?: number): NodeBuffer;
   isBuffer(obj: any): obj is NodeBuffer;
   byteLength(string: any, encoding?: string): number;
