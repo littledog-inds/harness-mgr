@@ -105,7 +105,7 @@ const GENERIC_USERNAMES = new Set([
   'tmp',
 ]);
 
-function getHostUserPathTokens() {
+export function getHostUserPathTokens() {
   const candidates = new Set();
   try {
     const u = os.userInfo()?.username;
@@ -404,7 +404,7 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
   };
 }
 
-function buildSandboxEnv(fixture) {
+export function buildSandboxEnv(fixture) {
   const entries = [];
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
@@ -462,7 +462,7 @@ function readEnvVar(name, envObj = process.env) {
   return '';
 }
 
-function buildChildEnv(baseEnv, overrides = []) {
+export function buildChildEnv(baseEnv, overrides = []) {
   const isWin = process.platform === 'win32';
   const map = new Map(Object.entries(baseEnv || process.env).filter(([, v]) => v !== undefined));
   for (const [k, v] of overrides) {
@@ -695,7 +695,7 @@ function normalizeFsCompare(p) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
-function assertSafeOutputDir(dirPath, { label = 'output directory', expectedParentDir = null } = {}) {
+export function assertSafeOutputDir(dirPath, { label = 'output directory', expectedParentDir = null } = {}) {
   const absDir = path.resolve(dirPath);
   let existing = null;
   try {
@@ -801,11 +801,12 @@ function writeFilePrivate(filePath, content, expectedParentDir = null) {
   }
 }
 
-async function spawnOwnedHeadlessServer({
+export async function spawnOwnedHeadlessServer({
   cols,
   rows,
   full = false,
   ascii = false,
+  skipRefresh = false,
   env,
   cwd,
   timeoutMs = 15_000,
@@ -831,6 +832,9 @@ async function spawnOwnedHeadlessServer({
   }
   if (ascii) {
     args.push('--ascii', '--no-color');
+  }
+  if (skipRefresh) {
+    args.push('--skip-refresh');
   }
 
   const cacheDir = readEnvVar('HM_CACHE_DIR', env);
@@ -1056,14 +1060,15 @@ async function terminateWslProcessIfMatched(pid, expectedStartTime, { distro = n
 
 async function cleanupWslCacheDir(wslCacheDir, { distro = null, env = process.env } = {}) {
   if (typeof wslCacheDir !== 'string' || !/^\/tmp\/hm-smoke-wsl-[0-9a-f]{16}$/.test(wslCacheDir)) {
-    return;
+    return false;
   }
   const distroArgs = distro ? ['-d', distro] : [];
-  await execAsync(resolveTrustedWslExe(), [...distroArgs, '-e', 'rm', '-rf', '--', wslCacheDir], {
+  const res = await execAsync(resolveTrustedWslExe(), [...distroArgs, '-e', 'rm', '-rf', '--', wslCacheDir], {
     cwd: REPO_ROOT,
     env,
     timeoutMs: 5000,
-  }).catch(() => {});
+  }).catch(() => null);
+  return res?.status === 0 && !res.error;
 }
 
 const WSL_LAUNCHER_PID_FILE = 'launcher.pid';
@@ -1103,7 +1108,7 @@ async function readWslLauncherPidRecord(wslCacheDir, { distro = null, env = proc
   return parseWslLauncherPidRecord(res.stdout);
 }
 
-async function spawnOwnedWslHeadlessServer({
+export async function spawnOwnedWslHeadlessServer({
   wslBinPath,
   cols,
   rows,
