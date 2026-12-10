@@ -156,3 +156,14 @@ test('#457: explicit install by ID still resolves an archived entry', () => {
   });
   assert.equal(found.target?.id, 'mcp-old');
 });
+
+for (const [label, noise] of [
+  ['CDATA containing a comment opener', '<Description><![CDATA[<!--]]></Description>'],
+  ['a comment that contains a second opener', '<!-- Prefix: <!-->'],
+]) {
+  test(`#456: ${label} does not hide the ChatGPT Application`, async () => {
+    const xml = `<Package>${noise}<Applications><Application Id="App" Executable="bin/ChatGPT.exe"/></Applications><!-- end --></Package>`;
+    const apps = await scanWindows({ files: { [MANIFEST]: xml } });
+    assert.equal(apps.get('chatgpt-desktop').installed, true);
+  });
+}

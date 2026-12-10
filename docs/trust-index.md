@@ -67,7 +67,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
 | `parseInfoPlist` | [src/desktop.js#L2130](../src/desktop.js#L2130) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
-| `launchDesktopApp` | [src/desktop.js#L2983](../src/desktop.js#L2983) | Spawns a detected desktop app detached from the terminal with shell: false. |
+| `launchDesktopApp` | [src/desktop.js#L2984](../src/desktop.js#L2984) | Spawns a detected desktop app detached from the terminal with shell: false. |
 | `readWindowsRegistryPathDirs` | [src/discover.js#L659](../src/discover.js#L659) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
 | `readWindowsUserPath` | [src/doctor-fixers.js#L1456](../src/doctor-fixers.js#L1456) | Runs PowerShell with shell: false to read the Windows user PATH. |
 | `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1478](../src/doctor-fixers.js#L1478) | Runs PowerShell with shell: false to read or write the Windows user PATH. |

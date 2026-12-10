@@ -2726,7 +2726,8 @@ function matchSharedAppx(pkg, shared, fsOps) {
     hasExe = fsOps.existsSync(path.join(root, 'app', shared.exeName));
   } catch {}
   const buf = readBoundedFileBuffer(path.join(root, 'AppxManifest.xml'), MAX_APPX_MANIFEST_BYTES, fsOps);
-  const xml = buf ? buf.toString('utf8').replace(/<!--[\s\S]*?-->/g, '') : '';
+  // One forward pass drops comments and CDATA, so a `<!--` inside either never opens another.
+  const xml = (buf ? buf.toString('utf8') : '').split(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/).join('');
   const exeName = shared.exeName.toLowerCase();
   const appTag = (xml.match(/<Application\s[^>]*>/gi) || []).find(
     (tag) => /\sExecutable\s*=\s*"([^"]*)"/i.exec(tag)?.[1].split(/[\\/]/).pop().toLowerCase() === exeName
