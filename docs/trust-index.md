@@ -83,9 +83,9 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeStdioMcpServer` | [src/live-probes.js#L2546](../src/live-probes.js#L2546) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5130](../src/live-probes.js#L5130) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
 | `runMuxCommandTail` | [src/mux/detect.js#L768](../src/mux/detect.js#L768) | Spawns a terminal multiplexer capture command and retains a bounded tail of its stdout. |
-| `copyToClipboard` | [src/platform.js#L1339](../src/platform.js#L1339) | Pipes text to a platform clipboard command with shell: false. |
-| `copyToClipboardAsync` | [src/platform.js#L1461](../src/platform.js#L1461) | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
-| `openExternalTarget` | [src/platform.js#L1558](../src/platform.js#L1558) | Spawns the platform file manager or browser to open a URL, file, or folder. |
+| `copyToClipboard` | [src/platform.js#L1348](../src/platform.js#L1348) | Pipes text to a platform clipboard command with shell: false. |
+| `copyToClipboardAsync` | [src/platform.js#L1470](../src/platform.js#L1470) | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
+| `openExternalTarget` | [src/platform.js#L1567](../src/platform.js#L1567) | Spawns the platform file manager or browser to open a URL, file, or folder. |
 | `scanRunningProcesses` | [src/processes.js#L525](../src/processes.js#L525) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `checkGitignoreLeaksAsync` | [src/project-audit.js#L1022](../src/project-audit.js#L1022) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `checkGitignoreLeaksSync` | [src/project-audit.js#L1096](../src/project-audit.js#L1096) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
@@ -169,8 +169,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `clearActivityLog` | [src/activity-log.js#L407](../src/activity-log.js#L407) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
 | `restoreBackupSnapshot` | [src/backup.js#L4772](../src/backup.js#L4772) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L38](../src/cli/bug-report.js#L38) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
-| `persistConfigOrFail` | [src/cli/config.js#L114](../src/cli/config.js#L114) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
-| `isSafePurgeDir` | [src/cli/config.js#L132](../src/cli/config.js#L132) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
+| `persistConfigOrFail` | [src/cli/config.js#L115](../src/cli/config.js#L115) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
+| `isSafePurgeDir` | [src/cli/config.js#L133](../src/cli/config.js#L133) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L43](../src/cli/log.js#L43) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
 | `withCliActivity` | [src/cli/shared.js#L1539](../src/cli/shared.js#L1539) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L831](../src/config.js#L831) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
@@ -207,12 +207,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L442](../src/inventory-cache.js#L442) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
-| `ensureSafeTargetDir` | [src/platform.js#L107](../src/platform.js#L107) | Creates a 0700 migration target directory. |
-| `tryReclaimStaleBackupLockLocal` | [src/platform.js#L212](../src/platform.js#L212) | Writes a reclaim marker and deletes a stale backup migration lock. |
-| `acquireExclusiveBackupMigrationLock` | [src/platform.js#L300](../src/platform.js#L300) | Creates the exclusive backup migration lockfile. |
-| `copyFileSingleFdNoFollow` | [src/platform.js#L348](../src/platform.js#L348) | Copies one file into place without following symlinks. |
-| `copyDirNoFollowSafe` | [src/platform.js#L504](../src/platform.js#L504) | Recursively copies a directory without following symlinks. |
-| `migrateLegacyDirPair` | [src/platform.js#L577](../src/platform.js#L577) | Moves a legacy hm directory to its new location and removes the emptied source. |
+| `ensureSafeTargetDir` | [src/platform.js#L113](../src/platform.js#L113) | Creates a 0700 migration target directory. |
+| `tryReclaimStaleBackupLockLocal` | [src/platform.js#L218](../src/platform.js#L218) | Writes a reclaim marker and deletes a stale backup migration lock. |
+| `acquireExclusiveBackupMigrationLock` | [src/platform.js#L306](../src/platform.js#L306) | Creates the exclusive backup migration lockfile. |
+| `copyFileSingleFdNoFollow` | [src/platform.js#L354](../src/platform.js#L354) | Copies one file into place without following symlinks. |
+| `copyDirNoFollowSafe` | [src/platform.js#L510](../src/platform.js#L510) | Recursively copies a directory without following symlinks. |
+| `migrateLegacyDirPair` | [src/platform.js#L583](../src/platform.js#L583) | Moves a legacy hm directory to its new location and removes the emptied source. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L1056](../src/registry.js#L1056) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L179](../src/remote/protocol.js#L179) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `pruneHarnessCache` | [src/sessions.js#L1042](../src/sessions.js#L1042) | Deletes entries only inside the designated cache subdirectories of a harness. |
