@@ -1,6 +1,8 @@
 // Zero-dependency remote control client for local IPC and authenticated LAN HTTP/HTTPS (#335)
 
 import fs from 'node:fs';
+import { IS_WIN } from '../platform.js';
+import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
@@ -13,11 +15,25 @@ import {
 import {
   DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
   listLocalSessions,
-  readSessionDescriptor,
+  readTrustedSessionDescriptor,
+  getRemoteSessionDir,
+  assertTrustedIpcEndpoint,
+  isLoopbackHost,
 } from './protocol.js';
+import { assertRemoteControlEnabled, getRemoteDisableReason, readRemoteControlConfig } from './policy.js';
 
 const MAX_REMOTE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB safety cap for screen/diagnostics RPCs
 const MAX_REMOTE_EVENT_LINE_BYTES = 256 * 1024; // 256 KiB cap per NDJSON event line
+
+const isLoopbackUrlHost = (hostname) => isLoopbackHost(hostname) || /^127(\.\d{1,3}){3}$/.test(hostname);
+
+/** A bearer token sent over plaintext HTTP to another machine can be read by anyone on the path. */
+function assertSafeHttpUrl(url, allowInsecureHttp) {
+  if (allowInsecureHttp || url.protocol !== 'http:' || isLoopbackUrlHost(url.hostname)) return;
+  throw new Error(
+    `Refusing to send a bearer token over plaintext HTTP to "${url.hostname}". Use https://, or pass --allow-insecure-http on a trusted network.`
+  );
+}
 
 function parseExactPositivePid(raw) {
   const str = String(raw ?? '').trim();
@@ -72,6 +88,7 @@ export function readTokenFromFile(tokenFilePath, fsOps = fs) {
  */
 export function resolveRemoteTarget(opts = {}) {
   const env = opts.env || process.env;
+  assertRemoteControlEnabled({ env });
   const explicitUrl = typeof opts.url === 'string' && opts.url.trim() ? opts.url.trim() : '';
   const explicitSession = typeof opts.sessionFile === 'string' && opts.sessionFile.trim() ? opts.sessionFile.trim() : '';
   const explicitPid =
@@ -88,6 +105,30 @@ export function resolveRemoteTarget(opts = {}) {
     '';
   const envToken = typeof env.HM_REMOTE_TOKEN === 'string' ? env.HM_REMOTE_TOKEN.trim() : '';
 
+  /** Every way of picking a local session ends here, so the plaintext guard cannot be skipped. */
+  const sessionTarget = (desc) => {
+    if (!desc.ipcEndpoint && desc.httpUrl) assertSafeHttpUrl(new URL(desc.httpUrl), opts.allowInsecureHttp);
+    // A Windows descriptor's permissions are not verified, so it may not choose where another token goes.
+    if ((opts.isWin ?? IS_WIN) && explicitToken && explicitToken !== desc.token) {
+      throw new Error('The supplied token does not match the session file. Use --url with --token-file instead.');
+    }
+    return {
+      transport: desc.ipcEndpoint ? 'ipc' : 'http',
+      ipcEndpoint: desc.ipcEndpoint || null,
+      url: desc.httpUrl || null,
+      token: explicitToken || desc.token,
+      session: desc,
+      allowInsecureHttp: Boolean(opts.allowInsecureHttp),
+    };
+  };
+
+  /** A discovered descriptor names where a token will be sent, so it gets the same checks as `--session`. */
+  const trustDiscovered = (listed) => {
+    const desc = readTrustedSessionDescriptor(listed.sessionFile, { sessionDir: path.dirname(listed.sessionFile) });
+    if (desc.pid !== listed.pid) throw new Error('Remote session file changed while it was being read.');
+    return desc;
+  };
+
   const buildHttpTarget = (rawUrl) => {
     let parsed;
     try {
@@ -98,6 +139,7 @@ export function resolveRemoteTarget(opts = {}) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error(`Unsupported remote URL protocol "${parsed.protocol}". Use http:// or https://.`);
     }
+    assertSafeHttpUrl(parsed, opts.allowInsecureHttp);
     const token = explicitToken || envToken;
     if (!token) {
       throw new Error(
@@ -108,6 +150,7 @@ export function resolveRemoteTarget(opts = {}) {
       transport: 'http',
       url: parsed.toString().replace(/\/+$/, ''),
       token,
+      allowInsecureHttp: Boolean(opts.allowInsecureHttp),
       caPem: typeof opts.caFile === 'string' && opts.caFile.trim() ? readCaCertFile(opts.caFile.trim()) : null,
     };
   };
@@ -117,17 +160,9 @@ export function resolveRemoteTarget(opts = {}) {
   }
 
   if (explicitSession) {
-    const desc = readSessionDescriptor(explicitSession);
-    if (!desc) {
-      throw new Error(`Could not read remote session file "${explicitSession}".`);
-    }
-    return {
-      transport: desc.ipcEndpoint ? 'ipc' : 'http',
-      ipcEndpoint: desc.ipcEndpoint || null,
-      url: desc.httpUrl || null,
-      token: explicitToken || desc.token,
-      session: desc,
-    };
+    const desc = readTrustedSessionDescriptor(explicitSession, { sessionDir: getRemoteSessionDir(opts), isWin: opts.isWin ?? IS_WIN });
+    if (desc.ipcEndpoint) assertTrustedIpcEndpoint(desc.ipcEndpoint);
+    return sessionTarget(desc);
   }
 
   if (explicitPid) {
@@ -140,13 +175,7 @@ export function resolveRemoteTarget(opts = {}) {
     if (!found) {
       throw new Error(`No active hm remote-control session found for PID ${explicitPid}.`);
     }
-    return {
-      transport: found.ipcEndpoint ? 'ipc' : 'http',
-      ipcEndpoint: found.ipcEndpoint || null,
-      url: found.httpUrl || null,
-      token: explicitToken || found.token,
-      session: found,
-    };
+    return sessionTarget(trustDiscovered(found));
   }
 
   if (envUrl) {
@@ -165,14 +194,7 @@ export function resolveRemoteTarget(opts = {}) {
       `Multiple active hm remote-control sessions found (PIDs: ${pids}). Specify one with --pid <pid> (or inspect with \`hm remote sessions\`).`
     );
   }
-  const single = sessions[0];
-  return {
-    transport: single.ipcEndpoint ? 'ipc' : 'http',
-    ipcEndpoint: single.ipcEndpoint || null,
-    url: single.httpUrl || null,
-    token: explicitToken || single.token,
-    session: single,
-  };
+  return sessionTarget(trustDiscovered(sessions[0]));
 }
 
 function callIpc(target, method, params, opts = {}) {
@@ -183,6 +205,8 @@ function callIpc(target, method, params, opts = {}) {
   if (signal?.aborted) return Promise.reject(makeAbortError());
 
   return new Promise((resolve, reject) => {
+    // Re-checked right before connecting, whichever way the target was chosen. A throw here rejects.
+    assertTrustedIpcEndpoint(target.ipcEndpoint);
     let settled = false;
     let buf = '';
     const socket = net.createConnection(target.ipcEndpoint);
@@ -282,6 +306,8 @@ function sleepAbortable(ms, signal) {
  * timeout. `opts.signal` cancels both the backoff and the request.
  */
 async function callHttp(target, method, params, opts = {}) {
+  // Checked where the token is sent, so a hand-built target cannot skip it.
+  assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
   const signal = opts.signal || null;
   const deadline = Date.now() + timeoutMs;
@@ -289,9 +315,15 @@ async function callHttp(target, method, params, opts = {}) {
   let expireActive = null;
   const deadlineTimer = setTimeout(() => expireActive?.(), timeoutMs);
   let lastErr = null;
+  const startRevocation = readRemoteControlConfig().remoteControlRevocation;
   try {
     for (let attempt = 0; ; attempt += 1) {
       if (signal?.aborted) throw makeAbortError();
+      // A retry must not send the token after a switch-off made while it was waiting.
+      assertRemoteControlEnabled();
+      if (readRemoteControlConfig().remoteControlRevocation !== startRevocation) {
+        throw Object.assign(new Error('Remote control was switched off during the request.'), { exitCode: 2, code: 'REMOTE_DISABLED' });
+      }
       if (Date.now() >= deadline) {
         throw lastErr || new Error(`Remote HTTP request "${method}" timed out after ${timeoutMs}ms`);
       }
@@ -352,6 +384,8 @@ function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline, e
       fullUrl,
       {
         method: 'POST',
+        // A fresh agent for loopback ignores HTTP_PROXY, which would forward the token off this machine.
+        ...(isLoopbackUrlHost(fullUrl.hostname) ? { agent: false } : {}),
         ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
@@ -428,23 +462,19 @@ function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline, e
  * @boundary Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server.
  */
 export async function callRemote(target, method, params = {}, opts = {}) {
+  assertRemoteControlEnabled();
   if (target.transport === 'ipc' && target.ipcEndpoint) {
     return callIpc(target, method, params, opts);
   }
   return callHttp(target, method, params, opts);
 }
 
-/**
- * Subscribe to live NDJSON events from a local IPC or remote HTTP(S) `hm` instance.
- *
- * @feature remote-control
- * @boundary Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance.
- */
-export function watchRemoteEvents(target, onEvent, opts = {}) {
+function subscribeRemoteEvents(target, onEvent, opts) {
   const signal = opts.signal || null;
 
   if (target.transport === 'ipc' && target.ipcEndpoint) {
     return new Promise((resolve, reject) => {
+      assertTrustedIpcEndpoint(target.ipcEndpoint);
       const socket = net.createConnection(target.ipcEndpoint);
       socket.setEncoding('utf8');
       let buf = '';
@@ -508,6 +538,7 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
     });
   }
 
+  assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
   return new Promise((resolve, reject) => {
     const fullUrl = new URL('/api/v1/events', `${target.url}/`);
     const env = opts.env || process.env;
@@ -528,6 +559,7 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
       fullUrl,
       {
         method: 'GET',
+        ...(isLoopbackUrlHost(fullUrl.hostname) ? { agent: false } : {}),
         ...(fullUrl.protocol === 'https:' && target.caPem ? { ca: target.caPem } : {}),
         headers: {
           Authorization: `Bearer ${target.token}`,
@@ -588,4 +620,38 @@ export function watchRemoteEvents(target, onEvent, opts = {}) {
     });
     req.end();
   });
+}
+
+/**
+ * Subscribe to live NDJSON events from a local IPC or remote HTTP(S) `hm` instance.
+ *
+ * @feature remote-control
+ * @boundary Subscribes to authenticated NDJSON event streams from a local IPC or remote HTTP(S) hm instance.
+ */
+export function watchRemoteEvents(target, onEvent, opts = {}) {
+  assertRemoteControlEnabled();
+  const startRevocation = readRemoteControlConfig().remoteControlRevocation;
+  const stop = new AbortController();
+  // Forwarded by hand: `AbortSignal.any` needs Node 20.3.
+  const forwardAbort = () => stop.abort();
+  if (opts.signal?.aborted) forwardAbort();
+  opts.signal?.addEventListener('abort', forwardAbort, { once: true });
+  const watching = subscribeRemoteEvents(target, onEvent, { ...opts, signal: stop.signal });
+  let disabled = null;
+  // A remote server cannot see this machine's switch, so the subscription watches it itself.
+  const timer = setInterval(() => {
+    const revoked = readRemoteControlConfig().remoteControlRevocation !== startRevocation;
+    const reason = getRemoteDisableReason() || (revoked ? 'Remote control was switched off while watching.' : null);
+    if (!reason) return;
+    disabled = Object.assign(new Error(reason), { exitCode: 2, code: 'REMOTE_DISABLED' });
+    stop.abort();
+  }, 1000);
+  return watching
+    .then(() => {
+      if (disabled) throw disabled;
+    })
+    .finally(() => {
+      clearInterval(timer);
+      opts.signal?.removeEventListener('abort', forwardAbort);
+    });
 }

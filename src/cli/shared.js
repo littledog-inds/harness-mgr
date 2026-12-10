@@ -244,6 +244,9 @@ export const FLAG_DESCRIPTIONS = {
   '--remote-allow-insecure-lan': 'Explicitly allow unencrypted HTTP on non-loopback LAN binds (otherwise TLS is required)',
   '--remote-tls-cert': 'TLS certificate PEM file path for HTTPS remote control (<path>)',
   '--remote-tls-key': 'TLS private key PEM file path for HTTPS remote control (<path>)',
+  '--remote-ttl': 'Expire the remote auth token after <duration> (e.g. 30m, 8h; default 8h on insecure LAN)',
+  '--show-token': 'Print the bearer token in `hm remote spawn` output (hidden by default)',
+  '--allow-insecure-http': 'Allow sending the bearer token to a non-loopback http:// remote URL',
   '--url': 'Remote hm HTTP(S) endpoint URL (e.g. https://192.168.1.50:45821)',
   '--token-file': 'Path to a file containing the remote bearer auth token (<path>)',
   '--pid': 'Target a specific local remote-control hm session by PID (<pid>)',
@@ -567,7 +570,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force'],
     subactions: getConfigSubactions(),
     examples: [
@@ -695,6 +698,7 @@ export const COMMAND_SPECS = [
       '--ansi', '--hitmap', '--geometry', '--out', '--actions', '--thresholds', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
       '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh', '--sandbox', '--scenario',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
+      '--remote-ttl', '--show-token', '--allow-insecure-http',
       '--idle', '--tab', '--modal', '--text', '--json',
     ],
     subactions: ['sessions', 'spawn', 'info', 'screen', 'screenshot', 'resize', 'record', 'replay', 'animate', 'soak', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
@@ -709,12 +713,12 @@ export const COMMAND_SPECS = [
       'hm remote screen --geometry',
       'hm remote screenshot --out screen.svg',
       'hm remote record --out tape.json',
-      'hm remote replay tape.json',
+      'hm remote replay tape.json --yes',
       'hm remote animate tape.json --out replay.svg',
       'hm remote soak --thresholds limits.json --out soak.md',
       'hm remote spawn --sandbox --scenario offline',
-      'hm remote --url http://192.168.1.50:45821 diagnostics --json',
-      'hm remote --url http://192.168.1.50:45821 bug-report --open',
+      'hm remote --url https://192.168.1.50:45821 diagnostics --json',
+      'hm remote --url https://192.168.1.50:45821 bug-report --open',
     ],
   },
   {
@@ -798,6 +802,7 @@ export const ROOT_ALLOWED_FLAGS = new Set([
   '--remote-allow-insecure-lan',
   '--remote-tls-cert',
   '--remote-tls-key',
+  '--remote-ttl',
 ]);
 
 export function findCommandSpec(name) {
@@ -832,6 +837,7 @@ export function parseCliArgs(argv) {
   let cliRemoteListen = null;
   let cliRemoteTlsCert = null;
   let cliRemoteTlsKey = null;
+  let cliRemoteTtl = null;
   let cliRemoteUrl = null;
   let cliTokenFile = null;
   let cliCaFile = null;
@@ -1139,6 +1145,7 @@ export function parseCliArgs(argv) {
       a === '--remote-listen' ||
       a === '--remote-tls-cert' ||
       a === '--remote-tls-key' ||
+      a === '--remote-ttl' ||
       a === '--url' ||
       a === '--token-file' ||
       a === '--ca' ||
@@ -1170,6 +1177,7 @@ export function parseCliArgs(argv) {
       if (a === '--remote-listen') cliRemoteListen = val;
       else if (a === '--remote-tls-cert') cliRemoteTlsCert = val;
       else if (a === '--remote-tls-key') cliRemoteTlsKey = val;
+      else if (a === '--remote-ttl') cliRemoteTtl = val;
       else if (a === '--url') cliRemoteUrl = val;
       else if (a === '--token-file') cliTokenFile = val;
       else if (a === '--ca') cliCaFile = val;
@@ -1191,7 +1199,7 @@ export function parseCliArgs(argv) {
         } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1207,6 +1215,7 @@ export function parseCliArgs(argv) {
       if (keyName === '--remote-listen') cliRemoteListen = val;
       else if (keyName === '--remote-tls-cert') cliRemoteTlsCert = val;
       else if (keyName === '--remote-tls-key') cliRemoteTlsKey = val;
+      else if (keyName === '--remote-ttl') cliRemoteTtl = val;
       else if (keyName === '--url') cliRemoteUrl = val;
       else if (keyName === '--token-file') cliTokenFile = val;
       else if (keyName === '--ca') cliCaFile = val;
@@ -1283,6 +1292,7 @@ export function parseCliArgs(argv) {
     cliRemoteListen,
     cliRemoteTlsCert,
     cliRemoteTlsKey,
+    cliRemoteTtl,
     cliRemoteUrl,
     cliTokenFile,
     cliCaFile,
@@ -1515,6 +1525,7 @@ export function createCliContext(
     cliRemoteListen: /** @type {any} */ (parsed).cliRemoteListen ?? null,
     cliRemoteTlsCert: /** @type {any} */ (parsed).cliRemoteTlsCert ?? null,
     cliRemoteTlsKey: /** @type {any} */ (parsed).cliRemoteTlsKey ?? null,
+    cliRemoteTtl: /** @type {any} */ (parsed).cliRemoteTtl ?? null,
     cliRemoteUrl: /** @type {any} */ (parsed).cliRemoteUrl ?? null,
     cliTokenFile: /** @type {any} */ (parsed).cliTokenFile ?? null,
     cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,

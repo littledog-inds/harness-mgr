@@ -5,7 +5,7 @@ import path from 'node:path';
 import { asciiVerbatim, c, cErr, stripAnsi } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic } from '../fs-safe.js';
-import { listLocalSessions, parseListenSpec, parseViewportSize } from '../remote/protocol.js';
+import { listLocalSessions, parseListenSpec, parseViewportSize, REMOTE_RESIZE_LIMITS } from '../remote/protocol.js';
 import { renderAnsiToSvg, renderAnsiToPng } from '../remote/ansi-render.js';
 import { analyzeScreenGeometry } from '../remote/geometry.js';
 import { parseTape, replayTape, MAX_TAPE_BYTES } from '../remote/recorder.js';
@@ -15,6 +15,7 @@ import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, pars
 import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
 import { SANDBOX_SCENARIOS, runSandboxForeground, spawnSandboxProcess } from '../remote/sandbox.js';
 import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
+import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
@@ -46,20 +47,22 @@ const REMOTE_SUBCOMMANDS = Object.freeze([
   'quit',
 ]);
 
-function resolveTargetOrThrow(ctx) {
+function resolveTargetOrThrow(ctx, env) {
   try {
     return resolveRemoteTarget({
+      env,
       url: ctx.cliRemoteUrl || null,
       tokenFile: ctx.cliTokenFile || null,
       pid: ctx.cliPid || null,
       sessionFile: ctx.cliSessionFile || null,
       caFile: ctx.cliCaFile || null,
+      allowInsecureHttp: ctx.flags.has('--allow-insecure-http'),
     });
   } catch (err) {
     throw new CliError(err?.message || 'Unable to resolve remote hm target.', {
       exitCode: 1,
       code: 'REMOTE_TARGET_ERROR',
-      hint: "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url http://<host>:<port>' with HM_REMOTE_TOKEN.",
+      hint: "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url https://<host>:<port>' with HM_REMOTE_TOKEN.",
     });
   }
 }
@@ -85,6 +88,20 @@ function sanitizeRemoteScreenOutput(text, ansi) {
     .replace(CLIENT_ANY_CSI_RE, (seq) => (CLIENT_VALID_SGR_RE.test(seq) ? seq : ''))
     .replace(CLIENT_ESC_RE, '')
     .replace(CLIENT_C0_ANSI_RE, '');
+}
+
+/**
+ * Strip terminal escapes (including OSC title/clipboard payloads) from every string a server returned,
+ * before any of it is printed. `multiline` keeps newlines for report bodies.
+ */
+function cleanRemoteValue(value, multiline = false) {
+  if (typeof value === 'string') {
+    const safe = sanitizeRemoteScreenOutput(value, false).replace(/[\x80-\x9f]/g, '');
+    return multiline ? safe : safe.replace(/[\r\n]+/g, ' ');
+  }
+  if (Array.isArray(value)) return value.map((v) => cleanRemoteValue(v, multiline));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [cleanRemoteValue(k), cleanRemoteValue(v, multiline)]));
 }
 
 function resolveRequestTimeoutMs(ctx, defaultMs = 10_000) {
@@ -131,6 +148,16 @@ function readTapeFile(rawPath) {
   }
 }
 
+/** Captures are bounded to the resize limits; say so rather than save a clipped screen as if it were whole. */
+function assertCapturableSize(screen) {
+  const { maxCols, maxRows } = REMOTE_RESIZE_LIMITS;
+  if (Number(screen.cols) <= maxCols && Number(screen.rows) <= maxRows) return;
+  throw new CliError(
+    `Remote screen is ${Number(screen.cols)}x${Number(screen.rows)}, over the ${maxCols}x${maxRows} capture limit. Run \`hm remote resize ${maxCols} ${maxRows}\` or smaller first.`,
+    { exitCode: 1, code: 'CAPTURE_TOO_LARGE' }
+  );
+}
+
 /** Validate arguments for the visual-QA subcommands before any session is contacted. */
 function prepareVisualArgs(sub, rest, ctx) {
   const maxArgs = { resize: 2, screenshot: 0, record: 0, replay: 1 }[sub];
@@ -144,7 +171,10 @@ function prepareVisualArgs(sub, rest, ctx) {
     return { size };
   }
   if (sub === 'replay') {
-    if (!rest[0]) throw usageError('`hm remote replay` requires a tape file (e.g. `hm remote replay tape.json`).', 'MISSING_ARG');
+    if (!rest[0]) throw usageError('`hm remote replay` requires a tape file (e.g. `hm remote replay tape.json --yes`).', 'MISSING_ARG');
+    if (!ctx.flags.has('--yes') && !ctx.flags.has('-y')) {
+      throw usageError('`hm remote replay` sends the input in a tape file to a session. Review the tape, then pass --yes.', 'CONFIRMATION_REQUIRED');
+    }
     return { tape: readTapeFile(rest[0]) };
   }
   if (!ctx.cliOutPath) throw usageError(`\`hm remote ${sub}\` requires \`--out <file>\`.`, 'MISSING_ARG');
@@ -225,12 +255,23 @@ function formatGeometrySummary(g) {
 
 /**
  * @feature remote-control
- * @boundary Dispatches hm remote client subcommands (sessions, spawn, info, screen, state, key, mouse, paste, wait, events, stop) with output sanitization.
+ * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions.
  */
 export async function cmdRemote(ctx) {
   const { flags, positional, jsonMode, signal } = ctx;
   const sub = positional[0]?.toLowerCase() || '';
   const rest = positional.slice(1);
+
+  const disabled = getRemoteDisableReason();
+  if (disabled) throw new CliError(disabled, { exitCode: 2, code: 'REMOTE_DISABLED' });
+  // Keep a private copy for the client, then drop it before any helper (browser, `gh`, scans) starts.
+  // Read by canonical name: Windows variable names are case-insensitive, a plain object copy is not.
+  const remoteEnv = Object.fromEntries(
+    ['HM_REMOTE_URL', 'HM_REMOTE_TOKEN', 'HM_REMOTE_CONTROL', 'HM_REMOTE_LAUNCH_NONCE']
+      .filter((name) => process.env[name] !== undefined)
+      .map((name) => [name, process.env[name]])
+  );
+  deleteRemoteEnv(process.env);
 
   if (!sub) {
     throw new CliError('Missing `hm remote` subcommand.', {
@@ -243,7 +284,7 @@ export async function cmdRemote(ctx) {
         'hm remote info',
         'hm remote screen',
         'hm remote key down',
-        'hm remote --url http://192.168.1.50:45821 state',
+        'hm remote --url https://192.168.1.50:45821 state',
       ],
       hint: "Run 'hm remote --help' for full usage.",
     });
@@ -256,7 +297,7 @@ export async function cmdRemote(ctx) {
   }
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
-    const sessions = listLocalSessions();
+    const sessions = cleanRemoteValue(listLocalSessions());
     if (jsonMode) {
       const safeSessions = sessions.map((s) => ({
         pid: s.pid,
@@ -340,6 +381,10 @@ export async function cmdRemote(ctx) {
         hint: 'Pass `--foreground` (e.g. `hm remote spawn --foreground --trace-net`) so network traces stream directly to stderr.',
       });
     }
+    const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
+    if (ctx.cliRemoteTtl && !ttlMs) {
+      throw usageError(`Invalid --remote-ttl value "${cleanSingleLine(ctx.cliRemoteTtl)}". Use e.g. 30m or 8h (max 7d).`, 'INVALID_OPTION');
+    }
 
     const spawnOpts = {
       cols,
@@ -351,6 +396,7 @@ export async function cmdRemote(ctx) {
       readonly,
       tlsCert,
       tlsKey,
+      ttlMs,
       skipInitialRefresh,
       offline: Boolean(ctx.offlineMode || flags.has('--offline')),
       iconOverride: ctx.cliIconOverride,
@@ -359,8 +405,10 @@ export async function cmdRemote(ctx) {
     };
 
     if (flags.has('--foreground')) {
-      if (sandbox) return runSandboxForeground({ ...spawnOpts, scenario, signal });
-      const ctl = await runHeadlessRemoteTui(spawnOpts);
+      // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
+      const foregroundOpts = { ...spawnOpts, env: remoteEnv };
+      if (sandbox) return runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
+      const ctl = await runHeadlessRemoteTui(foregroundOpts);
       watchSoakParent(ctl);
       if (ctl?.waitForExit) {
         await ctl.waitForExit();
@@ -370,13 +418,16 @@ export async function cmdRemote(ctx) {
 
     const desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
       ...spawnOpts,
+      token: remoteEnv.HM_REMOTE_TOKEN,
       scenario,
       timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
       signal,
     });
 
+    const showToken = flags.has('--show-token');
     if (jsonMode) {
-      console.log(JSON.stringify({ ok: true, session: desc }, null, 2));
+      const { token: _token, ...safeDesc } = desc;
+      console.log(JSON.stringify({ ok: true, session: showToken ? desc : safeDesc }, null, 2));
       return;
     }
     console.log(c.green(`Spawned headless hm remote session (PID ${desc.pid})`));
@@ -387,10 +438,14 @@ export async function cmdRemote(ctx) {
     if (desc.httpUrl) console.log(`  Loopback URL:     ${c.cyan(desc.httpUrl)}`);
     if (Array.isArray(desc.lanUrls) && desc.lanUrls.length > 0) {
       console.log(`  LAN URL(s):       ${c.yellow(desc.lanUrls.join(', '))}`);
-      console.log(`  Auth Token:       ${c.gray(desc.token)}`);
+      const insecure = desc.lanUrls[0].startsWith('http:') ? ' --allow-insecure-http' : '';
       console.log(
-        c.gray(`  Remote connect:   HM_REMOTE_TOKEN=<token> hm remote --url ${desc.lanUrls[0]} screen`)
+        c.gray(`  Remote connect:   hm remote --url ${desc.lanUrls[0]}${insecure} --token-file <path> screen`)
       );
+    }
+    if (showToken) console.log(`  Auth Token:       ${c.gray(desc.token)}`);
+    if (desc.sessionFile) {
+      console.log(`  Session file:     ${c.gray(asciiVerbatim(desc.sessionFile))} (0600, holds the token)`);
     }
     if (desc.readonly) {
       const stopCmd = process.platform === 'win32' ? `Stop-Process -Id ${desc.pid}` : `kill ${desc.pid}`;
@@ -406,7 +461,8 @@ export async function cmdRemote(ctx) {
       return await (sub === 'animate' ? cmdRemoteAnimate(rest, ctx) : cmdRemoteSoak(rest, ctx));
     } catch (err) {
       if (err instanceof CliError || err?.name === 'AbortError') throw err;
-      throw new CliError(err?.message || 'Remote command failed.', { exitCode: 1, code: err?.code || 'REMOTE_ERROR' });
+      const exitCode = err?.code === 'REMOTE_DISABLED' ? 2 : 1;
+      throw new CliError(err?.message || 'Remote command failed.', { exitCode, code: err?.code || 'REMOTE_ERROR' });
     }
   }
 
@@ -420,23 +476,28 @@ export async function cmdRemote(ctx) {
   }
 
   const visual = prepareVisualArgs(sub, rest, ctx);
-  const target = resolveTargetOrThrow(ctx);
+  const target = resolveTargetOrThrow(ctx, remoteEnv);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
 
   if (sub === 'watch') {
-    await watchRemoteEvents(
-      target,
-      (ev) => {
-        console.log(JSON.stringify(ev));
-      },
-      { signal }
-    );
+    try {
+      await watchRemoteEvents(
+        target,
+        (ev) => {
+          console.log(JSON.stringify(cleanRemoteValue(ev)));
+        },
+        { signal }
+      );
+    } catch (err) {
+      if (err?.code !== 'REMOTE_DISABLED') throw err;
+      throw new CliError(err.message, { exitCode: 2, code: err.code });
+    }
     return;
   }
 
   try {
     if (sub === 'info' || sub === 'ping') {
-      const res = await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs, signal });
+      const res = cleanRemoteValue(await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs, signal }));
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -463,9 +524,12 @@ export async function cmdRemote(ctx) {
     }
 
     const call = (method, params = {}) => callRemote(target, method, params, { timeoutMs: reqTimeoutMs, signal });
+    /** `call` for results that get printed; screen frames are sanitized separately to keep layout and colour. */
+    const callClean = async (method, params = {}, opts = {}) =>
+      cleanRemoteValue(await callRemote(target, method, params, { timeoutMs: reqTimeoutMs, signal, ...opts }), method === 'diagnostics');
 
     if (sub === 'resize') {
-      const res = await call('resize', { cols: visual.size.cols, rows: visual.size.rows });
+      const res = await callClean('resize', { cols: visual.size.cols, rows: visual.size.rows });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Resized remote TUI to ${res.cols}x${res.rows} (rendered in ${res.renderMs}ms)`);
       return;
@@ -473,6 +537,7 @@ export async function cmdRemote(ctx) {
 
     if (sub === 'screenshot') {
       const screen = await call('screen', { ansi: true });
+      assertCapturableSize(screen);
       const dims = { cols: screen.cols, rows: screen.rows };
       if (visual.ext === '.png') {
         try {
@@ -498,7 +563,11 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'replay') {
-      const res = await replayTape(visual.tape, { call });
+      const info = await call('info');
+      if (info?.headless !== true) {
+        throw usageError('`hm remote replay` only runs against headless sessions (start one with `hm remote spawn`).', 'NOT_HEADLESS');
+      }
+      const res = cleanRemoteValue(await replayTape(visual.tape, { call }));
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
       } else {
@@ -514,6 +583,7 @@ export async function cmdRemote(ctx) {
 
     if (sub === 'screen' && flags.has('--geometry')) {
       const screen = await call('screen');
+      assertCapturableSize(screen);
       const report = analyzeScreenGeometry(screen.text || '', screen);
       console.log(jsonMode ? JSON.stringify(report, null, 2) : formatGeometrySummary(report));
       return;
@@ -534,7 +604,7 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'state') {
-      const res = await callRemote(target, 'state', {}, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean('state', {});
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -552,7 +622,7 @@ export async function cmdRemote(ctx) {
 
     if (sub === 'diagnostics') {
       const safeSavePath = ctx.cliSavePath ? resolveSafeSavePath(ctx.cliSavePath) : null;
-      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs, signal });
+      const bundle = await callClean('diagnostics', {});
       const md = formatDiagnosticBundleMarkdown(bundle);
       if (safeSavePath) {
         const content = jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`;
@@ -570,7 +640,7 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'bug-report') {
-      const bundle = await callRemote(target, 'diagnostics', {}, { timeoutMs: reqTimeoutMs, signal });
+      const bundle = await callClean('diagnostics', {});
       const localCfg = loadConfigReadOnly();
       const targetAllowsBugReport = bundle?.config?.bugReportEnabled !== false;
       const effectiveCfg = {
@@ -596,7 +666,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, 'key', { key: k }, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean('key', { key: k });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent key "${k}" (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
       return;
@@ -609,7 +679,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, 'keys', { keys: rest }, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean('keys', { keys: rest });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent ${res.sentCount} key(s) (tab=${res.activeTab}, modal=${res.activeModal || 'none'})`);
       return;
@@ -623,7 +693,7 @@ export async function cmdRemote(ctx) {
           code: 'MISSING_ARG',
         });
       }
-      const res = await callRemote(target, sub, { text }, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean(sub, { text });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`${sub === 'paste' ? 'Pasted' : 'Typed'} ${text.length} char(s)`);
       return;
@@ -639,7 +709,7 @@ export async function cmdRemote(ctx) {
           code: 'INVALID_ARG',
         });
       }
-      const res = await callRemote(target, 'mouse', { action, col, row }, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean('mouse', { action, col, row });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Sent mouse ${action} at (${col}, ${row})`);
       return;
@@ -653,12 +723,7 @@ export async function cmdRemote(ctx) {
           { exitCode: 2, code: 'MISSING_ARG' }
         );
       }
-      const res = await callRemote(
-        target,
-        'action',
-        { action: actionName, value: actionArgs[0], args: actionArgs },
-        { timeoutMs: reqTimeoutMs, signal }
-      );
+      const res = await callClean('action', { action: actionName, value: actionArgs[0], args: actionArgs });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log(`Executed action "${actionName}": ${asciiVerbatim(JSON.stringify(res))}`);
       return;
@@ -672,10 +737,7 @@ export async function cmdRemote(ctx) {
         ...(ctx.cliWaitText ? { text: ctx.cliWaitText } : {}),
         timeoutMs: resolveRequestTimeoutMs(ctx, 5000),
       };
-      const res = await callRemote(target, 'wait', waitParams, {
-        timeoutMs: waitParams.timeoutMs + 2000,
-        signal,
-      });
+      const res = await callClean('wait', waitParams, { timeoutMs: waitParams.timeoutMs + 2000 });
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else if (res.matched) console.log(`Condition matched in ${res.elapsedMs}ms`);
       else console.error(cErr.yellow(`Wait timed out after ${res.elapsedMs}ms`));
@@ -684,15 +746,15 @@ export async function cmdRemote(ctx) {
     }
 
     if (sub === 'quit') {
-      const res = await callRemote(target, 'quit', {}, { timeoutMs: reqTimeoutMs, signal });
+      const res = await callClean('quit', {});
       if (jsonMode) console.log(JSON.stringify(res, null, 2));
       else console.log('Sent quit signal to remote hm session.');
       return;
     }
   } catch (err) {
     if (err instanceof CliError) throw err;
-    throw new CliError(err?.message || 'Remote command failed.', {
-      exitCode: 1,
+    throw new CliError(cleanRemoteValue(String(err?.message || 'Remote command failed.')), {
+      exitCode: err?.code === 'REMOTE_DISABLED' ? 2 : 1,
       code: err?.code || 'REMOTE_ERROR',
     });
   }

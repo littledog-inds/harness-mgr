@@ -532,6 +532,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
+ * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours

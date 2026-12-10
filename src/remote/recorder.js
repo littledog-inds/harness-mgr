@@ -10,7 +10,46 @@ export const MAX_TAPE_BYTES = 4 * 1024 * 1024;
 // Whole-tape budget for optional event frames; the margin under MAX_TAPE_BYTES (and the RPC
 // response cap) covers the envelope and pretty-printing.
 const TAPE_FRAME_BUDGET_BYTES = MAX_TAPE_BYTES - 512 * 1024;
-const REPLAYABLE = new Set(['resize', 'key', 'keys', 'mouse', 'action']);
+
+// Replay is limited to steps that move around the UI: nothing that can confirm, toggle, or launch.
+const NAVIGATION_KEYS = new Set(['up', 'down', 'pageup', 'pgup', 'pagedown', 'pgdn', 'home', 'end', 'tab', 'shift+tab', 'backtab', 'escape', 'esc', 'j', 'k', '?']);
+const NAVIGATION_ACTIONS = new Set(['tab', 'select', 'filter', 'sort', 'search', 'dismiss', 'resize', 'open-modal']);
+const NAVIGATION_MODAL_TARGETS = new Set(['help', 'notices', 'theme', 'palette', 'ps', 'remote-info']);
+const SCROLL_ACTIONS = new Set(['scroll-up', 'scroll-down', 'wheel-up', 'wheel-down']);
+
+const isNavigationKey = (key) => {
+  const raw = String(key ?? '');
+  return NAVIGATION_KEYS.has(raw.length === 1 ? raw : raw.trim().toLowerCase());
+};
+
+/** Escape is not mere navigation everywhere: closing the welcome dialog saves preferences. */
+function isDismissStep({ type, payload }) {
+  const keys = type === 'keys' ? payload.keys : type === 'key' ? [payload.key ?? payload.value] : [];
+  if (keys?.some((key) => /^\s*esc(ape)?\s*$/i.test(String(key)) || key === '\x1b')) return true;
+  return type === 'action' && String(payload.action || payload.name).trim().toLowerCase() === 'dismiss';
+}
+
+/** Reads payload fields in the same order the server does, so a decoy field cannot slip a step through. */
+export function isNavigationReplayStep(event) {
+  const p = event?.payload || {};
+  switch (event?.type) {
+    case 'resize':
+      return true;
+    case 'key':
+      return isNavigationKey(p.key ?? p.value);
+    case 'keys':
+      return Array.isArray(p.keys) && p.keys.every(isNavigationKey);
+    case 'mouse':
+      return SCROLL_ACTIONS.has(String(p.action || 'click').trim().toLowerCase());
+    case 'action': {
+      const name = String(p.action || p.name || '').trim().toLowerCase();
+      if (name !== 'open-modal') return NAVIGATION_ACTIONS.has(name);
+      return NAVIGATION_MODAL_TARGETS.has(String(p.value ?? p.modal ?? p.args?.[0] ?? '').trim().toLowerCase());
+    }
+    default:
+      return false;
+  }
+}
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // Long mixed letter+digit runs are treated as credentials even without a known prefix.
 const OPAQUE_TOKEN_RE = /(?=[A-Za-z0-9_+=-]*\d)(?=[A-Za-z0-9_+=-]*[A-Za-z])[A-Za-z0-9_+=-]{20,}/g;
@@ -160,8 +199,8 @@ function compareStep(expected, actual) {
 }
 
 /**
- * Replay a tape's resize/key/keys/mouse/action steps in order. Redacted steps cannot be
- * reproduced and are skipped.
+ * Replay a tape's navigation steps in order. Redacted steps cannot be reproduced, and steps that
+ * could change anything are not safe to take from an untrusted file; both are skipped.
  *
  * @param {any} tape parsed tape
  * @param {{ call: (method: string, params: object) => Promise<any> }} target
@@ -177,13 +216,17 @@ export async function replayTape(tape, { call }) {
   }
   for (const event of tape.events) {
     const step = { seq: event.seq, type: event.type, payload: event.payload };
-    const quits = event.type === 'action' && String(event.payload.action).toLowerCase() === 'quit';
-    if (!REPLAYABLE.has(event.type) || event.payload.redacted || quits) {
+    if (event.payload.redacted || !isNavigationReplayStep(event)) {
       steps.push({ ...step, status: 'skipped', differences: [] });
       continue;
     }
     let differences;
     try {
+      // Within a batch the dialog on top changes between keys, so a batch with Escape is never sent.
+      if (isDismissStep(event) && (event.type === 'keys' || (await call('state', {}))?.activeModal === 'welcome')) {
+        steps.push({ ...step, status: 'skipped', differences: [] });
+        continue;
+      }
       await call(event.type, event.payload);
       const after = await call('record', { tail: 1, frame: false });
       differences = compareStep(event, after.events?.at(-1));
