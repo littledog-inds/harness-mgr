@@ -352,6 +352,7 @@ export function installTerminalSafetyHooks(restoreFn, options = {}) {
  *   onResume?: () => unknown,
  *   onContinue?: () => unknown,
  *   fallbackMs?: number,
+ *   canSuspend?: (() => boolean) | null,
  * }} [options]
  * @returns {{ supported: boolean, suspend: () => boolean, isSuspended: () => boolean, dispose: () => void }}
  */
@@ -363,6 +364,7 @@ export function createJobControlSuspender(options = {}) {
     onSuspend = null,
     onResume = null,
     onContinue = null,
+    canSuspend = null,
     fallbackMs = 250,
   } = options || {};
   const supported = platform !== 'win32' && typeof killFn === 'function' && typeof target?.on === 'function';
@@ -414,6 +416,8 @@ export function createJobControlSuspender(options = {}) {
 
   const suspend = () => {
     if (!supported || disposed || suspended) return false;
+    // Covers the key and an external SIGTSTP alike.
+    if (typeof canSuspend === 'function' && !canSuspend()) return false;
     suspended = true;
     safeCall(onSuspend);
     // A listener suppresses the default stop action, so ours comes off before the signal is raised.

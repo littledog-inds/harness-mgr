@@ -23,6 +23,7 @@ import {
   loadConfig,
   loadConfigReadOnly,
   saveConfigSafe,
+  resolveExistingConfigFile,
   replaceConfigSafe,
   getConfigPath,
   generateEnvironmentId,
@@ -103,11 +104,18 @@ function recordConfigActivity(outcome, keys, error = null, verb = 'set') {
   });
 }
 
+/** @type {typeof import('../auto-backup.js') | null} */
+let autoBackup = null;
+
 /**
  * @feature config-writes
  * @boundary Persists CLI config mutations via saveConfigSafe and reports structured write failures.
  */
 export function persistConfigOrFail(ctx, patch, actionDesc) {
+  const backup = autoBackup?.snapshotBeforeMutationSync('config', autoBackup.hmConfigTargets());
+  if (backup && !backup.ok) {
+    console.error(cErr.yellow(`Warning: pre-config backup failed: ${cleanSingleLine(backup.error)}`));
+  }
   const res = saveConfigSafe(patch);
   recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok ? null : res.error);
   if (!res.ok) {
@@ -205,6 +213,8 @@ export async function cmdConfig(ctx) {
   };
   const key = positional[0]?.toLowerCase();
   const val = positional[1]?.toLowerCase();
+  // Writes always carry a value; reads stay off the backup engine (#259).
+  if (positional.length > 1) autoBackup = await import('../auto-backup.js');
 
   if (!key || key === 'show') {
     const cfg = loadConfig();
@@ -259,6 +269,7 @@ export async function cmdConfig(ctx) {
     console.log(`  reducedMotion:     ${cfg.reducedMotion ? c.green('on') : c.yellow('off')}`);
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(`  autoBackupEnabled: ${(cfg.autoBackupEnabled ?? true) ? c.green('on') : c.yellow('off')} ${c.gray(`(Automatic backups, at most every ${cfg.autoBackupIntervalHours ?? 24}h)`)}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
@@ -659,6 +670,47 @@ export async function cmdConfig(ctx) {
     }
     logWrite(
       `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
+    );
+    return;
+  }
+
+  if (key === 'auto-backup' || key === 'autobackup' || key === 'autobackupenabled') {
+    const usage = 'hm config auto-backup <on|off|hours>';
+    const examples = ['hm config auto-backup on', 'hm config auto-backup off', 'hm config auto-backup 12'];
+    if (!val) {
+      throwMissingConfigArg(usage, examples, 'Missing required value <on|off|hours> for `hm config auto-backup`.');
+    }
+    const hours = /^\d+$/.test(val) ? Number(val) : null;
+    if (hours !== null && hours >= 1 && hours <= 8760) {
+      const saved = persistConfigOrFail(ctx, { autoBackupIntervalHours: hours }, 'save auto-backup interval');
+      if (!saved) return;
+      if (flags.has('--json')) {
+        console.log(
+          JSON.stringify({ ok: true, key: 'autoBackupIntervalHours', value: hours, path: saved.path || getConfigPath() }, null, 2)
+        );
+        return;
+      }
+      logWrite(`Automatic backups now run at most every ${hours}h.`);
+      return;
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid auto-backup setting "${cleanSingleLine(val)}". Expected \`on\`, \`off\`, or hours (1-8760).`, 2, {
+        usage,
+        examples,
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { autoBackupEnabled: enabled }, 'save auto-backup setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'autoBackupEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    logWrite(
+      `Automatic backups are now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
     );
     return;
   }
@@ -1217,29 +1269,25 @@ export async function cmdConfig(ctx) {
       }
     }
     let backupId = null;
-    let resetBackupTarget = null;
-    try {
-      const cfgLst = fs.lstatSync(cfgPath);
-      if (cfgLst.isSymbolicLink()) {
-        // Resolve symlinked config.json to its physical regular target (matching replaceConfigSafe)
-        const resolvedTarget = fs.realpathSync(cfgPath);
-        const targetLst = fs.lstatSync(resolvedTarget);
-        if (targetLst.isFile() && !targetLst.isSymbolicLink()) {
-          resetBackupTarget = resolvedTarget;
-        }
-      } else if (cfgLst.isFile()) {
-        resetBackupTarget = cfgPath;
-      }
-    } catch {
-      // Missing or broken symlink — nothing to back up
-    }
+    const resetBackupTarget = resolveExistingConfigFile(cfgPath);
     if (resetBackupTarget) {
       const { createPreMutationBackup } = await import('../backup.js');
       const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
         note: 'Automatic backup before hm config reset',
+        // Fail before publishing (or pruning for) a snapshot that lacks the file being reset.
+        requiredPaths: [resetBackupTarget],
+        fileTargets: [resetBackupTarget],
       });
       if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file')) {
         backupId = snap.snapshot.id;
+      } else if (!flags.has('--force')) {
+        recordConfigActivity('failed', [], 'pre-mutation backup failed', 'reset');
+        const reason = cleanSingleLine(snap?.error || 'config.json was not captured');
+        throw new CliError(`Aborting config reset: pre-mutation backup failed (${reason}).`, {
+          exitCode: 1,
+          code: 'PRE_BACKUP_FAILED',
+          hint: 'Fix the backup store, or pass --force to continue without a backup.',
+        });
       }
     }
     const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
@@ -1361,16 +1409,37 @@ export async function cmdConfig(ctx) {
     let backupConfigDir = null;
     let usedSeparateBackupStore = false;
     const prePurgeTargets = [];
+    // `lstat`, not `exists`: a dangling link is still removed, so it still needs a record.
+    const isPresent = (p) => {
+      try {
+        fs.lstatSync(p);
+        return true;
+      } catch (err) {
+        return err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR';
+      }
+    };
     for (const plan of purgePlans) {
       if (plan.files.has('config.json')) {
         const cfgFile = path.join(plan.dir, 'config.json');
-        if (fs.existsSync(cfgFile)) prePurgeTargets.push(cfgFile);
+        if (isPresent(cfgFile)) prePurgeTargets.push(cfgFile);
       }
       if (plan.dirs.has('themes')) {
         const themesPath = path.join(plan.dir, 'themes');
-        if (fs.existsSync(themesPath)) prePurgeTargets.push(themesPath);
+        if (isPresent(themesPath)) prePurgeTargets.push(themesPath);
       }
     }
+    // A symlink is backed up as a link. When its target is purged too, capture the target's bytes.
+    const { purgeLinkTargets } = await import('../auto-backup.js');
+    const linked = purgeLinkTargets(purgePlans, prePurgeTargets);
+    if (linked.error && !flags.has('--force')) {
+      throw new CliError(`Aborting purge: ${cleanSingleLine(linked.error)}`, {
+        exitCode: 1,
+        code: 'PRE_BACKUP_FAILED',
+        hint: 'Remove the link, or pass --force to purge without backing it up.',
+      });
+    }
+    // First, because capture keeps one entry per physical file and the bytes matter more.
+    prePurgeTargets.unshift(...linked.targets);
     if (prePurgeTargets.length > 0) {
       const { createPreMutationBackup, getBackupStoreDir } = await import('../backup.js');
       const canonicalCfgDir = path.resolve(getConfigDir());
@@ -1403,12 +1472,20 @@ export async function cmdConfig(ctx) {
             extraAllowedRoots: targetDirs,
             note: 'Automatic backup before hm config purge',
           };
-      const snap = createPreMutationBackup('config-purge', prePurgeTargets, snapOpts);
-      if (snap && !snap.ok && snap.code === 'ELOCKED') {
-        const lockMsg = cleanSingleLine(snap.error || 'Backup store is locked; refusing to purge without a safety backup.');
+      const snap = createPreMutationBackup('config-purge', prePurgeTargets, {
+        ...snapOpts,
+        requireComplete: !flags.has('--force'),
+        // A linked config.json is a dotfiles setup: purge reports the unlink and leaves its target.
+        droppableLinks: purgePlans
+          .map((plan) => path.resolve(plan.dir, 'config.json'))
+          .filter((p) => fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()),
+      });
+      if ((!snap?.ok || !snap.snapshot) && !flags.has('--force')) {
+        const lockMsg = cleanSingleLine(snap?.error || 'Backup store is locked; refusing to purge without a safety backup.');
         throw new CliError(`Aborting purge: ${lockMsg}`, {
           exitCode: 1,
-          code: 'ELOCKED',
+          code: snap?.code === 'ELOCKED' ? 'ELOCKED' : 'PRE_BACKUP_FAILED',
+          hint: 'Fix the backup store, or pass --force to purge without a backup.',
           details: {
             removed: [],
             unlinkedSymlinks: [],
@@ -1641,7 +1718,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

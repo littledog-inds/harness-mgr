@@ -166,6 +166,28 @@ import { createActionMenuController } from './tui/action-menu.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
 
+let cachedAutoBackupModule = null;
+let autoBackupModulePromise = null;
+function loadAutoBackupModule() {
+  if (!autoBackupModulePromise) {
+    autoBackupModulePromise = import('./auto-backup.js').then((mod) => (cachedAutoBackupModule = mod));
+  }
+  return autoBackupModulePromise;
+}
+let sessionSnapshot = null;
+/**
+ * Synchronous once the module is loaded, so it lands before the config write. Before that it returns
+ * the load promise and the caller saves after it resolves.
+ */
+function snapshotSettingsSession(session) {
+  if (!session) return null;
+  if (!cachedAutoBackupModule) return loadAutoBackupModule();
+  sessionSnapshot ||= cachedAutoBackupModule.createSessionSnapshot();
+  return sessionSnapshot(session);
+}
+function injectsConfigIo(services) {
+  return ['loadConfig', 'saveConfig', 'saveConfigSafe', 'replaceConfigSafe'].some((n) => typeof services[n] === 'function');
+}
 let cachedBackupModule = null;
 let backupModulePromise = null;
 function loadBackupModule() {
@@ -346,6 +368,13 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
       ? cachedBackupModule.createPreMutationBackup(...args)
       : loadBackupModule().then((m) => m.createPreMutationBackup(...args)),
   createPreMutationBackupAsync: (...args) => loadBackupModule().then((m) => m.createPreMutationBackupAsync(...args)),
+  // Never wait on the store lock: our own background snapshot could not release it while we block.
+  setBackupSnapshotPinned: (id, pinned) =>
+    loadBackupModule().then((m) => m.setBackupSnapshotPinned(id, pinned, { lockTimeoutMs: 0 })),
+  runAutoBackup: (...args) => loadAutoBackupModule().then((m) => m.runAutoBackup(...args)),
+  preloadAutoBackup: () => loadAutoBackupModule().catch(() => {}),
+  currentBackupScope: () => cachedAutoBackupModule?.stateScope() ?? null,
+  snapshotSettingsSession,
   diffBackupSnapshot: (...args) => loadBackupModule().then((m) => m.diffBackupSnapshotAsync(...args)),
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,
@@ -428,6 +457,10 @@ export async function runTui(opts = {}) {
     createBackupSnapshot,
     createPreMutationBackup,
     createPreMutationBackupAsync: defaultCreatePreMutationBackupAsync,
+    setBackupSnapshotPinned,
+    preloadAutoBackup,
+    snapshotSettingsSession: requestSettingsSnapshot,
+    currentBackupScope,
     diffBackupSnapshot,
     restoreBackupSnapshot,
     shouldEmitTerminalOsc,
@@ -442,7 +475,13 @@ export async function runTui(opts = {}) {
     listLiveMuxPanes: listLiveMuxPanesService,
     focusMuxPane: focusMuxPaneService,
     peekMuxPane: peekMuxPaneService,
-  } = { ...DEFAULT_TUI_SERVICES, ...rawServices };
+  } = {
+    ...DEFAULT_TUI_SERVICES,
+    // Injected config I/O must never snapshot (or prune) the process user's real store.
+    // Nothing to preload then, so keys must not wait for the import.
+    ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
+    ...rawServices,
+  };
   const runEcosystemScan =
     typeof rawServices.scanEcosystem === 'function'
       ? rawServices.scanEcosystem
@@ -1102,8 +1141,15 @@ export async function runTui(opts = {}) {
     restorePosixTermios(mode, { isTTY: Boolean(stdin.isTTY) });
   };
 
+  const autoBackupAbort = new AbortController();
+  let autoBackupTimer = null;
+  /** @type {Promise<unknown> | null} */
+  let autoBackupInFlight = null;
+
   const exitAltScreen = ({ skipTty = false } = {}) => {
     if (exited) return { skipTty: lastSkipTtyMutation };
+    clearTimeout(autoBackupTimer);
+    autoBackupAbort.abort();
     const wasTuiSuspended = tuiSuspended;
     exited = true;
     tuiSuspended = false;
@@ -1231,11 +1277,30 @@ export async function runTui(opts = {}) {
     }
   };
 
+  const backupsBusy = () => activeBackupRestores.size > 0 || autoBackupInFlight !== null;
+  /** Wait (bounded) for restores, and for an aborted background snapshot to release the store lock. */
+  const drainBackups = async () => {
+    autoBackupAbort.abort();
+    let timer = null;
+    const lockReleased = autoBackupInFlight
+      ? Promise.race([autoBackupInFlight, new Promise((r) => (timer = setTimeout(r, 2000)))])
+      : null;
+    try {
+      const [drainResult] = await Promise.all([
+        activeBackupRestores.size > 0 ? drainActiveBackupRestores(2000) : null,
+        lockReleased,
+      ]);
+      return drainResult;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const triggerExit = (code = 0, exitOpts = {}) => {
-    if (activeBackupRestores.size > 0) {
+    if (backupsBusy()) {
       if (drainingRestoreExit) return;
       drainingRestoreExit = true;
-      drainActiveBackupRestores(2000)
+      drainBackups()
         .then((drainResult) => finalizeTriggerExit(code, exitOpts, drainResult))
         .catch(() => finalizeTriggerExit(code, exitOpts, { timedOut: true, outcomes: [] }));
       return;
@@ -1374,6 +1439,8 @@ export async function runTui(opts = {}) {
   }
 
   function persistConfig(patch) {
+    // Covers shortcuts too (view, density, icons); one snapshot per Preferences window or session.
+    const backup = requestSettingsSnapshot?.(state.settingsModal || state);
     const res = saveConfig(patch);
     recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved');
     if (!res?.ok) {
@@ -1381,6 +1448,14 @@ export async function runTui(opts = {}) {
       setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
     } else {
       state.config = res.config || loadConfig();
+      if (backup?.ok === false) {
+        // After the caller's own success notice, which would otherwise hide this one.
+        queueMicrotask(() => {
+          if (exited) return;
+          setNotice('warn', `Saved, but the settings backup failed: ${backup.error}`);
+          render();
+        });
+      }
     }
     return res;
   }
@@ -1400,6 +1475,7 @@ export async function runTui(opts = {}) {
   function rebuildDiscoverCatalog() {
     state.discoverCatalog = buildDiscoverCatalog(state, {
       registry: state.latestRemoteRegistry || undefined,
+      ...rawServices.discoverOptions,
     });
   }
 
@@ -2952,6 +3028,10 @@ export async function runTui(opts = {}) {
     createBackupSnapshot,
     createPreMutationBackup,
     createPreMutationBackupAsync: effectiveCreatePreMutationBackupAsync,
+    setBackupSnapshotPinned,
+    preloadAutoBackup,
+    snapshotSettingsSession: requestSettingsSnapshot,
+    currentBackupScope,
     diffBackupSnapshot,
     restoreBackupSnapshot,
     shouldEmitTerminalOsc,
@@ -3725,9 +3805,9 @@ export async function runTui(opts = {}) {
   uninstallSafetyHooks = installTerminalSafetyHooks(exitAltScreen, {
     target: signalTarget,
     exitFn: (code, meta = {}) => {
-      if (activeBackupRestores.size > 0 && !drainingRestoreExit) {
+      if (backupsBusy() && !drainingRestoreExit) {
         drainingRestoreExit = true;
-        drainActiveBackupRestores(2000)
+        drainBackups()
           .then((drainResult) => finishSignalExit(code, meta, drainResult))
           .catch(() => finishSignalExit(code, meta, { timedOut: true, outcomes: [] }));
         return;
@@ -3752,13 +3832,22 @@ export async function runTui(opts = {}) {
     onSuspend: leaveScreenForJobSuspend,
     onResume: returnFromJobSuspend,
     onContinue: repaintAfterContinue,
+    // A suspended process keeps the store lock, blocking every other hm backup.
+    canSuspend: () => {
+      if (!autoBackupInFlight) return true;
+      setNotice('warn', 'An automatic backup is running; try suspending again in a moment.');
+      render();
+      return false;
+    },
   });
   enterAltScreen();
+  /** Pending until the backup helper loads, so no edit can run ahead of its snapshot. */
+  let backupHelperLoading = null;
   keyStream = createInputDemuxer(
     stdin,
     (ev) => {
       if (exited || tuiSuspended) return;
-      handleMouse(ev).catch((err) => {
+      (backupHelperLoading ? backupHelperLoading.then(() => handleMouse(ev)) : handleMouse(ev)).catch((err) => {
         setNotice('error', `Mouse error: ${err?.message || err}`);
         render();
       });
@@ -3886,6 +3975,7 @@ export async function runTui(opts = {}) {
 
   routedKeyStream.on('keypress', async (str, key) => {
     try {
+      if (backupHelperLoading) await backupHelperLoading;
       if (isSuspendKey(key, str) && requestJobSuspend()) return;
       await handleKeypress(str, key);
     } catch (err) {
@@ -3938,6 +4028,58 @@ export async function runTui(opts = {}) {
     }
   }
   render();
+
+  // Load the backup helper right after frame 1; keys wait for it, so every edit is snapshotted.
+  const preloading = preloadAutoBackup?.();
+  if (typeof preloading?.then === 'function') {
+    backupHelperLoading = preloading.finally(() => {
+      backupHelperLoading = null;
+    });
+  }
+
+  // Change-detected backup (#259): after frame 1, off the startup path, only in a real session.
+  const autoBackupSvc =
+    typeof rawServices.runAutoBackup === 'function'
+      ? rawServices.runAutoBackup
+      : !injectsConfigIo(rawServices) &&
+          (opts.autoBackup === true ||
+            (stdin === process.stdin && stdout === process.stdout && !opts.skipInitialRefresh))
+        ? DEFAULT_TUI_SERVICES.runAutoBackup
+        : null;
+  if (autoBackupSvc) {
+    const reportFailure = (error) => {
+      if (exited) return;
+      setNotice('warn', error);
+      recordTuiActivity(
+        { action: 'backup', targets: [], outcome: 'failed', summary: 'Automatic backup', error },
+        { config: state.config }
+      );
+      render();
+    };
+    let lastFailure = null;
+    // Re-check for as long as the session runs; each attempt is a no-op during the cooldown.
+    const scheduleAutoBackup = (delayMs) => {
+      if (exited) return;
+      autoBackupTimer = setTimeout(async () => {
+        let error = null;
+        try {
+          const run = Promise.resolve(autoBackupSvc({ signal: autoBackupAbort.signal }));
+          autoBackupInFlight = run.catch(() => {});
+          const res = await run;
+          error = res?.status === 'error' ? `Automatic backup failed: ${res.error}` : res?.warning || null;
+        } catch (err) {
+          error = `Automatic backup failed: ${err?.message || String(err)}`;
+        } finally {
+          autoBackupInFlight = null;
+        }
+        if (error && error !== lastFailure) reportFailure(error);
+        lastFailure = error;
+        scheduleAutoBackup(opts.autoBackupRecheckMs ?? 15 * 60_000);
+      }, delayMs);
+      autoBackupTimer.unref?.();
+    };
+    scheduleAutoBackup(opts.autoBackupDelayMs ?? 1500);
+  }
 
   const envRemoteRaw = String(env.HM_REMOTE_CONTROL ?? '').trim().toLowerCase();
   const envRemoteEnabled = envRemoteRaw === '1' || envRemoteRaw === 'true' || envRemoteRaw === 'yes' || envRemoteRaw === 'on';

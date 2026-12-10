@@ -6,7 +6,7 @@ import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } fro
 import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
 import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
-import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
+import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../config.js';
 import {
   TAB_FILTERS,
   TAB_BY_ID,
@@ -72,6 +72,7 @@ export function createSettingsActions(ctx) {
 
   function openSettingsModal() {
     onOpenSettingsModal?.();
+    services.preloadAutoBackup?.();
     state.filtering = false;
     state.detailPopup = null;
     const freshConfig = loadConfig();
@@ -149,12 +150,32 @@ export function createSettingsActions(ctx) {
     render();
   }
 
-  function saveSelectedTheme(tm) {
+  function warnIfSessionBackupFailed(result) {
+    if (result && !result.ok) setNotice('warn', `Saved, but the pre-session backup failed: ${result.error}`);
+  }
+
+  /** `earlier` is the result of a snapshot taken while the backup helper loaded. */
+  function saveSelectedTheme(tm, earlier = null) {
+    let warnAfterSave = null;
     const chosen = tm.themes[tm.selected];
     if (chosen) {
+      // Same key as `persistConfig`, so one theme change takes one snapshot.
+      const session = state.settingsModal || state;
+      const pre = services.snapshotSettingsSession?.(session);
+      if (typeof pre?.then === 'function') {
+        const confirmed = { ...tm }; // the selector stays live while the helper loads
+        pre.then(
+          () => {
+            saveSelectedTheme(confirmed, services.snapshotSettingsSession(session));
+          },
+          (err) => setNotice('warn', `Theme not saved: backup helper failed to load (${err?.message || err})`)
+        );
+        return;
+      }
       setTheme(chosen.id);
       const res = persistConfig({ theme: chosen.id });
       if (res?.ok) {
+        warnAfterSave = earlier || pre;
         if (state.settingsModal?.configSnapshot) {
           state.settingsModal.configSnapshot.theme = chosen.id;
         }
@@ -165,6 +186,7 @@ export function createSettingsActions(ctx) {
         resetFrameBuffer?.();
       }
     }
+    warnIfSessionBackupFailed(warnAfterSave);
     state.themeModal = null;
     render();
   }
@@ -307,6 +329,8 @@ export function createSettingsActions(ctx) {
           return;
         }
         const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
+        // The wizard writes directly, so take its pre-change snapshot here (keys wait for the helper).
+        const preSave = hasChanges ? services.snapshotSettingsSession?.(wm || state) : null;
         const res = saveConfigSafe(fullPatch);
         if (res?.ok) {
           if (patch.theme) setTheme(patch.theme);
@@ -323,6 +347,7 @@ export function createSettingsActions(ctx) {
           if (hasChanges) {
             setNotice('ok', 'Welcome preferences saved');
           }
+          warnIfSessionBackupFailed(preSave);
         } else {
           if (wm && wm.mode !== 'whats-new') {
             if (wm.originalTheme) setTheme(wm.originalTheme);
@@ -405,14 +430,39 @@ export function createSettingsActions(ctx) {
     render();
   }
 
+  /** Preferences session whose reset was blocked by a failed backup; only it can override. */
+  let resetBlockedFor = null;
+
   function getSettingsCallbacks() {
     let lastSaveFailed = false;
     /** @type {{ level: string, text: string } | null} */
     let customNoticeOverride = null;
-    return {
+    /** Shown with any other notice: nothing may hide that there is no backup. */
+    let backupWarning = null;
+    const callbacks = {
       onSavePatch: (patch) => {
         lastSaveFailed = false;
         customNoticeOverride = null;
+        backupWarning = null;
+        resetBlockedFor = null; // changed settings need a fresh warning
+        // One pre-session snapshot of config.json, however many options this modal toggles (#259).
+        const session = state.settingsModal;
+        const sessionBackup = services.snapshotSettingsSession?.(session);
+        if (typeof sessionBackup?.then === 'function') {
+          // Backup helper still loading: snapshot this session's unchanged file, then save.
+          sessionBackup.then(
+            () => {
+              const result = services.snapshotSettingsSession(session);
+              callbacks.onSavePatch(patch);
+              if (!lastSaveFailed) warnIfSessionBackupFailed(result);
+            },
+            (err) => setNotice('warn', `Setting not saved: backup helper failed to load (${err?.message || err})`)
+          );
+          return;
+        }
+        if (sessionBackup && !sessionBackup.ok) {
+          backupWarning = `Settings saved, but the pre-session backup failed: ${sessionBackup.error}`;
+        }
         const res = persistConfig(patch);
         if (!res?.ok) {
           lastSaveFailed = true;
@@ -519,13 +569,32 @@ export function createSettingsActions(ctx) {
       },
       onResetAll: () => {
         lastSaveFailed = false;
+        backupWarning = null;
         customNoticeOverride = null;
         const extractBackupId = (snap) =>
           snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id
             ? snap.snapshot.id
             : null;
+        let backupRequired = false;
+        // The window that confirmed, not whichever is open when an async backup finishes.
+        const resetSession = state.settingsModal || state;
+        // Decided now: only a reset confirmed after the warning was shown may skip the backup.
+        const overrideArmed = resetBlockedFor === resetSession;
         const applyResetAfterBackup = (resetBackupId, { emitNotice = false } = {}) => {
           if (runtime.exited) return;
+          // A failed safety backup blocks the reset once; resetting again is the explicit override (#259).
+          if (backupRequired && !resetBackupId && !overrideArmed) {
+            resetBlockedFor = resetSession;
+            lastSaveFailed = true;
+            if (state.settingsModal) {
+              state.settingsModal.configSnapshot = loadConfig();
+              state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+            }
+            setNotice('warn', 'Backup failed; settings were not reset. Reset again to proceed without a backup.');
+            render();
+            return;
+          }
+          resetBlockedFor = null;
           const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
           const res = replacePersistedConfig(resetConfig);
           if (!res?.ok) {
@@ -584,29 +653,14 @@ export function createSettingsActions(ctx) {
         if (backupFn) {
           try {
             const cfgPath = getConfigPath();
-            let resetBackupTarget = null;
-            try {
-              const cfgLst = fs.lstatSync(cfgPath);
-              if (cfgLst.isSymbolicLink()) {
-                const resolvedTarget =
-                  typeof fs.realpathSync.native === 'function'
-                    ? fs.realpathSync.native(cfgPath)
-                    : fs.realpathSync(cfgPath);
-                const targetLst = fs.lstatSync(resolvedTarget);
-                if (targetLst.isFile() && !targetLst.isSymbolicLink()) {
-                  resetBackupTarget = resolvedTarget;
-                }
-              } else if (cfgLst.isFile()) {
-                resetBackupTarget = cfgPath;
-              }
-            } catch {
-              // Missing or broken symlink — nothing to back up
-            }
+            const resetBackupTarget = resolveExistingConfigFile(cfgPath);
             if (resetBackupTarget) {
+              backupRequired = true;
               const snapOrPromise = backupFn('config-reset', [resetBackupTarget], {
                 note: 'Automatic backup before TUI Reset All Settings',
                 lockTimeoutMs: 0,
                 requiredPaths: [resetBackupTarget],
+                fileTargets: [resetBackupTarget],
               });
               if (snapOrPromise && typeof snapOrPromise.then === 'function') {
                 // Defer the immediate generic notice from handleSettingsModalKey until backup + reset finish.
@@ -622,7 +676,7 @@ export function createSettingsActions(ctx) {
               resetBackupId = extractBackupId(snapOrPromise);
             }
           } catch {
-            // Best-effort backup; never block reset on backup errors
+            // Handled by the `backupRequired` gate in applyResetAfterBackup.
           }
         }
         applyResetAfterBackup(resetBackupId, { emitNotice: false });
@@ -647,6 +701,13 @@ export function createSettingsActions(ctx) {
       },
       onNotice: (level, text) => {
         if (lastSaveFailed) return;
+        if (backupWarning) {
+          const text = [backupWarning, customNoticeOverride?.text].filter(Boolean).join('. ');
+          backupWarning = null;
+          customNoticeOverride = null;
+          setNotice('warn', redactUrlsInNoticeText(text));
+          return;
+        }
         if (customNoticeOverride) {
           const override = customNoticeOverride;
           customNoticeOverride = null;
@@ -656,6 +717,7 @@ export function createSettingsActions(ctx) {
         setNotice(level, redactUrlsInNoticeText(text));
       },
     };
+    return callbacks;
   }
 
   return {

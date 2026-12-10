@@ -1156,6 +1156,10 @@ export function buildDiscoverCatalog(state, opts = {}) {
   const isEntrySupported = (entry, kind) =>
     includeUnsupportedPlatforms || isEntrySupportedInEnvironment(entry, kind, runtimeEnv);
   const registry = opts.registry || getActiveRegistry();
+  // `hostProbes: false` builds from `state` and the registry alone, for reproducible captures.
+  const hostProbes = opts.hostProbes !== false;
+  const hasCommand = hostProbes ? isCommandInstalled : () => false;
+  const hasNpmPkg = hostProbes ? isGlobalNpmPkgInstalled : () => false;
 
   const regHarnessById = new Map((registry.harnesses || []).map((h) => [h.id.toLowerCase(), h]));
   const scannedHarnessIds = new Set((state.harnesses || []).map((h) => h.id.toLowerCase()));
@@ -1166,7 +1170,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
   let cachedBrewResolved = false;
   let cachedBrewCmd = null;
   const resolveInstall = (entry, kind) => {
-    if (hasExplicitEnv) {
+    if (hasExplicitEnv || !hostProbes) {
       return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform });
     }
     const needsBrew =
@@ -1253,7 +1257,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     if (scannedHarnessIds.has(rh.id.toLowerCase())) continue;
     const discoverKind = rh.category === 'Agent TUI' ? 'tui' : 'cli';
     if (!isEntrySupported(rh, discoverKind)) continue;
-    const presentOnPath = (rh.commands || []).some((cmd) => isCommandInstalled(cmd));
+    const presentOnPath = (rh.commands || []).some((cmd) => hasCommand(cmd));
     if (presentOnPath && !includeInstalledHarnesses) continue;
     const defaultInstall = resolveInstall(rh, 'harness');
     cliAndTui.push({
@@ -1298,11 +1302,11 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((u) => isEntrySupported(u, 'utility'))
     .map((u) => {
       const defaultInstall = resolveInstall(u, 'utility');
-      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => isCommandInstalled(cmd));
+      const altPresent = Array.isArray(u.altCmds) && u.altCmds.some((cmd) => hasCommand(cmd));
       const present = Boolean(
-        (u.checkCmd && isCommandInstalled(u.checkCmd)) ||
+        (u.checkCmd && hasCommand(u.checkCmd)) ||
           altPresent ||
-          (u.npmPkg && isGlobalNpmPkgInstalled(u.npmPkg))
+          (u.npmPkg && hasNpmPkg(u.npmPkg))
       );
       return {
         ...u,
@@ -1328,8 +1332,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveInstall(m, 'mcp');
       const present = Boolean(
         (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
-          (m.checkCmd && isCommandInstalled(m.checkCmd)) ||
-          (m.npmPkg && isGlobalNpmPkgInstalled(m.npmPkg))
+          (m.checkCmd && hasCommand(m.checkCmd)) ||
+          (m.npmPkg && hasNpmPkg(m.npmPkg))
       );
       return {
         ...m,
@@ -1392,8 +1396,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .map((l) => {
       const defaultInstall = resolveInstall(l, 'lsp');
       const present = Boolean(
-        (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || isCommandInstalled(l.checkCmd))) ||
-          (l.npmPkg && isGlobalNpmPkgInstalled(l.npmPkg))
+        (l.checkCmd && (installedLspCmds.has(l.checkCmd.toLowerCase()) || hasCommand(l.checkCmd))) ||
+          (l.npmPkg && hasNpmPkg(l.npmPkg))
       );
       return {
         ...l,

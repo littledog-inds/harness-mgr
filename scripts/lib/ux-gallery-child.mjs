@@ -1,0 +1,56 @@
+// Headless TUI over fixed sample data for the UX gallery (#448). Started in place of
+// `hm remote spawn --foreground`, with the same arguments. Every service that would scan the host,
+// probe WSL, or reach the network is replaced, so no real account data can appear in a frame.
+
+import { parseArgs } from 'node:util';
+import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
+import { watchSoakParent } from '../../src/remote/soak-session.js';
+import { SAMPLE_DISCOVER_OPTIONS, buildSampleState } from './sample-state.mjs';
+
+const { values } = parseArgs({
+  strict: false,
+  options: { cols: { type: 'string' }, rows: { type: 'string' }, theme: { type: 'string' }, ascii: { type: 'boolean' }, nerd: { type: 'boolean' } },
+});
+const icons = values.ascii ? 'ascii' : values.nerd ? 'nerd' : 'unicode';
+const themeId = String(values.theme || 'copper-slate');
+const sample = buildSampleState({ viewMode: 'full', themeId });
+// Keeps this machine's OS and Node versions out of the bug-report preview.
+sample.config = { ...sample.config, shareSystemInfo: false };
+
+const nothing = async () => null;
+const none = async () => [];
+
+const ctl = await runHeadlessRemoteTui({
+  cols: Number(values.cols),
+  rows: Number(values.rows),
+  skipInitialRefresh: true,
+  iconOverride: icons,
+  themeOverride: themeId,
+  viewModeOverride: 'full',
+  initialState: sample,
+  services: {
+    // Modals reload the config; without this they would swap in the empty sandbox's defaults.
+    loadConfig: () => structuredClone(sample.config),
+    discoverOptions: SAMPLE_DISCOVER_OPTIONS,
+    loadWslCache: () => ({}),
+    listWslDistros: none,
+    scanWslDistro: nothing,
+    scanDesktopApps: nothing,
+    scanRunningProcesses: none,
+    scanRecentSessions: none,
+    scanHostHarnessesFast: () => sample.harnesses,
+    scanHostHarnesses: async () => sample.harnesses,
+    scanInstalledUtilitiesAsync: async () => sample.utilities,
+    scanEcosystem: async () => sample.ecosystem,
+    checkLatestVersions: nothing,
+    checkUtilityLatestVersions: nothing,
+    checkSelfUpdate: nothing,
+    refreshRemoteRegistry: nothing,
+    fetchReleaseNotes: nothing,
+    listLiveMuxPanes: none,
+    checkGhCliAvailability: async () => ({ available: true, authenticated: true }),
+  },
+});
+watchSoakParent(ctl);
+await ctl.waitForExit();
+process.exit(0);

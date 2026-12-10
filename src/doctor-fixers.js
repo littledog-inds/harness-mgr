@@ -773,7 +773,8 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
   let fn = opts.createBackup;
   if (!usingCustomMock) {
     const backupMod = await loadLazyMod('backup', BACKUP_MOD_URL);
-    fn = backupMod.createPreMutationBackup;
+    // Async: waiting on the store lock must not block the TUI's own background backup.
+    fn = backupMod.createPreMutationBackupAsync;
   }
   const stopAtStoreCap = opts.stopAtStoreCap === true;
   const extraAllowedRoots = mergeExtraAllowedRoots(opts.extraAllowedRoots);

@@ -142,6 +142,10 @@ async function runBackupCommand(ctx) {
     failUsage(ctx, `Option \`--dry-run\`/\`-n\` is only supported for \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
   }
+  if (flags.has('--include-manual') && sub !== 'prune') {
+    failUsage(ctx, `Option \`--include-manual\` is only supported for \`hm backup prune\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
   if (flags.has('--note') && sub !== 'create') {
     failUsage(ctx, `Option \`--note\` is only supported for \`hm backup create\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
@@ -530,7 +534,7 @@ async function runBackupCommand(ctx) {
       failUsage(ctx, 'Unexpected positional argument(s) for `hm backup prune`.');
       return;
     }
-    const res = pruneBackupStore();
+    const res = pruneBackupStore({ includeManual: flags.has('--include-manual') });
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
@@ -539,6 +543,7 @@ async function runBackupCommand(ctx) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
+    if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
     if (!quiet) {
       console.log(
         c.green(

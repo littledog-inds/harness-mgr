@@ -2863,6 +2863,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: 'show --json', args: ['config', 'show', '--json'], expectExit: [0] },
     { command: 'backup', option: 'list --json', args: ['backup', 'list', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --json', args: ['backup', 'prune', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'prune --include-manual', args: ['backup', 'prune', '--include-manual', '--json'], expectExit: [0] },
     { command: 'registry', option: 'status --json', args: ['registry', 'status', '--json'], expectExit: [0] },
     { command: 'registry', option: 'update --json', args: ['registry', 'update', '--json'], expectExit: [0] },
     { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },

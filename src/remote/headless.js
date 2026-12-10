@@ -56,6 +56,8 @@ export async function runHeadlessRemoteTui(opts = {}) {
     stderr: tty.stderr,
     env,
     skipInitialRefresh: Boolean(opts.skipInitialRefresh),
+    // A real session on virtual streams: periodic backups run unless the caller injects services.
+    autoBackup: !opts.services,
     iconOverride: opts.iconOverride || null,
     themeOverride: opts.themeOverride || null,
     viewModeOverride: opts.viewModeOverride || null,
@@ -127,7 +129,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const sessionDir = getRemoteSessionDir(opts);
   const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
 
-  const args = [BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
+  // `entry` is an alternative script that accepts the same arguments (the UX gallery's offline child).
+  const args = [opts.entry || BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
   if (opts.http) args.push('--remote-http');
   if (opts.lan) args.push('--remote-lan');
   if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
@@ -170,6 +173,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const child = spawn(process.execPath, args, {
     detached: true,
     shell: false,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     windowsHide: true,
     env: childEnv,
     stdio: ['ignore', 'ignore', 'pipe'],
