@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never read or write real user files.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-w7-skill-override-env-'));
@@ -33,7 +34,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -308,7 +309,7 @@ test('#145 render purity: resolveSkillCopyVersionInfo, getInstalledUnifiedList, 
     assertExactFrameWidth(frame, 120, 34, 'pure-render-120x34');
   } finally {
     for (const m of fsMethods) fs[m] = originals[m];
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -940,6 +941,6 @@ test('#114 interactive: Installed [v] diff modal shows version mismatch banner +
     assert.deepEqual(tty.exitCodes, [0]);
   } finally {
     ctl?.exitAltScreen?.();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });

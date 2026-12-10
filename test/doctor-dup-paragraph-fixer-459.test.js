@@ -17,13 +17,14 @@ import {
 } from '../src/doctor-fixers.js';
 import { buildDoctorInspectorPanel } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const PARA = 'Always run the full test suite before you commit any change to this repository.';
 const PARA2 = 'Never force push to the main branch without explicit approval from a maintainer.';
 
 function sandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-dup459-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const home = path.join(root, 'home');
   const cwd = path.join(root, 'work', 'repo');
   fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });

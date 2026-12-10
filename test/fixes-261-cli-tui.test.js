@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import moduleMod from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never touch real user files.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fixes-261-cli-tui-'));
@@ -46,7 +47,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1140,7 +1141,7 @@ test('#177: real bin/hm.js cmdStatus overlaps scanEcosystemAsync with checkLates
     assert.ok(m, `Expected ABORT_STATES in stderr: ${stderrOut}`);
     assert.deepEqual(JSON.parse(m[1]), { eco: true, desktop: true, util: true }, 'All concurrent scans must be aborted on failure');
   } finally {
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -1233,6 +1234,6 @@ test('#177: hm status --json preserves all JSON fields and ecosystemSummary pari
     assert.equal(parsed.ecosystemSummary.hooks, syncEco.hooks?.length || 0, 'hooks count must match scanEcosystem');
     assert.ok(parsed.ecosystemSummary.skills >= 1, 'Seeded demo-skill must be counted in ecosystemSummary.skills');
   } finally {
-    fs.rmSync(sandbox, { recursive: true, force: true });
+    rmTemp(sandbox);
   }
 });

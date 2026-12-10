@@ -29,6 +29,7 @@ import {
   scanInstalledUtilities,
   scanInstalledUtilitiesAsync,
 } from '../src/utilities.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix = 'hm-w4-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -36,7 +37,7 @@ function makeTempDir(prefix = 'hm-w4-test-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

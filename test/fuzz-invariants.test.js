@@ -25,6 +25,7 @@ import {
   validateYamlSyntax,
   validateConfigSyntax,
 } from '../src/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 /**
  * Deterministic 32-bit seeded PRNG (Mulberry32) — zero external dependencies,
@@ -394,7 +395,7 @@ test('fuzz doctor: validateConfigSyntax end-to-end across JSON, JSONC, TOML, and
   const rng = mulberry32(0x2026120a);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-doctor-'));
   t.after(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmpDir);
   });
 
   const formats = [

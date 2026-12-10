@@ -44,6 +44,7 @@ import {
 import { createWelcomeModalState } from '../src/tui/welcome.js';
 import { getEcosystemItems, getEcosystemHarnesses } from '../src/tui/ecosystem.js';
 import { buildDoctorInspectorPanel } from '../src/tui/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function buildRichState(overrides = {}) {
   const harnesses = overrides.harnesses ?? [
@@ -334,7 +335,7 @@ test('ui-invariants (#66): verifyNoSymlinkedAncestors returns defined .error wit
     assert.equal(skillRes.ok, false);
     assert.match(skillRes.error, /skill/i);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

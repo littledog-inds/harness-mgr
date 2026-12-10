@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate module-level cache paths BEFORE importing registry.js or self-update.js
 // (registry.js imports self-update.js, which computes CACHE_FILE at module load).
@@ -13,7 +14,7 @@ const ISOLATED_LOCAL = path.join(ISOLATED_HOME, 'AppData', 'Local');
 fs.mkdirSync(ISOLATED_LOCAL, { recursive: true });
 
 after(() => {
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 async function importModulesIsolated() {
@@ -73,7 +74,7 @@ async function startMockServer(t, handler) {
 function createTempCacheDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-http-cache-'));
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   });
   return dir;
 }

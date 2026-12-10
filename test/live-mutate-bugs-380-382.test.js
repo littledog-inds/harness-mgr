@@ -10,12 +10,13 @@ import { computeInMemoryDoctorDiagnostics, mergeDoctorDiagnostics } from '../src
 import { planDoctorFixes, applyDoctorFix, windowsUserPathEntries } from '../src/doctor-fixers.js';
 import { getHarnessById } from '../src/catalog.js';
 import { doctorItemAllowsAddPath } from '../src/tui/keypress.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-live-bugs-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   return dir;
 }
 

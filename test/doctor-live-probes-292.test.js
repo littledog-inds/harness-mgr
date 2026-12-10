@@ -20,6 +20,7 @@ import {
   runDoctorLiveProbes,
 } from '../src/live-probes.js';
 import { attachLiveProbeResults, buildDoctorReport, runDoctorDiagnostics } from '../src/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -295,7 +296,7 @@ test('probeStdioMcpServer: healthy NDJSON, Content-Length framed, and method-not
     assert.equal(noToolsRes.toolCount, 0);
     assert.equal(noToolsRes.contextTokens, 0);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -344,7 +345,7 @@ test('probeMcpServersLive flags high context-token servers cleanly at warn and e
     assert.ok(errItem, 'expected high context-cost error item');
     assert.ok(estimateMcpContextTokens([{ name: 'a' }]) > 0);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -393,7 +394,7 @@ test('probeStdioMcpServer flags crashing, malformed, and timing-out servers with
     }
   } finally {
     try {
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmTemp(tmp);
     } catch {}
   }
 });
@@ -588,7 +589,7 @@ test('workspace-scoped MCP safety guard skips workspace servers unless --allow-w
     assert.equal(allowed.summary.probed, 3);
     assert.equal(allowed.summary.healthy, 3);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -758,7 +759,7 @@ test('probeTier1AuthHealth detects expired/expiring OAuth/JWT, env conflicts, an
     assert.equal(claudeUnsupported?.cliStatus, 'unsupported');
     assert.equal(unsupportedRes.items.some((it) => it.kind === 'live-auth-status'), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -810,7 +811,7 @@ test('attachLiveProbeResults & buildDoctorReport merge live findings cleanly wit
     assert.equal(report.includes('DO_NOT_LEAK_ATTACH_12345'), false);
     assert.equal(report.includes(home), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -968,7 +969,7 @@ test('CLI integration: default hm doctor never runs live probes; hm doctor --liv
     assert.equal(liveReportRes.stdout.includes(openaiSecret), false);
     assert.equal(liveReportRes.stdout.includes(home), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -1264,6 +1265,6 @@ rl.on('line', (line) => {
   } finally {
     for (const sock of openSockets) sock.destroy();
     await new Promise((resolve) => httpServer.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });

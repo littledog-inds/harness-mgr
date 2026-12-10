@@ -64,10 +64,10 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `killWindowsProcessTree` | [src/cli/shared.js#L2790](../src/cli/shared.js#L2790) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
 | `writePagedOutput` | [src/cli/shared.js#L2829](../src/cli/shared.js#L2829) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
-| `probeWindowsDesktopMeta` | [src/desktop.js#L794](../src/desktop.js#L794) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
-| `isLinuxZedEditorBinary` | [src/desktop.js#L1394](../src/desktop.js#L1394) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
-| `parseInfoPlist` | [src/desktop.js#L2128](../src/desktop.js#L2128) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
-| `launchDesktopApp` | [src/desktop.js#L2947](../src/desktop.js#L2947) | Spawns a detected desktop app detached from the terminal with shell: false. |
+| `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
+| `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
+| `parseInfoPlist` | [src/desktop.js#L2130](../src/desktop.js#L2130) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
+| `launchDesktopApp` | [src/desktop.js#L2984](../src/desktop.js#L2984) | Spawns a detected desktop app detached from the terminal with shell: false. |
 | `readWindowsRegistryPathDirs` | [src/discover.js#L659](../src/discover.js#L659) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
 | `readWindowsUserPath` | [src/doctor-fixers.js#L1456](../src/doctor-fixers.js#L1456) | Runs PowerShell with shell: false to read the Windows user PATH. |
 | `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1478](../src/doctor-fixers.js#L1478) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
@@ -161,9 +161,9 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `openActivityFd` | [src/activity-log.js#L199](../src/activity-log.js#L199) | Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race. |
-| `appendActivity` | [src/activity-log.js#L397](../src/activity-log.js#L397) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
-| `readActivityLog` | [src/activity-log.js#L462](../src/activity-log.js#L462) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
-| `clearActivityLog` | [src/activity-log.js#L515](../src/activity-log.js#L515) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
+| `appendActivity` | [src/activity-log.js#L430](../src/activity-log.js#L430) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
+| `readActivityLog` | [src/activity-log.js#L497](../src/activity-log.js#L497) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
+| `clearActivityLog` | [src/activity-log.js#L550](../src/activity-log.js#L550) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
 | `restoreBackupSnapshot` | [src/backup.js#L4635](../src/backup.js#L4635) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L38](../src/cli/bug-report.js#L38) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L110](../src/cli/config.js#L110) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |

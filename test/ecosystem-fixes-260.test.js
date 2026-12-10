@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-260-env-'));
 const ISOLATED_HOME = path.join(ISOLATED_ROOT, 'home');
@@ -33,7 +34,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -85,7 +86,7 @@ function cleanupSandbox(root, extraLinks = []) {
   for (const linkPath of extraLinks) {
     removeLinkIgnore(linkPath);
   }
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  rmTemp(root);
 }
 
 function writeFileEnsure(filePath, content) {
@@ -297,7 +298,7 @@ test('#160: global $CLAUDE_PROJECT_DIR hooks stay unverified when absent, combin
       assert.equal(h.broken, true, `Hook ${ev} must still detect missing script`);
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -610,7 +611,7 @@ test('#162: git checkout at home directory or ~/.claude is not reported as skill
       );
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -980,6 +981,6 @@ test('#172: hm skills --diff and TUI diff view compare symlinked SKILL.md via re
       ctl?.exitAltScreen?.();
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });

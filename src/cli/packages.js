@@ -1002,6 +1002,7 @@ export function resolveInstallCandidate(
       includeInstalledApps: true,
       includeInstalledHarnesses: true,
       includeUnsupportedPlatforms: true,
+      includeArchived: true,
       ...envOpts,
       ...(effectiveRegistry ? { registry: effectiveRegistry } : {}),
     }

@@ -13,6 +13,7 @@ import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { withoutV8Coverage, disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,7 +50,7 @@ after(() => {
     else process.env[k] = v;
   }
   try {
-    fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    rmTemp(ISOLATED_ROOT);
   } catch {}
 });
 

@@ -103,7 +103,6 @@ function buildDeterministicRegistry() {
   const trendingBoost = new Map([
     ['app-kiro', { starDelta7d: 1840, starDelta30d: 6200 }],
     ['app-zed', { starDelta7d: 1260, starDelta30d: 4100 }],
-    ['app-void', { starDelta7d: 940, starDelta30d: 3200 }],
     ['util-tokenade', { starDelta7d: 620, starDelta30d: 1850 }],
     ['util-uv', { starDelta7d: 1520, starDelta30d: 5400 }],
     ['util-ripgrep', { starDelta7d: 480, starDelta30d: 1640 }],

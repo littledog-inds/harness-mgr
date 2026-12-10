@@ -364,37 +364,6 @@
       }
     },
     {
-      "id": "app-void",
-      "desktopId": "void",
-      "name": "Void Editor",
-      "vendor": "Void",
-      "category": "AI IDE",
-      "subCategory": "ai-ide",
-      "popularRank": 12,
-      "stars": 28688,
-      "addedAt": "2026-12-06",
-      "githubRepo": "voideditor/void",
-      "homepage": "https://voideditor.com",
-      "platforms": [
-        "win32",
-        "darwin",
-        "linux"
-      ],
-      "description": "Open-source VS Code fork for AI-assisted coding with local Ollama and direct API provider support.",
-      "installWin": {
-        "label": "winget install GlassDevtools.Void",
-        "cmd": "winget",
-        "args": [
-          "install",
-          "--id",
-          "GlassDevtools.Void",
-          "-e"
-        ]
-      },
-      "lastPushedAt": "2026-06-02",
-      "archived": true
-    },
-    {
       "id": "app-trae",
       "desktopId": "trae",
       "name": "Trae IDE",
@@ -614,12 +583,12 @@
       ],
       "description": "Official OpenAI ChatGPT desktop app with voice, screenshots, and Codex companion workflows.",
       "installWin": {
-        "label": "winget install 9NT1R1C2HH7J",
+        "label": "winget install --id OpenAI.ChatGPT -e",
         "cmd": "winget",
         "args": [
           "install",
           "--id",
-          "9NT1R1C2HH7J",
+          "OpenAI.ChatGPT",
           "-e"
         ]
       },

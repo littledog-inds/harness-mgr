@@ -15,6 +15,7 @@ import {
   generateZshCompletion,
 } from '../src/cli/completion.js';
 import { buildDoctorMasterPanel } from '../src/tui/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -133,7 +134,7 @@ test('#330: hm doctor --project and hm doctor --fix --dry-run respect COLUMNS=60
       );
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 

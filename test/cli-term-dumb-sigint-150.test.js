@@ -21,6 +21,7 @@ import { scanWslDistro, terminateWslDistro, shutdownWsl } from '../src/wsl.js';
 import { checkSelfUpdate, runSelfUpdate, hasActiveProtectedSwap } from '../src/self-update.js';
 import { runStreamingCommand, forceKillActiveStreamingProcesses } from '../src/updater.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const HAS_MODULE_REGISTER = typeof Module.register === 'function';
 
@@ -149,7 +150,7 @@ function createIsolatedSandbox() {
     work,
     env,
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -303,7 +304,7 @@ test('#150: bare `hm` with TERM=dumb on a simulated TTY falls back to plain stat
     assert.match(res.stdout, /HARNESS/, 'must fall back to plain status output');
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -546,7 +547,7 @@ test('#150: mid-flight SIGINT on `hm status` aborts scans, exits 130, prints con
     });
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -640,7 +641,7 @@ test('#150: mid-flight SIGTERM on `hm refresh` cancels promptly, exits 143, and 
     assert.equal(res.stdout.trim(), '', 'aborted refresh must not print summary output');
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -758,7 +759,7 @@ test('#150: mid-flight SIGINT on `hm update --all` passes signal to updateHostHa
     );
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -852,7 +853,7 @@ test('#150: 2nd SIGINT during hung update skips cleanup and force-exits immediat
     assert.doesNotMatch(res.stderr, /Fatal error|Please report this bug|issues\/new/i);
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -949,7 +950,7 @@ test('#150 review #1: non-signal-aware commands (dedupe, config, doctor) do not 
     }
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -1104,7 +1105,7 @@ test('#150 review #3: execCapture kills child on mid-flight AbortSignal and scan
     assert.equal(wslRes.scanned, false);
     assert.equal(fs.existsSync(wslCacheFile), false, 'aborted scanWslDistro must not write wsl-cache.json');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1185,7 +1186,7 @@ test('#150 review #4: versions/registry/self-update link AbortSignal to fetches,
       if (val === undefined) delete process.env[key];
       else process.env[key] = val;
     }
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1257,7 +1258,7 @@ test('#150 review #5: `hm self-update --apply --json` emits completed JSON resul
     assert.doesNotMatch(res.stderr, /Fatal error|Please report this bug|issues\/new/i);
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -1444,7 +1445,7 @@ test('#150 round 2 #4: cmdDiscover and cmdInstall use async scanEcosystemAsync({
     }
   } finally {
     sandbox.cleanup();
-    fs.rmSync(hookDir, { recursive: true, force: true });
+    rmTemp(hookDir);
   }
 });
 
@@ -1481,7 +1482,7 @@ test('#150 round 2 #5: runSelfUpdate passes signal to git preflight probes and s
     assert.equal(seenExecs[0].hasSignal, true, 'must pass signal to git preflight execCapture');
     assert.equal(runCmdCalls, 0, 'must not launch git fetch/pull after preflight abort');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

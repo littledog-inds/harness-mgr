@@ -16,6 +16,7 @@ import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.
 import { writeVersionCache } from '../src/versions.js';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { generateManPage, DEFAULT_MAN_PATH } from '../scripts/generate-man.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -299,7 +300,7 @@ test('#231: root --help groups commands by workflow, puts examples prominently, 
     assert.equal(out.includes('fast-forward git pull'), false, 'stale "(fast-forward git pull)" must be removed');
     assert.match(out, /self-update.*git.*release installer.*global npm/i);
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -327,7 +328,7 @@ test('#231: subcommand --help includes Docs & Issues URLs, -q/--quiet, --plain w
       }
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -394,7 +395,7 @@ test('#231: unknown commands and flags suggest close matches without auto-execut
 
     assert.equal(fs.existsSync(oldBackup), true, 'typo `hm clen` must never auto-execute `hm clean`');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -481,7 +482,7 @@ test('#232: passing both --plain and --json fails fast with exit 2 and clear std
       assert.match(res.stderr, /cannot be used together/i, `${label}: stderr should explain conflict`);
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -599,8 +600,8 @@ test('#232: --plain outputs uncolored, non-truncating TSV across all tabular com
       }
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
-    fs.rmSync(tmpBinRoot, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
+    rmTemp(tmpBinRoot);
   }
 });
 
@@ -696,7 +697,7 @@ test('#232: -q/--quiet suppresses informational stdout across mutating/refresh/d
     assert.equal(cfgShowQuiet.status, 0);
     assert.ok(cfgShowQuiet.stdout.includes('density:'), 'hm config -q read query must preserve query output');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -1024,7 +1025,7 @@ test('#232 P1/P2 regressions: isolated cmdUpdate/cmdInstall quiet & manual-only 
     assert.equal(bkpDelQuiet.stdout, '', 'backup delete -q must keep stdout empty');
     assert.match(bkpDelQuiet.stderr, /blob GC was skipped/i, 'backup delete -q must preserve corrupt-manifest gcSkipped warning on stderr');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 

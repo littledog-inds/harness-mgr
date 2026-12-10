@@ -12,6 +12,7 @@ import {
   writeCachedRemoteRegistry,
 } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -382,7 +383,7 @@ test('cli-matrix: --version, --help, and <cmd> --help across core subcommands', 
       }
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -405,7 +406,7 @@ test('cli-matrix: shell completions (pwsh, bash, zsh) include refresh subcommand
       assert.ok(res.stdout.includes('refresh'), `hm completion ${shell} should include "refresh"`);
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -437,7 +438,7 @@ test('cli-matrix: POSIX exit code 2 on invalid flags, unknown commands, and bad 
       assert.ok(res.stderr.trim().length > 0, `${label}: expected diagnostic error message on stderr`);
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -508,7 +509,7 @@ test('cli-matrix: --dry-run safety on hm clean --dry-run and hm dedupe --dry-run
     assert.deepEqual(snapshotTree(binA), beforeBinA, 'hm dedupe --dry-run must not mutate active harness dir');
     assert.deepEqual(snapshotTree(binB), beforeBinB, 'hm dedupe --dry-run must not mutate duplicate harness dir');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -621,7 +622,7 @@ test('cli-matrix: --json validity across all core read-only subcommands', async 
       entry.validate(parsed);
     }
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -686,7 +687,7 @@ test('cli-matrix (#78): hm refresh --json & text mode redact credentials and ret
     assert.ok(textRes.stdout.includes('hm CLI:'), 'hm refresh text mode should print hm CLI summary');
     assert.ok(textRes.stdout.includes(`v${PKG.version}`), 'hm refresh text mode should show current hm version');
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -775,7 +776,7 @@ test('cli-matrix (#77): hm discover includes worksWith in --json and compact [wo
       'universal CLI items should not clutter output with [works: Any CLI / Editor]'
     );
   } finally {
-    fs.rmSync(sandbox.tmp, { recursive: true, force: true });
+    rmTemp(sandbox.tmp);
   }
 });
 
@@ -834,8 +835,8 @@ test('cli-matrix (#78): hm refresh --json respects ignoredHarnesses and pinnedVe
       );
     }
   } finally {
-    fs.rmSync(baselineSandbox.tmp, { recursive: true, force: true });
-    fs.rmSync(patchedSandbox.tmp, { recursive: true, force: true });
-    fs.rmSync(tmpBin, { recursive: true, force: true });
+    rmTemp(baselineSandbox.tmp);
+    rmTemp(patchedSandbox.tmp);
+    rmTemp(tmpBin);
   }
 });

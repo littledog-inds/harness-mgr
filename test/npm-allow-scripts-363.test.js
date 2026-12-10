@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-363-allow-scripts-'));
 const ISOLATED_HOME = path.join(ISOLATED_ROOT, 'home');
@@ -33,7 +34,7 @@ after(() => {
     else process.env[k] = v;
   }
   try {
-    fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(ISOLATED_ROOT);
   } catch {}
 });
 

@@ -18,6 +18,7 @@ import {
   runGenerateTrustIndexCli,
   scanTrustIndex,
 } from '../scripts/generate-trust-index.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -305,7 +306,7 @@ test('#306: generator is deterministic (byte-identical, LF-only, POSIX paths) an
     assert.equal(badOpt.exitCode, 2);
     assert.match(badOpt.stderr, /Unknown option/);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
