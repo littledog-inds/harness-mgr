@@ -13,7 +13,7 @@ import { renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { callRemote, resolveRemoteTarget, watchRemoteEvents } from '../src/remote/client.js';
 import { encodeKeySpec, parseViewportSize } from '../src/remote/protocol.js';
 import { readBoundedFile } from '../src/cli/remote.js';
-import { MAX_TAPE_BYTES, computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
+import { computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
 import { BASE_SIZE, MOUSE_ACTIONS, buildFuzzTape, checkFrame, generateActions, redactSnapshot, shrinkActions } from './lib/fuzz-remote-core.mjs';
 
 const TARGET = fileURLToPath(new URL('./lib/fuzz-remote-target.mjs', import.meta.url));
@@ -23,6 +23,7 @@ const START_TIMEOUT_MS = 30_000;
 const RPC_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 5000;
 const UNWIND_MAX_ESC = 12;
+const MAX_FUZZ_TAPE_BYTES = 16 * 1024 * 1024;
 const CANARY = ['HM', 'FUZZ', 'CANARY', 'SECRET', '5d1c9a'].join('_');
 
 const HELP = `Usage: node scripts/fuzz-remote.mjs [--sandbox] [--seed <N>] [--steps <M>] [options]
@@ -261,7 +262,7 @@ async function inspectFrame(session) {
   const state = await session.call('state');
   const [violation] = checkFrame({ ...screen, state, forbidden: [CANARY] });
   const paint = await session.badPaint?.();
-  return { violation: paint || violation || null, state };
+  return { violation: paint?.violation || violation || null, frame: paint?.frame, state };
 }
 
 /**
@@ -284,6 +285,7 @@ export async function runActions(actions, { startSession = startSandboxSession }
         // Step 0 checks the first frame before any input.
         const checked = i ? await applyAction(actions[i - 1], send) : await inspectFrame(session);
         result.violation = checked?.violation ?? null;
+        result.frame = checked?.frame ?? null;
         if (checked?.state) result.finalStateHash = computeStateHash(checked.state);
       } catch (err) {
         const exit = await session.exited(2000);
@@ -296,7 +298,8 @@ export async function runActions(actions, { startSession = startSandboxSession }
     if (result.violation) {
       result.recorded = await session.call('record', { frame: false }).catch(() => null);
       const screen = await session.call('screen', { ansi: true }).catch(() => null);
-      if (screen) result.frame = { cols: screen.cols, rows: screen.rows, ansi: redact(screen.text) };
+      // A bad paint was captured as it happened; the current screen may already look fine.
+      if (screen) result.frame ||= { cols: screen.cols, rows: screen.rows, ansi: redact(screen.text) };
     }
   } finally {
     result.watchedEvents = session.watchedEvents?.() ?? 0;
@@ -307,17 +310,17 @@ export async function runActions(actions, { startSession = startSandboxSession }
   return result;
 }
 
-function writeArtifacts(outDir, seed, actions, run) {
+function writeArtifacts(outDir, name, seed, actions, run) {
   fs.mkdirSync(outDir, { recursive: true, mode: 0o700 });
-  const file = (ext) => path.join(outDir, `fuzz-${seed}.${ext}`);
+  const file = (ext) => path.join(outDir, `fuzz-${name}.${ext}`);
   const files = { tape: file('tape.json'), ansi: file('ansi'), svg: file('svg') };
   const ansi = run.frame?.ansi || '(no frame captured: the TUI was gone)';
   const save = (target, content) => writeFileAtomic(target, content, { mode: 0o600, tmpPrefix: '.hm-fuzz' });
   const { violation, inputs, recorded, frame } = run;
   const tape = buildFuzzTape({ seed, actions, violation, inputs, recorded, frame });
   const pretty = JSON.stringify(tape, null, 2);
-  // Very long runs go out compact so `--replay` can still read them.
-  save(files.tape, `${Buffer.byteLength(pretty) < MAX_TAPE_BYTES ? pretty : JSON.stringify(tape)}\n`);
+  // Very long runs go out compact; 100000 actions then fit well inside the `--replay` limit.
+  save(files.tape, `${Buffer.byteLength(pretty) < MAX_FUZZ_TAPE_BYTES ? pretty : JSON.stringify(tape)}\n`);
   save(files.ansi, `${ansi}\n`);
   save(files.svg, renderAnsiToSvg(ansi));
   return files;
@@ -342,18 +345,21 @@ export async function fuzz({ seed, actions, outDir = null, startSession = startS
   // Saved before shrinking, so a timeout or a sandbox that fails to start cannot lose the failure.
   let best = run;
   let minimal = actions.slice(0, run.step);
-  let files = writeArtifacts(dir, seed, minimal, best);
+  const original = writeArtifacts(dir, `${seed}`, seed, minimal, run);
+  let files = original;
+  let trials = 0;
   try {
-    minimal = await shrinkActions(minimal, async (candidate) => {
+    await shrinkActions(minimal, async (candidate) => {
       const trial = await runActions(candidate, { startSession });
       if (trial.violation?.id !== id) return false;
-      best = trial;
-      files = writeArtifacts(dir, seed, candidate, trial);
+      // Each repro gets its own names, so the reported three files always belong together.
+      const written = writeArtifacts(dir, `${seed}-min${++trials}`, seed, candidate, trial);
+      if (files !== original) for (const old of Object.values(files)) fs.rmSync(old, { force: true });
+      [files, best, minimal] = [written, trial, candidate];
       return true;
     });
   } catch (err) {
     log(`Shrinking stopped early: ${redact(err?.message || String(err))}`);
-    minimal = parseTape(fs.readFileSync(files.tape, 'utf8')).fuzz.actions;
   }
   return { ...report, violation: best.violation, failingStep: run.step, minimalSteps: minimal.length, files };
 }
@@ -369,7 +375,7 @@ function isValidAction(a) {
 
 /** Read a repro tape. It is untrusted input, and its seed names the artifact files. */
 export function loadReplayTape(file) {
-  const { fuzz: saved } = parseTape(readBoundedFile(file, MAX_TAPE_BYTES));
+  const { fuzz: saved } = parseTape(readBoundedFile(file, MAX_FUZZ_TAPE_BYTES));
   if (!Array.isArray(saved?.actions)) throw new Error('not a fuzzer tape');
   if (!(Number.isInteger(saved.seed) && saved.seed >= 0 && saved.seed <= 0xffffffff)) throw new Error('invalid seed');
   if (saved.actions.length > 100_000 || !saved.actions.every(isValidAction)) throw new Error('invalid action');

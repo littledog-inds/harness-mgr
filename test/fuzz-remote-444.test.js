@@ -147,6 +147,12 @@ test('checkPaint: only colour codes may reach the terminal', () => {
   const found = (frame) => checkPaint(frame, { cols: 60, rows: 18, canary: 'CANARY', realHome: '', sandboxRoot: '' }).map((v) => v.id);
   assert.deepEqual(found('\x1b[38;5;12mtitle\x1b[0m'), []);
   assert.deepEqual(found('title\x1b[2J'), ['ansi-leak']);
+  assert.deepEqual(found('bell\x07'), ['ansi-leak']);
+  assert.deepEqual(found('csi\x9b2J'), ['ansi-leak']);
+  assert.deepEqual(found(['', 'home', 'other', 'private'].join('/')), ['path-leak']);
+  const sandboxRoot = ['', 'x', 'Users', 'someone', 'hm-fuzz-1'].join('/');
+  const inSandbox = (text) => checkPaint(text, { cols: 60, rows: 18, sandboxRoot, realHome: '' });
+  assert.deepEqual(inSandbox(`${sandboxRoot}/config ${sandboxRoot.slice(0, 18)}…`), []);
   assert.deepEqual(found('API_KEY=CANARY'), ['secret-leak']);
   assert.deepEqual(found('x'.repeat(61)), ['line-overflow']);
 });
@@ -181,7 +187,7 @@ test('loadReplayTape: rejects an oversized file', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-test-'));
   t.after(() => rmTemp(dir));
   const file = path.join(dir, 'big.json');
-  fs.writeFileSync(file, ' '.repeat(5 * 1024 * 1024));
+  fs.writeFileSync(file, ' '.repeat(17 * 1024 * 1024));
   assert.throws(() => loadReplayTape(file), /size limit/);
 });
 
@@ -205,6 +211,7 @@ test('redactSnapshot: removes forbidden strings and home paths', () => {
   assert.ok(!out.includes(secret) && !out.includes('someone'));
   assert.equal(redactSnapshot('cd /ro\x1b[1mot/x', ['/root']), 'cd [REDACTED]/x');
   assert.ok(!redactSnapshot('/ho\x1b[1mme/someone/x').includes('someone'));
+  assert.equal(redactSnapshot('c:/data/alice/x', ['C:\\Data\\Alice']), '[REDACTED]/x');
 });
 
 test('parseFuzzArgs: defaults, values and rejections', () => {
@@ -295,6 +302,15 @@ test('runActions: the final state hash reflects the last key of a burst', async 
   assert.notEqual(await hashAfter(['a']), await hashAfter(['a', 'b']));
 });
 
+test('runActions: the snapshot is the paint that failed, not the screen that replaced it', async () => {
+  const base = await fakeSessions().startSession();
+  const frame = { cols: 60, rows: 18, ansi: 'bad paint' };
+  const res = await runActions([], {
+    startSession: async () => ({ ...base, badPaint: async () => ({ violation: { id: 'torn-border', detail: 'x' }, frame }) }),
+  });
+  assert.deepEqual(res.frame, frame);
+});
+
 test('runActions: reports orphan processes left after exit', async () => {
   const { startSession } = fakeSessions();
   const res = await runActions([], {
@@ -381,7 +397,12 @@ test('geometry: a missing corner beside a touching panel is still torn', () => {
   assert.ok(ids({ text: ['╭──╮╭──╮', '│  ││  │', '╰──╯ ──╯'].join('\n') }).includes('torn-border'));
 });
 
-test('geometry: an overlay corner in the panel right column does not close the panel', () => {
-  const frame = ['╭────────╮', '│ ╭──────│', '│ │ toast│', '│ │      │', '──╰──────╯', '         │', '╰────────╯'].join('\n');
-  assert.ok(ids({ text: frame }).includes('torn-border'));
+const overlaid = (below) => ['  ╭──────╮', '╭────────╮', '│ toast  │', '╰────────╯', ...below].join('\n');
+
+test('geometry: an overlay corner does not close a panel that continues below it', () => {
+  assert.ok(ids({ text: overlaid(['         │', '  ╰──────╯']) }).includes('torn-border'));
+});
+
+test('geometry: an overlay covering the whole panel bottom is not a tear', () => {
+  assert.deepEqual(ids({ text: overlaid([' footer']) }), []);
 });

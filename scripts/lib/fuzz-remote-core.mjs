@@ -159,7 +159,12 @@ export function buildFuzzTape({ seed, actions, violation, inputs, recorded = nul
 /** Strip canaries and home paths; drops colour if one is split across escape sequences. */
 export function redactSnapshot(text, forbidden = []) {
   const secrets = forbidden.filter((s) => s && s.length > 1);
-  const scrub = (value) => secrets.reduce((out, s) => out.split(s).join('[REDACTED]'), value).replace(HOME_PATH_RE, '~');
+  const patterns = secrets.map((s) => {
+    const literal = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // A Windows path matches in any case and with either separator.
+    return /^[A-Za-z]:/.test(s) ? new RegExp(literal.replace(/\\\\|\//g, '[\\\\/]'), 'gi') : new RegExp(literal, 'g');
+  });
+  const scrub = (value) => patterns.reduce((out, re) => out.replace(re, '[REDACTED]'), value).replace(HOME_PATH_RE, '~');
   const out = scrub(String(text ?? ''));
   const plain = stripAnsi(out);
   const scrubbed = scrub(plain);
@@ -190,6 +195,18 @@ export function findLeaks(plain, { canary, realHome, sandboxRoot }) {
   return leaks;
 }
 
+/** Blank out the sandbox's own paths, whole or cut off with `…`, keeping every column in place. */
+function maskSandbox(plain, sandboxRoot) {
+  if (!sandboxRoot) return plain;
+  const blank = (s) => '.'.repeat(s.length);
+  let out = plain.replaceAll(sandboxRoot, blank);
+  for (let n = sandboxRoot.length - 1; n >= 6; n--) out = out.replaceAll(`${sandboxRoot.slice(0, n)}…`, (s) => `${blank(s.slice(1))}…`);
+  return out;
+}
+
+// C0 and C1 controls other than the newline that separates rows.
+const CONTROL_RE = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+
 /**
  * Check one paint exactly as the TUI drew it: nothing but colour codes may reach the terminal, and
  * the geometry and leak invariants hold even for a frame that is replaced a moment later.
@@ -197,8 +214,7 @@ export function findLeaks(plain, { canary, realHome, sandboxRoot }) {
 export function checkPaint(frame, { cols, rows, ...secrets }) {
   const withoutColor = String(frame).replace(/\x1b\[[0-9;:]*m/g, '');
   const plain = stripAnsi(withoutColor);
-  // Home paths are judged by findLeaks, which knows the sandbox's own paths.
-  const violations = checkFrame({ text: plain, cols, rows }).filter((v) => v.id !== 'path-leak');
-  const escape = withoutColor.includes('\x1b') ? [{ id: 'ansi-leak', detail: 'non-colour escape sequence drawn by the TUI' }] : [];
-  return [...findLeaks(plain, secrets), ...escape, ...violations.filter((v) => !escape.length || v.id !== 'ansi-leak')];
+  const control = CONTROL_RE.test(withoutColor) ? [{ id: 'ansi-leak', detail: 'terminal control other than colour drawn by the TUI' }] : [];
+  const violations = checkFrame({ text: maskSandbox(plain, secrets.sandboxRoot), cols, rows });
+  return [...findLeaks(plain, secrets), ...control, ...violations.filter((v) => !control.length || v.id !== 'ansi-leak')];
 }

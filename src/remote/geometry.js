@@ -73,9 +73,9 @@ function traceBox(grid, x, y, spec, covered, hidden = covered) {
       bottom = row;
       break;
     }
-    // Bottom edge whose left corner is under an overlay (a toast): the right corner shows and the
-    // left side does not continue below.
-    if (rightCh === spec.br && !sides.has(ch) && hidden(x, row) && !hidden(x2, row) && !sides.has(grid[row + 1]?.[x])) {
+    // Bottom edge whose left corner is under an overlay (a toast): a right corner closes the row and
+    // neither side continues below.
+    if (rightCh === spec.br && !sides.has(ch) && hidden(x, row) && !sides.has(grid[row + 1]?.[x]) && !sides.has(grid[row + 1]?.[x2])) {
       bottom = row;
       break;
     }
