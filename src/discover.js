@@ -628,7 +628,7 @@ function getStandardPrerequisiteBinDirs(opts = {}) {
     '/usr/local/go/bin',
     '/opt/homebrew/bin',
     '/usr/local/bin',
-    '/home/linuxbrew/.linuxbrew/bin',
+    ...(process.platform === 'darwin' ? [] : ['/home/linuxbrew/.linuxbrew/bin']),
     path.join(home, '.linuxbrew', 'bin'),
     path.join(home, '.bun', 'bin'),
   ];

@@ -40,6 +40,7 @@
     "test:smoke": "node --test test/smoke.test.js",
     "test:smoke:remote": "node ./scripts/smoke-remote.mjs --sandbox --viewports 60x18,110x32",
     "test:e2e:live": "node ./scripts/live-mutate-e2e.mjs",
+    "test:e2e:mcp": "node ./scripts/e2e-mcp-smoke.mjs",
     "test:cli:matrix": "node ./scripts/cli-matrix.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
     "review": "node ./scripts/adversarial-review.mjs",

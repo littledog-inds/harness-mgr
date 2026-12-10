@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `hm_discover` is much faster and returns a smaller result, MCP tool text is compact JSON, and a live stdio MCP E2E suite (`npm run test:e2e:mcp`) gates `main` and releases (#477).
 - About harness-mgr modal in the TUI (Command Palette, `?` then `a`, or Preferences): version, update status, license, runtime, `~`-redacted paths, and quick actions to copy the info, update, open the homepage, or read What's New (#482).
 - `docs/mcp-server.md` documents setup for nine MCP clients and the Windows `.cmd` shim, every tool's parameters with sample output and prompts, and error codes and limits; a test fails when a tool or parameter is undocumented (#476).
 - `hm workspace list` / `hm workspace up [name]` open a declarative pane layout in rex, tmux, or herdr from built-in presets or a repo `.hm-workspace.json`; panes can run only catalog harnesses or allowlisted commands, repo-defined layouts need confirmation or `--yes`, and `-n`/`--dry-run` previews every adapter call (#301).
