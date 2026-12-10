@@ -12,8 +12,8 @@ import { writeFileAtomic } from '../fs-safe.js';
 const SVG_FONT_STACK =
   '"JetBrainsMono Nerd Font", "CascadiaMono Nerd Font", "MesloLGS NF", ui-monospace, monospace';
 
-const DEFAULT_FG = '#dee2ea';
-const DEFAULT_BG = '#11141c';
+export const DEFAULT_FG = '#dee2ea';
+export const DEFAULT_BG = '#11141c';
 const PNG_SCALE = 2;
 const WINDOW_SLACK_PX = 200;
 const ANSI16 = ['#1e222a', '#e06c75', '#98c379', '#e5c07b', '#61afef', '#c678dd', '#56b6c2', '#abb2bf'];
@@ -83,7 +83,7 @@ function applySgr(style, params) {
 }
 
 /** @returns {Array<Array<{ ch: string, width: number, style: any }>>} one cell list per row */
-function parseCells(ansi) {
+export function parseCells(ansi) {
   const cleaned = String(ansi ?? '')
     .replace(/\r\n?/g, '\n')
     .replace(OSC_RE, '')
