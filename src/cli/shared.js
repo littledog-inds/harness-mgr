@@ -2742,6 +2742,10 @@ function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
   return false;
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows.
+ */
 function killWindowsProcessTree(pid, env) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   const sysRoot = env?.SystemRoot || process.env.SystemRoot || 'C:\\Windows';
@@ -2778,6 +2782,8 @@ function killWindowsProcessTree(pid, env) {
  *   killTreeFn?: ((pid: number, env: Record<string, string | undefined>) => unknown) | null,
  * }} [opts]
  * @returns {Promise<{ paged: boolean, fallback: boolean, command?: string }>}
+ * @feature subprocess
+ * @boundary Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it.
  */
 export async function writePagedOutput(text, ctx = null, opts = {}) {
   // Fold before measuring rows or piping to a pager child: its stdin bypasses the stdout filter (#331).

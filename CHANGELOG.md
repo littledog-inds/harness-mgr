@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
 - Persistent, secret-redacted activity log: mutating CLI and TUI actions append bounded JSON Lines records to `<configDir>/activity.jsonl`; `hm log` (`--limit`, `--action`, `--json`, `--clear`) shows or clears it, the TUI Activity & Notices modal (`N`) lists saved history, and `hm config activity-log on|off` controls recording (#255).
 - Tiered refresh: `hm refresh <id>|--local|--versions|--all [--wsl]`; in the TUI `r` refreshes the selected item, `R` refreshes everything, freshness ages show per layer, and actions re-probe only what they touched. Doctor copy report moves from `R` to `c`, and clean `.old` from `c` to `O` (#266).
+- `npm run trust:check` now fails when a `src/` file spawns processes or writes to disk without a `@feature` annotation, and `docs/trust-index.md` covers the previously unannotated modules (#466).
 
 ### Changed
 - TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).

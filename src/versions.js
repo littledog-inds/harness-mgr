@@ -407,6 +407,8 @@ export function readVersionCache(opts = {}) {
 
 /**
  * Sanitize and atomically persist `version-cache.json` (`0o600` temp file + full write loop + rename).
+ * @feature config-writes
+ * @boundary Sanitizes and atomically writes version-cache.json with mode 0600.
  */
 export function writeVersionCache(cache, opts = {}) {
   const cleanCache = sanitizeVersionCache(cache);

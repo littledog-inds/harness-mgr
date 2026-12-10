@@ -1120,6 +1120,10 @@ function planHookCrlfFix(item, opts = {}) {
   };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Atomically rewrites a hook script with LF line endings.
+ */
 async function applyHookCrlfFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const workspaceAnchor =
@@ -1445,6 +1449,10 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
   };
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs PowerShell with shell: false to read the Windows user PATH.
+ */
 export function readWindowsUserPath(psExe) {
   const raw = execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_READ_USER_PATH_PS], {
     encoding: 'utf8',
@@ -1463,6 +1471,10 @@ export function windowsUserPathEntries(record, env) {
   return splitPathQuoteAware(value, ';').map(({ unquoted }) => unquoted);
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs PowerShell with shell: false to read or write the Windows user PATH.
+ */
 function createDefaultWinUserPathAdapter() {
   return {
     async readUserPath() {
@@ -1595,6 +1607,10 @@ async function resolveValidatedBackupStoreDir(opts = {}) {
   return { ok: true, backupDir };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Writes a 0600 backup of the user PATH before replacing it.
+ */
 async function applyPathHygieneFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   if (platform !== 'win32') {
@@ -1792,6 +1808,10 @@ function planStaleLockFix(item, opts = {}) {
   };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Deletes a lockfile after re-checking that it is stale.
+ */
 async function applyStaleLockFix(plan, opts = {}) {
   const lockPath = plan.targetPath;
   const trustedFn =
@@ -3559,6 +3579,10 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
   };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Atomically rewrites an MCP config file with the planned Windows command wrapper.
+ */
 async function applyMcpWindowsFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const planItems = Array.isArray(plan.items) ? plan.items : plan.item ? [plan.item] : [];
@@ -3933,6 +3957,10 @@ function planSkillDuplicateFix(item, opts = {}) {
   };
 }
 
+/**
+ * @feature config-writes
+ * @boundary Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback.
+ */
 async function applySkillDuplicateFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isWin = platform === 'win32';
@@ -4518,6 +4546,8 @@ async function planStateBloatFix(item, opts = {}) {
 /**
  * Remove ONLY parent directories that were actually emptied by deleted files during this prune
  * (never touching pre-existing empty directories elsewhere in the state tree).
+ * @feature config-writes
+ * @boundary Removes only parent directories that a prune left empty.
  */
 function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = process.platform) {
   const realRoot = realpathSafe(rootDir) || path.resolve(rootDir);
@@ -4552,6 +4582,8 @@ function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = process.p
 /**
  * Submit batched `delete <ref> <oldOid>` transactions to `git --git-dir <dir> -c core.hooksPath=/dev/null update-ref --no-deref --stdin`
  * using a case-insensitively scrubbed Git environment, stdin EPIPE handler, and AbortSignal support.
+ * @feature subprocess
+ * @boundary Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch.
  */
 async function runGitUpdateRefBatchDelete(gitExePath, gitRoot, gitDir, refEntries, opts = {}) {
   const scrubbedEnv = {};
@@ -4629,6 +4661,10 @@ async function runGitUpdateRefBatchDelete(gitExePath, gitRoot, gitDir, refEntrie
   });
 }
 
+/**
+ * @feature config-writes
+ * @boundary Deletes planned stale state files and atomically writes the related records.
+ */
 async function applyStateBloatFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const check = verifyNoSymlinkedAncestors(plan.anchorDir, plan.targetPath, 'harness state directory', platform);
@@ -5152,6 +5188,10 @@ async function planInstallFix(item, opts = {}) {
   };
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs the planned install or repair commands through the injected command runner.
+ */
 async function applyInstallFix(plan, opts = {}) {
   const act = plan.installAction;
   if (!act?.cmd) {
@@ -7022,6 +7062,8 @@ function defaultHmCleanupLockPath() {
  * @param {string} [lockPathOpt]
  * @param {number} [waitMsOpt]
  * @returns {Promise<{ ok: true, release: () => void } | { ok: false, error: string }>}
+ * @feature config-writes
+ * @boundary Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup.
  */
 async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
   const lockPath = typeof lockPathOpt === 'string' && lockPathOpt.trim() ? lockPathOpt : defaultHmCleanupLockPath();
@@ -7105,6 +7147,12 @@ async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
   }
 }
 
+/**
+ * @feature config-writes
+ * @boundary Deletes shadowed hm install files and directories after confirmation-time safety checks.
+ * @feature subprocess
+ * @boundary Runs package-manager or elevated removal commands with shell: false for shadowed hm installs.
+ */
 async function executeHmShadowedFixLocked(plan, opts = {}) {
   const doctorMod = await loadLazyMod('doctor', DOCTOR_MOD_URL);
   const platform = plan.platform || opts.platform || process.platform;
@@ -7567,6 +7615,10 @@ async function planNpmAllowScriptsFix(item) {
   };
 }
 
+/**
+ * @feature subprocess
+ * @boundary Runs the planned npm configuration command to allow install scripts.
+ */
 async function applyNpmAllowScriptsFix(plan, opts = {}) {
   const { approveAndRebuildNpmScripts } = await loadLazyMod('updater', UPDATER_MOD_URL);
   const specs = Array.isArray(plan.specs) && plan.specs.length > 0

@@ -753,6 +753,40 @@ export function collectTrustSourceFiles(repoRoot = REPO_ROOT, scanDirs = DEFAULT
 }
 
 /**
+ * Coverage allowlist: repo-relative `src/` paths that may spawn processes or write to disk without
+ * any `@feature` annotation. Reserved for pure helper wrappers, each with a reason. Empty today:
+ * `src/fs-safe.js` and `src/subprocess.js` carry their own annotations.
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+export const TRUST_COVERAGE_ALLOWLIST = Object.freeze({});
+
+const CHILD_PROCESS_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?:node:)?child_process['"]/;
+const SPAWN_CALL_RE = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync)\s*\(/;
+const SYNC_WRITE_RE =
+  /\b(?:writeFileAtomic|(?:writeFile|appendFile|unlink|rm|rmdir|rename|symlink|link|mkdir|copyFile|cp|chmod|truncate)Sync|createWriteStream)\s*\(/;
+// Async forms need an fs receiver so prose such as "symlink(s)" or an unrelated `.rm()` does not match.
+const ASYNC_WRITE_RE =
+  /\b(?:fs|fsp|fsPromises|fs\.promises)\.(?:writeFile|appendFile|unlink|rm|rmdir|rename|symlink|link|mkdir|copyFile|cp|chmod|truncate)\s*\(/;
+
+/**
+ * Report which guarded primitives a source file uses. Comment lines are ignored.
+ *
+ * @param {string} source
+ * @returns {string[]}
+ */
+function detectGuardedPrimitives(source) {
+  const code = normalizeLf(source)
+    .split('\n')
+    .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+    .join('\n');
+  const found = [];
+  if (CHILD_PROCESS_RE.test(code) || SPAWN_CALL_RE.test(code)) found.push('subprocess execution');
+  if (SYNC_WRITE_RE.test(code) || ASYNC_WRITE_RE.test(code)) found.push('disk writes/deletes');
+  return found;
+}
+
+/**
  * Scan `bin/` and `src/` in `repoRoot` for trust-boundary JSDoc annotations.
  *
  * @param {string} [repoRoot]
@@ -766,6 +800,8 @@ export function scanTrustIndex(repoRoot = REPO_ROOT, opts = {}) {
   const entries = [];
   /** @type {string[]} */
   const errors = [];
+  /** @type {string[]} */
+  const coverageErrors = [];
 
   for (const { absPath, relPath } of files) {
     let source = '';
@@ -778,6 +814,12 @@ export function scanTrustIndex(repoRoot = REPO_ROOT, opts = {}) {
     const parsed = parseTrustAnnotationsFromSource(source, relPath);
     errors.push(...parsed.errors);
     entries.push(...parsed.entries);
+    if (relPath.startsWith('src/') && parsed.entries.length === 0 && !Object.hasOwn(TRUST_COVERAGE_ALLOWLIST, relPath)) {
+      const found = detectGuardedPrimitives(source);
+      if (found.length > 0) {
+        coverageErrors.push(`${relPath}: uses ${found.join(' and ')} but has no @feature/@boundary annotation`);
+      }
+    }
   }
 
   entries.sort(
@@ -794,6 +836,7 @@ export function scanTrustIndex(repoRoot = REPO_ROOT, opts = {}) {
     filesScanned: files.length,
     entries,
     errors,
+    coverageErrors,
   };
 }
 
@@ -961,6 +1004,7 @@ export function generateTrustIndex(options = {}) {
       entries: scan.entries,
       filesScanned: scan.filesScanned,
       errors: scan.errors,
+      coverageErrors: scan.coverageErrors,
     };
   }
   const markdown = renderTrustIndexMarkdown(scan.entries, { repoRoot, outputPath });
@@ -970,6 +1014,7 @@ export function generateTrustIndex(options = {}) {
     entries: scan.entries,
     filesScanned: scan.filesScanned,
     errors: [],
+    coverageErrors: scan.coverageErrors,
   };
 }
 
@@ -988,7 +1033,7 @@ export function checkTrustIndex(options = {}) {
   const relPath = path.relative(repoRoot, outputPath).split(path.sep).join('/') || 'docs/trust-index.md';
 
   const generated = generateTrustIndex({ repoRoot, outputPath, scanDirs: options.scanDirs });
-  if (!generated.ok) {
+  if (!generated.ok || generated.coverageErrors.length > 0) {
     return {
       ok: false,
       upToDate: false,
@@ -998,7 +1043,7 @@ export function checkTrustIndex(options = {}) {
       entryCount: generated.entries.length,
       fileCount: generated.filesScanned,
       domainCount: new Set(generated.entries.map((e) => e.domain)).size,
-      errors: generated.errors,
+      errors: [...generated.errors, ...generated.coverageErrors],
     };
   }
 
@@ -1056,7 +1101,7 @@ function formatHelp() {
     '  node scripts/generate-trust-index.mjs [--check]',
     '',
     'Options:',
-    '  --check      Verify docs/trust-index.md matches generated output without writing (exits 1 if out of sync)',
+    '  --check      Verify docs/trust-index.md matches generated output without writing, and that every src/ file that spawns processes or writes to disk is annotated (exits 1 otherwise)',
     '  -h, --help   Show this help message',
   ].join('\n');
 }

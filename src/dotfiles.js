@@ -744,6 +744,8 @@ function isPidAlive(pid) {
  * @param {Record<string, any>} opts
  * @param {() => T} fn
  * @returns {T | { lockError: string }}
+ * @feature config-writes
+ * @boundary Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations.
  */
 function withDotfilesLock(env, opts, fn) {
   const lockPath = path.join(env.configDir, 'dotfiles.lock');
@@ -1017,6 +1019,8 @@ export function loadDotfilesState(opts = {}) {
  *
  * @param {{ schemaVersion?: number, sourceDir?: string | null, updatedAt?: string | null, entries: Record<string, any> }} state
  * @param {Record<string, any>} [opts]
+ * @feature config-writes
+ * @boundary Atomically writes <configDir>/dotfiles-state.json with mode 0600.
  */
 export function saveDotfilesState(state, opts = {}) {
   const env = resolveDotfilesEnv(opts);
@@ -3185,6 +3189,8 @@ function inspectTargetLinkState(entry, trackedStateEntry, env) {
  * @param {string} dstDir
  * @param {DotfileEnv} env
  * @returns {{ ok: boolean, fileCount: number, error?: string }}
+ * @feature config-writes
+ * @boundary Creates directories and atomically writes each file of a validated tree into the target without following symlinks.
  */
 function copyDirectorySafe(srcDir, dstDir, env) {
   const walked = walkSafeDirectory(srcDir, { fsOps: env.fsOps, platform: env.platform });
@@ -3225,6 +3231,8 @@ function copyDirectorySafe(srcDir, dstDir, env) {
  *
  * @param {string} targetPath
  * @param {DotfileEnv} env
+ * @feature config-writes
+ * @boundary Deletes an existing file, symlink, junction, or directory at a link target before re-linking.
  */
 function removeExistingTarget(targetPath, env) {
   const lst = lstatSafe(targetPath, env.fsOps);
@@ -3354,6 +3362,8 @@ function fingerprintTarget(targetPath, env) {
  * @param {Buffer} buffer
  * @param {number} mode
  * @param {typeof fs} fsOps
+ * @feature config-writes
+ * @boundary Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write.
  */
 function writeFileExclusive(filePath, buffer, mode, fsOps) {
   const fd = fsOps.openSync(filePath, 'wx', mode);
@@ -3384,6 +3394,8 @@ function writeFileExclusive(filePath, buffer, mode, fsOps) {
  * @param {DotfileEnv} env
  * @param {{ preferCopy?: boolean }} opts
  * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string }}
+ * @feature config-writes
+ * @boundary Creates a symlink, junction, or exclusive copy at a dotfile target path.
  */
 function createLinkAt(destPath, entry, env, opts) {
   let fallbackReason = null;
@@ -3468,6 +3480,8 @@ function createLinkAt(destPath, entry, env, opts) {
  * @param {string} targetPath
  * @param {DotfileEnv} env
  * @returns {boolean} `false` when `targetPath` is occupied or the move failed (the original stays at `asidePath`).
+ * @feature config-writes
+ * @boundary Moves a set-aside original back to its target path without overwriting a newer file.
  */
 function restoreAside(asidePath, targetPath, env) {
   const fsOps = env.fsOps;
@@ -3532,6 +3546,8 @@ function restoreAside(asidePath, targetPath, env) {
  * @param {{ sourcePath: string, targetPath: string, kind: DotfileEntryKind }} entry
  * @param {DotfileLinkMethod} method
  * @param {DotfileEnv} env
+ * @feature config-writes
+ * @boundary Moves a staged replacement into a target path only while that path is empty.
  */
 function publishStagedExclusive(stagePath, entry, method, env) {
   const fsOps = env.fsOps;
@@ -3591,6 +3607,8 @@ function publishStagedExclusive(stagePath, entry, method, env) {
  * @param {{ preferCopy?: boolean, expected?: string | null }} [opts] `expected` is the
  *   `fingerprintTarget` value recorded before the backup; a target that no longer matches it is refused.
  * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string }}
+ * @feature config-writes
+ * @boundary Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first.
  */
 export function applyCrossPlatformLink(entry, env, opts = {}) {
   // Checked BEFORE any mkdir/replace/remove: physical containment in the host roots, no protected
@@ -4008,6 +4026,8 @@ export async function getDotfilesStatus(opts = {}) {
  *
  * @param {string} destDir
  * @param {{ dryRun?: boolean } & Record<string, any>} [opts]
+ * @feature config-writes
+ * @boundary Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory.
  */
 export function exportDotfiles(destDir, opts = {}) {
   const env = resolveDotfilesEnv(opts);
@@ -4536,6 +4556,8 @@ export function unlinkDotfiles(opts = {}) {
  *
  * @param {Record<string, any>} [opts]
  * @returns {Record<string, any>}
+ * @feature config-writes
+ * @boundary Renames hm-managed link targets aside, removes them, and restores the originals.
  */
 function unlinkDotfilesUnlocked(opts = {}) {
   const env = resolveDotfilesEnv(opts);
@@ -4838,6 +4860,8 @@ function resolveWslExePath(opts = {}) {
  *
  * @param {{ signal?: AbortSignal | null, wslExec?: Function, systemRootFs?: any }} [opts]
  * @returns {Promise<{ available: boolean, error: string | null, distros: Array<{ name: string, state: string, version: string, isDefault: boolean, running: boolean }> }>}
+ * @feature wsl-probe
+ * @boundary Runs the resolved wsl.exe --list --verbose without starting stopped distros.
  */
 async function listWslDistrosResolved(opts = {}) {
   const wslExe = resolveWslExePath(opts);
@@ -5130,6 +5154,8 @@ export function buildWslDotfilesWriterScript() {
  * @param {string} input
  * @param {{ timeoutMs?: number, signal?: AbortSignal | null }} [opts]
  * @returns {Promise<{ code: number, stdout: string, stderr: string, error: string | null }>}
+ * @feature subprocess
+ * @boundary Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits.
  */
 function execWithStdin(cmd, args, input, opts = {}) {
   return new Promise((resolve) => {
@@ -5254,6 +5280,8 @@ function cleanWslError(detail) {
  * @param {string} distroName
  * @param {{ signal?: AbortSignal | null, wslAdapter?: any, wslExec?: Function, systemRootFs?: any }} [opts]
  * @returns {Promise<{ ok: boolean, home?: string, files: Record<string, { wslRel: string, sha256: string, rawSha256: string | null, text: string }>, statuses: Record<string, string>, dirs?: Record<string, string>, error?: string }>}
+ * @feature wsl-probe
+ * @boundary Runs a read-only dotfile probe inside one WSL distro through the resolved wsl.exe with shell: false.
  */
 async function probeWslDistroDotfiles(distroName, opts = {}) {
   /** @type {any} */
@@ -5704,6 +5732,8 @@ async function compareWslDotfilesDetailed(opts = {}) {
  *   wslAdapter?: any,
  *   signal?: AbortSignal | null,
  * } & Record<string, any>} [opts]
+ * @feature config-writes
+ * @boundary Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files.
  */
 export async function syncWslDotfiles(opts = {}) {
   const dryRun = Boolean(opts.dryRun);

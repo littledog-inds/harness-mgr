@@ -405,6 +405,8 @@ export function validateLaunchCwd(rawCwd, opts = {}) {
  *   restoreTermios?: (saved: string | null) => unknown,
  * }} opts
  * @returns {Promise<{ ok: boolean, code: number, signal: string | null, aborted: boolean, error: string | null }>}
+ * @feature subprocess
+ * @boundary Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation.
  */
 export async function runDirectInteractiveSpawn(cmd, args, opts) {
   const abortSignal = opts.signal || null;

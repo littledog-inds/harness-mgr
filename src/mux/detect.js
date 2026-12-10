@@ -762,6 +762,8 @@ export async function runMuxCommand(cmd, args = [], opts = {}) {
  *   runner?: (cmd: string, args: readonly string[], runOpts: Record<string, any>) => any,
  * }} [opts]
  * @returns {Promise<{ ok: boolean, code: number, stdout: string, stderr: string, truncatedHead: boolean, timedOut: boolean, aborted: boolean, error: string | null }>}
+ * @feature subprocess
+ * @boundary Spawns a terminal multiplexer capture command and retains a bounded tail of its stdout.
  */
 export function runMuxCommandTail(cmd, args = [], opts = {}) {
   const maxTailBytes =

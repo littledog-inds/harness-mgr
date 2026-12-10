@@ -536,6 +536,8 @@ function isBaselinesLockStale(lockPath) {
  * @param {string} lockPath
  * @param {number} createFlags
  * @returns {boolean} `true` when the stale lock was removed by this process
+ * @feature config-writes
+ * @boundary Removes a stale sync baseline lock while holding an exclusive recovery marker.
  */
 function recoverStaleBaselinesLock(lockPath, createFlags) {
   const recoverPath = `${lockPath}.recover`;
@@ -578,6 +580,8 @@ function recoverStaleBaselinesLock(lockPath, createFlags) {
  * @param {string} filePath
  * @param {() => T} fn
  * @returns {{ ok: boolean, value?: T, error?: string }}
+ * @feature config-writes
+ * @boundary Creates and removes the exclusive lockfile next to sync-baselines.json.
  */
 function withBaselinesLock(filePath, fn) {
   const dir = path.dirname(filePath);
@@ -698,6 +702,8 @@ function serializeBaselinesBounded(entries, filePath) {
  * @param {{ baselinesPath?: string, configDir?: string, lockHeld?: boolean }} [opts] `lockHeld`: the caller
  *   already holds the lock through `withSyncCommitLock` (the lock is not re-entrant)
  * @returns {{ ok: boolean, filePath: string, error?: string }}
+ * @feature config-writes
+ * @boundary Atomically merges baseline updates into sync-baselines.json under the lock.
  */
 export function updateSyncBaselines(updates, opts = {}) {
   const filePath = resolveSyncBaselinesPath(opts);
@@ -751,6 +757,8 @@ export function updateSyncBaselines(updates, opts = {}) {
  * @param {{ schemaVersion?: number, filePath?: string, entries: Record<string, any> }} store
  * @param {{ baselinesPath?: string, configDir?: string }} [opts]
  * @returns {{ ok: boolean, filePath: string, error?: string }}
+ * @feature config-writes
+ * @boundary Atomically writes sync-baselines.json with mode 0600 and a size cap.
  */
 export function saveSyncBaselines(store, opts = {}) {
   const filePath = store?.filePath || resolveSyncBaselinesPath(opts);
@@ -964,6 +972,8 @@ const LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSY
  * @param {number} mode
  * @param {string} tmpPrefix
  * @returns {{ ok: boolean, code: string | null, error?: string }}
+ * @feature config-writes
+ * @boundary Creates a managed file without ever replacing an existing one.
  */
 function createFileNoReplace(absTarget, content, mode, tmpPrefix) {
   const exclFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
@@ -1030,6 +1040,8 @@ function createFileNoReplace(absTarget, content, mode, tmpPrefix) {
  *   signal?: AbortSignal | null,
  * }} [opts]
  * @returns {{ ok: boolean, absPath: string | null, sha256: string | null, code?: string | null, error?: string }}
+ * @feature config-writes
+ * @boundary Atomically writes a managed file inside the project root and rejects symlink escapes.
  */
 export function writeManagedFileAtomic(projectRoot, targetPath, content, opts = {}) {
   if (opts.signal?.aborted) {
