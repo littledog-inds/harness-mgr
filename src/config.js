@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
+import { acquireWriterLock } from './file-lock.js';
 
 export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
 export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
@@ -30,6 +31,7 @@ export const DEFAULT_CONFIG = {
   reducedMotion: false,
   showWhatsNew: true,
   bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
+  remoteControlEnabled: true, // false hard-disables every remote-control server and client entry point (HM_NO_REMOTE=1 always wins)
   activityLogEnabled: true, // persist the secret-redacted activity log (<configDir>/activity.jsonl; `hm log`)
   environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
@@ -179,6 +181,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'whats-new', aliases: Object.freeze(['showwhatsnew']), configPath: 'showWhatsNew', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'bug-report', aliases: Object.freeze(['bugreport', 'bugreportenabled']), configPath: 'bugReportEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-backup', aliases: Object.freeze(['autobackup', 'autobackupenabled']), configPath: 'autoBackupEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'remote-control', aliases: Object.freeze(['remotecontrol', 'remotecontrolenabled']), configPath: 'remoteControlEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -496,6 +499,8 @@ export function normalizeConfig(raw) {
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
     bugReportEnabled:
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    // Kill-switch: only an absent or literal `true` value enables, so a typo like "false" stays off.
+    remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
     activityLogEnabled:
       typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
@@ -688,6 +693,74 @@ function readRegularFileNonBlocking(filePath) {
       try { fs.closeSync(fd); } catch {}
     }
   }
+}
+
+const REVOCATION_FILE = 'remote-revocation';
+
+/**
+ * Where the revocation marker lives: beside the real file behind `config.json`, in its canonical
+ * directory, so every symlink alias of one config shares it and no other config does.
+ */
+function revocationMarkerPath(configDir) {
+  let target = path.join(configDir, 'config.json');
+  try {
+    target = resolveConfigWriteTarget(target, configDir).targetPath;
+  } catch {} // An unresolvable config.json already reads as disabled.
+  let dir = path.dirname(target);
+  try {
+    dir = fs.realpathSync(dir);
+  } catch {}
+  const name = path.basename(target);
+  return path.join(dir, name === 'config.json' ? REVOCATION_FILE : `${name}.${REVOCATION_FILE}`);
+}
+
+/** A missing marker is normal; a symlink there (dangling or not) is refused rather than followed. */
+function readRevocationMarker(markerPath) {
+  try {
+    if (fs.lstatSync(markerPath).isSymbolicLink()) return { text: null, err: null, refused: true };
+  } catch (err) {
+    return { text: null, err, refused: false };
+  }
+  return { ...readRegularFileNonBlocking(markerPath), refused: false };
+}
+
+/**
+ * Config as the remote kill-switch sees it: a `config.json` that exists but cannot be read or parsed
+ * (including a FIFO or directory) is `{ remoteControlEnabled: false, unreadable: true }`.
+ * One non-blocking read, so a hostile file can neither hang the caller nor change between checks.
+ *
+ * @param {{ configDir?: string }} [opts]
+ * @returns {{ remoteControlEnabled: boolean, unreadable?: boolean, remoteControlRevocation?: string }}
+ */
+export function loadRemoteControlConfig(opts = {}) {
+  // Marker before config: the writer publishes in the opposite order.
+  const held = readRevocationMarker(revocationMarkerPath(resolveConfigDir(opts)));
+  if (held.refused) return { remoteControlEnabled: false, unreadable: true };
+  const marker = held.text?.trim();
+  return { ...readRemotePolicy(opts), ...(marker ? { remoteControlRevocation: marker } : {}) };
+}
+
+/** @returns {{ remoteControlEnabled: boolean, unreadable?: boolean }} */
+function readRemotePolicy(opts) {
+  const files = [getConfigPath(opts)];
+  if (!hasExplicitConfigDir(opts)) files.push(path.join(getLegacyConfigDir(), 'config.json'));
+  for (const file of files) {
+    const { text, err } = readRegularFileNonBlocking(file);
+    if (text === null && err?.code === 'ENOENT') {
+      // A dangling symlink also reads as ENOENT, but it means "config unavailable", not "no config".
+      try {
+        fs.lstatSync(file);
+      } catch {
+        continue;
+      }
+    }
+    try {
+      const raw = JSON.parse(/** @type {string} */ (text));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) return normalizeConfig(raw);
+    } catch {}
+    return { remoteControlEnabled: false, unreadable: true };
+  }
+  return createDefaultConfig();
 }
 
 /**
@@ -973,7 +1046,18 @@ export function resolveExistingConfigFile(configFile) {
 }
 
 function readExistingConfigStrict(targetPath, displayPath) {
-  const rawText = fs.readFileSync(targetPath, 'utf8');
+  // Runs under the writer lock, so a FIFO here must fail instead of blocking every other writer.
+  const C = fs.constants;
+  const fd = fs.openSync(targetPath, C.O_RDONLY | (C.O_NONBLOCK ?? 0) | (C.O_NOFOLLOW ?? 0));
+  let rawText;
+  try {
+    if (!fs.fstatSync(fd).isFile()) {
+      throw Object.assign(new Error(`Existing config (${displayPath}) is not a regular file`), { code: 'ECONFIGINVALID' });
+    }
+    rawText = fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
   let parsed;
   try {
     parsed = JSON.parse(rawText);
@@ -1002,18 +1086,68 @@ function readExistingConfigStrict(targetPath, displayPath) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
  * @param {{ replace?: boolean }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
-function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
+function writeConfigAtomic(input, opts = {}, mode = {}) {
+  // Serialize read-merge-write across processes: otherwise a save that read the old file could finish
+  // after `hm config remote-control off` and silently switch it back on.
+  const configDir = resolveConfigDir(opts);
+  const configFile = path.join(configDir, 'config.json');
+  const failure = (error, code) => ({
+    ok: /** @type {const} */ (false),
+    error,
+    code,
+    config: normalizeConfig(input),
+    path: configFile,
+  });
+  let release;
+  let target;
+  try {
+    // Lock the file actually written, so every symlink alias of it contends for the same lock.
+    target = resolveConfigWriteTarget(configFile, configDir);
+    fs.mkdirSync(target.targetDir, { recursive: true });
+    const lockPath = `${target.targetPath}.lock`;
+    release = acquireWriterLock(lockPath, { waitMs: 2000, requireDeadOwner: true });
+    if (!release) {
+      // Never write unlocked. An unwritable directory is reported as such rather than as contention.
+      fs.accessSync(target.targetDir, fs.constants.W_OK);
+      return failure(`Config is locked by another hm process (${lockPath}). Try again; if no hm process is running, delete that file.`, 'ECONFIGLOCKED');
+    }
+    // Look again under the lock: another writer may have created the file while this one waited.
+    const locked = resolveConfigWriteTarget(configFile, configDir);
+    if (locked.targetPath !== target.targetPath) {
+      release();
+      return failure(`Config path changed while waiting for the lock (${configFile}). Try again.`, 'ECONFIGLOCKED');
+    }
+    target = locked;
+  } catch (err) {
+    release?.();
+    return failure(err?.message || String(err), err?.code || null);
+  }
+  try {
+    // The locked target is passed on: resolving the symlink again could pick a different, unlocked file.
+    return writeConfigLocked(input, opts, { ...mode, target });
+  } finally {
+    release();
+  }
+}
+
+/**
+ * @param {Record<string, unknown>} input
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
+ * @param {{ replace?: boolean, target?: any }} [mode]
+ * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
+ */
+function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTarget } = {}) {
   const configDir = resolveConfigDir(opts);
   const configFile = path.join(configDir, 'config.json');
   const shouldReplace = Boolean(replace || opts?.replace === true);
   let next = normalizeConfig(input);
 
   try {
-    const target = resolveConfigWriteTarget(configFile, configDir);
+    const target = lockedTarget || resolveConfigWriteTarget(configFile, configDir);
 
     // On POSIX, atomic rename would otherwise silently replace a read-only (0444) config file.
     if (process.platform !== 'win32' && target.exists) {
@@ -1063,6 +1197,23 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
       }
     }
 
+    // A remote session may never turn remote control back on; judged here, under the lock, fail-closed.
+    if (opts.keepRemoteDisabled && loadRemoteControlConfig(opts).remoteControlEnabled === false) {
+      next.remoteControlEnabled = false;
+    }
+    // A new marker on every switch-off lets a running server notice even if it is switched back on at
+    // once. It lives beside config.json so that a reset or a backup restore cannot roll it back.
+    // Validated before anything is written; published only after the disabled config is on disk.
+    const markerPath = next.remoteControlEnabled === false ? revocationMarkerPath(configDir) : null;
+    if (markerPath) {
+      const held = readRevocationMarker(markerPath);
+      // Never overwrite something that is not a marker we wrote (including any symlink).
+      const replaceable = !held.refused && (held.text === null ? held.err?.code === 'ENOENT' : /^[0-9a-f-]{36}$/i.test(held.text.trim()));
+      if (!replaceable) {
+        throw new Error(`Refusing to overwrite ${markerPath}: it is not an hm revocation marker.`);
+      }
+    }
+
     const payload = JSON.stringify(next, null, 2) + '\n';
     fs.mkdirSync(target.targetDir, { recursive: true });
     if (process.platform !== 'win32') {
@@ -1079,6 +1230,11 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
       mkdir: false,
       tmpPrefix: '.config',
     });
+    // Config first, marker second, both under the writer lock: a server that can see the new marker
+    // can then only read a config that already says off.
+    if (markerPath) {
+      writeFileAtomic(markerPath, `${crypto.randomUUID()}\n`, { mode: 0o600, tmpPrefix: '.remote-revocation' });
+    }
     return { ok: true, config: next, path: configFile };
   } catch (err) {
     return {
@@ -1096,7 +1252,7 @@ function writeConfigAtomic(input, opts = {}, { replace = false } = {}) {
  * a structured result so callers can surface write errors cleanly.
  *
  * @param {Record<string, unknown>} patch
- * @param {{ configDir?: string, replace?: boolean }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting.
@@ -1110,7 +1266,7 @@ export function saveConfigSafe(patch, opts = {}) {
  * without merging obsolete or unknown keys from any existing config file.
  *
  * @param {Record<string, unknown>} nextConfig
- * @param {{ configDir?: string }} [opts]
+ * @param {{ configDir?: string, keepRemoteDisabled?: boolean }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys.

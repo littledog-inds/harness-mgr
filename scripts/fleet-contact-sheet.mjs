@@ -51,7 +51,7 @@ const DOCKER_SANDBOX_RE = /^\/tmp\/hm-fleet\.[A-Za-z0-9]+$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function httpSession(session, signal) {
-  const target = resolveRemoteTarget({ url: session.httpUrl, token: session.token });
+  const target = resolveRemoteTarget({ url: session.httpUrl, token: session.token, allowInsecureHttp: session.allowInsecureHttp });
   return (method, params = {}, { cleanup = false } = {}) =>
     callRemote(target, method, params, { timeoutMs: IDLE_TIMEOUT_MS + 5000, signal: cleanup ? null : signal });
 }
@@ -133,7 +133,8 @@ export async function startUrl(spec, { viewport, signal, addSecrets, addHosts = 
   // Registered before the first request: its error message may echo either one.
   addSecrets([token]);
   if (!/^(127\.|localhost$|\[::1\]$)/.test(hostname)) addHosts([hostname.replace(/^\[|\]$/g, '')]);
-  const call = httpSession({ httpUrl: spec.url, token }, signal);
+  // `parseFleetArgs` already refused a cleartext non-loopback URL without --allow-insecure-http.
+  const call = httpSession({ httpUrl: spec.url, token, allowInsecureHttp: true }, signal);
   const info = await call('info');
   if (info.readonly) throw new Error('Session is read-only; the journey needs to send keys.');
   // Without these, typing at a keyboard or a racing client cannot be detected before a key lands.
@@ -298,7 +299,8 @@ export async function startDocker(spec, { viewport, signal, skipRefresh = false,
     };
     return {
       call,
-      secrets: [spawned.session.token],
+      // `spawn` omits the token unless asked (#495); redact it when an older hm still prints it.
+      secrets: [spawned.session.token].filter(Boolean),
       close: async () => {
         await call('quit', {}, { cleanup: true }).catch(() => {});
         await removeDir();

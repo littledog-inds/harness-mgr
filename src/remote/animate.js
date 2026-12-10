@@ -54,6 +54,7 @@ export function renderTapeToAnimatedSvg(tape) {
 
   const bodies = frames.map((f) =>
     renderAnsiToSvg(f.ansi, {
+      limits: { maxCols: MAX_COLS, maxRows: MAX_ROWS },
       cols: clampSize(f.cols, MAX_COLS),
       rows: clampSize(f.rows, MAX_ROWS),
     })

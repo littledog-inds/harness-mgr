@@ -940,6 +940,20 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: 'Minimum hours between automatic snapshots.',
     },
     {
+      key: 'remoteControlEnabled',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'boolean',
+      label: 'Remote Control',
+      value: cfg.remoteControlEnabled !== false,
+      displayValue: cfg.remoteControlEnabled !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.remoteControlEnabled,
+      resetPatch: { remoteControlEnabled: DEFAULT_CONFIG.remoteControlEnabled },
+      modified: cfg.remoteControlEnabled === false,
+      keywords: ['remote', 'control', 'kill', 'switch', 'disable', 'lan', 'server', 'security', 'privacy'],
+      hint: 'Hard switch for `hm remote` and --remote-* flags. OFF closes a running server. HM_NO_REMOTE=1 always wins.',
+    },
+    {
       key: 'activityLogEnabled',
       categoryId: 'advanced',
       section: 'Catalog & Advanced',
@@ -1742,10 +1756,17 @@ export function scrollSettingsModal(sm, delta = 0, opts = {}) {
   return false;
 }
 
+export function maskUrlInput(value) {
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(value)?.[0] || '';
+  return scheme + '*'.repeat(value.length - scheme.length);
+}
+
 function buildEditUrlView(sm, dims) {
   const { boxW, innerW, maxBoxH, maxInnerH } = dims;
   const g = getGlyphs();
-  const rawBuf = sanitizeText(sm.inputBuffer || '');
+  // While remote control can read the screen, a half-typed URL may hold credentials no redactor recognizes yet.
+  const typed = sanitizeText(sm.inputBuffer || '');
+  const rawBuf = sm.maskSensitiveInput ? maskUrlInput(typed) : typed;
   const fieldW = Math.max(8, innerW - 6);
   let displayBuf = rawBuf;
   if (visibleLength(displayBuf) > fieldW - 1) {
