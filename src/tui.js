@@ -82,6 +82,7 @@ import {
   resolveEffectiveUi,
   ensureEnvironmentId,
 } from './config.js';
+import { assertRemoteControlEnabled, deleteRemoteEnv, isRemoteControlEnvOn, readRemoteControlConfig } from './remote/policy.js';
 import { resolveIconMode, getIconEnvOverride } from './fonts.js';
 import { scanDesktopApps, attachDesktopApps, launchDesktopApp } from './desktop.js';
 import { scanRunningProcesses, attachProcessInfo } from './processes.js';
@@ -407,6 +408,18 @@ export async function runTui(opts = {}) {
       ? Number(opts.escapeCodeTimeout)
       : 100;
   const rawServices = opts.services && typeof opts.services === 'object' ? opts.services : {};
+  // Read the remote settings once, then drop them so agents, installers, and nested `hm` runs never
+  // inherit the bearer token.
+  const passedRemoteOpts = opts.remoteControl && typeof opts.remoteControl === 'object' ? opts.remoteControl : null;
+  const envRemoteEnabled = isRemoteControlEnvOn(env);
+  const envRemoteToken = env.HM_REMOTE_TOKEN;
+  const remoteEnvSnapshot = { HM_NO_REMOTE: env.HM_NO_REMOTE };
+  deleteRemoteEnv(env);
+  deleteRemoteEnv(process.env);
+  const remoteRequested = Boolean(passedRemoteOpts?.enabled || envRemoteEnabled);
+  if (remoteRequested) {
+    assertRemoteControlEnabled({ env: remoteEnvSnapshot, config: rawServices.loadConfig?.() });
+  }
   const {
     configFileExists,
     loadConfig,
@@ -1007,6 +1020,7 @@ export async function runTui(opts = {}) {
   let lastRows = stdout.rows || 30;
   let lastRenderedFrame = '';
   let remoteServer = null;
+  let remoteConfigWatch = null;
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -1202,6 +1216,7 @@ export async function runTui(opts = {}) {
     desktopToggleTracker.invalidate();
     cancelBugReportProbe();
     cancelBugReportAction();
+    clearInterval(remoteConfigWatch);
     if (remoteServer) {
       try {
         remoteServer.close();
@@ -1452,10 +1467,39 @@ export async function runTui(opts = {}) {
     );
   }
 
+  /** Close the remote server at once. A headless session has no other way in, so it exits too. */
+  function stopRemoteControl(message) {
+    clearInterval(remoteConfigWatch);
+    if (!remoteServer) return;
+    try {
+      remoteServer.close();
+    } catch {}
+    remoteServer = null;
+    state.remoteControl = null;
+    if (exited) return;
+    if (passedRemoteOpts?.headless) {
+      setImmediate(() => triggerExit(0));
+      return;
+    }
+    setNotice('warn', message);
+    render();
+  }
+
+  // A session that ever served remote input cannot switch the kill-switch back on: the keystrokes may be remote.
+  const isReenableBlocked = () => remoteRequested && readRemoteControlConfig().remoteControlEnabled === false;
+
   function persistConfig(patch) {
+    if (patch?.remoteControlEnabled === true && isReenableBlocked()) {
+      const error = 'Remote control cannot be re-enabled from a remote session; run `hm config remote-control on` in a local shell.';
+      setNotice('error', error);
+      return { ok: false, code: 'REMOTE_SESSION', error, config: state.config, path: '' };
+    }
     // Covers shortcuts too (view, density, icons); one snapshot per Preferences window or session.
     const backup = requestSettingsSnapshot?.(state.settingsModal || state);
-    const res = saveConfig(patch);
+    const res = saveConfig(patch, { keepRemoteDisabled: remoteRequested });
+    if (res?.ok && res.config?.remoteControlEnabled === false) {
+      stopRemoteControl('Remote control disabled');
+    }
     recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
@@ -1475,7 +1519,11 @@ export async function runTui(opts = {}) {
   }
 
   function replacePersistedConfig(nextConfig) {
-    const res = replaceConfigSafe(nextConfig);
+    // "Reset all" restores defaults, which must not quietly turn remote control back on.
+    const res = replaceConfigSafe(nextConfig, { keepRemoteDisabled: remoteRequested });
+    if (res?.ok && res.config?.remoteControlEnabled === false) {
+      stopRemoteControl('Remote control disabled');
+    }
     recordConfigActivity([], res, 'Preferences reset');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
@@ -3762,7 +3810,7 @@ export async function runTui(opts = {}) {
       '',
       'Connect locally:  hm remote info',
       ...(info.lanUrls?.length
-        ? [`Connect over LAN: HM_REMOTE_TOKEN=<token> hm remote --url ${info.lanUrls[0]} screen`]
+        ? [`Connect over LAN: HM_REMOTE_TOKEN=<token> hm remote --url ${info.lanUrls[0]}${info.lanUrls[0].startsWith('http:') ? ' --allow-insecure-http' : ''} screen`]
         : info.httpUrl
           ? [`Connect via HTTP: HM_REMOTE_TOKEN=<token> hm remote --url ${info.httpUrl} screen`]
           : []),
@@ -4097,18 +4145,10 @@ export async function runTui(opts = {}) {
     scheduleAutoBackup(opts.autoBackupDelayMs ?? 1500);
   }
 
-  const envRemoteRaw = String(env.HM_REMOTE_CONTROL ?? '').trim().toLowerCase();
-  const envRemoteEnabled = envRemoteRaw === '1' || envRemoteRaw === 'true' || envRemoteRaw === 'yes' || envRemoteRaw === 'on';
-  const passedRemoteOpts = opts.remoteControl && typeof opts.remoteControl === 'object' ? opts.remoteControl : null;
-  const remoteOpts =
-    passedRemoteOpts?.enabled || envRemoteEnabled
-      ? {
-          ...passedRemoteOpts,
-          enabled: true,
-        }
-      : null;
+  const remoteOpts = remoteRequested ? { ...passedRemoteOpts, enabled: true } : null;
 
   if (remoteOpts?.enabled) {
+    const startRevocation = readRemoteControlConfig().remoteControlRevocation;
     try {
       const { startRemoteControlServer } = await import('./remote/server.js');
       remoteServer = await startRemoteControlServer(
@@ -4237,7 +4277,12 @@ export async function runTui(opts = {}) {
         },
         {
           ...remoteOpts,
-          token: remoteOpts.token !== undefined && remoteOpts.token !== null ? remoteOpts.token : env.HM_REMOTE_TOKEN,
+          token: remoteOpts.token !== undefined && remoteOpts.token !== null ? remoteOpts.token : envRemoteToken,
+          env: remoteEnvSnapshot,
+          onShutdown: (reason) =>
+            stopRemoteControl(
+              reason === 'revoked' ? 'Remote control disabled' : `Remote control closed (${reason === 'idle' ? 'idle timeout' : 'token expired'})`
+            ),
         }
       );
       state.remoteControl = {
@@ -4249,6 +4294,14 @@ export async function runTui(opts = {}) {
         httpUrl: remoteServer.httpUrl,
         lanUrls: remoteServer.lanUrls,
       };
+      // `hm config remote-control off` in another shell must also stop this server.
+      remoteConfigWatch = setInterval(() => {
+        const now = readRemoteControlConfig();
+        if (now.remoteControlEnabled === false || now.remoteControlRevocation !== startRevocation) {
+          stopRemoteControl('Remote control disabled');
+        }
+      }, 2000);
+      remoteConfigWatch.unref();
       render();
     } catch (err) {
       exitAltScreen();
@@ -4268,6 +4321,8 @@ export async function runTui(opts = {}) {
     getLastHitMap: () => lastHitMap,
     refreshAll,
     collectLiveDiagnostics,
+    persistConfig,
+    replacePersistedConfig,
     remoteServer,
     waitForBackgroundHydration: () => bgHydrationPromise,
     waitForExit: () => exitPromise,

@@ -1,0 +1,141 @@
+name: PR Milestone Sync
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: read
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sync-pr-milestone:
+    name: Sync PR milestone from linked Closes #N issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: >-
+      github.event.pull_request.milestone == null &&
+      github.event.pull_request.head.repo.full_name == github.repository
+
+    steps:
+      # Security invariant: NEVER check out untrusted pull request code in a pull_request_target workflow.
+      - name: Copy linked issue milestone onto PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+
+          const token = process.env.GH_TOKEN || '';
+          const repo = (process.env.GITHUB_REPOSITORY || '').trim();
+          const eventPath = process.env.GITHUB_EVENT_PATH || '';
+          const apiBase = (process.env.GITHUB_API_URL || 'https://api.github.com').replace(/\/+$/, '');
+
+          if (!token || !repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !eventPath) {
+            process.exit(0);
+          }
+
+          const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+          const pr = event?.pull_request;
+          if (!pr || !Number.isInteger(pr.number) || pr.number <= 0) {
+            process.exit(0);
+          }
+          if (pr.milestone != null) {
+            console.log(`PR #${pr.number} already has milestone "${pr.milestone.title || pr.milestone.number}"; skipping.`);
+            process.exit(0);
+          }
+          if ((pr.head?.repo?.full_name || '').toLowerCase() !== repo.toLowerCase()) {
+            console.log(`PR #${pr.number} is from a fork; skipping.`);
+            process.exit(0);
+          }
+
+          const stripNonProse = (text) =>
+            String(text || '')
+              .replace(/```[\s\S]*?```/g, ' ')
+              .replace(/~~~[\s\S]*?~~~/g, ' ')
+              .replace(/`[^`\n]*`/g, ' ')
+              .replace(/<!--[\s\S]*?-->/g, ' ');
+
+          const body = stripNonProse(pr.body);
+          const refRe =
+            /(?:^|[\s(,;])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?::\s*|\s+)(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)\b/gi;
+          const issueNumbers = [];
+          const seen = new Set();
+          for (const match of body.matchAll(refRe)) {
+            const refRepo = match[1];
+            const num = Number(match[2]);
+            if (refRepo && refRepo.toLowerCase() !== repo.toLowerCase()) continue;
+            if (!Number.isInteger(num) || num <= 0 || num === pr.number || seen.has(num)) continue;
+            seen.add(num);
+            issueNumbers.push(num);
+            if (issueNumbers.length >= 10) break;
+          }
+
+          if (issueNumbers.length === 0) {
+            console.log(`PR #${pr.number} has no same-repo closing issue references; skipping.`);
+            process.exit(0);
+          }
+
+          const headers = {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'harness-mgr-pr-milestone-sync',
+          };
+
+          const apiFetch = async (urlPath, init = {}) => {
+            const res = await fetch(`${apiBase}${urlPath}`, {
+              ...init,
+              headers: { ...headers, ...(init.headers || {}) },
+              signal: AbortSignal.timeout(15_000),
+            });
+            return res;
+          };
+
+          // Re-check live PR milestone so a stale webhook never overwrites a manually set milestone.
+          const livePrRes = await apiFetch(`/repos/${repo}/issues/${pr.number}`);
+          if (!livePrRes.ok) {
+            throw new Error(`Failed to fetch PR #${pr.number}: HTTP ${livePrRes.status}`);
+          }
+          const livePr = await livePrRes.json();
+          if (livePr?.milestone != null) {
+            console.log(`PR #${pr.number} already has live milestone "${livePr.milestone.title || livePr.milestone.number}"; skipping.`);
+            process.exit(0);
+          }
+
+          let targetMilestone = null;
+          let sourceIssue = null;
+          for (const num of issueNumbers) {
+            const res = await apiFetch(`/repos/${repo}/issues/${num}`);
+            if (res.status === 404 || res.status === 410) continue;
+            if (!res.ok) {
+              throw new Error(`Failed to fetch issue #${num}: HTTP ${res.status}`);
+            }
+            const issue = await res.json();
+            if (issue?.pull_request) continue;
+            if (issue?.milestone && Number.isInteger(issue.milestone.number)) {
+              targetMilestone = issue.milestone;
+              sourceIssue = num;
+              break;
+            }
+          }
+
+          if (!targetMilestone) {
+            console.log(`No linked issue for PR #${pr.number} has a milestone; skipping.`);
+            process.exit(0);
+          }
+
+          const patchRes = await apiFetch(`/repos/${repo}/issues/${pr.number}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ milestone: targetMilestone.number }),
+          });
+          if (!patchRes.ok) {
+            throw new Error(`Failed to set milestone on PR #${pr.number}: HTTP ${patchRes.status}`);
+          }
+          console.log(`Assigned milestone "${targetMilestone.title || targetMilestone.number}" to PR #${pr.number} from issue #${sourceIssue}.`);
+          NODE

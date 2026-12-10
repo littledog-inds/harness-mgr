@@ -149,7 +149,7 @@ ${flagDescEntries}
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--actions' -or $tok -eq '--thresholds' -or $tok -eq '--scenario' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--actions' -or $tok -eq '--thresholds' -or $tok -eq '--scenario' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--remote-ttl' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -168,6 +168,9 @@ ${flagDescEntries}
       }
       if ('--update' -like "$wordToComplete*") {
         $results += [System.Management.Automation.CompletionResult]::new('--update', '--update', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}')
+      }
+      if ('-U' -like "$wordToComplete*") {
+        $results += [System.Management.Automation.CompletionResult]::new('-U', '-U', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}')
       }
     } else {
       foreach ($kv in $subcommands.GetEnumerator()) {
@@ -289,7 +292,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--actions|--thresholds|--scenario|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
+      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--actions|--thresholds|--scenario|--remote-listen|--remote-tls-cert|--remote-tls-key|--remote-ttl|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -313,7 +316,7 @@ _hm_completions() {
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags --update" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags --update -U" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
@@ -417,6 +420,7 @@ ${cmdDescs}
   _arguments -C \\
     ${globalSpecs} \\
     '--update[${escZsh(ROOT_FLAG_DESCRIPTIONS['--update'])}]' \\
+    '-U[${escZsh(ROOT_FLAG_DESCRIPTIONS['-U'])}]' \\
     '1:command:->cmd' \\
     '*::arg:->args'
 
@@ -447,7 +451,7 @@ fi
 export const COMPLETION_VALUE_FLAGS = Object.freeze([
   '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope', '--title',
   '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario',
-  '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text', '--source',
+  '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text', '--source',
   '--targets', '--on-drift', '--days', '--repo',
 ]);
 
@@ -551,6 +555,7 @@ complete -c harness-mgr -w hm
 # Subcommands
 ${commandLines}
 complete -c hm -n __hm_no_command -l update -d '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}'
+complete -c hm -n __hm_no_command -s U -d '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}'
 
 # Global options
 ${globalLines}

@@ -14,6 +14,7 @@ import {
   CliError,
   DUMB_TERMINAL_FALLBACK_HINT,
 } from './shared.js';
+import { deleteRemoteEnv, getRemoteDisableReason, isRemoteControlEnvOn, parseRemoteTtl } from '../remote/policy.js';
 import {
   loadStatus,
   loadDoctor,
@@ -37,13 +38,14 @@ import {
 export function parseStartupArgs(argv) {
   const parsed = parseCliArgs(argv);
   const { flags } = parsed;
-  // Root `hm --update` is shorthand for `hm self-update` (#254); `hm discover --update` is unaffected.
+  // Root `hm --update` / `-U` is shorthand for `hm update self` (#254, #517); `hm discover --update` is unaffected.
   const cmd = resolveRootUpdateAlias(parsed.cmd, flags);
+  if (cmd !== parsed.cmd) parsed.positional = ['self'];
   parsed.cmd = cmd;
   const noInputEnabled = flags.has('--no-input') || flags.has('--ci');
   setNoInputMode(noInputEnabled);
   if (noInputEnabled) {
-    // Propagate non-interactive mode into Git & Git Credential Manager subprocesses (e.g. `hm self-update --apply --no-input`)
+    // Propagate non-interactive mode into Git & Git Credential Manager subprocesses (e.g. `hm update --apply --no-input`)
     process.env.GIT_TERMINAL_PROMPT = '0';
     process.env.GCM_INTERACTIVE = 'never';
   }
@@ -184,6 +186,43 @@ export function analyzeStartup(parsed) {
   };
 }
 
+const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
+const HARNESS_UPDATE_FLAGS = ['--all', '--json'];
+const SELF_UPDATE_DEPRECATION_NOTICE =
+  'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
+
+/**
+ * Decide whether `hm update` targets hm itself or installed harnesses (#517).
+ *
+ * @param {Set<string>} flags
+ * @param {string[]} positional
+ * @returns {{ self: boolean, positional: string[] }} `positional` excludes a consumed `self` / `hm` target.
+ */
+export function resolveUpdateRoute(flags, positional) {
+  const target = positional[0]?.toLowerCase();
+  if (target !== undefined && SELF_UPDATE_TARGETS.has(target)) return { self: true, positional: positional.slice(1) };
+  const self = target === undefined && !flags.has('--all');
+  return { self, positional };
+}
+
+/** Validate `hm update` against the flags of the route it takes, so `hm update <id> --check` stays an error. */
+function validateUpdateRoute(spec, flags, positional) {
+  const route = resolveUpdateRoute(flags, positional);
+  if (route.self) {
+    const { allowedFlags } = findCommandSpec('self-update');
+    validateFlagsForSpec({ ...spec, allowedFlags, maxPositionals: 0 }, flags, route.positional);
+  } else {
+    validateFlagsForSpec({ ...spec, allowedFlags: HARNESS_UPDATE_FLAGS }, flags, positional);
+  }
+  return route;
+}
+
+function warnSelfUpdateDeprecated(flags) {
+  if (process.env.HM_NO_DEPRECATION === '1') return;
+  if (['--json', '--plain', '-q', '--quiet'].some((f) => flags.has(f))) return;
+  process.stderr.write(`${SELF_UPDATE_DEPRECATION_NOTICE}\n`);
+}
+
 /**
  * Handle `help`, `--help`, and `--version`.
  *
@@ -249,8 +288,20 @@ function remoteControlOptions(ctx) {
     flags.has('--remote-readonly') ||
     flags.has('--remote-allow-insecure-lan') ||
     Boolean(ctx.cliRemoteTlsCert) ||
-    Boolean(ctx.cliRemoteTlsKey);
+    Boolean(ctx.cliRemoteTlsKey) ||
+    Boolean(ctx.cliRemoteTtl);
+  if (hasAnyRemoteFlags || isRemoteControlEnvOn(process.env)) {
+    const reason = getRemoteDisableReason();
+    if (reason) throw new CliError(reason, { exitCode: 2, code: 'REMOTE_DISABLED' });
+  }
   if (!hasAnyRemoteFlags) return {};
+  const ttlMs = ctx.cliRemoteTtl ? parseRemoteTtl(ctx.cliRemoteTtl) : null;
+  if (ctx.cliRemoteTtl && !ttlMs) {
+    throw new CliError(`Invalid --remote-ttl value "${cleanSingleLine(ctx.cliRemoteTtl)}". Use e.g. 30m or 8h (max 7d).`, {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+    });
+  }
   return {
     remoteControl: {
       enabled: remoteEnabled,
@@ -261,6 +312,7 @@ function remoteControlOptions(ctx) {
       readonly: flags.has('--remote-readonly'),
       tlsCert: ctx.cliRemoteTlsCert || null,
       tlsKey: ctx.cliRemoteTlsKey || null,
+      ttlMs,
     },
   };
 }
@@ -273,6 +325,10 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   const { flags, positional } = ctx;
   if (!cmd) {
     validateFlagsForSpec(null, flags);
+    // Checked before choosing TUI or plain status so a disabled flag never silently falls through.
+    const remote = remoteControlOptions(ctx);
+    // The TUI reads and then drops these itself; the status fallbacks spawn harness binaries.
+    if (!willLaunchTui || dumbTerminal) deleteRemoteEnv(process.env);
     if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
       const { cmdStatus } = await loadStatus();
@@ -287,7 +343,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
         flags,
         noColorFlag: ctx.noColor,
         colorFlag: ctx.forceColor,
-        ...remoteControlOptions(ctx),
+        ...remote,
       });
     } else {
       const { cmdStatus } = await loadStatus();
@@ -300,8 +356,11 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
   if (!spec) {
     throw createUnknownCommandError(cmd);
   }
+  // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
+  if (spec.name !== 'remote') deleteRemoteEnv(process.env);
 
-  validateFlagsForSpec(spec, flags, positional);
+  const updateRoute = spec.name === 'update' ? validateUpdateRoute(spec, flags, positional) : null;
+  if (!updateRoute) validateFlagsForSpec(spec, flags, positional);
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
   switch (spec.name) {
@@ -314,7 +373,11 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'clean': await (await loadDoctor()).cmdClean(ctx); break;
     case 'discover': await (await loadPackages()).cmdDiscover(ctx); break;
     case 'registry': await (await loadPackages()).cmdRegistry(ctx); break;
-    case 'update': await (await loadPackages()).cmdUpdate(ctx); break;
+    case 'update': {
+      const packages = await loadPackages();
+      await (updateRoute?.self ? packages.cmdSelfUpdate(ctx) : packages.cmdUpdate(ctx));
+      break;
+    }
     case 'install': await (await loadPackages()).cmdInstall(ctx); break;
     case 'desktop': await (await loadStatus()).cmdDesktop(ctx); break;
     case 'ps': await (await loadStatus()).cmdPs(ctx); break;
@@ -339,7 +402,10 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'log': await (await loadLog()).cmdLog(ctx); break;
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
-    case 'self-update': await (await loadPackages()).cmdSelfUpdate(ctx); break;
+    case 'self-update':
+      warnSelfUpdateDeprecated(flags);
+      await (await loadPackages()).cmdSelfUpdate(ctx);
+      break;
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;
     case 'completion': (await loadCompletion()).cmdCompletion(ctx); break;
     default:

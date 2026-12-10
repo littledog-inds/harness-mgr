@@ -333,7 +333,7 @@ test('#335 local IPC + authenticated HTTP remote control, security checks, redac
     assert.equal(waitRes.matched, true);
     await callRemote(httpTarget, 'action', { action: 'dismiss' });
 
-    // Rate limiting: 10 failed auth attempts -> 11th returns 429
+    // Rate limiting: 10 failed auth attempts -> 11th returns 429, but never for the real token (#495)
     for (let i = 0; i < 10; i++) {
       const bad = await rawHttpRequest(`${srv.httpUrl}/api/v1/info`, {
         headers: { Authorization: 'Bearer wrong-token-value' },
@@ -341,9 +341,13 @@ test('#335 local IPC + authenticated HTTP remote control, security checks, redac
       assert.equal(bad.status, 401);
     }
     const locked = await rawHttpRequest(`${srv.httpUrl}/api/v1/info`, {
-      headers: { Authorization: `Bearer ${srv.token}` },
+      headers: { Authorization: 'Bearer wrong' },
     });
     assert.equal(locked.status, 429, 'Rate limiter must return 429 after 10 auth failures');
+    const owner = await rawHttpRequest(`${srv.httpUrl}/api/v1/info`, {
+      headers: { Authorization: `Bearer ${srv.token}` },
+    });
+    assert.equal(owner.status, 200, 'A valid token is never locked out by bad attempts');
   } finally {
     const savedFile = srv.sessionFile;
     ctl.exit(0);
@@ -397,7 +401,7 @@ test('#335 readonly mode blocks mutating control commands while allowing inspect
 });
 
 test('#335 CLI headless spawn, remote URL diagnostics & bug-report, and clean quit', () => {
-  const spawnRes = runHmCli(['remote', 'spawn', '--http', '--skip-refresh', '--full', '--json']);
+  const spawnRes = runHmCli(['remote', 'spawn', '--http', '--skip-refresh', '--full', '--json', '--show-token']);
   assert.equal(spawnRes.status, 0, spawnRes.stderr);
   const spawned = JSON.parse(spawnRes.stdout);
   assert.equal(spawned.ok, true);
