@@ -125,7 +125,7 @@ export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITH
 export const INTERRUPT_NOTICE =
   'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
 
-export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n', 'q']);
+export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n', 'q', 'd', 'f']);
 
 export const GLOBAL_FLAGS = [
   '-h',
@@ -148,6 +148,8 @@ export const GLOBAL_FLAGS = [
   '--color',
   '--no-pager',
   '--no-input',
+  '--ci',
+  '-d',
   '--debug',
   '--timeout',
   '--offline',
@@ -155,6 +157,82 @@ export const GLOBAL_FLAGS = [
 ];
 
 export const GLOBAL_FLAG_SET = new Set(GLOBAL_FLAGS);
+
+/**
+ * @typedef {{
+ *   flag: string,
+ *   metavar: string,
+ *   kind: 'enum' | 'dir' | 'path' | 'string',
+ *   enumKind?: 'theme' | 'category',
+ *   values?: readonly string[],
+ *   booleanOnCommands?: readonly string[],
+ *   signedNumber?: boolean,
+ *   allowDash?: boolean,
+ *   preserveWhitespace?: boolean,
+ *   allowAnyValue?: boolean,
+ * }} ValueFlagSpec
+ */
+
+/**
+ * Single source of truth for all value-taking CLI flags (drives parser, completions, and parity checks).
+ * Order matches the shell completion skip lists.
+ *
+ * @type {readonly ValueFlagSpec[]}
+ */
+export const VALUE_FLAGS = Object.freeze([
+  Object.freeze({ flag: '--theme', metavar: '<id>', kind: 'enum', enumKind: 'theme' }),
+  Object.freeze({ flag: '--limit', metavar: '<N|all>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--timeout', metavar: '<duration>', kind: 'enum', values: Object.freeze(['5s', '10s', '30s', '60s', '2m']), signedNumber: true }),
+  Object.freeze({ flag: '--diff', metavar: '<name>', kind: 'string' }),
+  Object.freeze({ flag: '--category', metavar: '<slug>', kind: 'enum', enumKind: 'category' }),
+  Object.freeze({ flag: '--note', metavar: '<text>', kind: 'string' }),
+  Object.freeze({
+    flag: '--action',
+    metavar: '<type>',
+    kind: 'enum',
+    values: Object.freeze(['install', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl']),
+  }),
+  Object.freeze({ flag: '--cwd', metavar: '<dir>', kind: 'dir' }),
+  Object.freeze({ flag: '--format', metavar: '<text|json|github>', kind: 'enum', values: Object.freeze(['text', 'json', 'github']) }),
+  Object.freeze({ flag: '--scope', metavar: '<focused|full>', kind: 'enum', values: Object.freeze(['focused', 'full']) }),
+  Object.freeze({ flag: '--title', metavar: '<text>', kind: 'string' }),
+  Object.freeze({ flag: '--description', metavar: '<text>', kind: 'string' }),
+  Object.freeze({ flag: '--save', metavar: '<path>', kind: 'path', allowDash: true }),
+  Object.freeze({ flag: '--output', metavar: '<path>', kind: 'path', allowDash: true }),
+  Object.freeze({ flag: '-o', metavar: '<path>', kind: 'path', allowDash: true }),
+  Object.freeze({ flag: '--url', metavar: '<url>', kind: 'string' }),
+  Object.freeze({ flag: '--token-file', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--ca', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--pid', metavar: '<pid>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--session', metavar: '<path>', kind: 'path', booleanOnCommands: Object.freeze(['launch']) }),
+  Object.freeze({ flag: '--session-file', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--cols', metavar: '<n>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--rows', metavar: '<n>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--out', metavar: '<path>', kind: 'path', allowDash: true }),
+  Object.freeze({ flag: '--actions', metavar: '<n>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--thresholds', metavar: '<path>', kind: 'path' }),
+  Object.freeze({
+    flag: '--scenario',
+    metavar: '<name>',
+    kind: 'enum',
+    values: Object.freeze(['bundled-utils', 'shadowed-path', 'offline', 'slow-net', 'http-429', 'corrupt-cache', 'dense-200']),
+  }),
+  Object.freeze({ flag: '--remote-listen', metavar: '<host:port>', kind: 'string' }),
+  Object.freeze({ flag: '--remote-tls-cert', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--remote-tls-key', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--remote-ttl', metavar: '<duration>', kind: 'string' }),
+  Object.freeze({ flag: '--tab', metavar: '<tab>', kind: 'string' }),
+  Object.freeze({ flag: '--modal', metavar: '<modal>', kind: 'string' }),
+  Object.freeze({ flag: '--text', metavar: '<text>', kind: 'string', preserveWhitespace: true, allowAnyValue: true }),
+  Object.freeze({ flag: '--source', metavar: '<path>', kind: 'path' }),
+  Object.freeze({ flag: '--targets', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--on-drift', metavar: '<keep-local|pull|overwrite>', kind: 'enum', values: Object.freeze(['keep-local', 'pull', 'overwrite']) }),
+  Object.freeze({ flag: '--days', metavar: '<N>', kind: 'string', signedNumber: true }),
+  Object.freeze({ flag: '--repo', metavar: '<dir>', kind: 'dir' }),
+]);
+
+/** @type {Map<string, ValueFlagSpec>} */
+export const VALUE_FLAG_MAP = new Map(VALUE_FLAGS.map((entry) => [entry.flag, entry]));
 
 export const FLAG_DESCRIPTIONS = {
   '-h': 'Show help',
@@ -177,6 +255,7 @@ export const FLAG_DESCRIPTIONS = {
   '--color': 'Force ANSI colors even when stdout is not a TTY (overridden by --json, --plain, --no-color, NO_COLOR, HM_NO_COLOR, or TERM=dumb)',
   '--no-pager': 'Disable automatic TTY paging for long outputs (also disabled when PAGER="" or non-TTY)',
   '--no-input': 'Disable interactive prompts and TUI; fail fast if confirmation is required',
+  '-d': 'Log timestamped diagnostic details to stderr (alias for --debug)',
   '--debug': 'Log timestamped diagnostic details to stderr (or set DEBUG=hm / HM_DEBUG=1)',
   '--timeout': 'Override network timeout duration (e.g. 10s, 5000ms, 2m; overrides HM_TIMEOUT and config.networkTimeout)',
   '--offline': 'Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)',
@@ -222,6 +301,7 @@ export const FLAG_DESCRIPTIONS = {
   '--check': 'Check for updates without modifying the local installation',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
   '--force': 'Proceed even if a safety check fails (release check, or the backup before a destructive command)',
+  '-f': 'Proceed even if a safety check fails (alias for --force)',
   '--include-manual': 'Let `backup prune` remove old manual snapshots too (pinned ones are always kept)',
   '--scan': 'Wake stopped WSL distros to perform a live scan',
   '--stop': 'Terminate a specific WSL distro or shut down WSL2',
@@ -230,9 +310,11 @@ export const FLAG_DESCRIPTIONS = {
   '--bug-report': 'Generate a strictly redacted GitHub bug report draft from Doctor diagnostics',
   '--diagnostics': 'Include the full redacted diagnostic snapshot in the bug report (default)',
   '--no-diagnostics': 'Omit full host/doctor scans for an instant environment-only bug report',
-  '--open': 'Open the pre-filled GitHub issue URL in the default browser',
-  '--gh': 'Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless --yes)',
-  '--save': 'Write the redacted bug report / diagnostic bundle to a local file (<path>)',
+  '--open': 'Open the pre-filled GitHub issue URL in the default browser (requires signing in to a GitHub account)',
+  '--gh': 'Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub account and `gh auth login`; prompts unless --yes)',
+  '--save': 'Write the redacted bug report / diagnostic bundle to a local file (<path>, or `-` for stdout)',
+  '--output': 'Write command output to a local file (<path>, alias for --out / --save; use `-` for stdout on text outputs)',
+  '-o': 'Write command output to a local file (<path>, alias for --output / --out / --save; use `-` for stdout on text outputs)',
   '--scope': 'Diagnostic detail in the bug report (<focused|full>; default full for general reports)',
   '--title': 'Pre-fill a sanitized GitHub issue title (<text>)',
   '--description': 'Pre-fill a sanitized GitHub issue description (<text>)',
@@ -251,6 +333,8 @@ export const FLAG_DESCRIPTIONS = {
   '--token-file': 'Path to a file containing the remote bearer auth token (<path>)',
   '--pid': 'Target a specific local remote-control hm session by PID (<pid>)',
   '--session': 'Target a local remote session descriptor JSON file (<path>, for hm remote) or launch in a new multiplexer session (for hm launch)',
+  '--new-session': 'Launch agent in a new multiplexer session (unambiguous alias for --session on hm launch)',
+  '--session-file': 'Target a local remote session descriptor JSON file (<path>, unambiguous alias for --session on hm remote)',
   '--split': 'Launch agent in a split pane inside the active multiplexer',
   '--window': 'Launch agent in a new multiplexer window or tab',
   '--ca': 'Custom CA or self-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)',
@@ -316,9 +400,9 @@ export const COMMAND_SPECS = [
     aliases: ['upgrade'],
     group: 'Core',
     summary: 'Update hm itself (no argument), one harness, or all outdated harnesses',
-    usage: 'hm update [self|hm|<id>|--all] [--check|--apply] [--force] [--yes|-y] [--json]',
+    usage: 'hm update [self|hm|<id>|--all] [--check|--apply] [--force|-f] [--yes|-y] [--json]',
     // dispatch.js narrows these per route: harness updates accept only --all and --json.
-    allowedFlags: ['--all', '--check', '--apply', '--force', '--yes', '-y', '--json'],
+    allowedFlags: ['--all', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     subactions: ['self', 'hm'],
     examples: [
       'hm update',
@@ -335,8 +419,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Maintenance',
     summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto-fix',
-    usage: 'hm doctor [id|--fix [kind]|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--open|--gh] [--save <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
-    allowedFlags: ['--fix', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--bug-report', '--open', '--gh', '--save', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--ci', '--cwd', '--format', '--strict', '--json'],
+    usage: 'hm doctor [id|--fix [kind]|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--open|--gh] [--save|--output|-o <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
+    allowedFlags: ['--fix', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--bug-report', '--open', '--gh', '--save', '--output', '-o', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--cwd', '--format', '--strict', '--json'],
     examples: [
       'hm doctor',
       'hm doctor --fix --dry-run',
@@ -370,19 +454,19 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Maintenance',
     summary: 'Remove duplicate installations of a harness',
-    usage: 'hm dedupe [id] [--dry-run|-n] [--yes|-y] [--force]',
-    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--force'],
-    examples: ['hm dedupe claude --dry-run', 'hm dedupe claude --yes'],
+    usage: 'hm dedupe [id] [--dry-run|-n] [--yes|-y] [--force|-f] [--json]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--force', '-f', '--json'],
+    examples: ['hm dedupe claude --dry-run', 'hm dedupe claude --dry-run --json', 'hm dedupe claude --yes'],
   },
   {
     name: 'clean',
     aliases: [],
     group: 'Maintenance',
     summary: 'Remove leftover .old backup binaries and .broken-* directories',
-    usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y]',
-    allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y'],
+    usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y', '--json'],
     maxPositionals: 0,
-    examples: ['hm clean --dry-run', 'hm clean', 'hm clean --purge --yes', 'hm clean --all --yes'],
+    examples: ['hm clean --dry-run', 'hm clean', 'hm clean --dry-run --json', 'hm clean --purge --yes', 'hm clean --all --yes'],
   },
   {
     name: 'discover',
@@ -399,9 +483,9 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Core',
     summary: 'Install a harness, desktop app, utility, MCP server, skill pack, or LSP',
-    usage: 'hm install <id> [--yes] [--json] [--desktop|--no-desktop]',
-    allowedFlags: ['--yes', '-y', '--json', '--desktop', '--no-desktop'],
-    examples: ['hm install gemini', 'hm install util-tokenade', 'hm install skill-superpowers'],
+    usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--json] [--desktop|--no-desktop]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--desktop', '--no-desktop'],
+    examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install util-tokenade', 'hm install skill-superpowers'],
   },
   {
     name: 'desktop',
@@ -428,13 +512,13 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Core',
     summary: 'Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) or directly after pre-flight health check',
-    usage: 'hm launch <agent> [--cwd <dir>] [--split|--window|--session] [--dry-run|-n] [--json]',
-    allowedFlags: ['--cwd', '--split', '--window', '--session', '--dry-run', '-n', '--json'],
+    usage: 'hm launch <agent> [--cwd <dir>] [--split|--window|--new-session|--session] [--dry-run|-n] [--json]',
+    allowedFlags: ['--cwd', '--split', '--window', '--session', '--new-session', '--dry-run', '-n', '--json'],
     examples: [
       'hm launch claude',
       'hm launch claude --cwd ./my-repo --split',
       'hm launch codex --window',
-      'hm launch gemini --session --dry-run --json',
+      'hm launch gemini --new-session --dry-run --json',
     ],
   },
   {
@@ -553,9 +637,9 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Ecosystem',
     summary: 'Summarize local daily/weekly token usage and estimated cost from on-disk session logs (offline, read-only)',
-    usage: 'hm usage [id] [--days <N>] [--json]',
-    allowedFlags: ['--days', '--json'],
-    examples: ['hm usage', 'hm usage claude', 'hm usage --days 14', 'hm usage --json'],
+    usage: 'hm usage [id] [--days <N>] [--plain|--json]',
+    allowedFlags: ['--days', '--plain', '--json'],
+    examples: ['hm usage', 'hm usage claude', 'hm usage --days 14', 'hm usage --plain', 'hm usage --json'],
   },
   {
     name: 'changelog',
@@ -564,6 +648,7 @@ export const COMMAND_SPECS = [
     summary: 'Preview latest release notes or changelog for a harness',
     usage: 'hm changelog <id> [--fresh] [--json]',
     allowedFlags: ['--fresh', '--json'],
+    maxPositionals: 1,
     examples: ['hm changelog claude', 'hm changelog codex --fresh'],
   },
   {
@@ -572,7 +657,7 @@ export const COMMAND_SPECS = [
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
     usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
-    allowedFlags: ['--json', '--yes', '-y', '--force'],
+    allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [
       'hm config',
@@ -613,6 +698,7 @@ export const COMMAND_SPECS = [
   {
     name: 'dotfiles',
     aliases: ['dots'],
+    group: 'Config & Tools',
     summary: 'Inspect, export, link, and unlink portable secret-safe agent dotfiles across OS and WSL',
     usage: 'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]',
     allowedFlags: ['--source', '--repo', '--wsl', '--scan', '--dry-run', '-n', '--yes', '-y', '--json'],
@@ -642,6 +728,7 @@ export const COMMAND_SPECS = [
     summary: 'Inspect or refresh the remote Discover catalog registry',
     usage: 'hm registry <status|update> [--json]',
     allowedFlags: ['--json'],
+    maxPositionals: 1,
     subactions: ['status', 'update'],
     examples: ['hm registry status', 'hm registry status --json', 'hm registry update', 'hm registry update --json'],
   },
@@ -650,8 +737,8 @@ export const COMMAND_SPECS = [
     aliases: ['selfupdate'],
     group: 'Maintenance',
     summary: 'Deprecated alias for hm update: self-update via git, release installer, or global npm',
-    usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
-    allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
+    usage: 'hm self-update [--check|--apply] [--force|-f] [--yes|-y] [--json]',
+    allowedFlags: ['--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     maxPositionals: 0,
     examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
   },
@@ -677,14 +764,15 @@ export const COMMAND_SPECS = [
     aliases: ['bug', 'diagnostics'],
     group: 'Config & Tools',
     summary: 'Generate a strictly redacted diagnostic bundle and pre-filled GitHub bug report (read-only by default)',
-    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--scope focused|full] [--open|--gh [--yes|-y]] [--save <path>] [--cwd <dir>] [--json]',
-    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--scope', '--open', '--gh', '--yes', '-y', '--save', '--cwd', '--json'],
+    usage: 'hm bug-report [--title <text>] [--description <text>] [--diagnostics|--no-diagnostics] [--scope focused|full] [--open|--gh [--yes|-y]] [--output|-o|--save <path>] [--cwd <dir>] [--json]',
+    allowedFlags: ['--title', '--description', '--diagnostics', '--no-diagnostics', '--scope', '--open', '--gh', '--yes', '-y', '--save', '--output', '-o', '--cwd', '--json'],
     maxPositionals: 0,
     examples: [
       'hm bug-report',
       'hm bug-report --title "Claude detection mismatch" --open',
       'hm bug-report --gh',
       'hm bug-report --save ./hm-diagnostics.md',
+      'hm bug-report -o -',
       'hm bug-report --no-diagnostics --json',
       'hm bug-report --scope focused',
     ],
@@ -694,16 +782,16 @@ export const COMMAND_SPECS = [
     aliases: ['ctl'],
     group: 'Config & Tools',
     summary: 'Inspect or drive a local, headless, or LAN remote-controlled hm TUI instance (opt-in debugging)',
-    usage: 'hm remote <sessions|spawn|info|screen|screenshot|resize|record|replay|animate|soak|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
+    usage: 'hm remote <sessions|spawn|info|ping|screen|screenshot|resize|record|replay|animate|soak|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
     allowedFlags: [
-      '--url', '--token-file', '--pid', '--session', '--ca',
-      '--ansi', '--hitmap', '--geometry', '--out', '--actions', '--thresholds', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
+      '--url', '--token-file', '--pid', '--session', '--session-file', '--ca',
+      '--ansi', '--hitmap', '--geometry', '--out', '--output', '-o', '--actions', '--thresholds', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
       '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh', '--sandbox', '--scenario',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
       '--remote-ttl', '--show-token', '--allow-insecure-http',
       '--idle', '--tab', '--modal', '--text', '--json',
     ],
-    subactions: ['sessions', 'spawn', 'info', 'screen', 'screenshot', 'resize', 'record', 'replay', 'animate', 'soak', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
+    subactions: ['sessions', 'spawn', 'info', 'ping', 'screen', 'screenshot', 'resize', 'record', 'replay', 'animate', 'soak', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
     examples: [
       'hm remote sessions',
       'hm remote spawn --lan',
@@ -730,6 +818,7 @@ export const COMMAND_SPECS = [
     summary: 'Generate opt-in shell completion scripts for pwsh (alias: powershell), bash, zsh, or fish',
     usage: 'hm completion <pwsh|bash|zsh|fish>',
     allowedFlags: [],
+    maxPositionals: 1,
     subactions: ['pwsh', 'bash', 'zsh', 'fish'],
     examples: ['hm completion pwsh', 'hm completion bash', 'hm completion zsh', 'hm completion fish'],
   },
@@ -740,6 +829,7 @@ export const COMMAND_SPECS = [
     summary: 'Show general help or scoped help for a specific subcommand',
     usage: 'hm help [subcommand]',
     allowedFlags: [],
+    maxPositionals: 1,
     examples: ['hm help', 'hm help discover', 'hm help registry'],
   },
   {
@@ -764,7 +854,7 @@ for (const spec of COMMAND_SPECS) {
 
 /** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
 export const ROOT_FLAG_DESCRIPTIONS = {
-  '--update': 'Shorthand for hm update, which updates hm itself (accepts --check, --apply, --force, --yes|-y, --json)',
+  '--update': 'Shorthand for hm update, which updates hm itself (accepts --check, --apply, --force|-f, --yes|-y, --json)',
   '-U': 'Shorthand for hm update, which updates hm itself (alias for --update)',
 };
 
@@ -862,6 +952,24 @@ export function parseCliArgs(argv) {
   let cliArgError = null;
   let afterDoubleDash = false;
 
+  const isSignedNumeric = (tok) => typeof tok === 'string' && /^-\d/.test(tok);
+  const isLaunchSubcommandAhead = (fromIdx) => {
+    for (let j = fromIdx + 1; j < rawArgs.length; j++) {
+      const tok = rawArgs[j];
+      if (tok === '--') return false;
+      if (tok.startsWith('-')) {
+        const eq = tok.indexOf('=');
+        if (eq === -1) {
+          const meta = VALUE_FLAG_MAP.get(tok);
+          if (meta && tok !== '--session') j += 1;
+        }
+        continue;
+      }
+      return tok.toLowerCase() === 'launch';
+    }
+    return false;
+  };
+
   for (let i = 0; i < rawArgs.length; i++) {
     const a = rawArgs[i];
     if (afterDoubleDash) {
@@ -895,7 +1003,7 @@ export function parseCliArgs(argv) {
     } else if (a === '--limit') {
       flags.add('--limit');
       const next = rawArgs[i + 1];
-      if (!next || next.startsWith('-')) {
+      if (!next || (next.startsWith('-') && !isSignedNumeric(next))) {
         if (!cliArgError) {
           cliArgError = 'Option `--limit` requires a number or `all` (e.g. `--limit 10` or `--limit all`).';
         }
@@ -905,7 +1013,7 @@ export function parseCliArgs(argv) {
     } else if (a.startsWith('--limit=')) {
       flags.add('--limit');
       const val = a.slice('--limit='.length).trim();
-      if (!val || val.startsWith('-')) {
+      if (!val || (val.startsWith('-') && !isSignedNumeric(val))) {
         if (!cliArgError) {
           cliArgError = 'Option `--limit` requires a number or `all`.';
         }
@@ -995,7 +1103,7 @@ export function parseCliArgs(argv) {
     } else if (a === '--days') {
       flags.add('--days');
       const next = rawArgs[i + 1];
-      if (!next || next.startsWith('-')) {
+      if (!next || (next.startsWith('-') && !isSignedNumeric(next))) {
         if (!cliArgError) {
           cliArgError = 'Option `--days` requires a number of days (e.g. `--days 14`).';
         }
@@ -1121,27 +1229,43 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliDescription = val;
-    } else if (a === '--save') {
-      flags.add('--save');
+    } else if (a === '--save' || a === '--output' || a === '-o') {
+      flags.add(a);
       const next = rawArgs[i + 1];
-      if (!next || next.startsWith('-')) {
+      if (!next || (next.startsWith('-') && next !== '-')) {
         if (!cliArgError) {
-          cliArgError = 'Option `--save` requires an output file path (e.g. `--save ./hm-diagnostics.md`).';
+          cliArgError = `Option \`${a}\` requires an output file path (e.g. \`${a} ./hm-diagnostics.md\` or \`${a} -\`).`;
         }
         continue;
       }
-      cliSavePath = rawArgs[++i];
-    } else if (a.startsWith('--save=')) {
-      flags.add('--save');
-      const val = a.slice('--save='.length).trim();
+      const val = rawArgs[++i];
+      if (a === '--save') {
+        cliSavePath = val;
+      } else {
+        cliSavePath = val;
+        cliOutPath = val;
+      }
+    } else if (a.startsWith('--save=') || a.startsWith('--output=') || a.startsWith('-o=')) {
+      const eq = a.indexOf('=');
+      const keyName = a.slice(0, eq);
+      flags.add(keyName);
+      const val = a.slice(eq + 1).trim();
       if (!val) {
         if (!cliArgError) {
-          cliArgError = 'Option `--save` requires an output file path (e.g. `--save=./hm-diagnostics.md`).';
+          cliArgError = `Option \`${keyName}\` requires an output file path (e.g. \`${keyName}=./hm-diagnostics.md\`).`;
         }
         continue;
       }
-      cliSavePath = val;
-    } else if (a === '--session' && nonFlags[0]?.toLowerCase() === 'launch') {
+      if (keyName === '--save') {
+        cliSavePath = val;
+      } else {
+        cliSavePath = val;
+        cliOutPath = val;
+      }
+    } else if (
+      a === '--session' &&
+      (nonFlags[0]?.toLowerCase() === 'launch' || (nonFlags.length === 0 && isLaunchSubcommandAhead(i)))
+    ) {
       flags.add('--session');
     } else if (
       a === '--remote-listen' ||
@@ -1153,6 +1277,7 @@ export function parseCliArgs(argv) {
       a === '--ca' ||
       a === '--pid' ||
       a === '--session' ||
+      a === '--session-file' ||
       a === '--cols' ||
       a === '--rows' ||
       a === '--out' ||
@@ -1165,12 +1290,19 @@ export function parseCliArgs(argv) {
       a === '--on-drift' ||
       a === '--source' ||
       a === '--targets' ||
-        a === '--repo'
+      a === '--repo'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
+      const flagMeta = VALUE_FLAG_MAP.get(a);
       // `--text` accepts dash-prefixed values, but never swallows a help flag (#522).
-      if (!next || (next.startsWith('-') && (a !== '--text' || next === '-h' || next === '--help'))) {
+      const allowsNext =
+        Boolean(next) &&
+        (!next.startsWith('-') ||
+          (Boolean(flagMeta?.allowAnyValue) && next !== '-h' && next !== '--help') ||
+          (Boolean(flagMeta?.allowDash) && next === '-') ||
+          (Boolean(flagMeta?.signedNumber) && isSignedNumeric(next)));
+      if (!allowsNext) {
         if (!cliArgError) {
           cliArgError = `Option \`${a}\` requires a value.`;
         }
@@ -1185,7 +1317,7 @@ export function parseCliArgs(argv) {
       else if (a === '--token-file') cliTokenFile = val;
       else if (a === '--ca') cliCaFile = val;
       else if (a === '--pid') cliPid = val;
-      else if (a === '--session') cliSessionFile = val;
+      else if (a === '--session' || a === '--session-file') cliSessionFile = val;
       else if (a === '--cols') cliCols = val;
       else if (a === '--rows') cliRows = val;
       else if (a === '--out') cliOutPath = val;
@@ -1197,19 +1329,20 @@ export function parseCliArgs(argv) {
       else if (a === '--text') cliWaitText = val;
       else if (a === '--on-drift') cliOnDrift = val;
       else if (a === '--source') {
-          cliSource = val;
-          cliSourceDir = val;
-        } else if (a === '--repo') cliSourceDir = val;
+        cliSource = val;
+        cliSourceDir = val;
+      } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
-      const val = a.slice(eq + 1).trim();
+      const rawVal = a.slice(eq + 1);
+      const val = keyName === '--text' ? rawVal : rawVal.trim();
       flags.add(keyName);
       if (keyName === '--session') sessionEqualsForm = true;
-      if (!val) {
+      if (val.length === 0) {
         if (!cliArgError) {
           cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
         }
@@ -1223,7 +1356,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--token-file') cliTokenFile = val;
       else if (keyName === '--ca') cliCaFile = val;
       else if (keyName === '--pid') cliPid = val;
-      else if (keyName === '--session') cliSessionFile = val;
+      else if (keyName === '--session' || keyName === '--session-file') cliSessionFile = val;
       else if (keyName === '--cols') cliCols = val;
       else if (keyName === '--rows') cliRows = val;
       else if (keyName === '--out') cliOutPath = val;
@@ -2443,8 +2576,8 @@ function isPositiveTokenExcluded(posToken, negPatterns) {
  * @returns {boolean}
  */
 export function isDebugEnabled(flags, env = process.env) {
-  if (flags instanceof Set && flags.has('--debug')) return true;
-  if (Array.isArray(flags) && flags.includes('--debug')) return true;
+  if (flags instanceof Set && (flags.has('--debug') || flags.has('-d'))) return true;
+  if (Array.isArray(flags) && (flags.includes('--debug') || flags.includes('-d'))) return true;
 
   const hmDebug = String(env?.HM_DEBUG ?? '').trim();
   if (hmDebug && hmDebug !== '0' && hmDebug.toLowerCase() !== 'false') {
@@ -3446,17 +3579,17 @@ const HELP_COMMAND_SIGNATURES = {
   check: 'hm check [--plain|--json]',
   refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
   update: 'hm update [id|--all] [-q]',
-  install: 'hm install <id> [-q]',
-  launch: 'hm launch <agent> [--split|--window]',
+  install: 'hm install <id> [-n] [-q]',
+  launch: 'hm launch <agent> [--split|--window|--new-session]',
   workspace: 'hm workspace <list|up [name]> [--dry-run|-n]',
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
   doctor: 'hm doctor [id|--fix|--live|--project|--report]',
-  repair: 'hm repair [id|--all] [-n] [-y]',
-  dedupe: 'hm dedupe [id] [--dry-run|-n] [--yes|-y]',
-  clean: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y]',
+  repair: 'hm repair [id|--all] [-n] [-y] [-q]',
+  dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
+  clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|delete|prune|export>',
-  'self-update': 'hm self-update [--check|--apply] [--force]',
+  'self-update': 'hm self-update [--check|--apply] [--force|-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server [--allow-write]',
@@ -3467,13 +3600,13 @@ const HELP_COMMAND_SIGNATURES = {
   desktop: 'hm desktop [--plain|--json]',
   ps: 'hm ps [--plain|--json]',
   sessions: 'hm sessions [id] [--usage] [--plain|--json]',
-  usage: 'hm usage [id] [--days <N>] [--json]',
+  usage: 'hm usage [id] [--days <N>] [--plain|--json]',
   dotfiles: 'hm dotfiles <status|link|unlink|export>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
   log: 'hm log [--limit <N|all>] [--clear]',
-  'bug-report': 'hm bug-report [--open|--gh|--save <path>]',
+  'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
   completion: 'hm completion <pwsh|bash|zsh|fish>',
   help: 'hm help [subcommand]',

@@ -744,12 +744,17 @@ export async function cmdLaunch(ctx, deps = null) {
   const fsOps = deps?.fs || fs;
   const writeStdout = typeof deps?.writeStdout === 'function' ? deps.writeStdout : (s) => console.log(s);
 
-  const modeFlags = ['--split', '--window', '--session'].filter((f) => flags.has(f));
+  const hasSessionMode = flags.has('--session') || flags.has('--new-session');
+  const modeFlags = [
+    ...(flags.has('--split') ? ['--split'] : []),
+    ...(flags.has('--window') ? ['--window'] : []),
+    ...(hasSessionMode ? [flags.has('--new-session') ? '--new-session' : '--session'] : []),
+  ];
   if (modeFlags.length > 1) {
     throw new CliError(`Conflicting options \`${modeFlags[0]}\` and \`${modeFlags[1]}\` cannot be used together.`, {
       exitCode: 2,
       code: 'CONFLICTING_OPTIONS',
-      hint: 'Pass at most one of `--split`, `--window`, or `--session`.',
+      hint: 'Pass at most one of `--split`, `--window`, or `--new-session` (`--session`).',
     });
   }
 
@@ -820,7 +825,7 @@ export async function cmdLaunch(ctx, deps = null) {
     ? /** @type {'split'} */ ('split')
     : flags.has('--window')
       ? /** @type {'window'} */ ('window')
-      : flags.has('--session')
+      : hasSessionMode
         ? /** @type {'session'} */ ('session')
         : null;
 

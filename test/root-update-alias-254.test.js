@@ -151,7 +151,11 @@ test('#254 root help, man page, and completions document --update', (t) => {
   const manRoot = man.split('.SH ROOT OPTIONS\n')[1]?.split('.SH ')[0];
   assert.ok(manRoot?.includes('.B --update\n' + desc + '\n'), manRoot);
 
-  assert.ok(generateBashCompletion().includes('"$global_flags --update -U"'));
-  assert.ok(generatePwshCompletion().includes("'--update', '--update', 'ParameterName'"));
+  const bash = generateBashCompletion();
+  assert.match(bash, /local root_flags="[^"]*--update[^"]*-U[^"]*"/);
+  assert.ok(bash.includes('"$global_flags $root_flags"'));
+  const pwsh = generatePwshCompletion();
+  assert.match(pwsh, /\$rootOnlyFlags = @\([^)]*'--update'[^)]*'-U'/);
+  assert.match(pwsh, /'--update' = 'Shorthand for hm update/);
   assert.match(generateZshCompletion(), /'--update\[Shorthand for hm update/);
 });
