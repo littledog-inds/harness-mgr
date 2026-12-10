@@ -219,6 +219,10 @@ function previewActions() {
 
 for (const homeParts of [['Users', 'janedoe'], ['home', 'janedoe']]) {
   test(`#433 Doctor diff redacts a symlink target under /${homeParts.join('/')}`, (t) => {
+    if (process.platform === 'win32') {
+      t.skip('POSIX /Users and /home symlink path test runs on POSIX; Windows C:\\Users\\<name> covered below');
+      return;
+    }
     const root = makeTmp(t, 'hm-433-');
     // The real copy lives under a personal-home-shaped path; the scanned copy is a linked skill folder.
     const realDir = path.join(root, ...homeParts, 'skills', 'demo');
@@ -257,11 +261,43 @@ for (const homeParts of [['Users', 'janedoe'], ['home', 'janedoe']]) {
   });
 }
 
-test('#433 the Doctor redactor used for symlink targets covers C:\\Users\\<name>', () => {
+test('#433 the Doctor redactor used for symlink targets covers C:\\Users\\<name>', (t) => {
   for (const p of ['C:\\Users\\janedoe\\skills\\demo\\SKILL.md', 'C:/Users/janedoe/skills/demo/SKILL.md']) {
     const out = redactDoctorText(p);
     assert.ok(!out.includes('janedoe'), out);
     assert.match(out, /^~\/skills/);
+  }
+  // On Windows, also verify end-to-end Doctor diff modal redacts the real host C:\Users\<user> symlink/junction target.
+  if (process.platform === 'win32') {
+    const home = os.homedir();
+    const homeUser = path.basename(home);
+    const root = makeTmp(t, 'hm-433-win-');
+    if (root.toLowerCase().startsWith(home.toLowerCase()) && homeUser) {
+      const realDir = path.join(root, 'skills', 'demo');
+      const otherDir = path.join(root, 'proj', 'skills', 'demo');
+      const linkParent = path.join(root, 'linked');
+      fs.mkdirSync(realDir, { recursive: true });
+      fs.mkdirSync(otherDir, { recursive: true });
+      fs.mkdirSync(linkParent, { recursive: true });
+      fs.writeFileSync(path.join(realDir, 'SKILL.md'), 'same\n');
+      fs.writeFileSync(path.join(otherDir, 'SKILL.md'), 'same\n');
+      const linkDir = path.join(linkParent, 'demo');
+      if (symlinkOrSkip(t, realDir, linkDir, 'junction')) {
+        const item = {
+          name: 'demo',
+          kind: 'rule',
+          paths: [path.join(otherDir, 'SKILL.md'), path.join(linkDir, 'SKILL.md')],
+        };
+        const { buildDiffModalForItem } = previewActions();
+        const dm = buildDiffModalForItem({ ...item, doctorRedact: true });
+        const target = dm.pairs[0].rightSymlinkTarget;
+        assert.equal(typeof target, 'string');
+        assert.ok(target.includes('~'), `Windows home is replaced with ~: ${target}`);
+        assert.ok(!target.toLowerCase().includes(homeUser.toLowerCase()), `username not in target: ${target}`);
+      }
+    } else {
+      t.skip('temp dir is not under user home; skipping Windows home-redaction E2E');
+    }
   }
 });
 
