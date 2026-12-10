@@ -16,8 +16,8 @@ concurrency:
 jobs:
   hygiene:
     if: github.event.issue.pull_request == null
-    uses: ookla-ariel-ride/.github/.github/workflows/issue-hygiene-reusable.yml@2bd546d1f35dd8dcfa35a4124974e52503d44566 # main
+    uses: ookla-ariel-ride/.github/.github/workflows/issue-hygiene-reusable.yml@b7de660769ff6b2059eee9f0eec42cc1b14b3d79 # main
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
-      helper_ref: '2bd546d1f35dd8dcfa35a4124974e52503d44566'
+      helper_ref: 'b7de660769ff6b2059eee9f0eec42cc1b14b3d79'
