@@ -1036,6 +1036,7 @@ test('Integration 4: Discover + Remote Registry Cache + Velocity end-to-end', ()
     const catalog = buildDiscoverCatalog(syntheticState, {
       registry: activeRegistry,
       includeInstalledApps: true,
+      includeArchived: true,
       limitPerCategory: 0,
       isWsl: false,
     });
