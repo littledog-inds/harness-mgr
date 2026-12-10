@@ -182,7 +182,7 @@ export function scrubPlainScreenFrame(rawFrame) {
 }
 
 const RECORDED_METHODS = new Set(['key', 'keys', 'type', 'paste', 'mouse', 'action', 'resize']);
-const NAVIGATION_ONLY_MODALS = new Set(['help', 'theme', 'notices', 'ps', 'confirm', 'action-menu']);
+const NAVIGATION_ONLY_MODALS = new Set(['help', 'about', 'theme', 'notices', 'ps', 'confirm', 'action-menu']);
 
 /** Is a printable key about to land in a free-text field? Unknown modals count as yes. */
 function isTakingText(state) {

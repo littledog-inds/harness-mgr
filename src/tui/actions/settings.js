@@ -633,6 +633,9 @@ export function createSettingsActions(ctx) {
       onOpenWelcome: () => {
         openWelcomeModal('manual');
       },
+      onOpenAbout: () => {
+        actions.openAboutModal();
+      },
       onOpenConfigFile: () => {
         const cfgPath = getConfigPath();
         const exists = fs.existsSync(cfgPath);

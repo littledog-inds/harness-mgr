@@ -733,7 +733,7 @@ test('#214: catalog/registry.json contains validated Discover entries for Ghostt
   assert.equal(chatgpt.desktopId, 'chatgpt-desktop');
   assert.equal(chatgpt.githubRepo, null);
   assert.equal(chatgpt.homepage, 'https://openai.com/chatgpt/download');
-  assert.deepEqual(chatgpt.installWin?.args, ['install', '--id', '9NT1R1C2HH7J', '-e']);
+  assert.deepEqual(chatgpt.installWin?.args, ['install', '--id', 'OpenAI.ChatGPT', '-e']);
   assert.deepEqual(chatgpt.installMac?.args, ['install', '--cask', 'chatgpt']);
 });
 

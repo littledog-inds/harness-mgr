@@ -5826,6 +5826,7 @@ test('issue40 registry & discover velocity', () => {
         lsps: [],
         harnesses: [],
       },
+      includeArchived: true,
     }
   );
   const trendItem = syntheticCatalog.find((it) => it.id === 'trend-util');
@@ -6077,7 +6078,7 @@ test('issue40 tui & cli discover radar', () => {
           name: 'CLI Warm Radar',
           category: 'Utility',
           popularRank: 40,
-          stars: 1200,
+          stars: 9000,
           starDelta7d: 60,
           lastPushedAt: '2026-11-25',
           archived: false,
@@ -6101,12 +6102,9 @@ test('issue40 tui & cli discover radar', () => {
     assert.equal(discTrend.status, 0);
     const trendItems = JSON.parse(discTrend.stdout);
     const hotIdx = trendItems.findIndex((it) => it.id === 'cli-hot-radar');
-    const archIdx = trendItems.findIndex((it) => it.id === 'cli-arch-radar');
-    assert.ok(
-      hotIdx >= 0 && archIdx >= 0 && hotIdx < archIdx,
-      'Trending sort must place non-archived high-momentum item before archived items'
-    );
-    assert.equal(trendItems[archIdx].archived, true);
+    const warmIdx = trendItems.findIndex((it) => it.id === 'cli-warm-radar');
+    assert.ok(hotIdx >= 0 && warmIdx >= 0 && hotIdx < warmIdx, 'Trending sort must place higher momentum first');
+    assert.equal(trendItems.some((it) => it.id === 'cli-arch-radar'), false, 'Discover must exclude archived items');
 
     const discPlain = runIsolatedHm(['discover', 'utils', '--limit', 'all'], { ...sb.isoEnv, NO_COLOR: '1' });
     assert.equal(discPlain.status, 0);

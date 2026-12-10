@@ -124,6 +124,7 @@ import {
   isTerminalTooSmall,
   redactUrlsInNoticeText,
   applyConfigPinsAndIgnores,
+  mergeSelfUpdate,
 } from './tui/state.js';
 import {
   getInstalledList,
@@ -1992,7 +1993,7 @@ export async function runTui(opts = {}) {
         checkLatestVersions(state.harnesses, { force: forceOnline }),
         checkUtilityLatestVersions(state.utilities, { force: forceOnline }),
         checkSelfUpdate({ force: forceOnline }).then((su) => {
-          if (!exited && refreshTracker.isCurrent(reqId)) state.selfUpdate = su;
+          if (!exited && refreshTracker.isCurrent(reqId)) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
         }),
         shouldRefreshCatalog
           ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined })
@@ -2165,7 +2166,7 @@ export async function runTui(opts = {}) {
         checkLatestVersions(state.harnesses, { force: true, signal }),
         checkUtilityLatestVersions(state.utilities, { force: true, signal }),
         checkSelfUpdate({ force: true }).then((su) => {
-          if (stillCurrent()) state.selfUpdate = su;
+          if (stillCurrent()) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
         }),
         refreshRemoteRegistry({ force: true, registryUrl: activeCfg.registryUrl || undefined })
           .then((r) => {

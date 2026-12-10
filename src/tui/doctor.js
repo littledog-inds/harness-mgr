@@ -468,7 +468,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const activeFilter = state?.tabFilter?.doctor || 'all';
   const activeSortId = state?.tabSort?.doctor || DOCTOR_SORTS[0].id;
   const activeSort = DOCTOR_SORTS.find((s) => s.id === activeSortId) || DOCTOR_SORTS[0];
-  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   const maxPillsW = Math.max(8, innerW - sortPillW - 3);
