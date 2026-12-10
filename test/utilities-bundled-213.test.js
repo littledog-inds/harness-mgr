@@ -618,6 +618,7 @@ test('#213: Action Menu offers Update parent harness and Install standalone copy
       removeInstallAction: async () => ({ ok: true }),
       cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
       launchDesktopApp: () => ({ ok: true }),
+      resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
     },
     core: {
       setNotice: () => {},
@@ -762,6 +763,7 @@ test('#213: Action Menu falls back to parent defaultInstall when parent harness 
       removeInstallAction: async () => ({ ok: true }),
       cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
       launchDesktopApp: () => ({ ok: true }),
+      resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
     },
     core: {
       setNotice: () => {},
@@ -872,6 +874,7 @@ test('#213: edge cases — withheld reasons, PATH precedence states, standalone 
       removeInstallAction: async () => ({ ok: true }),
       cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
       launchDesktopApp: () => ({ ok: true }),
+      resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
     },
     core: {
       setNotice: () => {},
@@ -1027,7 +1030,8 @@ test('#213 review fix 2: resolveStandaloneInstallerCommand blocks checkout-local
             name: 'ripgrep',
             installed: true,
             inPath: true,
-            source: 'PATH',
+            source: 'bundled (Hermes)',
+            bundledByHarnessName: 'Hermes Agent',
             activePath: '/usr/bin/rg',
             activeDir: '/usr/bin',
             install: { cmd: 'cargo', args: ['install', 'ripgrep'], label: 'cargo install ripgrep' },
@@ -1051,6 +1055,8 @@ test('#213 review fix 2: resolveStandaloneInstallerCommand blocks checkout-local
           removeInstallAction: async () => ({ ok: true }),
           cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
           launchDesktopApp: () => ({ ok: true }),
+          // Offered at menu time (#458 gate); the real resolver still refuses the checkout binary on confirm.
+          resolveStandaloneInstallerCommand: () => ({ ok: true, path: 'cargo' }),
         },
         core: {
           setNotice: () => {},
@@ -1143,6 +1149,7 @@ test('#213 review fixes 4, 5 & 7: Action Menu verifies parent ownership, dispatc
         removeInstallAction: async () => ({ ok: true }),
         cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
         launchDesktopApp: () => ({ ok: true }),
+        resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
       },
       core: {
         setNotice: () => {},
@@ -1429,7 +1436,8 @@ test('#213 round-2 fixes 1, 4 & 6: standalone installer returns checkout-filtere
             name: 'ripgrep',
             installed: true,
             inPath: true,
-            source: 'PATH',
+            source: 'bundled (Hermes)',
+            bundledByHarnessName: 'Hermes Agent',
             activePath: '/usr/bin/rg',
             activeDir: '/usr/bin',
             install: { cmd: 'cargo', args: ['install', 'ripgrep'], label: 'cargo install ripgrep' },
@@ -1453,6 +1461,7 @@ test('#213 round-2 fixes 1, 4 & 6: standalone installer returns checkout-filtere
           removeInstallAction: async () => ({ ok: true }),
           cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
           launchDesktopApp: () => ({ ok: true }),
+          resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
         },
         core: {
           setNotice: () => {},
@@ -1575,6 +1584,7 @@ test('#213 round-2 fixes 2, 3, 5 & 8: shared public launcher dir rejected for pa
         removeInstallAction: async () => ({ ok: true }),
         cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
         launchDesktopApp: () => ({ ok: true }),
+        resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
       },
       core: {
         setNotice: () => {},
@@ -1794,6 +1804,7 @@ test('#213 round-3 fix 2: checkBundledPathPrecedence detects in-place overwrite 
       removeInstallAction: async () => ({ ok: true }),
       cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
       launchDesktopApp: () => ({ ok: true }),
+      resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
     },
     core: {
       setNotice: () => {},
@@ -1873,6 +1884,7 @@ test('#213 round-3 fix 3: Action Menu substitutes verified parentHarness.activeP
         removeInstallAction: async () => ({ ok: true }),
         cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
         launchDesktopApp: () => ({ ok: true }),
+        resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
       },
       core: {
         setNotice: () => {},
