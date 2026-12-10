@@ -206,6 +206,7 @@ export const FLAG_DESCRIPTIONS = {
   '--clear': 'Delete the persisted activity log (prompts unless --yes)',
   '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
+  '-U': 'Root shorthand for hm update (updates hm itself)',
   '--check': 'Check for updates without modifying the local installation',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
   '--force': 'Proceed even if a safety check fails (release check, or the backup before a destructive command)',
@@ -299,10 +300,20 @@ export const COMMAND_SPECS = [
     name: 'update',
     aliases: ['upgrade'],
     group: 'Core',
-    summary: 'Update a specific harness or all outdated harnesses',
-    usage: 'hm update <id|--all> [--json]',
-    allowedFlags: ['--all', '--json'],
-    examples: ['hm update claude', 'hm update --all', 'hm update --all -q', 'hm update opencode --json'],
+    summary: 'Update hm itself (no argument), one harness, or all outdated harnesses',
+    usage: 'hm update [self|hm|<id>|--all] [--check|--apply] [--force] [--yes|-y] [--json]',
+    // dispatch.js narrows these per route: harness updates accept only --all and --json.
+    allowedFlags: ['--all', '--check', '--apply', '--force', '--yes', '-y', '--json'],
+    subactions: ['self', 'hm'],
+    examples: [
+      'hm update',
+      'hm update --check',
+      'hm update --apply --json',
+      'hm update claude',
+      'hm update --all',
+      'hm update --all -q',
+      'hm update opencode --json',
+    ],
   },
   {
     name: 'doctor',
@@ -622,11 +633,11 @@ export const COMMAND_SPECS = [
     name: 'self-update',
     aliases: ['selfupdate'],
     group: 'Maintenance',
-    summary: 'Check for hm updates and self-update safely via git, release installer, or global npm',
+    summary: 'Deprecated alias for hm update: self-update via git, release installer, or global npm',
     usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
     maxPositionals: 0,
-    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json', 'hm --update --check'],
+    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
   },
   {
     name: 'wsl',
@@ -735,7 +746,8 @@ for (const spec of COMMAND_SPECS) {
 
 /** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
 export const ROOT_FLAG_DESCRIPTIONS = {
-  '--update': 'Shorthand for hm self-update (accepts --check, --apply, --force, --yes|-y, --json)',
+  '--update': 'Shorthand for hm update, which updates hm itself (accepts --check, --apply, --force, --yes|-y, --json)',
+  '-U': 'Shorthand for hm update, which updates hm itself (alias for --update)',
 };
 
 function describeRootFlag(flag) {
@@ -743,22 +755,24 @@ function describeRootFlag(flag) {
 }
 
 /**
- * Resolve the root `hm --update` shorthand (#254): with no subcommand it dispatches to `self-update`
- * and the alias flag is consumed, so the remaining flags are validated against the `self-update` spec.
+ * Resolve the root `hm --update` / `-U` shorthand (#254): with no subcommand it dispatches to `update`
+ * and the alias flag is consumed. The caller adds the `self` target, so only self-update flags pass.
  *
  * @param {string | null | undefined} cmd
  * @param {Set<string>} flags
  * @returns {string | null | undefined}
  */
 export function resolveRootUpdateAlias(cmd, flags) {
-  if (cmd || !flags.has('--update')) return cmd;
+  if (cmd || !(flags.has('--update') || flags.has('-U'))) return cmd;
   flags.delete('--update');
-  return 'self-update';
+  flags.delete('-U');
+  return 'update';
 }
 
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
   '--update',
+  '-U',
   '--fresh',
   '--desktop',
   '--no-desktop',
@@ -3299,11 +3313,11 @@ export function validateFlagsForSpec(spec, flags, positional = null) {
   for (const f of flags) {
     if (!allowed.has(f)) {
       const safeFlag = cleanSingleLine(f);
-      if (spec && f === '--update') {
-        throw new CliError(`Option "--update" cannot be combined with \`hm ${spec.name}\`.`, {
+      if (spec && (f === '--update' || f === '-U')) {
+        throw new CliError(`Option "${f}" cannot be combined with \`hm ${spec.name}\`.`, {
           exitCode: 2,
           code: 'ROOT_UPDATE_WITH_COMMAND',
-          hint: "Run 'hm --update' (shorthand for 'hm self-update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
+          hint: "Run 'hm --update' (shorthand for 'hm update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
         });
       }
       const suggestion = suggestFlag(safeFlag, spec);
@@ -3383,7 +3397,7 @@ const HELP_COMMAND_SIGNATURES = {
   status: 'hm status [--fresh] [--plain|--json]',
   check: 'hm check [--plain|--json]',
   refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
-  update: 'hm update <id|--all> [-q]',
+  update: 'hm update [id|--all] [-q]',
   install: 'hm install <id> [-q]',
   launch: 'hm launch <agent> [--split|--window]',
   workspace: 'hm workspace <list|up [name]> [--dry-run|-n]',
@@ -3439,13 +3453,15 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
-  hm --update [self-update options]    Shorthand for \`hm self-update\`
+  hm update [--check|--apply]          Update hm itself
+  hm --update, -U                      Shorthand for \`hm update\`
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
   hm status --fresh                    # Live-check installed harnesses and latest versions
   hm status --plain                    # Tab-separated output (1 record/line) for awk/cut/grep
   hm doctor --fix --dry-run            # Preview automated fixes without modifying files
+  hm update                            # Update hm itself
   hm update --all -q                   # Quietly update all outdated harnesses
   hm discover --new --trending         # Browse new & trending AI harnesses, MCPs & skills
   hm registry update                   # Refresh Discover catalog registry and show diff
