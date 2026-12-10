@@ -2,6 +2,11 @@
 
 import { visibleLength } from '../text.js';
 import { HOME_PATH_RE } from './ansi-render.js';
+import { REMOTE_RESIZE_LIMITS } from './protocol.js';
+
+// Box tracing is super-linear in corner count, and the frame may come from an untrusted server.
+const MAX_BOX_CORNERS = 256;
+const MAX_FRAME_CHARS = 1024 * 1024;
 
 const BOX_STYLES = [
   { style: 'rounded', tl: '╭', tr: '╮', bl: '╰', br: '╯' },
@@ -98,10 +103,13 @@ function traceBox(grid, x, y, spec, covered, hidden = covered) {
 
 function findBoxes(grid) {
   const corners = [];
+  let skipped = false;
   grid.forEach((row, y) => {
     row.forEach((_, x) => {
       const spec = BOX_STYLES.find((s) => isTopLeft(grid, x, y, s));
-      if (spec) corners.push({ x, y, spec });
+      if (!spec) return;
+      if (corners.length < MAX_BOX_CORNERS) corners.push({ x, y, spec });
+      else skipped = true;
     });
   });
   const nothing = () => false;
@@ -125,7 +133,7 @@ function findBoxes(grid) {
       tornEdges: box.tornEdges,
     });
   }
-  return boxes;
+  return { boxes, skipped };
 }
 
 /** @param {(m: RegExpMatchArray, line: string) => object} [extra] */
@@ -146,12 +154,24 @@ function locate(lines, regex, extra) {
  * @param {string} plainText ANSI-free screen text
  * @param {{ cols?: number, rows?: number }} [dims]
  */
-export function analyzeScreenGeometry(plainText, { cols = 0, rows = 0 } = {}) {
-  const lines = String(plainText ?? '').replace(/\r\n?/g, '\n').split('\n');
-  if (lines.at(-1) === '') lines.pop();
+export function analyzeScreenGeometry(plainText, dims = {}) {
+  const { maxCols, maxRows } = REMOTE_RESIZE_LIMITS;
+  const cols = Math.max(0, Math.min(maxCols, Number(dims.cols) || 0));
+  const rows = Math.max(0, Math.min(maxRows, Number(dims.rows) || 0));
+  const raw = String(plainText ?? '');
+  const all = raw.slice(0, MAX_FRAME_CHARS).replace(/\r\n?/g, '\n').split('\n');
+  if (all.at(-1) === '') all.pop();
+  // One column past the limit is kept so overflow is still reported. A two-column emoji sequence can
+  // take about 20 UTF-16 units, so allow generously more than one unit per column.
+  const maxLineChars = (maxCols + 1) * 16;
+  const kept = all.slice(0, maxRows);
+  const lines = kept.map((line) => line.slice(0, maxLineChars));
   const widths = lines.map((line) => visibleLength(line.trimEnd()));
   const overflowLines = cols > 0 ? widths.flatMap((width, i) => (width > cols ? [{ row: i + 1, width }] : [])) : [];
-  const boxes = findBoxes(lines.map(toColumns));
+  const { boxes, skipped } = findBoxes(lines.map(toColumns));
+  // A frame that was only partly examined must never pass.
+  const incomplete =
+    skipped || raw.length > MAX_FRAME_CHARS || all.length > kept.length || kept.some((line) => line.length > maxLineChars);
   const truncations = locate(lines, /…/g, (_, line) => ({ line: line.trim() }));
   const rawEscLeaks = locate(lines, RAW_ESC_RE);
   const jsArtifacts = locate(lines, JS_ARTIFACT_RE, (m) => ({ match: m[0] }));
@@ -168,13 +188,15 @@ export function analyzeScreenGeometry(plainText, { cols = 0, rows = 0 } = {}) {
     maxLineWidth: Math.max(0, ...widths),
     overflowLines,
     boxes,
+    incomplete,
     truncations,
     rawEscLeaks,
     jsArtifacts,
     unredactedHomePaths,
     ok:
+      !incomplete &&
       overflowLines.length === 0 &&
-      !(rows > 0 && lines.length > rows) &&
+      !(rows > 0 && all.length > rows) &&
       boxes.every((b) => b.closed) &&
       rawEscLeaks.length === 0 &&
       jsArtifacts.length === 0 &&

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { scrubRemoteEnv } from './remote/policy.js';
 import {
   resolveWindowsCommand,
 } from './updater.js';
@@ -359,7 +360,7 @@ export function buildSafeHandoffEnv(baseEnv = process.env, opts = {}) {
   const excludedInfo = isWin
     ? collectExcludedWinDirs(resolveOpts, fsOps)
     : collectExcludedPosixDirs(resolveOpts, fsOps);
-  const nextEnv = { ...baseEnv };
+  const nextEnv = scrubRemoteEnv(baseEnv);
   const rawPath = String(isWin ? baseEnv?.PATH || baseEnv?.Path || '' : baseEnv?.PATH || '');
   const sep = isWin ? ';' : ':';
   const filtered = rawPath
