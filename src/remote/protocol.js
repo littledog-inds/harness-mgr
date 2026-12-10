@@ -120,9 +120,34 @@ export function verifyTokenConstantTime(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function getShortPosixSocketDir() {
-  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
-  return path.join('/tmp', `hm-r-${uid}`);
+const currentUid = () => (typeof process.getuid === 'function' ? process.getuid() : null);
+const shortDirPrefix = () => `hm-r-${currentUid() ?? 'u'}-`;
+
+/** A `/tmp/hm-r-<uid>-XXXXXX` directory that is a real directory, owned by us, and private. */
+function isOwnShortSocketDir(dirPath, fsOps = fs) {
+  const resolved = path.resolve(dirPath);
+  const base = path.basename(resolved);
+  if (path.dirname(resolved) !== path.resolve('/tmp') || !base.startsWith(shortDirPrefix())) return false;
+  const st = lstatSafe(resolved, fsOps);
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+  return (currentUid() === null || st.uid === currentUid()) && (st.mode & 0o077) === 0;
+}
+
+/** Fresh unpredictable directory for sockets whose normal path is too long: nobody can pre-create it. */
+function createShortSocketDir() {
+  const dir = fs.mkdtempSync(path.join('/tmp', shortDirPrefix()));
+  if (!isOwnShortSocketDir(dir)) {
+    throw new Error(`Refusing to use socket directory "${dir}": not a private directory owned by this user.`);
+  }
+  return dir;
+}
+
+/** Remove a fallback socket directory once empty; any other path is left alone. */
+export function removeShortSocketDir(dirPath) {
+  if (IS_WIN || !isOwnShortSocketDir(dirPath)) return;
+  try {
+    fs.rmdirSync(dirPath);
+  } catch {}
 }
 
 export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.randomBytes(4).toString('hex'), isWin = IS_WIN) {
@@ -133,11 +158,10 @@ export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.r
   }
   const sockName = `hm-${safePid}-${safeNonce}.sock`;
   const candidate = path.join(sessionDir, sockName);
-  // macOS sockaddr_un.sun_path limit is 104 bytes (103 + NUL); fall back to short private /tmp dir if needed
-  if (Buffer.byteLength(candidate, 'utf8') > 96) {
-    const shortDir = getShortPosixSocketDir();
-    ensurePrivateDir(shortDir, fs, false);
-    return path.join(shortDir, sockName);
+  // macOS sockaddr_un.sun_path limit is 104 bytes (103 + NUL); fall back to short private /tmp dir if needed,
+  // or when the client would refuse to connect because another user could modify the path.
+  if (Buffer.byteLength(candidate, 'utf8') > 96 || (fs.existsSync(sessionDir) && !isUnreplaceableSocketDir(sessionDir))) {
+    return path.join(createShortSocketDir(), sockName);
   }
   return candidate;
 }
@@ -172,6 +196,17 @@ export function removeSessionFileQuietly(filePath, fsOps = fs) {
   } catch {}
 }
 
+function parseSessionDescriptor(text, filePath) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+    return { ...parsed, sessionFile: filePath };
+  } catch {
+    return null;
+  }
+}
+
 export function readSessionDescriptor(filePath, fsOps = fs) {
   let fd = null;
   try {
@@ -181,10 +216,7 @@ export function readSessionDescriptor(filePath, fsOps = fs) {
     if (!st.isFile() || st.size <= 0 || st.size > MAX_REMOTE_PAYLOAD_BYTES) return null;
     const buf = Buffer.allocUnsafe(st.size);
     const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
-    const parsed = JSON.parse(buf.subarray(0, bytesRead).toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
-    return { ...parsed, sessionFile: filePath };
+    return parseSessionDescriptor(buf.subarray(0, bytesRead).toString('utf8'), filePath);
   } catch {
     return null;
   } finally {
@@ -200,14 +232,9 @@ function isVerifiedSessionSocket(sessionDir, pid, rawEndpoint, fsOps = fs) {
   if (typeof rawEndpoint !== 'string' || !rawEndpoint.trim()) return false;
   if (rawEndpoint.startsWith('\\\\.\\pipe\\')) return false;
   const resolved = path.resolve(rawEndpoint);
-  const allowedDirs = [path.resolve(sessionDir)];
-  if (!IS_WIN) {
-    allowedDirs.push(path.resolve(getShortPosixSocketDir()));
-  }
-  const inAllowedParent = allowedDirs.some(
-    (dir) => path.dirname(resolved) === dir && isPathInsideDir(resolved, dir)
-  );
-  if (!inAllowedParent) {
+  const parent = path.dirname(resolved);
+  const inSessionDir = parent === path.resolve(sessionDir) && isPathInsideDir(resolved, parent);
+  if (!inSessionDir && (IS_WIN || !isOwnShortSocketDir(parent, fsOps))) {
     return false;
   }
   const base = path.basename(resolved);
@@ -249,6 +276,7 @@ export function listLocalSessions(opts = {}) {
         removeSessionFileQuietly(full, fsOps);
         if (isVerifiedSessionSocket(sessionDir, desc.pid, desc.ipcEndpoint, fsOps)) {
           removeSessionFileQuietly(path.resolve(desc.ipcEndpoint), fsOps);
+          removeShortSocketDir(path.dirname(path.resolve(desc.ipcEndpoint)));
         }
       }
       continue;
@@ -257,6 +285,111 @@ export function listLocalSessions(opts = {}) {
   }
   sessions.sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
   return sessions;
+}
+
+/**
+ * Read a user-supplied `--session` file, rejecting one that someone else could have planted.
+ * POSIX: ownership and mode are checked with `fstat` on the very descriptor that is then read, so the
+ * path cannot be swapped in between. Windows has no cheap owner check, so the file must sit in the
+ * session directory, which hm restricts to the current user when it writes a descriptor there.
+ *
+ * @param {string} filePath
+ * @param {{ fsOps?: any, isWin?: boolean, sessionDir?: string }} [opts]
+ * @feature remote-control
+ * @boundary Accepts an explicit session descriptor only as the current user's private regular file (POSIX O_NOFOLLOW + fstat) or from the remote session directory (Windows).
+ */
+export function readTrustedSessionDescriptor(filePath, { fsOps = fs, isWin = IS_WIN, sessionDir } = {}) {
+  const unreadable = () => new Error(`Could not read remote session file "${filePath}".`);
+  const link = lstatSafe(filePath, fsOps);
+  if (!link) throw unreadable();
+  if (link.isSymbolicLink() || !link.isFile()) throw new Error('Remote session file must be a regular file, not a symlink.');
+  if (isWin) {
+    const fold = (p) => (IS_WIN ? p.toLowerCase() : p);
+    const parent = fold(path.dirname(path.resolve(filePath)));
+    const allowed = [getRemoteSessionDir({ sessionDir }), ...(sessionDir ? [] : [getRemoteSessionDir()])];
+    if (!allowed.some((dir) => fold(path.resolve(dir)) === parent)) {
+      throw new Error('Remote session file must be inside the remote session directory.');
+    }
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd = null;
+  try {
+    fd = fsOps.openSync(filePath, flags);
+    const st = fsOps.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_REMOTE_PAYLOAD_BYTES) throw unreadable();
+    if (!isWin) {
+      if (currentUid() !== null && st.uid !== currentUid()) throw new Error('Remote session file is owned by another user.');
+      if ((st.mode & 0o077) !== 0) throw new Error('Remote session file must be private (mode 0600).');
+    }
+    const buf = Buffer.allocUnsafe(st.size);
+    const bytesRead = fsOps.readSync(fd, buf, 0, st.size, 0);
+    const desc = parseSessionDescriptor(buf.subarray(0, bytesRead).toString('utf8'), filePath);
+    if (!desc) throw unreadable();
+    return desc;
+  } finally {
+    if (fd !== null) fsOps.closeSync(fd);
+  }
+}
+
+/**
+ * No other user can replace any component of `dirPath`: each one, symlinks and their targets included,
+ * belongs to us or root, and is not group- or world-writable unless sticky (like `/tmp`). No group is
+ * exempt, since membership cannot be established.
+ * Components are walked in filesystem order: a symlink is followed before any later `..` applies.
+ */
+function isTrustedPathChain(dirPath) {
+  const uid = currentUid();
+  const absolute = path.isAbsolute(dirPath) ? dirPath : `${process.cwd()}/${dirPath}`;
+  const pending = absolute.split('/');
+  let current = '/';
+  let links = 0;
+  while (pending.length > 0) {
+    const part = pending.shift();
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
+    const st = fs.lstatSync(next);
+    if (uid !== null && st.uid !== uid && st.uid !== 0) return false;
+    if (st.isSymbolicLink()) {
+      if (++links > 16) return false;
+      const target = fs.readlinkSync(next);
+      if (target.startsWith('/')) current = '/';
+      pending.unshift(...target.split('/'));
+      continue;
+    }
+    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) return false;
+    current = next;
+  }
+  return true;
+}
+
+/** The socket's own directory must be ours alone, and nothing above it replaceable by another user. */
+function isUnreplaceableSocketDir(dirPath) {
+  try {
+    const own = fs.statSync(dirPath);
+    if ((currentUid() !== null && own.uid !== currentUid()) || (own.mode & 0o022) !== 0) return false;
+    return isTrustedPathChain(dirPath);
+  } catch {
+    return false;
+  }
+}
+
+export function assertTrustedIpcEndpoint(endpoint, isWin = IS_WIN) {
+  if (isWin) {
+    if (!String(endpoint).startsWith('\\\\.\\pipe\\')) throw new Error('Remote session endpoint is not a named pipe.');
+    return;
+  }
+  const st = lstatSafe(endpoint);
+  if (!st) throw new Error('Could not connect to local hm IPC endpoint: no socket at that path.');
+  if (!st.isSocket() || (currentUid() !== null && st.uid !== currentUid())) {
+    throw new Error('Remote session endpoint is not a socket owned by this user.');
+  }
+  if (!isUnreplaceableSocketDir(path.dirname(endpoint))) {
+    throw new Error('Remote session socket sits in a directory that another user could modify.');
+  }
 }
 
 export function isLoopbackHost(host) {
@@ -422,7 +555,7 @@ export const READONLY_ALLOWED_METHODS = Object.freeze(
   new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait', 'record'])
 );
 
-const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
+export const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
 
 /** Strict integer viewport validation shared by `hm remote resize` and the resize RPC. */
 export function parseViewportSize(cols, rows) {
