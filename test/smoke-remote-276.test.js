@@ -1215,8 +1215,6 @@ async function startMockRemoteServer(options = {}) {
           mockState.filtering = true;
         } else if (k === '?') {
           mockState.activeModal = 'help';
-        } else if (k === 'a' && mockState.activeModal === 'help') {
-          mockState.activeModal = 'about';
         } else if (k === 't') {
           mockState.activeModal = 'theme';
         } else if (k === 'P') {

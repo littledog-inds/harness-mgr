@@ -1778,6 +1778,16 @@ export function evaluateViewModeRoundtrip({ keyResults = [], states = [] } = {})
   };
 }
 
+/**
+ * Why the About probe must not run, or null. `a` toggles a saved preference if Help closes first, so
+ * it is never sent to a shared --url session; the About frame shows Node/OS/WSL details.
+ */
+export function aboutProbeSkipReason({ mode, systemInfoOptedOut }) {
+  if (mode === 'url') return 'shared --url session';
+  if (systemInfoOptedOut) return 'system info opted out';
+  return null;
+}
+
 export async function runSmokeSuite(opts) {
   const mode = opts?.mode === undefined || opts?.mode === null ? 'sandbox' : String(opts.mode);
   if (!VALID_SMOKE_MODES.has(mode)) {
@@ -2549,7 +2559,14 @@ export async function runSmokeSuite(opts) {
 
         // About modal (a from Help -> verify activeModal === 'about' -> Escape). `a` is sent only once
         // Help is confirmed, so it can never reach the main screen.
-        if (helpProbe.opened) {
+        const aboutSkip = aboutProbeSkipReason({
+          mode,
+          systemInfoOptedOut: systemInfoOptedOut || hostSystemInfoOptedOut,
+        });
+        if (aboutSkip) {
+          recordCheck(checks, `modal-about:${vp.spec}`, true, `skipped (${aboutSkip})`);
+          if (helpProbe.opened) await sendKey('Escape');
+        } else if (helpProbe.opened) {
           await probeModal({
             checkName: `modal-about:${vp.spec}`,
             frameLabel: 'modal-about',

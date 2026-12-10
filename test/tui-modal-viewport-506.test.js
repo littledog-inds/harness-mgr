@@ -4,6 +4,7 @@ import { renderFrame } from '../src/tui/render.js';
 import { createInitialTuiState, getTopActiveModal } from '../src/tui/state.js';
 import { buildAboutInfo } from '../src/tui/about.js';
 import { createSettingsModalState } from '../src/tui/settings.js';
+import { aboutProbeSkipReason } from '../scripts/smoke-remote.mjs';
 import { analyzeScreenGeometry } from '../src/remote/geometry.js';
 import {
   compositeCenteredOverlay,
@@ -69,13 +70,32 @@ for (const color of [true, false]) {
   }
 }
 
-test('#506: compositor blanks margins of 1 column or less and keeps wider backdrops', () => {
+test('#506: compositor blanks only the column next to the modal in tight margins', () => {
   setColorEnabled(true);
   setIconMode('unicode');
   const bg = Array(5).fill('#'.repeat(20));
   const rowFor = (modalW) => stripAnsi(compositeCenteredOverlay(bg, Array(3).fill('M'.repeat(modalW)), 20, 5)[2]);
   assert.equal(rowFor(18), ` ${'M'.repeat(18)} `);
-  assert.equal(rowFor(17), ` ${'M'.repeat(17)}  `);
+  assert.equal(rowFor(17), ` ${'M'.repeat(17)} #`);
   assert.equal(rowFor(19), `${'M'.repeat(19)} `);
   assert.equal(rowFor(16), `##${'M'.repeat(16)}##`);
+});
+
+for (const color of [true, false]) {
+  test(`#506: 61x32 keeps the backdrop's outer right border (color=${color})`, () => {
+    setColorEnabled(color);
+    setIconMode('unicode');
+    const lines = frame('about', 61, 32).split('\n');
+    const modalRows = lines.filter((l) => l.startsWith(' │'));
+    assert.ok(modalRows.length > 0);
+    for (const l of modalRows) assert.match(l, /[│┃] [│┃╮╯ ]$/);
+    assert.ok(modalRows.some((l) => /[│┃] [│┃]$/.test(l)), 'outer backdrop border must survive');
+  });
+}
+
+test('#506: smoke skips the About probe on shared --url sessions and when system info is opted out', () => {
+  assert.equal(aboutProbeSkipReason({ mode: 'sandbox', systemInfoOptedOut: false }), null);
+  assert.equal(aboutProbeSkipReason({ mode: 'live', systemInfoOptedOut: false }), null);
+  assert.match(aboutProbeSkipReason({ mode: 'url', systemInfoOptedOut: false }), /shared/);
+  assert.match(aboutProbeSkipReason({ mode: 'sandbox', systemInfoOptedOut: true }), /opted out/);
 });

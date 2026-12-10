@@ -1262,7 +1262,11 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
 
     let rightPart = '';
     if (tightMargins) {
-      rightPart = ' '.repeat(W - rightStart);
+      // A second column is the backdrop's outer border, separated by the blank: keep it.
+      if (rightStart < W) rightPart = ' ';
+      if (rightStart + 1 < W) {
+        rightPart += styleDimBackdrop(sliceVisible(bgPlain, rightStart + 1, W, { plain: true, pad: true }));
+      }
     } else if (rightStart < W) {
       if (useNoColorHalo) {
         const restStart = rightStart + 1;
