@@ -177,8 +177,19 @@ export function createSandboxFetch(scenario, { delayMs = SLOW_NET_DELAY_MS } = {
     if (scenario === 'slow-net') {
       // With a signal, stall until the caller's own deadline fires; the delay only bounds callers without one.
       await new Promise((resolve, reject) => {
-        if (init.signal) init.signal.addEventListener('abort', () => reject(init.signal.reason ?? abortError()), { once: true });
-        else setTimeout(resolve, delayMs);
+        if (!init.signal) {
+          setTimeout(resolve, delayMs);
+          return;
+        }
+        // A real stalled request holds a socket open; without a handle the event loop can drain first.
+        let hold = null;
+        const onAbort = () => {
+          clearInterval(hold);
+          reject(init.signal.reason ?? abortError());
+        };
+        // Listener first: if it cannot attach, no timer is left running.
+        init.signal.addEventListener('abort', onAbort, { once: true });
+        hold = setInterval(() => {}, 60_000);
       });
       return jsonResponse(504, { message: 'Gateway timeout' });
     }

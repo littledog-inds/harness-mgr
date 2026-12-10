@@ -207,7 +207,8 @@ async function until(fn, label, timeoutMs = 20_000) {
 async function runScenario(t, scenario, check) {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
-  const env = { ...process.env, HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  // The caller's own Node.js deprecation notice (#502) is not a session error.
+  const env = { ...process.env, HM_NO_DEPRECATION: '1', HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full'], {
     env,
     stdio: ['ignore', 'ignore', 'pipe'],
