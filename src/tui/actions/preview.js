@@ -171,7 +171,8 @@ export function createPreviewActions(ctx) {
       try {
         const isLink =
           fs.lstatSync(cp.path).isSymbolicLink() || fs.lstatSync(path.dirname(cp.path)).isSymbolicLink();
-        return isLink && cp.readPath && cp.readPath !== cp.path ? cp.readPath : null;
+        // #433: Doctor diffs redact the resolved target like every other Doctor path.
+        return isLink && cp.readPath && cp.readPath !== cp.path ? redactLabel(cp.readPath) : null;
       } catch {
         return null;
       }

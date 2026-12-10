@@ -778,6 +778,28 @@ export function saveSyncBaselines(store, opts = {}) {
 }
 
 /**
+ * Resolve symlinks in every existing ancestor of `absPath` while leaving the leaf itself unresolved.
+ * Missing trailing components are appended lexically to the deepest existing real directory.
+ *
+ * @param {string} absPath
+ * @returns {string | null}
+ */
+function canonicalizeKeepLeaf(absPath) {
+  const leaf = path.basename(absPath);
+  let dir = path.dirname(absPath);
+  if (!leaf || dir === absPath) return realpathSafe(absPath);
+  const missing = [];
+  for (;;) {
+    const real = realpathSafe(dir);
+    if (real) return path.join(real, ...missing, leaf);
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    missing.unshift(path.basename(dir));
+    dir = parent;
+  }
+}
+
+/**
  * Validate that `candidatePath` stays strictly inside `projectRoot` and does NOT traverse
  * or point through symlinks that escape `projectRoot` (and for writes, refuses leaf symlinks).
  *
@@ -804,9 +826,22 @@ export function assertSafeProjectPath(projectRoot, candidatePath, opts = {}) {
 
   const absRoot = path.resolve(projectRoot);
   const realRoot = realpathSafe(absRoot) || absRoot;
-  const absTarget = path.isAbsolute(candidatePath)
+  let absTarget = path.isAbsolute(candidatePath)
     ? path.resolve(candidatePath)
     : path.resolve(absRoot, candidatePath);
+
+  if (!isPathInsideDir(absTarget, absRoot)) {
+    // #429: the root or the candidate may be spelled through a symlink (`/tmp` vs `/private/tmp`,
+    // a symlinked checkout). Compare canonical forms, then re-anchor under `absRoot` so the walk
+    // below still checks every component. The leaf stays unresolved so leaf symlinks are refused.
+    const canonTarget = canonicalizeKeepLeaf(absTarget);
+    if (canonTarget && isPathInsideDir(canonTarget, realRoot)) {
+      absTarget = path.join(absRoot, path.relative(realRoot, canonTarget));
+    } else if (isSameFilePath(realpathSafe(absTarget) || absTarget, realRoot)) {
+      // The candidate is an alias of the root itself.
+      absTarget = absRoot;
+    }
+  }
 
   if (!isPathInsideDir(absTarget, absRoot)) {
     return {
