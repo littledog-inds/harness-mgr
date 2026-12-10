@@ -471,7 +471,7 @@ function normalizeThemeSlug(raw) {
  * Parse a color slot from `#RRGGBB` hex string or `[r, g, b]` integer tuple (0..255).
  * Returns a normalized `[r, g, b]` tuple or `null` if invalid.
  */
-export function parseThemeColor(value) {
+function parseThemeColor(value) {
   if (typeof value === 'string') {
     const m = HEX_COLOR_RE.exec(value.trim());
     if (!m) return null;

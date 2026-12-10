@@ -56,7 +56,7 @@ const VALID_PLATFORM_MAP = Object.freeze({
 const MAX_PLATFORM_ITEMS = 8;
 
 export const MAX_REGISTRY_BYTES = 512 * 1024;
-export const MAX_CACHED_REGISTRIES = 16;
+const MAX_CACHED_REGISTRIES = 16;
 const MAX_REDIRECTS = 3;
 
 // In-memory cache of freshly fetched remote registries keyed by (cacheDir, validated HTTPS URL)
@@ -216,7 +216,7 @@ export function validatePlatforms(raw) {
  * Validate an optional `worksWith` harness/universal compatibility token array.
  * Returns a deduplicated array of clean lowercase tokens or null if absent/malformed.
  */
-export function validateWorksWith(raw) {
+function validateWorksWith(raw) {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_WORKS_WITH_ITEMS) {
     return null;
   }
@@ -750,7 +750,7 @@ function resolveCacheBaseDir(cacheDir) {
   return custom || getCacheDir();
 }
 
-export function getRegistryCacheDir(cacheDir) {
+function getRegistryCacheDir(cacheDir) {
   return path.join(resolveCacheBaseDir(cacheDir), REGISTRY_CACHE_SUBDIR);
 }
 

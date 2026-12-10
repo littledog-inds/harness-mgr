@@ -128,7 +128,7 @@ export function buildHerdrLaunchPlanArgs(params) {
  * @param {string} stdout
  * @returns {string | null}
  */
-export function parseCreatedHerdrPaneId(stdout) {
+function parseCreatedHerdrPaneId(stdout) {
   const trimmed = String(stdout || '').trim();
   if (!trimmed) return null;
   const parsed = safeJsonParse(trimmed);
@@ -304,7 +304,7 @@ function extractHerdrEnvelopeItems(parsed) {
  *
  * @param {string} stdout
  */
-export function parseHerdrSnapshotResult(stdout) {
+function parseHerdrSnapshotResult(stdout) {
   const parsed = safeJsonParse(stdout);
   if (parsed) {
     const { recognized, items } = extractHerdrEnvelopeItems(parsed);

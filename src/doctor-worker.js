@@ -115,7 +115,7 @@ function createEmptyHmInstall() {
   };
 }
 
-export function createEmptyDoctorResult() {
+function createEmptyDoctorResult() {
   return {
     items: [],
     summary: {
@@ -723,7 +723,7 @@ function isCloneableWorkerValue(val, seen) {
  *
  * @param {any} rawOpts
  */
-export function extractCloneableDoctorWorkerOpts(rawOpts) {
+function extractCloneableDoctorWorkerOpts(rawOpts) {
   if (!rawOpts || typeof rawOpts !== 'object') {
     return { cloneable: true, workerOpts: {} };
   }

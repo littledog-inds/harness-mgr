@@ -6,7 +6,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { getCacheDir, IS_WIN } from '../platform.js';
-import { writeFileAtomic, lstatSafe, isPathInsideDir } from '../fs-safe.js';
+import { writeFileAtomic, lstatSafe, isPathInsideDir, isPidAlive as isProcessAlive } from '../fs-safe.js';
+
+export { isProcessAlive };
 
 let cachedWinUserSid = null;
 const hardenedWinDirs = new Set();
@@ -100,7 +102,7 @@ export function createSessionToken() {
   return crypto.randomBytes(32).toString('base64url');
 }
 
-export function hashTokenDigest(token) {
+function hashTokenDigest(token) {
   return crypto.createHash('sha256').update(String(token ?? ''), 'utf8').digest();
 }
 
@@ -168,16 +170,6 @@ export function removeSessionFileQuietly(filePath, fsOps = fs) {
   try {
     fsOps.unlinkSync(filePath);
   } catch {}
-}
-
-export function isProcessAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
 }
 
 export function readSessionDescriptor(filePath, fsOps = fs) {
@@ -267,7 +259,7 @@ export function listLocalSessions(opts = {}) {
   return sessions;
 }
 
-export function isLoopbackHost(host) {
+function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
@@ -430,7 +422,7 @@ export const READONLY_ALLOWED_METHODS = Object.freeze(
   new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait', 'record'])
 );
 
-export const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
+const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
 
 /** Strict integer viewport validation shared by `hm remote resize` and the resize RPC. */
 export function parseViewportSize(cols, rows) {

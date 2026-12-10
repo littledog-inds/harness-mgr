@@ -2,23 +2,14 @@
 // CodeQL TOCTOU-safe single-FD reads + linear-time secret redaction before diffing.
 
 import fs from 'node:fs';
-import {
-  c,
-  theme,
-  BOX,
-  padRight,
-  truncateVisible,
-  sanitizeText,
-  sanitizeTextKeepVerbatim,
-  asciiVerbatim,
-  isColorEnabled,
-} from './ansi.js';
+import { c, theme, BOX, padRight, isColorEnabled } from './ansi.js';
+import { truncateVisible, sanitizeText, sanitizeTextKeepVerbatim, asciiVerbatim } from './text.js';
 import { redactSecretsText } from './redaction.js';
 
 export { redactSecretsText };
 
-export const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
-export const DEFAULT_MAX_DIFF_LINES = 2000;
+const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
+const DEFAULT_MAX_DIFF_LINES = 2000;
 const DP_CELL_LIMIT = 400_000;
 const SUB_DP_CELL_LIMIT = 40_000;
 

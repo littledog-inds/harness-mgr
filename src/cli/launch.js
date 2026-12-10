@@ -63,7 +63,7 @@ export function formatArgvPreview(argv) {
  * @param {readonly any[]} catalog
  * @returns {any | null}
  */
-export function findCatalogHarness(rawAgent, catalog) {
+function findCatalogHarness(rawAgent, catalog) {
   const lower = String(rawAgent || '').trim().toLowerCase();
   if (!lower) return null;
   for (const entry of catalog || []) {

@@ -1,6 +1,6 @@
 // Diagnostic scope vocabulary for bug reports (#460). Import-free so TUI renderers can use it.
 
-export const DIAGNOSTIC_SCOPES = ['focused', 'full', 'off'];
+const DIAGNOSTIC_SCOPES = ['focused', 'full', 'off'];
 export const DIAGNOSTIC_SCOPE_LABELS = {
   focused: 'focused (selected item)',
   full: 'full (all harnesses & doctor)',
@@ -11,7 +11,7 @@ export const DIAGNOSTIC_SCOPE_LABELS = {
  * Default diagnostic scope for a report context: only general reports and whole-Doctor reports
  * (no finding selected) describe the entire host.
  */
-export function getDefaultDiagnosticScope(contextKind, item = null) {
+function getDefaultDiagnosticScope(contextKind, item = null) {
   if (['item', 'log', 'notice', 'preview'].includes(contextKind)) return 'focused';
   return contextKind === 'doctor' && item ? 'focused' : 'full';
 }

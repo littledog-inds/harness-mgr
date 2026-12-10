@@ -1265,7 +1265,7 @@ export function formatVersionDelta(beforeVersion, afterVersion) {
   return '';
 }
 
-export function formatLogModalElapsed(m) {
+function formatLogModalElapsed(m) {
   if (Number.isFinite(m?.elapsedMs) && m.elapsedMs >= 0) {
     return (m.elapsedMs / 1000).toFixed(1);
   }
@@ -1429,7 +1429,7 @@ export function getEffectiveLogLines(m) {
   return collapsed;
 }
 
-export function hasModalBlockedInstallScripts(m) {
+function hasModalBlockedInstallScripts(m) {
   return Boolean(
     m &&
       !m.running &&

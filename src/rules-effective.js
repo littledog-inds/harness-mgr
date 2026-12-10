@@ -26,7 +26,7 @@ import {
   resolveBudgetImportTarget,
 } from './ecosystem/rules.js';
 
-export const EFFECTIVE_HARNESS_DEFS = Object.freeze([
+const EFFECTIVE_HARNESS_DEFS = Object.freeze([
   Object.freeze({ id: 'claude', name: 'Claude Code' }),
   Object.freeze({ id: 'codex', name: 'OpenAI Codex CLI' }),
   Object.freeze({ id: 'gemini', name: 'Gemini CLI' }),

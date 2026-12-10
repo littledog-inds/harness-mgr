@@ -1,23 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
-import { sanitizeText, stripAnsi } from './ansi.js';
+import { sanitizeText, stripAnsi } from './text.js';
 import { registerForceExitHook } from './runtime-lifecycle.js';
+import { killSurvivingProcessGroup, terminateChildProcess } from './subprocess.js';
+import {
+  getEnvCaseInsensitive,
+  collectNormalizedWinDirSet,
+  isDirInExcludedSet,
+  resolveTrustedWindowsSystemExecutable,
+  resolveWindowsTaskkillExe,
+} from './win-system-exe.js';
+
+export { resolveWindowsTaskkillExe };
 
 const activeStreamingChildren = new Set();
-
-function isPosixGroupAlive(pid) {
-  if (IS_WIN || !pid) return false;
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === 'EPERM';
-  }
-}
 
 /**
  * Synchronously force-kill every active `runStreamingCommand` child process / detached process group.
@@ -44,39 +44,7 @@ export function forceKillActiveStreamingProcesses() {
       continue;
     }
     killed += 1;
-    try {
-      if (IS_WIN) {
-        const taskkillExe = resolveWindowsTaskkillExe();
-        if (taskkillExe) {
-          const res = spawnSync(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
-            windowsHide: true,
-            stdio: 'ignore',
-            timeout: 2000,
-          });
-          if (res.error || res.status !== 0) {
-            try { child.kill('SIGKILL'); } catch {}
-          }
-        } else {
-          try { child.kill('SIGKILL'); } catch {}
-        }
-      } else if (detached) {
-        try {
-          process.kill(-child.pid, 'SIGKILL');
-        } catch (err) {
-          if (err?.code !== 'ESRCH') {
-            try { process.kill(child.pid, 'SIGKILL'); } catch {
-              try { child.kill('SIGKILL'); } catch {}
-            }
-          }
-        }
-      } else {
-        try { child.kill('SIGKILL'); } catch {}
-      }
-    } catch {
-      try { child.kill('SIGKILL'); } catch {}
-    }
-    try { child.stdout?.destroy(); } catch {}
-    try { child.stderr?.destroy(); } catch {}
+    terminateChildProcess(child, { isWin: IS_WIN, sync: true, detached });
   }
   return killed;
 }
@@ -90,54 +58,7 @@ registerForceExitHook(forceKillActiveStreamingProcesses);
  * @boundary Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX.
  */
 export function killProcessTree(child) {
-  if (!child || !child.pid) return;
-  const isLeaderAlive = () =>
-    typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string';
-  try {
-    if (IS_WIN) {
-      const taskkillExe = resolveWindowsTaskkillExe();
-      if (!taskkillExe) {
-        try { child.kill(); } catch {}
-        return;
-      }
-      const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true,
-        stdio: 'ignore',
-      });
-      tk.on('error', () => {
-        try { child.kill(); } catch {}
-      });
-      tk.on('close', (code) => {
-        if (code !== 0) {
-          try { child.kill(); } catch {}
-        }
-      });
-    } else {
-      if (!isLeaderAlive()) return;
-      try {
-        process.kill(-child.pid, 'SIGTERM');
-      } catch {
-        child.kill('SIGTERM');
-      }
-      let timer = null;
-      const clearEsc = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-      };
-      child.once?.('exit', clearEsc);
-      timer = setTimeout(() => {
-        timer = null;
-        child.off?.('exit', clearEsc);
-        if (!isLeaderAlive() || !isPosixGroupAlive(child.pid)) return;
-        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-      }, 1500);
-      timer.unref?.();
-    }
-  } catch {
-    try { child.kill(); } catch {}
-  }
+  terminateChildProcess(child, { isWin: IS_WIN, graceMs: 1500 });
 }
 
 const SHIM_REL_SCRIPT_PATTERN = '([\\\\/]?[^"\\r\\n%<>|&^]+\\.(?:cjs|mjs|js))';
@@ -273,68 +194,8 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs, opts = {}) {
   }
 }
 
-const TRUSTED_DRIVE_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const WINDOWS_SYSTEM_ROOT_RE = /^([A-Za-z]):[\\/]Windows$/i;
 const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
 const WIN_UNC_ABS_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/;
-
-function getEnvCaseInsensitive(env, key) {
-  if (!env || typeof env !== 'object') return '';
-  if (env[key] !== undefined) return env[key];
-  const upper = key.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper && v !== undefined) return v;
-  }
-  return '';
-}
-
-function normalizeWinDirForCompare(dir) {
-  if (!dir) return '';
-  const raw = String(dir).trim();
-  if (!raw) return '';
-  return path.win32.resolve(raw).replace(/[\\/]+$/, '').toLowerCase();
-}
-
-function tryRealpathNative(targetPath, fsOps = fs) {
-  try {
-    const fn =
-      typeof fsOps.realpathSync?.native === 'function'
-        ? fsOps.realpathSync.native
-        : typeof fsOps.realpathSync === 'function'
-          ? fsOps.realpathSync
-          : null;
-    return fn ? fn(targetPath) : null;
-  } catch {
-    return null;
-  }
-}
-
-function collectNormalizedWinDirSet(dirs, fsOps = fs) {
-  const set = new Set();
-  for (const d of dirs) {
-    if (!d) continue;
-    const norm = normalizeWinDirForCompare(d);
-    if (norm) set.add(norm);
-    const real = tryRealpathNative(d, fsOps);
-    if (real) {
-      const normReal = normalizeWinDirForCompare(real);
-      if (normReal) set.add(normReal);
-    }
-  }
-  return set;
-}
-
-function isDirInExcludedSet(dir, excludedSet, fsOps = fs) {
-  if (!dir || excludedSet.size === 0) return false;
-  const norm = normalizeWinDirForCompare(dir);
-  if (norm && excludedSet.has(norm)) return true;
-  const real = tryRealpathNative(dir, fsOps);
-  if (real) {
-    const normReal = normalizeWinDirForCompare(real);
-    if (normReal && excludedSet.has(normReal)) return true;
-  }
-  return false;
-}
 
 function isAbsolutePathDir(dir) {
   return WIN_DRIVE_ABS_RE.test(dir) || WIN_UNC_ABS_RE.test(dir);
@@ -342,59 +203,6 @@ function isAbsolutePathDir(dir) {
 
 function joinWinDir(dir, file) {
   return path.win32.join(dir, file);
-}
-
-/**
- * Resolve a trusted absolute path to Windows `cmd.exe`, never returning bare `'cmd.exe'`
- * and never reading untrusted `ComSpec`. Inspects the active Windows installation's
- * `SystemRoot` / `windir` FIRST (strictly validated `<Drive>:\Windows` reconstructed from
- * a fixed drive-letter allowlist), and ONLY falls back to static `C:\Windows\System32\cmd.exe`
- * when BOTH `SystemRoot` and `windir` are unset/empty. Verified as a regular file outside CWD.
- */
-function resolveTrustedWindowsSystemExecutable(relSubpath, opts = {}) {
-  const fsOps = opts.fs || fs;
-  const env = opts.env || process.env;
-  const excludeCwd = opts.excludeCwd !== false;
-  const excludedDirs = excludeCwd ? collectNormalizedWinDirSet([opts.processCwd ?? process.cwd(), opts.cwd], fsOps) : new Set();
-
-  const isTrustedSystemFile = (candidate) => {
-    try {
-      if (excludeCwd) {
-        const parentDir = path.win32.dirname(candidate);
-        if (isDirInExcludedSet(parentDir, excludedDirs, fsOps)) return false;
-      }
-      return fsOps.statSync(candidate).isFile();
-    } catch {
-      return false;
-    }
-  };
-
-  const rawSystemRoot = String(getEnvCaseInsensitive(env, 'SystemRoot') || '').trim();
-  const rawWinDir = String(getEnvCaseInsensitive(env, 'windir') || '').trim();
-
-  if (rawSystemRoot || rawWinDir) {
-    for (const rawRoot of [rawSystemRoot, rawWinDir]) {
-      if (!rawRoot) continue;
-      const trimmed = rawRoot.replace(/[\\/]+$/, '');
-      const m = trimmed.match(WINDOWS_SYSTEM_ROOT_RE);
-      if (!m) continue;
-      const idx = TRUSTED_DRIVE_LETTERS.indexOf(m[1].toUpperCase());
-      if (idx === -1) continue;
-      const drive = TRUSTED_DRIVE_LETTERS[idx];
-      const candidate = `${drive}:\\Windows\\${relSubpath}`;
-      if (isTrustedSystemFile(candidate)) {
-        return candidate;
-      }
-    }
-    return null;
-  }
-
-  const defaultCandidate = `C:\\Windows\\${relSubpath}`;
-  if (isTrustedSystemFile(defaultCandidate)) {
-    return defaultCandidate;
-  }
-
-  return null;
 }
 
 export function resolveWindowsCmdExe(opts = {}) {
@@ -407,14 +215,6 @@ export function resolveWindowsCmdExe(opts = {}) {
  */
 export function resolveWindowsPowerShellExe(opts = {}) {
   return resolveTrustedWindowsSystemExecutable('System32\\WindowsPowerShell\\v1.0\\powershell.exe', opts);
-}
-
-/**
- * Resolve a trusted absolute path to Windows `taskkill.exe` (`System32\taskkill.exe`),
- * using the same validated `<Drive>:\Windows` root and CWD exclusion checks as `resolveWindowsCmdExe`.
- */
-export function resolveWindowsTaskkillExe(opts = {}) {
-  return resolveTrustedWindowsSystemExecutable('System32\\taskkill.exe', { excludeCwd: false, ...opts });
 }
 
 /**
@@ -2515,9 +2315,7 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
         // Immediately sweep surviving detached POSIX descendants on leader exit after abort,
         // before returning control so PID/PGID reuse cannot occur later.
         if (!IS_WIN && useDetachedGroup && activeEntry.aborted && child.pid) {
-          if (isPosixGroupAlive(child.pid)) {
-            try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-          }
+          killSurvivingProcessGroup(child.pid);
         }
       }
     });
@@ -2534,19 +2332,8 @@ export function runStreamingCommand(cmd, args = [], opts = {}) {
         return;
       }
       if (!child.pid || activeEntry?.leaderExited) return;
-      try {
-        process.kill(-child.pid, 'SIGTERM');
-      } catch {
-        try { child.kill('SIGTERM'); } catch {}
-      }
       clearEscalationTimer();
-      const timer = setTimeout(() => {
-        if (activeEntry) activeEntry.killEscalationTimer = null;
-        if (settled || activeEntry?.leaderExited || !child.pid) return;
-        if (!isPosixGroupAlive(child.pid)) return;
-        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-      }, 1500);
-      timer.unref?.();
+      const timer = terminateChildProcess(child, { isWin: false, graceMs: 1500 });
       if (activeEntry) activeEntry.killEscalationTimer = timer;
     };
     signal?.addEventListener('abort', onAbort, { once: true });

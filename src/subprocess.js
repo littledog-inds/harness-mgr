@@ -4,10 +4,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { resolveWindowsTaskkillExe } from './updater.js';
+import { resolveWindowsTaskkillExe } from './win-system-exe.js';
 
-export const DEFAULT_CAPTURE_TIMEOUT_MS = 4500;
-export const DEFAULT_MAX_CAPTURE_BYTES = 65536;
+const DEFAULT_CAPTURE_TIMEOUT_MS = 4500;
+const DEFAULT_MAX_CAPTURE_BYTES = 65536;
 
 /**
  * Normalize a child process exit `(code, signal)` tuple into a deterministic outcome.
@@ -34,7 +34,11 @@ export function normalizeExitOutcome(code, signal = null) {
 
 /**
  * Safely terminate a spawned child process and its process tree without risking
- * PID-reuse group kills after exit.
+ * PID-reuse group kills after exit. The default is an immediate asynchronous kill that also
+ * destroys the child's output streams. `graceMs` asks politely first (SIGTERM, then SIGKILL
+ * after `graceMs`; streams stay open for the final output). `sync` kills before returning,
+ * for force-exit and cleanup paths that get no further event-loop turn. With `graceMs` on POSIX
+ * the return value is the pending SIGKILL timer, so the caller can cancel it.
  *
  * @param {any} child
  * @param {{
@@ -42,6 +46,11 @@ export function normalizeExitOutcome(code, signal = null) {
  *   isRealSpawn?: boolean,
  *   processKill?: ((pid: number, signal?: string | number) => boolean) | null,
  *   resolveWindowsTaskkillExe?: (() => string | null) | null,
+ *   graceMs?: number,
+ *   sync?: boolean,
+ *   detached?: boolean,
+ *   timeoutMs?: number,
+ *   spawnSyncFn?: typeof spawnSync,
  * }} [opts]
  * @feature subprocess
  * @boundary Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards.
@@ -55,6 +64,23 @@ export function terminateChildProcess(child, opts = {}) {
     typeof opts.resolveWindowsTaskkillExe === 'function'
       ? opts.resolveWindowsTaskkillExe
       : resolveWindowsTaskkillExe;
+
+  // A fake child has no real process: touch only the object (and an injected `processKill`).
+  const usesTreeKill = opts.sync === true || typeof opts.graceMs === 'number';
+  if (usesTreeKill && !isRealSpawn && (isWin || !customProcessKill)) {
+    try {
+      child.kill?.(opts.sync === true ? 'SIGKILL' : 'SIGTERM');
+    } catch {}
+    if (opts.sync === true) destroyStreams(child);
+    return;
+  }
+  if (opts.sync === true) {
+    killTreeSync(child, { ...opts, isWin, processKill: customProcessKill || process.kill, resolveTaskkill });
+    return;
+  }
+  if (typeof opts.graceMs === 'number') {
+    return terminateGracefully(child, { isWin, graceMs: opts.graceMs, processKill: customProcessKill || process.kill, resolveTaskkill });
+  }
 
   const alreadyExited =
     typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
@@ -124,6 +150,139 @@ export function terminateChildProcess(child, opts = {}) {
   } catch {}
   try {
     child.stderr?.destroy?.();
+  } catch {}
+}
+
+const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
+
+function destroyStreams(child) {
+  try {
+    child.stdout?.destroy?.();
+  } catch {}
+  try {
+    child.stderr?.destroy?.();
+  } catch {}
+}
+
+function killTreeSync(child, { isWin, detached = true, timeoutMs = 2000, processKill, resolveTaskkill, spawnSyncFn = spawnSync }) {
+  const killLeader = () => {
+    try {
+      child.kill?.('SIGKILL');
+    } catch {}
+  };
+  if (!hasExited(child) && Number.isInteger(child.pid) && child.pid > 0) {
+    try {
+      if (isWin) {
+        const taskkillExe = resolveTaskkill();
+        if (taskkillExe) {
+          const res = spawnSyncFn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
+            shell: false,
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: timeoutMs,
+          });
+          if (res.error || res.status !== 0) killLeader();
+        } else {
+          killLeader();
+        }
+      } else if (detached) {
+        try {
+          processKill(-child.pid, 'SIGKILL');
+        } catch (err) {
+          if (err?.code !== 'ESRCH') {
+            try {
+              processKill(child.pid, 'SIGKILL');
+            } catch {
+              killLeader();
+            }
+          }
+        }
+      } else {
+        killLeader();
+      }
+    } catch {
+      killLeader();
+    }
+  }
+  destroyStreams(child);
+}
+
+function terminateGracefully(child, { isWin, graceMs, processKill, resolveTaskkill }) {
+  if (!child.pid) return;
+  const killLeader = (signal) => {
+    try {
+      child.kill?.(signal);
+    } catch {}
+  };
+  try {
+    if (isWin) {
+      const taskkillExe = resolveTaskkill();
+      if (!taskkillExe) {
+        killLeader();
+        return;
+      }
+      const tk = spawn(taskkillExe, ['/PID', String(child.pid), '/T', '/F'], {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      tk.on('error', () => killLeader());
+      tk.on('close', (code) => {
+        if (code !== 0) killLeader();
+      });
+      return;
+    }
+    if (hasExited(child)) return;
+    try {
+      processKill(-child.pid, 'SIGTERM');
+    } catch {
+      child.kill('SIGTERM');
+    }
+    let timer = null;
+    const clearEscalation = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    child.once?.('exit', clearEscalation);
+    timer = setTimeout(() => {
+      timer = null;
+      child.off?.('exit', clearEscalation);
+      if (hasExited(child)) return;
+      try {
+        processKill(-child.pid, 0);
+      } catch (err) {
+        if (err?.code !== 'EPERM') return;
+      }
+      try {
+        processKill(-child.pid, 'SIGKILL');
+      } catch {}
+    }, graceMs);
+    timer.unref?.();
+    return timer;
+  } catch {
+    killLeader();
+  }
+}
+
+/**
+ * SIGKILL what is left of a detached POSIX process group, if anything. Call it from the leader's
+ * `exit` handler, before the PGID can be reused.
+ *
+ * @param {number} pgid
+ * @feature subprocess
+ * @boundary Sends SIGKILL to the surviving members of a detached POSIX process group.
+ */
+export function killSurvivingProcessGroup(pgid) {
+  if (!Number.isInteger(pgid) || pgid <= 0) return;
+  try {
+    process.kill(-pgid, 0);
+  } catch (err) {
+    if (err?.code !== 'EPERM') return;
+  }
+  try {
+    process.kill(-pgid, 'SIGKILL');
   } catch {}
 }
 

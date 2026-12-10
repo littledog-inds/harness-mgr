@@ -30,6 +30,7 @@ export const ZERO_COVERAGE_ALLOWLIST = Object.freeze({});
  */
 export const DEFAULT_MODULE_LINE_FLOORS = Object.freeze({
   'src/ansi.js': 80,
+  'src/text.js': 80,
   'src/arch.js': 80,
   'src/config.js': 70,
   'src/doctor.js': 65,

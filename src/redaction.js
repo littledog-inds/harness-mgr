@@ -3,7 +3,7 @@
 // URL userinfo/query/capability tokens, API keys, bearer/basic/cookie headers, CLI flags, and standalone JWTs.
 
 import os from 'node:os';
-import { stripAnsi } from './ansi.js';
+import { stripAnsi } from './text.js';
 import { IS_WIN } from './platform.js';
 
 const ANSI_EXTRA_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;

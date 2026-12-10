@@ -20,12 +20,12 @@ import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-03-26', '2024-11-05']);
 export const DEFAULT_MAX_MESSAGE_BYTES = 1024 * 1024; // 1 MiB safety cap
 export const MAX_HEADER_BYTES = 4096;
 export const DEFAULT_MAX_CONCURRENT_TOOL_CALLS = 4;
-export const MAX_BATCH_ENTRIES = 100;
-export const DEFAULT_MAX_QUEUED_RESPONSES = 64;
+const MAX_BATCH_ENTRIES = 100;
+const DEFAULT_MAX_QUEUED_RESPONSES = 64;
 const SHUTDOWN_WRITE_GRACE_MS = 1000;
 // After end of input, each queued response frame gets this many grace periods to be written.
 const EOF_DRAIN_GRACE_FACTOR = 5;

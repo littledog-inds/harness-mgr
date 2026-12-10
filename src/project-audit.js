@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { c, sanitizeText } from './ansi.js';
+import { c } from './ansi.js';
+import { sanitizeText } from './text.js';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getWinPathExts, isExecutableFile, isPathInsideDir, lstatSafe, realpathSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
@@ -158,7 +159,7 @@ function hashKeyToken(raw) {
  * @param {string} baseDir
  * @returns {string}
  */
-export function toPosixRelPath(absPath, baseDir) {
+function toPosixRelPath(absPath, baseDir) {
   if (!absPath || !baseDir) return String(absPath || '');
   const rel = path.relative(path.resolve(baseDir), path.resolve(absPath));
   if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
@@ -174,7 +175,7 @@ export function toPosixRelPath(absPath, baseDir) {
  * @param {string} startDir
  * @returns {{ isGitRepo: boolean, gitRoot: string | null }}
  */
-export function findGitRepoRoot(startDir) {
+function findGitRepoRoot(startDir) {
   if (typeof startDir !== 'string' || !startDir.trim()) {
     return { isGitRepo: false, gitRoot: null };
   }

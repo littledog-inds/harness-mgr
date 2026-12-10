@@ -28,14 +28,14 @@ import {
   stripYamlScalar,
 } from './ecosystem/shared.js';
 
-export const DEFAULT_LIVE_PROBE_TIMEOUT_MS = 5000;
-export const DEFAULT_MCP_CONTEXT_WARN_TOKENS = 4000;
-export const DEFAULT_MCP_CONTEXT_ERROR_TOKENS = 15000;
-export const DEFAULT_AUTH_EXPIRY_SOON_MS = 24 * 60 * 60 * 1000; // 24 hours
+const DEFAULT_LIVE_PROBE_TIMEOUT_MS = 5000;
+const DEFAULT_MCP_CONTEXT_WARN_TOKENS = 4000;
+const DEFAULT_MCP_CONTEXT_ERROR_TOKENS = 15000;
+const DEFAULT_AUTH_EXPIRY_SOON_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
-export const MAX_STDIO_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
-export const MAX_AUTH_FILE_BYTES = 256 * 1024; // 256 KiB safety cap
-export const MAX_CONFIG_READ_BYTES = 512 * 1024; // 512 KiB safety cap
+const MAX_STDIO_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
+const MAX_AUTH_FILE_BYTES = 256 * 1024; // 256 KiB safety cap
+const MAX_CONFIG_READ_BYTES = 512 * 1024; // 512 KiB safety cap
 export const MAX_CLAUDE_JSON_READ_BYTES = 16 * 1024 * 1024; // 16 MiB cap for ~/.claude.json (stores project history/caches)
 const MAX_CONCURRENT_MCP_PROBES = 4;
 const MAX_TOOLS_LIST_PAGES = 20;
@@ -321,7 +321,7 @@ function isInsideWorkspaceDir(targetPath, cwd, homeDir) {
  * @param {string | null | undefined} rawUrl
  * @returns {string | null}
  */
-export function formatOriginOnlyUrl(rawUrl) {
+function formatOriginOnlyUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
   try {
     const parsed = new URL(rawUrl.trim());
@@ -375,7 +375,7 @@ export function estimateMcpContextTokens(tools) {
  * @param {number} ms
  * @returns {string}
  */
-export function formatDurationCompact(ms) {
+function formatDurationCompact(ms) {
   const absMs = Math.max(0, Math.abs(Number(ms) || 0));
   if (absMs < 60_000) {
     return `${Math.max(1, Math.round(absMs / 1000))}s`;
@@ -778,7 +778,7 @@ function resolveCodexHomeDir(homeDir, env) {
  * @param {string | null} homeDir
  * @returns {boolean}
  */
-export function isWorkspaceScopedMcp(entry, cwd = null, homeDir = null) {
+function isWorkspaceScopedMcp(entry, cwd = null, homeDir = null) {
   if (!entry || typeof entry !== 'object') return false;
   if (entry.workspaceScoped === true) return true;
   const scope = typeof entry.scope === 'string' ? entry.scope.trim().toLowerCase() : '';

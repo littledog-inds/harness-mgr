@@ -167,7 +167,7 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
   });
 }
 
-export function buildSmallTerminalFrame(physW, physH) {
+function buildSmallTerminalFrame(physW, physH) {
   const w = Math.max(1, Math.floor(physW));
   const h = Math.max(1, Math.floor(physH));
   const g = getUiGlyphs();
@@ -587,7 +587,7 @@ function stackedInspectorHeight(bodyH) {
   return Math.min(10, Math.max(7, Math.floor(bodyH * 0.36)));
 }
 
-export function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap) {
+function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap) {
   const bodyLines = [];
   const activeTabId = getTabId(safeTab, renderState);
   const activeSlot = getCanonicalTabIndex(activeTabId);

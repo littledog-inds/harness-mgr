@@ -13,7 +13,7 @@ import { redactSensitiveOutput } from './redaction.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
 import { countRuleLines, estimateRuleTokens } from './ecosystem/rules.js';
 
-export const MANIFEST_FILENAME = 'hm.json';
+const MANIFEST_FILENAME = 'hm.json';
 export const MAX_MANIFEST_BYTES = 128 * 1024; // 128 KiB hard cap
 const MAX_WALK_HOPS = 20;
 const MAX_HARNESS_ENTRIES = 64;
