@@ -131,6 +131,7 @@ import {
   redactUrlsInNoticeText,
   applyConfigPinsAndIgnores,
   mergeSelfUpdate,
+  MODAL_PRECEDENCE,
 } from './tui/state.js';
 import {
   getInstalledList,
@@ -148,6 +149,7 @@ import {
   getListForTab,
   syncSelectionForState,
 } from './tui/lists.js';
+import { createMutationGate, guardMutationServices, getInputSource, runWithInputSource } from './remote/capability.js';
 import {
   appendLogModalLine,
   finalizeLogModalLines,
@@ -420,6 +422,24 @@ export async function runTui(opts = {}) {
   if (remoteRequested) {
     assertRemoteControlEnabled({ env: remoteEnvSnapshot, config: rawServices.loadConfig?.() });
   }
+  // One gate for every host-mutating action, checked when it executes (#496).
+  const mutationGate = createMutationGate({
+    allowMutations: passedRemoteOpts?.allowMutations === true,
+    onDenied: (denial) => {
+      setNotice('error', denial.error);
+      // Callers often announce success unconditionally, so the refusal is restated after they return.
+      queueMicrotask(() => {
+        if (exited) return;
+        if (state.notice?.text !== denial.error) setNotice('error', denial.error);
+        render();
+      });
+    },
+    onAllowed: (operation) =>
+      recordTuiActivity(
+        { action: 'remote', targets: [operation], outcome: 'ok', summary: `Remote input allowed to ${operation}` },
+        { config: state.config }
+      ),
+  });
   const {
     configFileExists,
     loadConfig,
@@ -488,18 +508,22 @@ export async function runTui(opts = {}) {
     listLiveMuxPanes: listLiveMuxPanesService,
     focusMuxPane: focusMuxPaneService,
     peekMuxPane: peekMuxPaneService,
-  } = {
-    ...DEFAULT_TUI_SERVICES,
-    // Injected config I/O must never snapshot (or prune) the process user's real store.
-    // Nothing to preload then, so keys must not wait for the import.
-    ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
-    ...rawServices,
-  };
+  } = guardMutationServices(
+    {
+      ...DEFAULT_TUI_SERVICES,
+      // Injected config I/O must never snapshot (or prune) the process user's real store.
+      // Nothing to preload then, so keys must not wait for the import.
+      ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
+      ...rawServices,
+    },
+    mutationGate
+  );
   // Most callers announce success unconditionally, so a refusal replaces that notice once they return.
   const openExternalTarget = (...args) => {
     const before = state.notice;
+    const denials = mutationGate.getDenialCount();
     const opened = openExternalTargetService(...args);
-    if (opened === false) {
+    if (opened === false && mutationGate.getDenialCount() === denials) {
       queueMicrotask(() => {
         // A caller that checks the result has just raised its own, more specific notice.
         if (state.notice !== before && state.notice?.text.startsWith('Could not')) return;
@@ -547,9 +571,9 @@ export async function runTui(opts = {}) {
     typeof rawServices.startInteractiveHandoff !== 'function';
   const effectiveCreatePreMutationBackupAsync =
     typeof rawServices.createPreMutationBackupAsync === 'function'
-      ? rawServices.createPreMutationBackupAsync
+      ? defaultCreatePreMutationBackupAsync
       : typeof rawServices.createPreMutationBackup === 'function'
-        ? rawServices.createPreMutationBackup
+        ? createPreMutationBackup
         : defaultCreatePreMutationBackupAsync;
 
   const stderr = opts.stderr || process.stderr;
@@ -743,6 +767,7 @@ export async function runTui(opts = {}) {
   const streamRepaint = createRenderCoalescer({ render: () => render({ reuseDerived: true }) });
   let keyStream = null;
   let routedKeyStream = null;
+  let remoteInput = null;
   let uninstallSafetyHooks = null;
   let activeBusyOps = 0;
   let pendingReleaseNotesReqId = 0;
@@ -1217,13 +1242,7 @@ export async function runTui(opts = {}) {
     cancelBugReportProbe();
     cancelBugReportAction();
     clearInterval(remoteConfigWatch);
-    if (remoteServer) {
-      try {
-        remoteServer.close();
-      } catch {}
-      remoteServer = null;
-      state.remoteControl = null;
-    }
+    closeRemoteServer('session exit');
     pendingReleaseNotesReqId = 0;
     const handoffRelinquishedTty = Boolean(activeHandoff?.isTtyRelinquished?.());
     if (activeHandoff) {
@@ -1264,6 +1283,7 @@ export async function runTui(opts = {}) {
     stdout.off?.('resize', onResize);
     jobControl?.dispose();
     keyStream?.destroyDemuxer?.();
+    remoteInput?.demuxer.destroyDemuxer();
     if (routedKeyStream) {
       routedKeyStream.removeAllListeners?.('keypress');
       try {
@@ -1364,11 +1384,13 @@ export async function runTui(opts = {}) {
     const isSevere = entry.level === 'warn' || entry.level === 'error';
     state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
     const durationMs = isSevere ? 6000 : 4000;
-    toastTimer = setTimeout(() => {
+    runWithInputSource('local', () => {
+      toastTimer = setTimeout(() => {
       toastTimer = null;
       state.toast = null;
       if (!exited) render();
     }, durationMs);
+    });
     toastTimer.unref?.();
   }
 
@@ -1471,11 +1493,7 @@ export async function runTui(opts = {}) {
   function stopRemoteControl(message) {
     clearInterval(remoteConfigWatch);
     if (!remoteServer) return;
-    try {
-      remoteServer.close();
-    } catch {}
-    remoteServer = null;
-    state.remoteControl = null;
+    closeRemoteServer(message);
     if (exited) return;
     if (passedRemoteOpts?.headless) {
       setImmediate(() => triggerExit(0));
@@ -1485,10 +1503,37 @@ export async function runTui(opts = {}) {
     render();
   }
 
+  function closeRemoteServer(reason) {
+    if (!remoteServer) return;
+    try {
+      remoteServer.close();
+    } catch {}
+    remoteServer = null;
+    state.remoteControl = null;
+    recordRemoteLifecycle(`Remote control server stopped: ${reason}`);
+  }
+
+  function recordRemoteLifecycle(summary) {
+    recordTuiActivity({ action: 'remote', targets: [], outcome: 'ok', summary }, { config: state.config });
+  }
+
   // A session that ever served remote input cannot switch the kill-switch back on: the keystrokes may be remote.
   const isReenableBlocked = () => remoteRequested && readRemoteControlConfig().remoteControlEnabled === false;
 
+  // View switching is navigation: from remote input it applies to this session and is never saved.
+  const SESSION_ONLY_REMOTE_KEYS = new Set(['viewMode', 'density']);
+
   function persistConfig(patch) {
+    const keys = Object.keys(patch || {});
+    if (
+      getInputSource() === 'remote' &&
+      passedRemoteOpts?.allowMutations !== true &&
+      keys.length > 0 &&
+      keys.every((k) => SESSION_ONLY_REMOTE_KEYS.has(k))
+    ) {
+      state.config = { ...state.config, ...patch };
+      return { ok: true, config: state.config, path: '', sessionOnly: true };
+    }
     if (patch?.remoteControlEnabled === true && isReenableBlocked()) {
       const error = 'Remote control cannot be re-enabled from a remote session; run `hm config remote-control on` in a local shell.';
       setNotice('error', error);
@@ -1677,10 +1722,12 @@ export async function runTui(opts = {}) {
     const reduced = Boolean(getEffectiveUi(state).reducedMotion);
     const needsSpin = !reduced && (state.loading || state.busy || Boolean(state.modal?.running));
     if (needsSpin && !spinTimer) {
-      spinTimer = setInterval(() => {
+      runWithInputSource('local', () => {
+        spinTimer = setInterval(() => {
         state.spinIdx = (state.spinIdx + 1) % SPINNER_FRAMES.length;
         render({ reuseDerived: true });
       }, 120);
+      });
     } else if (!needsSpin && spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1742,6 +1789,7 @@ export async function runTui(opts = {}) {
     const rows = stdout.rows || 30;
     lastCols = cols;
     lastRows = rows;
+    if (getInputSource() === 'remote') markRemoteModals();
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
@@ -1759,6 +1807,28 @@ export async function runTui(opts = {}) {
     }
     syncTerminalOsc();
     remoteServer?.notifyRender?.();
+  }
+
+  // Dialogs that remote input opened or touched. A local key acting on one is still gated, so remote
+  // input cannot stage a change and leave the person at the keyboard to commit it.
+  const remoteModals = new WeakSet();
+  const getTopModalObject = () => {
+    const entry = MODAL_PRECEDENCE.find(([prop]) => state[prop]);
+    const value = entry ? state[entry[0]] : null;
+    return value && typeof value === 'object' ? value : null;
+  };
+  function markRemoteModals() {
+    for (const [prop] of MODAL_PRECEDENCE) {
+      if (state[prop] && typeof state[prop] === 'object') remoteModals.add(state[prop]);
+    }
+  }
+  function dispatchInput(source, fn) {
+    const top = getTopModalObject();
+    const effective = source === 'remote' || (top && remoteModals.has(top)) ? 'remote' : 'local';
+    return runWithInputSource(effective, () => {
+      if (effective === 'remote') markRemoteModals();
+      return fn(effective);
+    });
   }
 
   function onResize() {
@@ -2800,6 +2870,7 @@ export async function runTui(opts = {}) {
 
   async function launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied = false } = {}) {
     if (exited || tuiSuspended || handoffPending || !agent?.cmd) return;
+    if (!mutationGate.authorize('launch an agent')) return;
     // Reserve handoff ownership BEFORE any async mux probe so overlapping triggers or TUI exit
     // during detection can never fall through into a post-exit full-screen spawn.
     handoffPending = true;
@@ -3110,6 +3181,7 @@ export async function runTui(opts = {}) {
     listLiveMuxPanes: listLiveMuxPanesService,
     focusMuxPane: focusMuxPaneService,
     peekMuxPane: peekMuxPaneService,
+    authorizeMutation: mutationGate.authorize,
   };
 
   const core = {
@@ -3799,6 +3871,7 @@ export async function runTui(opts = {}) {
     const info = remoteServer.getInfo();
     const lines = [
       `Mode:             ${info.mode}${info.readonly ? ' (read-only)' : ''}`,
+      `Remote changes to this host: ${info.allowMutations ? 'allowed (--remote-allow-mutations)' : 'blocked'}`,
       `PID:              ${info.pid}`,
       `Environment GUID: ${info.environmentId || (info.environmentIdOptedOut ? '(opted out)' : '(not set)')}`,
       `OS / Runtime:     ${info.environment?.osFamily || info.environment?.platform || 'unknown'} · Node ${info.environment?.nodeVersion || process.version}`,
@@ -3907,16 +3980,7 @@ export async function runTui(opts = {}) {
   enterAltScreen();
   /** Pending until the backup helper loads, so no edit can run ahead of its snapshot. */
   let backupHelperLoading = null;
-  keyStream = createInputDemuxer(
-    stdin,
-    (ev) => {
-      if (exited || tuiSuspended) return;
-      (backupHelperLoading ? backupHelperLoading.then(() => handleMouse(ev)) : handleMouse(ev)).catch((err) => {
-        setNotice('error', `Mouse error: ${err?.message || err}`);
-        render();
-      });
-    },
-    (pastedText) => {
+  const handlePaste = (pastedText) => {
       if (exited || tuiSuspended || isSmallTerminal()) return;
       const topModal = getTopActiveModal(state);
       if (topModal) {
@@ -3968,10 +4032,8 @@ export async function runTui(opts = {}) {
       state.filter += clean;
       syncSelection(state.tab);
       render();
-    }
-  );
-  routedKeyStream = new PassThrough();
-  keyStream.on('data', (chunk) => {
+    };
+  const handleKeyChunk = (chunk, routed) => {
     if (exited || tuiSuspended) return;
     const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
     // Batch multi-character printable/multiline unbracketed pastes directly into the Bug Report
@@ -3996,20 +4058,20 @@ export async function runTui(opts = {}) {
         if (prefix.length > 0) {
           if (cachedBugReportModule) {
             cachedBugReportModule.handleBugReportDescriptionPaste(state.bugReportModal, prefix);
-            routedKeyStream?.write('\r');
+            routed.write('\r');
           } else {
             const targetBm = state.bugReportModal;
             loadBugReportModule()
               .then((mod) => {
                 if (!exited && state.bugReportModal === targetBm && targetBm.editingDescription) {
                   mod.handleBugReportDescriptionPaste(targetBm, prefix);
-                  routedKeyStream?.write('\r');
+                  routed.write('\r');
                 }
               })
               .catch(() => {});
           }
         } else {
-          routedKeyStream?.write('\r');
+          routed.write('\r');
         }
         return;
       }
@@ -4029,24 +4091,44 @@ export async function runTui(opts = {}) {
       }
       return;
     }
-    routedKeyStream?.write(chunk);
-  });
-  readline.emitKeypressEvents(routedKeyStream, { escapeCodeTimeout });
+    routed.write(chunk);
+  };
+  /** One demuxer and keypress stream per origin, so remote bytes can never complete a local sequence. */
+  const createInputChannel = (source, input) => {
+    const demuxer = createInputDemuxer(
+      input,
+      (ev) => {
+        if (exited || tuiSuspended) return;
+        const run = () => dispatchInput(source, (from) => handleMouse({ ...ev, source: from }));
+        (backupHelperLoading ? backupHelperLoading.then(run) : run()).catch((err) => {
+          setNotice('error', `Mouse error: ${err?.message || err}`);
+          render();
+        });
+      },
+      (pastedText) => dispatchInput(source, () => handlePaste(pastedText))
+    );
+    const routed = new PassThrough();
+    demuxer.on('data', (chunk) => dispatchInput(source, () => handleKeyChunk(chunk, routed)));
+    readline.emitKeypressEvents(routed, { escapeCodeTimeout });
+    routed.on('keypress', async (str, key) => {
+      try {
+        if (backupHelperLoading) await backupHelperLoading;
+        await dispatchInput(source, async (from) => {
+          if (isSuspendKey(key, str) && requestJobSuspend()) return;
+          await handleKeypress(str, key ? { ...key, source: from } : key);
+        });
+      } catch (err) {
+        setNotice('error', err?.message || String(err));
+        render();
+      }
+    });
+    return { demuxer, routed };
+  };
+  ({ demuxer: keyStream, routed: routedKeyStream } = createInputChannel('local', stdin));
   if (typeof stdin.setRawMode === 'function') stdin.setRawMode(true);
   stdin.resume?.();
 
   stdout.on?.('resize', onResize);
-
-  routedKeyStream.on('keypress', async (str, key) => {
-    try {
-      if (backupHelperLoading) await backupHelperLoading;
-      if (isSuspendKey(key, str) && requestJobSuspend()) return;
-      await handleKeypress(str, key);
-    } catch (err) {
-      setNotice('error', err?.message || String(err));
-      render();
-    }
-  });
 
   if (opts.initialState && typeof opts.initialState === 'object') {
     if (opts.initialState.harnesses && !opts.initialState.doctorDiagnostics) {
@@ -4151,6 +4233,7 @@ export async function runTui(opts = {}) {
     const startRevocation = readRemoteControlConfig().remoteControlRevocation;
     try {
       const { startRemoteControlServer } = await import('./remote/server.js');
+      remoteInput = createInputChannel('remote', new PassThrough());
       remoteServer = await startRemoteControlServer(
         {
           state,
@@ -4179,7 +4262,7 @@ export async function runTui(opts = {}) {
             if (exited || tuiSuspended) return;
             // A bare Esc reaches the keypress handler only after the demuxer and readline timeouts
             // chain, so wait for the keypress itself: a fixed sleep loses that race on a loaded host.
-            const stream = routedKeyStream;
+            const stream = remoteInput.routed;
             let onKey;
             let fallback;
             const escapeHandled =
@@ -4190,11 +4273,7 @@ export async function runTui(opts = {}) {
                     fallback = setTimeout(resolve, escapeCodeTimeout + 2000);
                   })
                 : null;
-            if (typeof keyStream?.feedRaw === 'function') {
-              keyStream.feedRaw(seq);
-            } else if (typeof stdin.write === 'function') {
-              stdin.write(seq);
-            }
+            remoteInput.demuxer.feedRaw(seq);
             if (escapeHandled) {
               await escapeHandled;
               clearTimeout(fallback);
@@ -4235,7 +4314,9 @@ export async function runTui(opts = {}) {
             render();
             return true;
           },
-          openModal: (modalName) => {
+          getDenialCount: mutationGate.getDenialCount,
+          getLastDenial: mutationGate.getLastDenial,
+          openModal: (modalName) => runWithInputSource('remote', () => {
             switch (modalName) {
               case 'help':
                 state.showHelp = true;
@@ -4272,7 +4353,7 @@ export async function runTui(opts = {}) {
               default:
                 return false;
             }
-          },
+          }),
           exit: triggerExit,
         },
         {
@@ -4289,11 +4370,15 @@ export async function runTui(opts = {}) {
         enabled: true,
         mode: remoteServer.mode,
         readonly: remoteServer.readonly,
+        allowMutations: remoteServer.allowMutations,
         isLan: remoteServer.isLan,
         ipcEndpoint: remoteServer.ipcEndpoint,
         httpUrl: remoteServer.httpUrl,
         lanUrls: remoteServer.lanUrls,
       };
+      recordRemoteLifecycle(
+        `Remote control server started (${remoteServer.mode}, ${remoteServer.readonly ? 'read-only' : remoteServer.allowMutations ? 'mutations allowed' : 'mutations blocked'})`
+      );
       // `hm config remote-control off` in another shell must also stop this server.
       remoteConfigWatch = setInterval(() => {
         const now = readRemoteControlConfig();

@@ -361,6 +361,7 @@ export async function cmdRemote(ctx) {
       }
     }
     const readonly = flags.has('--remote-readonly') || flags.has('--readonly');
+    const allowMutations = flags.has('--remote-allow-mutations');
     const allowInsecureLan = flags.has('--remote-allow-insecure-lan') || flags.has('--allow-insecure-lan');
     const tlsCert = ctx.cliRemoteTlsCert || null;
     const tlsKey = ctx.cliRemoteTlsKey || null;
@@ -386,6 +387,7 @@ export async function cmdRemote(ctx) {
       allowInsecureLan,
       listen: listenRaw,
       readonly,
+      allowMutations,
       tlsCert,
       tlsKey,
       ttlMs,

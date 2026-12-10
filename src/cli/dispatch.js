@@ -286,6 +286,7 @@ function remoteControlOptions(ctx) {
   const hasAnyRemoteFlags =
     remoteEnabled ||
     flags.has('--remote-readonly') ||
+    flags.has('--remote-allow-mutations') ||
     flags.has('--remote-allow-insecure-lan') ||
     Boolean(ctx.cliRemoteTlsCert) ||
     Boolean(ctx.cliRemoteTlsKey) ||
@@ -310,6 +311,7 @@ function remoteControlOptions(ctx) {
       allowInsecureLan: flags.has('--remote-allow-insecure-lan'),
       listen: ctx.cliRemoteListen || null,
       readonly: flags.has('--remote-readonly'),
+      allowMutations: flags.has('--remote-allow-mutations'),
       tlsCert: ctx.cliRemoteTlsCert || null,
       tlsKey: ctx.cliRemoteTlsKey || null,
       ttlMs,

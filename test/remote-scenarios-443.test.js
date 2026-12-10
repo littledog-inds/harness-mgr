@@ -205,12 +205,12 @@ async function until(fn, label, timeoutMs = 20_000) {
 }
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
-async function runScenario(t, scenario, check) {
+async function runScenario(t, scenario, check, extraArgs = []) {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   // The caller's own Node.js deprecation notice (#502) is not a session error.
   const env = { ...process.env, HM_NO_DEPRECATION: '1', HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full'], {
+  const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full', ...extraArgs], {
     env,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -462,7 +462,7 @@ test('#443 E2E: a refused browser action is not reported as opened', { timeout: 
     const screen = remote('screen');
     assert.ok(screen.includes(second), `the screen does not show "${second}":\n${screen}`);
     assert.doesNotMatch(screen, /Opened http/);
-  })
+  }, ['--remote-allow-mutations'])
 );
 
 test('#443: refused services that are called synchronously answer synchronously', () => {

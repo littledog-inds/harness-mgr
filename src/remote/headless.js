@@ -77,6 +77,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
       allowInsecureLan: Boolean(opts.allowInsecureLan),
       listen: opts.listen || null,
       readonly: Boolean(opts.readonly),
+      allowMutations: opts.allowMutations === true,
       tlsCert: opts.tlsCert || null,
       tlsKey: opts.tlsKey || null,
       token: opts.token !== undefined && opts.token !== null ? opts.token : env.HM_REMOTE_TOKEN,
@@ -136,6 +137,7 @@ export function buildSpawnArgs(opts = {}) {
   if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
   if (opts.listen) args.push('--remote-listen', String(opts.listen));
   if (opts.readonly) args.push('--remote-readonly');
+  if (opts.allowMutations) args.push('--remote-allow-mutations');
   if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
   if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
   if (opts.ttlMs) args.push('--remote-ttl', `${Math.ceil(opts.ttlMs / 1000)}s`);

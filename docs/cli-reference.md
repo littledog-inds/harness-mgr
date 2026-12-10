@@ -313,6 +313,22 @@ Color policy evaluates `stdout` and `stderr` independently. Passing `--json` dis
 
 Network requests honor `--timeout` > `HM_TIMEOUT` > `config.networkTimeout` > per-operation default, and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
 
+### Remote capability model
+
+A writable remote session can navigate and inspect: tabs, filters, sorting, search, dialogs, scrolling, Simple/Full View and row density (applied to the session, not saved), refresh, and quit. It cannot change the host. Keys, mouse clicks, `type`, `paste`, `action`, and tape replay all pass the same check, made when the action runs.
+
+| Session | Navigate and inspect | Change the host |
+| --- | --- | --- |
+| `--remote-readonly` | Read only (`screen`, `state`, `info`) | No |
+| Default | Yes | No (`MUTATION_FORBIDDEN`) |
+| `--remote-allow-mutations` | Yes | Yes, audit-logged |
+
+Blocked by default: writing `config.json` (including `registryUrl`); install, reinstall, update, update all, uninstall, dedupe, and self-update; Doctor fixes; creating, pinning, restoring, or deleting backups; deleting files; launching agents, terminals, or desktop apps; opening URLs or files; and creating a GitHub issue with `gh`.
+
+A refused action shows a `MUTATION_FORBIDDEN` notice, and the RPC result includes `blocked: { code, operation, error }`. The local keyboard is not restricted. A dialog that remote input opened or typed into stays restricted, so close and reopen it before you confirm it locally.
+
+Pass `--remote-allow-mutations` to `hm` or `hm remote spawn` only for sandboxed or automated testing: anyone with the token can then do whatever the TUI can. `activity.jsonl` records server start and stop and each privileged action from remote input (`hm log --action remote`).
+
 ## Sandbox scenarios
 `hm remote spawn --sandbox` starts a session on a temporary home, config, cache, and working directory. It shows fixture inventory, makes no network requests, and refuses installs, updates, and other host commands. The temporary directory is removed when the session exits. Stop a `--foreground` session with Ctrl+C. A force-killed session (`kill -9`, or `Stop-Process` on Windows) leaves its `hm-sandbox-*` directory in the system temp folder. On Windows, `Stop-Process` is the only way to stop a detached `--readonly` session. A sandbox always creates its own remote token and ignores `HM_REMOTE_TOKEN`.
 
