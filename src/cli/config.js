@@ -37,6 +37,7 @@ import {
   LEGACY_APP_DIR_NAME,
   getConfigDir,
   getCacheDir,
+  getDefaultCacheDir,
   getLegacyConfigDir,
   getLegacyCacheDir,
   normalizeFsPath,
@@ -1351,6 +1352,8 @@ export async function cmdConfig(ctx) {
       addPurgeOwner(path.dirname(getConfigPath()), [...CONFIG_OWNED_FILES, 'version-cache.json'], CONFIG_OWNED_DIRS);
     }
     addPurgeOwner(getCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
+    // With HM_CACHE_DIR set, caches written before the override still sit in the default directory.
+    addExistingLegacyPurgeOwner(getDefaultCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     addExistingLegacyPurgeOwner(getLegacyConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
     addExistingLegacyPurgeOwner(getLegacyCacheDir(), CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     const purgePlans = Array.from(planByKey.values());

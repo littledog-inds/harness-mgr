@@ -59,10 +59,16 @@ export function getConfigDir() {
 }
 
 /**
- * Cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
+ * Default cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
  */
-export function getCacheDir() {
+export function getDefaultCacheDir() {
   return path.join(resolveAppCacheBase(), APP_DIR_NAME);
+}
+
+/** Effective cache directory: `HM_CACHE_DIR` when set, else the default. */
+export function getCacheDir() {
+  const override = process.env.HM_CACHE_DIR?.trim();
+  return override ? path.resolve(override) : getDefaultCacheDir();
 }
 
 /**
@@ -879,7 +885,8 @@ export function migrateLegacyAppDirs(opts = {}) {
     const legacyCfg = getLegacyConfigDir();
     const targetCfg = getConfigDir();
     const legacyCache = getLegacyCacheDir();
-    const targetCache = getCacheDir();
+    const targetCache = getDefaultCacheDir();
+    const hasExplicitCacheDir = Boolean(respectEnv && process.env.HM_CACHE_DIR?.trim());
 
     const pairMap = new Map();
     const addPair = (legacyDir, targetDir, files, dirs, scopeTag) => {
@@ -898,7 +905,9 @@ export function migrateLegacyAppDirs(opts = {}) {
     }
     // Always migrate cache-only entries (even on Windows when HM_CONFIG_DIR overrides config)
     // while leaving config.json, themes/, and backups/ untouched when HM_CONFIG_DIR is set.
-    addPair(legacyCache, targetCache, OWNED_CACHE_FILES, OWNED_CACHE_DIRS, 'cache');
+    if (!hasExplicitCacheDir) {
+      addPair(legacyCache, targetCache, OWNED_CACHE_FILES, OWNED_CACHE_DIRS, 'cache');
+    }
 
     if (pairMap.size === 0) return summary;
 

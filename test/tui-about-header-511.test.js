@@ -1,6 +1,7 @@
 // #511: About modal WSL status and HM_CACHE_DIR display; narrow header sheds chips before clipping REMOTE.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { renderFrame } from '../src/tui/render.js';
@@ -8,7 +9,10 @@ import { createInitialTuiState } from '../src/tui/state.js';
 import { createTuiActions } from '../src/tui/actions.js';
 import { buildAboutInfo, describeWslStatus } from '../src/tui/about.js';
 import { getIconMode, setIconMode, setColorEnabled, isColorEnabled, stripAnsi, visibleLength } from '../src/ansi.js';
-import { IS_WIN, IS_WSL } from '../src/platform.js';
+import { IS_WIN, IS_WSL, getCacheDir, getDefaultCacheDir, migrateLegacyAppDirs } from '../src/platform.js';
+import { getVersionCachePath } from '../src/versions.js';
+import { getRegistryCacheFilePath } from '../src/registry.js';
+import { rmTemp } from './helpers/rm-temp.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../src/config.js';
 
 const prevIcons = getIconMode();
@@ -113,4 +117,48 @@ test('#511: summary chips shed before updates/REMOTE, and stay when there is roo
   assert.ok(ids.includes('updates') && ids.includes('remote'), narrow.text);
   const wide = header(headerState({ enabled: true }), 110).hitMap.topChips.map((c) => c.id);
   for (const id of ['installed', 'updates', 'doctor', 'remote']) assert.ok(wide.includes(id), id);
+});
+
+function withEnv(env, fn) {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  const apply = (vals) => {
+    for (const [k, v] of Object.entries(vals)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+  apply(env);
+  try {
+    return fn();
+  } finally {
+    apply(saved);
+  }
+}
+
+test('#511: HM_CACHE_DIR moves every cache, so the About row names the folder in use', () => {
+  const override = path.join(os.tmpdir(), 'hm-511-cache', 'harness-mgr');
+  withEnv({ HM_CACHE_DIR: override, HM_CONFIG_DIR: path.join(os.tmpdir(), 'hm-511-config') }, () => {
+    assert.equal(getCacheDir(), override);
+    assert.notEqual(getDefaultCacheDir(), override);
+    assert.equal(path.dirname(getVersionCachePath()), override);
+    assert.ok(getRegistryCacheFilePath('https://example.test/r.json').startsWith(override + path.sep));
+  });
+  withEnv({ HM_CACHE_DIR: undefined }, () => assert.equal(getCacheDir(), getDefaultCacheDir()));
+});
+
+test('#511: legacy cache files are not migrated into an HM_CACHE_DIR override', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-511-migrate-'));
+  try {
+    const base = path.join(root, 'base');
+    const override = path.join(root, 'override', 'harness-mgr');
+    const legacy = path.join(base, 'harness-manager', 'wsl-cache.json');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(legacy, '{}');
+    const env = { LOCALAPPDATA: base, XDG_CACHE_HOME: base, XDG_CONFIG_HOME: path.join(root, 'cfg'), HM_CONFIG_DIR: path.join(root, 'hm-config'), HM_CACHE_DIR: override };
+    withEnv(env, () => migrateLegacyAppDirs({ force: true }));
+    assert.ok(fs.existsSync(legacy));
+    assert.ok(!fs.existsSync(path.join(override, 'wsl-cache.json')));
+  } finally {
+    rmTemp(root);
+  }
 });

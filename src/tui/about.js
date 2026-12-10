@@ -52,10 +52,6 @@ function resolveConfigDir() {
   return path.resolve(process.env.HM_CONFIG_DIR?.trim() || getConfigDir());
 }
 
-function resolveCacheDir() {
-  return path.resolve(process.env.HM_CACHE_DIR?.trim() || getCacheDir());
-}
-
 /**
  * About `WSL` row. On a Windows host it reports the same distro list as the header chip;
  * running inside a distro is labeled as such.
@@ -95,7 +91,7 @@ export function buildAboutInfo({
   appVersion = getAppVersion(),
   installDir = getRepoRoot(),
   configDir = resolveConfigDir(),
-  cacheDir = resolveCacheDir(),
+  cacheDir = getCacheDir(),
   backupDir = resolveBackupDir(),
   installMode = null,
   iconMode = getIconMode(),

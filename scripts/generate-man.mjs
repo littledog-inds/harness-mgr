@@ -80,6 +80,10 @@ const ENVIRONMENT_SPECS = Object.freeze([
       'Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
   },
   {
+    name: 'HM_CACHE_DIR',
+    description: 'Override the directory used for hm caches and remote session files (defaults to harness-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',
+  },
+  {
     name: 'HM_BACKUP_DIR',
     description: 'Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).',
   },
