@@ -2797,10 +2797,10 @@ test('#506: when state is unreadable with Help open, no further keys are probed 
     },
   });
   const saved = process.env.HM_TEST_HELP_TOKEN;
-  const outDir = path.join(tmpBase, 'out');
-  fs.mkdirSync(outDir, { mode: 0o700 });
-  fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
   try {
+    const outDir = path.join(tmpBase, 'out');
+    fs.mkdirSync(outDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
     process.env.HM_TEST_HELP_TOKEN = mock.token;
     const res = await runSmokeSuite({
       mode: 'url',
@@ -2861,3 +2861,30 @@ for (const [title, hooks] of [
     }
   });
 }
+
+test('#506: a target that never becomes idle replaces an earlier gallery', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-busy-'));
+  const mock = await startMockRemoteServer({ alwaysBusy: true });
+  const saved = process.env.HM_TEST_IDLE_TOKEN;
+  try {
+    const outDir = path.join(tmpBase, 'out');
+    fs.mkdirSync(outDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
+    process.env.HM_TEST_IDLE_TOKEN = mock.token;
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_IDLE_TOKEN',
+      outDir,
+      visualReport: true,
+      maxIdlePolls: 1,
+    });
+    assert.match(res.bundle.checks.find((c) => c.name === 'visual-report')?.detail || '', /could not confirm idle state/);
+    assert.match(fs.readFileSync(path.join(outDir, 'index.html'), 'utf8'), /Gallery unavailable/);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_IDLE_TOKEN;
+    else process.env.HM_TEST_IDLE_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});

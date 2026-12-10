@@ -2852,13 +2852,14 @@ export async function runSmokeSuite(opts) {
     }
 
     // Never leave an earlier run's gallery beside this run's bundle.
-    if (opts.visualReport && screenStateUnknown) {
+    if (opts.visualReport && (!idleOk || screenStateUnknown)) {
+      const why = idleOk ? 'Help was not confirmed closed' : 'could not confirm idle state';
       writeFilePrivate(
         path.join(outDir, 'index.html'),
-        '<!doctype html>\n<meta charset="utf-8">\n<title>hm visual report</title>\n<p>Gallery unavailable: Help was not confirmed closed.</p>\n',
+        `<!doctype html>\n<meta charset="utf-8">\n<title>hm visual report</title>\n<p>Gallery unavailable: ${why}.</p>\n`,
         outDir
       );
-      recordCheck(checks, 'visual-report', false, 'skipped: Help not confirmed closed');
+      recordCheck(checks, 'visual-report', false, `skipped: ${why}`);
     }
 
     // 6. remote diagnostics & remote bug-report preview
