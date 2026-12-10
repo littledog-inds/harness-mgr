@@ -48,6 +48,11 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run typecheck
 
+      - name: Verify API declarations and docs/api.md
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run api:check
+
       - name: Verify JSDoc trust index
         run: npm run trust:check
 
