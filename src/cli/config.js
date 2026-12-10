@@ -1503,6 +1503,7 @@ export async function cmdConfig(ctx) {
             unlinkedSymlinks: [],
             missing: [],
             errors: [{ path: canonicalCfgDir, error: lockMsg }],
+            ...(skipped.length ? { skipped } : {}),
           },
         });
       }
