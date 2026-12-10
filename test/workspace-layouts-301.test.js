@@ -479,3 +479,53 @@ test('#301 --quiet prints nothing after a successful up', async (t) => {
 test('#301 shell completion offers the list and up actions', () => {
   assert.deepEqual(findCommandSpec('workspace').subactions, ['list', 'up']);
 });
+
+/** Run `up` with a launcher that cancels while opening pane number `abortAt`. */
+async function cancelDuring(t, abortAt, lastResult) {
+  const repo = makeRepo(t, REPO_CONFIG);
+  const controller = new AbortController();
+  const errors = [];
+  let opened = 0;
+  const launchInMux = async (cmd, args, opts) => {
+    if (opts.dryRun) return { ok: true, steps: [[cmd, ...args]] };
+    opened += 1;
+    if (opened < abortAt) return { ok: true, steps: [], paneId: `%${opened}` };
+    controller.abort();
+    return lastResult;
+  };
+  const ctx = { positional: ['up'], flags: new Set(['--yes']), signal: controller.signal, cliCwd: null };
+  await assert.rejects(
+    cmdWorkspace(ctx, {
+      cwd: repo,
+      launchInMux,
+      detectActiveMux: async () => ({ active: true, inSessionEnv: true, backend: 'herdr' }),
+      preflightHarnessBinary: async (e) => ({ ok: true, launchCmd: `/opt/bin/${e.id}`, launchPrefixArgs: [] }),
+      writeStdout: () => {},
+      writeStderr: (s) => errors.push(s),
+    }),
+    { name: 'AbortError' }
+  );
+  return errors.join('');
+}
+
+test('#301 a cancel during the last pane is still a cancel', async (t) => {
+  const notice = await cancelDuring(t, 3, { ok: true, steps: [], paneId: '%3' });
+  assert.match(notice, /already open: main, bottom, right/);
+});
+
+test('#301 the cancel notice keeps a failed pane cleanup', async (t) => {
+  const notice = await cancelDuring(t, 3, { ok: false, steps: [], error: 'aborted (cleanup `herdr pane close w1:p3` also failed)' });
+  assert.match(notice, /already open: main, bottom/);
+  assert.match(notice, /herdr pane close w1:p3/);
+});
+
+test('#301 a cancel during the first pane still reports a failed cleanup', async (t) => {
+  const notice = await cancelDuring(t, 1, { ok: false, steps: [], error: 'aborted (cleanup `herdr tab close w1:t2` also failed)' });
+  assert.match(notice, /herdr tab close w1:t2/);
+});
+
+test('#301 the cancel notice redacts secrets in the adapter error', async (t) => {
+  const notice = await cancelDuring(t, 3, { ok: false, steps: [], error: 'cleanup failed: token=sk-ant-REDACTME1234567890abcdef' });
+  assert.match(notice, /cleanup failed/);
+  assert.doesNotMatch(notice, /REDACTME/);
+});

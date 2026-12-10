@@ -63,7 +63,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
 | `killWindowsProcessTree` | [src/cli/shared.js#L2764](../src/cli/shared.js#L2764) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
 | `writePagedOutput` | [src/cli/shared.js#L2803](../src/cli/shared.js#L2803) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
-| `cmdWorkspace` | [src/cli/workspace.js#L157](../src/cli/workspace.js#L157) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
+| `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L794](../src/desktop.js#L794) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1394](../src/desktop.js#L1394) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
 | `parseInfoPlist` | [src/desktop.js#L2128](../src/desktop.js#L2128) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |

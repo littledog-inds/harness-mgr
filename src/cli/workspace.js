@@ -31,6 +31,7 @@ import {
   findCommandSpec,
   isDryRun,
   promptConfirm,
+  sanitizeCliErrorText,
   throwIfAborted,
 } from './shared.js';
 
@@ -142,7 +143,7 @@ function openPane(pane, anchorPane, launchFn, opts) {
 }
 
 function adapterRejection(err) {
-  return new CliError(`The multiplexer adapter refused this layout: ${cleanSingleLine(err?.message || String(err))}`, {
+  return new CliError(`The multiplexer adapter refused this layout: ${sanitizeCliErrorText(err?.message || String(err))}`, {
     exitCode: 1,
     code: 'LAUNCH_FAILED',
   });
@@ -291,10 +292,13 @@ export async function cmdWorkspace(ctx, deps = null) {
 
   const opened = [];
   let mainPaneId = null;
-  const stopIfCancelled = () => {
-    if (signal?.aborted && opened.length) {
+  const stopIfCancelled = (adapterError = null) => {
+    if (signal?.aborted && (opened.length || adapterError)) {
       const writeErr = d.writeStderr || ((s) => process.stderr.write(s));
-      writeErr(`Cancelled. Panes already open: ${opened.join(', ')} (close them in ${backend}).\n`);
+      const open = opened.length ? ` Panes already open: ${opened.join(', ')} (close them in ${backend}).` : '';
+      // The adapter error names any pane that its own cleanup could not close
+      const detail = adapterError ? ` Last adapter error: ${sanitizeCliErrorText(adapterError)}` : '';
+      writeErr(`Cancelled.${open}${detail}\n`);
     }
     throwIfAborted(signal);
   };
@@ -316,15 +320,17 @@ export async function cmdWorkspace(ctx, deps = null) {
       }
     }
     if (error) {
-      stopIfCancelled();
+      stopIfCancelled(error);
       throw new CliError(
-        `Could not open the ${pane.position} pane: ${cleanSingleLine(error)}${opened.length ? ` (already open: ${opened.join(', ')})` : ''}`,
+        `Could not open the ${pane.position} pane: ${sanitizeCliErrorText(error)}${opened.length ? ` (already open: ${opened.join(', ')})` : ''}`,
         { exitCode: 1, code: 'LAUNCH_FAILED', hint: `Check that ${backend} is running, then close any extra panes and retry.` }
       );
     }
     opened.push(pane.position);
     planned[opened.length - 1] = { ...pane, steps: result.steps, paneId: result.paneId || null };
   }
+
+  stopIfCancelled();
 
   const payload = { ok: true, dryRun: false, ...base, panes: planned };
   if (!isJson && (flags.has('-q') || flags.has('--quiet'))) return payload;
