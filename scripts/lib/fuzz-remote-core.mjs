@@ -1,7 +1,8 @@
 // Pure parts of the seeded TUI chaos fuzzer (#444): action generation, per-frame invariants,
 // delta-debugging shrink, and replay-tape building.
 
-import { stripAnsi } from '../../src/ansi.js';
+import { stripAnsi, visibleLength } from '../../src/ansi.js';
+import { redactSecretsText } from '../../src/redaction.js';
 import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
 import { HOME_PATH_RE } from '../../src/remote/ansi-render.js';
 import { MAX_TAPE_EVENTS, TAPE_SCHEMA_VERSION } from '../../src/remote/recorder.js';
@@ -156,19 +157,32 @@ export function buildFuzzTape({ seed, actions, violation, inputs, recorded = nul
   };
 }
 
-/** Strip canaries and home paths; drops colour if one is split across escape sequences. */
+const SGR_RE = /\x1b\[[0-9;:]*m/g;
+// C0 and C1 controls other than the newline that separates rows.
+const CONTROL_RE = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
+const WITHHELD = '[snapshot withheld: unexpected terminal controls make it unsafe to redact]';
+
+/** A path as a regex source; a Windows one matches in any case and with either separator. */
+function pathPattern(value) {
+  const literal = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!/^[A-Za-z]:/.test(value)) return { source: literal, flags: 'g' };
+  return { source: literal.replace(/\\\\|\//g, '[\\\\/]'), flags: 'gi' };
+}
+
+/**
+ * Make a frame or error text safe to save. A control other than colour can split a secret in more
+ * ways than redaction can undo, so such text is withheld entirely. Colour survives unless something
+ * had to be redacted, because a colour code could split a secret too.
+ */
 export function redactSnapshot(text, forbidden = []) {
-  const secrets = forbidden.filter((s) => s && s.length > 1);
-  const patterns = secrets.map((s) => {
-    const literal = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // A Windows path matches in any case and with either separator.
-    return /^[A-Za-z]:/.test(s) ? new RegExp(literal.replace(/\\\\|\//g, '[\\\\/]'), 'gi') : new RegExp(literal, 'g');
-  });
-  const scrub = (value) => patterns.reduce((out, re) => out.replace(re, '[REDACTED]'), value).replace(HOME_PATH_RE, '~');
-  const out = scrub(String(text ?? ''));
-  const plain = stripAnsi(out);
-  const scrubbed = scrub(plain);
-  return scrubbed === plain ? out : scrubbed;
+  const value = String(text ?? '').replace(/\r\n/g, '\n').replace(/\t/g, ' ');
+  const plain = value.replace(SGR_RE, '');
+  if (CONTROL_RE.test(plain)) return WITHHELD;
+  const patterns = forbidden.filter((s) => s && s.length > 1).map(pathPattern);
+  const scrubbed = redactSecretsText(
+    patterns.reduce((out, { source, flags }) => out.replace(new RegExp(source, flags), '[REDACTED]'), plain).replace(HOME_PATH_RE, '~')
+  );
+  return scrubbed === plain ? value : scrubbed;
 }
 
 /**
@@ -195,17 +209,24 @@ export function findLeaks(plain, { canary, realHome, sandboxRoot }) {
   return leaks;
 }
 
-/** Blank out the sandbox's own paths, whole or cut off with `…`, keeping every column in place. */
-function maskSandbox(plain, sandboxRoot) {
+/**
+ * Blank out the sandbox root, whole or cut off with `…`, keeping every column. With `subpaths`, the
+ * paths under it go too.
+ */
+function maskSandbox(plain, sandboxRoot, { subpaths = false } = {}) {
   if (!sandboxRoot) return plain;
-  const blank = (s) => '.'.repeat(s.length);
-  let out = plain.replaceAll(sandboxRoot, blank);
-  for (let n = sandboxRoot.length - 1; n >= 6; n--) out = out.replaceAll(`${sandboxRoot.slice(0, n)}…`, (s) => `${blank(s.slice(1))}…`);
+  const blank = (s) => '.'.repeat(visibleLength(s));
+  const { source, flags } = pathPattern(sandboxRoot);
+  // The root must end at a boundary; a path stops at whitespace, a border, or list punctuation.
+  const end = `\\s…│┃║|:;,"'()\\[\\]{}<>`;
+  const tail = subpaths ? `(?:[\\\\/][^${end}]*)?` : '';
+  let out = plain.replace(new RegExp(`${source}(?=$|[\\\\/${end}])${tail}`, `${flags}m`), blank);
+  for (let n = sandboxRoot.length - 1; n >= 6; n--) {
+    const cutOff = pathPattern(sandboxRoot.slice(0, n));
+    out = out.replace(new RegExp(`${cutOff.source}(?=…)`, cutOff.flags), blank);
+  }
   return out;
 }
-
-// C0 and C1 controls other than the newline that separates rows.
-const CONTROL_RE = /[\x00-\x09\x0b-\x1f\x7f-\x9f]/;
 
 /**
  * Check one paint exactly as the TUI drew it: nothing but colour codes may reach the terminal, and
@@ -215,6 +236,18 @@ export function checkPaint(frame, { cols, rows, ...secrets }) {
   const withoutColor = String(frame).replace(/\x1b\[[0-9;:]*m/g, '');
   const plain = stripAnsi(withoutColor);
   const control = CONTROL_RE.test(withoutColor) ? [{ id: 'ansi-leak', detail: 'terminal control other than colour drawn by the TUI' }] : [];
-  const violations = checkFrame({ text: maskSandbox(plain, secrets.sandboxRoot), cols, rows });
+  // Borders and escape residue are judged on the real text. A home-like path under the sandbox is
+  // fine, and so is whatever the sandbox root is called, but a file name under it is still checked.
+  const audit = (value) => checkFrame({ text: value, cols, rows });
+  const real = audit(plain);
+  const exempted = (id, options) => {
+    const masked = maskSandbox(plain, secrets.sandboxRoot, options);
+    return (masked === plain ? real : audit(masked)).filter((v) => v.id === id);
+  };
+  const violations = [
+    ...exempted('path-leak', { subpaths: true }),
+    ...exempted('js-artifact'),
+    ...real.filter((v) => v.id !== 'path-leak' && v.id !== 'js-artifact'),
+  ];
   return [...findLeaks(plain, secrets), ...control, ...violations.filter((v) => !control.length || v.id !== 'ansi-leak')];
 }

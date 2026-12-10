@@ -11,7 +11,6 @@ import path from 'node:path';
 import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
 import { groupMcpServers } from '../../src/ecosystem.js';
 import { DEFAULT_CONFIG } from '../../src/config.js';
-import { redactSecretsText } from '../../src/redaction.js';
 import { checkPaint, redactSnapshot } from './fuzz-remote-core.mjs';
 
 const [cols, rows, root] = [Number(process.argv[2]), Number(process.argv[3]), process.argv[4]];
@@ -247,7 +246,7 @@ const onFrame = (frame, width, height) => {
   if (badPaint) return;
   const [violation] = checkPaint(frame, { cols: width, rows: height, ...secrets });
   if (!violation) return;
-  const ansi = redactSecretsText(redactSnapshot(frame, [canary, secrets.realHome]));
+  const ansi = redactSnapshot(frame, [canary, secrets.realHome]);
   badPaint = { violation, frame: { cols: width, rows: height, ansi } };
 };
 await runHeadlessRemoteTui({

@@ -13,7 +13,7 @@ import { renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { callRemote, resolveRemoteTarget, watchRemoteEvents } from '../src/remote/client.js';
 import { encodeKeySpec, parseViewportSize } from '../src/remote/protocol.js';
 import { readBoundedFile } from '../src/cli/remote.js';
-import { computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
+import { MAX_TAPE_BYTES, computeStateHash, parseTape, sha256Short } from '../src/remote/recorder.js';
 import { BASE_SIZE, MOUSE_ACTIONS, buildFuzzTape, checkFrame, generateActions, redactSnapshot, shrinkActions } from './lib/fuzz-remote-core.mjs';
 
 const TARGET = fileURLToPath(new URL('./lib/fuzz-remote-target.mjs', import.meta.url));
@@ -23,14 +23,15 @@ const START_TIMEOUT_MS = 30_000;
 const RPC_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 5000;
 const UNWIND_MAX_ESC = 12;
-const MAX_FUZZ_TAPE_BYTES = 16 * 1024 * 1024;
+// Keeps every repro tape under the size `hm remote replay` accepts.
+const MAX_STEPS = 20_000;
 const CANARY = ['HM', 'FUZZ', 'CANARY', 'SECRET', '5d1c9a'].join('_');
 
 const HELP = `Usage: node scripts/fuzz-remote.mjs [--sandbox] [--seed <N>] [--steps <M>] [options]
 
   --sandbox        Isolated temp home with fixture inventory (the only mode, and the default)
   --seed <N>       Seed for the action sequence (default: ${DEFAULT_SEED})
-  --steps <M>      Number of actions, 1..100000 (default: ${DEFAULT_STEPS})
+  --steps <M>      Number of actions, 1..${MAX_STEPS} (default: ${DEFAULT_STEPS})
   --out <dir>      Where to write the repro tape and snapshots on failure (default: a new temp dir)
   --replay <tape>  Run the actions of a saved repro tape instead of generating them
   --json           Print one JSON report to stdout
@@ -52,7 +53,7 @@ export function parseFuzzArgs(argv) {
       else if (flag === '--replay') opts.replay = path.resolve(value);
       else {
         const n = /^\d{1,10}$/.test(value) ? Number(value) : NaN;
-        const [min, max] = flag === '--seed' ? [0, 0xffffffff] : [1, 100_000];
+        const [min, max] = flag === '--seed' ? [0, 0xffffffff] : [1, MAX_STEPS];
         if (!(n >= min && n <= max)) return { error: `Invalid ${flag} value. Expected an integer ${min}..${max}.` };
         opts[flag.slice(2)] = n;
       }
@@ -318,9 +319,7 @@ function writeArtifacts(outDir, name, seed, actions, run) {
   const save = (target, content) => writeFileAtomic(target, content, { mode: 0o600, tmpPrefix: '.hm-fuzz' });
   const { violation, inputs, recorded, frame } = run;
   const tape = buildFuzzTape({ seed, actions, violation, inputs, recorded, frame });
-  const pretty = JSON.stringify(tape, null, 2);
-  // Very long runs go out compact; 100000 actions then fit well inside the `--replay` limit.
-  save(files.tape, `${Buffer.byteLength(pretty) < MAX_FUZZ_TAPE_BYTES ? pretty : JSON.stringify(tape)}\n`);
+  save(files.tape, `${JSON.stringify(tape, null, 2)}\n`);
   save(files.ansi, `${ansi}\n`);
   save(files.svg, renderAnsiToSvg(ansi));
   return files;
@@ -345,7 +344,9 @@ export async function fuzz({ seed, actions, outDir = null, startSession = startS
   // Saved before shrinking, so a timeout or a sandbox that fails to start cannot lose the failure.
   let best = run;
   let minimal = actions.slice(0, run.step);
-  const original = writeArtifacts(dir, `${seed}`, seed, minimal, run);
+  // Unique per run, so two runs sharing `--out` never overwrite or delete each other's files.
+  const prefix = `${seed}-${Date.now().toString(36)}-${process.pid}`;
+  const original = writeArtifacts(dir, prefix, seed, minimal, run);
   let files = original;
   let trials = 0;
   try {
@@ -353,9 +354,16 @@ export async function fuzz({ seed, actions, outDir = null, startSession = startS
       const trial = await runActions(candidate, { startSession });
       if (trial.violation?.id !== id) return false;
       // Each repro gets its own names, so the reported three files always belong together.
-      const written = writeArtifacts(dir, `${seed}-min${++trials}`, seed, candidate, trial);
-      if (files !== original) for (const old of Object.values(files)) fs.rmSync(old, { force: true });
+      const written = writeArtifacts(dir, `${prefix}-min${++trials}`, seed, candidate, trial);
+      const superseded = files === original ? [] : Object.values(files);
       [files, best, minimal] = [written, trial, candidate];
+      for (const old of superseded) {
+        try {
+          fs.rmSync(old, { force: true });
+        } catch {
+          // A leftover file is harmless.
+        }
+      }
       return true;
     });
   } catch (err) {
@@ -375,10 +383,10 @@ function isValidAction(a) {
 
 /** Read a repro tape. It is untrusted input, and its seed names the artifact files. */
 export function loadReplayTape(file) {
-  const { fuzz: saved } = parseTape(readBoundedFile(file, MAX_FUZZ_TAPE_BYTES));
+  const { fuzz: saved } = parseTape(readBoundedFile(file, MAX_TAPE_BYTES));
   if (!Array.isArray(saved?.actions)) throw new Error('not a fuzzer tape');
   if (!(Number.isInteger(saved.seed) && saved.seed >= 0 && saved.seed <= 0xffffffff)) throw new Error('invalid seed');
-  if (saved.actions.length > 100_000 || !saved.actions.every(isValidAction)) throw new Error('invalid action');
+  if (saved.actions.length > MAX_STEPS || !saved.actions.every(isValidAction)) throw new Error('invalid action');
   return { seed: saved.seed, actions: saved.actions };
 }
 

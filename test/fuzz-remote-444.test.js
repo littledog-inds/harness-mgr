@@ -152,7 +152,10 @@ test('checkPaint: only colour codes may reach the terminal', () => {
   assert.deepEqual(found(['', 'home', 'other', 'private'].join('/')), ['path-leak']);
   const sandboxRoot = ['', 'x', 'Users', 'someone', 'hm-fuzz-1'].join('/');
   const inSandbox = (text) => checkPaint(text, { cols: 60, rows: 18, sandboxRoot, realHome: '' });
-  assert.deepEqual(inSandbox(`${sandboxRoot}/config ${sandboxRoot.slice(0, 18)}…`), []);
+  assert.deepEqual(inSandbox(`${sandboxRoot}/home/.codex ${sandboxRoot.slice(0, 18)}…`), []);
+  assert.deepEqual(inSandbox(`${sandboxRoot}/a ${['', 'home', 'other', 'x'].join('/')}`).map((v) => v.id), ['path-leak']);
+  const wide = checkPaint('/tmp/日本/x', { cols: 10, rows: 18, sandboxRoot: '/tmp/日本', realHome: '' });
+  assert.deepEqual(wide.map((v) => v.id), ['line-overflow']);
   assert.deepEqual(found('API_KEY=CANARY'), ['secret-leak']);
   assert.deepEqual(found('x'.repeat(61)), ['line-overflow']);
 });
@@ -187,7 +190,7 @@ test('loadReplayTape: rejects an oversized file', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-fuzz-test-'));
   t.after(() => rmTemp(dir));
   const file = path.join(dir, 'big.json');
-  fs.writeFileSync(file, ' '.repeat(17 * 1024 * 1024));
+  fs.writeFileSync(file, ' '.repeat(5 * 1024 * 1024));
   assert.throws(() => loadReplayTape(file), /size limit/);
 });
 
@@ -211,6 +214,8 @@ test('redactSnapshot: removes forbidden strings and home paths', () => {
   assert.ok(!out.includes(secret) && !out.includes('someone'));
   assert.equal(redactSnapshot('cd /ro\x1b[1mot/x', ['/root']), 'cd [REDACTED]/x');
   assert.ok(!redactSnapshot('/ho\x1b[1mme/someone/x').includes('someone'));
+  assert.equal(redactSnapshot(`a ${secret.slice(0, 4)}\x1b[38:5:1m${secret.slice(4)}`, [secret]), 'a [REDACTED]');
+  assert.equal(redactSnapshot('\x1b[31mred\x1b[0m'), '\x1b[31mred\x1b[0m');
   assert.equal(redactSnapshot('c:/data/alice/x', ['C:\\Data\\Alice']), '[REDACTED]/x');
 });
 
@@ -222,7 +227,7 @@ test('parseFuzzArgs: defaults, values and rejections', () => {
     (({ seed, steps }) => ({ seed, steps }))(parseFuzzArgs(['--sandbox', '--seed', '5', '--steps=20'])),
     { seed: 5, steps: 20 }
   );
-  for (const bad of [['--steps', '0'], ['--seed', 'x'], ['--live'], ['--out']]) assert.ok(parseFuzzArgs(bad).error, bad.join(' '));
+  for (const bad of [['--steps', '20001'], ['--steps', '0'], ['--seed', 'x'], ['--live'], ['--out']]) assert.ok(parseFuzzArgs(bad).error, bad.join(' '));
 });
 
 /** A fake session whose screen breaks once `x` was pressed after a resize. */
@@ -405,4 +410,48 @@ test('geometry: an overlay corner does not close a panel that continues below it
 
 test('geometry: an overlay covering the whole panel bottom is not a tear', () => {
   assert.deepEqual(ids({ text: overlaid([' footer']) }), []);
+});
+
+test('geometry: a visible bottom-right corner closes the panel above a footer separator', () => {
+  const frame = ['╭──────╮ ╭────────╮', '│      │ │        │', '│    ╭───────╮    │', '│    │ toast │    │', '╰────╰───────╯────╯', '                  │'].join('\n');
+  assert.deepEqual(ids({ text: frame }), []);
+});
+
+test('redactSnapshot: a credential split from its keyword by a control character is removed', () => {
+  const token = ['dummy', 'value', '0123456789'].join('');
+  for (const gap of ['\t', '\x07', '\x9b']) assert.ok(!redactSnapshot(`Bearer${gap}${token}`).includes(token), JSON.stringify(gap));
+});
+
+test('checkPaint: the sandbox mask stops at path boundaries and keeps columns', () => {
+  const found = (text, sandboxRoot) => checkPaint(text, { cols: 80, rows: 18, sandboxRoot, realHome: '' });
+  const other = ['', 'home', 'other', 'x'].join('/');
+  assert.deepEqual(found(`/tmp/fuzz/bin:${other}`, '/tmp/fuzz').map((v) => v.id), ['path-leak']);
+  assert.deepEqual(found(`/tmp/fuzz-old${other}`, '/tmp/fuzz').map((v) => v.id), ['path-leak']);
+  assert.deepEqual(found('/tmp/undefined/hm-fuzz-1/config', '/tmp/undefined/hm-fuzz-1'), []);
+  assert.match(found(`/tmp/hm-fuzz-a/config ${other}`, '/tmp/hm-fuzz-a')[0].detail, /col 23/);
+});
+
+test('geometry: an ASCII divider is not mistaken for a panel bottom under an overlay', () => {
+  const frame = ['    +------+', '    |      |', '+--------+ |', '|        | |', '+--------+-+', '           |', '             ', '    +------+'].join('\n');
+  assert.ok(ids({ text: frame }).includes('torn-border'));
+});
+
+test('redactSnapshot: text with unexpected controls is withheld entirely', () => {
+  const token = ['synthetic', '0123456789'].join('');
+  for (const gap of ['\x1b[2J', '\x1b]0;t\x07', '\x9b2J', '\x1bM', '\x07']) {
+    for (const text of [`Bearer ${gap}${token}`, `Bea${gap}rer ${token}`]) {
+      assert.match(redactSnapshot(text), /withheld/, JSON.stringify(text));
+    }
+  }
+});
+
+test('checkPaint: quotes and commas end a sandbox path; borders and escapes are checked unmasked', () => {
+  const found = (text, sandboxRoot) => checkPaint(text, { cols: 80, rows: 18, sandboxRoot, realHome: '' }).map((v) => v.id);
+  const other = ['', 'home', 'other', 'x'].join('/');
+  assert.deepEqual(found(`["/tmp/fuzz/bin","${other}"]`, '/tmp/fuzz'), ['path-leak']);
+  const root = ['', 'x', 'Users', 'someone', 'hm-fuzz-1'].join('/');
+  assert.deepEqual(found(`${root}, next`, root), []);
+  assert.deepEqual(found(['╔═════════════╗', '║/tmp/fuzz/bin║', '╚═════════════╝'].join('\n'), '/tmp/fuzz'), []);
+  assert.deepEqual(found('/tmp/fuzz/bin[0m', '/tmp/fuzz'), ['ansi-leak']);
+  assert.deepEqual(found('/tmp/fuzz/bin/undefined', '/tmp/fuzz'), ['js-artifact']);
 });
