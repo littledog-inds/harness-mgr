@@ -351,6 +351,16 @@ function clipLine(str, maxWidth, isAscii) {
   return clipped.replaceAll('…', '.');
 }
 
+/**
+ * Return the first variant that fits `maxWidth` unclipped, or the last (shortest) variant clipped (#437).
+ */
+function fitVariant(variants, maxWidth, isAscii) {
+  for (const variant of variants) {
+    if (visibleLength(variant) <= maxWidth) return variant;
+  }
+  return clipLine(variants[variants.length - 1], maxWidth, isAscii);
+}
+
 function ruleLine(innerW) {
   return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
@@ -442,14 +452,32 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
   const udHint = g.arrowsUD;
   const sep = ` ${g.sep} `;
 
+  // Short viewports (60x18 leaves 11 inner rows; smaller bodies leave fewer) shed chrome before
+  // content: both rules go first, then the intro line, so the action/hint footer always renders (#437).
+  const setupRowCount = showSetup ? 3 : 0;
+  const showRules = maxInnerH >= setupRowCount + (showSetup ? 6 : 4);
+  const showIntro = showSetup && maxInnerH >= setupRowCount + 4;
+
   const content = [];
 
   if (showSetup) {
-    const intro =
-      mode === 'first-run'
-        ? 'Quick setup (live preview - change anytime in [P] Prefs):'
-        : 'Quick setup & release notes (Enter saves changes, Esc closes):';
-    content.push(clipLine(` ${theme.subtle(intro)}`, innerW, isAscii));
+    if (showIntro) {
+      const introVariants =
+        mode === 'first-run'
+          ? [
+              'Quick setup (live preview - change anytime in [P] Prefs):',
+              'Quick setup (live preview; change later in [P] Prefs):',
+              'Quick setup (change later in [P] Prefs):',
+              'Quick setup:',
+            ]
+          : [
+              'Quick setup & release notes (Enter saves changes, Esc closes):',
+              'Quick setup & release notes (Enter saves, Esc closes):',
+              'Quick setup & release notes:',
+              'Quick setup:',
+            ];
+      content.push(fitVariant(introVariants.map((t) => ` ${theme.subtle(t)}`), innerW, isAscii));
+    }
 
     const setupRows = [
       {
@@ -482,12 +510,12 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
       content.push(isSel ? paintSelectedRow(clipped, innerW) : clipped);
     }
 
-    content.push(ruleLine(innerW));
+    if (showRules) content.push(ruleLine(innerW));
   }
 
   // Reserve footer lines so What's New list fills remaining height cleanly
   const showMuteTip = mode === 'whats-new' && maxInnerH >= 10;
-  const footerLinesCount = 2 + (showMuteTip ? 1 : 0); // rule + [mute tip] + action bar
+  const footerLinesCount = 1 + (showRules ? 1 : 0) + (showMuteTip ? 1 : 0); // rule + [mute tip] + action bar
   const highlightsHeaderLines = 1;
   const availableForNotes = Math.max(1, maxInnerH - content.length - highlightsHeaderLines - footerLinesCount);
 
@@ -510,75 +538,76 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     content.push(clipLine(noteLine, innerW, isAscii));
   }
 
-  content.push(ruleLine(innerW));
+  if (showRules) content.push(ruleLine(innerW));
 
   if (showMuteTip) {
     content.push(
-      clipLine(
-        ` ${theme.muted("Tip: mute upgrade cards anytime in [P] Prefs -> Show What's New")}`,
+      fitVariant(
+        [
+          "Tip: mute upgrade cards anytime in [P] Prefs -> Show What's New",
+          "Tip: mute these cards in [P] Prefs -> Show What's New",
+          "Tip: mute in [P] Prefs -> Show What's New",
+        ].map((t) => ` ${theme.muted(t)}`),
         innerW,
         isAscii
       )
     );
   }
 
-  let footerCandidates;
-  if (mode === 'first-run') {
-    footerCandidates = [
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Get Started'))}  ` +
-        `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Skip')}  ` +
-        `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Prefs')}`,
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Start'))}  ` +
-        `${theme.keyCap(lrHint)} ${theme.subtle('edit')}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('Skip')}`,
-    ];
-  } else if (mode === 'whats-new') {
-    footerCandidates = [
-      ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${c.bold(theme.ok('Continue'))}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Open Preferences')}  ` +
-        `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`,
-      ` ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${c.bold(theme.ok('Continue'))}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
-        `${theme.keyCap(udHint)} ${theme.subtle('scroll')}`,
+  // Each footer lists a full, a compact, and a minimal variant; the first that fits unclipped wins (#437).
+  const kEnter = theme.keyCap('Enter');
+  const kEsc = theme.keyCap('Esc');
+  const kQ = theme.keyCap('q');
+  const kP = theme.keyCap('P');
+  let footerVariants;
+  if (mode === 'whats-new') {
+    const kUd = theme.keyCap(udHint);
+    footerVariants = [
+      ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Open Preferences')}  ${kUd} ${theme.subtle('scroll')}`,
+      ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
+      ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
+      ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}`,
     ];
   } else {
-    footerCandidates = [
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
-        `${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('Close')}  ` +
-        `${theme.keyCap(lrHint)} ${theme.subtle('change')}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Prefs')}`,
-      ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Save'))}  ` +
-        `${theme.keyCap(lrHint)} ${theme.subtle('edit')}  ` +
-        `${theme.keyCap('P')} ${theme.subtle('Prefs')}  ` +
-        `${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
+    const kLr = theme.keyCap(lrHint);
+    const primary = mode === 'first-run' ? 'Get Started' : 'Save';
+    const primaryShort = mode === 'first-run' ? 'Start' : 'Save';
+    const secondary = mode === 'first-run' ? 'Skip' : 'Close';
+    footerVariants = [
+      ` ${kEnter} ${c.bold(theme.ok(primary))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}`,
     ];
   }
-  const footerText =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(clipLine(footerText, innerW, isAscii));
+  const footerLine = fitVariant(footerVariants, innerW, isAscii);
+  // The footer is the last row to go: when the body is too short, notes rows drop first.
+  if (content.length >= maxInnerH) content.length = Math.max(0, maxInnerH - 1);
+  content.push(footerLine);
 
   const clippedContent = content.slice(0, maxInnerH);
   let titleText;
-  let rightTitleText;
+  let rightTitleVariants;
   if (mode === 'first-run') {
     titleText = `Welcome to Harness Manager v${version}`;
-    rightTitleText = 'First-Run Setup';
+    rightTitleVariants = ['First-Run Setup', 'First Run', 'Setup'];
   } else if (mode === 'whats-new') {
     titleText = `What's New in Harness Manager v${version}`;
-    rightTitleText = wm?.whatsNew?.date ? `v${version}${sep}${wm.whatsNew.date}` : `v${version}`;
+    rightTitleVariants = [
+      wm?.whatsNew?.date ? `v${version}${sep}${wm.whatsNew.date}` : `v${version}`,
+      ...(wm?.whatsNew?.date ? [sanitizeText(wm.whatsNew.date)] : []),
+    ];
   } else {
     titleText = `Welcome & What's New${sep}v${version}`;
-    rightTitleText = 'Quick Setup';
+    rightTitleVariants = ['Quick Setup', 'Setup'];
   }
 
   // Keep title labels bounded so renderBox does not inject non-ASCII ellipsis in ascii mode
   const maxTitleW = Math.max(12, innerW - 4);
   const safeTitle = clipLine(titleText, maxTitleW, isAscii);
   const remainingForRight = innerW - visibleLength(safeTitle) - 8;
-  const safeRight = remainingForRight >= 6 ? clipLine(rightTitleText, remainingForRight, isAscii) : '';
+  // A right title that does not fit whole is dropped, never ellipsized (#437).
+  const safeRight = rightTitleVariants.find((t) => visibleLength(t) <= remainingForRight) || '';
 
   return renderBox({
     title: c.bold(theme.accent(safeTitle)),
