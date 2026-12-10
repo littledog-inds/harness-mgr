@@ -305,6 +305,7 @@ export function createDoctorFixActions(ctx) {
       selected: isDestructive ? 1 : 0, // Safe Cancel default for all file-deleting or Tier 2 mutations
       lines,
       onConfirm: async () => {
+        if (services.authorizeMutation?.('apply a Doctor fix') === false) return;
         invalidateInventory({ buckets: ['ecosystem'] }); // a doctor fix can rewrite MCP and config files
         if (isStreamingCmd) {
           await runInModal(`Fixing ${item.title || item.kind}`, async (onLine, signal) => {
@@ -374,6 +375,7 @@ export function createDoctorFixActions(ctx) {
         ...(bundle.tier1.length > 12 ? [theme.muted(`... and ${bundle.tier1.length - 12} more`)] : []),
       ],
       onConfirm: async () => {
+        if (services.authorizeMutation?.('apply Doctor fixes') === false) return;
         invalidateInventory({ buckets: ['ecosystem'] }); // safe-auto fixes can rewrite MCP and config files
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
           let allOk = true;

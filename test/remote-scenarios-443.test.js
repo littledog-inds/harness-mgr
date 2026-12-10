@@ -205,12 +205,12 @@ async function until(fn, label, timeoutMs = 20_000) {
 }
 
 // Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
-async function runScenario(t, scenario, check) {
+async function runScenario(t, scenario, check, extraArgs = []) {
   const cacheDir = tempDir(t);
   const tmp = tempDir(t);
   // The caller's own Node.js deprecation notice (#502) is not a session error.
   const env = { ...process.env, HM_NO_DEPRECATION: '1', HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full'], {
+  const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full', ...extraArgs], {
     env,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -380,6 +380,23 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60
   }, 'sandbox session exit');
 });
 
+// The wrapper can die while the TUI is still starting, which is a bare `process.exit()`: the
+// terminal safety hooks then tear the session down (and log it) from their own `exit` listener.
+test('#443: an exit during TUI startup leaves no sandbox root behind', { timeout: 60_000 }, (t) => {
+  const sandbox = makeSandbox(t, null);
+  const moduleUrl = new URL('../src/remote/sandbox.js', import.meta.url).href;
+  const script = `const { runSandboxForeground } = await import(${JSON.stringify(moduleUrl)});
+    await runSandboxForeground({ onFrame: (frame) => { if (JSON.stringify(frame).includes('REMOTE')) process.exit(42); } });`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: sandbox.cwd,
+    env: sandbox.env,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(res.status, 42, res.stderr);
+  assert.equal(fs.existsSync(sandbox.root), false, 'sandbox root was left behind');
+});
+
 test('#443: a sandbox root that cannot be made private is removed and refused', (t) => {
   let seen = null;
   const protectDir = (dir) => {
@@ -462,7 +479,7 @@ test('#443 E2E: a refused browser action is not reported as opened', { timeout: 
     const screen = remote('screen');
     assert.ok(screen.includes(second), `the screen does not show "${second}":\n${screen}`);
     assert.doesNotMatch(screen, /Opened http/);
-  })
+  }, ['--remote-allow-mutations'])
 );
 
 test('#443: refused services that are called synchronously answer synchronously', () => {
