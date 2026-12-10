@@ -419,11 +419,14 @@ function buildOverviewLines(whatsNew, innerW, isAscii) {
 
 const userFacing = (items) => (items || []).filter((it) => it.category.toLowerCase() !== 'internal');
 
+const noChangesLine = (innerW, isAscii) => clipLine(`  ${theme.muted('No user-facing changes.')}`, innerW, isAscii);
+
 function buildReleaseLines(whatsNew, innerW, isAscii) {
   const out = calloutLines(whatsNew?.important, innerW, isAscii);
   const items = userFacing(whatsNew?.items);
   if (items.length > 0 && out.length > 0) out.push('');
   out.push(...groupedLines(items, innerW, isAscii));
+  if (out.length === 0 && whatsNew?.items?.length > 0) out.push(noChangesLine(innerW, isAscii));
   return out;
 }
 
@@ -452,7 +455,7 @@ function buildHistoryLines(wm, innerW, isAscii) {
     lines.push(clipLine(` ${c.bold(theme.accent(`${name}${date}`))}${mark}`, innerW, isAscii));
     lines.push(...calloutLines(release.important, innerW, isAscii));
     const notes = groupedLines(userFacing(release.items), innerW, isAscii);
-    if (notes.length === 0 && !release.important) notes.push(clipLine(`  ${theme.muted('No user-facing changes.')}`, innerW, isAscii));
+    if (notes.length === 0 && !release.important) notes.push(noChangesLine(innerW, isAscii));
     lines.push(...notes);
   }
   const built = { key, lines, offsets };

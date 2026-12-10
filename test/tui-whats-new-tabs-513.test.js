@@ -209,6 +209,7 @@ test('#513 Full Changelog hides Internal notes like the other tabs', () => {
     const { text } = render(wm, 110, 80);
     assert.ok(text.includes('A security hardening.'));
     assert.doesNotMatch(text, /SECRET_INTERNAL/);
+    assert.doesNotMatch(text, /^│\s*Internal\s*│/m, 'no Internal section header');
   });
 });
 
@@ -216,8 +217,11 @@ test('#513 Full Changelog says so when a release has only Internal notes', () =>
   withDisplay({}, () => {
     const md = '## [1.0.0]\n### Internal\n- SECRET_INTERNAL only.';
     const wm = createWelcomeModalState({ mode: 'whats-new', whatsNew: { version: '1.0.0', releases: parseFullChangelog(md) } });
-    wm.tab = 2;
-    assert.ok(render(wm, 110, 29).text.includes('No user-facing changes.'));
+    wm.whatsNew.items = parseFullChangelog(md)[0].items;
+    for (const tab of [1, 2]) {
+      wm.tab = tab;
+      assert.ok(render(wm, 110, 29).text.includes('No user-facing changes.'), `tab ${tab}`);
+    }
   });
 });
 
