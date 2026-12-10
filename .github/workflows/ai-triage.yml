@@ -25,10 +25,10 @@ jobs:
        github.event.issue.pull_request == null &&
        github.event.comment.author_association == 'OWNER' &&
        (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))
-    uses: ookla-ariel-ride/.github/.github/workflows/ai-triage-reusable.yml@b7de660769ff6b2059eee9f0eec42cc1b14b3d79 # main
+    uses: ookla-ariel-ride/.github/.github/workflows/ai-triage-reusable.yml@057b57171704336ea3635a76645853652e5fdbaa # main
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
-      helper_ref: 'b7de660769ff6b2059eee9f0eec42cc1b14b3d79'
+      helper_ref: '057b57171704336ea3635a76645853652e5fdbaa'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issue_comment' && 'command' || 'opened' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}

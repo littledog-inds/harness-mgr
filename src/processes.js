@@ -377,6 +377,8 @@ function createLinuxZedVerifier(opts, fsOps, signal) {
         fs: fsOps,
         spawnSync: opts.spawnSync,
         home: opts.home,
+        // Metadata-only callers (the MCP `hm_ps` tool) never run `<exe> --version`.
+        noExec: opts.noExec === true,
         signal,
       });
       if (signal?.aborted) return false;
