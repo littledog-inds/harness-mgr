@@ -11,6 +11,7 @@ import {
   handleViewKeypress,
 } from './keypress/global.js';
 import {
+  handleAboutModalKeypress,
   handleHelpModalKeypress,
   handlePaletteModalKeypress,
   handleSettingsModalKeypress,
@@ -38,6 +39,7 @@ export { doctorItemAllowsAddPath } from './keypress/doctor-tab.js';
 /** Modal id (from `getTopActiveModal`) -> controller for the topmost open modal. */
 const MODAL_KEY_HANDLERS = new Map([
   ['help', handleHelpModalKeypress],
+  ['about', handleAboutModalKeypress],
   ['theme', handleThemeModalKeypress],
   ['settings', handleSettingsModalKeypress],
   ['welcome', handleWelcomeModalKeypress],

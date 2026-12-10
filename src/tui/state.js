@@ -300,6 +300,7 @@ export function createInitialTuiState(overrides = {}) {
     tempRevealedTab: null,
     detailPopup: null,
     welcomeModal: null,
+    aboutModal: null,
     whatsNew: null,
     loading: false,
     busy: false,
@@ -628,6 +629,7 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetDir, label = 'target
 
 export const MODAL_PRECEDENCE = Object.freeze([
   ['showHelp', 'help'],
+  ['aboutModal', 'about'],
   ['themeModal', 'theme'],
   ['settingsModal', 'settings'],
   ['welcomeModal', 'welcome'],
@@ -661,6 +663,9 @@ export function dismissActiveModal(state) {
       state.showHelp = false;
       state.helpScroll = 0;
       return 'help';
+    case 'about':
+      state.aboutModal = null;
+      return 'about';
     case 'theme':
       if (state.themeModal.originalThemeId) {
         setTheme(state.themeModal.originalThemeId);

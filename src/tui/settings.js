@@ -980,6 +980,20 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: "Reopen the Welcome setup and What's New modal anytime.",
     },
     {
+      key: 'openAbout',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'action',
+      label: 'About harness-mgr',
+      value: null,
+      displayValue: 'Open',
+      defaultValue: null,
+      resetPatch: null,
+      modified: false,
+      keywords: ['about', 'version', 'license', 'info', 'update', 'homepage'],
+      hint: 'Version, update status, license, runtime, and redacted paths.',
+    },
+    {
       key: 'customHarnesses',
       categoryId: 'advanced',
       section: 'Catalog & Advanced',
@@ -2878,6 +2892,8 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
     if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
       if (row.key === 'openWelcome') {
         callbacks?.onOpenWelcome?.();
+      } else if (row.key === 'openAbout') {
+        callbacks?.onOpenAbout?.();
       } else if (row.key === 'environmentId') {
         const nextId = generateEnvironmentId();
         sm.configSnapshot = { ...sm.configSnapshot, environmentId: nextId };
@@ -2917,6 +2933,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
  *   onOpenThemeSelector?: () => void,
  *   onOpenConfigFile?: () => void,
  *   onOpenWelcome?: () => void,
+ *   onOpenAbout?: () => void,
  *   onResetAll?: () => void,
  *   onClose?: () => void,
  *   onNotice?: (level: string, text: string) => void,

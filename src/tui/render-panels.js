@@ -519,7 +519,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   const activeSortId = state?.tabSort?.[tabId] || sortDefs[0].id;
   const activeSort = sortDefs.find((s) => s.id === activeSortId) || sortDefs[0];
 
-  const sortPillStr = theme.chip(`↕ ${activeSort.label} [s]`, theme.accent2);
+  const sortPillStr = theme.chip(`${getIconMode() === 'ascii' ? '^v' : '↕'} ${activeSort.label} [s]`, theme.accent2);
   const sortPillW = visibleLength(sortPillStr);
 
   if (skipFilterPills) {
