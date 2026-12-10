@@ -206,6 +206,8 @@ test('runGallery trusts the server color flag when redaction already dropped col
       stop: async () => {},
     }),
   });
+  assert.deepEqual(manifest.failures, []);
+  assert.equal(manifest.frames.length, 12);
   assert.ok(manifest.frames.filter((f) => f.noColor).every((f) => f.colorLeak && f.redactionDegraded));
   assert.ok(manifest.frames.filter((f) => !f.noColor).every((f) => !f.colorLeak && f.redactionDegraded));
 });
@@ -270,7 +272,7 @@ test('real headless sessions: resize applies, themes color the frame, NO_COLOR d
 
 test('buildDiscoverCatalog with hostProbes: false ignores what is installed on this machine', () => {
   // The running Node binary guarantees one command that the probe can find.
-  const registry = { utilities: [{ id: 'util-node', name: 'Node', checkCmd: 'node', platforms: ['windows', 'macos', 'linux'] }] };
+  const registry = { utilities: [{ id: 'util-node', name: 'Node', checkCmd: path.basename(process.execPath), platforms: ['windows', 'macos', 'linux'] }] };
   const node = (opts) => buildDiscoverCatalog({}, { registry, ...opts }).find((i) => i.id === 'util-node');
   const saved = process.env.PATH;
   process.env.PATH = path.dirname(process.execPath);
@@ -278,6 +280,7 @@ test('buildDiscoverCatalog with hostProbes: false ignores what is installed on t
     assert.equal(node({ hostProbes: false }).alreadyInstalled, false);
     assert.equal(node({}).alreadyInstalled, true);
   } finally {
-    process.env.PATH = saved;
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
   }
 });
