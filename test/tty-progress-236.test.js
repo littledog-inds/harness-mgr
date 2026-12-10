@@ -25,6 +25,7 @@ import { installCliSignalHandlers, INTERRUPT_NOTICE } from '../src/cli/shared.js
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -164,7 +165,7 @@ function createIsolatedSandbox() {
     work,
     env,
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }

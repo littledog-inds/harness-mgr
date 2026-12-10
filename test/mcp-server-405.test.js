@@ -31,6 +31,7 @@ import {
 } from '../src/mcp-server-tools.js';
 import { FIX_TIER_BY_KIND } from '../src/doctor-fixers.js';
 import { readLinuxProcesses } from '../src/processes.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
@@ -884,7 +885,7 @@ test('#405 e2e: the default server lists 12 tools, refuses write tools, and leav
     assert.equal(responseById(res.messages, 10).error.code, JSON_RPC_ERRORS.INVALID_PARAMS, 'id is required');
     assert.equal(res.stdoutText.includes(iso.fakeHome), false, 'the home path never appears raw');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -939,7 +940,7 @@ test('#405 e2e: --allow-write creates a snapshot, and hm_backup_diff reads it wi
     assert.equal(capped.truncated, true);
     assert.deepEqual(fs.readdirSync(iso.backupDir).sort(), storeBefore, 'the diff left no lock file or other change in the store');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1002,7 +1003,7 @@ test('#405 e2e: hm_doctor_fix tightens auth-file permissions only after its back
     assert.deepEqual([againBody.applied.length, againBody.backupId], [0, null]);
     assert.equal(toolPayload(again.messages, 2).snapshots.length, snaps.length);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1164,7 +1165,7 @@ test('#405 finding 2: Git resolves when the server runs from `/`, from $HOME, or
     process.chdir(savedCwd);
     if (savedHome === undefined) delete process.env.HOME;
     else process.env.HOME = savedHome;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 

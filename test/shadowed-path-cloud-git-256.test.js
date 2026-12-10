@@ -11,6 +11,7 @@ import {
   detectCloudSyncProvider,
   runDoctorDiagnostics,
 } from '../src/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,7 +29,7 @@ function makeTempDir(t, prefix = 'hm-256-') {
     dir = raw;
   }
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   });
   return dir;
 }

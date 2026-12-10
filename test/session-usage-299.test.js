@@ -24,6 +24,7 @@ import {
   USAGE_WEEKS,
 } from '../src/session-usage.js';
 import { COMMAND_SPECS } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
@@ -61,7 +62,7 @@ function claudeAssistant(id, ts, model, usage, extra = {}) {
 /** Build a synthetic home with session logs for every supported harness. */
 function makeHome(t, base = NOW) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmTemp(home));
 
   // Claude Code JSONL
   const claudeDir = path.join(home, '.claude', 'projects', '-Users-me-proj');
@@ -313,7 +314,7 @@ test('#299: malformed, unrecognized, empty, and missing stores are handled witho
 
   // Entirely missing home
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-empty-'));
-  t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
+  t.after(() => rmTemp(empty));
   const none = scan(empty);
   assert.ok(none.sources.every((s) => s.status === 'missing'));
   assert.equal(none.totals.tokens.total, 0);
@@ -329,7 +330,7 @@ test('#299: malformed, unrecognized, empty, and missing stores are handled witho
   const win = scan(home, { platform: 'win32', env: { LOCALAPPDATA: path.join(home, '.local', 'share') } });
   assert.equal(harness(win.totals, 'opencode').tokens.total, 3105);
   const winOnly = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-win-'));
-  t.after(() => fs.rmSync(winOnly, { recursive: true, force: true }));
+  t.after(() => rmTemp(winOnly));
   fs.cpSync(path.join(home, '.local', 'share', 'opencode'), path.join(winOnly, 'AppData', 'Local', 'opencode'), { recursive: true });
   assert.equal(harness(scan(winOnly, { platform: 'win32' }).totals, 'opencode').tokens.total, 3105);
 
@@ -342,7 +343,7 @@ test('#299: malformed, unrecognized, empty, and missing stores are handled witho
 test('#299: symlinked session files and directories are never followed', (t) => {
   const home = makeHome(t);
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-outside-'));
-  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  t.after(() => rmTemp(outside));
   const big = { input_tokens: 9000000, output_tokens: 9000000 };
   const target = path.join(outside, 'target.jsonl');
   writeFile(target, jsonl([claudeAssistant('msg_EVIL', at(0), 'claude-opus-5-5', big)]));
@@ -378,7 +379,7 @@ test('#299: symlinked session files and directories are never followed', (t) => 
 
 test('#299: reads are bounded — over-long lines are dropped without buffering and later lines still count', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-big-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmTemp(home));
   const file = path.join(home, '.claude', 'projects', 'p', 'big.jsonl');
   const huge = JSON.stringify(claudeAssistant('msg_HUGE', at(0), 'claude-opus-5-5', { input_tokens: 5, output_tokens: 5 }, { pad: 'x'.repeat(USAGE_LIMITS.maxLineBytes + 1024) }));
   writeFile(file, `${huge}\n${JSON.stringify(claudeAssistant('msg_OK', at(0), 'claude-opus-5-5', { input_tokens: 1, output_tokens: 2 }))}`);
@@ -563,7 +564,7 @@ test('#299 CLI: text output labels estimates and honors --no-color and --ascii',
   assert.doesNotMatch(noColorEnv.stdout, /\u001b/);
 
   const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-cli-empty-'));
-  t.after(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
+  t.after(() => rmTemp(emptyHome));
   const empty = runHm(['usage', '--no-color'], emptyHome);
   assert.equal(empty.status, 0, empty.stderr);
   assert.match(empty.stdout, /No local token usage found/);
@@ -608,7 +609,7 @@ test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and th
   assert.ok(typecheck.include.includes('src/session-usage.js'));
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-help-'));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  t.after(() => rmTemp(home));
   const help = runHm(['help', 'usage'], home, { NO_COLOR: '1' });
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /hm usage \[id\] \[--days <N>\] \[--json\]/);

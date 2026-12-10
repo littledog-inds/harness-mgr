@@ -14,6 +14,7 @@ import {
   parseLintArgs,
   formatLintHelp,
 } from '../scripts/lint.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -215,7 +216,7 @@ test('#222: unwrapWindowsNpmCmdShim safely unwraps standard npm shims and reject
     fs.writeFileSync(exeShim, buildModernNpmCmdShim('tool.exe'), 'utf8');
     assert.equal(unwrapWindowsNpmCmdShim(exeShim, fakeRepo), null);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -305,7 +306,7 @@ test('#222: resolveOxlintCommand and checkOxlint handle missing, required, skipp
     assert.equal(failRes.ok, false);
     assert.match(failRes.errors[0], /eslint\(no-undef\)/);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 

@@ -29,6 +29,7 @@ import {
   getEcosystemItems,
 } from '../src/tui/ecosystem.js';
 import { stripAnsi, visibleLength } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -172,7 +173,7 @@ test('#288: parseMdcFrontmatter parses description, globs (scalar/CSV/array/list
 
 test('#288: scanRulesFiles, hm rules, hm rules --json, and TUI Ecosystem detect all expanded dotfile formats', (t) => {
   const sb = makeTempSandbox('hm-288-formats-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   writeEnsure(path.join(sb.cwd, 'AGENTS.md'), '# Agents\n');
   writeEnsure(
@@ -288,7 +289,7 @@ test('#288: scanRulesFiles, hm rules, hm rules --json, and TUI Ecosystem detect 
 
 test('#288: auditRulesBudget walks global + project + @imports + alwaysApply .mdc, detects duplicates and high budgets', (t) => {
   const sb = makeTempSandbox('hm-288-budget-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const sharedPara =
     'Always run the full unit test suite and linter before committing any pull request to the repository.';
@@ -382,7 +383,7 @@ test('#288: auditRulesBudget walks global + project + @imports + alwaysApply .md
 
 test('#288: detects tracked and unignored local/auth agent files in Git repos without ever mutating .gitignore', async (t) => {
   const sb = makeTempSandbox('hm-288-git-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   if (!initGitRepo(sb.cwd)) {
     t.skip('git executable unavailable on this host');
@@ -493,7 +494,7 @@ test('#293: GitHub Actions annotation escaping and secret redaction', () => {
 
 test('#293: hm doctor --project --ci end-to-end exit codes (0/1/2), zero-leak secrets, github format, and strict HOME isolation', (t) => {
   const sb = makeTempSandbox('hm-293-e2e-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // Poison fake HOME with broken configs, secrets, huge rules, and invalid hm config.json
   const homePoisonSecret = 'sk-ant-PoisonedHomeSecret999988887777';
@@ -619,7 +620,7 @@ test('#293: hm doctor --project --ci end-to-end exit codes (0/1/2), zero-leak se
 
 test('#293: runProjectDoctorAudit checks Windows npx wrap, .codex/config.toml syntax, sibling drift, and broken @imports', async (t) => {
   const sb = makeTempSandbox('hm-293-audit-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   writeEnsure(path.join(sb.cwd, 'AGENTS.md'), '# Shared Agents\nRule A.\n');
   writeEnsure(path.join(sb.cwd, 'CLAUDE.md'), '# Claude\n@./missing-doc.md\n@../escape.md\n');
@@ -640,7 +641,7 @@ test('#293: runProjectDoctorAudit checks Windows npx wrap, .codex/config.toml sy
 
 test('#288/#293 hardening: minified secret lines, quoted TOML headers/subtables, Gemini MCP, JSON no-excerpt, UNC reject, and path-scoped Claude rules', async (t) => {
   const sb = makeTempSandbox('hm-288-293-harden-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   initGitRepo(sb.cwd);
 

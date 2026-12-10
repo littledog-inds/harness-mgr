@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate module-level cache paths BEFORE importing self-update.js / versions.js
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-212-env-'));
@@ -12,7 +13,7 @@ const ISOLATED_LOCAL = path.join(ISOLATED_HOME, 'AppData', 'Local');
 fs.mkdirSync(ISOLATED_LOCAL, { recursive: true });
 
 after(() => {
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 async function importModulesIsolated() {
@@ -66,7 +67,7 @@ const {
 function createTempDir(t, prefix = 'hm-212-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   });
   return dir;
 }

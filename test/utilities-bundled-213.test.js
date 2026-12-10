@@ -26,6 +26,7 @@ import {
   stripAnsi,
   visibleLength,
 } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix = 'hm-213-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -33,7 +34,7 @@ function makeTempDir(prefix = 'hm-213-test-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

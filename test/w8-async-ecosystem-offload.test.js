@@ -11,6 +11,7 @@ import { scanEcosystem, scanEcosystemAsync } from '../src/ecosystem.js';
 import { runTui } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix = 'hm-w8-eco-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -18,7 +19,7 @@ function makeTempDir(prefix = 'hm-w8-eco-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

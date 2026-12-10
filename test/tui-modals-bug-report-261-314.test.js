@@ -46,6 +46,7 @@ import {
   setTheme,
   listThemes,
 } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function createMockTty({ cols = 100, rows = 28 } = {}) {
   const stdin = new PassThrough();
@@ -1010,6 +1011,6 @@ test('#261 Reset All Settings invokes createPreMutationBackup("config-reset", ..
   } finally {
     if (prevDir === undefined) delete process.env.HM_CONFIG_DIR;
     else process.env.HM_CONFIG_DIR = prevDir;
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
