@@ -1,11 +1,11 @@
 // Persistent, bounded, secret-redacted activity log (#255).
 // Stores JSON Lines in `<configDir>/activity.jsonl` (0600) so `hm log` and the TUI `N` modal
 // can review past mutations across sessions. Every string field is redacted BEFORE it reaches disk.
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigPath, loadConfigReadOnly } from './config.js';
-import { writeFileAtomic, sleepSyncMs } from './fs-safe.js';
+import { writeFileAtomic } from './fs-safe.js';
+import { acquireWriterLock, retryWinTransient } from './file-lock.js';
 import { IS_WIN } from './platform.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -273,142 +273,6 @@ function serializeBounded(entries) {
     start--;
   }
   return lines.slice(start).join('');
-}
-
-const LOCK_STALE_MS = 10_000;
-const LOCK_WAIT_MS = 3_000;
-// Backoff stays short: a waiter that sleeps long keeps losing the lock to a writer in a tight loop.
-const LOCK_MAX_DELAY_MS = 32;
-// Windows reports these for a file that is being deleted, renamed over, or briefly held by a scanner.
-const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const WIN_IO_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160];
-
-// Run one filesystem step, retrying transient Windows contention errors. Other platforms run it once.
-function retryWinTransient(step, isWin) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return step();
-    } catch (err) {
-      if (!isWin || !WIN_TRANSIENT_CODES.has(err?.code) || attempt >= WIN_IO_RETRY_DELAYS_MS.length) throw err;
-      sleepSyncMs(WIN_IO_RETRY_DELAYS_MS[attempt]);
-    }
-  }
-}
-
-// A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
-// Age, identity, and token are read from ONE descriptor, so they always describe the same lock file.
-// Returns `{ token, ino }` for a stale lock, or `null` while the lock is live.
-function readStaleLock(lockPath) {
-  const C = fs.constants;
-  const fd = fs.openSync(lockPath, C.O_RDONLY | (typeof C.O_NOFOLLOW === 'number' ? C.O_NOFOLLOW : 0));
-  try {
-    const st = fs.fstatSync(fd);
-    const token = fs.readFileSync(fd, 'utf8');
-    const stale = { token, ino: st.ino };
-    if (Date.now() - st.mtimeMs > LOCK_STALE_MS) return stale;
-    const ownerPid = Number.parseInt(token, 10);
-    if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
-    try {
-      process.kill(ownerPid, 0);
-      return null;
-    } catch (err) {
-      // The owner may have released and exited after the token was read; the path then holds no lock, or
-      // another writer's. A dead owner cannot release any more, so an unchanged file is truly abandoned.
-      if (err?.code !== 'ESRCH') return null;
-      // lstat never follows or opens the path; a missing path throws and the caller keeps waiting.
-      // BigInt ids: 64-bit file ids rounded to a Number can collide.
-      const held = fs.fstatSync(fd, { bigint: true });
-      const current = fs.lstatSync(lockPath, { bigint: true });
-      return current.ino === held.ino && current.dev === held.dev ? stale : null;
-    }
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-// Move a stale lock aside and delete it. If another taker replaced it first, the file moved aside is that
-// taker's LIVE lock: link it back and report failure so the caller keeps waiting. Takeover after a crash is
-// best effort: in the few syscalls between the move and the link-back a third writer can still slip in.
-function removeStaleLock(lockPath, stale, ownToken) {
-  const aside = `${lockPath}.${ownToken}.stale`;
-  fs.renameSync(lockPath, aside);
-  let isSameLock = false;
-  try {
-    // One descriptor for identity and token: no check-then-read window on the moved file.
-    const C = fs.constants;
-    const fd = fs.openSync(aside, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
-    try {
-      isSameLock = fs.fstatSync(fd).ino === stale.ino && fs.readFileSync(fd, 'utf8') === stale.token;
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {}
-  if (!isSameLock) {
-    try {
-      fs.linkSync(aside, lockPath);
-    } catch {
-      // Could not restore it (a newer lock exists): keep the moved file rather than delete a live lock.
-      return false;
-    }
-  }
-  try {
-    fs.unlinkSync(aside);
-  } catch {}
-  return isSameLock;
-}
-
-/**
- * Take the cross-process writer lock (`activity.jsonl.lock`, created with O_CREAT|O_EXCL so a planted
- * symlink is never followed). Writers hold it across read → append/rotate, so a rotation cannot discard
- * a record that another hm process (for example a TUI beside a CLI command) appends meanwhile.
- * The lock file carries an owner token: a holder only ever removes its own lock, and a stale lock left
- * by a crashed process is moved aside and verified before deletion, so a taker that loses the race
- * restores the winner's live lock instead of deleting it.
- * Returns a release function, or `null` when a live process keeps the lock busy for the whole wait budget
- * (3 s by default): the caller then does a best-effort plain append without rotating, rather than block or
- * fail the command.
- *
- * @param {string} lockPath
- * @param {{ waitMs?: number, isWin?: boolean }} [opts]
- * @returns {(() => void) | null}
- */
-function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN } = {}) {
-  const C = fs.constants;
-  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
-  // Monotonic clock and a finite budget: a clock change or a NaN must not make the wait unbounded.
-  const deadline = performance.now() + (Number.isFinite(waitMs) ? waitMs : LOCK_WAIT_MS);
-  for (let attempt = 0; ; attempt++) {
-    let fd = null;
-    try {
-      fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
-      fs.writeSync(fd, token);
-      fs.closeSync(fd);
-      fd = null;
-      return () => {
-        try {
-          retryWinTransient(() => {
-            if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
-          }, isWin);
-        } catch {}
-      };
-    } catch (err) {
-      if (fd !== null) {
-        try {
-          fs.closeSync(fd);
-        } catch {}
-      }
-      if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) return null;
-      try {
-        const stale = readStaleLock(lockPath);
-        if (stale && removeStaleLock(lockPath, stale, token)) continue;
-      } catch {}
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) return null;
-      // Jitter keeps several waiters from retrying in step.
-      const delay = Math.min(LOCK_MAX_DELAY_MS, 2 ** attempt);
-      sleepSyncMs(Math.min(remaining, Math.ceil(delay * (0.5 + Math.random()))));
-    }
-  }
 }
 
 /**
