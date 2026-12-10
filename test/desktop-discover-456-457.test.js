@@ -95,11 +95,13 @@ const emptyState = { harnesses: [], desktopInfo: { installed: [] }, ecosystem: {
 
 test('#456: detected ChatGPT Desktop is not offered in Discover', async () => {
   const apps = await scanWindows({ files: { [EXE]: '' } });
-  const items = buildDiscoverCatalog(
-    { ...emptyState, desktopInfo: { installed: [...apps.values()].filter((a) => a.installed) } },
-    { platform: 'win32' }
-  );
-  assert.equal(items.some((it) => it.id === 'app-chatgpt-desktop'), false);
+  const offered = (installed) =>
+    buildDiscoverCatalog(
+      { ...emptyState, desktopInfo: { installed } },
+      { platform: 'win32', registry: loadBundledRegistry() }
+    ).some((it) => it.id === 'app-chatgpt-desktop');
+  assert.equal(offered([]), true);
+  assert.equal(offered([...apps.values()].filter((a) => a.installed)), false);
 });
 
 test('#457: Discover excludes archived entries of every kind unless includeArchived is set', () => {
