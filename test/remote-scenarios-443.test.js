@@ -1,0 +1,475 @@
+// `hm remote spawn --sandbox --scenario <name>` (#443)
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  SANDBOX_SCENARIOS,
+  buildSandboxServices,
+  createSandbox,
+  createSandboxFetch,
+  isSandboxEnv,
+  resolveCallerPaths,
+  runSandboxForeground,
+} from '../src/remote/sandbox.js';
+import { listLocalSessions } from '../src/remote/protocol.js';
+import { getVersionCachePath } from '../src/versions.js';
+import { loadBundledRegistry, resolveHomebrewExecutable } from '../src/registry.js';
+import { scanLsps } from '../src/ecosystem/lsps.js';
+import { buildDiscoverCatalog } from '../src/discover.js';
+import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
+import { applyDoctorFix } from '../src/doctor-fixers.js';
+import { parseStartupArgs, analyzeStartup } from '../src/cli/dispatch.js';
+import { rmTemp } from './helpers/rm-temp.js';
+
+const BIN = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
+const HOST_ENV = {
+  PATH: '/usr/bin:/bin',
+  HOME: '/home/someone',
+  GITHUB_TOKEN: 'host-secret',
+  HM_REMOTE_TOKEN: 'another-session-token',
+  HTTPS_PROXY: 'http://proxy.invalid:1',
+  CLAUDE_CONFIG_DIR: '/home/someone/.claude',
+  TERM: 'xterm',
+};
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-443-'));
+  t.after(() => rmTemp(dir));
+  return dir;
+}
+
+function makeSandbox(t, scenario) {
+  const sandbox = createSandbox({ scenario, hostEnv: HOST_ENV, sessionDir: tempDir(t) });
+  t.after(() => sandbox.remove());
+  return sandbox;
+}
+
+test('#443: the documented scenario presets exist', () => {
+  assert.deepEqual(
+    [...SANDBOX_SCENARIOS].sort(),
+    ['bundled-utils', 'corrupt-cache', 'dense-200', 'http-429', 'offline', 'shadowed-path', 'slow-net']
+  );
+});
+
+test('#443: the sandbox env points every home inside the temp root and drops host secrets', (t) => {
+  const { root, env } = makeSandbox(t, null);
+  for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'HM_CONFIG_DIR', 'HM_CACHE_DIR', 'HM_BACKUP_DIR', 'CODEX_HOME', 'PATH']) {
+    assert.ok(env[key].startsWith(root + path.sep), `${key} escapes the sandbox: ${env[key]}`);
+  }
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.equal(env.HM_NO_DEPRECATION, '1', 'the parent already printed any Node.js notice');
+  assert.equal(env.HM_REMOTE_TOKEN, undefined, 'a sandbox must get its own token');
+  assert.equal(env.HTTPS_PROXY, undefined);
+  assert.equal(env.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal(isSandboxEnv(env), true);
+  assert.equal(isSandboxEnv({ ...env, HM_SANDBOX_OWNER: 'forged' }), false);
+  assert.equal(isSandboxEnv(HOST_ENV), false);
+});
+
+test('#443: remove() deletes only a root that still carries its owner marker', (t) => {
+  const sandbox = createSandbox({ scenario: null, hostEnv: HOST_ENV, sessionDir: tempDir(t) });
+  sandbox.remove();
+  assert.equal(fs.existsSync(sandbox.root), false);
+});
+
+test('#443: an unknown scenario is rejected', (t) => {
+  assert.throws(() => createSandbox({ scenario: 'nope', hostEnv: HOST_ENV, sessionDir: tempDir(t) }), /Unknown sandbox scenario/);
+});
+
+test('#443: bundled-utils withholds updates for harness-bundled fd and uv', async () => {
+  const utils = await buildSandboxServices('bundled-utils').scanInstalledUtilitiesAsync();
+  for (const [id, source] of [['fd', 'bundled (Pi)'], ['uv', 'bundled (Hermes)']]) {
+    const row = utils.find((u) => u.id === id);
+    assert.equal(row.source, source);
+    assert.equal(row.updateAction, null);
+    assert.match(row.updateWithheldReason, /bundled/i);
+  }
+});
+
+test('#443: shadowed-path puts /usr/local/bin/bat ahead of ~/.cargo/bin', async () => {
+  const utils = await buildSandboxServices('shadowed-path').scanInstalledUtilitiesAsync();
+  const bat = utils.find((u) => u.id === 'bat');
+  assert.equal(bat.activePath, '/usr/local/bin/bat');
+  assert.match(bat.updateWithheldReason, /\.cargo\/bin/);
+  // Installed rows, so the missing installers show without depending on the host-aware Discover tab.
+  for (const [id, installer] of [['eza', 'cargo'], ['jq', 'brew'], ['delta', 'winget']]) {
+    const row = utils.find((u) => u.id === id);
+    assert.equal(row.installed, true);
+    assert.equal(row.updateAction, null);
+    assert.match(row.updateWithheldReason, new RegExp(`\\b${installer}\\b.*not found`));
+  }
+});
+
+test('#443: dense-200 has 200 uniquely identified utilities', async () => {
+  const utils = await buildSandboxServices('dense-200').scanInstalledUtilitiesAsync();
+  assert.equal(utils.length, 200);
+  assert.equal(new Set(utils.map((u) => u.id)).size, 200);
+});
+
+test('#443: scans return fresh copies and honor onlyIds', async () => {
+  const services = buildSandboxServices(null);
+  const first = (await services.scanHostHarnesses()).harnesses;
+  first[0].name = 'changed';
+  assert.notEqual((await services.scanHostHarnesses()).harnesses[0].name, 'changed');
+  const only = (await services.scanHostHarnesses({ onlyIds: [first[1].id] })).harnesses;
+  assert.deepEqual(only.map((h) => h.id), [first[1].id]);
+});
+
+test('#443: host-changing services refuse to run', async () => {
+  const services = buildSandboxServices(null);
+  for (const name of ['updateHostHarness', 'installDiscoverHarness', 'repairHostHarness', 'removeInstallAction', 'runSelfUpdate', 'runStreamingCommand', 'addDirToUserPath']) {
+    const res = await services[name]();
+    assert.equal(res.ok, false, name);
+    assert.match(res.error, /sandbox/i, name);
+  }
+});
+
+test('#443: network scenarios are deterministic', async () => {
+  await assert.rejects(createSandboxFetch('offline')('https://registry.npmjs.org/x'), /fetch failed/);
+
+  const limited = await createSandboxFetch('http-429')('https://api.github.com/repos/a/b');
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '60');
+
+  const slow = createSandboxFetch('slow-net', { delayMs: 60 });
+  const started = Date.now();
+  assert.equal((await slow('https://example.invalid')).status, 504);
+  assert.ok(Date.now() - started >= 50);
+  // A caller with a deadline always ends the request itself, however long that deadline is.
+  const deadline = AbortSignal.timeout(150);
+  // The caller's reason survives, so a deadline reads as a timeout and not as a cancellation.
+  await assert.rejects(createSandboxFetch('slow-net', { delayMs: 10 })('https://example.invalid', { signal: deadline }), { name: 'TimeoutError' });
+  const abort = new AbortController();
+  const pending = createSandboxFetch('slow-net', { delayMs: 60_000 })('https://example.invalid', { signal: abort.signal });
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+
+  assert.equal((await createSandboxFetch(null)('https://example.invalid')).status, 404);
+});
+
+test('#443: corrupt-cache plants malformed state and symlink traps inside the root', (t) => {
+  const { root, env } = makeSandbox(t, 'corrupt-cache');
+  for (const file of ['config.json', 'inventory-cache.json']) {
+    assert.throws(() => JSON.parse(fs.readFileSync(path.join(env.HM_CONFIG_DIR, file), 'utf8')), SyntaxError);
+  }
+  assert.match(fs.readFileSync(path.join(env.HM_CONFIG_DIR, 'activity.jsonl'), 'utf8'), /not json/);
+  // Windows without Developer Mode cannot create the file link.
+  if (process.platform === 'win32') return;
+  const trap = getVersionCachePath({ cacheDir: env.HM_CONFIG_DIR });
+  assert.ok(fs.lstatSync(trap).isSymbolicLink());
+  assert.ok(fs.realpathSync(trap).startsWith(fs.realpathSync(root) + path.sep));
+  for (const name of ['loop', 'dangling']) {
+    assert.ok(fs.lstatSync(path.join(env.HOME, '.claude', 'skills', name)).isSymbolicLink(), name);
+  }
+});
+
+function runCli(args, env) {
+  return spawnSync(process.execPath, [BIN, ...args], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 30_000 });
+}
+
+test('#443: --scenario requires --sandbox, a known name, and `remote spawn`', (t) => {
+  const env = { HM_CACHE_DIR: tempDir(t), HM_CONFIG_DIR: tempDir(t) };
+  for (const [args, pattern] of [
+    [['remote', 'spawn', '--scenario', 'offline'], /requires `--sandbox`/],
+    [['remote', 'spawn', '--sandbox', '--scenario', 'nope'], /Unknown sandbox scenario "nope"/],
+    [['remote', 'spawn', '--sandbox', '--scenario'], /--scenario/],
+    [['remote', 'screen', '--sandbox'], /only valid with `hm remote spawn`/],
+    [['remote', 'soak', '--scenario', 'offline'], /only valid with `hm remote spawn`/],
+  ]) {
+    const res = runCli(args, env);
+    assert.equal(res.status, 2, `${args.join(' ')}: ${res.stderr}`);
+    assert.match(res.stderr, pattern);
+  }
+});
+
+test('#443: help lists --sandbox and --scenario', () => {
+  const res = runCli(['remote', '--help'], {});
+  assert.match(res.stdout, /--sandbox/);
+  assert.match(res.stdout, /--scenario/);
+});
+
+async function until(fn, label, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = fn();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+// Foreground mode keeps stderr attached, so an unhandled error in the session is observable.
+async function runScenario(t, scenario, check) {
+  const cacheDir = tempDir(t);
+  const tmp = tempDir(t);
+  // The caller's own Node.js deprecation notice (#502) is not a session error.
+  const env = { ...process.env, HM_NO_DEPRECATION: '1', HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const child = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--scenario', scenario, '--foreground', '--full'], {
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', (d) => (stderr += d));
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  t.after(() => child.kill('SIGKILL'));
+
+  const sessionDir = path.join(cacheDir, 'remote');
+  const session = await until(() => listLocalSessions({ sessionDir })[0], `${scenario} session (${stderr})`);
+  const remote = (...args) => {
+    const res = runCli(['remote', '--session', session.sessionFile, ...args], env);
+    assert.equal(res.status, 0, `${args.join(' ')}: ${res.stderr}${stderr}`);
+    return res.stdout;
+  };
+  remote('wait', '--idle', '--timeout', '15s');
+  await check(remote, tmp);
+  remote('quit');
+  assert.equal(await exited, 0, stderr);
+  assert.equal(stderr, '');
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-')), [], 'sandbox root was left behind');
+}
+
+test('#443 E2E: bundled-utils', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'bundled-utils', (remote) => {
+    remote('action', 'filter', 'utility');
+    // The inspector shows the source of the selected row only.
+    assert.match(remote('screen'), /bundled \(Pi\)/);
+    remote('key', 'down');
+    assert.match(remote('screen'), /bundled \(Hermes\)/);
+  })
+);
+
+test('#443 E2E: shadowed-path', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'shadowed-path', (remote) => {
+    remote('action', 'filter', 'utility');
+    assert.match(remote('screen'), /bat/);
+  })
+);
+
+test('#443 E2E: offline', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'offline', (remote) => {
+    assert.match(remote('screen'), /Claude Code/);
+    remote('key', 'r');
+    remote('wait', '--idle', '--timeout', '15s');
+  })
+);
+
+test('#443 E2E: corrupt-cache', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'corrupt-cache', (remote, tmp) => {
+    assert.match(remote('screen'), /Claude Code/);
+    remote('key', 'r');
+    remote('wait', '--idle', '--timeout', '15s');
+    remote('action', 'filter', 'utility');
+    remote('action', 'tab', 'doctor');
+    remote('wait', '--idle', '--timeout', '15s');
+    const root = fs.readdirSync(tmp).find((n) => n.startsWith('hm-sandbox-'));
+    assert.equal(fs.readFileSync(path.join(tmp, root, 'trap', 'victim.txt'), 'utf8'), 'must stay unchanged\n');
+  })
+);
+
+test('#443: no language-server discovery runs in a sandbox', () => {
+  const untouchable = new Proxy({}, { get: () => assert.fail('the scanner ran') });
+  assert.deepEqual(scanLsps({ env: { HM_SANDBOX_ROOT: '/x' }, registry: untouchable }), []);
+});
+
+test('#443: a relative TMPDIR still yields absolute sandbox paths', (t) => {
+  const base = tempDir(t);
+  const moduleUrl = new URL('../src/remote/sandbox.js', import.meta.url).href;
+  const script = `const { createSandbox } = await import(${JSON.stringify(moduleUrl)});
+    const s = createSandbox({ sessionDir: process.cwd() });
+    process.stdout.write(JSON.stringify([s.root, s.env.TMPDIR, s.env.TEMP, s.env.TMP]));
+    s.remove();`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: base,
+    env: { ...process.env, TMPDIR: '.', TEMP: '.', TMP: '.' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  for (const dir of JSON.parse(res.stdout)) assert.ok(path.isAbsolute(dir), dir);
+});
+
+test('#443: on Windows the system root comes from the OS, never from the caller env', (t) => {
+  const hostEnv = { SystemRoot: 'C:\\evil', WINDIR: 'C:\\evil', ComSpec: 'C:\\evil\\cmd.exe' };
+  const opts = { hostEnv, sessionDir: tempDir(t), platform: 'win32' };
+  const sandbox = createSandbox({ ...opts, resolveSystemRoot: () => 'C:\\Windows' });
+  t.after(() => sandbox.remove());
+  assert.equal(sandbox.env.SystemRoot, 'C:\\Windows');
+  assert.equal(sandbox.env.WINDIR, 'C:\\Windows');
+  assert.equal(sandbox.env.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+  assert.throws(() => createSandbox({ ...opts, resolveSystemRoot: () => null }), /system root/i);
+});
+
+test('#443: a sandbox never resolves the host Homebrew or system tool directories', () => {
+  assert.equal(resolveHomebrewExecutable({ env: { HM_SANDBOX_ROOT: '/x', PATH: '/opt/homebrew/bin:/usr/local/bin' } }), null);
+});
+
+test('#443: doctor fixes that run commands or edit the user PATH are refused in a sandbox', async (t) => {
+  const previous = process.env.HM_SANDBOX_ROOT;
+  process.env.HM_SANDBOX_ROOT = tempDir(t);
+  t.after(() => {
+    if (previous === undefined) delete process.env.HM_SANDBOX_ROOT;
+    else process.env.HM_SANDBOX_ROOT = previous;
+  });
+  for (const kind of ['path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate', 'hm-shadowed', 'npm-allow-scripts']) {
+    const res = await applyDoctorFix({ kind, status: 'planned' });
+    assert.equal(res.ok, false, kind);
+    assert.match(res.error, /sandbox/i, kind);
+  }
+});
+
+test('#443: sandbox invocations, valid or not, never migrate the caller config at startup', () => {
+  for (const args of [['spawn', '--sandbox'], ['spawn', '--scenario', 'offline'], ['screen', '--scenario=offline']]) {
+    const startup = analyzeStartup(parseStartupArgs(['remote', ...args]));
+    assert.equal(startup.shouldSkipConfigLoad, true, args.join(' '));
+  }
+});
+
+test('#443: --scenario accepts the equals form', () => {
+  const parsed = parseStartupArgs(['remote', 'spawn', '--sandbox', '--scenario=offline']);
+  assert.equal(parsed.cliScenario, 'offline');
+  assert.equal(analyzeStartup(parsed).startupError, null);
+});
+
+test('#443: refused clipboard and browser actions report failure', async () => {
+  const services = buildSandboxServices(null);
+  assert.equal(await services.copyToClipboardAsync('x'), false);
+  assert.equal(services.openExternalTarget('https://example.invalid'), false);
+});
+
+test('#443: relative TLS paths resolve against the caller directory', () => {
+  const opts = resolveCallerPaths({ tlsCert: 'cert.pem', tlsKey: null });
+  assert.equal(opts.tlsCert, path.resolve('cert.pem'));
+  assert.equal(opts.tlsKey, null);
+});
+
+test('#443: an already-aborted foreground run starts nothing', async () => {
+  await assert.rejects(runSandboxForeground({ signal: AbortSignal.abort() }), { name: 'AbortError' });
+});
+
+test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60_000 }, async (t) => {
+  const cacheDir = tempDir(t);
+  const tmp = tempDir(t);
+  const env = { ...process.env, HM_CACHE_DIR: cacheDir, HM_CONFIG_DIR: tempDir(t), TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const wrapper = spawn(process.execPath, [BIN, 'remote', 'spawn', '--sandbox', '--foreground'], { env, stdio: 'ignore' });
+  // Killing the wrapper closes the IPC channel, which also ends the session if an assertion fails.
+  t.after(() => wrapper.kill('SIGKILL'));
+  const sessionDir = path.join(cacheDir, 'remote');
+  const session = await until(() => listLocalSessions({ sessionDir })[0], 'sandbox session');
+  const roots = fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-'));
+  assert.equal(roots.length, 1);
+  const root = path.join(tmp, roots[0]);
+  wrapper.kill('SIGKILL');
+  if (process.platform !== 'win32') {
+    // Only the session removes the root here, and only on its way out (a zombie PID would still look alive).
+    await until(() => !fs.existsSync(root), 'sandbox root removal');
+    return;
+  }
+  // Windows terminates the child together with its parent, before it can remove anything.
+  await until(() => {
+    try {
+      return !process.kill(session.pid, 0);
+    } catch {
+      return true;
+    }
+  }, 'sandbox session exit');
+});
+
+test('#443: a sandbox root that cannot be made private is removed and refused', (t) => {
+  let seen = null;
+  const protectDir = (dir) => {
+    seen = dir;
+    assert.deepEqual(fs.readdirSync(dir), [], 'the ACL must come before any file');
+    throw new Error('icacls failed');
+  };
+  assert.throws(() => createSandbox({ hostEnv: HOST_ENV, sessionDir: tempDir(t), protectDir }), /icacls failed/);
+  assert.equal(fs.existsSync(seen), false);
+});
+
+test('#443: Discover takes installed utilities from the fixtures, never from the host', (t) => {
+  const previous = { root: process.env.HM_SANDBOX_ROOT, path: process.env.PATH };
+  const bin = tempDir(t);
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'rg.cmd' : 'rg'), '', { mode: 0o755 });
+  process.env.HM_SANDBOX_ROOT = bin;
+  process.env.PATH = bin;
+  t.after(() => {
+    process.env.PATH = previous.path;
+    if (previous.root === undefined) delete process.env.HM_SANDBOX_ROOT;
+    else process.env.HM_SANDBOX_ROOT = previous.root;
+  });
+  const catalog = buildDiscoverCatalog(
+    { harnesses: [], utilities: sandboxUtilities('bundled-utils') },
+    // The bundled catalog only: a cached remote registry on this machine must not change the result.
+    { registry: loadBundledRegistry(), includeInstalledApps: true, includeInstalledHarnesses: true }
+  );
+  const items = Array.isArray(catalog) ? catalog : catalog.items;
+  assert.ok(items.length > 10);
+  assert.deepEqual(items.filter((i) => i.alreadyInstalled).map((i) => i.id).sort(), ['util-fd', 'util-uv']);
+});
+
+test('#443: bundled-utils includes the harnesses that own the bundled copies', async () => {
+  const { harnesses } = await buildSandboxServices('bundled-utils').scanHostHarnesses();
+  const ids = new Set(harnesses.filter((h) => h.installed).map((h) => h.id));
+  for (const util of sandboxUtilities('bundled-utils')) assert.ok(ids.has(util.bundledByHarnessId), util.id);
+});
+
+test('#443: the child env fixes the icon mode before startup can scan for fonts', (t) => {
+  assert.equal(makeSandbox(t, null).env.HM_ICONS, 'unicode');
+  const explicit = createSandbox({ hostEnv: { HM_ICONS: ' ASCII ' }, sessionDir: tempDir(t) });
+  t.after(() => explicit.remove());
+  assert.equal(explicit.env.HM_ICONS, 'ascii');
+});
+
+test('#443: a sandbox child that was already cancelled starts no session', (t) => {
+  const sandbox = createSandbox({ sessionDir: tempDir(t) });
+  t.after(() => sandbox.remove());
+  const moduleUrl = new URL('../src/remote/sandbox.js', import.meta.url).href;
+  const script = `const { runSandboxForeground } = await import(${JSON.stringify(moduleUrl)});
+    await runSandboxForeground({ signal: AbortSignal.abort() }).catch((e) => process.stdout.write(e.name));`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: sandbox.env, cwd: sandbox.cwd, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(res.stdout, 'AbortError', res.stderr);
+  assert.equal(fs.existsSync(sandbox.root), false);
+});
+
+test('#443: automatic icon mode does not scan host terminal profiles', () => {
+  const { resolveIconMode } = buildSandboxServices(null);
+  assert.equal(resolveIconMode('auto', null, { env: {} }).mode, 'unicode');
+  assert.equal(resolveIconMode(undefined, 'auto', { env: {} }).mode, 'unicode');
+  assert.equal(resolveIconMode('auto', 'ascii', { env: {} }).mode, 'ascii');
+  assert.equal(resolveIconMode('nerd', null, { env: {} }).mode, 'nerd');
+});
+
+test('#443 E2E: a refused browser action is not reported as opened', { timeout: 60_000 }, (t) =>
+  runScenario(t, 'offline', (remote) => {
+    remote('action', 'tab', 'discover');
+    const refusals = () => JSON.parse(remote('state', '--json')).notice?.text || '';
+    remote('key', 'o');
+    const first = refusals();
+    assert.match(first, /^Could not open http/);
+    // A second item must raise its own refusal while the first warning is still up.
+    remote('key', 'down');
+    remote('key', 'down');
+    remote('key', 'down');
+    remote('key', 'o');
+    const second = refusals();
+    assert.match(second, /^Could not open http/);
+    assert.notEqual(second, first);
+    const screen = remote('screen');
+    assert.ok(screen.includes(second), `the screen does not show "${second}":\n${screen}`);
+    assert.doesNotMatch(screen, /Opened http/);
+  })
+);
+
+test('#443: refused services that are called synchronously answer synchronously', () => {
+  const services = buildSandboxServices(null);
+  for (const name of ['cleanLeftoverArtifacts', 'launchDesktopApp']) {
+    const res = services[name]();
+    assert.equal(res.ok, false, name);
+    assert.match(res.error, /sandbox/i, name);
+    assert.match(res.errors[0].error, /sandbox/i, name);
+  }
+});

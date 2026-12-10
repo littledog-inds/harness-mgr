@@ -1542,6 +1542,8 @@ export function formatStarVelocity(entry) {
 export function resolveHomebrewExecutable(opts = {}) {
   const fsOps = opts.fs || fs;
   const env = opts.env || process.env;
+  // A sandbox session (#443) must not find the host's Homebrew through its absolute paths.
+  if (env?.HM_SANDBOX_ROOT) return null;
   const isExec = (cand) => {
     try {
       if (!fsOps.statSync(cand).isFile()) return false;

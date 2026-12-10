@@ -1035,7 +1035,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
-    '--cols', '--rows', '--out', '--actions', '--thresholds', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
+    '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
   ]);
 
@@ -2636,6 +2636,9 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--allow-insecure-lan': SKIP_REMOTE_SPAWN,
   '--foreground': SKIP_REMOTE_SPAWN,
   '--skip-refresh': SKIP_REMOTE_SPAWN,
+  // Their rejection paths run as invalid cases; test/remote-scenarios-443.test.js runs real sessions.
+  '--sandbox': SKIP_REMOTE_SPAWN,
+  '--scenario': SKIP_REMOTE_SPAWN,
   '--remote-control': SKIP_ROOT_REMOTE,
   '--remote-http': SKIP_ROOT_REMOTE,
   '--remote-lan': SKIP_ROOT_REMOTE,
@@ -3177,6 +3180,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'unknown subaction', args: ['remote', 'not-a-subaction'] },
     { command: 'remote', option: 'spawn --cols 10', args: ['remote', 'spawn', '--cols', '10'] },
     { command: 'remote', option: 'spawn --rows 5', args: ['remote', 'spawn', '--rows', '5'] },
+    { command: 'remote', option: 'spawn --scenario without --sandbox', args: ['remote', 'spawn', '--scenario', 'offline'] },
+    { command: 'remote', option: 'spawn --sandbox --scenario unknown', args: ['remote', 'spawn', '--sandbox', '--scenario', 'nope'] },
     { command: 'remote', option: 'resize 10 10', args: ['remote', 'resize', '10', '10'] },
     { command: 'remote', option: 'resize non-integer', args: ['remote', 'resize', '80.5', '30'] },
     { command: 'remote', option: 'screenshot without --out', args: ['remote', 'screenshot'] },

@@ -24,6 +24,7 @@ after(() => {
 const { createInitialTuiState, renderFrame } = await import('../src/tui.js');
 const { TABS } = await import('../src/tui/state.js');
 const { DEFAULT_CONFIG } = await import('../src/config.js');
+const { analyzeScreenGeometry } = await import('../src/remote/geometry.js');
 const { buildBugReportDraft } = await import('../src/bug-report.js');
 const { buildDiagnosticBundleFromState, formatDiagnosticBundleMarkdown } = await import('../src/diagnostics.js');
 const { getIconMode, setIconMode, isColorEnabled, setColorEnabled, stripAnsi, visibleLength } = await import('../src/ansi.js');
@@ -59,6 +60,8 @@ test('#507: toast changes only the bottom border row and draws no colliding bord
           assert.ok(row.includes('Switched to Full View'), `${label}: ${row}`);
           assert.equal(visibleLength(row), cols, label);
           assert.doesNotMatch(row, /╯╯|╰────╰/, `${label}: doubled corner`);
+          const torn = analyzeScreenGeometry(toasted.join('\n'), { cols, rows }).boxes.filter((b) => !b.closed);
+          assert.deepEqual(torn, [], `${label}: every pane stays closed: ${row}`);
           assert.equal(row.slice(-2), base[rows - 2].slice(-2), `${label}: right corner preserved`);
         }
       }

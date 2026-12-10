@@ -975,7 +975,7 @@ function formatNoticeTimestamp(ts) {
 
 /**
  * Inline a single-row toast banner into the bottom border row of `bodyLines`, right-aligned and
- * keeping the last two cells, so it never covers content rows or collides with pane borders (#371, #507).
+ * inside the rightmost pane, so it never covers content rows or breaks pane borders (#371, #507).
  * Guarantees `visibleLength(row) === width` for every output row and zero ANSI color leaks under `NO_COLOR`.
  */
 export function compositeToastPill(bodyLines, toast, width, height) {
@@ -1001,8 +1001,12 @@ export function compositeToastPill(bodyLines, toast, width, height) {
           : theme.info(isAscii ? '*' : '·');
   const msgStyle = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
 
+  // Stay inside the rightmost pane's bottom border so its left corner survives.
+  const border = stripAnsi(bodyLines[H - 1] ?? '').trimEnd();
+  const opener = { '╯': '╰', '┛': '┗', '+': '+' }[border.at(-1)];
+  const paneCol = opener ? border.lastIndexOf(opener, border.length - 2) : -1;
+  const budget = Math.max(4, Math.min(W - 10, paneCol >= 0 ? W - 8 - paneCol : W));
   // Include the [N] hint when it fits without clipping the message.
-  const budget = Math.max(4, W - 10);
   const showHint = visibleLength(plainMsg) + 4 <= budget;
   const clippedMsg = clipPlainForMode(plainMsg, budget, isAscii);
   const banner = ` ${badge} ${msgStyle(clippedMsg)}${showHint ? ` ${theme.muted('[N]')}` : ''} `;

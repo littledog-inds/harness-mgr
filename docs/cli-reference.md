@@ -312,6 +312,27 @@ Color policy evaluates `stdout` and `stderr` independently. Passing `--json` dis
 
 Network requests honor `--timeout` > `HM_TIMEOUT` > `config.networkTimeout` > per-operation default, and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
 
+## Sandbox scenarios
+`hm remote spawn --sandbox` starts a session on a temporary home, config, cache, and working directory. It shows fixture inventory, makes no network requests, and refuses installs, updates, and other host commands. The temporary directory is removed when the session exits. Stop a `--foreground` session with Ctrl+C. A force-killed session (`kill -9`, or `Stop-Process` on Windows) leaves its `hm-sandbox-*` directory in the system temp folder. On Windows, `Stop-Process` is the only way to stop a detached `--readonly` session. A sandbox always creates its own remote token and ignores `HM_REMOTE_TOKEN`.
+
+Add `--scenario <name>` to reproduce a hostile environment:
+
+| Scenario | What it simulates |
+| --- | --- |
+| `bundled-utils` | `fd` bundled with Pi and `uv` bundled with Hermes, with updates withheld |
+| `shadowed-path` | `/usr/local/bin/bat` ahead of `~/.cargo/bin`, and tools whose installers (`cargo`, `brew`, `winget`) are missing |
+| `offline` | Every network request fails |
+| `slow-net` | Every network request stalls until it times out |
+| `http-429` | Every network request is rate limited |
+| `corrupt-cache` | Malformed `config.json`, `inventory-cache.json`, and `activity.jsonl`, plus symlink traps |
+| `dense-200` | 200 installed utilities |
+
+```bash
+hm remote spawn --sandbox --scenario offline   # prints the PID
+hm remote --pid <pid> screen
+hm remote --pid <pid> quit
+```
+
 ## Soak thresholds
 
 `hm remote soak` (or `npm run test:soak:remote` in a source checkout) fails when a measurement is above its limit. Pass `--thresholds <file>` with any of these keys; keys you leave out keep the default.

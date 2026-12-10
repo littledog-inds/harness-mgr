@@ -252,6 +252,8 @@ export const FLAG_DESCRIPTIONS = {
   '--readonly': 'Start `hm remote spawn` in read-only observer mode',
   '--foreground': 'Run `hm remote spawn` in the foreground instead of detaching',
   '--skip-refresh': 'Skip initial host/online scans in `hm remote spawn` for fast debugging',
+  '--sandbox': 'Run `hm remote spawn` on a temporary home with fixture data, no network, and host changes disabled',
+  '--scenario': 'Sandbox preset for `hm remote spawn --sandbox`: bundled-utils, shadowed-path, offline, slow-net, http-429, corrupt-cache, dense-200 (<name>)',
   '--idle': 'Wait until the remote TUI finishes loading and busy work',
   '--tab': 'Wait until the remote TUI switches to <tab>',
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
@@ -668,7 +670,7 @@ export const COMMAND_SPECS = [
     allowedFlags: [
       '--url', '--token-file', '--pid', '--session', '--ca',
       '--ansi', '--hitmap', '--geometry', '--out', '--actions', '--thresholds', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
-      '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh',
+      '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh', '--sandbox', '--scenario',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
       '--idle', '--tab', '--modal', '--text', '--json',
     ],
@@ -687,6 +689,7 @@ export const COMMAND_SPECS = [
       'hm remote replay tape.json',
       'hm remote animate tape.json --out replay.svg',
       'hm remote soak --thresholds limits.json --out soak.md',
+      'hm remote spawn --sandbox --scenario offline',
       'hm remote --url http://192.168.1.50:45821 diagnostics --json',
       'hm remote --url http://192.168.1.50:45821 bug-report --open',
     ],
@@ -813,6 +816,7 @@ export function parseCliArgs(argv) {
   let cliOutPath = null;
   let cliSoakActions = null;
   let cliThresholdsPath = null;
+  let cliScenario = null;
   let cliRows = null;
   let cliWaitTab = null;
   let cliWaitModal = null;
@@ -1119,6 +1123,7 @@ export function parseCliArgs(argv) {
       a === '--out' ||
       a === '--actions' ||
       a === '--thresholds' ||
+      a === '--scenario' ||
       a === '--tab' ||
       a === '--modal' ||
       a === '--text' ||
@@ -1149,6 +1154,7 @@ export function parseCliArgs(argv) {
       else if (a === '--out') cliOutPath = val;
       else if (a === '--actions') cliSoakActions = val;
       else if (a === '--thresholds') cliThresholdsPath = val;
+      else if (a === '--scenario') cliScenario = val;
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
@@ -1159,7 +1165,7 @@ export function parseCliArgs(argv) {
         } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1185,6 +1191,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--out') cliOutPath = val;
       else if (keyName === '--actions') cliSoakActions = val;
       else if (keyName === '--thresholds') cliThresholdsPath = val;
+      else if (keyName === '--scenario') cliScenario = val;
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
@@ -1259,6 +1266,7 @@ export function parseCliArgs(argv) {
     cliOutPath,
     cliSoakActions,
     cliThresholdsPath,
+    cliScenario,
     cliRows,
     cliWaitTab,
     cliWaitModal,
@@ -1470,6 +1478,7 @@ export function createCliContext(
     cliOutPath: /** @type {any} */ (parsed).cliOutPath ?? null,
     cliSoakActions: /** @type {any} */ (parsed).cliSoakActions ?? null,
     cliThresholdsPath: /** @type {any} */ (parsed).cliThresholdsPath ?? null,
+    cliScenario: /** @type {any} */ (parsed).cliScenario ?? null,
     cliCols: /** @type {any} */ (parsed).cliCols ?? null,
     cliRows: /** @type {any} */ (parsed).cliRows ?? null,
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
