@@ -360,19 +360,23 @@ test('#443 E2E: killing the foreground wrapper stops the session', { timeout: 60
   t.after(() => wrapper.kill('SIGKILL'));
   const sessionDir = path.join(cacheDir, 'remote');
   const session = await until(() => listLocalSessions({ sessionDir })[0], 'sandbox session');
+  const roots = fs.readdirSync(tmp).filter((n) => n.startsWith('hm-sandbox-'));
+  assert.equal(roots.length, 1);
+  const root = path.join(tmp, roots[0]);
   wrapper.kill('SIGKILL');
-  const alive = () => {
-    try {
-      return process.kill(session.pid, 0);
-    } catch {
-      return false;
-    }
-  };
-  await until(() => !alive(), 'sandbox session exit');
-  // Windows terminates the child together with its parent, before it can remove anything.
   if (process.platform !== 'win32') {
-    await until(() => !fs.readdirSync(tmp).some((n) => n.startsWith('hm-sandbox-')), 'sandbox root removal');
+    // Only the session removes the root here, and only on its way out (a zombie PID would still look alive).
+    await until(() => !fs.existsSync(root), 'sandbox root removal');
+    return;
   }
+  // Windows terminates the child together with its parent, before it can remove anything.
+  await until(() => {
+    try {
+      return !process.kill(session.pid, 0);
+    } catch {
+      return true;
+    }
+  }, 'sandbox session exit');
 });
 
 test('#443: a sandbox root that cannot be made private is removed and refused', (t) => {

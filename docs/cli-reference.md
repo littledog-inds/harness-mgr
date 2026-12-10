@@ -313,7 +313,7 @@ Color policy evaluates `stdout` and `stderr` independently. Passing `--json` dis
 Network requests honor `--timeout` > `HM_TIMEOUT` > `config.networkTimeout` > per-operation default, and standard `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables, including HTTPS `CONNECT` tunnels.
 
 ## Sandbox scenarios
-`hm remote spawn --sandbox` starts a session on a temporary home, config, cache, and working directory. It shows fixture inventory, makes no network requests, and refuses installs, updates, and other host commands. The temporary directory is removed when the session exits. A force-killed session (`kill -9`, or on Windows `Stop-Process`, the only way to stop a `--readonly` one there, including on a `--foreground` command) leaves its `hm-sandbox-*` directory in the system temp folder. A sandbox always creates its own remote token and ignores `HM_REMOTE_TOKEN`.
+`hm remote spawn --sandbox` starts a session on a temporary home, config, cache, and working directory. It shows fixture inventory, makes no network requests, and refuses installs, updates, and other host commands. The temporary directory is removed when the session exits. Stop a `--foreground` session with Ctrl+C. A force-killed session (`kill -9`, or `Stop-Process` on Windows) leaves its `hm-sandbox-*` directory in the system temp folder. On Windows, `Stop-Process` is the only way to stop a detached `--readonly` session. A sandbox always creates its own remote token and ignores `HM_REMOTE_TOKEN`.
 
 Add `--scenario <name>` to reproduce a hostile environment:
 
