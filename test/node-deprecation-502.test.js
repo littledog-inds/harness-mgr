@@ -60,8 +60,9 @@ function sandboxEnv(t, extra = {}) {
     NO_COLOR: '1',
     ...extra,
   };
-  for (const key of ['HM_NO_DEPRECATION', 'HM_DEBUG', 'DEBUG']) {
-    if (!Object.hasOwn(extra, key)) delete env[key];
+  // Windows env names are case-insensitive, so match inherited keys that way.
+  for (const key of Object.keys(env)) {
+    if (['HM_NO_DEPRECATION', 'HM_DEBUG', 'DEBUG', 'NODE_OPTIONS'].includes(key.toUpperCase()) && !Object.hasOwn(extra, key)) delete env[key];
   }
   return env;
 }
@@ -125,11 +126,14 @@ test('#502: a usage error still reports the notice once and keeps exit code 2', 
 });
 
 test('#502: a closed stderr pipe does not fail the command', async (t) => {
-  const child = spawn(process.execPath, ['--import', fakeNode('22.12.0'), HM, '--version'], {
+  // The child holds at startup until the parent has closed its end of stderr.
+  const hold = "data:text/javascript,await new Promise((r)=>process.once('message',r));process.disconnect()";
+  const child = spawn(process.execPath, ['--import', hold, '--import', fakeNode('22.12.0'), HM, '--version'], {
     env: sandboxEnv(t),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     shell: false,
   });
+  child.stderr.once('close', () => child.send('go'));
   child.stderr.destroy();
   let stdout = '';
   child.stdout.on('data', (chunk) => (stdout += chunk));
