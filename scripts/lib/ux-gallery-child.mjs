@@ -5,7 +5,7 @@
 import { parseArgs } from 'node:util';
 import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
 import { watchSoakParent } from '../../src/remote/soak-session.js';
-import { buildSampleState } from './sample-state.mjs';
+import { SAMPLE_DISCOVER_OPTIONS, buildSampleState } from './sample-state.mjs';
 
 const { values } = parseArgs({
   strict: false,
@@ -31,7 +31,7 @@ const ctl = await runHeadlessRemoteTui({
   services: {
     // Modals reload the config; without this they would swap in the empty sandbox's defaults.
     loadConfig: () => structuredClone(sample.config),
-    discoverOptions: { hostProbes: false },
+    discoverOptions: SAMPLE_DISCOVER_OPTIONS,
     loadWslCache: () => ({}),
     listWslDistros: none,
     scanWslDistro: nothing,

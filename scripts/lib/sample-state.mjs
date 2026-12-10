@@ -5,6 +5,9 @@ import { buildDiscoverCatalog } from '../../src/discover.js';
 import { loadBundledRegistry } from '../../src/registry.js';
 import { getAppVersion } from '../../src/self-update.js';
 
+/** The sample data describes a Windows machine, whatever host renders it. */
+export const SAMPLE_DISCOVER_OPTIONS = Object.freeze({ hostProbes: false, platform: 'win32', isWsl: false });
+
 function buildDeterministicRegistry() {
   const bundled = loadBundledRegistry();
   const trendingBoost = new Map([
@@ -513,7 +516,7 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
   state.discoverCatalog = buildDiscoverCatalog(state, {
     registry: buildDeterministicRegistry(),
     useRemoteCache: false,
-    hostProbes: false,
+    ...SAMPLE_DISCOVER_OPTIONS,
   });
   return state;
 }
