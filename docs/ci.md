@@ -1,0 +1,122 @@
+# CI and release pipeline
+
+How pull requests, `main`, and release tags are checked, and how to reproduce those checks locally. The workflow files in [`.github/workflows/`](../.github/workflows/) are the source of truth.
+
+## Pipeline overview
+
+```mermaid
+flowchart TD
+  PR[Pull request] --> SA[Static analysis<br/>Oxlint + Typecheck + trust index]
+  PR --> U[ubuntu / Node 20, 22<br/>coverage]
+  PR --> M[macOS / Node 22<br/>coverage]
+  PR --> W[Windows / Node 22<br/>shards 1/2 and 2/2]
+  SA --> G{CI Gate}
+  U --> G
+  M --> G
+  W --> G
+
+  MAIN[Push to main] --> FULL[All PR jobs<br/>+ macOS Node 20<br/>+ Windows Node 20]
+  FULL --> G2{CI Gate<br/>full 6-way matrix}
+
+  TAG[Tag vX.Y.Z] --> ADV[Security advisory sign-off]
+  ADV --> EXE[Build Windows hm.exe<br/>x64 + arm64]
+  EXE --> REL[Validate, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing]
+  REL --> VER[Install and upgrade verify<br/>ubuntu, macOS, Windows]
+  VER --> WG[WinGet PR]
+  VER --> HB[Homebrew tap bump]
+```
+
+On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20 and 22. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
+
+## Workflows
+
+| Workflow | Trigger | Purpose | Local equivalent |
+| --- | --- | --- | --- |
+| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, push to `main` | Static analysis, test matrix, WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
+| [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the base branch's policy. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
+| [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request | Fails on moderate or higher advisories and on any runtime, peer, optional, or bundled dependency | `npm run lint` checks `package.json`; the advisory review runs only on GitHub |
+| [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
+| [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check` |
+| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
+| [`dependabot-auto-merge.yml`](../.github/workflows/dependabot-auto-merge.yml) | `pull_request_target` from Dependabot | Enables squash auto-merge for GitHub Actions updates | None |
+| [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
+| [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
+| [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened by the owner, or an owner's `/triage` comment | Shared AI triage workflow using GitHub Models | None |
+
+CodeQL has no workflow file. It runs through GitHub's code scanning default setup and reports the `Analyze (...)` and `CodeQL` checks.
+
+Before you push, run:
+
+```sh
+npm run lint
+npm run typecheck
+npm run man:check
+npm run trust:check
+npm run test:coverage
+```
+
+`npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
+
+## Branch protection
+
+The `Protect main` ruleset requires a pull request, blocks force pushes and deletion, and requires the branch to be up to date with these checks passing:
+
+| Required check | Source |
+| --- | --- |
+| `CI Gate` | `ci.yml` |
+| `Analyze (javascript-typescript)` | CodeQL default setup |
+| `Analyze (actions)` | CodeQL default setup |
+| `CodeQL` | CodeQL default setup |
+| `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
+
+Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, and `test-node20-compat`, and fails unless each succeeded. The only skip it accepts is `test-node20-compat` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks.
+
+Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
+
+## Node.js support
+
+`package.json` declares `engines.node >=20.0.0`.
+
+- Pull requests test Node 20, the minimum supported version, and Node 22. Node 20 runs on ubuntu only, which keeps PR runs short.
+- `main` adds Node 20 on macOS and Windows.
+- The release job publishes with Node 24, because npm Trusted Publishing needs npm 11.5.1 or newer.
+
+Raising the floor to Node 22 is under evaluation in [#300](https://github.com/ookla-ariel-ride/harness-mgr/issues/300). Until that is decided, code must run on Node 20.
+
+## Release pipeline
+
+`release.yml` runs these jobs in order:
+
+1. **Advisory sign-off.** The repository variable `RELEASE_ACK_ADVISORIES_VERSION` must equal the tag's version. Run `npm run release:check -- --check-advisories` first, then `gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"`.
+2. **Windows launchers.** Builds `hm.exe` for x64 and arm64 and smoke-tests the x64 build.
+3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `release:check`, and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
+4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP and WinGet manifest check.
+5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `ookla-ariel-ride/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
+
+npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` or the `NPM_TOKEN` secret is set.
+
+## Troubleshooting
+
+### Windows coverage fails with "Unexpected end of JSON input"
+
+Node can truncate a V8 coverage JSON file on Windows. `scripts/check-coverage.mjs` retries once, only on Windows, and only when the test summary shows no failed or cancelled tests ([#431](https://github.com/ookla-ariel-ride/harness-mgr/issues/431)). If the retry also fails, rerun the job.
+
+### The PTY SIGWINCH smoke test fails
+
+The POSIX test in `test/smoke.test.js` resizes a real pseudo-terminal and waits 3 seconds for the TUI to redraw, so a loaded runner can miss the window. Reproduce with `npm run test:smoke`. If it passes locally, rerun the failed job. If it fails again, treat it as a resize bug.
+
+### CodeQL fails
+
+Open the alert from the PR's **Checks** tab or the repository's **Security** tab. Fix the finding, or dismiss it there with a reason. There is no local npm script for CodeQL.
+
+### Gitleaks fails
+
+- Remove the secret from every commit in the branch, not only the latest one, because the scan covers the whole commit range. Rotate any real credential.
+- The scan reads `.gitleaks.toml` and `.gitleaksignore` from the base branch, so an allowlist change takes effect only after it is merged.
+
+### npm publish or install fails around a release
+
+- A publish authentication error with Trusted Publishing: check that the trusted publisher on npmjs.com names this repository and `release.yml`, and that `NPM_TRUSTED_PUBLISHER` is `true`.
+- `npm view harness-mgr version` still shows the old version right after a publish: the registry can take a few minutes to propagate. The GitHub Release tarball is available meanwhile.
+- Rerunning the release job is safe. It skips assets and npm versions that already match, and fails if they differ.
