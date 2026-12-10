@@ -7,6 +7,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } from './protocol.js';
+import { getCliOfflineMode } from '../net.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -128,6 +129,7 @@ export function buildSpawnArgs(opts = {}) {
   if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
   if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
   if (opts.skipInitialRefresh) args.push('--skip-refresh');
+  if (opts.offline || getCliOfflineMode() === true) args.push('--offline');
   if (opts.viewModeOverride === 'full') args.push('--full');
   if (opts.viewModeOverride === 'simple') args.push('--simple');
   if (opts.iconOverride === 'ascii') args.push('--ascii');

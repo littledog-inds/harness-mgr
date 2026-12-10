@@ -1,6 +1,7 @@
 // Shared atomic file writes and filesystem safety helpers (Issue #268)
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -451,5 +452,496 @@ export function acquireFileLock(lockPath, { timeoutMs, retryMs = 20, reclaim }) 
     if (reclaim?.()) continue;
     if (Date.now() >= deadline) return { ok: false, reason: 'timeout', error: attempt.error };
     sleepSyncMs(Math.min(retryMs, deadline - Date.now()));
+  }
+}
+
+export const CACHE_WIPE_MARKER_FILE = '.cache-wipe-epoch';
+export const CACHE_WIPE_LOCK_FILE = '.cache-wipe.lock';
+const CACHE_WIPE_LOCK_STALE_MS = 5_000;
+const CACHE_WIPE_LOCK_RETRIES = 25;
+
+/**
+ * Resolve `dir` to a canonical coordination key even when `dir` does not yet exist or was just
+ * removed by `hm config purge`. Resolves the nearest existing ancestor via `realpathSync.native`
+ * so `/var` vs `/private/var` and on-disk canonical casing resolve consistently across processes
+ * (preserving distinct case-sensitive APFS directory names while collapsing case-insensitive aliases).
+ *
+ * @param {string} dir
+ * @returns {string}
+ */
+function computeCacheCoordKey(dir) {
+  const resolved = path.resolve(dir);
+  const tail = [];
+  let cursor = resolved;
+  let canonicalBase = resolved;
+  for (let depth = 0; depth < 64; depth++) {
+    try {
+      canonicalBase =
+        typeof fs.realpathSync?.native === 'function'
+          ? fs.realpathSync.native(cursor)
+          : fs.realpathSync(cursor);
+      break;
+    } catch {
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      tail.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+  const full = tail.length > 0 ? path.join(canonicalBase, ...tail.reverse()) : canonicalBase;
+  const normalized = IS_WIN ? full.toLowerCase() : full;
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 32);
+}
+
+function resolveExistingRealDir(rawDir) {
+  try {
+    const st = fs.lstatSync(rawDir);
+    if (st.isSymbolicLink()) {
+      const real =
+        typeof fs.realpathSync?.native === 'function'
+          ? fs.realpathSync.native(rawDir)
+          : fs.realpathSync(rawDir);
+      const rst = fs.lstatSync(real);
+      return rst.isDirectory() ? real : null;
+    }
+    if (!st.isDirectory()) return null;
+    return typeof fs.realpathSync?.native === 'function'
+      ? fs.realpathSync.native(rawDir)
+      : fs.realpathSync(rawDir);
+  } catch {
+    return null;
+  }
+}
+
+function validateCoordDirEntry(coordDir) {
+  let st;
+  try {
+    st = fs.lstatSync(coordDir);
+  } catch (err) {
+    return { status: err?.code === 'ENOENT' ? 'missing' : 'error' };
+  }
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    return { status: 'unsafe' };
+  }
+  if (!IS_WIN && typeof process.getuid === 'function') {
+    if (st.uid !== process.getuid() || (st.mode & 0o077) !== 0) {
+      return { status: 'unsafe' };
+    }
+  }
+  return { status: 'ok', path: coordDir };
+}
+
+function tryPrepareCoordDirInParent(parentDir, create) {
+  const uidTag = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
+  const coordDir = path.join(parentDir, `.hm-coord-${uidTag}`);
+  if (!create) {
+    return validateCoordDirEntry(coordDir);
+  }
+  try {
+    fs.mkdirSync(coordDir, { mode: 0o700 });
+  } catch (err) {
+    if (err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'EROFS') {
+      return { status: 'unwritable' };
+    }
+    if (err?.code !== 'EEXIST') {
+      return { status: 'error' };
+    }
+  }
+  return validateCoordDirEntry(coordDir);
+}
+
+/**
+ * Inspect or create the private per-user coordination directory for `dir`.
+ * Prefers `<dirname(dir)>/.hm-coord-<uid>` so processes sharing a cache root with different
+ * `TMPDIR` values share locks and wipe epochs while keeping them outside the removable target
+ * directory (`hm config purge` uses plain non-recursive `rmdirSync()`).
+ * When the target's parent directory is read-only (e.g. a writable mounted `/config` under
+ * read-only `/`), falls back to `<homedir>/.hm-coord-<uid>` and finally `<tmpdir>/.hm-coord-<uid>`.
+ *
+ * Security: uses non-recursive `mkdirSync(coordDir, { mode: 0o700 })` and NEVER calls `chmodSync`
+ * on an existing path. If an existing coord directory fails ownership/mode/symlink validation,
+ * returns `null` immediately without falling back.
+ *
+ * @param {string} dir
+ * @param {{ create?: boolean }} [opts]
+ * @returns {string | null}
+ */
+function ensureCacheCoordDir(dir, opts = {}) {
+  try {
+    const resolvedDir = path.resolve(dir);
+    const rawParent = path.dirname(resolvedDir);
+    if (!rawParent || rawParent === resolvedDir) return null;
+
+    const create = Boolean(opts.create);
+    /** @type {string[]} */
+    const candidateParents = [];
+    const addParent = (p) => {
+      if (!p) return;
+      const key = IS_WIN ? p.toLowerCase() : p;
+      if (!candidateParents.some((c) => (IS_WIN ? c.toLowerCase() : c) === key)) {
+        candidateParents.push(p);
+      }
+    };
+
+    let primaryParent = resolveExistingRealDir(rawParent);
+    if (!primaryParent && create) {
+      try {
+        fs.mkdirSync(rawParent, { recursive: true });
+        primaryParent = resolveExistingRealDir(rawParent);
+      } catch {
+        // Parent may sit under a read-only mount (e.g. /config under read-only /); try fallbacks.
+      }
+    }
+    if (primaryParent) addParent(primaryParent);
+    const homeReal = resolveExistingRealDir(os.homedir());
+    if (homeReal) addParent(homeReal);
+    const tmpReal = resolveExistingRealDir(os.tmpdir());
+    if (tmpReal) addParent(tmpReal);
+
+    for (const parent of candidateParents) {
+      const res = tryPrepareCoordDirInParent(parent, create);
+      if (res.status === 'ok' && res.path) return res.path;
+      if (res.status === 'unsafe') return null;
+      // On `unwritable` (create mode) or `missing` (read mode), try the next fallback parent.
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return the external lockfile path used by `withCacheWipeLock(dir, ...)` for `dir`.
+ * Pass `{ create: true }` when the caller intends to create the coordination directory first.
+ *
+ * @param {string} dir
+ * @param {{ create?: boolean }} [opts]
+ * @returns {string | null}
+ */
+export function getCacheWipeLockPath(dir, opts = {}) {
+  if (!dir || typeof dir !== 'string') return null;
+  const coordDir = ensureCacheCoordDir(dir, { create: Boolean(opts?.create) });
+  if (!coordDir) return null;
+  return path.join(coordDir, `lock-${computeCacheCoordKey(dir)}.lock`);
+}
+
+/**
+ * Pure coordination lock identity for `dir` (without creating directories on disk), used to
+ * detect whether two distinct path strings would serialize on the exact same lockfile.
+ *
+ * @param {string} dir
+ * @returns {string | null}
+ */
+export function getCacheWipeLockIdentity(dir) {
+  if (!dir || typeof dir !== 'string') return null;
+  const resolvedDir = path.resolve(dir);
+  const rawParent = path.dirname(resolvedDir);
+  if (!rawParent || rawParent === resolvedDir) return null;
+  return computeCacheCoordKey(resolvedDir);
+}
+
+/**
+ * Read the cross-process cache wipe epoch marker for `dir` from external coordination storage
+ * (surviving even when `hm config purge` deletes and removes `dir`). Returns `null` when no wipe
+ * or purge epoch has ever been recorded for `dir`.
+ *
+ * @param {string} dir
+ * @returns {string | null}
+ */
+export function readCacheWipeMarker(dir) {
+  if (!dir || typeof dir !== 'string') return null;
+  try {
+    const resolvedDir = path.resolve(dir);
+    const rawParent = path.dirname(resolvedDir);
+    if (!rawParent || rawParent === resolvedDir) return null;
+    const key = computeCacheCoordKey(resolvedDir);
+    /** @type {string[]} */
+    const candidateParents = [];
+    const addParent = (p) => {
+      if (!p) return;
+      const k = IS_WIN ? p.toLowerCase() : p;
+      if (!candidateParents.some((c) => (IS_WIN ? c.toLowerCase() : c) === k)) {
+        candidateParents.push(p);
+      }
+    };
+    addParent(resolveExistingRealDir(rawParent));
+    addParent(resolveExistingRealDir(os.homedir()));
+    addParent(resolveExistingRealDir(os.tmpdir()));
+
+    for (const parent of candidateParents) {
+      const check = tryPrepareCoordDirInParent(parent, false);
+      if (check.status === 'unsafe') return null;
+      if (check.status !== 'ok' || !check.path) continue;
+      const markerPath = path.join(check.path, `epoch-${key}.txt`);
+      try {
+        const st = fs.lstatSync(markerPath);
+        if (!st.isSymbolicLink() && st.isFile() && st.size <= 256) {
+          const val = fs.readFileSync(markerPath, 'utf8').trim();
+          if (val) return val;
+        }
+      } catch {}
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compare a previously captured wipe marker (`startMarker`) with the current marker (`currentMarker`).
+ *
+ * @param {string | null | undefined} startMarker
+ * @param {string | null | undefined} currentMarker
+ * @returns {boolean}
+ */
+export function isCacheWipeMarkerUnchanged(startMarker, currentMarker) {
+  return startMarker === currentMarker;
+}
+
+/**
+ * Return `true` when `dir`'s wipe/purge epoch changed since `startMarker` was captured.
+ *
+ * @param {string} dir
+ * @param {string | null | undefined} startMarker
+ * @returns {boolean}
+ */
+export function hasCacheWipeOccurred(dir, startMarker) {
+  return !isCacheWipeMarkerUnchanged(startMarker, readCacheWipeMarker(dir));
+}
+
+/**
+ * Atomically write a new cross-process cache wipe epoch marker (`0600`) in external coordination
+ * storage for `dir`.
+ *
+ * @param {string} dir
+ * @returns {string | null}
+ */
+export function writeCacheWipeMarker(dir) {
+  if (!dir || typeof dir !== 'string') return null;
+  try {
+    const coordDir = ensureCacheCoordDir(dir, { create: true });
+    if (!coordDir) return null;
+    const markerPath = path.join(coordDir, `epoch-${computeCacheCoordKey(dir)}.txt`);
+    const st = fs.existsSync(markerPath) ? fs.lstatSync(markerPath) : null;
+    if (st && (st.isSymbolicLink() || !st.isFile())) return null;
+    const token = `${Date.now()}:${crypto.randomBytes(8).toString('hex')}`;
+    writeFileAtomic(markerPath, `${token}\n`, { mode: 0o600, tmpPrefix: '.wipe-epoch' });
+    return token;
+  } catch {
+    return null;
+  }
+}
+
+function validateTargetDirForLock(resolvedDir, requireExistingDir) {
+  try {
+    const dirSt = fs.lstatSync(resolvedDir);
+    if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+      return { ok: false, reason: 'Refused symlink or non-directory lock target' };
+    }
+    return { ok: true };
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      if (requireExistingDir) {
+        return { ok: false, reason: 'Target directory no longer exists' };
+      }
+      return { ok: true };
+    }
+    return { ok: false, reason: err?.message || 'Unable to inspect lock target directory' };
+  }
+}
+
+function handleLockUnavailable(opts, reason, code = 'LOCK_BUSY') {
+  if (code === 'LOCK_BUSY') {
+    if (typeof opts?.onBusy === 'function') return opts.onBusy(reason, code);
+    return opts?.busyValue;
+  }
+  if (typeof opts?.onError === 'function') return opts.onError(reason, code);
+  if (typeof opts?.onBusy === 'function') return opts.onBusy(reason, code);
+  return opts?.busyValue;
+}
+
+/**
+ * Acquire the exclusive recovery guard (`recoverPath`) via a single atomic `O_CREAT|O_EXCL`.
+ * If a recovery guard already exists, leave it in place rather than renaming or replacing it
+ * non-atomically, preserving strict mutual exclusion even under concurrent recovery attempts.
+ *
+ * @param {string} recoverPath
+ * @returns {string | null} The owned guard payload if acquired, or `null`.
+ */
+function acquireRecoveryGuard(recoverPath) {
+  const token = crypto.randomBytes(8).toString('hex');
+  const payload = `${process.pid}:${token}`;
+  let fd = null;
+  try {
+    fd = fs.openSync(
+      recoverPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+      0o600
+    );
+    try {
+      fs.writeFileSync(fd, `${payload}\n`, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+      fd = null;
+    }
+    return payload;
+  } catch {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    return null;
+  }
+}
+
+/**
+ * Attempt serialized stale-lock recovery under an exclusive `.recover.lock` guard so two competing
+ * processes can never both observe the same dead owner and have the second unlink the first's
+ * newly acquired live lock.
+ *
+ * @param {string} lockPath
+ * @param {string} recoverPath
+ * @returns {boolean} `true` if a confirmed dead/corrupt stale lock was safely removed.
+ */
+function trySerializedStaleLockRecovery(lockPath, recoverPath) {
+  const recoverPayload = acquireRecoveryGuard(recoverPath);
+  if (!recoverPayload) return false;
+
+  try {
+    const lst = fs.lstatSync(lockPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return false;
+    if (Date.now() - lst.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
+    if (lst.size > 256) return false;
+    const raw = fs.readFileSync(lockPath, 'utf8').trim();
+    const match = /^(\d+):/.exec(raw);
+    const canReclaim = !match || !isPidAlive(Number(match[1]));
+    if (!canReclaim) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      const rst = fs.lstatSync(recoverPath);
+      if (!rst.isSymbolicLink() && rst.isFile() && rst.size <= 256) {
+        if (fs.readFileSync(recoverPath, 'utf8').trim() === recoverPayload) {
+          fs.unlinkSync(recoverPath);
+        }
+      }
+    } catch {}
+  }
+}
+
+/**
+ * Run `fn` under a short exclusive external per-directory lockfile (`O_CREAT|O_EXCL`, `0600`)
+ * so cross-process cache wipes, purges, and cache writers serialize their final epoch check and
+ * commit without creating dotfiles inside the target directory.
+ *
+ * Fail-closed guarantees:
+ * - Never calls `fn` if `dir` is a symlink or non-directory (verified both before and after
+ *   acquiring the lock), or if the lock cannot be acquired due to contention or I/O errors.
+ * - Never reclaims a lock owned by a live PID regardless of age, serializes dead-owner stale-lock
+ *   recovery under an exclusive recovery lock, and verifies its own ownership token before unlinking.
+ *
+ * @template T
+ * @param {string} dir
+ * @param {() => T} fn
+ * @param {{ busyValue?: any, onBusy?: (reason?: string, code?: string) => any, onError?: (reason?: string, code?: string) => any, requireExistingDir?: boolean }} [opts]
+ * @returns {T | any}
+ */
+export function withCacheWipeLock(dir, fn, opts = {}) {
+  if (!dir || typeof dir !== 'string') {
+    return handleLockUnavailable(opts, 'Invalid target directory', 'UNSAFE_TARGET');
+  }
+  const resolvedDir = path.resolve(dir);
+  const requireExistingDir = Boolean(opts?.requireExistingDir);
+  const preCheck = validateTargetDirForLock(resolvedDir, requireExistingDir);
+  if (!preCheck.ok) {
+    return handleLockUnavailable(opts, preCheck.reason, 'UNSAFE_TARGET');
+  }
+
+  const coordDir = ensureCacheCoordDir(resolvedDir, { create: true });
+  if (!coordDir) {
+    return handleLockUnavailable(
+      opts,
+      'Unable to access private cache coordination directory',
+      'STORAGE_UNAVAILABLE'
+    );
+  }
+
+  const coordKey = computeCacheCoordKey(resolvedDir);
+  const lockPath = path.join(coordDir, `lock-${coordKey}.lock`);
+  const recoverPath = path.join(coordDir, `lock-${coordKey}.recover.lock`);
+  const lockToken = crypto.randomBytes(8).toString('hex');
+  const lockPayload = `${process.pid}:${lockToken}`;
+  let acquired = false;
+  let ioErrorReason = null;
+
+  try {
+    for (let attempt = 0; attempt <= CACHE_WIPE_LOCK_RETRIES; attempt++) {
+      try {
+        const fd = fs.openSync(
+          lockPath,
+          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+          0o600
+        );
+        try {
+          fs.writeFileSync(fd, `${lockPayload}\n`, 'utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
+        break;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') {
+          ioErrorReason = err?.message || `Failed to acquire cache lock (${err?.code || 'error'})`;
+          break;
+        }
+        try {
+          const lst = fs.lstatSync(lockPath);
+          if (
+            !lst.isSymbolicLink() &&
+            lst.isFile() &&
+            Date.now() - lst.mtimeMs > CACHE_WIPE_LOCK_STALE_MS &&
+            trySerializedStaleLockRecovery(lockPath, recoverPath)
+          ) {
+            continue;
+          }
+        } catch {}
+        if (attempt < CACHE_WIPE_LOCK_RETRIES) {
+          sleepSyncMs(10);
+        }
+      }
+    }
+
+    if (!acquired) {
+      return handleLockUnavailable(
+        opts,
+        ioErrorReason || 'Cache directory is locked by another hm process',
+        ioErrorReason ? 'STORAGE_UNAVAILABLE' : 'LOCK_BUSY'
+      );
+    }
+
+    // Re-validate the target directory after acquiring the lock so a symlink swap before lock
+    // acquisition can never invoke `fn` against an unsafe root.
+    const postCheck = validateTargetDirForLock(resolvedDir, requireExistingDir);
+    if (!postCheck.ok) {
+      return handleLockUnavailable(opts, postCheck.reason, 'UNSAFE_TARGET');
+    }
+
+    return fn();
+  } finally {
+    if (acquired) {
+      try {
+        const lst = fs.lstatSync(lockPath);
+        if (!lst.isSymbolicLink() && lst.isFile() && lst.size <= 256) {
+          const current = fs.readFileSync(lockPath, 'utf8').trim();
+          if (current === lockPayload) {
+            fs.unlinkSync(lockPath);
+          }
+        }
+      } catch {}
+    }
   }
 }

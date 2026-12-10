@@ -46,6 +46,7 @@ const SESSIONS_MOD_URL = new URL('./sessions.js', import.meta.url);
 const REGISTRY_MOD_URL = new URL('./registry.js', import.meta.url);
 const UTILITIES_MOD_URL = new URL('./utilities.js', import.meta.url);
 const CLI_DOCTOR_MOD_URL = new URL('./cli/doctor.js', import.meta.url);
+const NET_MOD_URL = new URL('./net.js', import.meta.url);
 
 /** @type {Record<string, any>} */
 const lazyModCache = {};
@@ -5187,6 +5188,16 @@ async function applyInstallFix(plan, opts = {}) {
   if (!act?.cmd) {
     return { ...plan, ok: true, status: 'skipped', message: plan.reason || 'No automated installer available' };
   }
+  const { isOfflineMode } = await loadLazyMod('net', NET_MOD_URL);
+  if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+    return {
+      ...plan,
+      ok: false,
+      offline: true,
+      status: 'failed',
+      error: 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); package-manager install fixes are disabled.',
+    };
+  }
   const args = Array.isArray(act.args) ? act.args : [];
   if (typeof opts.runCommand === 'function') {
     const res = await opts.runCommand(act.cmd, args, { signal: opts.signal, onLine: opts.onLine });
@@ -7355,6 +7366,14 @@ async function executeHmShadowedFixLocked(plan, opts = {}) {
           }
         }
       } else if (act.kind === 'npm-uninstall' || act.kind === 'brew-uninstall') {
+        const { isOfflineMode } = await loadLazyMod('net', NET_MOD_URL);
+        if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+          const offlineMsg = `Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); ${act.kind} is disabled.`;
+          warnings.push(offlineMsg);
+          errors.push(offlineMsg);
+          targetFailed = true;
+          break;
+        }
         const removalRoots =
           act.kind === 'npm-uninstall'
             ? buildNpmRemovalRoots(target, { prefix: act.prefix, packageName: act.packageName }, isWin)

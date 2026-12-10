@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WSL, getConfigDir } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { hasCacheWipeOccurred, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
 
 export const INVENTORY_CACHE_SCHEMA_VERSION = 1;
 export const INVENTORY_CACHE_FILE = 'inventory-cache.json';
@@ -404,7 +404,7 @@ function writeCacheDocument(file, doc) {
  * from the file, so the caller passes every bucket that is still valid.
  *
  * @param {any} snapshot
- * @param {{ configDir?: string, cacheFile?: string, platform?: string, isWsl?: boolean, pathEnv?: string, now?: number, fsOps?: any }} [opts]
+ * @param {{ configDir?: string, cacheFile?: string, platform?: string, isWsl?: boolean, pathEnv?: string, now?: number, fsOps?: any, expectedWipeMarker?: string | null }} [opts]
  * @feature config-writes
  * @boundary Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive.
  */
@@ -421,7 +421,18 @@ export function saveInventoryCache(snapshot, opts = {}) {
     ...resolveEnvIdentity(opts),
     buckets,
   };
-  return writeCacheDocument(getInventoryCachePath(opts), doc);
+  const file = getInventoryCachePath(opts);
+  const cacheDir = path.dirname(file);
+  return withCacheWipeLock(
+    cacheDir,
+    () => {
+      if (opts.expectedWipeMarker !== undefined && hasCacheWipeOccurred(cacheDir, opts.expectedWipeMarker)) {
+        return { ok: false, reason: 'wiped' };
+      }
+      return writeCacheDocument(file, doc);
+    },
+    { busyValue: { ok: false, reason: 'locked' } }
+  );
 }
 
 /**
@@ -455,40 +466,49 @@ export function invalidateInventoryCache(target, opts = {}) {
     (n) => typeof n === 'string' && INVENTORY_CACHE_BUCKETS.includes(n)
   );
   if (names.length === 0) return { ok: false, reason: 'unknown-bucket' };
-  const doc = readCacheDocument(file);
-  if (!doc || doc.schemaVersion !== INVENTORY_CACHE_SCHEMA_VERSION) return { ok: true, removed: 'none' };
-  const buckets = sanitizeDocumentBuckets(doc);
   // `ids` given (even empty) means item-level: it can only ever remove the listed rows, never a whole bucket.
   const ids = Array.isArray(spec.ids) ? new Set(spec.ids.filter((id) => typeof id === 'string')) : null;
   // An explicitly empty ids array is a no-op: nothing was requested to be removed.
   if (ids && ids.size === 0) return { ok: true, removed: 0 };
-  let removed = 0;
-  for (const name of names) {
-    const bucket = buckets[name];
-    if (!bucket) continue;
-    if (ids) {
-      if (!Array.isArray(bucket.items)) continue;
-      const kept = bucket.items.filter((/** @type {any} */ item) => !ids.has(item.id));
-      removed += bucket.items.length - kept.length;
-      bucket.items = kept;
-    } else {
-      delete buckets[name];
-      removed += 1;
-    }
-  }
-  if (removed === 0) return { ok: true, removed: 0 };
-  // Rebuild from known fields only: nothing else from the (untrusted) file is written back.
-  const isHash = typeof doc.pathHash === 'string' && /^[0-9a-f]{16}$/.test(doc.pathHash);
-  const res = writeCacheDocument(file, {
-    schemaVersion: INVENTORY_CACHE_SCHEMA_VERSION,
-    savedAt: Number.isFinite(Number(doc.savedAt)) ? Number(doc.savedAt) : 0,
-    platform: isSafeString(doc.platform) ? doc.platform : '',
-    arch: isSafeString(doc.arch) ? doc.arch : '',
-    wsl: Boolean(doc.wsl),
-    pathHash: isHash ? doc.pathHash : '',
-    buckets,
-  });
-  return res.ok ? { ok: true, removed } : res;
+  // Serialize partial read-modify-write under the same per-directory wipe lock as saveInventoryCache
+  // so a concurrent local-data wipe or purge cannot be overwritten by a stale rewrite.
+  const cacheDir = path.dirname(file);
+  return withCacheWipeLock(
+    cacheDir,
+    () => {
+      const doc = readCacheDocument(file);
+      if (!doc || doc.schemaVersion !== INVENTORY_CACHE_SCHEMA_VERSION) return { ok: true, removed: 'none' };
+      const buckets = sanitizeDocumentBuckets(doc);
+      let removed = 0;
+      for (const name of names) {
+        const bucket = buckets[name];
+        if (!bucket) continue;
+        if (ids) {
+          if (!Array.isArray(bucket.items)) continue;
+          const kept = bucket.items.filter((/** @type {any} */ item) => !ids.has(item.id));
+          removed += bucket.items.length - kept.length;
+          bucket.items = kept;
+        } else {
+          delete buckets[name];
+          removed += 1;
+        }
+      }
+      if (removed === 0) return { ok: true, removed: 0 };
+      // Rebuild from known fields only: nothing else from the (untrusted) file is written back.
+      const isHash = typeof doc.pathHash === 'string' && /^[0-9a-f]{16}$/.test(doc.pathHash);
+      const res = writeCacheDocument(file, {
+        schemaVersion: INVENTORY_CACHE_SCHEMA_VERSION,
+        savedAt: Number.isFinite(Number(doc.savedAt)) ? Number(doc.savedAt) : 0,
+        platform: isSafeString(doc.platform) ? doc.platform : '',
+        arch: isSafeString(doc.arch) ? doc.arch : '',
+        wsl: Boolean(doc.wsl),
+        pathHash: isHash ? doc.pathHash : '',
+        buckets,
+      });
+      return res.ok ? { ok: true, removed } : res;
+    },
+    { busyValue: { ok: false, reason: 'locked' } }
+  );
 }
 
 const MAX_SIGNATURE_NODES = 20000;

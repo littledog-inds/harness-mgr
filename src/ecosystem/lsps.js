@@ -13,12 +13,15 @@ import {
   resolveWindowsNpmNodeShim,
   resolveWindowsPowerShellExe,
 } from '../updater.js';
+import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock } from '../fs-safe.js';
 import {
   getBinaryVersionSignature,
   getCachedBinaryVersion,
+  getVersionCachePath,
   readVersionCache,
   recordBinaryVersionCache,
 } from '../versions.js';
+import { getLocalCacheWipeGeneration, isOfflineMode } from '../net.js';
 import {
   APPDATA,
   HOME,
@@ -573,6 +576,9 @@ export function scanLsps(opts = {}) {
       : DEFAULT_LSP_VERSION_TIMEOUT_MS;
   const probeDeadlineMs = resolveLspProbeDeadlineMs(opts);
   const cacheOpts = opts.cacheDir ? { cacheDir: opts.cacheDir } : {};
+  const startWipeGen = getLocalCacheWipeGeneration();
+  const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
+  const startWipeMarker = readCacheWipeMarker(versionCacheDir);
   const useVersionCache =
     opts.useVersionCache !== undefined
       ? Boolean(opts.useVersionCache)
@@ -761,7 +767,10 @@ export function scanLsps(opts = {}) {
       rec.version = cachedVer;
       continue;
     }
-    if (probeVersions) {
+    if (
+      probeVersions &&
+      !isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+    ) {
       if (probeDeadlineMs > 0 && Date.now() >= probeDeadlineMs) {
         if (rec.version === undefined) rec.version = null;
         continue;
@@ -800,7 +809,15 @@ export function scanLsps(opts = {}) {
   }
 
   if (newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
-    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    withCacheWipeLock(versionCacheDir, () => {
+      if (
+        getLocalCacheWipeGeneration() !== startWipeGen ||
+        hasCacheWipeOccurred(versionCacheDir, startWipeMarker)
+      ) {
+        return;
+      }
+      recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    });
   }
 
   return results;
@@ -812,6 +829,7 @@ export function scanLsps(opts = {}) {
  */
 export async function probeLspVersionsAsync(lsps, opts = {}) {
   if (!Array.isArray(lsps) || lsps.length === 0) return Array.isArray(lsps) ? lsps : [];
+  const startWipeGen = getLocalCacheWipeGeneration();
   const signal = opts.signal || null;
   if (signal?.aborted) return lsps;
 
@@ -888,14 +906,24 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
     jobs.push(job);
   }
 
-  if (jobs.length === 0) return lsps;
+  if (
+    jobs.length === 0 ||
+    isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+  ) {
+    return lsps;
+  }
 
   const newBinaryCacheEntries = [];
   let nextIdx = 0;
   const workerCount = Math.min(concurrency, jobs.length);
   const runWorker = async () => {
     while (nextIdx < jobs.length) {
-      if (signal?.aborted) return;
+      if (
+        signal?.aborted ||
+        isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
+      ) {
+        return;
+      }
       const job = jobs[nextIdx++];
       if (probeDeadlineMs > 0 && probeDeadlineMs - nowFn() <= 0) {
         for (const rec of job.records) {
@@ -922,9 +950,19 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
     }
   };
 
+  const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
+  const startWipeMarker = readCacheWipeMarker(versionCacheDir);
   await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
-    recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    withCacheWipeLock(versionCacheDir, () => {
+      if (
+        getLocalCacheWipeGeneration() !== startWipeGen ||
+        hasCacheWipeOccurred(versionCacheDir, startWipeMarker)
+      ) {
+        return;
+      }
+      recordBinaryVersionCache(newBinaryCacheEntries, cacheOpts);
+    });
   }
   return lsps;
 }

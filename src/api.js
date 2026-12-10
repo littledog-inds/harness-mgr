@@ -45,6 +45,7 @@ const INTERNAL_MODULE_URLS = Object.freeze({
   doctorWorker: new URL('./doctor-worker.js', import.meta.url),
   ecosystem: new URL('./ecosystem.js', import.meta.url),
   liveProbes: new URL('./live-probes.js', import.meta.url),
+  net: new URL('./net.js', import.meta.url),
   processes: new URL('./processes.js', import.meta.url),
   projectAudit: new URL('./project-audit.js', import.meta.url),
   registry: new URL('./registry.js', import.meta.url),
@@ -426,6 +427,48 @@ function throwIfInternalFailure(res, fallbackCode, fallbackMessage, details) {
  * @param {Record<string, any>} o
  * @param {(opts: Record<string, any>) => any} loadConfigReadOnly
  */
+/**
+ * Resolve per-call offline / GitHub-auth privacy flags from the selected config when neither
+ * explicit call options nor active CLI/env overrides take precedence.
+ *
+ * @param {Record<string, any> | null | undefined} cfg
+ * @param {Record<string, any>} o
+ * @param {Record<string, any>} netMod
+ * @returns {{ offline?: boolean, configOffline?: boolean | { value: boolean, gen: number }, useGithubToken?: boolean }}
+ */
+function resolveApiPrivacyNetOpts(cfg, o, netMod) {
+  const env = o?.env && typeof o.env === 'object' ? o.env : process.env;
+  const offlineOverride = netMod.getOfflineOverrideReason({ env });
+  let offline;
+  let configOffline;
+  if (typeof o?.offline === 'boolean') {
+    offline = o.offline;
+  } else if (offlineOverride.locked && offlineOverride.source === 'HM_OFFLINE') {
+    // Preserve explicit caller-supplied HM_OFFLINE across scoped probe environments (e.g., runDoctor with homeDir).
+    offline = offlineOverride.enabled;
+  } else if (cfg && typeof cfg.offlineMode === 'boolean') {
+    // Capture the caller's starting config selection tied to the live switch generation so
+    // any subsequent `setConfigOfflineMode()` toggle takes effect before retries or follow-ups.
+    configOffline = netMod.createConfigOfflinePolicy(cfg.offlineMode);
+  }
+
+  const ghOverride = netMod.getGithubAuthOverrideReason({ env });
+  let useGithubToken;
+  if (typeof o?.useGithubToken === 'boolean') {
+    useGithubToken = o.useGithubToken;
+  } else if (ghOverride.locked && ghOverride.source === 'HM_NO_GITHUB_AUTH') {
+    useGithubToken = ghOverride.enabled;
+  } else if (!ghOverride.locked && cfg && typeof cfg.useGithubToken === 'boolean') {
+    useGithubToken = cfg.useGithubToken;
+  }
+
+  return {
+    ...(typeof offline === 'boolean' ? { offline } : {}),
+    ...(configOffline !== undefined ? { configOffline } : {}),
+    ...(typeof useGithubToken === 'boolean' ? { useGithubToken } : {}),
+  };
+}
+
 function readSelectedConfig(o, loadConfigReadOnly) {
   return o.config && isPlainObject(o.config)
     ? o.config
@@ -537,7 +580,7 @@ function buildScopedProbeEnv(o) {
   const home = typeof o.homeDir === 'string' && o.homeDir.trim() ? path.resolve(o.homeDir.trim()) : null;
   if (!home && o.pathEnv === undefined) return undefined;
   /** @type {Record<string, string | undefined>} */
-  const env = { ...process.env };
+  const env = { ...(o.env && typeof o.env === 'object' ? o.env : process.env) };
   /** @param {readonly string[]} names */
   const drop = (names) => {
     const wanted = new Set(names);
@@ -805,6 +848,7 @@ export async function scanStatus(opts = {}) {
       { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
       { scanEcosystemAsync },
       { checkLatestVersions },
+      netMod,
     ] = await Promise.all([
       loadInternalModule('config'),
       loadInternalModule('scanner'),
@@ -812,6 +856,7 @@ export async function scanStatus(opts = {}) {
       loadInternalModule('utilities'),
       loadInternalModule('ecosystem'),
       loadInternalModule('versions'),
+      loadInternalModule('net'),
     ]);
     assertNotAborted(signal);
 
@@ -824,6 +869,13 @@ export async function scanStatus(opts = {}) {
     const includeEcosystem = o.includeEcosystem !== false;
     const includeVersions = o.includeVersions !== false;
     const skipCacheWrite = o.skipCacheWrite !== undefined ? Boolean(o.skipCacheWrite) : true;
+    const privacyNetOpts = resolveApiPrivacyNetOpts(cfg, o, netMod);
+    const scopedProbeEnv = buildScopedProbeEnv(o) || (o.env && typeof o.env === 'object' ? o.env : undefined);
+    const probeOfflineOpts = {
+      ...(typeof privacyNetOpts.offline === 'boolean' ? { offline: privacyNetOpts.offline } : {}),
+      ...(privacyNetOpts.configOffline !== undefined ? { configOffline: privacyNetOpts.configOffline } : {}),
+      ...(scopedProbeEnv ? { env: scopedProbeEnv } : {}),
+    };
     // One registry for the utilities scan and the ecosystem/LSP scan.
     const registry = includeUtilities || includeEcosystem ? await resolveSelectedRegistry(o, cfg) : null;
 
@@ -831,6 +883,7 @@ export async function scanStatus(opts = {}) {
       signal,
       config: cfg,
       skipCacheWrite,
+      ...probeOfflineOpts,
       ...(o.cacheDir ? { cacheDir: o.cacheDir } : {}),
       ...(o.discoveryRoots ? { discoveryRoots: o.discoveryRoots } : {}),
       ...(o.disableHostDiscoveryRoots ? { disableHostDiscoveryRoots: true } : {}),
@@ -849,6 +902,8 @@ export async function scanStatus(opts = {}) {
           ...(o.cacheDir ? { cacheDir: o.cacheDir } : {}),
           ...(typeof o.fetchJson === 'function' ? { fetchJson: o.fetchJson } : {}),
           ...(typeof o.fetchFn === 'function' ? { fetchFn: o.fetchFn } : {}),
+          ...(o.env ? { env: o.env } : {}),
+          ...privacyNetOpts,
         });
       }
       return res;
@@ -868,6 +923,7 @@ export async function scanStatus(opts = {}) {
           signal,
           skipCacheWrite,
           registry,
+          ...probeOfflineOpts,
           ...(o.cwd ? { cwd: o.cwd } : {}),
           ...(o.homeDir ? { homeDir: o.homeDir } : {}),
           ...(o.appDataDir ? { appDataDir: o.appDataDir } : {}),
@@ -885,6 +941,8 @@ export async function scanStatus(opts = {}) {
               ...(o.cacheDir ? { cacheDir: o.cacheDir } : {}),
               ...(typeof o.fetchJson === 'function' ? { fetchJson: o.fetchJson } : {}),
               ...(typeof o.fetchFn === 'function' ? { fetchFn: o.fetchFn } : {}),
+              ...(o.env ? { env: o.env } : {}),
+              ...privacyNetOpts,
             });
           }
           return utils;
@@ -894,6 +952,7 @@ export async function scanStatus(opts = {}) {
     const ecosystemBranch = includeEcosystem
       ? scanEcosystemAsync({
           signal,
+          ...probeOfflineOpts,
           ...(timeoutMs !== null ? { timeoutMs } : {}),
           ...(o.cwd ? { cwd: o.cwd } : {}),
           ...(o.homeDir ? { homeDir: o.homeDir } : {}),
@@ -963,16 +1022,33 @@ export async function scanStatus(opts = {}) {
  */
 export async function scanEcosystem(opts = {}) {
   return withApiOperation(opts, async ({ signal, timeoutMs, opts: o }) => {
-    const {
-      scanEcosystem: scanEcoSync,
-      scanEcosystemAsync,
-      probeLspVersionsAsync,
-    } = await loadInternalModule('ecosystem');
+    const [
+      {
+        scanEcosystem: scanEcoSync,
+        scanEcosystemAsync,
+        probeLspVersionsAsync,
+      },
+      { loadConfigReadOnly },
+      netMod,
+    ] = await Promise.all([
+      loadInternalModule('ecosystem'),
+      loadInternalModule('config'),
+      loadInternalModule('net'),
+    ]);
     assertNotAborted(signal);
 
-    const registry = await resolveSelectedRegistry(o);
+    const cfg = readSelectedConfig(o, loadConfigReadOnly);
+    const privacyNetOpts = resolveApiPrivacyNetOpts(cfg, o, netMod);
+    const scopedProbeEnv = buildScopedProbeEnv(o) || (o.env && typeof o.env === 'object' ? o.env : undefined);
+    const probeOfflineOpts = {
+      ...(typeof privacyNetOpts.offline === 'boolean' ? { offline: privacyNetOpts.offline } : {}),
+      ...(privacyNetOpts.configOffline !== undefined ? { configOffline: privacyNetOpts.configOffline } : {}),
+      ...(scopedProbeEnv ? { env: scopedProbeEnv } : {}),
+    };
+    const registry = await resolveSelectedRegistry(o, cfg);
     const scanOpts = {
       signal,
+      ...probeOfflineOpts,
       ...(timeoutMs !== null ? { timeoutMs } : {}),
       ...(o.cwd ? { cwd: o.cwd } : {}),
       ...(o.homeDir ? { homeDir: o.homeDir } : {}),
@@ -991,6 +1067,7 @@ export async function scanEcosystem(opts = {}) {
     if (o.probeLspVersions === true && Array.isArray(eco.lsps) && eco.lsps.length > 0) {
       await probeLspVersionsAsync(eco.lsps, {
         signal,
+        ...probeOfflineOpts,
         skipCacheWrite: scanOpts.skipCacheWrite,
         ...(o.cwd ? { cwd: o.cwd } : {}),
         ...(o.homeDir ? { homeDir: o.homeDir } : {}),
@@ -1067,6 +1144,7 @@ export async function runDoctor(opts = {}) {
       { attachLiveProbeResults },
       { getItemFixTier },
       { runDoctorDiagnosticsAsync },
+      netMod,
     ] = await Promise.all([
       loadInternalModule('config'),
       loadInternalModule('scanner'),
@@ -1076,10 +1154,18 @@ export async function runDoctor(opts = {}) {
       loadInternalModule('doctor'),
       loadInternalModule('doctorFixers'),
       loadInternalModule('doctorWorker'),
+      loadInternalModule('net'),
     ]);
     assertNotAborted(signal);
 
     const cfg = readSelectedConfig(o, loadConfigReadOnly);
+    const livePrivacyOpts = resolveApiPrivacyNetOpts(cfg, o, netMod);
+    const scopedDoctorProbeEnv = buildScopedProbeEnv(o) || (o.env && typeof o.env === 'object' ? o.env : undefined);
+    const probeOfflineOpts = {
+      ...(typeof livePrivacyOpts.offline === 'boolean' ? { offline: livePrivacyOpts.offline } : {}),
+      ...(livePrivacyOpts.configOffline !== undefined ? { configOffline: livePrivacyOpts.configOffline } : {}),
+      ...(scopedDoctorProbeEnv ? { env: scopedDoctorProbeEnv } : {}),
+    };
     const detectDesktopApps = o.includeDesktop !== undefined ? Boolean(o.includeDesktop) : Boolean(cfg.detectDesktopApps);
 
     // Copy caller harnesses: the footprint scan writes `dataBytes`/`cacheBytes` onto each item.
@@ -1092,6 +1178,7 @@ export async function runDoctor(opts = {}) {
         signal,
         config: cfg,
         skipCacheWrite: true,
+        ...probeOfflineOpts,
         ...(o.cacheDir ? { cacheDir: o.cacheDir } : {}),
         ...(o.discoveryRoots ? { discoveryRoots: o.discoveryRoots } : {}),
         ...(o.disableHostDiscoveryRoots ? { disableHostDiscoveryRoots: true } : {}),
@@ -1142,6 +1229,7 @@ export async function runDoctor(opts = {}) {
           signal,
           installedHarnesses: harnesses,
           skipCacheWrite: true,
+          ...probeOfflineOpts,
           registry: await resolveSelectedRegistry(o, cfg),
           ...dirOpts,
           ...(o.pathEnv !== undefined ? { pathEnv: o.pathEnv } : {}),
@@ -1169,12 +1257,19 @@ export async function runDoctor(opts = {}) {
       assertNotAborted(signal);
       const { runDoctorLiveProbes } = await loadInternalModule('liveProbes');
       // Scope the probe environment so ambient credential directories outside `homeDir` stay out.
+      // (`livePrivacyOpts` was resolved from the caller's environment before scoping.)
       const probeEnv = buildScopedProbeEnv(o);
+      const effectiveLiveEnv = probeEnv || (o.env && typeof o.env === 'object' ? o.env : undefined);
       const liveProbes = await runDoctorLiveProbes({
         harnesses,
         ecosystem,
         ...dirOpts,
-        ...(probeEnv ? { env: probeEnv, xdgDataHome: probeEnv.XDG_DATA_HOME } : {}),
+        ...(effectiveLiveEnv ? { env: effectiveLiveEnv } : {}),
+        ...(probeEnv ? { xdgDataHome: probeEnv.XDG_DATA_HOME } : {}),
+        ...(typeof livePrivacyOpts.offline === 'boolean' ? { offline: livePrivacyOpts.offline } : {}),
+        ...(livePrivacyOpts.configOffline !== undefined
+          ? { configOffline: livePrivacyOpts.configOffline }
+          : {}),
         allowWorkspaceMcp: o.allowWorkspaceMcp === true,
         signal,
       });
@@ -1398,24 +1493,30 @@ export async function listDiscoverCatalog(opts = {}) {
  */
 export async function checkVersions(opts = {}) {
   return withApiOperation(opts, async ({ signal, timeoutMs, opts: o, abort }) => {
-    const [{ checkLatestVersions }, { scanHostHarnesses }, { loadConfigReadOnly }] = await Promise.all([
+    const [{ checkLatestVersions }, { scanHostHarnesses }, { loadConfigReadOnly }, netMod] = await Promise.all([
       loadInternalModule('versions'),
       loadInternalModule('scanner'),
       loadInternalModule('config'),
+      loadInternalModule('net'),
     ]);
     assertNotAborted(signal);
+
+    const cfg = o.config && isPlainObject(o.config)
+      ? o.config
+      : loadConfigReadOnly(o.configDir ? { configDir: o.configDir } : {});
+    const privacyNetOpts = resolveApiPrivacyNetOpts(cfg, o, netMod);
 
     let targets;
     if (Array.isArray(o.harnesses)) {
       targets = o.harnesses.map((h) => ({ ...h }));
     } else {
-      const cfg = o.config && isPlainObject(o.config)
-        ? o.config
-        : loadConfigReadOnly(o.configDir ? { configDir: o.configDir } : {});
       const scanned = await scanHostHarnesses({
         signal,
         config: cfg,
         skipCacheWrite: true,
+        ...(typeof privacyNetOpts.offline === 'boolean' ? { offline: privacyNetOpts.offline } : {}),
+        ...(privacyNetOpts.configOffline !== undefined ? { configOffline: privacyNetOpts.configOffline } : {}),
+        ...(o.env ? { env: o.env } : {}),
         ...(o.cacheDir ? { cacheDir: o.cacheDir } : {}),
         ...(o.discoveryRoots ? { discoveryRoots: o.discoveryRoots } : {}),
         ...(o.disableHostDiscoveryRoots ? { disableHostDiscoveryRoots: true } : {}),
@@ -1455,6 +1556,7 @@ export async function checkVersions(opts = {}) {
         ...(callerFetchJson ? { fetchJson: guardedFetchJson } : {}),
         ...(typeof o.fetchFn === 'function' ? { fetchFn: o.fetchFn } : {}),
         ...(o.env ? { env: o.env } : {}),
+        ...privacyNetOpts,
       });
     } catch (err) {
       throw fetchFailed ? firstFetchError : err;

@@ -1,8 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCacheDir, IS_WIN } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
-import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
+import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
+import { getMinimalUserAgent } from './app-version.js';
+import {
+  createLinkedTimeoutController,
+  fetchWithNetPolicy,
+  getConfigUseGithubToken,
+  getGithubAuthOverrideReason,
+  getLocalCacheWipeGeneration,
+  isGithubAuthEnabled,
+  isOfflineError,
+  isOfflineMode,
+  resolveNetworkTimeoutMs,
+  setConfigUseGithubToken,
+} from './net.js';
+
+export { setConfigUseGithubToken, getConfigUseGithubToken, isGithubAuthEnabled, getGithubAuthOverrideReason };
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const STARS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -511,7 +525,7 @@ export function recordInstalledVersionCache(harnesses, opts = {}) {
   let changed = false;
 
   for (const h of harnesses) {
-    if (!h || !h.installed) continue;
+    if (!h || !h.installed || (opts?.skipUnverified && h.needsLiveProbe === true)) continue;
     const id = sanitizeHarnessId(h.id);
     if (!id) continue;
 
@@ -903,15 +917,18 @@ const GITHUB_TOKEN_CTRL_RE = /[\x00-\x1f\x7f]/;
 
 /**
  * Return optional `Authorization: Bearer <token>` header from `GITHUB_TOKEN` / `GH_TOKEN`
- * strictly scoped to official `https://api.github.com` requests. Never attaches credentials
- * to any other host, scheme, or credentialed URL.
+ * strictly scoped to official `https://api.github.com` requests. Refuses all other hosts,
+ * credentialed URLs, or when opted out via `HM_NO_GITHUB_AUTH=1` / `useGithubToken: false`.
  *
  * @feature network
  * @feature secret-redaction
- * @boundary Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests and refuses all other hosts or credentialed URLs.
+ * @boundary Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs.
  */
-export function getGithubApiAuthHeaders(rawUrl, env = process.env) {
+export function getGithubApiAuthHeaders(rawUrl, env = process.env, opts = {}) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return {};
+  if (!isGithubAuthEnabled({ env, useGithubToken: opts?.useGithubToken })) {
+    return {};
+  }
   let parsed;
   try {
     parsed = new URL(rawUrl.trim());
@@ -1000,7 +1017,7 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   const userAgent =
     typeof opts.userAgent === 'string' && opts.userAgent.trim()
       ? opts.userAgent.trim()
-      : 'harness-mgr/1.0';
+      : getMinimalUserAgent();
   const timeoutMs = resolveNetworkTimeoutMs({
     timeoutMs: opts.timeoutMs,
     defaultMs: 4500,
@@ -1023,7 +1040,15 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
             'User-Agent': userAgent,
           },
         },
-        { env, timeoutMs, fetchFn }
+        {
+          env,
+          timeoutMs,
+          fetchFn,
+          ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+          ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+          tracePath: !injectedBase,
+          purpose: opts.purpose || 'GitHub latest-release redirect',
+        }
       );
       await res?.body?.cancel?.().catch(() => {});
       return res;
@@ -1080,6 +1105,19 @@ export async function resolveGithubLatestReleaseRedirect(repo, opts = {}) {
   }
 }
 
+const SAFE_TRACE_SLUG_RE = /^[A-Za-z0-9@._/-]{1,120}$/;
+
+function isSafeTraceSlug(rawSlug) {
+  return typeof rawSlug === 'string' && SAFE_TRACE_SLUG_RE.test(rawSlug) && !rawSlug.includes('..');
+}
+
+function formatSafeTracePurpose(prefix, rawSlug) {
+  if (isSafeTraceSlug(rawSlug)) {
+    return `${prefix} (${rawSlug})`;
+  }
+  return prefix;
+}
+
 /**
  * @feature network
  * @boundary Fetches JSON metadata from npm, PyPI, or GitHub APIs via fetchWithNetPolicy with timeout linking and 401 anonymous fallback.
@@ -1100,11 +1138,12 @@ async function fetchJsonStatus(url, timeoutMs, opts, accept = 'application/json'
     env,
   });
   const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
+  const purpose = opts?.purpose || 'version metadata lookup';
   try {
-    const authHeaders = getGithubApiAuthHeaders(url, env);
+    const authHeaders = getGithubApiAuthHeaders(url, env, { useGithubToken: opts?.useGithubToken });
     const hasAuth = Boolean(authHeaders.Authorization);
     const baseHeaders = {
-      'User-Agent': 'harness-mgr/1.0',
+      'User-Agent': getMinimalUserAgent(),
       Accept: accept,
     };
     let res = await fetchWithNetPolicy(
@@ -1113,7 +1152,15 @@ async function fetchJsonStatus(url, timeoutMs, opts, accept = 'application/json'
         signal: linked.signal,
         headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
       },
-      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+      {
+        env,
+        timeoutMs: effectiveTimeoutMs,
+        fetchFn,
+        ...(typeof opts?.offline === 'boolean' ? { offline: opts.offline } : {}),
+        ...(opts?.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+        tracePath: opts?.tracePath === true,
+        purpose,
+      }
     );
     if (res && res.status === 401 && hasAuth) {
       await res?.body?.cancel?.().catch(() => {});
@@ -1123,7 +1170,15 @@ async function fetchJsonStatus(url, timeoutMs, opts, accept = 'application/json'
           signal: linked.signal,
           headers: baseHeaders,
         },
-        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+        {
+          env,
+          timeoutMs: effectiveTimeoutMs,
+          fetchFn,
+          ...(typeof opts?.offline === 'boolean' ? { offline: opts.offline } : {}),
+          ...(opts?.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+          tracePath: opts?.tracePath === true,
+          purpose: `${purpose} (anonymous retry)`,
+        }
       );
     }
     if (!res.ok) {
@@ -1133,6 +1188,9 @@ async function fetchJsonStatus(url, timeoutMs, opts, accept = 'application/json'
     const data = await res.json();
     return { ok: true, status: res.status, data };
   } catch (err) {
+    if (isOfflineError(err)) {
+      return { ok: false, status: 0, data: null, offline: true, error: 'Offline mode enabled' };
+    }
     const error = linked.signal.aborted ? 'Request timed out' : err instanceof SyntaxError ? 'Invalid JSON response' : 'Network request failed';
     return { ok: false, status: 0, data: null, error };
   } finally {
@@ -1165,33 +1223,60 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
     env: opts.env,
   });
   let error = 'Upstream response has no version';
-  const request = async (url, accept = 'application/json') => {
+  let offlineBlocked = false;
+  const request = async (url, accept = 'application/json', purpose = 'latest version check', tracePath = false) => {
     if (opts.customFetchJson) {
+      if (isOfflineMode({ env: opts.env, offline: opts.offline, configOffline: opts.configOffline })) {
+        offlineBlocked = true;
+        error = 'Offline mode enabled';
+        return { data: null, status: 0, offline: true };
+      }
       const data = await fetchJsonFn(url, latestTimeoutMs, { signal });
       return { data, status: 0 };
     }
-    const result = await fetchJsonStatus(url, opts.timeoutMs, opts, accept);
-    if (!result.ok) error = result.error;
+    const result = await fetchJsonStatus(url, opts.timeoutMs, { ...opts, purpose, tracePath }, accept);
+    if (!result.ok) {
+      error = result.error;
+      if (result.offline) offlineBlocked = true;
+    }
     return result;
   };
 
   let version = null;
   if (source.type === 'npm' && typeof source.pkg === 'string' && source.pkg.trim()) {
     const encoded = encodeURIComponent(source.pkg).replaceAll('%40', '@');
-    const { data } = await request(`https://registry.npmjs.org/${encoded}/latest`);
+    const { data } = await request(
+      `https://registry.npmjs.org/${encoded}/latest`,
+      'application/json',
+      formatSafeTracePurpose('npm version check', source.pkg),
+      isSafeTraceSlug(source.pkg)
+    );
     version = sanitizeVersionValue(data?.version);
   } else if (source.type === 'pypi' && typeof source.pkg === 'string' && source.pkg.trim()) {
-    const { data } = await request(`https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`);
+    const { data } = await request(
+      `https://pypi.org/pypi/${encodeURIComponent(source.pkg)}/json`,
+      'application/json',
+      formatSafeTracePurpose('PyPI version check', source.pkg),
+      isSafeTraceSlug(source.pkg)
+    );
     version = sanitizeVersionValue(data?.info?.version);
   } else if (source.type === 'github' && typeof source.repo === 'string' && source.repo.trim()) {
-    const { data, status } = await request(`https://api.github.com/repos/${source.repo}/releases/latest`, 'application/vnd.github+json');
-    if (!signal?.aborted && (status === 403 || status === 429)) {
+    const { data, status } = await request(
+      `https://api.github.com/repos/${source.repo}/releases/latest`,
+      'application/vnd.github+json',
+      formatSafeTracePurpose('GitHub release check', source.repo),
+      isSafeTraceSlug(source.repo)
+    );
+    if (!signal?.aborted && !offlineBlocked && (status === 403 || status === 429)) {
       const redirectRes = await resolveGithubLatestReleaseRedirect(source.repo, {
         githubWebBaseUrl: opts.githubWebBaseUrl,
         signal,
         timeoutMs: opts.timeoutMs,
         env: opts.env,
         fetchFn: opts.fetchFn,
+        ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+        ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+        purpose: formatSafeTracePurpose('GitHub latest-release redirect', source.repo),
       });
       if (redirectRes?.version) {
         version = sanitizeVersionValue(redirectRes.version);
@@ -1217,6 +1302,19 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
 
   if (version) {
     return { version, checkedAt: now, cacheKey: key, mutated: Boolean(key), status: 'fresh', liveFailed: false };
+  }
+
+  if (offlineBlocked) {
+    return {
+      version: cachedVersion || null,
+      checkedAt: cachedVersion ? cachedTs : null,
+      cacheKey: key,
+      mutated: false,
+      status: 'offline',
+      offline: true,
+      liveFailed: false,
+      error: 'Offline mode enabled',
+    };
   }
 
   // Offline / timeout fallback: preserve last known cached version instead of wiping it to null
@@ -1248,6 +1346,9 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
     defaultMs: 4000,
     env: opts.env,
   });
+  if (opts.customFetchJson && isOfflineMode({ env: opts.env, offline: opts.offline, configOffline: opts.configOffline })) {
+    return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
+  }
   const data = opts.customFetchJson
     ? await fetchJsonFn(`https://api.github.com/repos/${repo}`, starsTimeoutMs, { signal })
     : await fetchJsonFn(`https://api.github.com/repos/${repo}`, opts.timeoutMs, {
@@ -1255,6 +1356,11 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
         defaultTimeoutMs: 4000,
         env: opts.env,
         fetchFn: opts.fetchFn,
+        ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+        ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+        ...(typeof opts.useGithubToken === 'boolean' ? { useGithubToken: opts.useGithubToken } : {}),
+        tracePath: isSafeTraceSlug(repo),
+        purpose: formatSafeTracePurpose('GitHub stars lookup', repo),
       });
   if (signal?.aborted) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
@@ -1280,6 +1386,14 @@ export async function checkLatestVersions(harnesses, opts = {}) {
   if (signal?.aborted) {
     return harnesses;
   }
+  const startWipeGen = Number.isInteger(opts.expectedWipeGen)
+    ? opts.expectedWipeGen
+    : getLocalCacheWipeGeneration();
+  const cacheDirPath = path.dirname(getVersionCachePath(opts));
+  const startWipeMarker =
+    opts.expectedWipeMarker !== undefined
+      ? opts.expectedWipeMarker
+      : readCacheWipeMarker(cacheDirPath);
   const force = Boolean(opts.force);
   const includeStars = opts.includeStars ?? true;
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
@@ -1301,6 +1415,9 @@ export async function checkLatestVersions(harnesses, opts = {}) {
           timeoutMs: opts.timeoutMs,
           env: opts.env,
           fetchFn: opts.fetchFn,
+          ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+          ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+          ...(typeof opts.useGithubToken === 'boolean' ? { useGithubToken: opts.useGithubToken } : {}),
         }),
         includeStars
           ? fetchGithubStars(item.githubRepo, initialCache, force, fetchJsonFn, {
@@ -1309,6 +1426,9 @@ export async function checkLatestVersions(harnesses, opts = {}) {
               timeoutMs: opts.timeoutMs,
               env: opts.env,
               fetchFn: opts.fetchFn,
+              ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+              ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+              ...(typeof opts.useGithubToken === 'boolean' ? { useGithubToken: opts.useGithubToken } : {}),
             })
           : Promise.resolve({ stars: null, cacheKey: null, ts: null, mutated: false }),
       ]);
@@ -1336,14 +1456,14 @@ export async function checkLatestVersions(harnesses, opts = {}) {
         if (cachedLatest.version) {
           latest = cachedLatest.version;
           latestCheckedAt = cachedLatest.checkedAt;
-          checkStatus = 'cached';
+          if (checkStatus !== 'offline') checkStatus = 'cached';
         }
       }
 
       item.latestVersion = latest;
       item.latestCheckStatus = checkStatus;
       item.latestCheckFailed = Boolean(latestRes.liveFailed);
-      item.latestCheckError = latestRes.liveFailed ? latestRes.error : null;
+      item.latestCheckError = latestRes.liveFailed || latestRes.offline ? latestRes.error : null;
       item.latestCheckedAt = latest && Number.isFinite(latestCheckedAt) ? latestCheckedAt : null;
       if (starsRes.stars !== null) item.stars = starsRes.stars;
 
@@ -1360,45 +1480,55 @@ export async function checkLatestVersions(harnesses, opts = {}) {
   );
 
   if (!signal?.aborted && (updatedSources.size > 0 || updatedStars.size > 0 || updatedLatestById.size > 0)) {
-    const merged = readVersionCache(opts);
-    let dirty = false;
-
-    for (const [k, v] of updatedSources.entries()) {
-      setCleanProp(merged, k, v);
-      dirty = true;
-    }
-    for (const [k, v] of updatedStars.entries()) {
-      setCleanProp(merged, k, v);
-      dirty = true;
-    }
-    for (const [id, patch] of updatedLatestById.entries()) {
-      const cur = Object.hasOwn(merged.installedById, id)
-        ? sanitizeInstalledEntry(merged.installedById[id])
-        : null;
-      if (
-        cur &&
-        cur.latestVersion === patch.latestVersion &&
-        cur.latestCheckedAt === patch.latestCheckedAt &&
-        cur.latestSourceKey === patch.latestSourceKey
-      ) {
-        continue;
-      }
-      setCleanProp(merged.installedById, id, {
-        installedVersion: cur?.installedVersion ?? null,
-        activePath: cur?.activePath ?? null,
-        mtimeMs: cur?.mtimeMs ?? null,
-        sizeBytes: cur?.sizeBytes ?? null,
-        checkedAt: cur?.checkedAt ?? null,
-        latestVersion: patch.latestVersion,
-        latestCheckedAt: patch.latestCheckedAt,
-        latestSourceKey: patch.latestSourceKey,
-      });
-      dirty = true;
-    }
-
     let versionCachePersisted = true;
-    if (dirty && !opts.skipCacheWrite) {
-      versionCachePersisted = writeVersionCache(merged, opts);
+    if (!opts.skipCacheWrite) {
+      versionCachePersisted = withCacheWipeLock(cacheDirPath, () => {
+        if (
+          getLocalCacheWipeGeneration() !== startWipeGen ||
+          hasCacheWipeOccurred(cacheDirPath, startWipeMarker)
+        ) {
+          return false;
+        }
+        // Read & merge inside the lock so concurrent refreshes updating different packages
+        // never clobber each other's newly persisted entries.
+        const merged = readVersionCache(opts);
+        let dirty = false;
+
+        for (const [k, v] of updatedSources.entries()) {
+          setCleanProp(merged, k, v);
+          dirty = true;
+        }
+        for (const [k, v] of updatedStars.entries()) {
+          setCleanProp(merged, k, v);
+          dirty = true;
+        }
+        for (const [id, patch] of updatedLatestById.entries()) {
+          const cur = Object.hasOwn(merged.installedById, id)
+            ? sanitizeInstalledEntry(merged.installedById[id])
+            : null;
+          if (
+            cur &&
+            cur.latestVersion === patch.latestVersion &&
+            cur.latestCheckedAt === patch.latestCheckedAt &&
+            cur.latestSourceKey === patch.latestSourceKey
+          ) {
+            continue;
+          }
+          setCleanProp(merged.installedById, id, {
+            installedVersion: cur?.installedVersion ?? null,
+            activePath: cur?.activePath ?? null,
+            mtimeMs: cur?.mtimeMs ?? null,
+            sizeBytes: cur?.sizeBytes ?? null,
+            checkedAt: cur?.checkedAt ?? null,
+            latestVersion: patch.latestVersion,
+            latestCheckedAt: patch.latestCheckedAt,
+            latestSourceKey: patch.latestSourceKey,
+          });
+          dirty = true;
+        }
+        if (!dirty) return true;
+        return writeVersionCache(merged, opts);
+      }, { busyValue: false });
     }
     Object.defineProperty(harnesses, 'versionCachePersisted', {
       value: versionCachePersisted,
@@ -1424,19 +1554,30 @@ export async function checkLatestVersions(harnesses, opts = {}) {
  * @boundary Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json.
  */
 export async function fetchReleaseNotes(harness, opts = {}) {
+  const startWipeGen = getLocalCacheWipeGeneration();
+  const notesCacheDir = path.dirname(getVersionCachePath(opts));
+  const startWipeMarker = readCacheWipeMarker(notesCacheDir);
   const signal = opts.signal || null;
   const force = Boolean(opts.force);
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
-  const callFetchJson = (url, defaultMs) =>
-    hasCustomFetchJson
+  const callFetchJson = (url, defaultMs, purpose, tracePath = false) => {
+    if (hasCustomFetchJson && isOfflineMode({ env: opts.env, offline: opts.offline })) {
+      return Promise.resolve(null);
+    }
+    return hasCustomFetchJson
       ? fetchJsonFn(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }), { signal })
       : fetchJsonFn(url, opts.timeoutMs, {
           signal,
           defaultTimeoutMs: defaultMs,
           env: opts.env,
           fetchFn: opts.fetchFn,
+          ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+          ...(typeof opts.useGithubToken === 'boolean' ? { useGithubToken: opts.useGithubToken } : {}),
+          tracePath,
+          purpose,
         });
+  };
   const cache = readVersionCache(opts);
   const id = sanitizeHarnessId(harness?.id);
   const key = id ? sanitizeSourceKey(`notes:${id}`) : null;
@@ -1445,10 +1586,30 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     return cache[key].data;
   }
 
+  const offline = isOfflineMode({ env: opts.env, offline: opts.offline });
+  if (offline) {
+    if (key && Object.hasOwn(cache, key) && cache[key]?.data) {
+      return { ...cache[key].data, offline: true };
+    }
+    return {
+      source: harness.vendor || 'Local catalog',
+      version: harness.latestVersion || harness.installedVersion || 'managed',
+      publishedAt: null,
+      url: harness.homepage || null,
+      offline: true,
+      body: 'Offline mode is active (--offline / HM_OFFLINE=1); release notes were not fetched.',
+    };
+  }
+
   let data = null;
 
   if (!signal?.aborted && harness.githubRepo) {
-    const rel = await callFetchJson(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
+    const rel = await callFetchJson(
+      `https://api.github.com/repos/${harness.githubRepo}/releases/latest`,
+      5000,
+      formatSafeTracePurpose('GitHub release notes', harness.githubRepo),
+      isSafeTraceSlug(harness.githubRepo)
+    );
     if (rel && (rel.tag_name || rel.body)) {
       data = {
         source: `GitHub (${harness.githubRepo})`,
@@ -1462,7 +1623,12 @@ export async function fetchReleaseNotes(harness, opts = {}) {
 
   if (!signal?.aborted && !data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
     const encoded = encodeURIComponent(harness.latestSource.pkg).replaceAll('%40', '@');
-    const pkg = await callFetchJson(`https://registry.npmjs.org/${encoded}`, 5000);
+    const pkg = await callFetchJson(
+      `https://registry.npmjs.org/${encoded}`,
+      5000,
+      formatSafeTracePurpose('npm release notes', harness.latestSource.pkg),
+      isSafeTraceSlug(harness.latestSource.pkg)
+    );
     if (pkg) {
       const latestTag = pkg['dist-tags']?.latest || harness.latestVersion || 'latest';
       const pubTime = pkg.time?.[latestTag] ? String(pkg.time[latestTag]).slice(0, 10) : null;
@@ -1489,7 +1655,12 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   if (!signal?.aborted && !data && harness.latestSource?.type === 'pypi' && harness.latestSource.pkg) {
-    const pypi = await callFetchJson(`https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`, 5000);
+    const pypi = await callFetchJson(
+      `https://pypi.org/pypi/${encodeURIComponent(harness.latestSource.pkg)}/json`,
+      5000,
+      formatSafeTracePurpose('PyPI release notes', harness.latestSource.pkg),
+      isSafeTraceSlug(harness.latestSource.pkg)
+    );
     if (pypi?.info) {
       data = {
         source: `PyPI (${harness.latestSource.pkg})`,
@@ -1502,6 +1673,21 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   if (!data) {
+    // If offline mode was enabled mid-fetch (aborting the request without tripping caller `signal`),
+    // return previously cached notes (or an unpersisted offline notice) rather than caching an error.
+    if (isOfflineMode({ env: opts.env, offline: opts.offline })) {
+      if (key && Object.hasOwn(cache, key) && cache[key]?.data) {
+        return { ...cache[key].data, offline: true };
+      }
+      return {
+        source: harness.vendor || 'Local catalog',
+        version: harness.latestVersion || harness.installedVersion || 'managed',
+        publishedAt: null,
+        url: harness.homepage || null,
+        offline: true,
+        body: 'Offline mode is active (--offline / HM_OFFLINE=1); release notes were not fetched.',
+      };
+    }
     data = {
       source: harness.vendor || 'Local catalog',
       version: harness.latestVersion || harness.installedVersion || 'managed',
@@ -1515,9 +1701,17 @@ export async function fetchReleaseNotes(harness, opts = {}) {
 
   const cachedData = sanitizeNotesData(data);
   if (!signal?.aborted && key && cachedData) {
-    const merged = readVersionCache(opts);
-    setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
-    writeVersionCache(merged, opts);
+    withCacheWipeLock(notesCacheDir, () => {
+      if (
+        getLocalCacheWipeGeneration() !== startWipeGen ||
+        hasCacheWipeOccurred(notesCacheDir, startWipeMarker)
+      ) {
+        return;
+      }
+      const merged = readVersionCache(opts);
+      setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
+      writeVersionCache(merged, opts);
+    });
   }
   return cachedData || data;
 }

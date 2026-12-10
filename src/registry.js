@@ -4,9 +4,16 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { getCacheDir, IS_WIN } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
+import {
+  CACHE_WIPE_MARKER_FILE,
+  hasCacheWipeOccurred,
+  readCacheWipeMarker,
+  withCacheWipeLock,
+  writeFileAtomic,
+} from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
-import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
+import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
+import { getMinimalUserAgent } from './app-version.js';
 import { HM_GITHUB_REPO } from './app-version.js';
 import {
   SKILL_CATEGORIES,
@@ -25,6 +32,7 @@ export {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
 const REGISTRY_CACHE_SUBDIR = 'registry-cache';
+export { CACHE_WIPE_MARKER_FILE };
 const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
@@ -64,6 +72,8 @@ const MAX_REDIRECTS = 3;
 const inMemoryRemote = new Map();
 const refreshGenByUrl = new Map();
 const committedGenByUrl = new Map();
+const wipeGenByCacheDir = new Map();
+let globalWipeGen = 0;
 
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
 
@@ -750,6 +760,10 @@ function resolveCacheBaseDir(cacheDir) {
   return custom || getCacheDir();
 }
 
+function readCrossProcessWipeMarker(cacheDir) {
+  return readCacheWipeMarker(resolveCacheBaseDir(cacheDir));
+}
+
 function getRegistryCacheDir(cacheDir) {
   return path.join(resolveCacheBaseDir(cacheDir), REGISTRY_CACHE_SUBDIR);
 }
@@ -776,10 +790,36 @@ export function getRegistryCacheFilePath(url, cacheDir) {
   return path.join(getRegistryCacheDir(cacheDir), `${hash}.json`);
 }
 
-function getMemoryCacheKey(canonicalUrl, cacheDir) {
+function getCacheDirKey(cacheDir) {
   const resolvedDir = path.resolve(getRegistryCacheDir(cacheDir));
-  const normDir = IS_WIN ? resolvedDir.toLowerCase() : resolvedDir;
-  return `${normDir}\0${canonicalUrl}`;
+  return IS_WIN ? resolvedDir.toLowerCase() : resolvedDir;
+}
+
+function getMemoryCacheKey(canonicalUrl, cacheDir) {
+  return `${getCacheDirKey(cacheDir)}\0${canonicalUrl}`;
+}
+
+/**
+ * Clear in-memory remote registry cache entries scoped to `cacheDir` (or all entries if omitted)
+ * and invalidate any in-flight refreshes targeting that cache root so late responses cannot
+ * repopulate disk or memory after a local-data wipe.
+ *
+ * @param {string | null} [cacheDir]
+ */
+export function clearInMemoryRegistryCache(cacheDir = null) {
+  if (!cacheDir) {
+    globalWipeGen += 1;
+    inMemoryRemote.clear();
+    return;
+  }
+  const dirKey = getCacheDirKey(cacheDir);
+  wipeGenByCacheDir.set(dirKey, (wipeGenByCacheDir.get(dirKey) || 0) + 1);
+  const prefix = `${dirKey}\0`;
+  for (const key of Array.from(inMemoryRemote.keys())) {
+    if (key.startsWith(prefix)) {
+      inMemoryRemote.delete(key);
+    }
+  }
 }
 
 function readHashedCacheFileAt(cacheFile, canonicalUrl) {
@@ -858,19 +898,62 @@ export function readCachedRemoteRegistry(url, cacheDirOrOpts) {
   const defaultCanonical = safeHttpsUrl(DEFAULT_REGISTRY_URL);
   const legacyDefaultCanonical = safeHttpsUrl(LEGACY_DEFAULT_REGISTRY_URL);
   if (defaultCanonical && legacyDefaultCanonical && canonical === defaultCanonical) {
-    const prevHit =
+    if (isReadOnlyCacheLookup(cacheDirOrOpts)) {
+      const prevHit =
+        readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
+        readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
+      if (prevHit && prevHit.data) {
+        return {
+          ...prevHit,
+          url: canonical,
+        };
+      }
+      return null;
+    }
+
+    // Avoid creating coordination directories or taking a write lock on a plain cache miss
+    // when no legacy default-registry cache file actually exists to migrate.
+    const quickLegacyHit =
       readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
       readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
-    if (prevHit && prevHit.data) {
-      if (!isReadOnlyCacheLookup(cacheDirOrOpts)) {
+    if (!quickLegacyHit || !quickLegacyHit.data) return null;
+
+    // Hold the per-cache-dir wipe lock across the legacy read AND replacement write so a
+    // concurrent cache wipe or purge cannot race between them and get repopulated.
+    const baseCacheDir = resolveCacheBaseDir(cacheDir);
+    let lockAcquired = false;
+    const migrated = withCacheWipeLock(
+      baseCacheDir,
+      () => {
+        lockAcquired = true;
+        const freshCanonical =
+          readPerUrlCacheFile(canonical, cacheDir) || readLegacyCacheFile(canonical, cacheDir);
+        if (freshCanonical) return freshCanonical;
+        const prevHit =
+          readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
+          readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
+        if (!prevHit || !prevHit.data) return null;
         try {
           writeCachedRemoteRegistry(prevHit.data, canonical, prevHit.fetchedAt, cacheDir);
         } catch {
           // Best-effort re-key; read-only cache dir still serves validated data.
         }
-      }
+        return {
+          ...prevHit,
+          url: canonical,
+        };
+      },
+      { busyValue: null, onError: () => null }
+    );
+    if (lockAcquired) return migrated;
+
+    // If the lock was busy/unavailable, fall back to a read-only lookup without writing.
+    const prevReadOnly =
+      readPerUrlCacheFile(legacyDefaultCanonical, cacheDir) ||
+      readLegacyCacheFile(legacyDefaultCanonical, cacheDir);
+    if (prevReadOnly && prevReadOnly.data) {
       return {
-        ...prevHit,
+        ...prevReadOnly,
         url: canonical,
       };
     }
@@ -1100,7 +1183,11 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
 function getScopedRemoteCache(effectiveUrl, cacheDir, { readOnly = false } = {}) {
   if (!effectiveUrl) return null;
   const memKey = getMemoryCacheKey(effectiveUrl, cacheDir);
-  const mem = inMemoryRemote.get(memKey) || null;
+  let mem = inMemoryRemote.get(memKey) || null;
+  if (mem && hasCacheWipeOccurred(resolveCacheBaseDir(cacheDir), mem.wipeMarker)) {
+    inMemoryRemote.delete(memKey);
+    mem = null;
+  }
   const scopedDisk = readCachedRemoteRegistry(
     effectiveUrl,
     readOnly ? { cacheDir, readOnly: true } : cacheDir
@@ -1313,9 +1400,16 @@ export async function refreshRemoteRegistry({
   signal = null,
   timeoutMs = undefined,
   env = process.env,
+  offline = undefined,
   fetchFn = null,
 } = {}) {
   const cfg = loadConfig();
+  const effectiveOffline =
+    typeof offline === 'boolean'
+      ? offline
+      : !getOfflineOverrideReason({ env }).locked && cfg?.offlineMode === true
+        ? true
+        : undefined;
   const targetUrl = safeHttpsUrl(registryUrl || cfg.registryUrl || DEFAULT_REGISTRY_URL);
   if (!targetUrl) {
     return { ok: false, error: 'Registry URL must be a valid https:// URL', registry: getActiveRegistry({ cacheDir }) };
@@ -1339,6 +1433,10 @@ export async function refreshRemoteRegistry({
     }
   }
 
+  const dirKey = getCacheDirKey(cacheDir);
+  const startGlobalWipeGen = globalWipeGen;
+  const startDirWipeGen = wipeGenByCacheDir.get(dirKey) || 0;
+  const startWipeMarker = readCrossProcessWipeMarker(cacheDir);
   const memKey = getMemoryCacheKey(targetUrl, cacheDir);
   const reqGen = (refreshGenByUrl.get(memKey) || 0) + 1;
   refreshGenByUrl.set(memKey, reqGen);
@@ -1354,9 +1452,17 @@ export async function refreshRemoteRegistry({
         {
           redirect: 'manual',
           signal: linked.signal,
-          headers: { 'User-Agent': 'harness-mgr/registry', Accept: 'application/json' },
+          headers: { 'User-Agent': getMinimalUserAgent(), Accept: 'application/json' },
         },
-        { env, timeoutMs: effectiveTimeoutMs, maxBytes: MAX_REGISTRY_BYTES, fetchFn }
+        {
+          env,
+          timeoutMs: effectiveTimeoutMs,
+          maxBytes: MAX_REGISTRY_BYTES,
+          fetchFn,
+          ...(typeof effectiveOffline === 'boolean' ? { offline: effectiveOffline } : {}),
+          tracePath: hop === 0 && curUrl === DEFAULT_REGISTRY_URL,
+          purpose: 'Discover catalog registry refresh',
+        }
       );
 
       if (res.status >= 300 && res.status < 400) {
@@ -1432,9 +1538,74 @@ export async function refreshRemoteRegistry({
       };
     }
     const fetchedAt = Date.now();
-    // Guard against out-of-order concurrent refreshes: only reject if a NEWER generation already succeeded.
-    // (If a newer request failed, this older successful response still commits its valid data.)
-    if (reqGen < (committedGenByUrl.get(memKey) || 0)) {
+    // Serialize the final wipe-epoch check + commit under the per-cache-dir lock so neither
+    // an in-process wipe nor a concurrent wipe in another hm process can race this commit.
+    const commitRes = withCacheWipeLock(resolveCacheBaseDir(cacheDir), () => {
+      if (
+        globalWipeGen !== startGlobalWipeGen ||
+        (wipeGenByCacheDir.get(dirKey) || 0) !== startDirWipeGen ||
+        hasCacheWipeOccurred(resolveCacheBaseDir(cacheDir), startWipeMarker)
+      ) {
+        return { wiped: true };
+      }
+      if (reqGen < (committedGenByUrl.get(memKey) || 0)) {
+        return { superseded: true };
+      }
+      committedGenByUrl.set(memKey, reqGen);
+      const written = writeCachedRemoteRegistry(parsed, targetUrl, fetchedAt, cacheDir);
+      inMemoryRemote.set(memKey, {
+        data: parsed,
+        fetchedAt,
+        url: targetUrl,
+        cacheFile: written ? getRegistryCacheFilePath(targetUrl, cacheDir) : null,
+        wipeMarker: readCrossProcessWipeMarker(cacheDir),
+        fromMemory: true,
+      });
+      return { written };
+    }, {
+      busyValue: { locked: true },
+      onBusy: (reason) => ({ locked: true, error: reason }),
+      onError: (reason, code) =>
+        code === 'STORAGE_UNAVAILABLE'
+          ? { storageUnavailable: true, error: reason }
+          : { locked: true, error: reason },
+    });
+    if (commitRes.storageUnavailable) {
+      return {
+        ok: true,
+        cached: false,
+        persisted: false,
+        registry: parsed,
+        diff: diffRegistries(beforeRegistry, parsed),
+        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+      };
+    }
+    if (commitRes.locked) {
+      const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+      return {
+        ok: false,
+        cached: false,
+        stale: true,
+        persisted: false,
+        error: commitRes.error || 'Registry cache is locked by another hm process; retry refresh',
+        registry: currentReg,
+        diff: diffRegistries(beforeRegistry, currentReg),
+        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+      };
+    }
+    if (commitRes.wiped) {
+      const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
+      return {
+        ok: true,
+        cached: false,
+        stale: true,
+        persisted: false,
+        registry: currentReg,
+        diff: diffRegistries(beforeRegistry, currentReg),
+        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
+      };
+    }
+    if (commitRes.superseded) {
       const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
       return {
         ok: true,
@@ -1445,32 +1616,27 @@ export async function refreshRemoteRegistry({
         status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
       };
     }
-    committedGenByUrl.set(memKey, reqGen);
-    const written = writeCachedRemoteRegistry(parsed, targetUrl, fetchedAt, cacheDir);
-    inMemoryRemote.set(memKey, {
-      data: parsed,
-      fetchedAt,
-      url: targetUrl,
-      cacheFile: written ? getRegistryCacheFilePath(targetUrl, cacheDir) : null,
-      fromMemory: true,
-    });
     const merged = mergeWithBundled(loadBundledRegistry(), parsed, fetchedAt, 'remote-cached');
     return {
       ok: true,
       cached: false,
-      persisted: Boolean(written),
+      persisted: Boolean(commitRes.written),
       registry: merged,
       diff: diffRegistries(beforeRegistry, merged),
       status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
     };
   } catch (err) {
+    const offline = isOfflineError(err);
     const errorMsg = signal?.aborted
       ? 'Aborted'
-      : err?.code === 'ERR_RESPONSE_TOO_LARGE'
-        ? 'Registry response exceeded 512 KB limit'
-        : err?.message || 'Offline';
+      : offline
+        ? 'Offline mode enabled'
+        : err?.code === 'ERR_RESPONSE_TOO_LARGE'
+          ? 'Registry response exceeded 512 KB limit'
+          : err?.message || 'Offline';
     return {
       ok: false,
+      ...(offline ? { offline: true } : {}),
       ...(signal?.aborted ? { aborted: true } : {}),
       error: errorMsg,
       registry: getActiveRegistry({ registryUrl: targetUrl, cacheDir }),

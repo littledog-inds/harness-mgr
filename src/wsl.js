@@ -4,8 +4,9 @@ import { execCapture, parseVersionString } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
+import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
 
 const CACHE_DIR = getCacheDir();
 const WSL_CACHE_FILE = path.join(CACHE_DIR, 'wsl-cache.json');
@@ -399,6 +400,7 @@ export function buildWslProbeScript(opts = {}) {
   const harnessCmds = [...new Set(HARNESS_CATALOG.flatMap((h) => h.commands))].filter((cmd) => SAFE_BIN_RE.test(cmd));
   const lspCatalog = getWslLspCatalog(opts.registry);
   const lspBins = [...new Set(lspCatalog.map((l) => l.checkCmd))].filter((cmd) => SAFE_BIN_RE.test(cmd));
+  const offline = Boolean(opts.offline);
 
   return [
     'cd / 2>/dev/null || true',
@@ -466,12 +468,17 @@ export function buildWslProbeScript(opts = {}) {
     '  esac',
     '}',
     'export PATH="$extra_paths:$orig_path"',
+    'export GOTOOLCHAIN=local RUSTUP_AUTO_INSTALL=0 UV_OFFLINE=1 PIP_NO_INDEX=1 COREPACK_ENABLE_DOWNLOAD_PROMPT=0 MISE_AUTO_INSTALL=0 ASDF_AUTO_INSTALL=0',
     `printf "${SECTION_HARNESSES}\\n"`,
     `for cmd in ${harnessCmds.join(' ')}; do`,
     '  p=$(find_native_bin "$cmd" "$orig_path" || find_native_bin "$cmd" "$extra_paths" || true)',
     '  if [ -n "$p" ]; then',
-    '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
-    '    printf "%s\\t%s\\t%s\\n" "$cmd" "$p" "$v"',
+    ...(offline
+      ? ['    printf "%s\\t%s\\t\\n" "$cmd" "$p"']
+      : [
+          '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
+          '    printf "%s\\t%s\\t%s\\n" "$cmd" "$p" "$v"',
+        ]),
     '  fi',
     'done',
     `printf "${SECTION_LSPS}\\n"`,
@@ -813,6 +820,9 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
  * @boundary Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results.
  */
 export async function scanWslDistro(distroName, opts = {}) {
+  const startWipeGen = getLocalCacheWipeGeneration();
+  const wslCacheDir = path.dirname(opts?.cacheFile || WSL_CACHE_FILE);
+  const startWipeMarker = readCacheWipeMarker(wslCacheDir);
   const signal = opts?.signal || null;
   if (signal?.aborted) {
     return {
@@ -828,9 +838,19 @@ export async function scanWslDistro(distroName, opts = {}) {
     };
   }
 
-  const bashScript = buildWslProbeScript(opts);
+  const offline = isOfflineMode({
+    env: opts?.env || process.env,
+    offline: opts?.offline,
+    configOffline: opts?.configOffline,
+  });
+  const bashScript = buildWslProbeScript({ ...opts, offline });
+  // In offline mode, unset BASH_ENV and disable login/rc profiles (`--noprofile --norc`) so
+  // user shell startup hooks cannot open outbound sockets before the probe script runs.
+  const bashArgs = offline
+    ? ['-d', distroName, '--', 'env', '-u', 'BASH_ENV', 'bash', '--noprofile', '--norc', '-c', bashScript]
+    : ['-d', distroName, '--', 'bash', '-lc', bashScript];
 
-  const res = await execCapture('wsl.exe', ['-d', distroName, '--', 'bash', '-lc', bashScript], {
+  const res = await execCapture('wsl.exe', bashArgs, {
     timeoutMs: 15000,
     signal,
   });
@@ -880,6 +900,51 @@ export async function scanWslDistro(distroName, opts = {}) {
     };
   }
 
+  // When an offline scan skips `--version` execution inside WSL, preserve previously cached
+  // last-known versions (`installedVersion`) only when the detected executable path matches the
+  // cached path (or for legacy cache records that stored no path at all). If the binary path
+  // changed, leave the version as `'unknown'` rather than attaching a stale version.
+  if (offline && Array.isArray(harnesses) && harnesses.length > 0) {
+    const prevScan = loadWslCache(opts.cacheFile)?.[distroName];
+    if (Array.isArray(prevScan?.harnesses) && prevScan.harnesses.length > 0) {
+      const prevVerByPath = new Map();
+      const prevVerByIdNoPath = new Map();
+      for (const prev of prevScan.harnesses) {
+        const ver =
+          typeof prev?.installedVersion === 'string' && prev.installedVersion && prev.installedVersion !== 'unknown'
+            ? prev.installedVersion
+            : typeof prev?.version === 'string' && prev.version && prev.version !== 'unknown'
+              ? prev.version
+              : null;
+        if (!ver) continue;
+        const idPrefix = typeof prev?.id === 'string' ? prev.id : '';
+        const prevActive = typeof prev.activePath === 'string' && prev.activePath.trim() ? prev.activePath.trim() : null;
+        const prevPath = typeof prev.path === 'string' && prev.path.trim() ? prev.path.trim() : null;
+        if (prevActive) prevVerByPath.set(`${idPrefix}\0${prevActive}`, ver);
+        if (prevPath) prevVerByPath.set(`${idPrefix}\0${prevPath}`, ver);
+        if (!prevActive && !prevPath && idPrefix) {
+          prevVerByIdNoPath.set(idPrefix, ver);
+        }
+      }
+      for (const h of harnesses) {
+        if (!h) continue;
+        const curVer = h.installedVersion ?? h.version;
+        if (curVer && curVer !== 'unknown') continue;
+        const idPrefix = typeof h.id === 'string' ? h.id : '';
+        const hActive = typeof h.activePath === 'string' && h.activePath.trim() ? h.activePath.trim() : null;
+        const hPath = typeof h.path === 'string' && h.path.trim() ? h.path.trim() : null;
+        const cachedVer =
+          (hActive && prevVerByPath.get(`${idPrefix}\0${hActive}`)) ||
+          (hPath && prevVerByPath.get(`${idPrefix}\0${hPath}`)) ||
+          (idPrefix && prevVerByIdNoPath.get(idPrefix));
+        if (cachedVer) {
+          if ('installedVersion' in h) h.installedVersion = cachedVer;
+          if ('version' in h) h.version = cachedVer;
+        }
+      }
+    }
+  }
+
   if (signal?.aborted) {
     return {
       distro: distroName,
@@ -905,7 +970,15 @@ export async function scanWslDistro(distroName, opts = {}) {
     harnesses,
     lsps,
   };
-  saveWslDistroCache(distroName, result, opts.cacheFile);
+  withCacheWipeLock(wslCacheDir, () => {
+    if (
+      getLocalCacheWipeGeneration() !== startWipeGen ||
+      hasCacheWipeOccurred(wslCacheDir, startWipeMarker)
+    ) {
+      return;
+    }
+    saveWslDistroCache(distroName, result, opts.cacheFile);
+  });
   return result;
 }
 

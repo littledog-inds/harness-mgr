@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { isOfflineMode } from './net.js';
 import { IS_WIN } from './platform.js';
 import {
   APPDATA,
@@ -75,6 +76,9 @@ export function scanEcosystem(opts = {}) {
     versionTimeoutMs: opts.versionTimeoutMs,
     probeDeadlineMs: opts.probeDeadlineMs,
     _probeDeadlineMs: opts._probeDeadlineMs,
+    ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
+    ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
     spawnSync: opts.spawnSync,
   });
 
@@ -195,6 +199,14 @@ export async function scanEcosystemAsync(opts = {}) {
   if (!cloneable) {
     return runEcosystemScanFallback(rawOpts, signal, deadlineMs);
   }
+  // Resolve effective offline mode on the main thread so the worker inherits live CLI/config
+  // offline toggles even when `workerOpts.configOffline` was captured with a main-thread gen.
+  workerOpts.offline = isOfflineMode({
+    env: rawOpts.env || process.env,
+    offline: rawOpts.offline,
+    configOffline: rawOpts.configOffline,
+  });
+  delete workerOpts.configOffline;
 
   let worker = null;
   let timer = null;

@@ -14,6 +14,8 @@ export const DEFAULT_CONFIG = {
   noColor: false, // disable ANSI colors in CLI & TUI when no CLI/env color override is active
   oscProgress: true, // emit OSC 9;4 terminal taskbar/tab progress (overridden by HM_OSC_PROGRESS)
   networkTimeout: null, // optional default network timeout in ms (1000..120000, or null for operation default)
+  offlineMode: false, // block all outbound HTTP(S) network requests (overridden by --offline and HM_OFFLINE)
+  useGithubToken: true, // attach ambient GITHUB_TOKEN/GH_TOKEN to https://api.github.com (overridden by HM_NO_GITHUB_AUTH=1)
   registryUrl: null, // optional custom https:// URL for catalog/registry.json
   discoverLimitPerCategory: 10, // max items shown per category in Discover (0 = unlimited)
   discoverCategoryBreakdown: true, // show normalized sub-category accordion/pills and group dividers in Discover
@@ -187,6 +189,8 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'discover-limit', aliases: Object.freeze(['discoverlimit', 'discoverlimitpercategory', 'limit']), configPath: 'discoverLimitPerCategory', kind: 'limit', values: Object.freeze(['5', '10', '15', '20', '30', 'all']) }),
   Object.freeze({ name: 'discover-categories', aliases: Object.freeze(['discovercategories', 'discover-category-breakdown', 'discovercategorybreakdown']), configPath: 'discoverCategoryBreakdown', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'timeout', aliases: Object.freeze(['network-timeout', 'networktimeout']), configPath: 'networkTimeout', kind: 'timeout', values: Object.freeze(['auto', 'off', '5s', '10s', '15s', '30s', '60s', '2m']) }),
+  Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
@@ -473,6 +477,8 @@ export function normalizeConfig(raw) {
     noColor: typeof cleaned.noColor === 'boolean' ? cleaned.noColor : defaults.noColor,
     oscProgress: typeof cleaned.oscProgress === 'boolean' ? cleaned.oscProgress : defaults.oscProgress,
     networkTimeout: normalizeNetworkTimeout(cleaned.networkTimeout),
+    offlineMode: typeof cleaned.offlineMode === 'boolean' ? cleaned.offlineMode : defaults.offlineMode,
+    useGithubToken: typeof cleaned.useGithubToken === 'boolean' ? cleaned.useGithubToken : defaults.useGithubToken,
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
     discoverCategoryBreakdown:

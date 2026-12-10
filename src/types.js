@@ -516,6 +516,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} noColor
  * @property {boolean} oscProgress
  * @property {number | null} networkTimeout
+ * @property {boolean} offlineMode
+ * @property {boolean} useGithubToken
  * @property {string | null} registryUrl
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown

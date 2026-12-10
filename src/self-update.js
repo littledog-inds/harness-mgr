@@ -4,9 +4,16 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { getCacheDir, isHomebrewCellarPath } from './platform.js';
 import { stripAnsi } from './text.js';
-import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
+import {
+  createLinkedTimeoutController,
+  fetchWithNetPolicy,
+  getLocalCacheWipeGeneration,
+  isOfflineError,
+  isOfflineMode,
+  resolveNetworkTimeoutMs,
+} from './net.js';
 import { beginProtectedSwap, hasActiveProtectedSwap } from './runtime-lifecycle.js';
-import { HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getRepoRoot, setCachedAppVersion } from './app-version.js';
+import { HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getMinimalUserAgent, getRepoRoot, setCachedAppVersion } from './app-version.js';
 
 export { hasActiveProtectedSwap, HM_GITHUB_REPO, HM_RELEASES_URL, getAppVersion, getRepoRoot };
 import {
@@ -14,7 +21,13 @@ import {
   getGithubApiAuthHeaders,
   resolveGithubLatestReleaseRedirect,
 } from './versions.js';
-import { isPathInsideDir, writeFileAtomic } from './fs-safe.js';
+import {
+  isPathInsideDir,
+  hasCacheWipeOccurred,
+  readCacheWipeMarker,
+  withCacheWipeLock,
+  writeFileAtomic,
+} from './fs-safe.js';
 import { captureSubprocess as execCapture, normalizeExitOutcome } from './subprocess.js';
 import {
   runStreamingCommand,
@@ -332,18 +345,23 @@ function readCache(cacheFile = CACHE_FILE) {
   }
 }
 
-function writeCache(data, cacheFile = CACHE_FILE) {
-  const cleanRecord = sanitizeCacheRecord(data);
-  if (!cleanRecord) return false;
-  try {
-    writeFileAtomic(cacheFile, JSON.stringify(cleanRecord, null, 2), {
-      mode: 0o600,
-      tmpPrefix: '.self-update-cache',
-    });
-    return true;
-  } catch {
-    return false;
-  }
+function writeCache(data, cacheFile = CACHE_FILE, expectedWipeGen = null, expectedWipeMarker = undefined) {
+  const cacheDir = path.dirname(cacheFile);
+  return withCacheWipeLock(cacheDir, () => {
+    if (expectedWipeGen !== null && getLocalCacheWipeGeneration() !== expectedWipeGen) return false;
+    if (expectedWipeMarker !== undefined && hasCacheWipeOccurred(cacheDir, expectedWipeMarker)) return false;
+    const cleanRecord = sanitizeCacheRecord(data);
+    if (!cleanRecord) return false;
+    try {
+      writeFileAtomic(cacheFile, JSON.stringify(cleanRecord, null, 2), {
+        mode: 0o600,
+        tmpPrefix: '.self-update-cache',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, { busyValue: false });
 }
 
 function resolveNpmRegistryLatestUrl(npmRegistryBaseUrl = null, env = process.env) {
@@ -381,16 +399,24 @@ async function fetchNpmLatestVersion({
   if (!url) {
     return { ok: false, version: null, error: 'Invalid npm registry URL' };
   }
+  const defaultNpmLatestUrl = `${HM_NPM_REGISTRY_BASE}/${HM_NPM_PACKAGE}/latest`;
   const res = await fetchWithNetPolicy(
     url,
     {
       signal,
       headers: {
-        'User-Agent': `harness-mgr/${currentVersion}`,
+        'User-Agent': getMinimalUserAgent(currentVersion),
         Accept: 'application/json',
       },
     },
-    { env, timeoutMs, defaultTimeoutMs: 4500, fetchFn }
+    {
+      env,
+      timeoutMs,
+      defaultTimeoutMs: 4500,
+      fetchFn,
+      tracePath: url === defaultNpmLatestUrl,
+      purpose: 'self-update check (npm)',
+    }
   );
   if (!res.ok) {
     await res?.body?.cancel?.().catch(() => {});
@@ -425,6 +451,8 @@ export async function checkSelfUpdate({
   timeoutMs = undefined,
   fetchFn = null,
 } = {}) {
+  const startWipeGen = getLocalCacheWipeGeneration();
+  const startWipeMarker = readCacheWipeMarker(path.dirname(cacheFile));
   const isDefaultRoot = sameResolvedPath(installDir, REPO_ROOT);
   const currentVersion = sanitizeSemver(isDefaultRoot ? getAppVersion() : readAppVersionFresh(installDir), '0.0.0');
   const installInfo = detectInstallMode(installDir);
@@ -516,7 +544,9 @@ export async function checkSelfUpdate({
       const now = Math.trunc(Date.now());
       const persisted = writeCache(
         { latestVersion, releaseUrl: HM_NPM_URL, publishedAt: null, checkedAt: now, source: 'npm' },
-        cacheFile
+        cacheFile,
+        startWipeGen,
+        startWipeMarker
       );
       const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
       return {
@@ -536,8 +566,9 @@ export async function checkSelfUpdate({
     const apiUrl = `https://api.github.com/repos/${HM_GITHUB_REPO}/releases/latest`;
     const authHeaders = getGithubApiAuthHeaders(apiUrl, env);
     const hasAuth = Boolean(authHeaders.Authorization);
+    const minimalUa = getMinimalUserAgent(currentVersion);
     const baseHeaders = {
-      'User-Agent': `harness-mgr/${currentVersion}`,
+      'User-Agent': minimalUa,
       Accept: 'application/vnd.github+json',
     };
     let res = await fetchWithNetPolicy(
@@ -546,7 +577,7 @@ export async function checkSelfUpdate({
         signal: linked.signal,
         headers: hasAuth ? { ...baseHeaders, ...authHeaders } : baseHeaders,
       },
-      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+      { env, timeoutMs: effectiveTimeoutMs, fetchFn, tracePath: true, purpose: 'self-update check (GitHub)' }
     );
     if (res && res.status === 401 && hasAuth) {
       await res?.body?.cancel?.().catch(() => {});
@@ -556,7 +587,7 @@ export async function checkSelfUpdate({
           signal: linked.signal,
           headers: baseHeaders,
         },
-        { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+        { env, timeoutMs: effectiveTimeoutMs, fetchFn, tracePath: true, purpose: 'self-update check (GitHub anonymous retry)' }
       );
     }
     if (!res.ok) {
@@ -564,11 +595,12 @@ export async function checkSelfUpdate({
       if (res.status === 403 || res.status === 429) {
         const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
           signal: linked.signal,
-          userAgent: `harness-mgr/${currentVersion}`,
+          userAgent: minimalUa,
           githubWebBaseUrl,
           timeoutMs: effectiveTimeoutMs,
           env,
           fetchFn,
+          purpose: 'self-update check (GitHub redirect)',
         });
         if (redirectRes?.version && !signal?.aborted) {
           const latestVersion = sanitizeSemver(redirectRes.version, null);
@@ -576,7 +608,9 @@ export async function checkSelfUpdate({
           const now = Math.trunc(Date.now());
           const persisted = writeCache(
             { latestVersion, releaseUrl, publishedAt: null, checkedAt: now, source: 'github' },
-            cacheFile
+            cacheFile,
+            startWipeGen,
+            startWipeMarker
           );
           const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
           return {
@@ -626,7 +660,9 @@ export async function checkSelfUpdate({
     const now = Math.trunc(Date.now());
     const persisted = writeCache(
       { latestVersion, releaseUrl, publishedAt, checkedAt: now, source: 'github' },
-      cacheFile
+      cacheFile,
+      startWipeGen,
+      startWipeMarker
     );
 
     const cmp = latestVersion ? compareSemver(currentVersion, latestVersion) : null;
@@ -642,6 +678,7 @@ export async function checkSelfUpdate({
       persisted,
     };
   } catch (err) {
+    const offline = isOfflineError(err);
     return {
       currentVersion,
       latestVersion: null,
@@ -650,8 +687,9 @@ export async function checkSelfUpdate({
       publishedAt: null,
       checkedAt: Date.now(),
       ...installMeta,
+      ...(offline ? { offline: true } : {}),
       ...(signal?.aborted ? { aborted: true } : {}),
-      error: signal?.aborted ? 'Aborted' : err?.message || 'Offline',
+      error: signal?.aborted ? 'Aborted' : offline ? 'Offline mode enabled' : err?.message || 'Offline',
     };
   } finally {
     linked.cleanup();
@@ -2968,11 +3006,12 @@ async function runReleaseSelfUpdate({
   if (!targetVersion) {
     const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
       signal: opts.signal,
-      userAgent: `harness-mgr/${beforeVer}`,
+      userAgent: getMinimalUserAgent(beforeVer),
       githubWebBaseUrl: opts.githubWebBaseUrl,
       timeoutMs: opts.timeoutMs,
       env: opts.env || process.env,
       fetchFn: opts.fetchFn,
+      purpose: 'self-update release version lookup',
     });
     targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
     if (!targetVersion) {
@@ -3229,11 +3268,12 @@ async function runNpmSelfUpdate({
     if (isGithubTarball) {
       const redirectRes = await resolveGithubLatestReleaseRedirect(HM_GITHUB_REPO, {
         signal: opts.signal,
-        userAgent: `harness-mgr/${beforeVer}`,
+        userAgent: getMinimalUserAgent(beforeVer),
         githubWebBaseUrl: opts.githubWebBaseUrl,
         timeoutMs: opts.timeoutMs,
         env: opts.env || process.env,
         fetchFn: opts.fetchFn,
+        purpose: 'self-update GitHub-tarball version lookup',
       });
       targetVersion = redirectRes?.version ? sanitizeSemver(redirectRes.version, null) : null;
       if (!targetVersion) {
@@ -3871,6 +3911,19 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
 
   const beforeVer = readAppVersionFresh(installDir);
   const installInfo = detectInstallMode(installDir, { isWin: platform === 'win32' });
+
+  if (isOfflineMode({ env: opts.env || process.env, offline: opts.offline })) {
+    const msg = 'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); self-update is disabled.';
+    onLine(msg, true);
+    return {
+      ok: false,
+      offline: true,
+      mode: installInfo.mode,
+      beforeVer,
+      afterVer: beforeVer,
+      error: 'Offline mode enabled',
+    };
+  }
 
   let expectedVersion = null;
   if (typeof opts.expectedVersion === 'string' && opts.expectedVersion.trim()) {
