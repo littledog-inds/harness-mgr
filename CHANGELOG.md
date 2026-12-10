@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Welcome and What's New card keeps its action hints, intro, and title whole at `60x18` and keeps the hint row on shorter viewports (#437).
 
 ### Fixed
+- Symlinks into OS package paths (`/usr/local/bin/bat` to `/usr/bin/batcat`) report the owning package manager, and utility Actions offer `Install standalone copy` only for harness-bundled utilities and only when the installer is present (#458).
 - Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
 - Doctor diff previews redact the symlink target path in the identical-file callout (#433).
 - `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).

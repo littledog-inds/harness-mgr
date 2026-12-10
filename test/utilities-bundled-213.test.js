@@ -1027,7 +1027,8 @@ test('#213 review fix 2: resolveStandaloneInstallerCommand blocks checkout-local
             name: 'ripgrep',
             installed: true,
             inPath: true,
-            source: 'PATH',
+            source: 'bundled (Hermes)',
+            bundledByHarnessName: 'Hermes Agent',
             activePath: '/usr/bin/rg',
             activeDir: '/usr/bin',
             install: { cmd: 'cargo', args: ['install', 'ripgrep'], label: 'cargo install ripgrep' },
@@ -1051,6 +1052,8 @@ test('#213 review fix 2: resolveStandaloneInstallerCommand blocks checkout-local
           removeInstallAction: async () => ({ ok: true }),
           cleanLeftoverArtifacts: () => ({ removedCount: 0, freedBytes: 0, errors: [] }),
           launchDesktopApp: () => ({ ok: true }),
+          // Offered at menu time (#458 gate); the real resolver still refuses the checkout binary on confirm.
+          resolveStandaloneInstallerCommand: () => ({ ok: true, path: 'cargo' }),
         },
         core: {
           setNotice: () => {},
@@ -1429,7 +1432,8 @@ test('#213 round-2 fixes 1, 4 & 6: standalone installer returns checkout-filtere
             name: 'ripgrep',
             installed: true,
             inPath: true,
-            source: 'PATH',
+            source: 'bundled (Hermes)',
+            bundledByHarnessName: 'Hermes Agent',
             activePath: '/usr/bin/rg',
             activeDir: '/usr/bin',
             install: { cmd: 'cargo', args: ['install', 'ripgrep'], label: 'cargo install ripgrep' },
