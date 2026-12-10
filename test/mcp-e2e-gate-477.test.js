@@ -53,7 +53,7 @@ test('#477: every bundled catalog record keeps its identity and nullable contrac
     assert.ok(it.id && typeof it.name === 'string' && it.discoverKind);
     // MCP items report "no restriction" as `null` (unlike `hm discover --json`, `worksWith` may be null).
     for (const key of ['platforms', 'worksWith']) {
-      if (key in raw) assert.ok(key in it, `${it.id}.${key} is kept`);
+      assert.ok(key in it, `${it.id}.${key} is kept`);
     }
     for (const [key, val] of Object.entries(it)) {
       if (key !== 'platforms' && key !== 'worksWith') assert.ok(val !== null && val !== '', `${it.id}.${key}`);

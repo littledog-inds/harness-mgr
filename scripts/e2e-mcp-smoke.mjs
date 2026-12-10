@@ -113,6 +113,7 @@ function startServer(sandbox, extraArgs) {
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk) => (stderr += chunk));
   const pending = new Map();
+  let lastTextBytes = 0;
   const transcript = [];
   // Kept so noise that arrives while nothing is pending still fails `close()`.
   let protocolError = null;
@@ -165,10 +166,12 @@ function startServer(sandbox, extraArgs) {
       assert.equal(result.isError, false, `${name}: ${result.content?.[0]?.text}`);
       assert.ok(result.structuredContent, `${name}: structuredContent`);
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent, `${name}: text matches structuredContent`);
-      const bytes = Buffer.byteLength(result.content[0].text);
+      const bytes = (lastTextBytes = Buffer.byteLength(result.content[0].text));
       console.log(`  ok ${name} ${JSON.stringify(args).slice(0, 60)} (${Date.now() - started} ms, ${bytes} B)`);
       return result.structuredContent;
     },
+    /** Size of the text block returned by the latest `call`. */
+    lastTextBytes: () => lastTextBytes,
     async initialize() {
       const msg = await request('initialize', {
         protocolVersion: '2025-06-18',
@@ -261,8 +264,8 @@ async function runReadOnlySession(server, snapshotId) {
     if (name === 'hm_mcp_list') assert.ok(payload.totalCount >= 2, 'the planted MCP servers are listed');
   }
   // The size budget applies to the default request (20 items per category).
-  const payload = await server.call('hm_discover');
-  const bytes = Buffer.byteLength(JSON.stringify(payload));
+  await server.call('hm_discover');
+  const bytes = server.lastTextBytes();
   assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
 }
 
