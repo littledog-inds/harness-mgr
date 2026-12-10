@@ -37,7 +37,16 @@ import {
   encodeKeySpec,
   encodeBracketedPaste,
   encodeMouseSgr,
+  parseViewportSize,
 } from './protocol.js';
+import { analyzeScreenGeometry } from './geometry.js';
+import {
+  TAPE_SCHEMA_VERSION,
+  createFlightRecorder,
+  redactRecordedPayload,
+  computeStateHash,
+  sha256Short,
+} from './recorder.js';
 
 function scrubPayloadText(text) {
   if (text === null || text === undefined) return '';
@@ -172,6 +181,19 @@ export function scrubPlainScreenFrame(rawFrame) {
   return realignRedactedRows(original, stripAnsi(scrubPayloadText(original)));
 }
 
+const RECORDED_METHODS = new Set(['key', 'keys', 'type', 'paste', 'mouse', 'action', 'resize']);
+const NAVIGATION_ONLY_MODALS = new Set(['help', 'theme', 'notices', 'ps', 'confirm', 'action-menu']);
+
+/** Is a printable key about to land in a free-text field? Unknown modals count as yes. */
+function isTakingText(state) {
+  if (state.filtering) return true;
+  const modal = getTopActiveModal(state);
+  if (!modal || NAVIGATION_ONLY_MODALS.has(modal)) return false;
+  if (modal !== 'settings') return true;
+  const sm = state.settingsModal;
+  return Boolean(sm?.searchMode || (sm?.mode && sm.mode !== 'main'));
+}
+
 function summarizeItemRedacted(item) {
   if (!item || typeof item !== 'object') return null;
   return {
@@ -294,6 +316,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   }
 
   const rateLimiter = createAuthRateLimiter();
+  const recorder = createFlightRecorder(bridge.getDims());
   /** @type {Map<any, { paused: boolean, pending: string[], droppedRenders: number }>} */
   const eventClients = new Map();
   const activeSockets = new Set();
@@ -578,6 +601,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     }
   }
 
+  async function resizeViewport(rawCols, rawRows) {
+    const size = parseViewportSize(rawCols, rawRows);
+    if (!size.ok) {
+      throw Object.assign(new Error(size.error), { statusCode: 400, code: 'INVALID_ARG' });
+    }
+    const t0 = performance.now();
+    bridge.resize(size.cols, size.rows);
+    await new Promise((r) => setImmediate(r));
+    return { ok: true, cols: size.cols, rows: size.rows, renderMs: Math.round((performance.now() - t0) * 100) / 100 };
+  }
+
   async function executeAction(params = {}) {
     const name = String(params.action || params.name || '').trim().toLowerCase();
     const state = bridge.state;
@@ -680,15 +714,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         await bridge.refreshAll(true);
         return { refreshed: true };
       }
-      case 'resize': {
-        const cols = Number.parseInt(String(params.cols ?? params.args?.[0] ?? ''), 10);
-        const rows = Number.parseInt(String(params.rows ?? params.args?.[1] ?? ''), 10);
-        if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 20 || rows < 8 || cols > 500 || rows > 200) {
-          throw new Error('resize requires valid cols (20..500) and rows (8..200)');
-        }
-        bridge.resize(cols, rows);
-        return { cols, rows };
-      }
+      case 'resize':
+        return resizeViewport(params.cols ?? params.args?.[0], params.rows ?? params.args?.[1]);
       case 'quit': {
         setTimeout(() => bridge.exit(0), 15);
         return { quitting: true };
@@ -698,6 +725,39 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           `Unknown action "${name}". Valid: tab, select, filter, sort, search, open-modal, dismiss, refresh, resize, quit`
         );
     }
+  }
+
+  function recordEvent(method, params, textEntry, renderMs) {
+    try {
+      const dims = bridge.getDims();
+      const plain = scrubPlainScreenFrame(bridge.getLastFrame());
+      const geometry = analyzeScreenGeometry(plain, dims);
+      recorder.record({
+        type: method,
+        payload: redactRecordedPayload(method, params, { textEntry }),
+        cols: dims.cols,
+        rows: dims.rows,
+        renderMs,
+        stateHash: computeStateHash(buildStatePayload()),
+        screenDigest: sha256Short(plain),
+        geometry: { ok: geometry.ok, boxCount: geometry.boxes.length },
+      });
+    } catch {
+      // Recording is diagnostic only; it must never fail the input that was already applied.
+    }
+  }
+
+  function buildTape(params) {
+    const dims = bridge.getDims();
+    return {
+      schemaVersion: TAPE_SCHEMA_VERSION,
+      createdAt: new Date().toISOString(),
+      appVersion: bridge.state.appVersion,
+      ...recorder.snapshot({ tail: Number(params.tail) || undefined }),
+      ...(params.frame === false
+        ? {}
+        : { frame: { cols: dims.cols, rows: dims.rows, ansi: scrubAnsiScreenFrame(bridge.getLastFrame()) } }),
+    };
   }
 
   async function dispatchRpc(methodRaw, params = {}) {
@@ -714,7 +774,19 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       throw err;
     }
 
+    if (!RECORDED_METHODS.has(method)) return runRpc(method, params, []);
+    const textEntry = [];
+    const t0 = performance.now();
+    const result = await runRpc(method, params, textEntry);
+    const isQuit = method === 'action' && String(params.action || params.name).toLowerCase() === 'quit';
+    if (!isQuit) recordEvent(method, params, textEntry, Math.round((performance.now() - t0) * 100) / 100);
+    return result;
+  }
+
+  async function runRpc(method, params, textEntry) {
     switch (method) {
+      case 'record':
+        return buildTape(params);
       case 'ping':
         return { pong: true, pid: process.pid, protocolVersion: REMOTE_PROTOCOL_VERSION };
       case 'info':
@@ -733,6 +805,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           err.statusCode = 400;
           throw err;
         }
+        textEntry.push(isTakingText(bridge.state));
         await bridge.injectInput(seq);
         return { sent: spec, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
       }
@@ -752,6 +825,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
             err.statusCode = 400;
             throw err;
           }
+          textEntry.push(isTakingText(bridge.state));
           await bridge.injectInput(seq);
           for (let t = 0; t < delayTicks; t++) {
             await new Promise((r) => setTimeout(r, 15));
@@ -782,7 +856,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       case 'action':
         return executeAction(params);
       case 'resize':
-        return executeAction({ action: 'resize', cols: params.cols, rows: params.rows });
+        return resizeViewport(params.cols, params.rows);
       case 'quit':
         return executeAction({ action: 'quit' });
       case 'wait': {

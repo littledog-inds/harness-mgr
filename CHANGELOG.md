@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm workspace list` / `hm workspace up [name]` open a declarative pane layout in rex, tmux, or herdr from built-in presets or a repo `.hm-workspace.json`; panes can run only catalog harnesses or allowlisted commands, repo-defined layouts need confirmation or `--yes`, and `-n`/`--dry-run` previews every adapter call (#301).
 - `main` pushes, manual CI runs, and release publishing are gated on the live CLI matrix, TUI remote smoke, and sandboxed mutating E2E suites (#469).
 - `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
+- `docs/ci.md` documents the CI matrix, `CI Gate`, required checks, workflows, and release pipeline, with a test that keeps it in sync (#467).
+- `hm remote resize`, `screenshot --out <file.svg|png>`, `screen --geometry`, and a redacted flight recorder with `record` / `replay` (#447).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
 - `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
 - `hm completion fish` prints Fish completions, and `hm completion powershell` is an alias for `pwsh` (#436).
