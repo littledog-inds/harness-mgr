@@ -628,7 +628,7 @@ export function runDoctorDiagnostics({
     platform: platform || process.platform,
     env: env || process.env,
     homeDir: effectiveHomeDir,
-    readUserPath: readUserPath ?? (IS_WIN && pathEnv === undefined && env === undefined
+    readUserPath: readUserPath ?? (IS_WIN && pathEnv === undefined && env === undefined && !process.env.HM_SANDBOX_ROOT
       ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
       : null),
   });

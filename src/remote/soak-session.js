@@ -20,7 +20,7 @@ const hasExited = (child) => child.exitCode !== null || child.signalCode !== nul
  * Stop the child we spawned, through its handle (a bare PID may have been reused). A stopped or
  * hung child gets SIGKILL after the grace period.
  */
-async function endChild(child) {
+export async function endChild(child) {
   if (!child || hasExited(child)) return;
   await new Promise((resolve) => {
     const force = setTimeout(() => child.kill('SIGKILL'), EXIT_GRACE_MS);

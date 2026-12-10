@@ -141,7 +141,8 @@ test('#443: network scenarios are deterministic', async () => {
   assert.ok(Date.now() - started >= 50);
   // A caller with a deadline always ends the request itself, however long that deadline is.
   const deadline = AbortSignal.timeout(150);
-  await assert.rejects(createSandboxFetch('slow-net', { delayMs: 10 })('https://example.invalid', { signal: deadline }), { name: 'AbortError' });
+  // The caller's reason survives, so a deadline reads as a timeout and not as a cancellation.
+  await assert.rejects(createSandboxFetch('slow-net', { delayMs: 10 })('https://example.invalid', { signal: deadline }), { name: 'TimeoutError' });
   const abort = new AbortController();
   const pending = createSandboxFetch('slow-net', { delayMs: 60_000 })('https://example.invalid', { signal: abort.signal });
   abort.abort();
@@ -434,3 +435,13 @@ test('#443 E2E: a refused browser action is not reported as opened', { timeout: 
     assert.doesNotMatch(screen, /Opened http/);
   })
 );
+
+test('#443: refused services that are called synchronously answer synchronously', () => {
+  const services = buildSandboxServices(null);
+  for (const name of ['cleanLeftoverArtifacts', 'launchDesktopApp']) {
+    const res = services[name]();
+    assert.equal(res.ok, false, name);
+    assert.match(res.error, /sandbox/i, name);
+    assert.match(res.errors[0].error, /sandbox/i, name);
+  }
+});

@@ -487,7 +487,9 @@ export async function runTui(opts = {}) {
     const opened = openExternalTargetService(...args);
     if (opened === false) {
       queueMicrotask(() => {
-        setNotice('warn', 'Could not open that target.');
+        // Callers that check the result have already said something more specific.
+        if (String(state.notice?.text || state.statusMessage || '').startsWith('Could not')) return;
+        setNotice('warn', `Could not open ${args[0]}`);
         render();
       });
     }

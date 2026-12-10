@@ -728,8 +728,10 @@ export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
   const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin });
   if (fromExtra) return fromExtra;
 
-  const shouldReadRegistry =
-    typeof opts.readWindowsRegistryPath === 'boolean'
+  // The registry holds the real user's PATH, which a sandbox session (#443) must not see.
+  const shouldReadRegistry = env.HM_SANDBOX_ROOT
+    ? false
+    : typeof opts.readWindowsRegistryPath === 'boolean'
       ? opts.readWindowsRegistryPath
       : isWin && (opts.env === undefined || opts.env === process.env) && opts.searchDirs === undefined;
   if (shouldReadRegistry) {

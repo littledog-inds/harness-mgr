@@ -13,7 +13,7 @@ import { registerForceExitHook } from '../runtime-lifecycle.js';
 import { BIN_PATH, buildSpawnArgs, runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from './headless.js';
 import { ensurePrivateDir, getRemoteSessionDir } from './protocol.js';
 import { sandboxHarnesses, sandboxUtilities } from './sandbox-fixtures.js';
-import { isOwnedRoot } from './soak-session.js';
+import { endChild, isOwnedRoot } from './soak-session.js';
 
 export const SANDBOX_SCENARIOS = Object.freeze([
   'bundled-utils',
@@ -165,7 +165,7 @@ function jsonResponse(status, body, headers = {}) {
 /** A `fetch` that never opens a socket. */
 export function createSandboxFetch(scenario, { delayMs = SLOW_NET_DELAY_MS } = {}) {
   return async (_url, init = {}) => {
-    if (init.signal?.aborted) throw abortError();
+    if (init.signal?.aborted) throw init.signal.reason ?? abortError();
     if (scenario === 'offline') {
       throw new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) });
     }
@@ -175,7 +175,7 @@ export function createSandboxFetch(scenario, { delayMs = SLOW_NET_DELAY_MS } = {
     if (scenario === 'slow-net') {
       // With a signal, stall until the caller's own deadline fires; the delay only bounds callers without one.
       await new Promise((resolve, reject) => {
-        if (init.signal) init.signal.addEventListener('abort', () => reject(abortError()), { once: true });
+        if (init.signal) init.signal.addEventListener('abort', () => reject(init.signal.reason ?? abortError()), { once: true });
         else setTimeout(resolve, delayMs);
       });
       return jsonResponse(504, { message: 'Gateway timeout' });
@@ -186,12 +186,14 @@ export function createSandboxFetch(scenario, { delayMs = SLOW_NET_DELAY_MS } = {
 
 const REFUSED = 'Disabled in a sandbox session.';
 const refuse = async () => ({ ok: false, code: 1, error: REFUSED });
+// For the services whose callers do not await them.
+const refuseSync = () => ({ ok: false, code: 1, error: REFUSED, errors: [{ path: 'sandbox', error: REFUSED }] });
 
 // Services that would run a command, open a window, or change the machine.
 const HOST_SERVICES = [
   'updateHostHarness', 'installDiscoverHarness', 'updateWslHarness', 'repairHostHarness', 'runNativeDoctor',
-  'fixHarnessArch', 'removeInstallAction', 'addDirToUserPath', 'cleanLeftoverArtifacts',
-  'approveAndRebuildNpmScripts', 'runStreamingCommand', 'runSelfUpdate', 'launchDesktopApp', 'openSessionInTerminal',
+  'fixHarnessArch', 'removeInstallAction', 'addDirToUserPath',
+  'approveAndRebuildNpmScripts', 'runStreamingCommand', 'runSelfUpdate', 'openSessionInTerminal',
   'submitBugReportViaGh', 'terminateWslDistro', 'shutdownWsl',
   'openSplitHandoff', 'launchInMux', 'focusMuxPane', 'peekMuxPane',
 ];
@@ -204,6 +206,8 @@ export function buildSandboxServices(scenario) {
   };
   return {
     ...Object.fromEntries(HOST_SERVICES.map((name) => [name, refuse])),
+    cleanLeftoverArtifacts: refuseSync,
+    launchDesktopApp: refuseSync,
     // Callers read these two as booleans; any object would count as success.
     openExternalTarget: () => false,
     // Automatic detection reads host font directories and, on WSL, Windows Terminal profiles.
@@ -314,7 +318,7 @@ export async function runSandboxForeground(opts) {
     opts.signal?.addEventListener('abort', forward, { once: true });
     const code = await new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('exit', (exitCode) => resolve(exitCode ?? 1));
+      child.once('exit', (exitCode, killedBy) => resolve(exitCode ?? 128 + (os.constants.signals[killedBy] || 0)));
     });
     process.exitCode = code;
   } finally {
@@ -329,6 +333,12 @@ export async function runSandboxForeground(opts) {
 /** Detached variant: the session removes its own root when it exits. */
 export async function spawnSandboxProcess(opts) {
   const sandbox = createSandbox({ scenario: opts.scenario });
+  let child = null;
+  // A second Ctrl+C exits without unwinding, possibly before the child can clean up after itself.
+  const unregister = registerForceExitHook(() => {
+    child?.kill('SIGKILL');
+    sandbox.remove();
+  });
   try {
     const desc = await spawnHeadlessRemoteProcess({
       ...resolveCallerPaths(opts),
@@ -336,10 +346,21 @@ export async function spawnSandboxProcess(opts) {
       sessionDir: sandbox.env.HM_SANDBOX_SESSION_DIR,
       baseEnv: sandbox.env,
       cwd: sandbox.cwd,
+      onChild: (spawned) => {
+        child = spawned;
+      },
     });
     return { ...desc, sandbox: { scenario: opts.scenario || null, root: sandbox.root } };
   } catch (err) {
-    sandbox.remove();
+    // A child that is still running would write into the root while it is being removed.
+    await endChild(child);
+    try {
+      sandbox.remove();
+    } catch {
+      // The startup error is the one to report.
+    }
     throw err;
+  } finally {
+    unregister();
   }
 }
