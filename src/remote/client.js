@@ -173,14 +173,20 @@ function callIpc(target, method, params, opts = {}) {
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
   const id = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
+  const signal = opts.signal || null;
+  if (signal?.aborted) return Promise.reject(makeAbortError());
+
   return new Promise((resolve, reject) => {
     let settled = false;
     let buf = '';
     const socket = net.createConnection(target.ipcEndpoint);
+    const onAbort = () => finish(makeAbortError());
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     socket.setEncoding('utf8');
 
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
       try { socket.destroy(); } catch {}
     };
     const finish = (err, res) => {

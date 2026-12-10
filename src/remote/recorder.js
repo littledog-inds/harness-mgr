@@ -7,6 +7,9 @@ import { redactHomePaths } from './ansi-render.js';
 export const TAPE_SCHEMA_VERSION = 1;
 export const MAX_TAPE_EVENTS = 40;
 export const MAX_TAPE_BYTES = 4 * 1024 * 1024;
+// Whole-tape budget for optional event frames; the margin under MAX_TAPE_BYTES (and the RPC
+// response cap) covers the envelope and pretty-printing.
+const TAPE_FRAME_BUDGET_BYTES = MAX_TAPE_BYTES - 512 * 1024;
 const REPLAYABLE = new Set(['resize', 'key', 'keys', 'mouse', 'action']);
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 // Long mixed letter+digit runs are treated as credentials even without a known prefix.
@@ -104,8 +107,20 @@ export function createFlightRecorder({ maxEvents = MAX_TAPE_EVENTS, cols = 0, ro
         baseline = { cols: evicted.cols, rows: evicted.rows };
       }
     },
-    snapshot({ tail = maxEvents } = {}) {
-      return { baseline: { ...baseline }, events: events.slice(-Math.max(1, tail)) };
+    /** Per-event screen frames are returned only on request, newest first until the byte budget is spent. */
+    snapshot({ tail = maxEvents, frames = false, reservedBytes = 0 } = {}) {
+      const selected = events.slice(-Math.max(1, tail));
+      const bare = selected.map(({ frame: _frame, ...event }) => event);
+      let budget = TAPE_FRAME_BUDGET_BYTES - reservedBytes - Buffer.byteLength(JSON.stringify(bare, null, 2));
+      const kept = selected
+        .reverse()
+        .map(({ frame, ...event }) => {
+          if (!frames || frame === undefined) return event;
+          budget -= Buffer.byteLength(JSON.stringify(frame));
+          return budget >= 0 ? { ...event, frame } : event;
+        })
+        .reverse();
+      return { baseline: { ...baseline }, events: kept };
     },
   };
 }

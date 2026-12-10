@@ -173,6 +173,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     stdio: ['ignore', 'ignore', 'pipe'],
   });
 
+  opts.onChild?.(child);
+
   const killChildQuietly = () => {
     try {
       child.kill('SIGTERM');

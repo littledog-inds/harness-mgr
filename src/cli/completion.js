@@ -149,7 +149,7 @@ ${flagDescEntries}
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
+    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--actions' -or $tok -eq '--thresholds' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -289,7 +289,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
+      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--actions|--thresholds|--remote-listen|--remote-tls-cert|--remote-tls-key|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -371,7 +371,7 @@ export function generateZshCompletion() {
     if (f === '--scope') return `'${base}:scope:(focused full)'`;
     if (f === '--category') return `'${base}:category:(${categoryStr})'`;
     if (f === '--cwd') return `'${base}:directory:_directories'`;
-    if (f === '--save' || f === '--out') return `'${base}:file:_files'`;
+    if (f === '--save' || f === '--out' || f === '--thresholds') return `'${base}:file:_files'`;
     if (f === '--source') return `'${base}:file:_files'`;
     if (f === '--on-drift') return `'${base}:policy:(keep-local pull overwrite)'`;
     return `'${base}'`;
@@ -446,13 +446,13 @@ fi
  */
 export const COMPLETION_VALUE_FLAGS = Object.freeze([
   '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope', '--title',
-  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out',
+  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out', '--actions', '--thresholds',
   '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text', '--source',
   '--targets', '--on-drift', '--days', '--repo',
 ]);
 
 const FISH_PATH_VALUE_FLAGS = new Set([
-  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo', '--out',
+  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo', '--out', '--thresholds',
 ]);
 
 export function generateFishCompletion() {
