@@ -2804,17 +2804,18 @@ export async function runSmokeSuite(opts) {
     // Sandbox only: live hosts show user-owned names that may legitimately be non-ASCII.
     if (mode === 'sandbox' && idleOk) {
       checkCancelled();
-      const asciiServer = await spawnOwnedHeadlessServer({
-        cols: 140,
-        rows: 40,
-        ascii: true,
-        env: remoteEnv,
-        cwd: execCwd,
-        timeoutMs: 15_000,
-        signal: abortController.signal,
-      });
+      let asciiServer = null;
       let target = null;
       try {
+        asciiServer = await spawnOwnedHeadlessServer({
+          cols: 140,
+          rows: 40,
+          ascii: true,
+          env: remoteEnv,
+          cwd: execCwd,
+          timeoutMs: 15_000,
+          signal: abortController.signal,
+        });
         const session = asciiServer.session;
         if (session.token) extraRedactTokens.push(session.token);
         target = resolveRemoteTarget(
@@ -2855,7 +2856,7 @@ export async function runSmokeSuite(opts) {
         recordCheck(checks, 'tui-ascii-screens', false, redactSmokeText(String(err?.message || err), getRedactOpts()));
       } finally {
         if (target) await callRemote(target, 'quit', {}, { timeoutMs: 5000 }).catch(() => {});
-        if (!(await asciiServer.waitForExit(2000))) {
+        if (asciiServer && !(await asciiServer.waitForExit(2000))) {
           asciiServer.forceKill();
           await asciiServer.waitForExit(1000);
         }

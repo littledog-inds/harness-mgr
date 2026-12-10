@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigDir } from './platform.js';
+import { isAsciiMode } from './text.js';
 
 export const BUILTIN_THEMES = [
   {
@@ -207,7 +208,9 @@ export const BUILTIN_THEMES = [
   },
   {
     id: 'rose-pine',
-    name: 'Rosé Pine',
+    get name() {
+      return isAsciiMode() ? 'Rose Pine' : 'Rosé Pine';
+    },
     mode: 'dark',
     description: 'Soft pine, muted rose, and warm gold',
     palette: {

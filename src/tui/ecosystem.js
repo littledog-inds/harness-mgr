@@ -1191,7 +1191,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   const filterBadge = state?.filtering
     ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter || ''))}${getUiGlyphs().cursor}`)}`
     : state?.filter
-      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter))}`)}`
       : '';
   const pivotTitleTag = !skipFilterPills && pivotId !== 'all'
     ? ` ${theme.accent2(`[${formatHarnessShort(pivotId)}]`)}`

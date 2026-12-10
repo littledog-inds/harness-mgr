@@ -764,9 +764,8 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
  */
 export function renderFrame(state, cols, rows, hitMap = null) {
   if (getIconMode() !== 'ascii') return buildFrame(state, cols, rows, hitMap);
-  // ASCII icons promise a 7-bit screen (#510). The bundled theme name keeps its accent when
-  // folded (it is not typography), so replace it here.
-  return buildAsciiFrame(() => buildFrame(state, cols, rows, hitMap)).replaceAll('Rosé', 'Rose');
+  // ASCII icons promise a 7-bit screen (#510).
+  return buildAsciiFrame(() => buildFrame(state, cols, rows, hitMap));
 }
 
 function buildFrame(state, cols, rows, hitMap) {

@@ -11,7 +11,7 @@ process.env.HM_CONFIG_DIR = path.join(root, 'config');
 process.env.HM_CACHE_DIR = path.join(root, 'cache');
 
 const { runTui } = await import('../src/tui.js');
-const { stripAnsi, visibleLength, setIconMode, setColorEnabled, isAsciiMode, getSpinnerFrame, SPINNER_FRAMES, SPINNER_FRAMES_ASCII, SPINNER_CYCLE } = await import('../src/ansi.js');
+const { stripAnsi, visibleLength, setIconMode, setColorEnabled, isAsciiMode, getSpinnerFrame, SPINNER_FRAMES, SPINNER_FRAMES_ASCII, SPINNER_CYCLE, listThemes, buildAsciiFrame } = await import('../src/ansi.js');
 const { renderFrame } = await import('../src/tui/render.js');
 const { createInitialTuiState } = await import('../src/tui/state.js');
 
@@ -196,4 +196,21 @@ test('#510: the smoke audit reports a leaked glyph and a modal that did not open
   const { failures } = await auditAsciiScreens({ call, findViolation: findAsciiModeViolation });
   assert.ok(failures.some((f) => f.label === 'help' && f.detail === 'non-ASCII U+B7'));
   assert.ok(failures.some((f) => f.label === 'about' && f.detail.startsWith('expected modal about')));
+});
+
+test('#510: an applied filter renders as typed on every tab, and the bundled theme name folds', () => {
+  setIconMode('ascii');
+  try {
+    for (const tab of [0, 1, 2, 3]) {
+      const state = createInitialTuiState({ config: { ui: { viewMode: 'full' } } });
+      state.tab = tab;
+      state.filter = 'a\u2014b';
+      assert.ok(stripAnsi(renderFrame(state, COLS, ROWS)).includes('/a\u2014b'), `tab ${tab}`);
+    }
+  } finally {
+    setIconMode('unicode');
+  }
+  const rose = listThemes().find((t) => t.id.startsWith('rose'));
+  assert.equal(rose.name, 'Ros\u00e9 Pine');
+  assert.equal(buildAsciiFrame(() => rose.name), 'Rose Pine');
 });

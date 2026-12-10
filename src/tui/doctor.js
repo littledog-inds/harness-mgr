@@ -447,7 +447,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const filterBadge = state?.filtering
     ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter || ''))}${getUiGlyphs().cursor}`)}`
     : state?.filter
-      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter))}`)}`
       : '';
   const title = c.bold(theme.accent('Doctor')) + filterBadge;
   const rightTitle = list.length > 0 ? theme.muted(`${sel + 1}/${list.length}`) : theme.muted('0');
