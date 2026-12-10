@@ -1,0 +1,44 @@
+name: Security Alerts Monitor
+
+on:
+  schedule:
+    - cron: '37 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  security-events: read
+  vulnerability-alerts: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Track open security alerts
+    # Always run the script from main: this job holds issues: write and an optional PAT.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds SECURITY_ALERTS_TOKEN. Restrict this environment to main in the repository settings.
+    environment: security-monitor
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Sync the security alerts tracking issue
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional fine-grained PAT with "Secret scanning alerts: read". GITHUB_TOKEN cannot read them.
+          SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}
+        run: node scripts/security-alerts-monitor.mjs
