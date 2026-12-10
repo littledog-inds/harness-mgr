@@ -379,11 +379,12 @@ export function listThemes() {
 
 export function renderThemeSwatches(spec) {
   if (!isColorEnabled()) return '[mono]';
+  const glyph = getIconMode() === 'ascii' ? '#' : '■';
   if (spec.ansiOnly || !spec.palette || !hasTruecolor()) {
-    return `${ansi16.yellow('■')}${ansi16.cyan('■')}${ansi16.green('■')}${ansi16.red('■')}${ansi16.blue('■')}`;
+    return `${ansi16.yellow(glyph)}${ansi16.cyan(glyph)}${ansi16.green(glyph)}${ansi16.red(glyph)}${ansi16.blue(glyph)}`;
   }
   const p = spec.palette;
-  return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)('■')).join('');
+  return [p.accent, p.accent2, p.ok, p.warn, p.err].map((rgb) => fgTuple(rgb)(glyph)).join('');
 }
 
 const BOX_UNICODE = {
@@ -902,6 +903,55 @@ export function installAsciiOutputFilter(streams = [process.stdout, process.stde
 }
 
 /**
+ * Shared ASCII-aware UI chrome glyphs for modals, footers, headers, and indicators.
+ * Guarantees 7-bit printable ASCII when `--ascii` icon mode is active.
+ */
+export function getUiGlyphs(isAscii = currentIconMode === 'ascii') {
+  if (isAscii) {
+    return {
+      isAscii: true,
+      sep: '|',
+      dash: '-',
+      ellipsis: '...',
+      truncEllipsis: '.',
+      arrowR: '->',
+      arrowL: '<-',
+      arrowsUD: '^v',
+      arrowsLR: '<>',
+      cursor: '_',
+      bullet: '*',
+      swatch: '#',
+      barFill: '#',
+      barEmpty: '-',
+      times: 'x',
+      plusMinus: '+/-',
+      left: '<',
+      right: '>',
+    };
+  }
+  return {
+    isAscii: false,
+    sep: '·',
+    dash: '—',
+    ellipsis: '…',
+    truncEllipsis: '…',
+    arrowR: '→',
+    arrowL: '←',
+    arrowsUD: '↑↓',
+    arrowsLR: '←→',
+    cursor: '▌',
+    bullet: '●',
+    swatch: '■',
+    barFill: '█',
+    barEmpty: '░',
+    times: '×',
+    plusMinus: '±',
+    left: '◂',
+    right: '▸',
+  };
+}
+
+/**
  * Strip ANSI SGR / OSC / control codes from untrusted display strings.
  */
 export function sanitizeText(str) {
@@ -1392,7 +1442,8 @@ export function truncateVisible(str, maxWidth) {
   // cluster (e.g. between ZWJ emoji code points) never split the grapheme on truncation.
   const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
   const plain = stripAnsi(raw);
-  const ellipsis = asciiTextMode ? (maxWidth >= 4 ? '...' : '.') : '…';
+  // `--ascii` folds to a 3-cell `...` (#331); the ASCII icon preference keeps a 1-cell `.` so TUI layouts hold (#262)
+  const ellipsis = asciiTextMode ? (maxWidth >= 4 ? '...' : '.') : currentIconMode === 'ascii' ? '.' : '…';
   const limit = Math.max(0, maxWidth - ellipsis.length);
   const suffix = ellipsis + (isColorEnabled() ? '\x1b[0m' : '');
 
@@ -1733,6 +1784,7 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     modalW > 0 &&
     rightStart < W &&
     topPad + modalH < H;
+  const useNoColorHalo = !colorOn && modalH > 0 && modalW > 0;
 
   const out = [];
   for (let r = 0; r < H; r++) {
@@ -1740,7 +1792,16 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
     const bgPlain = sliceVisible(bgClean, 0, W, { plain: true, pad: true });
 
     if (r < topPad || r >= topPad + modalH) {
-      if (useShadow && r === topPad + modalH) {
+      if (useNoColorHalo && (r === topPad - 1 || r === topPad + modalH)) {
+        const haloStart = Math.max(0, leftPad - 1);
+        const haloEnd = Math.min(W, rightStart + 1);
+        const leftPart =
+          haloStart > 0 ? sliceVisible(bgPlain, 0, haloStart, { plain: true, pad: true }) : '';
+        const haloPart = ' '.repeat(Math.max(0, haloEnd - haloStart));
+        const rightPart =
+          haloEnd < W ? sliceVisible(bgPlain, haloEnd, W, { plain: true, pad: true }) : '';
+        out.push(leftPart + haloPart + rightPart);
+      } else if (useShadow && r === topPad + modalH) {
         const shadowStart = Math.min(W, leftPad + 1);
         const shadowEnd = Math.min(W, leftPad + modalW + 1);
         const leftPart =
@@ -1762,17 +1823,27 @@ export function compositeCenteredOverlay(bgLines, modalLines, width, height, opt
       continue;
     }
 
-    const leftPart =
-      leftPad > 0
-        ? styleDimBackdrop(sliceVisible(bgPlain, 0, leftPad, { plain: true, pad: true }))
-        : '';
+    let leftPart = '';
+    if (leftPad > 0) {
+      if (useNoColorHalo) {
+        const leftBgEnd = Math.max(0, leftPad - 1);
+        leftPart =
+          (leftBgEnd > 0 ? sliceVisible(bgPlain, 0, leftBgEnd, { plain: true, pad: true }) : '') + ' ';
+      } else {
+        leftPart = styleDimBackdrop(sliceVisible(bgPlain, 0, leftPad, { plain: true, pad: true }));
+      }
+    }
 
     const rawCenter = padRight(safeModal[r - topPad] ?? '', modalW);
     const centerPart = colorOn ? `\x1b[0m${rawCenter}\x1b[0m` : rawCenter;
 
     let rightPart = '';
     if (rightStart < W) {
-      if (useShadow && r > topPad) {
+      if (useNoColorHalo) {
+        const restStart = rightStart + 1;
+        rightPart =
+          ' ' + (restStart < W ? sliceVisible(bgPlain, restStart, W, { plain: true, pad: true }) : '');
+      } else if (useShadow && r > topPad) {
         const shadowCell = sliceVisible(bgPlain, rightStart, rightStart + 1, { plain: true, pad: true });
         const restStart = rightStart + 1;
         const rest =
@@ -1816,7 +1887,7 @@ function splitTokenByWidth(str, maxWidth) {
       curW = gw;
     } else if (curW === 0 && gw > maxWidth) {
       // Never emit a segment wider than maxWidth (e.g. CJK char when maxWidth === 1)
-      chunks.push({ text: asciiTextMode ? '.' : '…', width: 1 });
+      chunks.push({ text: asciiTextMode || currentIconMode === 'ascii' ? '.' : '…', width: 1 });
       cur = '';
       curW = 0;
     } else {

@@ -32,7 +32,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
   const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
   const viewportH = getLogModalViewportHeight(m, logTotalH);
   const maxOff = Math.max(0, getEffectiveLogLines(m).length - viewportH);
-  if (str === 'c') {
+  if (str === 'c' || str === 'C') {
     const text = buildRedactedModalText(m);
     if (!text) {
       setNotice('info', 'No output to copy yet');
@@ -296,7 +296,7 @@ export async function handleDetailPopupKeypress(ctx, str, key) {
     openActionMenu();
     return true;
   }
-  if (str === 'c') {
+  if (str === 'c' || str === 'C') {
     copyDetailPopupContent();
     return true;
   }

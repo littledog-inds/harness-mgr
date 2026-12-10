@@ -1,8 +1,15 @@
 // TUI keypress controller: discover-tab
 
 import { c, theme } from '../../ansi.js';
-import { SKILL_CATEGORIES } from '../../discover.js';
-import { batchKeyForItem, isBatchSelectableItem } from '../state.js';
+import { getSubCategoriesForKind, getSubCategoryMeta } from '../../discover.js';
+import {
+  TAB_FILTERS,
+  batchKeyForItem,
+  isBatchSelectableItem,
+  isDiscoverBreakdownEnabled,
+  getActiveDiscoverSubCategory,
+  setActiveDiscoverSubCategory,
+} from '../state.js';
 import { getSelectedBatchItems, getListForTab } from '../lists.js';
 
 // Tab: Discover (CLIs, TUIs, Desktop Apps, Utilities, MCP servers, Skills packs, LSPs)
@@ -49,21 +56,26 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
     render();
     return true;
   }
-  if ((str === 'c' || str === 'C') && state.tabFilter?.discover === 'skill') {
-    const order = ['all', ...SKILL_CATEGORIES.map((sc) => sc.slug)];
-    const curIdx = Math.max(0, order.indexOf(state.discoverSkillCategory || 'all'));
-    const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
-    state.discoverSkillCategory = order[nextIdx];
-    state.skillCategoryScroll = null;
-    resetTabSelection('discover');
-    state.inspectorScroll = 0;
-    const lbl =
-      state.discoverSkillCategory === 'all'
-        ? 'All'
-        : SKILL_CATEGORIES.find((sc) => sc.slug === state.discoverSkillCategory)?.label || state.discoverSkillCategory;
-    state.statusMessage = `Skill category: ${lbl}`;
-    render();
-    return true;
+  if (str === 'c' || str === 'C') {
+    const activeFilter = state.tabFilter?.discover || 'all';
+    const subCats = isDiscoverBreakdownEnabled(state) ? getSubCategoriesForKind(activeFilter) : [];
+    if (subCats.length > 0) {
+      const order = ['all', ...subCats.map((sc) => sc.slug)];
+      const curSlug = getActiveDiscoverSubCategory(state, activeFilter);
+      const curIdx = Math.max(0, order.indexOf(curSlug || 'all'));
+      const nextIdx = (curIdx + (str === 'C' ? order.length - 1 : 1)) % order.length;
+      const nextSlug = setActiveDiscoverSubCategory(state, order[nextIdx], activeFilter);
+      resetTabSelection('discover');
+      state.inspectorScroll = 0;
+      const lbl = nextSlug === 'all' ? 'All' : getSubCategoryMeta(activeFilter, nextSlug)?.label || nextSlug;
+      const typeLbl =
+        activeFilter === 'skill'
+          ? 'Skill'
+          : (TAB_FILTERS.discover.find((f) => f.id === activeFilter)?.label || activeFilter);
+      state.statusMessage = `${typeLbl} category: ${lbl}`;
+      render();
+      return true;
+    }
   }
   if (str === 'H' || str === 'h') {
     state.discoverHideInstalled = !state.discoverHideInstalled;

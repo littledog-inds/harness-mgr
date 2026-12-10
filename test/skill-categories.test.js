@@ -301,7 +301,7 @@ test('#90 tui: contextual 1-row Skill Sub-Filter Pill Bar renders ONLY on Discov
   setColorEnabled(false);
   setIconMode('ascii');
 
-  // When Discover filter is 'skill', contextual pill bar renders on row 5 with clickable pills
+  // Wide (>=100 cols): contextual accordion in Left Rail expands Skills sub-categories
   const skillState = createInitialTuiState({
     tab: 1,
     discoverCatalog: catalog,
@@ -315,18 +315,26 @@ test('#90 tui: contextual 1-row Skill Sub-Filter Pill Bar renders ONLY on Discov
     assert.ok(visibleLength(line) <= 128, `Discover Skills frame overflowed 128: ${visibleLength(line)}`);
   }
   assert.ok(Array.isArray(hitSkill.skillCategoryPills) && hitSkill.skillCategoryPills.length >= 4);
-  assert.ok(hitSkill.skillCategoryPills.every((p) => p.row === 5));
-  assert.ok(hitSkill.skillCategoryPills.some((p) => p.categoryId === 'all'));
   assert.ok(hitSkill.skillCategoryPills.some((p) => p.categoryId === 'writing'));
+
+  // Narrow (<100 cols): windowed horizontal sub-pill row renders on Row 5
+  const hitSkillNarrow = {};
+  const frameSkillNarrow = renderFrame(skillState, 88, 24, hitSkillNarrow);
+  for (const line of frameSkillNarrow.split('\n')) {
+    assert.ok(visibleLength(line) <= 88, `Narrow Discover Skills frame overflowed 88: ${visibleLength(line)}`);
+  }
+  assert.ok(Array.isArray(hitSkillNarrow.skillCategoryPills) && hitSkillNarrow.skillCategoryPills.length >= 2);
+  assert.ok(hitSkillNarrow.skillCategoryPills.every((p) => p.row === 5));
+  assert.ok(hitSkillNarrow.skillCategoryPills.some((p) => p.categoryId === 'writing'));
 
   const filteredList = getListForTab(skillState, 'discover');
   assert.ok(filteredList.length >= 4);
   assert.ok(filteredList.every((it) => it.discoverKind === 'skill' && it.skillCategory === 'writing'));
   const plainSkill = stripAnsi(frameSkill);
-  assert.ok(plainSkill.includes('Writing 5') || plainSkill.includes('Writing '));
+  assert.ok(plainSkill.includes('Writing') && plainSkill.includes('5'));
   assert.ok(plainSkill.includes('[c] category') || plainSkill.includes('c category'));
 
-  // When Discover filter is 'mcp', contextual skill pill bar MUST NOT render
+  // When Discover filter is 'mcp', skillCategoryPills is empty while MCP subCategoryPills expands
   const mcpState = createInitialTuiState({
     tab: 1,
     discoverCatalog: catalog,
@@ -335,6 +343,7 @@ test('#90 tui: contextual 1-row Skill Sub-Filter Pill Bar renders ONLY on Discov
   const hitMcp = {};
   renderFrame(mcpState, 128, 28, hitMcp);
   assert.deepEqual(hitMcp.skillCategoryPills, []);
+  assert.ok(Array.isArray(hitMcp.subCategoryPills) && hitMcp.subCategoryPills.length >= 4);
 });
 
 test('#90 cli: hm discover skills --category writing [--json] filters skills and rejects invalid category with exit code 2', () => {

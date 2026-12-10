@@ -149,11 +149,13 @@ function sanitizeConfigSummary(rawConfig) {
     reducedMotion: Boolean(cfg.reducedMotion),
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
     bugReportEnabled: cfg.bugReportEnabled !== false,
+    activityLogEnabled: cfg.activityLogEnabled !== false,
     shareEnvironmentId: cfg.shareEnvironmentId !== false,
     shareSystemInfo: cfg.shareSystemInfo !== false,
     keepLatestOldBackup: Boolean(cfg.keepLatestOldBackup),
     discoverLimitPerCategory:
       typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : DEFAULT_CONFIG.discoverLimitPerCategory,
+    discoverCategoryBreakdown: cfg.discoverCategoryBreakdown !== false,
     networkTimeout: typeof cfg.networkTimeout === 'number' ? cfg.networkTimeout : null,
     customRegistryConfigured: Boolean(typeof cfg.registryUrl === 'string' && cfg.registryUrl.trim()),
     pinnedCount: cfg.pinnedVersions && typeof cfg.pinnedVersions === 'object' ? Object.keys(cfg.pinnedVersions).length : 0,

@@ -1033,7 +1033,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
 
   // Extract flags and first non-flag subcommand token (skipping values of known value flags)
   const VALUE_FLAGS = new Set([
-    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--cwd', '--format',
+    '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format',
     '--title', '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session',
     '--cols', '--rows', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text',
     '--source', '--targets', '--on-drift', '--days', '--repo',
@@ -2846,6 +2846,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
     { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
+    { command: 'log', option: '--json', args: ['log', '--json'], expectExit: [0] },
     { command: 'changelog', option: 'claude --json', args: ['changelog', 'claude', '--json'], expectExit: [0, 1] },
     { command: 'config', option: '--json', args: ['config', '--json'], expectExit: [0] },
     { command: 'config', option: 'show --json', args: ['config', 'show', '--json'], expectExit: [0] },
@@ -2963,6 +2964,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --ascii', args: ['rules', '--effective', '--cwd', sandbox.work, '--ascii'] },
     { command: 'hooks', option: '--ascii', args: ['hooks', '--ascii'] },
     { command: 'sessions', option: '--ascii', args: ['sessions', '--ascii'] },
+    { command: 'log', option: '--ascii', args: ['log', '--ascii'] },
     { command: 'changelog', option: 'claude --ascii', args: ['changelog', 'claude', '--ascii'], expectExit: [0, 1] },
     { command: 'config', option: '--ascii', args: ['config', '--ascii'] },
     { command: 'backup', option: 'list --ascii', args: ['backup', 'list', '--ascii'] },
@@ -3093,6 +3095,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'install', option: '--no-desktop (nonexistent)', args: ['install', 'nonexistent-item-xyz', '--no-desktop'], expectExit: [1] },
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
+    { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
+    { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
     // #254: root `hm --update` dispatches to `hm self-update`.
     { command: 'self-update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },

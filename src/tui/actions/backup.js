@@ -7,6 +7,7 @@ import { c, theme, sanitizeText, setIconMode, setTheme } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath } from '../../config.js';
 import { applyConfigPinsAndIgnores } from '../state.js';
+import { recordTuiActivity } from './activity.js';
 
 /**
  * Backup snapshot list, files, diff, create, and restore.
@@ -126,6 +127,7 @@ export function createBackupActions(ctx) {
     if (typeof beginBusy === 'function') beginBusy('Creating backup checkpoint…');
     render();
     let res;
+    const backupStartedAt = Date.now();
     try {
       await new Promise((r) => setImmediate(r));
       res = await Promise.resolve(createBackupSnapshot({ trigger: 'manual', note }));
@@ -134,6 +136,17 @@ export function createBackupActions(ctx) {
     } finally {
       if (typeof endBusy === 'function') endBusy(true);
     }
+    recordTuiActivity(
+      {
+        action: 'backup',
+        targets: res?.ok && res.snapshot?.id ? [res.snapshot.id] : [],
+        outcome: res?.ok ? 'ok' : 'failed',
+        durationMs: Date.now() - backupStartedAt,
+        summary: 'Backup checkpoint',
+        ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
+      },
+      { config: state.config }
+    );
     if (!res?.ok) {
       setNotice('error', `Backup failed: ${res?.error || 'unknown error'}`);
       render();
@@ -301,6 +314,9 @@ export function createBackupActions(ctx) {
     if (typeof reloaded.discoverLimitPerCategory === 'number') {
       state.discoverLimit = reloaded.discoverLimitPerCategory;
     }
+    if ('discoverCategoryBreakdown' in reloaded) {
+      state.discoverCategoryBreakdown = reloaded.discoverCategoryBreakdown !== false;
+    }
     if ('detectDesktopApps' in reloaded) {
       state.detectDesktopApps = Boolean(reloaded.detectDesktopApps);
     }
@@ -343,6 +359,7 @@ export function createBackupActions(ctx) {
         render();
         let res;
         const restoreCtrl = new AbortController();
+        const restoreStartedAt = Date.now();
         try {
           await new Promise((r) => setImmediate(r));
           const restoreOpts = isSingle
@@ -359,6 +376,17 @@ export function createBackupActions(ctx) {
         } finally {
           if (typeof endBusy === 'function') endBusy(true);
         }
+        recordTuiActivity(
+          {
+            action: 'restore',
+            targets: [snap.id],
+            outcome: res?.ok ? 'ok' : res?.cancelled || restoreCtrl.signal.aborted ? 'cancelled' : 'failed',
+            durationMs: Date.now() - restoreStartedAt,
+            summary: isSingle ? 'Restore backup file' : 'Restore backup snapshot',
+            ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
+          },
+          { config: state.config }
+        );
         if (!res?.ok) {
           if (Array.isArray(res?.restored) && res.restored.length > 0) {
             applyRestoredConfigIfNeeded(res.restored);

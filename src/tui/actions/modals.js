@@ -5,6 +5,7 @@ import { buildTroubleshootingBundle } from '../troubleshoot.js';
 import { formatRelativeAge } from '../../wsl.js';
 import { getTabId, getTopActiveModal } from '../state.js';
 import { getListForTab } from '../lists.js';
+import { loadPersistedActivity } from './activity.js';
 
 /**
  * Modal bundles, text/detail popups, notices, sessions, release notes, and the command palette.
@@ -207,7 +208,7 @@ export function createModalActions(ctx) {
   function openNoticesModal() {
     state.filtering = false;
     state.detailPopup = null;
-    state.noticesModal = { scrollOffset: 0 };
+    state.noticesModal = { scrollOffset: 0, persisted: loadPersistedActivity(50) };
     render();
   }
 

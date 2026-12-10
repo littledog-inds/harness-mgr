@@ -9,6 +9,7 @@ import {
   isBatchSelectableItem,
   toggleBatchSelectItem,
   clearBatchSelection,
+  resetDiscoverSubCategory,
 } from '../state.js';
 import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
 
@@ -31,6 +32,8 @@ export function createInstallActions(ctx) {
     const validFilter = TAB_FILTERS.discover.some((f) => f.id === kind) ? kind : 'all';
     state.filter = query ? String(query).trim() : '';
     state.filtering = false;
+    // An explicit Discover target must not stay hidden behind a previously selected sub-category (#277)
+    resetDiscoverSubCategory(state);
     state.statusMessage = state.filter
       ? `Discover (${validFilter}) filtered for "${state.filter}"`
       : `Switched to Discover (${validFilter})`;

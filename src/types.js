@@ -474,6 +474,29 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * One persisted, secret-redacted activity-log record (`<configDir>/activity.jsonl`).
+ * @typedef {Object} ActivityEntry
+ * @property {string} timestamp - ISO-8601 UTC timestamp.
+ * @property {'cli' | 'tui'} source
+ * @property {'install' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl'} action
+ * @property {string[]} targets - Redacted target ids (harness ids, config keys, snapshot ids).
+ * @property {'ok' | 'failed' | 'cancelled' | 'dry-run'} outcome
+ * @property {number} durationMs
+ * @property {string} summary - Short redacted single-line summary.
+ * @property {string} [error] - Redacted error summary for failed actions.
+ * @property {string} [command] - Redacted command line, when one is known.
+ */
+
+/**
+ * Start-to-finish recorder that appends exactly one activity-log record.
+ * @typedef {Object} ActivityTracker
+ * @property {(patch: Record<string, unknown>) => ActivityTracker} set - Merge fields into the pending record.
+ * @property {() => ActivityTracker} skip - Mark the action as read-only so nothing is recorded.
+ * @property {string | null} outcome - Explicit outcome set so far, if any.
+ * @property {(defaults?: Record<string, unknown>) => { ok: boolean, written: boolean, reason?: string }} finish
+ */
+
+/**
  * Tri-state UI preference block stored inside `config.json`.
  * @typedef {Object} HmUiConfig
  * @property {boolean | null} showRamChip
@@ -495,6 +518,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {number | null} networkTimeout
  * @property {string | null} registryUrl
  * @property {number} discoverLimitPerCategory
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
@@ -506,6 +530,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} reducedMotion
  * @property {boolean} showWhatsNew
  * @property {boolean} bugReportEnabled
+ * @property {boolean} activityLogEnabled
  * @property {string | null} environmentId
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo
@@ -574,7 +599,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {Record<string, any> | null} latestRemoteRegistry
  * @property {number} catalogGen
  * @property {number} discoverLimit
+ * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} discoverHideInstalled
+ * @property {string} discoverSubCategory
  * @property {string} discoverSkillCategory
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabFilter
  * @property {{ installed: string, discover: string, doctor: string, ecosystem: string }} tabSort

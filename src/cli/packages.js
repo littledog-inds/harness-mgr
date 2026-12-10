@@ -31,6 +31,7 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
@@ -203,9 +204,11 @@ export async function cmdDiscover(ctx) {
     {
       buildDiscoverCatalog,
       applyDiscoverCategoryLimit,
-      SKILL_CATEGORIES,
-      normalizeSkillCategory,
-      filterDiscoverBySkillCategory,
+      ALL_SUB_CATEGORIES,
+      getSubCategoriesForKind,
+      resolveSubCategoryKind,
+      normalizeSubCategory,
+      filterDiscoverBySubCategory,
     },
     { scanHostHarnesses },
     { scanDesktopApps },
@@ -244,13 +247,17 @@ export async function cmdDiscover(ctx) {
     lsps: 'lsp',
   };
   const normFilter = aliasMap[kindFilter] || kindFilter;
-  let skillCategoryFilter = null;
+  let subCategoryFilter = null;
+  let inferredKindFromCategory = null;
   if (flags.has('--category')) {
-    const normalizedCat = normalizeSkillCategory(cliCategoryOverride);
+    const scopedKind = normFilter !== 'all' && normFilter !== 'new' ? normFilter : null;
+    const normalizedCat = normalizeSubCategory(cliCategoryOverride, scopedKind);
     if (!normalizedCat) {
-      const validSlugs = ['all', ...SKILL_CATEGORIES.map((s) => s.slug)].join(', ');
+      const allowedList = scopedKind ? getSubCategoriesForKind(scopedKind) : ALL_SUB_CATEGORIES;
+      const validSlugs = ['all', ...allowedList.map((s) => s.slug)].join(', ');
+      const scopeLabel = scopedKind ? `${scopedKind} ` : '';
       throw new CliError(
-        `Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid skill categories: ${validSlugs}.`,
+        `Invalid --category "${cleanSingleLine(cliCategoryOverride || '')}". Valid ${scopeLabel}categories: ${validSlugs}.`,
         {
           exitCode: 2,
           code: 'INVALID_ARG',
@@ -258,16 +265,12 @@ export async function cmdDiscover(ctx) {
         }
       );
     }
-    if (normFilter !== 'all' && normFilter !== 'skill') {
-      throw new CliError('Option `--category` applies to Discover skills (`hm discover skills --category <slug>`).', {
-        exitCode: 2,
-        code: 'INVALID_ARG',
-        hint: "Run 'hm discover skills --category <slug>'.",
-      });
+    subCategoryFilter = normalizedCat;
+    if (normalizedCat !== 'all' && normFilter === 'all') {
+      inferredKindFromCategory = resolveSubCategoryKind(normalizedCat);
     }
-    skillCategoryFilter = normalizedCat;
   }
-  const effectiveFilter = skillCategoryFilter && normFilter === 'all' ? 'skill' : normFilter;
+  const effectiveFilter = inferredKindFromCategory || normFilter;
   const needsHarnesses = effectiveFilter === 'all' || effectiveFilter === 'cli' || effectiveFilter === 'new';
   const needsDesktop =
     (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') &&
@@ -360,8 +363,9 @@ export async function cmdDiscover(ctx) {
         : effectiveFilter === 'cli'
           ? fullItems.filter((it) => it.discoverKind === 'cli' || it.discoverKind === 'tui')
           : fullItems.filter((it) => it.discoverKind === effectiveFilter);
-  if (skillCategoryFilter && skillCategoryFilter !== 'all') {
-    filtered = filterDiscoverBySkillCategory(filtered, skillCategoryFilter);
+  if (subCategoryFilter && subCategoryFilter !== 'all') {
+    const filterKind = effectiveFilter !== 'all' && effectiveFilter !== 'new' ? effectiveFilter : null;
+    filtered = filterDiscoverBySubCategory(filtered, subCategoryFilter, filterKind);
   }
   if (onlyNewOrHot) {
     filtered = filtered.filter((it) => (it.isNew || it.isTrending) && !it.archived);
@@ -396,6 +400,8 @@ export async function cmdDiscover(ctx) {
         worksWithLabel: compat.worksWithLabel,
         platforms: Array.isArray(it.platforms) ? it.platforms : null,
         ...(it.discoverKind === 'utility' ? { hmCore: Boolean(it.hmCore) } : {}),
+        subCategory: it.subCategory || null,
+        subCategoryLabel: it.subCategoryLabel || null,
         ...(it.discoverKind === 'skill'
           ? {
               skillCategory: it.skillCategory || null,
@@ -449,7 +455,7 @@ export async function cmdDiscover(ctx) {
   const maxWorksLen = Math.max(12, Math.min(36, Math.floor((cols - subIndent) * 0.45)));
 
   const modeNotes = [effectiveFilter];
-  if (skillCategoryFilter && skillCategoryFilter !== 'all') modeNotes.push(`category:${skillCategoryFilter}`);
+  if (subCategoryFilter && subCategoryFilter !== 'all') modeNotes.push(`category:${subCategoryFilter}`);
   if (onlyNewOrHot) modeNotes.push('new & trending');
   if (sortTrending) modeNotes.push('trending');
   const outLines = [''];
@@ -490,11 +496,12 @@ export async function cmdDiscover(ctx) {
           : '';
     const archivedTag = h.archived ? ` ${c.yellow('[ARCHIVED]')}` : '';
     const hmCoreTag = h.discoverKind === 'utility' && h.hmCore === true ? ` ${c.cyan('[HM Core]')}` : '';
-    const skillCatTag = h.discoverKind === 'skill' && h.skillCategoryShortLabel ? ` ${c.cyan(`[${h.skillCategoryShortLabel}]`)}` : '';
+    const subCatShort = h.subCategoryShortLabel || (h.discoverKind === 'skill' ? h.skillCategoryShortLabel : '');
+    const subCatTag = subCatShort ? ` ${c.cyan(`[${subCatShort}]`)}` : '';
     const stateTag = h.alreadyInstalled ? ` ${c.green('[installed]')}` : '';
     const nameDisplay = h.homepage ? linkUrl(h.homepage, h.name) : h.name;
     const descRaw = cleanSingleLine(h.description || '');
-    const tagsSuffix = `${hmCoreTag}${skillCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
+    const tagsSuffix = `${hmCoreTag}${subCatTag}${newTag}${hotTag}${archivedTag}${stateTag}`;
     const descColWidth = discoverCols[4] || 0;
     const tagsW = visibleLength(tagsSuffix);
     const descDisplay =
@@ -788,6 +795,12 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 }
 
 export async function cmdUpdate(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
+  return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
+}
+
+async function runUpdateCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
@@ -847,6 +860,7 @@ export async function cmdUpdate(ctx, deps = null) {
     const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
     const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
     if (targets.length === 0 && manualTargets.length === 0) {
+      ctx.activity?.skip();
       if (isJson) {
         console.log(JSON.stringify({ ok: true, results: [], manualTargets: [] }, null, 2));
       } else if (!quiet) {
@@ -1405,6 +1419,13 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
 }
 
 export async function cmdInstall(ctx, deps = null) {
+  const targetId = ctx.positional[0]?.toLowerCase();
+  return withCliActivity(ctx, { action: 'install', targets: targetId ? [targetId] : [] }, () =>
+    runInstallCommand(ctx, deps)
+  );
+}
+
+async function runInstallCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const targetId = positional[0]?.toLowerCase();
@@ -1517,6 +1538,7 @@ export async function cmdInstall(ctx, deps = null) {
   }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   if (target.alreadyInstalled && target.discoverKind === 'app') {
+    ctx.activity?.skip();
     if (isJson) {
       console.log(
         JSON.stringify(
@@ -1550,6 +1572,10 @@ export async function cmdInstall(ctx, deps = null) {
 }
 
 export async function cmdSelfUpdate(ctx) {
+  return withCliActivity(ctx, { action: 'self-update', targets: ['hm'] }, () => runSelfUpdateCommand(ctx));
+}
+
+async function runSelfUpdateCommand(ctx) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
   const { checkSelfUpdate, runSelfUpdate } = await import('../self-update.js');
@@ -1562,6 +1588,7 @@ export async function cmdSelfUpdate(ctx) {
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
+    ctx.activity?.skip();
     if (check.error) process.exitCode = 1;
     if (isJson) {
       console.log(JSON.stringify(check, null, 2));

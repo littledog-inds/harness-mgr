@@ -1628,22 +1628,17 @@ test('#363 R2 #10 & #11: Doctor [o] opens package.json even when harness has doc
   const prevColor = isColorEnabled();
   setColorEnabled(false);
   try {
-    const footer = stripAnsi(
-      buildFooter(
-        {
-          tab: 0,
-          modal: {
-            running: false,
-            done: true,
-            ok: true,
-            cancelled: false,
-            blockedInstallScripts: [{ spec: 'esbuild@0.25.0', pkgName: 'esbuild', version: '0.25.0', scripts: 'postinstall: node install.js' }],
-            allowScriptsRemediation: { canRunInPrefix: true, prefixDir: '/tmp/p', pkgNames: ['esbuild'] },
-          },
-        },
-        120
-      )
-    );
+    // #262: the run modal owns its footer; the outer footer row stays silent while a modal is open
+    const footerModal = {
+      running: false,
+      done: true,
+      ok: true,
+      cancelled: false,
+      blockedInstallScripts: [{ spec: 'esbuild@0.25.0', pkgName: 'esbuild', version: '0.25.0', scripts: 'postinstall: node install.js' }],
+      allowScriptsRemediation: { canRunInPrefix: true, prefixDir: '/tmp/p', pkgNames: ['esbuild'] },
+    };
+    assert.equal(buildFooter({ tab: 0, modal: footerModal }, 120), '');
+    const footer = renderLogModal(footerModal, 120, 20, 0).map(stripAnsi).join('\n');
     assert.ok(footer.includes('Approve scripts policy'), `Footer must say Approve scripts policy, got: ${footer}`);
     assert.ok(!footer.includes('Approve & rebuild'), `Footer must NOT say Approve & rebuild, got: ${footer}`);
   } finally {

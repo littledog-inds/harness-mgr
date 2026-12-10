@@ -8,6 +8,19 @@ import { writeFileAtomic } from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
 import { HM_GITHUB_REPO } from './app-version.js';
+import {
+  SKILL_CATEGORIES,
+  VALID_SKILL_CATEGORIES,
+  REGISTRY_SUB_CATEGORIES,
+  VALID_SUB_CATEGORIES,
+} from './catalog.js';
+
+export {
+  SKILL_CATEGORIES,
+  VALID_SKILL_CATEGORIES,
+  REGISTRY_SUB_CATEGORIES,
+  VALID_SUB_CATEGORIES,
+};
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');
@@ -16,19 +29,22 @@ const LEGACY_CACHE_FILENAME = 'registry-cache.json';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'harnesses'];
 
-export const SKILL_CATEGORIES = Object.freeze([
-  Object.freeze({ slug: 'workflow', label: 'Workflow & Planning', shortLabel: 'Workflow' }),
-  Object.freeze({ slug: 'writing', label: 'Writing & Docs', shortLabel: 'Writing' }),
-  Object.freeze({ slug: 'frontend', label: 'Frontend & UI', shortLabel: 'Frontend' }),
-  Object.freeze({ slug: 'backend', label: 'Backend & APIs', shortLabel: 'Backend' }),
-  Object.freeze({ slug: 'cloud', label: 'Cloud & DevOps', shortLabel: 'Cloud' }),
-  Object.freeze({ slug: 'security', label: 'Security & Review', shortLabel: 'Security' }),
-  Object.freeze({ slug: 'testing', label: 'Testing & QA', shortLabel: 'Testing' }),
-  Object.freeze({ slug: 'ai', label: 'AI & Agents', shortLabel: 'AI' }),
-]);
-
-/** @type {Set<string>} */
-export const VALID_SKILL_CATEGORIES = new Set(SKILL_CATEGORIES.map((c) => c.slug));
+const SUB_CATEGORY_KIND_TO_REGISTRY_TYPE = Object.freeze({
+  app: 'apps',
+  apps: 'apps',
+  utility: 'utilities',
+  utilities: 'utilities',
+  mcp: 'mcps',
+  mcps: 'mcps',
+  skill: 'skills',
+  skills: 'skills',
+  lsp: 'lsps',
+  lsps: 'lsps',
+  harness: 'harnesses',
+  harnesses: 'harnesses',
+  cli: 'harnesses',
+  tui: 'harnesses',
+});
 
 export const VALID_PLATFORMS = Object.freeze(['win32', 'darwin', 'linux', 'wsl']);
 const VALID_PLATFORM_MAP = Object.freeze({
@@ -233,6 +249,23 @@ export function validateSkillCategory(raw) {
   if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
   const clean = reconstructPrintableText(raw, 32);
   if (clean !== raw || !VALID_SKILL_CATEGORIES.has(clean)) return null;
+  return clean;
+}
+
+/**
+ * Validate an optional `subCategory` canonical slug on any registry entry type.
+ * Returns a canonical slug from that type's allowlist or null if absent/malformed.
+ */
+export function validateSubCategory(raw, kindOrType) {
+  if (typeof raw !== 'string' || CTRL_CHAR_RE.test(raw)) return null;
+  const regType =
+    typeof kindOrType === 'string' && Object.hasOwn(SUB_CATEGORY_KIND_TO_REGISTRY_TYPE, kindOrType)
+      ? SUB_CATEGORY_KIND_TO_REGISTRY_TYPE[kindOrType]
+      : null;
+  if (!regType) return null;
+  const allowed = VALID_SUB_CATEGORIES[regType];
+  const clean = reconstructPrintableText(raw, 32);
+  if (clean !== raw || !allowed.has(clean)) return null;
   return clean;
 }
 
@@ -476,6 +509,7 @@ function validateEntry(raw, kind) {
     name,
     vendor: safeStr(raw.vendor, 48) || 'Community',
     category: safeStr(raw.category, 32) || kind,
+    subCategory: validateSubCategory(raw.subCategory, kind),
     popularRank: typeof raw.popularRank === 'number' && Number.isFinite(raw.popularRank) ? Number(raw.popularRank) : 99,
     stars: typeof raw.stars === 'number' && Number.isFinite(raw.stars) && raw.stars >= 0 ? Number(raw.stars) : null,
     starDelta7d: safeStarDelta(raw.starDelta7d),
@@ -530,7 +564,11 @@ function validateEntry(raw, kind) {
       entry.skillRepo = parsedRepo ? parsedRepo.slug : null;
       entry.skillSelector = validatedSelector || (parsedRepo?.skill || null);
     }
-    entry.skillCategory = validateSkillCategory(raw.skillCategory);
+    const validatedSkillCat = validateSkillCategory(raw.skillCategory);
+    const validatedSubCat = entry.subCategory;
+    const canonSkillCat = validatedSubCat || validatedSkillCat || null;
+    entry.skillCategory = canonSkillCat;
+    entry.subCategory = canonSkillCat;
   } else if (kind === 'lsp') {
     entry.language = safeStr(raw.language, 48) || entry.category;
     entry.checkCmd = safeStr(raw.checkCmd, 48) || null;
@@ -587,7 +625,8 @@ export function validateRegistryPayload(raw) {
   };
 }
 
-function mergeById(baseList, remoteList) {
+function mergeById(baseList, remoteList, regType) {
+  const allowedSubCats = regType ? VALID_SUB_CATEGORIES[regType] : null;
   const byId = new Map();
   for (const it of baseList || []) byId.set(it.id, it);
   for (const it of remoteList || []) {
@@ -600,8 +639,33 @@ function mergeById(baseList, remoteList) {
       if (Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !merged.worksWith) {
         merged = { ...merged, worksWith: prev.worksWith };
       }
-      if (typeof prev.skillCategory === 'string' && VALID_SKILL_CATEGORIES.has(prev.skillCategory) && !merged.skillCategory) {
-        merged = { ...merged, skillCategory: prev.skillCategory };
+      if (regType === 'skills') {
+        const hasRemoteSkillCat =
+          (typeof merged.skillCategory === 'string' && VALID_SKILL_CATEGORIES.has(merged.skillCategory)) ||
+          (typeof merged.subCategory === 'string' && VALID_SKILL_CATEGORIES.has(merged.subCategory));
+        if (!hasRemoteSkillCat) {
+          const prevSkillCat =
+            (typeof prev.skillCategory === 'string' && VALID_SKILL_CATEGORIES.has(prev.skillCategory) && prev.skillCategory) ||
+            (typeof prev.subCategory === 'string' && VALID_SKILL_CATEGORIES.has(prev.subCategory) && prev.subCategory) ||
+            null;
+          if (prevSkillCat) {
+            merged = { ...merged, skillCategory: prevSkillCat, subCategory: prevSkillCat };
+          }
+        } else {
+          const canonSkillCat =
+            (typeof merged.subCategory === 'string' && VALID_SKILL_CATEGORIES.has(merged.subCategory) && merged.subCategory) ||
+            merged.skillCategory;
+          if (merged.skillCategory !== canonSkillCat || merged.subCategory !== canonSkillCat) {
+            merged = { ...merged, skillCategory: canonSkillCat, subCategory: canonSkillCat };
+          }
+        }
+      } else if (
+        allowedSubCats &&
+        typeof prev.subCategory === 'string' &&
+        allowedSubCats.has(prev.subCategory) &&
+        !merged.subCategory
+      ) {
+        merged = { ...merged, subCategory: prev.subCategory };
       }
       if (prev.installMac && !merged.installMac) {
         merged = { ...merged, installMac: prev.installMac };
@@ -639,12 +703,12 @@ function mergeWithBundled(bundled, remoteData, fetchedAt, source = 'remote-cache
   return {
     schemaVersion: remoteData.schemaVersion || bundled.schemaVersion,
     updatedAt: remoteData.updatedAt || bundled.updatedAt,
-    apps: mergeById(bundled.apps, remoteData.apps),
-    utilities: mergeById(bundled.utilities, remoteData.utilities),
-    mcps: mergeById(bundled.mcps, remoteData.mcps),
-    skills: mergeById(bundled.skills, remoteData.skills),
-    lsps: mergeById(bundled.lsps, remoteData.lsps),
-    harnesses: mergeById(bundled.harnesses, remoteData.harnesses),
+    apps: mergeById(bundled.apps, remoteData.apps, 'apps'),
+    utilities: mergeById(bundled.utilities, remoteData.utilities, 'utilities'),
+    mcps: mergeById(bundled.mcps, remoteData.mcps, 'mcps'),
+    skills: mergeById(bundled.skills, remoteData.skills, 'skills'),
+    lsps: mergeById(bundled.lsps, remoteData.lsps, 'lsps'),
+    harnesses: mergeById(bundled.harnesses, remoteData.harnesses, 'harnesses'),
     source,
     fetchedAt,
   };
@@ -884,6 +948,7 @@ function buildCleanEntryRecord(entry, kind) {
     name: reconstructPrintableText(entry.name, 64),
     vendor: reconstructPrintableText(entry.vendor, 48) || 'Community',
     category: reconstructPrintableText(entry.category, 32) || kind,
+    subCategory: validateSubCategory(entry.subCategory, kind),
     popularRank: Number.isFinite(entry.popularRank) ? Number(entry.popularRank) : 99,
     stars: typeof entry.stars === 'number' && Number.isFinite(entry.stars) && entry.stars >= 0 ? Number(entry.stars) : null,
     starDelta7d: safeStarDelta(entry.starDelta7d),

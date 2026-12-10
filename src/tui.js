@@ -150,7 +150,7 @@ import {
   buildTerminalProgressSequence,
   renderFrame,
 } from './tui/render.js';
-import { formatSafeAgentName, createTuiActions } from './tui/actions.js';
+import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
@@ -629,6 +629,7 @@ export async function runTui(opts = {}) {
     wslScans,
     detectDesktopApps: Boolean(cfg.detectDesktopApps),
     discoverLimit: typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10,
+    discoverCategoryBreakdown: cfg.discoverCategoryBreakdown !== false,
     iconInfo: iconRes,
     mouseEnabled: opts.mouseOverride ?? Boolean(cfg.mouse ?? true),
     appVersion,
@@ -947,6 +948,7 @@ export async function runTui(opts = {}) {
     diffModalMaxScroll: 0,
     diffModalHunkLines: [],
     helpMaxScroll: 0,
+    helpBounds: null,
     detailPopupBounds: null,
     detailPopupMaxScroll: 0,
     welcomeMaxScroll: 0,
@@ -956,11 +958,16 @@ export async function runTui(opts = {}) {
     noticesBounds: null,
     settingsCategories: [],
     settingsBounds: null,
+    settingsLeftPaneBounds: null,
+    settingsConfirmBtns: null,
     backupBounds: null,
     backupMaxScroll: 0,
     discoverHideBtn: null,
     discoverLimitBtn: null,
+    subCategoryPills: [],
+    subCategoryArrows: [],
     skillCategoryPills: [],
+    skillCategoryArrows: [],
     ecoGroupBtn: null,
     ecoHideBtn: null,
     ecoPivotBtn: null,
@@ -1248,8 +1255,31 @@ export async function runTui(opts = {}) {
     });
   }
 
+  // Record a user-driven config save in the persistent activity log (#255): key names only, never values.
+  // Appearance toggles (view, density, theme, …) and internal bookkeeping keys are skipped so that routine
+  // UI tweaks cannot push install/update/restore history out of the bounded log.
+  const UNLOGGED_CONFIG_KEYS = new Set([
+    'lastSeenVersion', 'welcomeSeenVersion', 'viewMode', 'density', 'theme', 'icons', 'mouse', 'noColor',
+    'oscProgress', 'reducedMotion', 'showWhatsNew', 'discoverLimitPerCategory', 'ui',
+  ]);
+  function recordConfigActivity(keys, res, summary) {
+    const targets = (Array.isArray(keys) ? keys : []).filter((k) => !UNLOGGED_CONFIG_KEYS.has(k));
+    if (Array.isArray(keys) && keys.length > 0 && targets.length === 0) return;
+    recordTuiActivity(
+      {
+        action: 'config',
+        targets,
+        outcome: res?.ok ? 'ok' : 'failed',
+        summary,
+        ...(res?.ok ? {} : { error: res?.error || 'write error' }),
+      },
+      { config: res?.ok && res.config ? res.config : state.config }
+    );
+  }
+
   function persistConfig(patch) {
     const res = saveConfig(patch);
+    recordConfigActivity(Object.keys(patch || {}), res, 'Preferences saved');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to save config${codePart}: ${res?.error || 'write error'}`);
@@ -1261,6 +1291,7 @@ export async function runTui(opts = {}) {
 
   function replacePersistedConfig(nextConfig) {
     const res = replaceConfigSafe(nextConfig);
+    recordConfigActivity([], res, 'Preferences reset');
     if (!res?.ok) {
       const codePart = res?.code ? ` (${res.code})` : '';
       setNotice('error', `Failed to reset config${codePart}: ${res?.error || 'write error'}`);
@@ -1403,6 +1434,7 @@ export async function runTui(opts = {}) {
 
     if (state.settingsModal) {
       state.settingsModal.sessionOverrides = { ...state.sessionUiOverrides };
+      state.settingsModal.activeIconMode = state.iconInfo?.mode || null;
     }
     updateSpinnerLifecycle();
   }
@@ -2109,6 +2141,22 @@ export async function runTui(opts = {}) {
     }
     render();
 
+    // Persist one redacted activity record per mutating Log Modal run (#255), even if the modal was dismissed early.
+    const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
+    const logModalActivity = (outcome, err = null) => {
+      if (!activity) return;
+      recordTuiActivity(
+        {
+          ...activity,
+          outcome,
+          durationMs: Date.now() - now,
+          summary: actionLabel,
+          ...(err ? { error: err?.message || String(err) } : {}),
+        },
+        { config: state.config }
+      );
+    };
+
     const onLine = (line, isErr, meta = {}) => {
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
@@ -2120,6 +2168,8 @@ export async function runTui(opts = {}) {
     try {
       // updater.js loads lazily (#269): fetch it alongside the command so the npm blocked-script parsers are ready.
       const [res, updaterMod] = await Promise.all([fn(onLine, controller.signal), loadUpdaterModule()]);
+      // Success wins: pressing cancel after the command already finished must not relabel a completed run.
+      logModalActivity(res?.ok ? 'ok' : res?.cancelled || controller.signal.aborted ? 'cancelled' : 'failed');
       if (state.modal !== modal) return;
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
       modal.running = false;
@@ -2175,6 +2225,7 @@ export async function runTui(opts = {}) {
       }
       finalizeLogModalLines(modal);
     } catch (err) {
+      logModalActivity(controller.signal.aborted ? 'cancelled' : 'failed', err);
       if (state.modal === modal) {
         appendLogModalLine(modal, `Error: ${err?.message || err}`, true, {
           replace: false,

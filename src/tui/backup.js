@@ -13,6 +13,7 @@ import {
   renderBox,
   sanitizeText,
   getIconMode,
+  getUiGlyphs,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 
@@ -90,7 +91,7 @@ function formatTriggerLabel(trigger) {
 function formatShortTimestamp(isoStr) {
   const safe = sanitizeText(isoStr || '');
   if (safe.length >= 16) return safe.slice(0, 16).replace('T', ' ');
-  return safe || '—';
+  return safe || getUiGlyphs().dash;
 }
 
 function computeScrollWindow(selected, prevScroll, total, maxVisible) {
@@ -113,7 +114,8 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
   const innerW = Math.max(16, boxW - 2);
   const innerH = Math.max(4, boxH - 2);
   const isAscii = getIconMode() === 'ascii';
-  const arrowKey = isAscii ? '^v' : '↑↓';
+  const g = getUiGlyphs(isAscii);
+  const arrowKey = g.arrowsUD;
   const hChar = isAscii ? '-' : BOX.h;
   const ruleLine = ' ' + theme.border(hChar.repeat(Math.max(1, innerW - 2)));
 
@@ -141,7 +143,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     content.push(ruleLine);
 
     if (bm?.loading) {
-      content.push(truncateVisible(`   ${theme.subtle('Loading backup snapshots…')}`, innerW));
+      content.push(truncateVisible(`   ${theme.subtle(`Loading backup snapshots${g.ellipsis}`)}`, innerW));
       while (content.length < 2 + bodyRows) content.push('');
     } else if (bm?.storeError) {
       content.push(
@@ -224,9 +226,9 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     const skippedCount = Array.isArray(snap.skipped) ? snap.skipped.length : 0;
     const sel = entries.length > 0 ? Math.max(0, Math.min(bm?.selectedFile || 0, entries.length - 1)) : 0;
 
-    title = c.bold(theme.accent(`Backup Files · ${sanitizeText(snap.id || '')}`));
-    const notePart = snap.note ? ` · ${sanitizeText(snap.note)}` : '';
-    const skipPart = skippedCount > 0 ? ` · ${skippedCount} skipped` : '';
+    title = c.bold(theme.accent(`Backup Files ${g.sep} ${sanitizeText(snap.id || '')}`));
+    const notePart = snap.note ? ` ${g.sep} ${sanitizeText(snap.note)}` : '';
+    const skipPart = skippedCount > 0 ? ` ${g.sep} ${skippedCount} skipped` : '';
     const headerText = ` ${formatTriggerLabel(snap.trigger)}  ${theme.muted(formatShortTimestamp(snap.createdAt))}  ${theme.subtle(`${entries.length} file(s)${skipPart}${notePart}`)}`;
     content.push(truncateVisible(headerText, innerW));
     content.push(ruleLine);
@@ -272,7 +274,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
   } else {
     // Diff view
     const diffLines = Array.isArray(bm?.diffLines) ? bm.diffLines : [];
-    title = c.bold(theme.accent(`Backup Diff · ${sanitizeText(bm?.diffTitle || 'File')}`));
+    title = c.bold(theme.accent(`Backup Diff ${g.sep} ${sanitizeText(bm?.diffTitle || 'File')}`));
     const headerText = ` ${theme.subtle('Redacted unified diff vs live disk')}  ${theme.muted(sanitizeText(bm?.diffTargetPath || ''))}`;
     content.push(truncateVisible(headerText, innerW));
     content.push(ruleLine);
@@ -296,13 +298,22 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
     while (content.length < 2 + bodyRows) content.push('');
 
     content.push(ruleLine);
-    const fullFooter =
+    const diffFooterCandidates = [
       ` ${theme.keyCap(arrowKey)} ${theme.subtle('scroll')}  ` +
-      `${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ` +
-      `${theme.keyCap('Bksp')} ${theme.subtle('back')}  ` +
-      `${theme.keyCap('Esc')} ${theme.subtle('close')}`;
-    const compactFooter = ` ${theme.keyCap(arrowKey)} scroll ${theme.keyCap('r')} restore ${theme.keyCap('Bksp')} back`;
-    content.push(truncateVisible(visibleLength(fullFooter) <= innerW ? fullFooter : compactFooter, innerW));
+        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+        `${theme.keyCap('r')} ${c.bold(theme.ok('Restore File'))}  ` +
+        `${theme.keyCap('Bksp')} ${theme.subtle('back')}  ` +
+        `${theme.keyCap('Esc')} ${theme.subtle('close')}`,
+      ` ${theme.keyCap(arrowKey)} ${theme.subtle('scroll')}  ` +
+        `${theme.keyCap('c')} ${theme.subtle('copy')}  ` +
+        `${theme.keyCap('r')} ${theme.ok('restore')}  ` +
+        `${theme.keyCap('Bksp')} ${theme.subtle('back')}`,
+      ` ${theme.keyCap('c')} copy ${theme.keyCap('r')} restore ${theme.keyCap('Bksp')} back ${theme.keyCap('Esc')} close`,
+    ];
+    const diffFooter =
+      diffFooterCandidates.find((cand) => visibleLength(cand) <= innerW) ||
+      diffFooterCandidates[diffFooterCandidates.length - 1];
+    content.push(truncateVisible(diffFooter, innerW));
   }
 
   if (meta && typeof meta === 'object') {

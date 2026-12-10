@@ -1,5 +1,6 @@
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
+import { buildDetailPopupFooter } from './modals.js';
 import {
   c,
   theme,
@@ -21,8 +22,9 @@ import {
   applyDiscoverCategoryLimit,
   formatWorksWith,
   collectInstalledCompatIds,
-  SKILL_CATEGORIES,
-  filterDiscoverBySkillCategory,
+  getSubCategoriesForKind,
+  getSubCategoryMeta,
+  filterDiscoverBySubCategory,
 } from '../discover.js';
 import { formatStars } from '../versions.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
@@ -38,6 +40,8 @@ import {
   getEffectiveUi,
   clampTabIndex,
   getTabId,
+  isDiscoverBreakdownEnabled,
+  getActiveDiscoverSubCategory,
   getSpinnerGlyph,
   getTopActiveModal,
   batchKeyForItem,
@@ -45,8 +49,6 @@ import {
 } from './state.js';
 import {
   hasSkillDoctorDiagnostic,
-  canDiffModalOpenDoctor,
-  canTextModalOpenDoctor,
   resolveSkillCopyVersionInfo,
   compactDisplayPath,
   getDiscoverWslInstallCmd,
@@ -57,6 +59,7 @@ import {
   resolveStatusBadgeKey,
   applyTabCategoryFilter,
   getUnfilteredRawForTab,
+  shouldGroupDiscoverBySubCategory,
   getListForTab,
 } from './lists.js';
 
@@ -231,6 +234,9 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   const limit = state.discoverLimit !== undefined ? state.discoverLimit : 10;
   const filterDefs = TAB_FILTERS.discover;
   const activeFilter = state.tabFilter?.discover || 'all';
+  const breakdownOn = isDiscoverBreakdownEnabled(state);
+  const isAscii = getIconMode() === 'ascii';
+  const activeSubCat = getActiveDiscoverSubCategory(state, activeFilter);
   const catIcons = {
     all: icons.star,
     hot: icons.ahead,
@@ -246,19 +252,36 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
   if (hitMap) {
     hitMap.filterPills = [];
     hitMap.filterPillArrows = [];
+    hitMap.subCategoryPills = [];
+    hitMap.subCategoryArrows = [];
+    hitMap.skillCategoryPills = [];
+    hitMap.skillCategoryArrows = [];
     hitMap.discoverHideBtn = null;
     hitMap.discoverLimitBtn = null;
   }
 
+  const footerRows = 3;
+  const maxBodyRows = Math.max(0, innerH - footerRows);
+  const baseTopRows = filterDefs.length + 1; // 9 filters + 1 divider
   const content = [];
   for (let i = 0; i < filterDefs.length; i++) {
     const f = filterDefs[i];
     if (f.id === 'cli') {
       content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
     }
-    const cnt = applyDiscoverCategoryLimit(applyTabCategoryFilter('discover', rawAll, f.id), limit).length;
+    const subCats = breakdownOn ? getSubCategoriesForKind(f.id) : [];
+    const isExpandable = subCats.length > 0;
     const isAct = f.id === activeFilter;
-    const prefix = isAct ? theme.accent(`${icons.pointer} `) : '  ';
+    const isExpanded = isExpandable && isAct;
+    const cnt = applyDiscoverCategoryLimit(applyTabCategoryFilter('discover', rawAll, f.id), limit).length;
+    const chevron = isExpanded ? (isAscii ? 'v ' : '▾ ') : (isAscii ? '> ' : '▸ ');
+    const prefix = isExpandable
+      ? isAct
+        ? theme.accent(chevron)
+        : theme.muted(chevron)
+      : isAct
+        ? theme.accent(`${icons.pointer} `)
+        : '  ';
     const ic = catIcons[f.id] ? `${catIcons[f.id]} ` : '';
     const cntStr = isAct ? c.bold(theme.accent(String(cnt))) : theme.muted(String(cnt));
     const cntW = visibleLength(cntStr);
@@ -280,12 +303,75 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
         endCol: width - 1,
       });
     }
-    content.push(isAct ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+    const highlightParent = isAct && (!isExpanded || activeSubCat === 'all');
+    content.push(highlightParent ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
+
+    // Contextual accordion: expand ONLY the active type's sub-categories with live counts
+    if (isExpanded) {
+      const availSubRows = Math.max(0, maxBodyRows - baseTopRows);
+      if (availSubRows > 0) {
+        const activeTypeRaw = applyTabCategoryFilter('discover', rawAll, f.id);
+        let visibleSubs = subCats;
+        if (subCats.length > availSubRows) {
+          const actSubIdx = Math.max(0, subCats.findIndex((sc) => sc.slug === activeSubCat));
+          const subStart = Math.max(
+            0,
+            Math.min(actSubIdx - Math.floor(availSubRows / 2), subCats.length - availSubRows)
+          );
+          visibleSubs = subCats.slice(subStart, subStart + availSubRows);
+        }
+        const indentBase = innerW >= 19 ? '  ' : ' ';
+        for (const sc of visibleSubs) {
+          // Same per-category cap as the parent row and the result list, so a count never exceeds what a click shows
+          const scCnt = applyDiscoverCategoryLimit(filterDiscoverBySubCategory(activeTypeRaw, sc.slug, f.id), limit).length;
+          const isSubAct = sc.slug === activeSubCat;
+          const subPref = isSubAct
+            ? indentBase + theme.accent(`${icons.pointer} `)
+            : indentBase + '  ';
+          const scCntStr = isSubAct
+            ? c.bold(theme.accent(String(scCnt)))
+            : scCnt > 0
+              ? theme.muted(String(scCnt))
+              : theme.border('0');
+          const scCntW = visibleLength(scCntStr);
+          const scRawLeft =
+            subPref +
+            (isSubAct
+              ? c.bold(theme.accent(sc.shortLabel))
+              : scCnt > 0
+                ? theme.subtle(sc.shortLabel)
+                : theme.muted(sc.shortLabel));
+          const scRawLeftW = visibleLength(scRawLeft);
+          const scTrailing = scRawLeftW + 1 + scCntW + 1 <= innerW ? ' ' : '';
+          const scMaxLeftW = Math.max(4, innerW - scCntW - 1 - scTrailing.length);
+          const scLeftTxt = truncateVisible(scRawLeft, scMaxLeftW);
+          const scGap = Math.max(1, innerW - visibleLength(scLeftTxt) - scCntW - scTrailing.length);
+          const scLine = scLeftTxt + ' '.repeat(scGap) + scCntStr + scTrailing;
+          const subRowIdx = 4 + content.length;
+          if (hitMap) {
+            const hitEntry = {
+              typeId: f.id,
+              categoryId: sc.slug,
+              row: subRowIdx,
+              startCol: 2,
+              endCol: width - 1,
+            };
+            hitMap.subCategoryPills.push(hitEntry);
+            if (f.id === 'skill') {
+              hitMap.skillCategoryPills.push(hitEntry);
+            }
+          }
+          content.push(isSubAct ? paintSelectedRow(scLine, innerW) : truncateVisible(scLine, innerW));
+        }
+      }
+    }
   }
 
   // Bottom quick controls (Hide installed + Per-category limit)
-  const footerRows = 3;
-  while (content.length < innerH - footerRows) content.push('');
+  if (content.length > maxBodyRows) {
+    content.length = maxBodyRows;
+  }
+  while (content.length < maxBodyRows) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const hideRow = 4 + content.length;
@@ -307,6 +393,7 @@ export function buildDiscoverCategoryRail(state, width, height, hitMap = null) {
 export function buildMasterPanel(state, width, height, hitMap = null, opts = {}) {
   const colOffset = opts.colOffset || 0;
   const skipFilterPills = Boolean(opts.skipFilterPills);
+  const skipSubCategoryBar = Boolean(opts.skipSubCategoryBar);
   const innerW = Math.max(10, width - 2);
   const innerH = Math.max(3, height - 2);
   const effectiveUi = getEffectiveUi(state);
@@ -325,9 +412,15 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
       : '';
   const activeFilter = state?.tabFilter?.[tabId] || 'all';
+  const discoverBreakdownOn = tabId === 'discover' && isDiscoverBreakdownEnabled(state);
+  const activeDiscoverSubCat = tabId === 'discover' ? getActiveDiscoverSubCategory(state, activeFilter) : 'all';
+  const activeSubMeta =
+    tabId === 'discover' && activeDiscoverSubCat !== 'all'
+      ? getSubCategoryMeta(activeFilter, activeDiscoverSubCat)
+      : null;
   const activeCatLabel =
     tabId === 'discover' && skipFilterPills
-      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === (state?.tabFilter?.discover || 'all')) || { label: 'All' }).label}`
+      ? ` · ${(TAB_FILTERS.discover.find((f) => f.id === activeFilter) || { label: 'All' }).label}${activeSubMeta ? ` · ${activeSubMeta.shortLabel}` : ''}`
       : tabId === 'installed' && activeFilter === 'wsl'
         ? ' · WSL'
         : '';
@@ -367,13 +460,56 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     return renderBox({ title, rightTitle, width, height, content, focused: true });
   }
 
-  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + optional contextual Skill Sub-Filter Pill Bar (Row 5) + Table header [+ hairline]
-  const showSkillSubBar = tabId === 'discover' && activeFilter === 'skill';
-  const headerChromeRows = (isCompact ? 2 : 3) + (showSkillSubBar ? 1 : 0);
-  const firstDataRow = (isCompact ? 6 : 7) + (showSkillSubBar ? 1 : 0);
+  // Universal Filter Pills + Sort toolbar (Row 4 on every tab!) + optional Narrow Sub-Category Pill Bar (Row 5) + Table header [+ hairline]
+  const activeSubCats = tabId === 'discover' && discoverBreakdownOn ? getSubCategoriesForKind(activeFilter) : [];
+  const showSubBar = tabId === 'discover' && !skipSubCategoryBar && activeSubCats.length > 0;
+  const headerChromeRows = (isCompact ? 2 : 3) + (showSubBar ? 1 : 0);
+  const firstDataRow = (isCompact ? 6 : 7) + (showSubBar ? 1 : 0);
   const rowCap = Math.max(1, innerH - headerChromeRows);
-  const scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
-  const visible = list.slice(scrollStart, scrollStart + rowCap);
+
+  const useDiscoverGroupDividers = tabId === 'discover' && list.length > 0 && shouldGroupDiscoverBySubCategory(state);
+  let discoverDisplayRows = null;
+  if (useDiscoverGroupDividers) {
+    discoverDisplayRows = [];
+    const labelBySlug = new Map(activeSubCats.map((sc) => /** @type {[string, string]} */ ([sc.slug, sc.label])));
+    const countBySlug = new Map();
+    for (const it of list) {
+      const slug = it?.subCategory || (it?.discoverKind === 'skill' ? it?.skillCategory : null) || '__other__';
+      countBySlug.set(slug, (countBySlug.get(slug) || 0) + 1);
+    }
+    let lastSlug = null;
+    for (let idx = 0; idx < list.length; idx++) {
+      const it = list[idx];
+      const slug = it?.subCategory || (it?.discoverKind === 'skill' ? it?.skillCategory : null) || '__other__';
+      if (slug !== lastSlug) {
+        lastSlug = slug;
+        discoverDisplayRows.push({
+          kind: 'divider',
+          slug,
+          label: labelBySlug.get(slug) || 'Other',
+          count: countBySlug.get(slug) || 0,
+        });
+      }
+      discoverDisplayRows.push({ kind: 'item', item: it, itemIdx: idx });
+    }
+  }
+
+  let scrollStart;
+  let visible;
+  let totalDisplayRows;
+  if (discoverDisplayRows) {
+    totalDisplayRows = discoverDisplayRows.length;
+    const selDisplayIdx = Math.max(0, discoverDisplayRows.findIndex((r) => r.kind === 'item' && r.itemIdx === sel));
+    scrollStart = Math.max(0, Math.min(selDisplayIdx - Math.floor(rowCap / 2), Math.max(0, totalDisplayRows - rowCap)));
+    if (selDisplayIdx === 1 && discoverDisplayRows[0]?.kind === 'divider' && scrollStart === 1) {
+      scrollStart = 0;
+    }
+    visible = discoverDisplayRows.slice(scrollStart, scrollStart + rowCap);
+  } else {
+    totalDisplayRows = list.length;
+    scrollStart = Math.max(0, Math.min(sel - Math.floor(rowCap / 2), Math.max(0, list.length - rowCap)));
+    visible = list.slice(scrollStart, scrollStart + rowCap);
+  }
 
   // Build clickable filter pills + sort pill for current tab
   const rawAll = getUnfilteredRawForTab(state, tabId);
@@ -504,27 +640,29 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     content.push(truncateVisible(leftPills, Math.max(4, innerW - sortPillW - 2)) + ' '.repeat(toolGap) + sortPillStr + ' ');
   }
 
-  // Contextual 1-row Skill Category Sub-Filter Pill Bar (#90) — shown ONLY on Discover -> Skills
-  if (showSkillSubBar) {
-    const activeSubCat = state?.discoverSkillCategory || 'all';
-    const allSkillsRaw = applyTabCategoryFilter('discover', rawAll, 'skill');
-    const subCats = [{ slug: 'all', shortLabel: 'All' }, ...SKILL_CATEGORIES];
+  // Contextual 1-row Sub-Category Pill Bar (Row 5) — shown in Narrow (<100 cols) Discover for any active type with sub-categories
+  if (showSubBar) {
+    const activeSubCat = activeDiscoverSubCat;
+    const allTypeRaw = applyTabCategoryFilter('discover', rawAll, activeFilter);
+    const subCats = [{ slug: 'all', shortLabel: 'All' }, ...activeSubCats];
     const hintStr = theme.muted('[c]');
     const hintW = visibleLength(hintStr);
     const maxSubW = Math.max(8, innerW - hintW - 3);
     if (hitMap) {
+      hitMap.subCategoryPills = [];
+      hitMap.subCategoryArrows = [];
       hitMap.skillCategoryPills = [];
       hitMap.skillCategoryArrows = [];
     }
     const preparedSubPills = subCats.map((sc) => {
       const scSlug = sc.slug;
-      const scCnt = scSlug === 'all' ? allSkillsRaw.length : filterDiscoverBySkillCategory(allSkillsRaw, scSlug).length;
+      const scCnt = scSlug === 'all' ? allTypeRaw.length : filterDiscoverBySubCategory(allTypeRaw, scSlug, activeFilter).length;
       const lbl = `${sc.shortLabel} ${scCnt}`;
       const rendered = scSlug === activeSubCat ? theme.tabActive(` ${lbl} `) : theme.chip(lbl, theme.subtle);
       return { id: scSlug, rendered, width: visibleLength(rendered) };
     });
     const activeSubIdx = preparedSubPills.findIndex((p) => p.id === activeSubCat);
-    const subScrollEntry = state?.skillCategoryScroll;
+    const subScrollEntry = activeFilter === 'skill' ? (state?.skillCategoryScroll || state?.subCategoryScroll) : state?.subCategoryScroll;
     const subManualOffset =
       subScrollEntry && typeof subScrollEntry === 'object' && subScrollEntry.anchorFilter === activeSubCat
         ? subScrollEntry.offset
@@ -539,28 +677,40 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     });
     if (hitMap) {
       for (const vp of subWindowed.visibleItems) {
-        hitMap.skillCategoryPills.push({
+        const hitEntry = {
+          typeId: activeFilter,
           categoryId: vp.item.id,
           row: 5,
           startCol: vp.startCol,
           endCol: vp.endCol,
-        });
+        };
+        hitMap.subCategoryPills.push(hitEntry);
+        if (activeFilter === 'skill') {
+          hitMap.skillCategoryPills.push(hitEntry);
+        }
       }
       for (const arrow of subWindowed.arrows) {
-        hitMap.skillCategoryArrows.push({
+        const arrowEntry = {
+          typeId: activeFilter,
           dir: arrow.dir,
           row: 5,
           startCol: arrow.startCol,
           endCol: arrow.endCol,
           targetOffset: arrow.targetOffset,
           anchorFilter: activeSubCat,
-        });
+        };
+        hitMap.subCategoryArrows.push(arrowEntry);
+        if (activeFilter === 'skill') {
+          hitMap.skillCategoryArrows.push(arrowEntry);
+        }
       }
     }
     const leftSub = ' ' + subWindowed.text;
     const subGap = Math.max(1, innerW - visibleLength(leftSub) - hintW - 1);
     content.push(truncateVisible(leftSub, Math.max(4, innerW - hintW - 2)) + ' '.repeat(subGap) + hintStr + ' ');
-  } else if (hitMap) {
+  } else if (hitMap && !skipSubCategoryBar) {
+    hitMap.subCategoryPills = [];
+    hitMap.subCategoryArrows = [];
     hitMap.skillCategoryPills = [];
     hitMap.skillCategoryArrows = [];
   }
@@ -568,14 +718,25 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   if (hitMap) {
     hitMap.sortPill = { tabId, row: 4, startCol: colOffset + Math.max(2, width - sortPillW - 1), endCol: colOffset + width - 1 };
     if (visible.length > 0) {
-      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, Row 5: col header, [Row 6: rule], Row 6/7+: data rows
+      // Row 1: chrome, Row 2: tabs, Row 3: top border, Row 4: filter/sort bar, [Row 5: sub-pills], col header, [rule], data rows
       for (let i = 0; i < visible.length; i++) {
-        hitMap.rows.push({
-          idx: scrollStart + i,
-          row: firstDataRow + i,
-          startCol: colOffset + 2,
-          endCol: colOffset + width - 1,
-        });
+        if (discoverDisplayRows) {
+          const entry = visible[i];
+          if (entry.kind !== 'item') continue;
+          hitMap.rows.push({
+            idx: entry.itemIdx,
+            row: firstDataRow + i,
+            startCol: colOffset + 2,
+            endCol: colOffset + width - 1,
+          });
+        } else {
+          hitMap.rows.push({
+            idx: scrollStart + i,
+            row: firstDataRow + i,
+            startCol: colOffset + 2,
+            endCol: colOffset + width - 1,
+          });
+        }
       }
     }
   }
@@ -693,8 +854,20 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       content.push(`  ${theme.muted(state?.filter || activeFilter !== 'all' ? 'No matching installed items.' : 'No harnesses detected. Press [2] to browse Discover.')}`);
     } else {
       for (let i = 0; i < visible.length; i++) {
-        const idx = scrollStart + i;
-        const h = visible[i];
+        if (discoverDisplayRows && visible[i].kind === 'divider') {
+          const divRow = visible[i];
+          const labelTxt = `${divRow.label} (${divRow.count})`;
+          const lead = ` ${BOX.h}${BOX.h} `;
+          const leadW = visibleLength(lead);
+          const maxLabelW = Math.max(4, innerW - leadW - 4);
+          const safeLbl = truncateVisible(sanitizeText(labelTxt), maxLabelW);
+          const tailLen = Math.max(2, innerW - leadW - visibleLength(safeLbl) - 2);
+          const divLine = theme.border(lead) + theme.subtle(safeLbl) + ' ' + theme.border(BOX.h.repeat(tailLen));
+          content.push(truncateVisible(divLine, innerW));
+          continue;
+        }
+        const idx = discoverDisplayRows ? visible[i].itemIdx : scrollStart + i;
+        const h = discoverDisplayRows ? visible[i].item : visible[i];
         const isSel = idx === sel;
         const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
         const nameBase = isSel ? (s) => c.bold(theme.text(s)) : (s) => theme.text(s);
@@ -794,8 +967,20 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       content.push(`  ${theme.muted('No matching Discover items.')}`);
     } else {
       for (let i = 0; i < visible.length; i++) {
-        const idx = scrollStart + i;
-        const h = visible[i];
+        if (discoverDisplayRows && visible[i].kind === 'divider') {
+          const divRow = visible[i];
+          const labelTxt = `${divRow.label} (${divRow.count})`;
+          const lead = ` ${BOX.h}${BOX.h} `;
+          const leadW = visibleLength(lead);
+          const maxLabelW = Math.max(4, innerW - leadW - 4);
+          const safeLbl = truncateVisible(sanitizeText(labelTxt), maxLabelW);
+          const tailLen = Math.max(2, innerW - leadW - visibleLength(safeLbl) - 2);
+          const divLine = theme.border(lead) + theme.subtle(safeLbl) + ' ' + theme.border(BOX.h.repeat(tailLen));
+          content.push(truncateVisible(divLine, innerW));
+          continue;
+        }
+        const idx = discoverDisplayRows ? visible[i].itemIdx : scrollStart + i;
+        const h = discoverDisplayRows ? visible[i].item : visible[i];
         const isSel = idx === sel;
         const prefix = (isSel ? theme.accent(` ${icons.pointer} `) : '   ') + formatCheckbox(h);
         const kindBadge =
@@ -900,7 +1085,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
     height,
     content,
     focused: true,
-    scrollbar: { offset: scrollStart, visible: rowCap, total: list.length },
+    scrollbar: { offset: scrollStart, visible: rowCap, total: totalDisplayRows },
   });
 }
 
@@ -1375,7 +1560,17 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     if (item.addedAt) {
       content.push(kvRow('Added', item.isNew ? theme.accent(`${item.addedAt} · NEW`) : theme.muted(item.addedAt), innerW));
     }
-    content.push(kvRow('Category', theme.subtle(item.skillCategoryLabel || item.category || '—'), innerW));
+    content.push(
+      kvRow(
+        'Category',
+        theme.subtle(
+          item.discoverKind === 'skill'
+            ? item.skillCategoryLabel || item.category || '—'
+            : item.category || item.subCategoryLabel || '—'
+        ),
+        innerW
+      )
+    );
     content.push(kvRow('Via', theme.info(item.via || 'web'), innerW));
     if (item.homepage) content.push(kvRow('Home', theme.muted(item.homepage), innerW));
     content.push('');
@@ -1425,12 +1620,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   if (isPopup) {
     while (sliced.length < innerH) sliced.push('');
     sliced.push(sep);
-    sliced.push(
-      truncateVisible(
-        ` ${theme.keyCap('↑↓')} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('actions'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`,
-        innerW
-      )
-    );
+    sliced.push(buildDetailPopupFooter(innerW));
   } else {
     sliced.push(...actionFooter);
   }
@@ -1448,6 +1638,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
 }
 
 export function renderFooterNotice(n, width) {
+  const isAscii = getIconMode() === 'ascii';
   const badge =
     n.level === 'error'
       ? theme.err(c.bold(`${icons.error} ERROR:`))
@@ -1455,7 +1646,7 @@ export function renderFooterNotice(n, width) {
         ? theme.warn(c.bold(`${icons.warn} NOTE:`))
         : n.level === 'ok'
           ? theme.ok(`${icons.check}`)
-          : theme.info('·');
+          : theme.info(isAscii ? '*' : '·');
   const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
   const dismiss = `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}`;
   const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
@@ -1464,7 +1655,6 @@ export function renderFooterNotice(n, width) {
 
 export function buildFooter(state, width) {
   const isAscii = getIconMode() === 'ascii';
-  const scrollHint = isAscii ? '^v' : '↑↓';
   const lrHint = isAscii ? '<>' : '←→';
   const topModal = getTopActiveModal(state);
 
@@ -1475,168 +1665,10 @@ export function buildFooter(state, width) {
     );
   }
 
-  switch (topModal) {
-    case 'help':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('close help')}`,
-        width
-      );
-    case 'theme':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('preview theme')}  ${theme.keyCap('Enter')} ${theme.ok('save')}  ${theme.keyCap('Esc')} ${theme.subtle('revert')}`,
-        width
-      );
-    case 'settings':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('toggle/edit')}  ${theme.keyCap('/')} ${theme.subtle('search')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'welcome':
-      if (state.welcomeModal.mode === 'whats-new') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.ok('continue')}  ${theme.keyCap('P')} ${theme.subtle('prefs')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap(lrHint)} ${theme.subtle('change')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap(',')} ${theme.subtle('prefs')}  ${theme.keyCap('Esc')}/${theme.keyCap('q')} ${theme.subtle('skip')}`,
-        width
-      );
-    case 'palette':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('move')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'processes':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.text('refresh')}  ${theme.keyCap('s')} ${theme.subtle('sort Installed by RAM')}  ${theme.keyCap('Esc')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'notices':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.accent2('bug report')}  ${theme.keyCap('X')} ${theme.subtle('clear log')}  ${theme.keyCap('Esc')}/${theme.keyCap('N')} ${theme.subtle('close')}`,
-        width
-      );
-    case 'actionMenu':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select action')}  ${theme.keyCap('Enter')} ${theme.ok('run')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'diff': {
-      const pairHint =
-        Array.isArray(state.diffModal.pairs) && state.diffModal.pairs.length > 1
-          ? `${theme.keyCap('[/]')} ${theme.subtle('pair')}  `
-          : '';
-      const doctorHint = canDiffModalOpenDoctor(state, state.diffModal)
-        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-        : '';
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('n/N')} ${theme.subtle('hunk')}  ${theme.keyCap('f')} ${theme.subtle('full/diff')}  ${theme.keyCap('s')} ${theme.subtle('side/uni')}  ${pairHint}${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'bugReport': {
-      const bm = state.bugReportModal;
-      if (bm.editingDescription) {
-        const bar = ` ${theme.keyCap('Enter')} ${theme.ok('save description')}  ${theme.keyCap('Ctrl+U')} ${theme.subtle('clear')}  ${theme.keyCap('Esc')} ${theme.text('cancel edit')}`;
-        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      }
-      if (bm.submitting) {
-        const busyText =
-          bm.submittingAction === 'browser' ? 'Opening browser...' : 'Submitting via gh CLI...';
-        const bar = ` ${theme.warn(busyText)}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`;
-        return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      }
-      const enabled = bm.bugReportEnabled !== false;
-      const isBrowserOnly = bm.ghStatus === 'browser-only';
-      const ghPart =
-        enabled && !isBrowserOnly && bm.ghStatus === 'ready'
-          ? `${theme.keyCap('G')} ${theme.accent2('gh issue')}  `
-          : enabled && !isBrowserOnly && bm.ghStatus === 'timeout'
-            ? `${theme.keyCap('G')} ${theme.warn('retry gh')}  `
-            : enabled && !isBrowserOnly && bm.ghStatus === 'unavailable' && bm.ghInstallAction?.cmd
-              ? `${theme.keyCap('I')} ${theme.accent2('install gh')}  `
-              : '';
-      const openPart = enabled ? `${theme.keyCap('O')}/${theme.keyCap('Enter')} ${theme.ok('browser')}  ` : '';
-      const diagPart = `${theme.keyCap('D')} ${bm.includeDiagnostics ? theme.ok('diag:on') : theme.subtle('diag')}  `;
-      const bar = ` ${openPart}${ghPart}${theme.keyCap('E')} ${theme.accent2('edit')}  ${diagPart}${theme.keyCap('C')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Esc')} ${theme.text('close')}`;
-      const truncated = truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-      return isAscii ? truncated.replaceAll('…', '...') : truncated;
-    }
-    case 'text': {
-      const doctorHint = canTextModalOpenDoctor(state, state.textModal)
-        ? `${theme.keyCap('d')} ${theme.warn('doctor')}  `
-        : '';
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${doctorHint}${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${state.textModal.url ? `${theme.keyCap('o')} ${theme.accent2('open url')}  ` : ''}${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'picker':
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('pick kept copy')}  ${theme.keyCap('Enter')} ${theme.ok('continue')}  ${theme.keyCap('Esc')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'confirm':
-      return truncateVisible(
-        ` ${theme.keyCap(lrHint)} ${theme.subtle('choose')}  ${theme.keyCap('Enter')} ${theme.ok('select')}  ${theme.keyCap('y')} ${theme.ok('confirm')}  ${theme.keyCap('n')} ${theme.subtle('cancel')}`,
-        width
-      );
-    case 'backup': {
-      const bm = state.backupModal;
-      if (bm.view === 'diff') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('r')} ${theme.warn('restore file')}  ${theme.keyCap('Backspace')} ${theme.subtle('files')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-          width
-        );
-      }
-      if (bm.view === 'files') {
-        return truncateVisible(
-          ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')}/${theme.keyCap('v')} ${theme.ok('diff')}  ${theme.keyCap('r')} ${theme.warn('restore')}  ${theme.keyCap('R')} ${theme.warn('restore all')}  ${theme.keyCap('Backspace')} ${theme.subtle('back')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        ` ${theme.keyCap(scrollHint)} ${theme.subtle('select')}  ${theme.keyCap('Enter')} ${theme.ok('inspect')}  ${theme.keyCap('n')} ${theme.accent2('new backup')}  ${theme.keyCap('Esc')} ${theme.text('close')}`,
-        width
-      );
-    }
-    case 'modal':
-      if (!state.modal.running && state.modal.done && state.modal.ok && state.modal.allowRestart) {
-        return truncateVisible(
-          ` ${theme.keyCap('R')} ${c.bold(theme.ok('Restart hm now'))}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap('Enter')}/${theme.keyCap('Esc')} ${theme.subtle('stay & refresh')}`,
-          width
-        );
-      }
-      if (
-        !state.modal.running &&
-        state.modal.done &&
-        !state.modal.cancelled &&
-        Array.isArray(state.modal.blockedInstallScripts) &&
-        state.modal.blockedInstallScripts.length > 0 &&
-        (state.modal.allowScriptsRemediation?.canRunInPrefix ||
-          (Array.isArray(state.modal.allowScriptsGroups) && state.modal.allowScriptsGroups.length > 0))
-      ) {
-        return truncateVisible(
-          ` ${theme.keyCap('A')} ${c.bold(theme.warn('Approve scripts policy'))}  ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
-          width
-        );
-      }
-      return truncateVisible(
-        state.modal.running
-          ? ` ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel command')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('G')} ${theme.subtle('follow')}`
-          : ` ${theme.keyCap('Enter')} ${theme.text('done & refresh')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}  ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}`,
-        width
-      );
-    case 'detailPopup': {
-      if (state?.notice) {
-        return renderFooterNotice(state.notice, width);
-      }
-      const bar = ` ${theme.keyCap(scrollHint)} ${theme.subtle('scroll')}  ${theme.keyCap('Enter')} ${theme.ok('actions')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('B')} ${theme.subtle('bug')}  ${theme.keyCap('Esc')}/${theme.keyCap('Space')} ${theme.subtle('close')}`;
-      return truncateVisible(isAscii ? bar.replaceAll('…', '...') : bar, width);
-    }
-    default:
-      break;
+  // Active modals own their own internal footer as the single source of truth;
+  // keep outer row silent unless a persistent notice needs attention.
+  if (topModal) {
+    return state?.notice ? renderFooterNotice(state.notice, width) : '';
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
@@ -1652,7 +1684,7 @@ export function buildFooter(state, width) {
   let pairs;
   if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
     const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
-    pairs = [['←→', 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
+    pairs = [[lrHint, 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
     if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
     pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
@@ -1663,7 +1695,7 @@ export function buildFooter(state, width) {
         ['b', 'toggle'],
         ['Esc', 'clear'],
         ['r', 'refresh'],
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
       ];
@@ -1677,7 +1709,7 @@ export function buildFooter(state, width) {
         outdatedCount < totalOutdated
           ? `update all (${outdatedCount}/${totalOutdated})`
           : `update all (${outdatedCount})`;
-      pairs = [['←→', 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
+      pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
       if (cur?.itemKind === 'app') {
         pairs.push(['l', 'launch']);
         if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
@@ -1712,16 +1744,18 @@ export function buildFooter(state, width) {
         ['b', 'toggle'],
         ['Esc', 'clear'],
         ['r', 'refresh'],
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         [':', 'cmds'],
         ['q', 'quit'],
       ];
     } else {
       pairs = [
-        ['←→', 'tabs'],
+        [lrHint, 'tabs'],
         ['Space', 'details'],
         ['i', 'install'],
-        ...(state?.tabFilter?.discover === 'skill' ? [['c', 'category']] : []),
+        ...(isDiscoverBreakdownEnabled(state) && getSubCategoriesForKind(state?.tabFilter?.discover).length > 0
+          ? [['c', 'category']]
+          : []),
         ['r', 'refresh'],
         ['g', 'cat'],
         ['s', 'sort'],
@@ -1735,7 +1769,7 @@ export function buildFooter(state, width) {
     const curDoc = docList[state?.selected?.[slot] ?? 0];
     const isManualCur = curDoc?.fixTier === 'manual-guided';
     pairs = [
-      ['←→', 'tabs'],
+      [lrHint, 'tabs'],
       ['Space', 'details'],
       ...(isManualCur
         ? [
@@ -1751,7 +1785,7 @@ export function buildFooter(state, width) {
       ['q', 'quit'],
     ];
   } else {
-    pairs = [['←→', 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
+    pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
   }
 
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
@@ -1775,7 +1809,7 @@ export function buildFooter(state, width) {
   const hintBar = fittedParts.join('  ');
   const status =
     state?.statusMessage && safeW - usedW >= 6
-      ? `  ${theme.accent('·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
+      ? `  ${theme.accent(isAscii ? '|' : '·')} ${theme.subtle(sanitizeText(state.statusMessage))}`
       : '';
   return truncateVisible(' ' + hintBar + status, safeW);
 }

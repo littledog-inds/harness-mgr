@@ -40,6 +40,7 @@ import {
   isAbortError,
   throwIfAborted,
   raceWithAbort,
+  withCliActivity,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
@@ -1022,6 +1023,21 @@ export async function cmdChangelog(ctx) {
 }
 
 export async function cmdWsl(ctx, deps = null) {
+  const isShutdown = ctx.flags.has('--shutdown');
+  if (!isShutdown && !ctx.flags.has('--stop')) return runWslCommand(ctx, deps);
+  const distro = isShutdown ? null : String(ctx.positional?.[0] ?? '').trim() || null;
+  return withCliActivity(
+    ctx,
+    {
+      action: 'wsl',
+      targets: distro ? [distro] : [],
+      summary: isShutdown ? 'hm wsl --shutdown' : 'hm wsl --stop',
+    },
+    () => runWslCommand(ctx, deps)
+  );
+}
+
+async function runWslCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   throwIfAborted(signal);
   const isJson = flags.has('--json');
@@ -1357,6 +1373,7 @@ export async function cmdWsl(ctx, deps = null) {
       }
       const confirmed = await confirmFn('Shut down WSL2 (terminates all running Linux distros)? [y/N] ');
       if (!confirmed) {
+        ctx.activity?.set({ outcome: 'cancelled' });
         if (!quiet) console.log(c.gray('Cancelled.'));
         return;
       }

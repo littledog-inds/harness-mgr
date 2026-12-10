@@ -50,6 +50,7 @@ const [
   updaterMod,
   platformMod,
   modalsMod,
+  renderMod,
   paletteMod,
   doctorMod,
   ecosystemMod,
@@ -65,6 +66,7 @@ const [
     import('../src/updater.js'),
     import('../src/platform.js'),
     import('../src/tui/modals.js'),
+    import('../src/tui/render.js'),
     import('../src/tui/palette.js'),
     import('../src/tui/doctor.js'),
     import('../src/tui/ecosystem.js'),
@@ -157,12 +159,12 @@ const {
   buildConfirmModal,
   buildThemeModal,
   buildProcessesModal,
-  buildHelpModal,
   renderTextModal,
   compositeToastPill,
   buildNoticesModal,
   renderLogModal,
 } = modalsMod;
+const { buildHelpOverlay } = renderMod;
 const {
   fuzzyScore,
   fuzzyMatchPositions,
@@ -1976,13 +1978,13 @@ test('tui/modals: action menu, dedupe picker, confirm, theme, processes, help, t
   assert.ok(procActiveTxt.includes('Cursor.exe'));
   assert.ok(procActiveTxt.includes('2 active'));
 
-  // buildHelpModal: with self-update & narrow width
-  const helpWide = buildHelpModal(100, {
+  // buildHelpOverlay: with self-update & narrow width (replaces dead buildHelpModal)
+  const helpWide = buildHelpOverlay(100, {
     appVersion: '2.4.0',
     selfUpdate: { updateAvailable: true, latestVersion: '2.5.0' },
   });
   assert.ok(stripAnsi(helpWide.join('\n')).includes('v2.5.0 available!'));
-  const helpNarrow = buildHelpModal(58, { appVersion: '2.4.0' });
+  const helpNarrow = buildHelpOverlay(58, { appVersion: '2.4.0' });
   assert.ok(helpNarrow.every((l) => visibleLength(l) <= 58));
 
   // renderTextModal: empty, wrapped long lines, URL hint, scrolled

@@ -53,6 +53,7 @@ import {
 } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { ACTIVITY_LOG_FILENAME, appendActivity } from '../activity-log.js';
 
 /** Resolved config file path for display: user data that `--ascii` prints exactly (#331). */
 function configPathText() {
@@ -82,11 +83,33 @@ function throwMissingConfigArg(usage, examples, message) {
 }
 
 /**
+ * Record one `hm config` mutation in the activity log (#255). Only config KEY names are recorded —
+ * never values — and an append failure never affects the command.
+ *
+ * @param {'ok' | 'failed' | 'cancelled'} outcome
+ * @param {string[]} keys
+ * @param {string | null} [error]
+ * @param {'set' | 'reset' | 'purge'} [verb]
+ */
+function recordConfigActivity(outcome, keys, error = null, verb = 'set') {
+  const targets = Array.isArray(keys) ? keys.filter((k) => typeof k === 'string' && k) : [];
+  appendActivity({
+    source: 'cli',
+    action: 'config',
+    targets,
+    outcome,
+    summary: `hm config ${verb}`,
+    ...(error ? { error } : {}),
+  });
+}
+
+/**
  * @feature config-writes
  * @boundary Persists CLI config mutations via saveConfigSafe and reports structured write failures.
  */
 export function persistConfigOrFail(ctx, patch, actionDesc) {
   const res = saveConfigSafe(patch);
+  recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok ? null : res.error);
   if (!res.ok) {
     reportConfigWriteFailure(ctx, res, actionDesc);
     return null;
@@ -224,6 +247,9 @@ export async function cmdConfig(ctx) {
     console.log(`  keepLatestOld:     ${(cfg.keepLatestOldBackup ?? true) ? c.green('on') : c.yellow('off')}`);
     const lim = typeof cfg.discoverLimitPerCategory === 'number' ? cfg.discoverLimitPerCategory : 10;
     console.log(`  discoverLimit:     ${c.cyan(lim > 0 ? `${lim} per category` : 'all (unlimited)')}`);
+    console.log(
+      `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
+    );
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
@@ -233,6 +259,7 @@ export async function cmdConfig(ctx) {
     console.log(`  reducedMotion:     ${cfg.reducedMotion ? c.green('on') : c.yellow('off')}`);
     console.log(`  showWhatsNew:      ${(cfg.showWhatsNew ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  bugReportEnabled:  ${(cfg.bugReportEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
+    console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
     );
@@ -633,6 +660,39 @@ export async function cmdConfig(ctx) {
     logWrite(
       `In-app bug reporting is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`
     );
+    return;
+  }
+
+  if (key === 'activity-log' || key === 'activitylog' || key === 'activitylogenabled') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config activity-log <on|off>',
+        ['hm config activity-log on', 'hm config activity-log off'],
+        'Missing required value <on|off> for `hm config activity-log`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid activity-log setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config activity-log <on|off>',
+        examples: ['hm config activity-log on', 'hm config activity-log off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { activityLogEnabled: enabled }, 'save activity-log setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'activityLogEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Persistent activity log is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    if (!enabled) {
+      console.log(c.gray('Existing entries are kept. Run `hm log --clear` to delete them.'));
+    }
     return;
   }
 
@@ -1088,6 +1148,48 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (
+    key === 'discover-categories' ||
+    key === 'discovercategories' ||
+    key === 'discover-category-breakdown' ||
+    key === 'discovercategorybreakdown'
+  ) {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config discover-categories <on|off>',
+        ['hm config discover-categories on', 'hm config discover-categories off'],
+        'Missing required value <on|off> for `hm config discover-categories`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid discover-categories setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config discover-categories <on|off>',
+        examples: ['hm config discover-categories on', 'hm config discover-categories off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { discoverCategoryBreakdown: enabled }, 'save discover category breakdown setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'discoverCategoryBreakdown',
+            value: enabled,
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    console.log(`Discover sub-category breakdown is now ${enabled ? c.green('ON') : c.yellow('OFF')}.`);
+    return;
+  }
+
   if (key === 'reset') {
     const autoYes = flags.has('--yes') || flags.has('-y');
     const noInputFlag = Boolean(ctx.noInput || flags.has('--no-input'));
@@ -1109,6 +1211,7 @@ export async function cmdConfig(ctx) {
         signal: ctx?.signal || null,
       });
       if (!confirmed) {
+        recordConfigActivity('cancelled', [], null, 'reset');
         logWrite(c.gray('Cancelled.'));
         return;
       }
@@ -1140,6 +1243,7 @@ export async function cmdConfig(ctx) {
       }
     }
     const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
+    recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok ? null : res.error, 'reset');
     if (!res.ok) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);
       return;
@@ -1168,7 +1272,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'purge') {
-    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json'];
+    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME, `${ACTIVITY_LOG_FILENAME}.lock`];
     const CONFIG_OWNED_DIRS = ['themes'];
     const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
@@ -1242,6 +1346,7 @@ export async function cmdConfig(ctx) {
         }
       );
       if (!confirmed) {
+        recordConfigActivity('cancelled', [], null, 'purge');
         logWrite(c.gray('Cancelled.'));
         return;
       }
@@ -1536,7 +1641,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }
