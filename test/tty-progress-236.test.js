@@ -159,6 +159,7 @@ function createIsolatedSandbox() {
   delete env.DEBUG;
   delete env.HM_DEBUG;
   env.TERM = 'xterm-256color';
+  env.HM_NO_DEPRECATION = '1';
 
   return {
     tmp,
