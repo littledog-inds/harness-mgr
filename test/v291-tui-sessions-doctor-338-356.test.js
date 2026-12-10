@@ -36,6 +36,7 @@ import { createInitialTuiState } from '../src/tui/state.js';
 import { runTui } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { stripAnsi, setIconMode, getIconMode } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function createMockTty({ cols = 100, rows = 28 } = {}) {
   const stdin = new PassThrough();
@@ -299,7 +300,7 @@ test('#338 interactive TUI: K, f, F, and Doctor action-menu opens Cancel-presele
     await sendKey(tty.stdin, '\x1b', 80);
   } finally {
     await ctl?.exit?.(0);
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -685,7 +686,7 @@ test('#351: capped and unscanned footprints stay marked in TUI/CLI, keep cache a
     assert.match(mdReport, /≥/, 'Markdown Doctor report must mark capped footprint with ≥');
     assert.match(mdReport, /unscanned/i, 'Markdown Doctor report must mark unscanned footprint');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 

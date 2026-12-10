@@ -19,13 +19,14 @@ import {
   resolveRootUpdateAlias,
   validateFlagsForSpec,
 } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bin = path.join(root, 'bin', 'hm.js');
 
 function sandbox(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-update-254-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  t.after(() => rmTemp(dir));
   return fs.realpathSync(dir);
 }
 

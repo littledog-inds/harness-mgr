@@ -37,6 +37,7 @@ import {
 import { buildFixArchAction } from '../src/scanner.js';
 import { runDoctorDiagnostics } from '../src/doctor.js';
 import { getDoctorDisplayItems } from '../src/tui/doctor.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // ── Synthetic Binary Builders (zero OS dependencies) ─────────────────────────
 
@@ -260,7 +261,7 @@ test('#97: readMachOArch parses thin 64-bit, thin 32-bit, and Universal/Fat Mach
     assert.equal(readNativeBinaryArch(path.join(tmp, 'fat32-be-univ'), { platform: 'darwin' }), 'universal');
     assert.equal(readNativeBinaryArch(null, { platform: 'darwin' }), null);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -384,7 +385,7 @@ test('#97: inspectNpmPackageArch & detectHarnessArch recognize darwin/macos opti
       'arm64'
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -575,7 +576,7 @@ test('#96: parseInfoPlist handles XML, binary bplist00, CFBundleVersion fallback
     // 5. Missing file returns null
     assert.equal(parseInfoPlist(path.join(tmp, 'missing.plist')), null);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -770,7 +771,7 @@ test('#96: scanMacDesktopApps discovers .app bundles, parses version/Mach-O arch
     assert.equal(harnessById.get('hermes').desktopApp?.id, 'hermes-desktop');
     assert.equal(harnessById.get('copilot').desktopApp?.id, 'vscode');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1058,7 +1059,7 @@ test('#107/#165: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rose
     assert.match(absNodeFix.label, /Verify native arm64 Node\.js/i);
     assert.match(absNodeFix.note, /inferred/i);
   } finally {
-    fs.rmSync(tmpScripts, { recursive: true, force: true });
+    rmTemp(tmpScripts);
   }
 
   // Native x64 binary installed via npm on arm64 STILL offers npm install -g --cpu=arm64
@@ -1121,7 +1122,7 @@ test('#107/#165: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rose
     assert.equal(localNpmFix?.cwd, isolatedLocalTmp);
     assert.equal(/rosetta|emulat/i.test(`${localNpmFix?.label || ''} ${localNpmFix?.note || ''}`), false);
   } finally {
-    fs.rmSync(isolatedLocalTmp, { recursive: true, force: true });
+    rmTemp(isolatedLocalTmp);
   }
 
   // Non-npm install sources keep returning null for incompatible architectures
@@ -1290,7 +1291,7 @@ test('#107/#165: buildFixArchAction avoids npm --cpu=arm64 for js/x64 under Rose
     assert.equal(validLocalFix?.available, true);
     assert.deepEqual(validLocalFix?.args, ['install', '--no-save', '--cpu=x64', '@openai/codex@1.0.0']);
   } finally {
-    fs.rmSync(aliasTmp, { recursive: true, force: true });
+    rmTemp(aliasTmp);
   }
   assert.equal(
     buildFixArchAction(
@@ -1710,7 +1711,7 @@ test('#107: CFBundleIdentifier allowlists reject ambiguous non-matching .app bun
     assert.deepEqual(stdinPlutilCalls[0].args, ['-convert', 'xml1', '-o', '-', '--', '-']);
     assert.ok(Buffer.isBuffer(stdinPlutilCalls[0].opts.input), 'plutil must convert captured bounded bytes via stdin');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1816,7 +1817,7 @@ test('#107: non-emulatable Mach-O architectures report status incompatible (neve
     assert.equal(appItem.subtitle, 'incompatible');
     assert.equal(/emulated/i.test(appItem.detail), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1999,7 +2000,7 @@ test('#121: hasLinuxX64Emulation probes binfmt_misc with TOCTOU-safe single-FD r
     assert.equal(readFileCalls, 0);
     assert.ok(openCalls > 0 && fstatCalls === openCalls && closeCalls === openCalls);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2221,7 +2222,7 @@ test('#121: readShebangRuntime, detectHarnessArch, and buildFixArchAction inspec
       'js/arm64'
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2631,7 +2632,7 @@ test('#144: Windows npm .cmd/.ps1 wrappers inspect shim-local node.exe first and
       'js/x64'
     );
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2753,6 +2754,6 @@ test('#144: createLinuxX64EmulationProbe caches default-host Linux probes within
     // Exported default helper smoke check
     assert.equal(hasLinuxX64Emulation({ platform: process.platform }), hasLinuxX64Emulation());
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

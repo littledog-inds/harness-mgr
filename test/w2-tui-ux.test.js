@@ -24,6 +24,7 @@ import {
   buildScopedUpdateAllConfirm,
   summarizeManualRefreshNotice,
 } from '../src/tui.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeHarness(overrides = {}) {
   return {
@@ -1004,7 +1005,7 @@ test('#76: listTroubleshootingAgents resolves Windows .ps1 via PowerShell, exclu
       assert.equal(run.status, 0);
       assert.ok((run.stdout || '').includes('SPACED_BATCH_OK'));
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      rmTemp(tmpDir);
     }
   }
 });

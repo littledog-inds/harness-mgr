@@ -24,6 +24,7 @@ import {
 } from '../src/ecosystem.js';
 import { getReadNonBlockFlags } from '../src/arch.js';
 import { IS_WIN, normalizeFsPath } from '../src/platform.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -31,7 +32,7 @@ function makeTempDir(prefix) {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

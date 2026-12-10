@@ -14,6 +14,7 @@ import {
   formatTypecheckHelp,
   runTypecheck,
 } from '../scripts/typecheck.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -244,7 +245,7 @@ test('#149: resolveTscCommand and runTypecheck handle missing, required, skipped
     assert.equal(failRes.ok, false);
     assert.match(failRes.errors[0], /TS2322/);
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 

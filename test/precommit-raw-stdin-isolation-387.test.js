@@ -11,6 +11,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { rmTemp } from './helpers/rm-temp.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hookPath = path.join(repoRoot, ".githooks", "pre-commit");
@@ -48,7 +49,7 @@ const keywordRuleConfig = [
 
 function makeFixture(t, blobs, config) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hm-raw-stdin-387-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   const scanDir = path.join(dir, "raw");
   fs.mkdirSync(scanDir);
   for (const [name, content] of Object.entries(blobs)) fs.writeFileSync(path.join(scanDir, name), content);

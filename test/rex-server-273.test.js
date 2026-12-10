@@ -17,6 +17,7 @@ import {
   readLinuxProcesses,
   scanRunningProcesses,
 } from '../src/processes.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const MB = 1024 * 1024;
 const REX = DESKTOP_CATALOG.find((entry) => entry.id === 'superlogical-rex');
@@ -25,7 +26,7 @@ const HOME = '/home/dev';
 
 function makeTempDir(t, prefix = 'hm-273-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmTemp(dir));
   return dir;
 }
 

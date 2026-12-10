@@ -35,6 +35,7 @@ import {
 } from '../src/cli/completion.js';
 import { runGenerateManCli } from '../scripts/generate-man.mjs';
 import { planBackupCleanup, formatBytes } from '../src/updater.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,7 +78,7 @@ function createSandbox(prefix = 'hm-230-') {
     backupDir,
     env,
     cleanup() {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmTemp(root);
     },
   };
 }

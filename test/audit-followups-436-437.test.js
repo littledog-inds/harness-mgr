@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 // Isolate home/config/cache BEFORE importing app modules so tests never read or write real user files.
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-audit-436-437-'));
@@ -30,7 +31,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -470,7 +471,7 @@ test('#436: docs/cli-reference.md documents the Code line and every usage-error 
 test('#436: package.json "main" equals exports["."] and resolves to the programmatic API', async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.main, './src/api.js');
-  assert.equal(pkg.main, pkg.exports['.']);
+  assert.equal(pkg.main, pkg.exports['.'].default);
   assert.ok(fs.statSync(path.join(REPO_ROOT, pkg.main)).isFile());
   assert.equal(pkg.bin.hm, 'bin/hm.js', 'The CLI entry stays on "bin"');
   assert.deepEqual(pkg.dependencies, {}, 'Zero runtime dependencies');

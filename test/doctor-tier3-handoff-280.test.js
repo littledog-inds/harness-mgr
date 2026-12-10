@@ -31,6 +31,7 @@ import { runTui } from '../src/tui.js';
 import { runDoctorFixCli } from '../src/cli/doctor.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { stripAnsi, setIconMode, getIconMode } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -361,7 +362,7 @@ test('#280: all 10 Tier 3 kinds and every manual-guided kind expose [manual] bad
       assert.ok(p.includes('[manual]'), `manual-guided kind ${kind} prompt must include [manual]`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -489,7 +490,7 @@ test('#280 adversarial redaction: zero raw secrets or personal usernames survive
       }
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -561,7 +562,7 @@ test('#280: TUI Doctor master/inspector render [manual] badge & hints in Unicode
     }
   } finally {
     setIconMode(prevIconMode);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -714,7 +715,7 @@ test('#280 interactive TUI Doctor: [a] copies redacted prompt & opens agent pick
     assertZeroLeaks(handoffPrompt, adv.forbiddenSubstrings, 'TUI [a] Ask Agent handoff prompt');
   } finally {
     if (ctl) ctl.exit(0);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -773,7 +774,7 @@ test('#280 CLI: hm doctor --fix --dry-run and hm doctor --json render [manual] b
     assert.equal(secItem.fixTierBadge, '[manual]');
     assert.equal(jsonRes.stdout.includes(fakeKey), false, 'hm doctor --json must never leak raw secret');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -946,7 +947,7 @@ test('#280 TUI Doctor: [v] on a two-copy skill finding redacts other-user home p
     assertZeroLeaks(copied[0], forbidden, 'TUI [c] copied two-copy diff');
   } finally {
     if (ctl) ctl.exit(0);
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1070,7 +1071,7 @@ test('#280 P1: compact single-line JSON is masked structurally; unparseable JSON
     assertZeroLeaks(bpv.text, [headerCanary, 'X-Client'], 'unparseable JSON preview');
     assert.ok(/does not parse/.test(bpv.text), 'unparseable JSON must show the metadata-only notice');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1103,7 +1104,7 @@ test('#280 P1: a YAML file with multiline secret blocks shows a metadata-only pr
     assertMetadataOnly(pv, 'YAML');
     assert.match(pv.text, /Lines:\s+9\b/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1148,7 +1149,7 @@ test('#280 P1: gitignore-leak previews never follow symlinks or read outside the
     const okPv = buildRedactedDoctorPreview(mk(path.join(repo, 'inside.local.md')), { homeDir: tmp });
     assert.ok(okPv.text.includes('inside-visible-content'), 'a regular file inside the root still previews');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1198,7 +1199,7 @@ test('#280 P2: protected auth JSON previews report size from stat and never read
     assert.deepEqual(reads.filter((p) => p.endsWith('auth.json')), [], 'the protected file must not be read');
   } finally {
     fs.readFileSync = origRead;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1264,7 +1265,7 @@ test('#280 P2: config previews show the item-aware Tier 2 [diff] action for Wind
     assert.ok(buildRedactedDoctorPreview({ ...item, fixTier: tier }, { homeDir: tmp }).text.includes('[diff]'));
     assert.ok(buildRedactedDoctorPreview(item, { homeDir: tmp }).text.includes('[manual]'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1421,7 +1422,7 @@ test('#280 pre-commit review: arg-flag values, TOML/YAML inline header container
     );
     assert.match(focus.text, /> +50 \| note 50/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1485,7 +1486,7 @@ test('#280 fail-closed: TOML, YAML, and other non-JSON config files show metadat
     assertZeroLeaks(oddPv.text, [canary], 'unparseable JSON-like config');
     assert.match(oddPv.text, /Content withheld \(metadata only\)/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1531,7 +1532,7 @@ test('#280 finding 2: a JSON hook/server command line never enters the [v] previ
     const prompt = buildRedactedDoctorHandoffPrompt(item, { homeDir: tmp });
     assertZeroLeaks(prompt, [canary, 'notify.sh'], 'hook command handoff');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1571,7 +1572,7 @@ test('#280 finding 1: an instruction-file symlink previews only when its target 
     const allowed = buildRedactedDoctorPreview(mk(path.join(repo, 'CLAUDE.md'), 'instruction-shadowing'), { homeDir: tmp, allowedRoots: [outside] });
     assert.ok(allowed.text.includes(outsideCanary));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1619,7 +1620,7 @@ test('#280 finding 5: gitignore-leak never re-derives the root through a symlink
     const explicit = buildRedactedDoctorPreview(mk(path.join(repo, 'inside.local.md'), { relPath: null }), { homeDir: tmp, auditRoot: repo });
     assert.ok(explicit.text.includes('inside-visible-content'), 'an explicit audit root is honoured');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1681,7 +1682,7 @@ test('#280 medium: Markdown previews keep line numbers and the marker aligned wh
     const numbered = pv.lines.filter((l) => /^[> ] +\d+ \| /.test(l));
     assert.equal(numbered.length, src.length, 'every source line keeps its own preview line');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1792,6 +1793,6 @@ test('#280 pre-commit review 2: positional args, late symlinks, hook detail, dee
     assertZeroLeaks(swapped.text, [canary], 'parent directory swapped after the scan');
     assert.match(swapped.text, /different file than at scan time/);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

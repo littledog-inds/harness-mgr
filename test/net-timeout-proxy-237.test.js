@@ -40,7 +40,7 @@ after(() => {
     if (prev === undefined) delete process.env[k];
     else process.env[k] = prev;
   }
-  fs.rmSync(ISOLATED_ENV_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ENV_ROOT);
 });
 
 import {
@@ -73,6 +73,7 @@ import {
   generateBashCompletion,
   generateZshCompletion,
 } from '../src/cli/completion.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,7 +123,7 @@ async function startHttpServer(t, handler, onConnect = null) {
 function createTempDir(t, prefix = 'hm-237-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   });
   return dir;
 }

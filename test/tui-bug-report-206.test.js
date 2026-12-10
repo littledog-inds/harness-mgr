@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const ISOLATED_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-bug-report-206-'));
 const ISOLATED_HOME = path.join(ISOLATED_ROOT, 'home');
@@ -33,7 +34,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 function createMockTty({ cols = 120, rows = 34 } = {}) {

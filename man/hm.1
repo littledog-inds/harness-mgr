@@ -672,12 +672,12 @@ Inspect WSL distros, native Linux harnesses, and WSL LSPs
 .br
 \ \ hm wsl \-\-json
 .TP
-.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
+.B hm bug\-report [\-\-title <text>] [\-\-description <text>] [\-\-diagnostics|\-\-no\-diagnostics] [\-\-scope focused|full] [\-\-open|\-\-gh [\-\-yes|\-y]] [\-\-save <path>] [\-\-cwd <dir>] [\-\-json]
 Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report (read\-only by default)
 .br
 \fBAliases:\fR bug, diagnostics
 .br
-\fBOptions:\fR \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-diagnostics (Include the full redacted diagnostic snapshot in the bug report (default)); \-\-no\-diagnostics (Omit full host/doctor scans for an instant environment\-only bug report); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-title (Pre\-fill a sanitized GitHub issue title (<text>)); \-\-description (Pre\-fill a sanitized GitHub issue description (<text>)); \-\-diagnostics (Include the full redacted diagnostic snapshot in the bug report (default)); \-\-no\-diagnostics (Omit full host/doctor scans for an instant environment\-only bug report); \-\-scope (Diagnostic detail in the bug report (<focused|full>; default full for general reports)); \-\-open (Open the pre\-filled GitHub issue URL in the default browser); \-\-gh (Submit the redacted GitHub issue via authenticated `gh` CLI (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-save (Write the redacted bug report / diagnostic bundle to a local file (<path>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -690,6 +690,8 @@ Generate a strictly redacted diagnostic bundle and pre\-filled GitHub bug report
 \ \ hm bug\-report \-\-save ./hm\-diagnostics.md
 .br
 \ \ hm bug\-report \-\-no\-diagnostics \-\-json
+.br
+\ \ hm bug\-report \-\-scope focused
 .TP
 .B hm remote <sessions|spawn|info|screen|screenshot|resize|record|replay|state|diagnostics|bug\-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]
 Inspect or drive a local, headless, or LAN remote\-controlled hm TUI instance (opt\-in debugging)

@@ -42,6 +42,7 @@ import {
   generateManPage,
   runGenerateManCli,
 } from '../scripts/generate-man.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -405,7 +406,7 @@ test('#239 layout: wrapSegments and wrapIndentedText keep every line within maxW
 
 test('#239 CLI: hm discover, skills, mcp, status, and doctor respect COLUMNS=60 and COLUMNS=80 while leaving --json untouched', (t) => {
   const sb = createIsolatedCliSandbox();
-  t.after(() => fs.rmSync(sb.tmp, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.tmp));
 
   const commands = [
     { name: 'discover', args: ['discover', 'mcp', '--limit', '2', '--no-desktop', '--no-pager'] },
@@ -475,7 +476,7 @@ test('#239 CLI: hm discover, skills, mcp, status, and doctor respect COLUMNS=60 
       }
     }
   } finally {
-    fs.rmSync(emptySb.tmp, { recursive: true, force: true });
+    rmTemp(emptySb.tmp);
   }
 
   // Verify narrow COLUMNS=40 keeps MCP broken status visible under NO_COLOR=1
@@ -651,7 +652,7 @@ test('#239 manpage: generateManPage is deterministic, covers every COMMAND_SPECS
     const badArg = runGenerateManCli(['--nope'], tmpMan);
     assert.equal(badArg.exitCode, 2);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -684,7 +685,7 @@ test('#239 installer: scripts/install.sh installs man/hm.1 into $XDG_DATA_HOME/m
   }
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-239-install-'));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  t.after(() => rmTemp(tmp));
 
   const homeDir = path.join(tmp, 'home');
   const xdgData = path.join(tmp, 'xdg-data');

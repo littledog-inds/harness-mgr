@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { resolveDiagnosticScope, DIAGNOSTIC_SCOPE_LABELS } from '../diagnostic-scope.js';
 import { IS_WIN } from '../platform.js';
 import {
   c,
@@ -1809,7 +1810,8 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
               ? 'Preview Output'
               : 'General';
   const enabled = bm?.bugReportEnabled !== false;
-  const diagOn = Boolean(bm?.includeDiagnostics);
+  const diagScope = resolveDiagnosticScope(bm || {});
+  const diagOn = diagScope !== 'off';
   const isBrowserOnly = bm?.ghStatus === 'browser-only';
   const ghReady = enabled && !isBrowserOnly && bm?.ghStatus === 'ready';
   const ghTimedOut = enabled && !isBrowserOnly && bm?.ghStatus === 'timeout';
@@ -1817,7 +1819,9 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const hasGhInstaller = Boolean(bm?.ghInstallAction?.cmd);
   const submittingLabel =
     bm?.submittingAction === 'browser' ? 'opening browser...' : 'submitting via gh...';
-  const diagBadge = diagOn ? theme.ok('Diag: ON') : theme.muted('Diag: OFF');
+  const diagText =
+    innerW >= 80 ? `Diagnostics: ${DIAGNOSTIC_SCOPE_LABELS[diagScope]}` : `Diag: ${diagScope}`;
+  const diagBadge = diagOn ? theme.ok(diagText) : theme.muted(diagText);
   const ghBadge = !enabled
     ? theme.warn('submission disabled in Preferences')
     : bm?.submitting
@@ -1946,7 +1950,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
     content.push(truncateVisible(` ${prefix} ${msgStyle(rawStatusMsg)}`, innerW));
   }
 
-  const diagSeg = `${theme.keyCap('D')} ${diagOn ? theme.ok('diag:on') : theme.subtle('diag')}`;
+  const diagSeg = `${theme.keyCap('D')} ${diagOn ? theme.ok(`diag:${diagScope}`) : theme.subtle('diag')}`;
   const editSeg = `${theme.keyCap('E')} ${theme.accent2('edit')}`;
   const makeCand = (prefix, suffix) => ({
     prefix,

@@ -7,6 +7,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,7 +44,7 @@ after(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  fs.rmSync(ISOLATED_ROOT, { recursive: true, force: true });
+  rmTemp(ISOLATED_ROOT);
 });
 
 const [
@@ -313,7 +314,7 @@ test('#336 buildBugReportDraft: doctor, notice, preview contexts, diagnostics to
   assert.equal(canSubmitBugReportViaGh(withDiag), true);
 
   const rendered = stripAnsi(renderBugReportModal({ ...withDiag, ghStatus: 'ready', bugReportEnabled: true }, 96, 26).join('\n'));
-  assert.ok(rendered.includes('Diag: ON'));
+  assert.ok(rendered.includes('Diagnostics: full (all harnesses & doctor)'));
 });
 
 test('#336 interactive TUI: Ctrl+B, !, Notices [B], Text/Diff [B], Action Menu, and [D] toggle unlock gh', async () => {
@@ -359,11 +360,17 @@ test('#336 interactive TUI: Ctrl+B, !, Notices [B], Text/Diff [B], Action Menu, 
     assert.ok(ctl.state.bugReportModal.body.includes(envGuid));
     assert.equal(await waitFor(() => ctl.state.bugReportModal?.ghStatus === 'ready'), true);
 
-    // Toggle [D] detaches and re-attaches diagnostics cleanly
+    // [D] cycles focused -> full -> off -> focused, rebuilding the preview each time (#460)
+    assert.equal(ctl.state.bugReportModal.diagnosticScope, 'focused');
+    assert.equal(ctl.state.bugReportModal.body.includes('#### Installed Harnesses'), false);
+    await sendKey(tty.stdin, 'd', 40);
+    assert.equal(ctl.state.bugReportModal.diagnosticScope, 'full');
+    assert.ok(ctl.state.bugReportModal.body.includes('#### Installed Harnesses'));
     await sendKey(tty.stdin, 'd', 40);
     assert.equal(ctl.state.bugReportModal.includeDiagnostics, false);
     assert.equal(ctl.state.bugReportModal.body.includes('Diagnostic Snapshot'), false);
     await sendKey(tty.stdin, 'D', 40);
+    assert.equal(ctl.state.bugReportModal.diagnosticScope, 'focused');
     assert.equal(ctl.state.bugReportModal.includeDiagnostics, true);
     assert.ok(ctl.state.bugReportModal.body.includes('Diagnostic Snapshot'));
 
