@@ -4,6 +4,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { writeCoberturaReport } from './lib/cobertura.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -146,15 +148,18 @@ function enumerateProductionSourceFiles(absRepoRoot) {
   return results;
 }
 
-function countSourceFileLines(absPath) {
+function readSourceLines(absPath) {
   let content;
   try {
     content = fs.readFileSync(absPath, 'utf8');
   } catch {
-    return 0;
+    return [];
   }
-  if (!content) return 0;
-  const lines = content.split(/\r?\n/);
+  return content ? content.split(/\r?\n/) : [];
+}
+
+function countSourceFileLines(absPath) {
+  const lines = readSourceLines(absPath);
   let nonEmpty = 0;
   for (const line of lines) {
     if (line.trim().length > 0) nonEmpty++;
@@ -184,6 +189,7 @@ function appendMissingSourceFiles(files, seenKeys, absRepoRoot) {
       functionsFound: hasCode ? 1 : 0,
       functionsHit: 0,
       functionsPct: 0,
+      lineHits: readSourceLines(absPath).flatMap((line, i) => (line.trim() ? [[i + 1, 0]] : [])),
       missingFromReport: true,
     });
   }
@@ -499,6 +505,7 @@ export function parseLcovReport(lcovText, repoRoot = REPO_ROOT) {
       functionsFound,
       functionsHit,
       functionsPct: calcPct(functionsHit, functionsFound),
+      lineHits: [...acc.lineHits].sort((a, b) => a[0] - b[0]),
     });
   }
 
@@ -703,6 +710,7 @@ export function parseCliArgs(argv) {
     minFuncs: DEFAULT_THRESHOLDS.minFuncs,
     noFail: false,
     help: false,
+    cobertura: null,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -719,6 +727,13 @@ export function parseCliArgs(argv) {
     const eqIdx = arg.indexOf('=');
     const flag = eqIdx >= 0 ? arg.slice(0, eqIdx) : arg;
     const inlineVal = eqIdx >= 0 ? arg.slice(eqIdx + 1) : null;
+
+    if (flag === '--cobertura') {
+      const dest = inlineVal !== null ? inlineVal : argv[++i];
+      if (!dest || dest.startsWith('-')) throw new Error('--cobertura requires a file path');
+      options.cobertura = dest;
+      continue;
+    }
 
     if (flag === '--min-lines' || flag === '--min-branches' || flag === '--min-funcs') {
       const rawValue = inlineVal !== null ? inlineVal : argv[++i];
@@ -951,6 +966,7 @@ function printUsage() {
       `  --min-lines=<n>     Minimum overall line coverage % (default: ${DEFAULT_THRESHOLDS.minLines})`,
       `  --min-branches=<n>  Minimum overall branch coverage % (default: ${DEFAULT_THRESHOLDS.minBranches})`,
       `  --min-funcs=<n>     Minimum overall function coverage % (default: ${DEFAULT_THRESHOLDS.minFuncs})`,
+      '  --cobertura <path>  Also write line coverage as Cobertura XML (needs the lcov reporter)',
       '  --no-fail           Report coverage without failing on threshold violations',
       '  -h, --help          Show this help message',
     ].join('\n')
@@ -1121,6 +1137,16 @@ function main() {
   if (testCounts && (testCounts.tests === 0 || testCounts.fail > 0)) {
     console.error(`[coverage] Test summary sanity check FAILED: ${formatTestSummary(testCounts)}.`);
     process.exit(1);
+  }
+
+  // Written before the threshold gate, so a coverage regression still produces the report.
+  if (options.cobertura) {
+    if (reporter !== 'lcov') {
+      console.error(`[coverage] --cobertura needs the lcov reporter, which Node ${process.version} does not ship.`);
+      process.exit(1);
+    }
+    writeCoberturaReport(path.resolve(options.cobertura), report);
+    console.log(`[coverage] Wrote Cobertura XML to ${options.cobertura}`);
   }
 
   console.log(

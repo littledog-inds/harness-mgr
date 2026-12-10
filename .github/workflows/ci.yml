@@ -112,6 +112,73 @@ jobs:
         run: npm run test:coverage
 
 
+  # Coverage publishing for GitHub Code Quality. Neither job is in the CI Gate: publishing must never
+  # block a merge, and the `test` matrix already enforces the thresholds on the merge commit. This job
+  # checks out the PR head, because Code Quality maps line coverage to the head commit.
+  coverage-report:
+    name: Coverage report (PR head)
+    # Fork PRs have a read-only token and cannot upload, so they skip both publishing jobs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Run test suite with Cobertura report
+        run: |
+          if grep -q -- '--cobertura' scripts/check-coverage.mjs; then
+            npm run test:coverage -- --cobertura coverage/cobertura.xml
+          else
+            echo '::notice::This head predates --cobertura; no coverage report to publish.'
+          fi
+
+      - name: Save Cobertura report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: cobertura-coverage
+          path: coverage/cobertura.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+  # A separate job, so that no repository code runs with code-quality: write.
+  coverage-upload:
+    name: Upload code coverage
+    needs: coverage-report
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      code-quality: write
+
+    steps:
+      - name: Download Cobertura report
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: cobertura-coverage
+          path: coverage
+
+      - name: Upload coverage to GitHub Code Quality
+        if: steps.download.outcome == 'success'
+        uses: actions/upload-code-coverage@2b21a77928be8d5168c2b9581a67f2adbebacc52 # v1
+        with:
+          file: coverage/cobertura.xml
+          language: JavaScript
+          label: code-coverage/node-test
+          # An upload outage shows as an error annotation, not a red check.
+          fail-on-error: false
+
   # Windows runs the suite in 2 parallel shards without V8 coverage collection.
   test-windows:
     name: windows-latest / Node ${{ matrix.node-version }} (shard ${{ matrix.shard }}/2)
