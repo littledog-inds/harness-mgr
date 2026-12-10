@@ -320,8 +320,13 @@ function readStaleLock(lockPath) {
       return null;
     } catch (err) {
       // The owner may have released and exited after the token was read; the path then holds no lock, or
-      // another writer's. A dead owner cannot release any more, so an unchanged token is truly abandoned.
-      return err?.code === 'ESRCH' && fs.readFileSync(lockPath, 'utf8') === token ? stale : null;
+      // another writer's. A dead owner cannot release any more, so an unchanged file is truly abandoned.
+      if (err?.code !== 'ESRCH') return null;
+      // lstat never follows or opens the path; a missing path throws and the caller keeps waiting.
+      // BigInt ids: 64-bit file ids rounded to a Number can collide.
+      const held = fs.fstatSync(fd, { bigint: true });
+      const current = fs.lstatSync(lockPath, { bigint: true });
+      return current.ino === held.ino && current.dev === held.dev ? stale : null;
     }
   } finally {
     fs.closeSync(fd);
@@ -377,7 +382,8 @@ function removeStaleLock(lockPath, stale, ownToken) {
 function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN } = {}) {
   const C = fs.constants;
   const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
-  const deadline = Date.now() + waitMs;
+  // Monotonic clock and a finite budget: a clock change or a NaN must not make the wait unbounded.
+  const deadline = performance.now() + (Number.isFinite(waitMs) ? waitMs : LOCK_WAIT_MS);
   for (let attempt = 0; ; attempt++) {
     let fd = null;
     try {
@@ -403,7 +409,7 @@ function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN } =
         const stale = readStaleLock(lockPath);
         if (stale && removeStaleLock(lockPath, stale, token)) continue;
       } catch {}
-      const remaining = deadline - Date.now();
+      const remaining = deadline - performance.now();
       if (remaining <= 0) return null;
       // Jitter keeps several waiters from retrying in step.
       const delay = Math.min(LOCK_MAX_DELAY_MS, 2 ** attempt);

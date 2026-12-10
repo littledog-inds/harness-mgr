@@ -208,7 +208,8 @@ test('#475 lock: transient Windows EPERM/EBUSY/EACCES on the lock file is retrie
   const realOpen = fs.openSync;
   const codes = ['EPERM', 'EBUSY', 'EACCES'];
   t.mock.method(fs, 'openSync', (file, ...rest) => {
-    if (String(file).endsWith('.lock') && codes.length) throw Object.assign(new Error('delete pending'), { code: codes.shift() });
+    const exclusive = typeof rest[0] === 'number' && rest[0] & fs.constants.O_EXCL;
+    if (String(file).endsWith('.lock') && exclusive && codes.length) throw Object.assign(new Error('delete pending'), { code: codes.shift() });
     return realOpen(file, ...rest);
   });
   assert.equal(appendActivity({ action: 'update', summary: 'contended' }, { configDir: dir, enabled: true, platform: 'win32' }).written, true);
