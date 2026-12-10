@@ -215,6 +215,16 @@ test('physical keyboard input still writes config while a remote server is runni
   });
 });
 
+test('a repaint from remote-started background work does not lock a dialog opened locally', async () => {
+  await withSession({}, async ({ ctl, tty, writes, armConfirm }) => {
+    armConfirm();
+    runWithInputSource('remote', () => ctl.render());
+    tty.stdin.write('y');
+    await tick();
+    assert.equal(writes.length, 1, String(ctl.state.notice?.text));
+  });
+});
+
 test('a dialog touched by remote input cannot be confirmed into a write by a local key', async () => {
   await withSession({}, async ({ tty, rpc, writes, armConfirm }) => {
     armConfirm();

@@ -1789,7 +1789,7 @@ export async function runTui(opts = {}) {
     const rows = stdout.rows || 30;
     lastCols = cols;
     lastRows = rows;
-    if (getInputSource() === 'remote') markRemoteModals();
+    trackRenderedModals();
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
@@ -1812,6 +1812,18 @@ export async function runTui(opts = {}) {
   // Dialogs that remote input opened or touched. A local key acting on one is still gated, so remote
   // input cannot stage a change and leave the person at the keyboard to commit it.
   const remoteModals = new WeakSet();
+  const renderedModals = new WeakSet();
+  // Only a dialog's first paint tells who opened it: background work that remote input started
+  // (a refresh) repaints later, over dialogs the person at the keyboard opened.
+  function trackRenderedModals() {
+    const remote = getInputSource() === 'remote';
+    for (const [prop] of MODAL_PRECEDENCE) {
+      const modal = state[prop];
+      if (!modal || typeof modal !== 'object' || renderedModals.has(modal)) continue;
+      renderedModals.add(modal);
+      if (remote) remoteModals.add(modal);
+    }
+  }
   const getTopModalObject = () => {
     const entry = MODAL_PRECEDENCE.find(([prop]) => state[prop]);
     const value = entry ? state[entry[0]] : null;

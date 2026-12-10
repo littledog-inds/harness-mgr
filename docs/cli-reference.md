@@ -323,7 +323,7 @@ A writable remote session can navigate and inspect: tabs, filters, sorting, sear
 | Default | Yes | No (`MUTATION_FORBIDDEN`) |
 | `--remote-allow-mutations` | Yes | Yes, audit-logged |
 
-Blocked by default: writing `config.json` (including `registryUrl`); install, reinstall, update, update all, uninstall, dedupe, and self-update; Doctor fixes; creating, pinning, restoring, or deleting backups; deleting files; launching agents, terminals, or desktop apps; opening URLs or files; and creating a GitHub issue with `gh`.
+Blocked by default: writing `config.json` (including `registryUrl`); install, reinstall, update, update all, uninstall, dedupe, and self-update; Doctor fixes; creating, pinning, or restoring backups; deleting files; launching agents, terminals, or desktop apps; opening URLs or files; and creating a GitHub issue with `gh`.
 
 A refused action shows a `MUTATION_FORBIDDEN` notice, and the RPC result includes `blocked: { code, operation, error }`. The local keyboard is not restricted. A dialog that remote input opened or typed into stays restricted, so close and reopen it before you confirm it locally.
 
