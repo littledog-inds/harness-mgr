@@ -1086,6 +1086,34 @@ function isForbiddenAdvisoryError(stderrText) {
   );
 }
 
+function createGhInvoker({ repoRoot, env, runGh }) {
+  return (ghArgs) => {
+    if (typeof runGh === 'function') {
+      return runGh(ghArgs);
+    }
+    const ghTool = resolveExternalNodeTool('gh', repoRoot, { env });
+    if (!ghTool.found) {
+      return {
+        status: null,
+        stdout: '',
+        stderr: '',
+        error: Object.assign(new Error('gh CLI not found on PATH'), { code: 'ENOENT' }),
+        missingGh: true,
+      };
+    }
+    const safeEnv = buildExternalEnv(repoRoot, env);
+    return spawnSync(ghTool.command, [...ghTool.prefixArgs, ...ghArgs], {
+      cwd: repoRoot,
+      env: safeEnv,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: SUBPROCESS_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+  };
+}
+
 /**
  * Inspect GitHub repository security advisories via `gh api` and fail if any
  * advisory is in `draft` or `triage` state (unless explicitly acknowledged for
@@ -1115,31 +1143,7 @@ export function checkSecurityAdvisories(options) {
   const advisoriesUrl = `https://github.com/${repoSlug}/security/advisories`;
   const isVersionAcked = Boolean(targetVersion && rawAck === targetVersion);
 
-  const invokeGh = (ghArgs) => {
-    if (typeof options?.runGh === 'function') {
-      return options.runGh(ghArgs);
-    }
-    const ghTool = resolveExternalNodeTool('gh', repoRoot, { env });
-    if (!ghTool.found) {
-      return {
-        status: null,
-        stdout: '',
-        stderr: '',
-        error: Object.assign(new Error('gh CLI not found on PATH'), { code: 'ENOENT' }),
-        missingGh: true,
-      };
-    }
-    const safeEnv = buildExternalEnv(repoRoot, env);
-    return spawnSync(ghTool.command, [...ghTool.prefixArgs, ...ghArgs], {
-      cwd: repoRoot,
-      env: safeEnv,
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-      timeout: SUBPROCESS_TIMEOUT_MS,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-  };
+  const invokeGh = createGhInvoker({ repoRoot, env, runGh: options?.runGh });
 
   // 1. Check whether the active credential directly proves classic repo-admin advisory access
   //    (X-OAuth-Scopes includes `repo` AND `permissions.admin === true` on GET /repos/<repo>).
@@ -1358,6 +1362,486 @@ export function checkSecurityAdvisories(options) {
     triageCount: 0,
     warning: null,
     errors: [],
+  };
+}
+
+const DEFAULT_MAX_ALERT_PAGES = 50;
+const BLOCKING_ALERT_SEVERITIES = new Set(['medium', 'high', 'critical', 'unknown']);
+
+function parseGhHttpResponse(rawStdout) {
+  const text = String(rawStdout || '');
+  if (!/^HTTP\/[\d.]+\s+\d{3}\b/i.test(text)) {
+    return { statusCode: null, headers: '', body: text };
+  }
+  let remaining = text;
+  let lastHeaders = '';
+  let statusCode = null;
+  while (/^HTTP\/[\d.]+\s+(\d{3})\b/i.test(remaining)) {
+    const statusMatch = /^HTTP\/[\d.]+\s+(\d{3})\b/i.exec(remaining);
+    statusCode = statusMatch ? Number.parseInt(statusMatch[1], 10) : null;
+    const sepMatch = /\r?\n\r?\n/.exec(remaining);
+    if (!sepMatch) {
+      return { statusCode, headers: remaining, body: '' };
+    }
+    lastHeaders = remaining.slice(0, sepMatch.index);
+    remaining = remaining.slice(sepMatch.index + sepMatch[0].length);
+  }
+  return { statusCode, headers: lastHeaders, body: remaining };
+}
+
+function parseNextAlertEndpoint(headerBlock, repoSlug, expectedSuffix) {
+  if (!headerBlock) return { next: null, invalid: false };
+  const linkLines = headerBlock.split(/\r?\n/).filter((line) => /^link\s*:/i.test(line));
+  const repoPath = `/repos/${repoSlug}/${expectedSuffix}`;
+  const repoIdRe = new RegExp(`^/repositories/\\d+/${escapeRegExp(expectedSuffix)}$`);
+  for (const line of linkLines) {
+    const value = line.replace(/^link\s*:/i, '');
+    const parts = value.split(',');
+    for (const part of parts) {
+      if (!/;[^\r\n]*\brel\s*=\s*(?:"next"|'next'|next(?=\s|;|$))/i.test(part)) continue;
+      const m = /^\s*<([^>]+)>\s*;/.exec(part);
+      if (!m) {
+        return { next: null, invalid: true };
+      }
+      let parsed;
+      try {
+        parsed = new URL(m[1].trim());
+      } catch {
+        return { next: null, invalid: true };
+      }
+      if (
+        parsed.origin !== 'https://api.github.com' ||
+        parsed.username ||
+        parsed.password ||
+        (parsed.pathname !== repoPath && !repoIdRe.test(parsed.pathname))
+      ) {
+        return { next: null, invalid: true };
+      }
+      return { next: `${parsed.pathname.slice(1)}${parsed.search}`, invalid: false };
+    }
+  }
+  return { next: null, invalid: false };
+}
+
+function normalizeAlertSeverity(raw) {
+  if (typeof raw !== 'string') return 'unknown';
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'critical' || norm === 'high' || norm === 'medium' || norm === 'low') {
+    return norm;
+  }
+  if (norm === 'moderate' || norm === 'warning') return 'medium';
+  if (norm === 'error') return 'high';
+  if (norm === 'note') return 'low';
+  return 'unknown';
+}
+
+function classifyCodeScanningSeverity(alert) {
+  const candidates = [
+    alert?.rule?.security_severity_level,
+    alert?.security_severity_level,
+    alert?.rule?.severity,
+    alert?.severity,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      return normalizeAlertSeverity(cand);
+    }
+  }
+  return 'unknown';
+}
+
+function classifyDependabotSeverity(alert) {
+  const candidates = [
+    alert?.security_advisory?.severity,
+    alert?.security_vulnerability?.severity,
+    alert?.severity,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      return normalizeAlertSeverity(cand);
+    }
+  }
+  return 'unknown';
+}
+
+function summarizeAlertSeverities(alerts, classifier) {
+  const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
+  let blocking = 0;
+  let low = 0;
+  for (const alert of alerts) {
+    const sev = classifier(alert);
+    bySeverity[sev] = (bySeverity[sev] || 0) + 1;
+    if (BLOCKING_ALERT_SEVERITIES.has(sev)) {
+      blocking++;
+    } else {
+      low++;
+    }
+  }
+  return { total: alerts.length, blocking, low, bySeverity };
+}
+
+function formatSeverityBreakdown(bySeverity) {
+  const parts = [];
+  for (const key of ['critical', 'high', 'medium', 'unknown', 'low']) {
+    if (bySeverity[key] > 0) {
+      parts.push(`${bySeverity[key]} ${key}`);
+    }
+  }
+  return parts.join(', ');
+}
+
+const ALERT_RATE_LIMIT_MSG_RE =
+  /rate\s*limit\s*exceeded|secondary\s+rate\s*limit|abuse\s+detection|too\s+many\s+requests|\bHTTP\s*429\b/i;
+
+function isAlertRateLimitResponse(statusCode, headerBlock, bodyText, stderrText) {
+  if (statusCode === 429) return true;
+  if (statusCode !== null) {
+    if (statusCode !== 403) return false;
+    if (/^x-ratelimit-remaining:\s*0\b/im.test(headerBlock) || /^retry-after:\s*\S+/im.test(headerBlock)) {
+      return true;
+    }
+    let bodyMsg = bodyText;
+    try {
+      const parsed = JSON.parse(bodyText);
+      if (parsed && typeof parsed.message === 'string') {
+        bodyMsg = parsed.message;
+      }
+    } catch {
+      // Non-JSON error body: fall back to raw bodyText.
+    }
+    return ALERT_RATE_LIMIT_MSG_RE.test(bodyMsg);
+  }
+  return ALERT_RATE_LIMIT_MSG_RE.test(stderrText);
+}
+
+function fetchPaginatedSecurityAlerts({
+  invokeGh,
+  repoSlug,
+  endpointSuffix,
+  initialEndpoint,
+  sourceLabel,
+  maxPages,
+  stopWhenNonEmpty = false,
+}) {
+  const items = [];
+  const visited = new Set();
+  let nextEndpoint = initialEndpoint;
+  let pages = 0;
+
+  while (nextEndpoint) {
+    if (visited.has(nextEndpoint)) {
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): pagination loop detected`,
+      };
+    }
+    if (pages >= maxPages) {
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): pagination exceeded ${maxPages} pages`,
+      };
+    }
+    visited.add(nextEndpoint);
+    pages++;
+
+    const res = invokeGh(['api', '--hostname', 'github.com', '-i', nextEndpoint]);
+    if (res.missingGh) {
+      return {
+        ok: false,
+        items,
+        pages,
+        missingGh: true,
+        error: 'security alerts check failed: gh CLI not found on PATH',
+      };
+    }
+
+    const parsedResp = parseGhHttpResponse(res.stdout || '');
+    const stderrText = typeof res.stderr === 'string' ? res.stderr.trim() : '';
+    const statusCode = parsedResp.statusCode;
+
+    if (res.error || res.signal || res.status !== 0 || (statusCode !== null && statusCode !== 200)) {
+      const rateLimited = isAlertRateLimitResponse(statusCode, parsedResp.headers, parsedResp.body, stderrText);
+      const isExplicitHttp403 =
+        statusCode !== null
+          ? statusCode === 403
+          : /\bHTTP\s*403\b/i.test(stderrText) || /\b403\s+Forbidden\b/i.test(stderrText);
+      const forbiddenByIntegration =
+        !res.error &&
+        !res.signal &&
+        !rateLimited &&
+        isExplicitHttp403 &&
+        (/Resource not accessible by integration/i.test(stderrText) ||
+          /Resource not accessible by integration/i.test(parsedResp.body));
+
+      let reason;
+      if (res.error) {
+        reason = res.error.code ? `spawn error (${res.error.code})` : 'spawn error';
+      } else if (res.signal) {
+        reason = `terminated by signal ${res.signal}`;
+      } else if (rateLimited) {
+        reason = 'GitHub API rate limit exceeded (HTTP 403/429)';
+      } else if (statusCode !== null) {
+        reason = `GitHub API returned HTTP ${statusCode}`;
+      } else if (isForbiddenAdvisoryError(stderrText)) {
+        reason = 'GitHub API returned HTTP 403/insufficient permissions';
+      } else {
+        reason = `gh api exited with status ${res.status}`;
+      }
+
+      return {
+        ok: false,
+        items,
+        pages,
+        rateLimited,
+        forbiddenByIntegration,
+        error: `security alerts check failed (${sourceLabel}): ${reason}`,
+      };
+    }
+
+    const trimmedBody = parsedResp.body.trim();
+    if (!trimmedBody) {
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): unexpected empty API response`,
+      };
+    }
+
+    let pageData;
+    try {
+      pageData = JSON.parse(trimmedBody);
+    } catch {
+      // Never echo raw API body to logs (especially for secret-scanning responses).
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): unexpected non-JSON API response`,
+      };
+    }
+
+    if (!Array.isArray(pageData)) {
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): expected JSON array response`,
+      };
+    }
+
+    items.push(...pageData);
+    const linkInfo = parseNextAlertEndpoint(parsedResp.headers, repoSlug, endpointSuffix);
+    if (stopWhenNonEmpty && items.length > 0) {
+      return { ok: true, items, pages, truncated: Boolean(linkInfo.next || linkInfo.invalid), error: null };
+    }
+    if (linkInfo.invalid) {
+      return {
+        ok: false,
+        items,
+        pages,
+        error: `security alerts check failed (${sourceLabel}): invalid pagination Link header`,
+      };
+    }
+    nextEndpoint = linkInfo.next;
+  }
+
+  return { ok: true, items, pages, truncated: false, error: null };
+}
+
+/**
+ * Inspect GitHub repository Code Scanning (`refs/heads/main`), Dependabot, and
+ * Secret Scanning open alerts via `gh api`.
+ *
+ * Policy:
+ * - Any open Secret Scanning alert (`> 0`) is a hard failure (cannot be bypassed).
+ * - Any open Code Scanning or Dependabot alert at `medium`, `high`, or `critical`
+ *   severity (including Dependabot `moderate`) fails unless `acknowledgedVersion`
+ *   or `RELEASE_ACK_ALERTS_VERSION` matches `version`.
+ * - Low-only alerts emit a warning without failing the gate.
+ * - Unexpected API errors, rate limits, malformed payloads, and missing `gh` fail closed.
+ *
+ * @param {{
+ *   repoSlug: string,
+ *   version?: string,
+ *   acknowledgedVersion?: string | null,
+ *   repoRoot?: string,
+ *   env?: Record<string, string | undefined>,
+ *   maxPages?: number,
+ *   runGh?: (args: string[]) => { status: number | null, stdout?: string, stderr?: string, error?: Error, signal?: string | null, missingGh?: boolean },
+ * }} options
+ */
+export function checkSecurityAlerts(options) {
+  const repoSlug = options?.repoSlug;
+  const targetVersion = typeof options?.version === 'string' ? options.version.trim() : '';
+  const repoRoot = options?.repoRoot || REPO_ROOT;
+  const env = options?.env ?? process.env;
+  const rawAck =
+    typeof options?.acknowledgedVersion === 'string'
+      ? options.acknowledgedVersion.trim()
+      : typeof env?.RELEASE_ACK_ALERTS_VERSION === 'string'
+        ? env.RELEASE_ACK_ALERTS_VERSION.trim()
+        : '';
+  const isVersionAcked = Boolean(targetVersion && rawAck === targetVersion);
+  const rawVerifiedAlerts =
+    typeof env?.RELEASE_VERIFIED_ALERTS_VERSION === 'string'
+      ? env.RELEASE_VERIFIED_ALERTS_VERSION.trim()
+      : '';
+  const hasCiAlertsSignoff = Boolean(targetVersion && rawVerifiedAlerts === targetVersion);
+  const isGithubActions = env?.GITHUB_ACTIONS === 'true';
+  const maxPages =
+    Number.isInteger(options?.maxPages) && options.maxPages > 0 ? options.maxPages : DEFAULT_MAX_ALERT_PAGES;
+  const securityBaseUrl = `https://github.com/${repoSlug}/security`;
+
+  const invokeGh = createGhInvoker({ repoRoot, env, runGh: options?.runGh });
+  const errors = [];
+  const warnings = [];
+
+  const codeScanningRes = fetchPaginatedSecurityAlerts({
+    invokeGh,
+    repoSlug,
+    endpointSuffix: 'code-scanning/alerts',
+    initialEndpoint: `repos/${repoSlug}/code-scanning/alerts?state=open&ref=refs/heads/main&per_page=100`,
+    sourceLabel: 'code-scanning',
+    maxPages,
+  });
+
+  if (codeScanningRes.missingGh) {
+    return {
+      ok: false,
+      codeScanning: { ok: false, total: 0, blocking: 0, low: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, pages: 0 },
+      dependabot: { ok: false, total: 0, blocking: 0, low: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 }, unverifiedInCi: false, pages: 0 },
+      secretScanning: { ok: false, total: 0, truncated: false, unverifiedInCi: false, pages: 0 },
+      acknowledged: false,
+      warnings: [],
+      errors: [`security alerts check failed: gh CLI not found on PATH (review manually at ${securityBaseUrl})`],
+    };
+  }
+
+  const dependabotRes = fetchPaginatedSecurityAlerts({
+    invokeGh,
+    repoSlug,
+    endpointSuffix: 'dependabot/alerts',
+    initialEndpoint: `repos/${repoSlug}/dependabot/alerts?state=open&per_page=100`,
+    sourceLabel: 'dependabot',
+    maxPages,
+  });
+
+  const secretScanningRes = fetchPaginatedSecurityAlerts({
+    invokeGh,
+    repoSlug,
+    endpointSuffix: 'secret-scanning/alerts',
+    initialEndpoint: `repos/${repoSlug}/secret-scanning/alerts?state=open&per_page=100`,
+    sourceLabel: 'secret-scanning',
+    maxPages,
+    stopWhenNonEmpty: true,
+  });
+
+  const csSummary = summarizeAlertSeverities(codeScanningRes.items, classifyCodeScanningSeverity);
+  const depSummary = summarizeAlertSeverities(dependabotRes.items, classifyDependabotSeverity);
+  const secretCount = secretScanningRes.items.length;
+  const secretTruncated = Boolean(secretScanningRes.truncated);
+  let dependabotUnverifiedInCi = false;
+  let secretUnverifiedInCi = false;
+
+  if (!codeScanningRes.ok) {
+    errors.push(`${codeScanningRes.error} (review manually at ${securityBaseUrl}/code-scanning)`);
+  }
+  if (!dependabotRes.ok) {
+    if (
+      dependabotRes.forbiddenByIntegration &&
+      isGithubActions &&
+      hasCiAlertsSignoff &&
+      dependabotRes.pages === 1 &&
+      depSummary.total === 0
+    ) {
+      // GitHub Actions' built-in GITHUB_TOKEN with `security-events: read` cannot read /dependabot/alerts (HTTP 403);
+      // allowed only when version-specific RELEASE_VERIFIED_ALERTS_VERSION attests local `--check-alerts` preflight ran.
+      dependabotUnverifiedInCi = true;
+      warnings.push(
+        `dependabot alerts API returned HTTP 403 under GitHub Actions GITHUB_TOKEN (covered by v${targetVersion} RELEASE_VERIFIED_ALERTS_VERSION sign-off via "npm run release:check -- --check-alerts"; ${securityBaseUrl}/dependabot)`
+      );
+    } else if (dependabotRes.forbiddenByIntegration && isGithubActions && dependabotRes.pages === 1 && depSummary.total === 0) {
+      errors.push(
+        `${dependabotRes.error} — run "npm run release:check -- --check-alerts" locally and set RELEASE_VERIFIED_ALERTS_VERSION=${targetVersion || '<version>'} (${securityBaseUrl}/dependabot)`
+      );
+    } else {
+      errors.push(`${dependabotRes.error} (review manually at ${securityBaseUrl}/dependabot)`);
+    }
+  }
+  if (secretCount > 0) {
+    const countLabel = secretTruncated ? `at least ${secretCount}` : String(secretCount);
+    errors.push(
+      `security alerts: ${countLabel} open Secret Scanning alert(s) found — hard failure (cannot be bypassed by RELEASE_ACK_ALERTS_VERSION; resolve at ${securityBaseUrl}/secret-scanning)`
+    );
+  }
+  if (!secretScanningRes.ok) {
+    if (
+      secretScanningRes.forbiddenByIntegration &&
+      isGithubActions &&
+      hasCiAlertsSignoff &&
+      secretScanningRes.pages === 1 &&
+      secretCount === 0
+    ) {
+      // GitHub Actions' built-in GITHUB_TOKEN cannot read /secret-scanning/alerts (always HTTP 403);
+      // allowed only when version-specific RELEASE_VERIFIED_ALERTS_VERSION attests local `--check-alerts` preflight ran.
+      secretUnverifiedInCi = true;
+      warnings.push(
+        `secret-scanning alerts API returned HTTP 403 under GitHub Actions GITHUB_TOKEN (covered by v${targetVersion} RELEASE_VERIFIED_ALERTS_VERSION sign-off via "npm run release:check -- --check-alerts"; ${securityBaseUrl}/secret-scanning)`
+      );
+    } else if (secretScanningRes.forbiddenByIntegration && isGithubActions && secretScanningRes.pages === 1 && secretCount === 0) {
+      errors.push(
+        `${secretScanningRes.error} — run "npm run release:check -- --check-alerts" locally and set RELEASE_VERIFIED_ALERTS_VERSION=${targetVersion || '<version>'} (${securityBaseUrl}/secret-scanning)`
+      );
+    } else {
+      errors.push(`${secretScanningRes.error} (review manually at ${securityBaseUrl}/secret-scanning)`);
+    }
+  }
+
+  let acknowledged = false;
+  const totalBlocking = csSummary.blocking + depSummary.blocking;
+  const totalLow = csSummary.low + depSummary.low;
+
+  if (totalBlocking > 0) {
+    const details = [];
+    if (csSummary.blocking > 0) {
+      details.push(`code-scanning: ${csSummary.blocking} blocking (${formatSeverityBreakdown(csSummary.bySeverity)})`);
+    }
+    if (depSummary.blocking > 0) {
+      details.push(`dependabot: ${depSummary.blocking} blocking (${formatSeverityBreakdown(depSummary.bySeverity)})`);
+    }
+    const detailStr = details.join('; ');
+    if (isVersionAcked) {
+      acknowledged = true;
+      warnings.push(
+        `${totalBlocking} open medium+ security alert(s) (${detailStr}) acknowledged for v${targetVersion} via RELEASE_ACK_ALERTS_VERSION (${securityBaseUrl})`
+      );
+    } else {
+      errors.push(
+        `security alerts: ${totalBlocking} open medium+ alert(s) (${detailStr}) block release — fix or acknowledge this exact version with RELEASE_ACK_ALERTS_VERSION=${targetVersion || '<version>'} or --allow-alerts-for-version ${targetVersion || '<version>'} (${securityBaseUrl})`
+      );
+    }
+  } else if (totalLow > 0) {
+    const lowDetails = [];
+    if (csSummary.low > 0) lowDetails.push(`${csSummary.low} code-scanning`);
+    if (depSummary.low > 0) lowDetails.push(`${depSummary.low} dependabot`);
+    warnings.push(
+      `${totalLow} open low-severity security alert(s) (${lowDetails.join(', ')}); non-blocking (${securityBaseUrl})`
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    codeScanning: { ok: codeScanningRes.ok, ...csSummary, pages: codeScanningRes.pages },
+    dependabot: { ok: dependabotRes.ok, ...depSummary, unverifiedInCi: dependabotUnverifiedInCi, pages: dependabotRes.pages },
+    secretScanning: { ok: secretScanningRes.ok, total: secretCount, truncated: secretTruncated, unverifiedInCi: secretUnverifiedInCi, pages: secretScanningRes.pages },
+    acknowledged,
+    warnings,
+    errors,
   };
 }
 
@@ -1973,9 +2457,11 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
  *   checkTrustIndex?: boolean,
  *   checkAdvisories?: boolean,
  *   allowAdvisoriesForVersion?: string | null,
+ *   checkAlerts?: boolean,
+ *   allowAlertsForVersion?: string | null,
  *   env?: Record<string, string | undefined>,
  *   packFiles?: string[],
- *   runGh?: (args: string[]) => { status: number | null, stdout?: string, stderr?: string, error?: Error },
+ *   runGh?: (args: string[]) => { status: number | null, stdout?: string, stderr?: string, error?: Error, signal?: string | null, missingGh?: boolean },
  * }} [options]
  */
 export function runReleaseChecks(options = {}) {
@@ -2094,6 +2580,28 @@ export function runReleaseChecks(options = {}) {
     }
   }
 
+  if (options.checkAlerts) {
+    const alertsRes = checkSecurityAlerts({
+      repoSlug,
+      version,
+      acknowledgedVersion: options.allowAlertsForVersion ?? undefined,
+      repoRoot,
+      env,
+      runGh: options.runGh,
+    });
+    warnings.push(...alertsRes.warnings);
+    errors.push(...alertsRes.errors);
+    const formatAlertCount = (entry) => {
+      if (entry.unverifiedInCi) return 'unverified-in-ci';
+      if (!entry.ok && entry.total === 0) return 'unknown';
+      if (entry.truncated || (!entry.ok && entry.total > 0)) return `>=${entry.total}`;
+      return String(entry.total);
+    };
+    const alertCounts = `code-scanning: ${formatAlertCount(alertsRes.codeScanning)}, dependabot: ${formatAlertCount(alertsRes.dependabot)}, secret-scanning: ${formatAlertCount(alertsRes.secretScanning)}`;
+    const alertStatus = !alertsRes.ok ? 'FAIL' : alertsRes.warnings.length > 0 ? 'WARN' : 'OK';
+    summary.push(`security-alerts: ${alertStatus} (${alertCounts})`);
+  }
+
   return {
     ok: errors.length === 0,
     version,
@@ -2112,6 +2620,8 @@ export function formatUsage() {
     'Options:',
     '  --check-advisories                       Query GitHub security advisories via gh api and fail on draft/triage advisories',
     '  --allow-advisories-for-version <X.Y.Z>   Acknowledge reviewed draft/triage advisories for this exact release version (or set HM_ACK_ADVISORIES_VERSION)',
+    '  --check-alerts                           Query GitHub Code Scanning (main), Dependabot, and Secret Scanning open alerts via gh api',
+    '  --allow-alerts-for-version <X.Y.Z>       Acknowledge reviewed medium+ Code Scanning/Dependabot alerts for this exact version (or set RELEASE_ACK_ALERTS_VERSION; never bypasses Secret Scanning)',
     '  -h, --help                               Show this help message',
   ].join('\n');
 }
@@ -2119,7 +2629,18 @@ export function formatUsage() {
 export function parseCliArgs(argv = process.argv.slice(2)) {
   let checkAdvisories = false;
   let allowAdvisoriesForVersion = null;
+  let checkAlerts = false;
+  let allowAlertsForVersion = null;
   let help = false;
+
+  const fail = (error) => ({
+    checkAdvisories: false,
+    allowAdvisoriesForVersion: null,
+    checkAlerts: false,
+    allowAlertsForVersion: null,
+    help: false,
+    error,
+  });
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -2130,12 +2651,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     if (arg === '--allow-advisories-for-version') {
       const next = argv[++i];
       if (!next || !isValidSemver(next)) {
-        return {
-          checkAdvisories: false,
-          allowAdvisoriesForVersion: null,
-          help: false,
-          error: 'Option "--allow-advisories-for-version" requires a valid semver version (e.g. 2.7.0).',
-        };
+        return fail('Option "--allow-advisories-for-version" requires a valid semver version (e.g. 2.7.0).');
       }
       allowAdvisoriesForVersion = next.trim();
       continue;
@@ -2143,38 +2659,46 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     if (arg.startsWith('--allow-advisories-for-version=')) {
       const val = arg.slice('--allow-advisories-for-version='.length).trim();
       if (!isValidSemver(val)) {
-        return {
-          checkAdvisories: false,
-          allowAdvisoriesForVersion: null,
-          help: false,
-          error: 'Option "--allow-advisories-for-version=" requires a valid semver version (e.g. 2.7.0).',
-        };
+        return fail('Option "--allow-advisories-for-version=" requires a valid semver version (e.g. 2.7.0).');
       }
       allowAdvisoriesForVersion = val;
+      continue;
+    }
+    if (arg === '--check-alerts') {
+      checkAlerts = true;
+      continue;
+    }
+    if (arg === '--allow-alerts-for-version') {
+      const next = argv[++i];
+      if (!next || !isValidSemver(next)) {
+        return fail('Option "--allow-alerts-for-version" requires a valid semver version (e.g. 2.12.0).');
+      }
+      allowAlertsForVersion = next.trim();
+      continue;
+    }
+    if (arg.startsWith('--allow-alerts-for-version=')) {
+      const val = arg.slice('--allow-alerts-for-version='.length).trim();
+      if (!isValidSemver(val)) {
+        return fail('Option "--allow-alerts-for-version=" requires a valid semver version (e.g. 2.12.0).');
+      }
+      allowAlertsForVersion = val;
       continue;
     }
     if (arg === '-h' || arg === '--help') {
       help = true;
       continue;
     }
-    return {
-      checkAdvisories: false,
-      allowAdvisoriesForVersion: null,
-      help: false,
-      error: `Unknown argument "${arg}". Run "node scripts/check-release.mjs --help" for usage.`,
-    };
+    return fail(`Unknown argument "${arg}". Run "node scripts/check-release.mjs --help" for usage.`);
   }
 
   if (!help && allowAdvisoriesForVersion && !checkAdvisories) {
-    return {
-      checkAdvisories: false,
-      allowAdvisoriesForVersion: null,
-      help: false,
-      error: 'Option "--allow-advisories-for-version" requires "--check-advisories".',
-    };
+    return fail('Option "--allow-advisories-for-version" requires "--check-advisories".');
+  }
+  if (!help && allowAlertsForVersion && !checkAlerts) {
+    return fail('Option "--allow-alerts-for-version" requires "--check-alerts".');
   }
 
-  return { checkAdvisories, allowAdvisoriesForVersion, help, error: null };
+  return { checkAdvisories, allowAdvisoriesForVersion, checkAlerts, allowAlertsForVersion, help, error: null };
 }
 
 function main() {
@@ -2191,6 +2715,8 @@ function main() {
   const res = runReleaseChecks({
     checkAdvisories: cli.checkAdvisories,
     allowAdvisoriesForVersion: cli.allowAdvisoriesForVersion,
+    checkAlerts: cli.checkAlerts,
+    allowAlertsForVersion: cli.allowAlertsForVersion,
   });
   for (const line of res.summary) {
     console.log(`[release:check] ${line}`);

@@ -3353,7 +3353,17 @@ async function main() {
     if (cli.json) {
       process.stdout.write(JSON.stringify({ ok: false, error: safeMsg }, null, 2) + '\n');
     } else {
-      console.error(`[smoke-remote] Fatal: ${safeMsg.replace(/[\r\n\x00-\x1f\x7f]/g, ' ')}`);
+      const sanitizedMsg = safeMsg.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ');
+      const onStderrErr = () => {};
+      process.stderr.once('error', onStderrErr);
+      try {
+        process.stderr.write(`[smoke-remote] Fatal: ${sanitizedMsg}\n`, (cbErr) => {
+          // Keep the listener attached on error so Node's subsequent `error` event does not override exit code.
+          if (!cbErr) process.stderr.off('error', onStderrErr);
+        });
+      } catch {
+        process.stderr.off('error', onStderrErr);
+      }
     }
     process.exitCode = Number.isInteger(err?.exitCode) && err.exitCode > 0 ? err.exitCode : 1;
   }

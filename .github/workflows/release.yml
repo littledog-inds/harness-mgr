@@ -159,6 +159,7 @@ jobs:
       id-token: write
       attestations: write
       issues: write
+      security-events: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -302,7 +303,11 @@ jobs:
         run: npm run typecheck
 
       - name: Run pre-release validation gate
-        run: npm run release:check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERIFIED_ALERTS_VERSION: ${{ vars.RELEASE_VERIFIED_ALERTS_VERSION }}
+          RELEASE_ACK_ALERTS_VERSION: ${{ vars.RELEASE_ACK_ALERTS_VERSION }}
+        run: npm run release:check -- --check-alerts
 
       - name: Run test suite with coverage
         run: npm run test:coverage
