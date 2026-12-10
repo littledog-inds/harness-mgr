@@ -18,7 +18,6 @@ import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
-  isOsManagedUtilitySource,
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
@@ -597,25 +596,28 @@ export function createActionMenuController({ state, services, core, actions }) {
             },
           });
         }
-        const osManaged = isOsManagedUtilitySource(item.source);
         const resolveInstaller =
           typeof services.resolveStandaloneInstallerCommand === 'function'
             ? services.resolveStandaloneInstallerCommand
             : resolveStandaloneInstallerCommand;
         const rawStandaloneInstall = resolveStandaloneUtilityInstallAction(item);
-        // Never offer a duplicate standalone install through an installer (cargo, brew, npm, go, uv)
-        // that is not on this machine when the OS package manager already owns the utility.
+        // Never offer an install through an installer (cargo, brew, npm, go, uv) that is not on this machine.
         const standaloneInstall =
-          osManaged && rawStandaloneInstall?.cmd && !resolveInstaller(rawStandaloneInstall.cmd)?.ok
-            ? null
-            : rawStandaloneInstall;
+          rawStandaloneInstall?.cmd && resolveInstaller(rawStandaloneInstall.cmd)?.ok ? rawStandaloneInstall : null;
         const standaloneMgrKey = standaloneInstall?.cmd ? getInstallManagerSourceKey(standaloneInstall.cmd) : '';
         const itemSourceKey = typeof item.source === 'string' ? item.source.trim().toLowerCase() : '';
         const matchesExistingManager = Boolean(standaloneMgrKey && itemSourceKey && standaloneMgrKey === itemSourceKey);
-        if (standaloneInstall?.cmd && !matchesExistingManager) {
-          const pathInfo = checkBundledPathPrecedence(item.activeDir || null, standaloneInstall, {
-            bundledByHarnessName: item.bundledByHarnessName || null,
-          });
+        const pathInfo =
+          standaloneInstall && !matchesExistingManager
+            ? checkBundledPathPrecedence(item.activeDir || null, standaloneInstall, {
+                bundledByHarnessName: item.bundledByHarnessName || null,
+              })
+            : null;
+        const isBundled = Boolean(
+          item.bundledByHarnessId || item.bundledByHarnessName || itemSourceKey.startsWith('bundled')
+        );
+        // A second copy of an already-standalone utility would only sit shadowed on PATH (#458).
+        if (pathInfo && (isBundled || pathInfo.overwritesActiveCopy)) {
           const replacesInPlace = Boolean(pathInfo.overwritesActiveCopy);
           actions.push({
             label: replacesInPlace ? 'Reinstall / replace existing copy' : 'Install standalone copy',
