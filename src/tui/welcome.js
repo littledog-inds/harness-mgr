@@ -451,7 +451,9 @@ function buildHistoryLines(wm, innerW, isAscii) {
     const mark = isNew ? `  ${theme.ok(`${isAscii ? '*' : icons.ok} new since your last version`)}` : '';
     lines.push(clipLine(` ${c.bold(theme.accent(`${name}${date}`))}${mark}`, innerW, isAscii));
     lines.push(...calloutLines(release.important, innerW, isAscii));
-    lines.push(...groupedLines(userFacing(release.items), innerW, isAscii));
+    const notes = groupedLines(userFacing(release.items), innerW, isAscii);
+    if (notes.length === 0 && !release.important) notes.push(clipLine(`  ${theme.muted('No user-facing changes.')}`, innerW, isAscii));
+    lines.push(...notes);
   }
   const built = { key, lines, offsets };
   historyCache.set(releases, built);
