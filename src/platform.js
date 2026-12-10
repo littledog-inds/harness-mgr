@@ -59,10 +59,16 @@ export function getConfigDir() {
 }
 
 /**
- * Cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
+ * Default cache directory: %LOCALAPPDATA%\harness-mgr on Windows, XDG_CACHE_HOME/harness-mgr on Linux/macOS.
  */
-export function getCacheDir() {
+export function getDefaultCacheDir() {
   return path.join(resolveAppCacheBase(), APP_DIR_NAME);
+}
+
+/** Effective cache directory: `HM_CACHE_DIR` when set, else the default. */
+export function getCacheDir() {
+  const override = process.env.HM_CACHE_DIR?.trim();
+  return override ? path.resolve(override) : getDefaultCacheDir();
 }
 
 /**
@@ -879,7 +885,8 @@ export function migrateLegacyAppDirs(opts = {}) {
     const legacyCfg = getLegacyConfigDir();
     const targetCfg = getConfigDir();
     const legacyCache = getLegacyCacheDir();
-    const targetCache = getCacheDir();
+    const targetCache = getDefaultCacheDir();
+    const hasExplicitCacheDir = Boolean(respectEnv && process.env.HM_CACHE_DIR?.trim());
 
     const pairMap = new Map();
     const addPair = (legacyDir, targetDir, files, dirs, scopeTag) => {
@@ -903,6 +910,9 @@ export function migrateLegacyAppDirs(opts = {}) {
       !hasExplicitConfigDir &&
       normalizeFsPath(legacyCfg) === normalizeFsPath(legacyCache) &&
       normalizeFsPath(targetCfg) === normalizeFsPath(targetCache);
+
+    // An explicit HM_CACHE_DIR means no cache migration, so there may be nothing to do.
+    if (pairMap.size === 0 && hasExplicitCacheDir) return summary;
 
     let allAlreadyChecked = true;
     const recordPairResult = (legacyDir, res) => {
@@ -934,7 +944,7 @@ export function migrateLegacyAppDirs(opts = {}) {
       legacyCacheExists = Boolean(lst && !lst.isSymbolicLink() && lst.isDirectory());
     } catch {}
 
-    if (legacyCacheExists) {
+    if (legacyCacheExists && !hasExplicitCacheDir) {
       const runCacheMigration = () => {
         if (fsOps === fs && readCacheWipeMarker(targetCache)) {
           return null;

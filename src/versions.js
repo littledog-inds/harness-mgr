@@ -350,7 +350,7 @@ function resolveCacheDirArg(cacheDirOrOpts) {
   ) {
     return path.resolve(cacheDirOrOpts.cacheDir.trim());
   }
-  if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {
+  if (!process.env.HM_CACHE_DIR?.trim() && process.env.HM_CONFIG_DIR?.trim()) {
     return path.resolve(process.env.HM_CONFIG_DIR.trim());
   }
   return getCacheDir();
