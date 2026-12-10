@@ -22,6 +22,7 @@ import {
   withCliActivity,
 } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { findPendingLegacyBackupDir } from './safety.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 
@@ -422,7 +423,9 @@ async function runBackupCommand(ctx) {
     }
 
     const projectCwd = resolveValidatedBackupCwd(flags, ctx.cliCwd);
+    const legacyStore = dryRun ? findPendingLegacyBackupDir() : null;
     const res = restoreBackupSnapshot(id, {
+      ...(legacyStore ? { backupDir: legacyStore } : {}),
       ...(hasTargetArg ? { targetPath } : {}),
       ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
       dryRun,

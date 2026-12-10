@@ -68,6 +68,7 @@ Runtime errors (exit `1`):
 | `GH_UNAVAILABLE` / `GH_INSTALL_FAILED` / `GH_SUBMIT_FAILED` | `hm bug-report --gh` could not use the GitHub CLI |
 | `DISTRO_NOT_FOUND` | `hm wsl --stop <distro>` named a distro that does not exist |
 | `PAGER_FAILED` | The configured pager failed |
+| `ROOT_ONLY_OPTION` | `-v`, `-V`, or `--version` was combined with a subcommand |
 
 Less common codes appear only in the commands that raise them; the `Code:` line always shows the exact value.
 
@@ -75,8 +76,8 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 
 | Flag | Description |
 |---|---|
-| `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`) |
-| `-v`, `-V`, `--version` | Print installed `hm` version |
+| `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`). Help wins over malformed or conflicting flags and exits `0` |
+| `-v`, `-V`, `--version` | Print installed `hm` version. Root only: with any subcommand except `version` it exits `2` (`ROOT_ONLY_OPTION`) |
 | `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `changelog`, `config`, `backup`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
 | `--plain` | Output stable, uncolored, untruncated tab-separated records, one per line, for `awk`, `cut`, and `grep` (`status`, `check`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`); `--plain` with `--json` exits `2` |
 | `-q`, `--quiet` | Suppress informational `stdout` and progress output; errors still go to `stderr`, and `--json`, `--plain`, and query output are unchanged |
@@ -117,7 +118,7 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 | Command | Aliases | Description |
 |---|---|---|
 | `hm doctor` / `hm doctor <id>` / `hm doctor --fix [kind] [--safe-only] [-n\|--dry-run] [-y\|--yes]` / `hm doctor --report` / `hm doctor --live [--allow-workspace-mcp]` / `hm doctor --project [--ci] [--cwd <dir>] [--format <text\|json\|github>] [--strict]` / `hm doctor --json` | | Run config, MCP, instruction, `.gitignore`, secret, arch, and duplicate checks tagged by fixability tier (`safe-auto`, `confirm-with-diff`, `manual-guided`); pass `--live` for opt-in MCP server JSON-RPC handshakes, context-token estimates, and read-only Tier-1 auth health probes (workspace-scoped MCP servers require `--allow-workspace-mcp`); `--project` runs a fast, read-only, repo-only audit (never scans `~`, WSL, or network) with `--ci` exit codes (`0`/`1`/`2`), `--cwd`, `--format github` annotations, and `--strict` warning failures; pass `<id>` alone to run that tool's native doctor; `--fix` runs Tier 1 safe-auto fixes (`auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `lsp-off-path`, `cache-bloat`, `repair`) and confirmed Tier 2 fixes (`mcp-windows`, `skill-duplicate`, `state-bloat`, `lsp-broken`, `toolchain`, `duplicate`, `hm-shadowed`) with redacted diff/reclaim previews and pre-mutation backups (`--safe-only` limits to Tier 1; `--dry-run`/`-n` previews without writing; `--yes`/`-y` confirms Tier 2 non-interactively); `--report` prints redacted Markdown; a repository's optional [`hm.json`](./configuration.md#project-manifest-hmjson) adds project requirement checks |
-| `hm repair [id\|--all] [--json]` | `fix` | Repair one broken tool environment (`hm repair hermes`), or run all eligible repairs with bare `hm repair` or `hm repair --all`, then verify |
+| `hm repair [id\|--all] [--dry-run\|-n] [--yes\|-y] [--json]` | `fix` (deprecated) | Repair one broken tool environment (`hm repair hermes`) or all eligible ones (`--all`), then verify. Bare `hm repair` asks for confirmation on a terminal (`-y` skips it) and exits 2 with `MISSING_ARG` under `--no-input`, `--ci`, or without a TTY |
 | `hm update [self\|hm] [--check\|--apply] [--force] [-y\|--yes] [--json]` | `upgrade`, `hm --update`, `hm -U` | Update `hm` itself: check GitHub Releases or npm and upgrade in place (`--check` and `--json` stay read-only unless `--apply` is passed) |
 | `hm update <id\|--all>` | `upgrade` | Update one CLI or all outdated CLIs using package-manager-first routing (Scoop, Homebrew, WinGet, npm, pnpm, Volta, Bun, or native self-updaters; `--all` skips `pinnedVersions` and `ignoredHarnesses`; explicit `hm update <id>` still updates the named tool) |
 | `hm dedupe [id] [-n\|--dry-run] [-y\|--yes] [--force]` | | Inspect duplicate installs of a CLI and remove extras safely (stops if the pre-removal backup fails unless you pass `--force`) |
@@ -134,6 +135,8 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 - Pass `-n` or `--dry-run` on preview-capable operations (`dedupe`, `clean`, `backup restore`, and `wsl --shutdown`/`--stop`) to preview changes without mutating anything. (`backup delete` and `backup prune` do not accept `--dry-run`/`-n`.)
 - In an interactive TTY, `hm` prompts `[y/N]` on `stderr` (default is No).
 - In non-interactive shells or under `--no-input` (and under `--json` on JSON-capable destructive commands `config`, `backup`, and `wsl`), `hm` fails fast with exit code `2` unless you pass `-y` or `--yes`. For unattended `dedupe` or `clean`, pass `--no-input --yes`.
+
+`--dry-run` previews and usage errors never migrate legacy `harness-manager` directories, and previews are not recorded in the activity log. `hm update <id> --all`, `hm repair <id> --all`, and `hm wsl --stop --shutdown` exit `2` (`CONFLICTING_OPTIONS`); extra operands exit `2` (`UNEXPECTED_ARG`).
 
 ## Ecosystem and package commands
 
