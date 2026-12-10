@@ -32,7 +32,8 @@ import { getEffectiveCatalog } from './catalog.js';
 import { getAppVersion } from './app-version.js';
 import { isDumbTerminal, DUMB_TERMINAL_FALLBACK_HINT } from './runtime-lifecycle.js';
 import {
-  SPINNER_FRAMES,
+  SPINNER_CYCLE,
+  getUiGlyphs,
   sanitizeText,
   setIconMode,
   setTheme,
@@ -1777,7 +1778,7 @@ export async function runTui(opts = {}) {
     const needsSpin = !reduced && (state.loading || state.busy || Boolean(state.modal?.running));
     if (needsSpin && !spinTimer) {
       spinTimer = setInterval(() => {
-        state.spinIdx = (state.spinIdx + 1) % SPINNER_FRAMES.length;
+        state.spinIdx = (state.spinIdx + 1) % SPINNER_CYCLE;
         render({ reuseDerived: true });
       }, 120);
     } else if (!needsSpin && spinTimer) {
@@ -3017,12 +3018,13 @@ export async function runTui(opts = {}) {
       savedHandoffTermios = capturePosixTermios({ isTTY: true, isProcessStdin: true });
     }
     stdout.write(buildTerminalRestoreSequence({ oscTitleEnabled, oscProgressEnabled }));
+    const { dash } = getUiGlyphs();
     stdout.write(
       `\n[hm] Launching ${safeAgentName} for troubleshooting...\n` +
         (copied
-          ? `[hm] Redacted diagnostic bundle copied to clipboard — review and press ${pasteAction} inside ${safeAgentName} to paste it.\n` +
+          ? `[hm] Redacted diagnostic bundle copied to clipboard ${dash} review and press ${pasteAction} inside ${safeAgentName} to paste it.\n` +
             `[hm] Exit ${safeAgentName} to return to hm.\n\n`
-          : `[hm] Clipboard unavailable — short prompt passed directly. Exit ${safeAgentName} to return to hm.\n\n`)
+          : `[hm] Clipboard unavailable ${dash} short prompt passed directly. Exit ${safeAgentName} to return to hm.\n\n`)
     );
 
     let spawnRes = null;

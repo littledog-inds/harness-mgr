@@ -18,6 +18,8 @@ import {
   statusBadge,
   icons,
   getIconMode,
+  getUiGlyphs,
+  asciiVerbatim,
 } from '../ansi.js';
 import {
   applyDiscoverCategoryLimit,
@@ -409,9 +411,9 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
 
   const tabMeta = TAB_BY_ID.get(tabId) || ALL_TABS[0];
   const filterBadge = state?.filtering
-    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter || ''))}${getUiGlyphs().cursor}`)}`
     : state?.filter
-      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter))}`)}`
       : '';
   const activeFilter = state?.tabFilter?.[tabId] || 'all';
   const discoverBreakdownOn = tabId === 'discover' && isDiscoverBreakdownEnabled(state);
@@ -1059,7 +1061,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
             : (s) => theme.text(s);
         const styledName = formatMatchedName(h.name, nameMax, nameBase);
         const nameCell = styledName + badgeStyled;
-        const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : '—';
+        const starText = h.stars ? `${icons.star} ${formatStars(h.stars)}` : getUiGlyphs().dash;
         const viaCol = viaW
           ? padRight(truncateVisible(theme.subtle(sanitizeText(h.via || 'web')), viaW - 1), viaW)
           : '';
@@ -1682,7 +1684,7 @@ export function buildFooter(state, width) {
 
   if (!topModal && state?.filtering) {
     return truncateVisible(
-      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + sanitizeText(state.filter || '') + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
+      ` ${theme.accent2('Filter:')} ${c.bold(theme.text('/' + asciiVerbatim(sanitizeText(state.filter || '')) + (isAscii ? '_' : '▌')))}   ${theme.keyCap('Enter')} ${theme.ok('apply')}  ${theme.keyCap('Esc')} ${theme.subtle('clear')}`,
       width
     );
   }

@@ -26,6 +26,7 @@ import {
   formatSmokeBugIssue,
   createSandboxFixture,
 } from './lib/smoke-remote-core.mjs';
+import { auditAsciiScreens } from './lib/ascii-tui-audit.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -811,6 +812,7 @@ export async function spawnOwnedHeadlessServer({
   cols,
   rows,
   full = false,
+  ascii = false,
   skipRefresh = false,
   env,
   cwd,
@@ -834,6 +836,9 @@ export async function spawnOwnedHeadlessServer({
   ];
   if (full) {
     args.push('--full');
+  }
+  if (ascii) {
+    args.push('--ascii', '--no-color');
   }
   if (skipRefresh) {
     args.push('--skip-refresh');
@@ -2885,6 +2890,69 @@ export async function runSmokeSuite(opts) {
         outDir
       );
       recordCheck(checks, 'visual-report', false, `skipped: ${why}`);
+    }
+
+    // 5c. Every screen of a second `--ascii --no-color` session must be pure ASCII (#510).
+    // Sandbox only: live hosts show user-owned names that may legitimately be non-ASCII.
+    if (mode === 'sandbox' && idleOk) {
+      checkCancelled();
+      let asciiServer = null;
+      let target = null;
+      try {
+        asciiServer = await spawnOwnedHeadlessServer({
+          cols: 140,
+          rows: 40,
+          ascii: true,
+          env: remoteEnv,
+          cwd: execCwd,
+          timeoutMs: 15_000,
+          signal: abortController.signal,
+        });
+        const session = asciiServer.session;
+        if (session.token) extraRedactTokens.push(session.token);
+        target = resolveRemoteTarget(
+          session.sessionFile
+            ? { sessionFile: session.sessionFile, sessionDir: path.dirname(session.sessionFile) }
+            : { url: session.httpUrl, token: session.token }
+        );
+        const call = (method, params) =>
+          callRemote(target, method, params, { timeoutMs: DEFAULT_CMD_TIMEOUT_MS, signal: abortController.signal });
+        await call('wait', { idle: true, timeoutMs: 15_000 });
+        const audit = await auditAsciiScreens({
+          call,
+          findViolation: findAsciiModeViolation,
+          settle: () => delaySettle(abortController.signal),
+        });
+        for (const failure of audit.failures) {
+          const label = `tui:${failure.label} --ascii --no-color`;
+          anomalies.push({
+            kind: 'non-ascii',
+            fingerprint: buildSmokeFingerprint({ kind: 'non-ascii', label }),
+            label,
+            severity: 'bug',
+            row: failure.row,
+            detail: failure.detail,
+            excerpt: redactSmokeText(failure.lineText || '', getRedactOpts()),
+          });
+        }
+        recordCheck(
+          checks,
+          'tui-ascii-screens',
+          audit.failures.length === 0,
+          audit.failures.length === 0
+            ? `${audit.screens} screens, 0 non-ASCII`
+            : audit.failures.map((f) => `${f.label}: ${f.detail}`).join('; ')
+        );
+      } catch (err) {
+        if (abortController.signal.aborted) throw makeAbortError(err);
+        recordCheck(checks, 'tui-ascii-screens', false, redactSmokeText(String(err?.message || err), getRedactOpts()));
+      } finally {
+        if (target) await callRemote(target, 'quit', {}, { timeoutMs: 5000 }).catch(() => {});
+        if (asciiServer && !(await asciiServer.waitForExit(2000))) {
+          asciiServer.forceKill();
+          await asciiServer.waitForExit(1000);
+        }
+      }
     }
 
     // 6. remote diagnostics & remote bug-report preview

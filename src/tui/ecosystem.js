@@ -7,7 +7,7 @@ import {
   c,
   theme,
   BOX,
-  SPINNER_FRAMES,
+  getSpinnerFrame,
   padRight,
   createTableRowFormatter,
   truncateVisible,
@@ -18,6 +18,8 @@ import {
   sanitizeText,
   icons,
   getIconMode,
+  asciiVerbatim,
+  getUiGlyphs,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { buildDetailPopupFooter } from './modals.js';
@@ -1189,9 +1191,9 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   const sel = getSelectedIndex(state, list.length, opts);
 
   const filterBadge = state?.filtering
-    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter || ''))}${getUiGlyphs().cursor}`)}`
     : state?.filter
-      ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
+      ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter))}`)}`
       : '';
   const pivotTitleTag = !skipFilterPills && pivotId !== 'all'
     ? ` ${theme.accent2(`[${formatHarnessShort(pivotId)}]`)}`
@@ -1207,7 +1209,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
     const sp = theme.accent(
       typeof opts.spinGlyph === 'string' && opts.spinGlyph.length > 0
         ? opts.spinGlyph
-        : SPINNER_FRAMES[(state.spinIdx || 0) % SPINNER_FRAMES.length]
+        : getSpinnerFrame(state.spinIdx)
     );
     content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Scanning ecosystem…'))}`);
     return renderBox({ title, rightTitle, width: w, height: h, content: content.slice(0, innerH), focused: true });
