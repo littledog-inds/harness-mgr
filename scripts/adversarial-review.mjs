@@ -1629,16 +1629,6 @@ function isValidRoundDirPath(roundDir) {
 }
 
 function readRegularFileBounded(filePath, maxBytes) {
-  let lst;
-  try {
-    lst = fs.lstatSync(filePath);
-  } catch (err) {
-    if (err?.code === 'ENOENT') return { status: 'missing', raw: '' };
-    return { status: 'unsafe', raw: '' };
-  }
-  if (!lst.isFile() || lst.isSymbolicLink() || lst.size > maxBytes) {
-    return { status: 'unsafe', raw: '' };
-  }
   const openFlags =
     fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0);
   let fd = null;
