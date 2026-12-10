@@ -484,11 +484,13 @@ export async function runTui(opts = {}) {
   };
   // Most callers announce success unconditionally, so a refusal replaces that notice once they return.
   const openExternalTarget = (...args) => {
+    const before = [state.notice?.text, state.statusMessage];
     const opened = openExternalTargetService(...args);
     if (opened === false) {
       queueMicrotask(() => {
-        // Callers that check the result have already said something more specific.
-        if (String(state.notice?.text || state.statusMessage || '').startsWith('Could not')) return;
+        // Callers that check the result have just said something more specific; an older message does not count.
+        const said = [state.notice?.text, state.statusMessage];
+        if (said.some((text, i) => text !== before[i] && String(text).startsWith('Could not'))) return;
         setNotice('warn', `Could not open ${args[0]}`);
         render();
       });
