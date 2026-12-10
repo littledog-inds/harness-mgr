@@ -37,7 +37,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20 and 22. Win
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request | Fails on moderate or higher advisories and on any runtime, peer, optional, or bundled dependency | `npm run lint` checks `package.json`; the advisory review runs only on GitHub |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`dependabot-auto-merge.yml`](../.github/workflows/dependabot-auto-merge.yml) | `pull_request_target` from Dependabot | Enables squash auto-merge for GitHub Actions updates | None |
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
@@ -88,11 +88,21 @@ Raising the floor to Node 22 is under evaluation in [#300](https://github.com/oo
 
 `release.yml` runs these jobs in order:
 
-1. **Advisory sign-off.** The repository variable `RELEASE_ACK_ADVISORIES_VERSION` must equal the tag's version. Run `npm run release:check -- --check-advisories` first, then `gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"`.
+1. **Advisory sign-off.** The repository variable `RELEASE_ACK_ADVISORIES_VERSION` must equal the tag's version. Run `npm run release:check -- --check-advisories --check-alerts` first, then `gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"`.
 2. **Windows launchers.** Builds `hm.exe` for x64 and arm64 and smoke-tests the x64 build.
-3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `release:check`, and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
+3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `npm run release:check -- --check-alerts` (with `security-events: read`), and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP and WinGet manifest check.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `ookla-ariel-ride/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
+
+### Release security-alerts gate
+
+`npm run release:check -- --check-alerts` queries three GitHub Security REST endpoints before a release can ship:
+
+- **Code Scanning** (`refs/heads/main`): `medium`, `high`, and `critical` open alerts fail the gate unless acknowledged for the exact release version.
+- **Dependabot**: `moderate` (`medium`), `high`, and `critical` open alerts fail the gate unless acknowledged for the exact release version.
+- **Secret Scanning**: any open alert (`> 0`) is a hard failure and cannot be bypassed.
+
+Low-only Code Scanning or Dependabot alerts emit a warning without blocking the release. To acknowledge reviewed `medium+` Code Scanning or Dependabot alerts for one specific release version, pass `--allow-alerts-for-version <version>` (or set `RELEASE_ACK_ALERTS_VERSION=<version>` in your local shell) during local preflight, and set the repository variable `RELEASE_ACK_ALERTS_VERSION` (`gh variable set RELEASE_ACK_ALERTS_VERSION --body "<version>"`) for CI; setting the repository variable does not populate your local shell, and the local CLI flag does not apply in CI, so use both when acknowledging the same alert locally and in CI. Because GitHub Actions' `GITHUB_TOKEN` with `security-events: read` can read Code Scanning alerts but receives HTTP 403 (`Resource not accessible by integration`) for Dependabot and Secret Scanning alerts, `release.yml` enforces Code Scanning alerts directly in CI and accepts the CI `GITHUB_TOKEN` 403 warning for Dependabot and Secret Scanning only when the separate version-specific repository variable `RELEASE_VERIFIED_ALERTS_VERSION` matches the release version (`gh variable set RELEASE_VERIFIED_ALERTS_VERSION --body "<version>"`) after running `npm run release:check -- --check-alerts` locally with `gh` authentication.
 
 npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` or the `NPM_TOKEN` secret is set.
 
