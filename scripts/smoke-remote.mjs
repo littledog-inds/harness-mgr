@@ -14,6 +14,7 @@ import {
   readSessionDescriptor,
 } from '../src/remote/protocol.js';
 import { resolveRemoteTarget, callRemote } from '../src/remote/client.js';
+import { ansiToHtml, renderAnsiToSvg } from '../src/remote/ansi-render.js';
 import { loadConfigReadOnly, getConfigPath, configFileExists } from '../src/config.js';
 import { getLegacyConfigDir, resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
 import { resolveSafeGhExecutable } from '../src/tui/bug-report.js';
@@ -199,6 +200,7 @@ export function formatSmokeHelp() {
     '  --token-env <VAR>       Env var name holding bearer token for --url (default: HM_REMOTE_TOKEN)',
     '  --out <dir>             Output directory for redacted capture-bundle.json and frames/*.txt',
     '  --viewports <list>      Comma-separated COLSxROWS list (default: 60x18,110x32,140x40)',
+    '  --visual-report         Also write frames/*.ansi + *.svg captures and a self-contained <out>/index.html',
     '  --file-bugs             Deduplicate and file/comment objective bug anomalies via gh CLI',
     '  --dry-run               With --file-bugs, compute dedupe plan with zero GitHub writes',
     '  --json                  Emit a single JSON summary payload to stdout',
@@ -246,6 +248,7 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
   let outDir = null;
   let viewports = [...DEFAULT_VIEWPORTS];
   let fileBugs = false;
+  let visualReport = false;
   let dryRun = false;
   let json = false;
   let help = false;
@@ -352,6 +355,10 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
       viewports = parsedVp.viewports;
       continue;
     }
+    if (arg === '--visual-report') {
+      visualReport = true;
+      continue;
+    }
     if (arg === '--file-bugs') {
       fileBugs = true;
       continue;
@@ -389,6 +396,7 @@ export function parseSmokeArgs(argv = process.argv.slice(2)) {
     tokenEnv,
     outDir,
     viewports,
+    visualReport,
     fileBugs,
     dryRun,
     json,
@@ -2737,6 +2745,54 @@ export async function runSmokeSuite(opts) {
           await sendKey('V');
         }
       }
+    }
+
+    // 5b. Live resize through the dedicated RPC, then an optional visual gallery (never resizes a --url target)
+    if (mode !== 'url' && idleOk) {
+      const probe = { cols: 96, rows: 28 };
+      const resized = await remoteRpc('resize', probe);
+      const after = await remoteJson(['screen']);
+      const lines = String(after.data?.text || '').split('\n');
+      const reflowed = Boolean(
+        resized.ok &&
+          resized.data?.ok === true &&
+          typeof resized.data.renderMs === 'number' &&
+          after.data?.cols === probe.cols &&
+          after.data?.rows === probe.rows &&
+          lines.length <= probe.rows + 1 &&
+          lines.every((line) => [...line.trimEnd()].length <= probe.cols)
+      );
+      recordCheck(checks, 'live-resize', reflowed, `${after.data?.cols || '?'}x${after.data?.rows || '?'} renderMs=${resized.data?.renderMs ?? '?'}`);
+    }
+
+    if (opts.visualReport && idleOk) {
+      const gallery = [];
+      const targets = mode === 'url' ? [null] : activeViewports;
+      for (const vp of targets) {
+        if (vp) await remoteRpc('resize', { cols: vp.cols, rows: vp.rows });
+        const st = await remoteJson(['state']);
+        const tabs = mode === 'url' ? [null] : st.data?.visibleTabs || [];
+        for (const tab of tabs) {
+          checkCancelled();
+          if (tab) await remoteRpc('action', { action: 'tab', value: tab.id });
+          const shot = await remoteRpc('screen', { ansi: true });
+          if (!shot.ok || typeof shot.data?.text !== 'string') continue;
+          const label = `visual-${tab?.id || shot.data.activeTab}-${shot.data.cols}x${shot.data.rows}`;
+          const ansi = redactSmokeText(shot.data.text, getRedactOpts());
+          const dims = { cols: shot.data.cols, rows: shot.data.rows };
+          const base = sanitizeFrameFileName(label).replace(/\.txt$/, '');
+          writeFilePrivate(path.join(framesDir, `${base}.ansi`), `${ansi}\n`, framesDir);
+          writeFilePrivate(path.join(framesDir, `${base}.svg`), renderAnsiToSvg(ansi, dims), framesDir);
+          gallery.push({ label, html: ansiToHtml(ansi) });
+        }
+      }
+      const sections = gallery.map((g) => `<h2>${ansiToHtml(g.label)}</h2>\n<pre>${g.html}</pre>`).join('\n');
+      writeFilePrivate(
+        path.join(outDir, 'index.html'),
+        `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">\n<title>hm visual report</title>\n<style>body{background:#0a0c10;color:#dee2ea;font-family:system-ui}pre{background:#11141c;padding:12px;overflow:auto;line-height:1.2;font-family:"JetBrainsMono Nerd Font","CascadiaMono Nerd Font","MesloLGS NF",ui-monospace,monospace}</style>\n<h1>hm remote visual report</h1>\n${sections}\n`,
+        outDir
+      );
+      recordCheck(checks, 'visual-report', gallery.length > 0, `${gallery.length} capture(s) in index.html`);
     }
 
     // 6. remote diagnostics & remote bug-report preview

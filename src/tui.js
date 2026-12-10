@@ -3951,7 +3951,9 @@ export async function runTui(opts = {}) {
           resize: (cols, rows) => {
             stdout.columns = cols;
             stdout.rows = rows;
-            onResize();
+            // Same path as a real SIGWINCH: the stream's `resize` listeners reflow and repaint.
+            if (typeof stdout.emit === 'function') stdout.emit('resize');
+            else onResize();
           },
           render,
           refreshAll,

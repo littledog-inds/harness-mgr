@@ -1,9 +1,14 @@
 // `hm remote` CLI subcommand — control local, headless, or LAN hm TUI instances (#335)
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { asciiVerbatim, c, cErr, stripAnsi } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
 import { writeFileAtomic } from '../fs-safe.js';
-import { listLocalSessions, parseListenSpec } from '../remote/protocol.js';
+import { listLocalSessions, parseListenSpec, parseViewportSize } from '../remote/protocol.js';
+import { renderAnsiToSvg, renderAnsiToPng } from '../remote/ansi-render.js';
+import { analyzeScreenGeometry } from '../remote/geometry.js';
+import { parseTape, replayTape, MAX_TAPE_BYTES } from '../remote/recorder.js';
 import { resolveRemoteTarget, callRemote, watchRemoteEvents } from '../remote/client.js';
 import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
@@ -17,6 +22,10 @@ export const REMOTE_SUBCOMMANDS = Object.freeze([
   'info',
   'ping',
   'screen',
+  'screenshot',
+  'resize',
+  'record',
+  'replay',
   'state',
   'diagnostics',
   'bug-report',
@@ -78,6 +87,60 @@ function resolveRequestTimeoutMs(ctx, defaultMs = 10_000) {
     if (parsed.ok) return parsed.ms;
   }
   return defaultMs;
+}
+
+function usageError(message, code = 'INVALID_ARG') {
+  return new CliError(message, { exitCode: 2, code, hint: "Run 'hm remote --help' for details." });
+}
+
+function readTapeFile(rawPath) {
+  const resolved = path.resolve(rawPath);
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size > MAX_TAPE_BYTES) throw new Error('not a regular file within the size limit');
+    return parseTape(fs.readFileSync(resolved, 'utf8'));
+  } catch (err) {
+    throw usageError(`Cannot read tape "${cleanSingleLine(rawPath)}": ${cleanSingleLine(err?.message || 'unreadable')}`, 'INVALID_TAPE');
+  }
+}
+
+/** Validate arguments for the visual-QA subcommands before any session is contacted. */
+function prepareVisualArgs(sub, rest, ctx) {
+  const maxArgs = { resize: 2, screenshot: 0, record: 0, replay: 1 }[sub];
+  if (maxArgs === undefined) return {};
+  if (rest.length > maxArgs) {
+    throw usageError(`Unexpected argument "${cleanSingleLine(rest[maxArgs])}" for \`hm remote ${sub}\`.`);
+  }
+  if (sub === 'resize') {
+    const size = parseViewportSize(rest[0], rest[1]);
+    if (!size.ok) throw usageError(`\`hm remote resize <cols> <rows>\`: ${size.error}`);
+    return { size };
+  }
+  if (sub === 'replay') {
+    if (!rest[0]) throw usageError('`hm remote replay` requires a tape file (e.g. `hm remote replay tape.json`).', 'MISSING_ARG');
+    return { tape: readTapeFile(rest[0]) };
+  }
+  if (!ctx.cliOutPath) throw usageError(`\`hm remote ${sub}\` requires \`--out <file>\`.`, 'MISSING_ARG');
+  const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
+  const ext = path.extname(outPath).toLowerCase();
+  if (sub === 'screenshot' && ext !== '.svg' && ext !== '.png') {
+    throw usageError('`hm remote screenshot --out` must end in `.svg` or `.png`.', 'INVALID_OPTION');
+  }
+  return { outPath, ext };
+}
+
+function formatGeometrySummary(g) {
+  const torn = g.boxes.filter((b) => !b.closed);
+  const lines = [
+    `Geometry ${g.cols}x${g.rows}: ${g.ok ? 'ok' : 'PROBLEMS'}`,
+    `  Lines: ${g.lineCount} (widest ${g.maxLineWidth}) · Boxes: ${g.boxes.length} · Truncations: ${g.truncations.length}`,
+  ];
+  for (const b of torn) lines.push(`  Torn box at col ${b.x}, row ${b.y}: ${b.tornEdges.join(', ')}`);
+  for (const o of g.overflowLines) lines.push(`  Overflow on row ${o.row}: width ${o.width}`);
+  if (g.rawEscLeaks.length) lines.push(`  Raw escape leaks: ${g.rawEscLeaks.length}`);
+  if (g.jsArtifacts.length) lines.push(`  JS artifacts: ${g.jsArtifacts.map((a) => `${a.match} (row ${a.row})`).join(', ')}`);
+  if (g.unredactedHomePaths.length) lines.push(`  Unredacted home paths on row(s): ${g.unredactedHomePaths.map((p) => p.row).join(', ')}`);
+  return lines.join('\n');
 }
 
 /**
@@ -250,6 +313,7 @@ export async function cmdRemote(ctx) {
     });
   }
 
+  const visual = prepareVisualArgs(sub, rest, ctx);
   const target = resolveTargetOrThrow(ctx);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
 
@@ -289,6 +353,63 @@ export async function cmdRemote(ctx) {
       console.log(`  Terminal:         ${res.cols}x${res.rows}`);
       console.log(`  Active View:      tab=${res.activeTab}, modal=${res.activeModal || 'none'}`);
       if (res.lanUrls?.length) console.log(`  LAN URL(s):       ${res.lanUrls.join(', ')}`);
+      return;
+    }
+
+    const call = (method, params = {}) => callRemote(target, method, params, { timeoutMs: reqTimeoutMs, signal });
+
+    if (sub === 'resize') {
+      const res = await call('resize', { cols: visual.size.cols, rows: visual.size.rows });
+      if (jsonMode) console.log(JSON.stringify(res, null, 2));
+      else console.log(`Resized remote TUI to ${res.cols}x${res.rows} (rendered in ${res.renderMs}ms)`);
+      return;
+    }
+
+    if (sub === 'screenshot') {
+      const screen = await call('screen', { ansi: true });
+      const dims = { cols: screen.cols, rows: screen.rows };
+      if (visual.ext === '.png') {
+        try {
+          await renderAnsiToPng(screen.text || '', visual.outPath, { ...dims, signal });
+        } catch (err) {
+          throw new CliError(err.message, { exitCode: 1, code: err.code || 'REMOTE_ERROR', hint: err.hint });
+        }
+      } else {
+        writeFileAtomic(visual.outPath, renderAnsiToSvg(screen.text || '', dims), { mode: 0o600, tmpPrefix: '.hm-remote-shot' });
+      }
+      if (jsonMode) console.log(JSON.stringify({ ok: true, path: visual.outPath, ...dims }, null, 2));
+      else console.log(c.green(`Saved screenshot to ${asciiVerbatim(visual.outPath)}`));
+      return;
+    }
+
+    if (sub === 'record') {
+      const tape = await call('record');
+      writeFileAtomic(visual.outPath, `${JSON.stringify(tape, null, 2)}\n`, { mode: 0o600, tmpPrefix: '.hm-remote-tape' });
+      const count = tape.events?.length || 0;
+      if (jsonMode) console.log(JSON.stringify({ ok: true, path: visual.outPath, events: count }, null, 2));
+      else console.log(c.green(`Saved ${count} recorded event(s) to ${asciiVerbatim(visual.outPath)}`));
+      return;
+    }
+
+    if (sub === 'replay') {
+      const res = await replayTape(visual.tape, { call });
+      if (jsonMode) {
+        console.log(JSON.stringify(res, null, 2));
+      } else {
+        for (const s of res.steps) {
+          const detail = s.differences.length ? ` (${s.differences.join(', ')})` : '';
+          console.log(`  #${s.seq ?? '?'} ${s.type}: ${s.status}${cleanSingleLine(detail)}`);
+        }
+        console.log(`Replay: ${res.matched} matched, ${res.diverged} diverged, ${res.skipped} skipped`);
+      }
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (sub === 'screen' && flags.has('--geometry')) {
+      const screen = await call('screen');
+      const report = analyzeScreenGeometry(screen.text || '', screen);
+      console.log(jsonMode ? JSON.stringify(report, null, 2) : formatGeometrySummary(report));
       return;
     }
 

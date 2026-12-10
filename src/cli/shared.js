@@ -238,6 +238,8 @@ export const FLAG_DESCRIPTIONS = {
   '--ca': 'Custom CA or self-signed certificate PEM file to trust for HTTPS remote endpoints (<path>)',
   '--ansi': 'Preserve ANSI escape codes in `hm remote screen` output',
   '--hitmap': 'Include TUI mouse hit-map bounds in `hm remote screen --json` output',
+  '--geometry': 'Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks',
+  '--out': 'Output file for `hm remote screenshot` (.svg or .png) and `hm remote record` (<path>)',
   '--cols': 'Virtual terminal width in columns for `hm remote spawn` (60..500)',
   '--rows': 'Virtual terminal height in rows for `hm remote spawn` (18..200)',
   '--http': 'Enable loopback HTTP(S) remote control for `hm remote spawn`',
@@ -656,15 +658,15 @@ export const COMMAND_SPECS = [
     aliases: ['ctl'],
     group: 'Config & Tools',
     summary: 'Inspect or drive a local, headless, or LAN remote-controlled hm TUI instance (opt-in debugging)',
-    usage: 'hm remote <sessions|spawn|info|screen|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
+    usage: 'hm remote <sessions|spawn|info|screen|screenshot|resize|record|replay|state|diagnostics|bug-report|key|keys|type|paste|mouse|action|wait|watch|quit> [args...]',
     allowedFlags: [
       '--url', '--token-file', '--pid', '--session', '--ca',
-      '--ansi', '--hitmap', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
+      '--ansi', '--hitmap', '--geometry', '--out', '--save', '--open', '--gh', '--yes', '-y', '--title', '--description',
       '--cols', '--rows', '--http', '--lan', '--readonly', '--allow-insecure-lan', '--foreground', '--skip-refresh',
       '--remote-http', '--remote-lan', '--remote-listen', '--remote-readonly', '--remote-allow-insecure-lan', '--remote-tls-cert', '--remote-tls-key',
       '--idle', '--tab', '--modal', '--text', '--json',
     ],
-    subactions: ['sessions', 'spawn', 'info', 'screen', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
+    subactions: ['sessions', 'spawn', 'info', 'screen', 'screenshot', 'resize', 'record', 'replay', 'state', 'diagnostics', 'bug-report', 'key', 'keys', 'type', 'paste', 'mouse', 'action', 'wait', 'watch', 'quit'],
     examples: [
       'hm remote sessions',
       'hm remote spawn --lan',
@@ -672,6 +674,11 @@ export const COMMAND_SPECS = [
       'hm remote screen',
       'hm remote key down',
       'hm remote action tab doctor',
+      'hm remote resize 100 30',
+      'hm remote screen --geometry',
+      'hm remote screenshot --out screen.svg',
+      'hm remote record --out tape.json',
+      'hm remote replay tape.json',
       'hm remote --url http://192.168.1.50:45821 diagnostics --json',
       'hm remote --url http://192.168.1.50:45821 bug-report --open',
     ],
@@ -794,6 +801,7 @@ export function parseCliArgs(argv) {
   let cliSessionFile = null;
   let sessionEqualsForm = false;
   let cliCols = null;
+  let cliOutPath = null;
   let cliRows = null;
   let cliWaitTab = null;
   let cliWaitModal = null;
@@ -1089,6 +1097,7 @@ export function parseCliArgs(argv) {
       a === '--session' ||
       a === '--cols' ||
       a === '--rows' ||
+      a === '--out' ||
       a === '--tab' ||
       a === '--modal' ||
       a === '--text' ||
@@ -1116,6 +1125,7 @@ export function parseCliArgs(argv) {
       else if (a === '--session') cliSessionFile = val;
       else if (a === '--cols') cliCols = val;
       else if (a === '--rows') cliRows = val;
+      else if (a === '--out') cliOutPath = val;
       else if (a === '--tab') cliWaitTab = val;
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
@@ -1126,7 +1136,7 @@ export function parseCliArgs(argv) {
         } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|out|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1149,6 +1159,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--session') cliSessionFile = val;
       else if (keyName === '--cols') cliCols = val;
       else if (keyName === '--rows') cliRows = val;
+      else if (keyName === '--out') cliOutPath = val;
       else if (keyName === '--tab') cliWaitTab = val;
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
@@ -1219,6 +1230,7 @@ export function parseCliArgs(argv) {
     cliPid,
     cliSessionFile,
     cliCols,
+    cliOutPath,
     cliRows,
     cliWaitTab,
     cliWaitModal,
@@ -1426,6 +1438,7 @@ export function createCliContext(
     cliCaFile: /** @type {any} */ (parsed).cliCaFile ?? null,
     cliPid: /** @type {any} */ (parsed).cliPid ?? null,
     cliSessionFile: /** @type {any} */ (parsed).cliSessionFile ?? null,
+    cliOutPath: /** @type {any} */ (parsed).cliOutPath ?? null,
     cliCols: /** @type {any} */ (parsed).cliCols ?? null,
     cliRows: /** @type {any} */ (parsed).cliRows ?? null,
     cliWaitTab: /** @type {any} */ (parsed).cliWaitTab ?? null,
