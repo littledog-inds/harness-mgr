@@ -41,6 +41,7 @@
     "man:generate": "node ./scripts/generate-man.mjs",
     "man:check": "node ./scripts/generate-man.mjs --check",
     "trust:generate": "node ./scripts/generate-trust-index.mjs",
+    "ux:gallery": "node ./scripts/ux-gallery.mjs",
     "trust:check": "node ./scripts/generate-trust-index.mjs --check",
     "release:check": "node ./scripts/check-release.mjs",
     "test": "node --test",

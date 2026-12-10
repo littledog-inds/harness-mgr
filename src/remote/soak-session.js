@@ -82,9 +82,11 @@ export function watchSoakParent(ctl, { env = process.env, intervalMs = 500, onEx
  * writes the user's setup.
  *
  * @feature remote-control
- * @boundary Spawns a headless hm session with a temporary home/config/cache; the soak run sends it navigation keys and resizes only.
+ * @boundary Spawns a headless hm session with a temporary home/config/cache; the soak run and the UX gallery sweep send it navigation, modal, and resize requests only.
+ *
+ * `prepare(root)` may seed fixtures under the temporary root and return `{ cwd, env }` for the child.
  */
-export async function startIsolatedSession({ cols, rows, signal }) {
+export async function startIsolatedSession({ cols, rows, signal, prepare, env = {}, skipInitialRefresh = true, ...tuiOverrides }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), ROOT_PREFIX));
   const dir = (name) => path.join(root, name);
   const removeRoot = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
@@ -101,17 +103,22 @@ export async function startIsolatedSession({ cols, rows, signal }) {
   try {
     fs.writeFileSync(path.join(root, OWNER_FILE), owner, { mode: 0o600 });
     for (const name of ['home', 'config', 'cache']) fs.mkdirSync(dir(name), { mode: 0o700 });
+    const prepared = prepare ? prepare(root) : {};
     const desc = await spawnHeadlessRemoteProcess({
+      ...tuiOverrides,
       cols,
       rows,
+      cwd: prepared.cwd,
       cacheDir: dir('cache'),
-      skipInitialRefresh: true,
+      skipInitialRefresh,
       timeoutMs: FIRST_FRAME_TIMEOUT_MS,
       signal,
       onChild: (spawned) => {
         child = spawned;
       },
       env: {
+        // Caller extras come first so they can never override the isolation below.
+        ...env,
         HM_SOAK_PARENT_PID: String(process.pid),
         HM_SOAK_OWNER: owner,
         HOME: dir('home'),
@@ -129,6 +136,7 @@ export async function startIsolatedSession({ cols, rows, signal }) {
         // The caller's token or first-run dialog must not reach the isolated session.
         HM_REMOTE_TOKEN: '',
         HM_NO_WELCOME: '1',
+        ...prepared.env,
       },
     });
     if (process.platform !== 'win32') socketPath = desc.ipcEndpoint || null;

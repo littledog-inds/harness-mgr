@@ -1475,6 +1475,7 @@ export async function runTui(opts = {}) {
   function rebuildDiscoverCatalog() {
     state.discoverCatalog = buildDiscoverCatalog(state, {
       registry: state.latestRemoteRegistry || undefined,
+      ...rawServices.discoverOptions,
     });
   }
 
