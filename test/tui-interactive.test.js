@@ -112,7 +112,11 @@ async function sendEsc(stdin, checkClosed = null) {
   if (typeof checkClosed === 'function') {
     await waitFor(checkClosed, 1500);
   } else {
-    await flush(80);
+    // A bare Esc crosses two chained timers (input demuxer 30ms, then readline escapeCodeTimeout).
+    // Two sequential waits stay ordered behind both on a stalled event loop; one long wait does not,
+    // and the next key then merges into Meta+<key>.
+    await flush(50);
+    await flush(50);
   }
 }
 
