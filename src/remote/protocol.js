@@ -102,7 +102,7 @@ export function createSessionToken() {
   return crypto.randomBytes(32).toString('base64url');
 }
 
-export function hashTokenDigest(token) {
+function hashTokenDigest(token) {
   return crypto.createHash('sha256').update(String(token ?? ''), 'utf8').digest();
 }
 
@@ -259,7 +259,7 @@ export function listLocalSessions(opts = {}) {
   return sessions;
 }
 
-export function isLoopbackHost(host) {
+function isLoopbackHost(host) {
   const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   return h === '127.0.0.1' || h === 'localhost' || h === '::1';
 }
@@ -422,7 +422,7 @@ export const READONLY_ALLOWED_METHODS = Object.freeze(
   new Set(['ping', 'info', 'screen', 'state', 'diagnostics', 'wait', 'record'])
 );
 
-export const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
+const REMOTE_RESIZE_LIMITS = Object.freeze({ minCols: 40, maxCols: 300, minRows: 12, maxRows: 120 });
 
 /** Strict integer viewport validation shared by `hm remote resize` and the resize RPC. */
 export function parseViewportSize(cols, rows) {

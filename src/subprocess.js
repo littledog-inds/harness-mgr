@@ -6,8 +6,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveWindowsTaskkillExe } from './win-system-exe.js';
 
-export const DEFAULT_CAPTURE_TIMEOUT_MS = 4500;
-export const DEFAULT_MAX_CAPTURE_BYTES = 65536;
+const DEFAULT_CAPTURE_TIMEOUT_MS = 4500;
+const DEFAULT_MAX_CAPTURE_BYTES = 65536;
 
 /**
  * Normalize a child process exit `(code, signal)` tuple into a deterministic outcome.

@@ -1,6 +1,6 @@
 // Animated SVG replay of a recorded flight-recorder tape (#446)
 
-import { visibleLength } from '../ansi.js';
+import { visibleLength } from '../text.js';
 import { renderAnsiToSvg } from './ansi-render.js';
 
 const MIN_FRAME_MS = 400;

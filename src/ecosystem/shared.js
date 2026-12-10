@@ -28,7 +28,7 @@ export function redactHookDisplayText(text) {
   return redactSensitiveOutput(text);
 }
 
-export function isExtendedLocalDrivePath(p) {
+function isExtendedLocalDrivePath(p) {
   return IS_WIN && typeof p === 'string' && /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(p);
 }
 
@@ -52,7 +52,7 @@ export function isRemoteOrWslUncPath(p) {
   return /^[\\/]{2}/.test(trimmedStart) || isWslUncPath(trimmedStart);
 }
 
-export function isStructuredConfigPath(filePath) {
+function isStructuredConfigPath(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) return false;
   return /\.(?:json|jsonc|toml|ya?ml)$/i.test(path.basename(filePath));
 }
@@ -1271,7 +1271,7 @@ export function classifySkillLocations(sk) {
   };
 }
 
-export function formatSkillSymlinkEntry(rec, { compactScope = false } = {}) {
+function formatSkillSymlinkEntry(rec, { compactScope = false } = {}) {
   const rawScope = typeof rec?.scope === 'string' && rec.scope.trim() ? rec.scope.trim() : rec?.path || 'symlink';
   const scopeLabel = compactScope
     ? (rawScope.indexOf('(') > 0 ? rawScope.slice(0, rawScope.indexOf('(')).trim() : rawScope)

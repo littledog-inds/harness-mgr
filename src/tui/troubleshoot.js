@@ -29,7 +29,7 @@ export {
   resolveSafeExternalCommand,
 } from '../safe-env.js';
 
-export const TROUBLESHOOT_AGENT_DEFS = Object.freeze([
+const TROUBLESHOOT_AGENT_DEFS = Object.freeze([
   { id: 'claude', defaultName: 'Claude Code', defaultCmd: 'claude', promptMode: 'positional' },
   { id: 'codex', defaultName: 'OpenAI Codex CLI', defaultCmd: 'codex', promptMode: 'positional' },
   { id: 'opencode', defaultName: 'OpenCode', defaultCmd: 'opencode', promptMode: 'interactive' },

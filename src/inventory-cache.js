@@ -23,7 +23,7 @@ export const INVENTORY_STREAM_BUCKETS = Object.freeze([
   'wsl',
 ]);
 /** Buckets that are persisted. `processes` is live-only; `versions` and `wsl` keep their own caches. */
-export const INVENTORY_CACHE_BUCKETS = Object.freeze(['harnesses', 'desktopApps', 'utilities', 'ecosystem']);
+const INVENTORY_CACHE_BUCKETS = Object.freeze(['harnesses', 'desktopApps', 'utilities', 'ecosystem']);
 /** Buckets whose content depends on `PATH`; a PATH-hash mismatch drops them on load. */
 const PATH_DEPENDENT_BUCKETS = new Set(['harnesses', 'utilities']);
 

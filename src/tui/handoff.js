@@ -1239,7 +1239,7 @@ export function readPosixProcessTable(opts = {}) {
   return { procs, childrenByParent };
 }
 
-export function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
+function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
   const out = new Map();
   if (!Number.isInteger(rootPid) || rootPid <= 0) return out;
   try {
@@ -1261,7 +1261,7 @@ export function collectPosixDescendantsWithIdentity(rootPid, opts = {}) {
   return out;
 }
 
-export function reapVerifiedPosixProcs(targetProcs, opts = {}) {
+function reapVerifiedPosixProcs(targetProcs, opts = {}) {
   const platform = opts.platform || process.platform;
   if (platform === 'win32') return;
   const killFn = opts.killFn || ((pid, sig) => process.kill(pid, sig));

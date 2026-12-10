@@ -23,17 +23,16 @@ import {
 } from './safe-env.js';
 
 export const GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
-export const GITHUB_HOST = 'github.com';
-export const GITHUB_REPO_QUALIFIED = `${GITHUB_HOST}/${GITHUB_REPO}`;
+const GITHUB_HOST = 'github.com';
+const GITHUB_REPO_QUALIFIED = `${GITHUB_HOST}/${GITHUB_REPO}`;
 export const GITHUB_ISSUES_NEW_URL = `https://${GITHUB_HOST}/${GITHUB_REPO}/issues/new`;
 export const MAX_GITHUB_ISSUE_URL_CHARS = 6000;
 export const MAX_GITHUB_BODY_CHARS = 60000;
-export const URL_TRUNCATION_NOTE_COPIED =
+const URL_TRUNCATION_NOTE_COPIED =
   '\n\n---\n_Note: Report was truncated to fit URL length limits. Full redacted report copied to clipboard — paste here._';
-export const URL_TRUNCATION_NOTE_MANUAL =
+const URL_TRUNCATION_NOTE_MANUAL =
   '\n\n---\n_Note: Report was truncated to fit URL length limits. Copy the full redacted report from Harness Manager ([C]) and paste it here._';
-export const URL_TRUNCATION_NOTE = URL_TRUNCATION_NOTE_MANUAL;
-export const BODY_TRUNCATION_NOTE =
+const BODY_TRUNCATION_NOTE =
   '\n\n---\n_Note: Output was truncated to fit GitHub issue body size limits (65,536 chars max)._';
 
 const MAX_TITLE_CHARS = 180;

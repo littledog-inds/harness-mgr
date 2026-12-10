@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { isPidAlive } from './fs-safe.js';
 
 export const IS_WIN = process.platform === 'win32';
-export const IS_LINUX = process.platform === 'linux';
+const IS_LINUX = process.platform === 'linux';
 export const IS_MAC = process.platform === 'darwin';
 
 function detectWslEnv() {
@@ -27,15 +27,15 @@ export const WSL_DISTRO = IS_WSL ? (process.env.WSL_DISTRO_NAME || 'WSL') : null
 export const APP_DIR_NAME = 'harness-mgr';
 export const LEGACY_APP_DIR_NAME = 'harness-manager';
 
-export const OWNED_CONFIG_FILES = Object.freeze(['config.json']);
-export const OWNED_CONFIG_DIRS = Object.freeze(['themes', 'backups']);
-export const OWNED_CACHE_FILES = Object.freeze([
+const OWNED_CONFIG_FILES = Object.freeze(['config.json']);
+const OWNED_CONFIG_DIRS = Object.freeze(['themes', 'backups']);
+const OWNED_CACHE_FILES = Object.freeze([
   'version-cache.json',
   'self-update-cache.json',
   'wsl-cache.json',
   'registry-cache.json',
 ]);
-export const OWNED_CACHE_DIRS = Object.freeze(['registry-cache']);
+const OWNED_CACHE_DIRS = Object.freeze(['registry-cache']);
 
 function resolveAppConfigBase() {
   if (IS_WIN) {

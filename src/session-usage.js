@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-export const USAGE_SCHEMA_VERSION = 1;
+const USAGE_SCHEMA_VERSION = 1;
 export const DEFAULT_USAGE_DAYS = 7;
 export const MAX_USAGE_DAYS = 90;
 export const USAGE_WEEKS = 4;

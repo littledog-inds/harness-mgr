@@ -79,7 +79,7 @@ export const TAB_SORTS = {
   ecosystem: ECOSYSTEM_SORTS,
 };
 
-export const CANONICAL_TAB_INDEX = new Map(ALL_TABS.map((t, i) => [t.id, i]));
+const CANONICAL_TAB_INDEX = new Map(ALL_TABS.map((t, i) => [t.id, i]));
 export const TAB_BY_ID = new Map(ALL_TABS.map((t) => [t.id, t]));
 
 /**
@@ -954,7 +954,7 @@ export function oldestLatestCheckedAt(harnesses, fallback = Date.now()) {
 }
 
 /** Compact age label: `now`, `12s ago`, `6m ago`, `2h ago`, `3d ago`. */
-export function formatFreshnessAge(at, now = Date.now()) {
+function formatFreshnessAge(at, now = Date.now()) {
   const ts = Number(at);
   if (!Number.isFinite(ts) || ts <= 0) return null;
   const sec = Math.max(0, Math.floor((now - ts) / 1000));

@@ -77,7 +77,7 @@ export function buildRexLaunchArgs(params) {
  * @param {unknown} raw
  * @returns {string | null}
  */
-export function normalizeRexBlockId(raw) {
+function normalizeRexBlockId(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     return validatePaneId(raw.trim());
@@ -91,7 +91,7 @@ export function normalizeRexBlockId(raw) {
  *
  * @param {string} stdout
  */
-export function parseRexPanesOutput(stdout) {
+function parseRexPanesOutput(stdout) {
   const parsed = safeJsonParse(stdout);
   if (!parsed) return [];
   const rawItems = Array.isArray(parsed)
@@ -171,7 +171,7 @@ export function parseRexPanesOutput(stdout) {
  * @param {any} parsed
  * @returns {string | null}
  */
-export function extractRexCreatedBlockId(parsed) {
+function extractRexCreatedBlockId(parsed) {
   if (!parsed || typeof parsed !== 'object') return null;
   const firstWindow = Array.isArray(parsed.initial_windows) ? parsed.initial_windows[0] : null;
   const candidates = [

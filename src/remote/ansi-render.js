@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { visibleLength } from '../text.js';
 import { writeFileAtomic } from '../fs-safe.js';
 
-export const SVG_FONT_STACK =
+const SVG_FONT_STACK =
   '"JetBrainsMono Nerd Font", "CascadiaMono Nerd Font", "MesloLGS NF", ui-monospace, monospace';
 
 const DEFAULT_FG = '#dee2ea';

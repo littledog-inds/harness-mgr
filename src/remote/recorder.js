@@ -5,7 +5,7 @@ import { redactSecretsText } from '../redaction.js';
 import { redactHomePaths } from './ansi-render.js';
 
 export const TAPE_SCHEMA_VERSION = 1;
-export const MAX_TAPE_EVENTS = 40;
+const MAX_TAPE_EVENTS = 40;
 export const MAX_TAPE_BYTES = 4 * 1024 * 1024;
 // Whole-tape budget for optional event frames; the margin under MAX_TAPE_BYTES (and the RPC
 // response cap) covers the envelope and pretty-printing.

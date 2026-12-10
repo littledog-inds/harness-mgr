@@ -36,8 +36,8 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `submitBugReportViaGh` | [src/bug-report.js#L1405](../src/bug-report.js#L1405) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
-| `runScopedRefresh` | [src/cli/refresh.js#L304](../src/cli/refresh.js#L304) | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
+| `submitBugReportViaGh` | [src/bug-report.js#L1404](../src/bug-report.js#L1404) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `runScopedRefresh` | [src/cli/refresh.js#L302](../src/cli/refresh.js#L302) | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 | `probeHttpMcpServer` | [src/live-probes.js#L3597](../src/live-probes.js#L3597) | Performs opt-in HTTP/SSE JSON-RPC MCP initialize and tools/list probes with timeout enforcement and redacted error reporting. |
 | `resolveProxyUrl` | [src/net.js#L618](../src/net.js#L618) | Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials. |
 | `redactProxyUrl` | [src/net.js#L632](../src/net.js#L632) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
@@ -60,8 +60,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `getHostArch` | [src/arch.js#L16](../src/arch.js#L16) | Runs a short host command to detect the true OS architecture under emulation. |
-| `submitBugReportViaGh` | [src/bug-report.js#L1405](../src/bug-report.js#L1405) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
-| `openBugReportInBrowser` | [src/bug-report.js#L1486](../src/bug-report.js#L1486) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
+| `submitBugReportViaGh` | [src/bug-report.js#L1404](../src/bug-report.js#L1404) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
+| `openBugReportInBrowser` | [src/bug-report.js#L1485](../src/bug-report.js#L1485) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
 | `killWindowsProcessTree` | [src/cli/shared.js#L2805](../src/cli/shared.js#L2805) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
 | `writePagedOutput` | [src/cli/shared.js#L2837](../src/cli/shared.js#L2837) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |

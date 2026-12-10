@@ -15,7 +15,7 @@ import {
   validateSafeLabel,
 } from './detect.js';
 
-export const TMUX_LIST_FORMAT =
+const TMUX_LIST_FORMAT =
   '#{pane_id}\t#{session_name}\t#{window_index}\t#{pane_index}\t#{pane_pid}\t#{pane_active}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_title}';
 
 /**
@@ -146,7 +146,7 @@ export function buildTmuxLaunchArgs(params) {
  *
  * @param {string} stdout
  */
-export function parseTmuxPanesOutput(stdout) {
+function parseTmuxPanesOutput(stdout) {
   if (typeof stdout !== 'string' || !stdout.trim()) return [];
   const panes = [];
   for (const rawLine of stdout.split(/\r?\n/)) {

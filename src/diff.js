@@ -8,8 +8,8 @@ import { redactSecretsText } from './redaction.js';
 
 export { redactSecretsText };
 
-export const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
-export const DEFAULT_MAX_DIFF_LINES = 2000;
+const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
+const DEFAULT_MAX_DIFF_LINES = 2000;
 const DP_CELL_LIMIT = 400_000;
 const SUB_DP_CELL_LIMIT = 40_000;
 

@@ -19,7 +19,7 @@ import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
 import { parseTimeoutDurationMs } from '../net.js';
 
-export const REMOTE_SUBCOMMANDS = Object.freeze([
+const REMOTE_SUBCOMMANDS = Object.freeze([
   'sessions',
   'spawn',
   'info',

@@ -11,7 +11,7 @@ const MAX_CONFIG_BYTES = 64 * 1024;
 const LAYOUT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
 /** Creation order: `bottom` splits first so it spans the full width under `main` and `right`. */
-export const PANE_POSITIONS = Object.freeze(['main', 'bottom', 'right']);
+const PANE_POSITIONS = Object.freeze(['main', 'bottom', 'right']);
 
 /** The only non-harness commands a pane can run. `src/cli/workspace.js` builds each argv. */
 export const PANE_COMMANDS = Object.freeze({

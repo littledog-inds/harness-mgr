@@ -765,7 +765,7 @@ function formatSearchBar(query, innerW) {
   return truncateVisible(prompt + c.bold(theme.text(shown)) + cursor, innerW);
 }
 
-export function getCommandPaletteMaxVisible(totalH = 24) {
+function getCommandPaletteMaxVisible(totalH = 24) {
   const safeH = Math.max(6, Math.floor(Number(totalH) || 24));
   const compactChrome = safeH < 8;
   const chromeRows = compactChrome ? 5 : 6; // borders(2) + search(1) + topRule(1) + footer(1) [+ bottomRule(1)]
