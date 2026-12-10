@@ -5,7 +5,7 @@ import { redactSecretsText } from '../redaction.js';
 import { redactHomePaths } from './ansi-render.js';
 
 export const TAPE_SCHEMA_VERSION = 1;
-const MAX_TAPE_EVENTS = 40;
+export const MAX_TAPE_EVENTS = 40;
 export const MAX_TAPE_BYTES = 4 * 1024 * 1024;
 // Whole-tape budget for optional event frames; the margin under MAX_TAPE_BYTES (and the RPC
 // response cap) covers the envelope and pretty-printing.
@@ -149,8 +149,9 @@ export function parseTape(raw) {
 function compareStep(expected, actual) {
   const differences = [];
   if (!actual) return ['not recorded by target'];
-  if (expected.stateHash !== actual.stateHash) differences.push('stateHash');
-  if (expected.cols !== actual.cols || expected.rows !== actual.rows) differences.push('size');
+  // A tape written after a crash has the inputs but no observed state to compare.
+  if (expected.stateHash !== undefined && expected.stateHash !== actual.stateHash) differences.push('stateHash');
+  if (expected.cols !== undefined && (expected.cols !== actual.cols || expected.rows !== actual.rows)) differences.push('size');
   if (expected.geometry && actual.geometry) {
     if (expected.geometry.ok !== actual.geometry.ok) differences.push('geometry.ok');
     if (expected.geometry.boxCount !== actual.geometry.boxCount) differences.push('geometry.boxCount');

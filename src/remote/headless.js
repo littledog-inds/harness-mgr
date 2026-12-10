@@ -75,6 +75,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
       sessionDir: opts.sessionDir || null,
     },
     ...(opts.services ? { services: opts.services } : {}),
+    ...(opts.onFrame ? { onFrame: opts.onFrame } : {}),
     ...(opts.initialState ? { initialState: opts.initialState } : {}),
     ...(typeof opts.exitFn === 'function' ? { exitFn: opts.exitFn } : {}),
     ...(opts.signalTarget ? { signalTarget: opts.signalTarget } : {}),

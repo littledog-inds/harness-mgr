@@ -99,7 +99,7 @@ function usageError(message, code = 'INVALID_ARG') {
 }
 
 /** Check and read through one descriptor, so the file cannot be swapped between the two. */
-function readBoundedFile(rawPath, maxBytes) {
+export function readBoundedFile(rawPath, maxBytes) {
   let fd = null;
   try {
     // Check and read through one descriptor so the file cannot be swapped in between.
