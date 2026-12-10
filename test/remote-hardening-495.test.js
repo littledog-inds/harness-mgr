@@ -255,6 +255,8 @@ test('#495 a running server closes when the config is switched off from another 
 
 test('#495 TUI startup scrubs HM_REMOTE_* from process.env after reading the token', async () => {
   const token = strongToken();
+  const prevTerm = process.env.TERM;
+  process.env.TERM = 'xterm-256color';
   process.env.HM_REMOTE_TOKEN = token;
   process.env.HM_REMOTE_CONTROL = '1';
   const ctl = await runTui(tuiOpts({ env: process.env, remoteControl: { sessionDir: newSessionDir() } }));
@@ -263,7 +265,9 @@ test('#495 TUI startup scrubs HM_REMOTE_* from process.env after reading the tok
     assert.equal(process.env.HM_REMOTE_TOKEN, undefined);
     assert.equal(process.env.HM_REMOTE_CONTROL, undefined);
   } finally {
-    ctl.exit(0);
+    ctl?.exit(0);
+    if (prevTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = prevTerm;
     delete process.env.HM_REMOTE_TOKEN;
     delete process.env.HM_REMOTE_CONTROL;
   }
@@ -1514,4 +1518,158 @@ test('#495 a sandbox session cannot be started while the user switch is off', as
   } finally {
     resetConfig();
   }
+});
+
+test('#495 sanitizeRemoteScreenOutput and screen CLI strip C1 controls, 8-bit OSC/CSI, and stray ESC in text, --ansi, --json, and --geometry', async () => {
+  const { sanitizeRemoteScreenOutput } = await import('../src/cli/remote.js');
+  const hostile =
+    'ok\x1b[32mgreen\x1b[0m\u009b31mred\u009d0;pwned\u009c\x1b]52;c;ZGF0YQ==\x07\x1bP1$r\x1b\\\u0080\u0090dcs\u009c\u009fapc\u009c\x1b[2J\x1b[unterminated ─';
+
+  const plain = sanitizeRemoteScreenOutput(hostile, false);
+  assert.doesNotMatch(plain, /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|pwned|ZGF0YQ|dcs|apc/);
+  assert.ok(plain.includes('okgreenred'), plain);
+  assert.ok(plain.includes('─'), 'box-drawing Unicode is preserved');
+
+  const ansi = sanitizeRemoteScreenOutput(hostile, true);
+  assert.ok(ansi.includes('\x1b[32mgreen\x1b[0m'), 'valid SGR colors are preserved in --ansi mode');
+  assert.doesNotMatch(ansi, /[\x80-\x9f\x07]|pwned|ZGF0YQ|dcs|apc|\x1b\[2J|\x1b\[unterminated/);
+  assert.ok(ansi.includes('─'));
+
+  const { spawn } = await import('node:child_process');
+  const runCli = (args) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [BIN_PATH, ...args], {
+        env: { ...process.env, NO_COLOR: '1' },
+        timeout: 20_000,
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (err += d));
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+
+  const frame = `\x1b[36m┌─┐\x1b[0m\u009d0;pwned\u009c\u009b31m\u0085\n│a│\x1b]0;title\x07\n└─┘`;
+  await withServer(
+    { sessionDir: protocol.getRemoteSessionDir() },
+    async (srv) => {
+      const ansiRes = await runCli(['remote', '--session', srv.sessionFile, 'screen', '--ansi']);
+      assert.equal(ansiRes.code, 0, ansiRes.err);
+      assert.ok(ansiRes.out.includes('\x1b[36m┌─┐\x1b[0m'), ansiRes.out);
+      assert.doesNotMatch(ansiRes.out, /[\x80-\x9f\x07]|pwned|title/);
+
+      const jsonRes = await runCli(['remote', '--session', srv.sessionFile, 'screen', '--json']);
+      assert.equal(jsonRes.code, 0, jsonRes.err);
+      const parsed = JSON.parse(jsonRes.out);
+      assert.doesNotMatch(parsed.text, /[\x1b\x80-\x9f\x07]|pwned|title/);
+      assert.ok(parsed.text.includes('┌─┐'));
+
+      const ansiJsonRes = await runCli(['remote', '--session', srv.sessionFile, 'screen', '--ansi', '--json']);
+      assert.equal(ansiJsonRes.code, 0, ansiJsonRes.err);
+      const parsedAnsi = JSON.parse(ansiJsonRes.out);
+      assert.ok(parsedAnsi.text.includes('\x1b[36m┌─┐\x1b[0m'));
+      assert.doesNotMatch(parsedAnsi.text, /[\x80-\x9f\x07]|pwned|title/);
+
+      const geomRes = await runCli(['remote', '--session', srv.sessionFile, 'screen', '--geometry', '--json']);
+      assert.equal(geomRes.code, 0, geomRes.err);
+      assert.doesNotMatch(geomRes.out, /[\x1b\x80-\x9f\x07]|pwned|title/);
+    },
+    fakeBridge({ getLastFrame: () => frame, getDims: () => ({ cols: 40, rows: 10 }) })
+  );
+});
+
+test('#495 loopback HTTP client bypasses HTTP_PROXY even under NODE_USE_ENV_PROXY=1', async () => {
+  let proxyHits = 0;
+  const trapProxy = http.createServer((req, res) => {
+    proxyHits++;
+    res.writeHead(502);
+    res.end('proxy trap');
+  });
+  await new Promise((r) => trapProxy.listen(0, '127.0.0.1', r));
+  const proxyPort = trapProxy.address().port;
+  const { spawn } = await import('node:child_process');
+  try {
+    await withServer({ http: true, ipc: false }, async (srv) => {
+      const res = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [BIN_PATH, 'remote', '--url', srv.httpUrl, 'ping'], {
+          env: {
+            ...process.env,
+            HM_REMOTE_TOKEN: srv.token,
+            NODE_USE_ENV_PROXY: '1',
+            HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+            http_proxy: `http://127.0.0.1:${proxyPort}`,
+            NO_PROXY: '',
+            no_proxy: '',
+          },
+          timeout: 20_000,
+        });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => (out += d));
+        child.stderr.on('data', (d) => (err += d));
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, out, err }));
+      });
+      assert.equal(res.code, 0, res.err);
+      assert.match(res.out, /pong/i);
+      assert.equal(proxyHits, 0, 'loopback request must never hit HTTP_PROXY');
+    });
+  } finally {
+    trapProxy.close();
+  }
+});
+
+test('#495 server connection guard drops non-private source IPs in insecure LAN mode and enforces per-IP cap', async () => {
+  const { acceptHttpConnection, REMOTE_SERVER_LIMITS } = await import('../src/remote/server.js');
+  const makeSock = (remoteAddress) => {
+    const sock = new EventEmitter();
+    sock.remoteAddress = remoteAddress;
+    sock.destroyed = false;
+    sock.destroy = () => {
+      sock.destroyed = true;
+    };
+    return sock;
+  };
+  const perIp = new Map();
+  const activeSockets = new Set();
+
+  for (const publicIp of ['8.8.8.8', '2001:db8::1', '::ffff:1.1.1.1']) {
+    const s = makeSock(publicIp);
+    assert.equal(acceptHttpConnection(s, { insecureLan: true, perIp, activeSockets }), false, publicIp);
+    assert.equal(s.destroyed, true, publicIp);
+    assert.equal(activeSockets.has(s), false);
+  }
+
+  const kept = [];
+  for (let i = 0; i < REMOTE_SERVER_LIMITS.maxConnectionsPerIp; i++) {
+    const s = makeSock('192.168.1.42');
+    assert.equal(acceptHttpConnection(s, { insecureLan: true, perIp, activeSockets }), true);
+    assert.equal(s.destroyed, false);
+    kept.push(s);
+  }
+  const overflow = makeSock('192.168.1.42');
+  assert.equal(acceptHttpConnection(overflow, { insecureLan: true, perIp, activeSockets }), false);
+  assert.equal(overflow.destroyed, true);
+
+  kept[0].emit('close');
+  const afterClose = makeSock('192.168.1.42');
+  assert.equal(acceptHttpConnection(afterClose, { insecureLan: true, perIp, activeSockets }), true);
+});
+
+test('#495 Preferences exposes Remote Control toggle row in Advanced category', async () => {
+  const { createSettingsModalState, getSettingsRows } = await import('../src/tui/settings.js');
+  const smOn = createSettingsModalState({ ...DEFAULT_CONFIG, remoteControlEnabled: true });
+  const rowOn = getSettingsRows(smOn, 'default').find((r) => r.key === 'remoteControlEnabled');
+  assert.ok(rowOn, 'remoteControlEnabled row exists in Preferences');
+  assert.equal(rowOn.categoryId, 'advanced');
+  assert.equal(rowOn.kind, 'boolean');
+  assert.equal(rowOn.value, true);
+  assert.equal(rowOn.displayValue, 'ON');
+
+  const smOff = createSettingsModalState({ ...DEFAULT_CONFIG, remoteControlEnabled: false });
+  const rowOff = getSettingsRows(smOff, 'default').find((r) => r.key === 'remoteControlEnabled');
+  assert.equal(rowOff.value, false);
+  assert.equal(rowOff.displayValue, 'OFF');
+  assert.equal(rowOff.modified, true);
 });
