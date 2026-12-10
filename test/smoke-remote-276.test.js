@@ -719,6 +719,11 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
     assert.match(themeCheck.detail, /previewChanged=true/);
     assert.match(themeCheck.detail, /ansiReverted=true/);
 
+    // #506: About modal is captured and clean, and no frame drops a viewport row
+    const aboutCheck = payload.checks.find((c) => c.name === 'modal-about:110x32');
+    assert.ok(aboutCheck?.ok, `modal-about check must pass: ${aboutCheck?.detail}`);
+    assert.deepEqual(payload.anomalies.filter((a) => a.kind === 'row-count'), []);
+
     // Zero secret-leak anomalies
     assert.equal(
       payload.anomalies.some((a) => a.kind === 'secret-leak'),
@@ -2775,5 +2780,171 @@ test('redactSmokeText redacts whole remote profile names with spaces or apostrop
       false,
       `${leaked} must not survive redaction`
     );
+  }
+});
+
+test('#506: when state is unreadable with Help open, no further keys are probed and no gallery is saved', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-help-'));
+  let helpSent = false;
+  const mock = await startMockRemoteServer({
+    onRequest: ({ req, method, params }) => {
+      if (method === 'key' && params.key === '?') helpSent = true;
+      if (method === 'state' && helpSent) {
+        req.socket.destroy();
+        return true;
+      }
+      return false;
+    },
+  });
+  const saved = process.env.HM_TEST_HELP_TOKEN;
+  try {
+    const outDir = path.join(tmpBase, 'out');
+    fs.mkdirSync(outDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
+    process.env.HM_TEST_HELP_TOKEN = mock.token;
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_HELP_TOKEN',
+      outDir,
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.match(fs.readFileSync(path.join(outDir, 'index.html'), 'utf8'), /Gallery unavailable/);
+    assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_HELP_TOKEN;
+    else process.env.HM_TEST_HELP_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});
+
+for (const [title, hooks] of [
+  ['the state reply omits activeModal', { reply: { ok: true, result: {} } }],
+  ['Escape is rejected and Help stays open', { dropEscape: true }],
+]) {
+  test(`#506: no further keys are probed when ${title}`, async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-stuck-'));
+    let helpSent = false;
+    const mock = await startMockRemoteServer({
+      onRequest: ({ req, res, method, params }) => {
+        if (method === 'key' && params.key === '?') helpSent = true;
+        if (helpSent && hooks.reply && method === 'state') {
+          res.end(JSON.stringify(hooks.reply));
+          return true;
+        }
+        if (helpSent && hooks.dropEscape && method === 'key' && params.key === 'Escape') {
+          req.socket.destroy();
+          return true;
+        }
+        return false;
+      },
+    });
+    const saved = process.env.HM_TEST_STUCK_TOKEN;
+    try {
+      process.env.HM_TEST_STUCK_TOKEN = mock.token;
+      const res = await runSmokeSuite({
+        mode: 'url',
+        url: mock.baseUrl,
+        tokenEnv: 'HM_TEST_STUCK_TOKEN',
+        outDir: path.join(tmpBase, 'out'),
+      });
+      assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
+      assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
+    } finally {
+      if (saved === undefined) delete process.env.HM_TEST_STUCK_TOKEN;
+      else process.env.HM_TEST_STUCK_TOKEN = saved;
+      await mock.close();
+      rmTemp(tmpBase);
+    }
+  });
+}
+
+test('#506: a target that never becomes idle replaces an earlier gallery', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-busy-'));
+  const mock = await startMockRemoteServer({ alwaysBusy: true });
+  const saved = process.env.HM_TEST_IDLE_TOKEN;
+  try {
+    const outDir = path.join(tmpBase, 'out');
+    fs.mkdirSync(outDir, { mode: 0o700 });
+    fs.writeFileSync(path.join(outDir, 'index.html'), 'gallery from an earlier run');
+    process.env.HM_TEST_IDLE_TOKEN = mock.token;
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_IDLE_TOKEN',
+      outDir,
+      visualReport: true,
+      maxIdlePolls: 1,
+    });
+    assert.match(res.bundle.checks.find((c) => c.name === 'visual-report')?.detail || '', /could not confirm idle state/);
+    assert.match(fs.readFileSync(path.join(outDir, 'index.html'), 'utf8'), /Gallery unavailable/);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_IDLE_TOKEN;
+    else process.env.HM_TEST_IDLE_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});
+
+test('#506: the gallery never captures a modal already open on a shared target', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-open-'));
+  const mock = await startMockRemoteServer({
+    onRequest: ({ mockState }) => {
+      mockState.activeModal = 'about';
+      return false;
+    },
+  });
+  const saved = process.env.HM_TEST_OPEN_TOKEN;
+  try {
+    process.env.HM_TEST_OPEN_TOKEN = mock.token;
+    const outDir = path.join(tmpBase, 'out');
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_OPEN_TOKEN',
+      outDir,
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_OPEN_TOKEN;
+    else process.env.HM_TEST_OPEN_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});
+
+test('#506: the gallery skips a screen reply that does not confirm no modal is open', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-506-nomodal-'));
+  const mock = await startMockRemoteServer({
+    alwaysBusy: false,
+    onRequest: ({ res, method, params }) => {
+      if (method !== 'screen' || !params?.ansi) return false;
+      res.end(JSON.stringify({ ok: true, result: { text: 'About harness-mgr', cols: 80, rows: 20 } }));
+      return true;
+    },
+  });
+  const saved = process.env.HM_TEST_NOMODAL_TOKEN;
+  try {
+    process.env.HM_TEST_NOMODAL_TOKEN = mock.token;
+    const outDir = path.join(tmpBase, 'out');
+    const res = await runSmokeSuite({
+      mode: 'url',
+      url: mock.baseUrl,
+      tokenEnv: 'HM_TEST_NOMODAL_TOKEN',
+      outDir,
+      visualReport: true,
+    });
+    assert.equal(res.bundle.checks.find((c) => c.name === 'visual-report')?.ok, false);
+    assert.deepEqual(fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')), []);
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_NOMODAL_TOKEN;
+    else process.env.HM_TEST_NOMODAL_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
   }
 });

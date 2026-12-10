@@ -1441,7 +1441,7 @@ function buildFrame(state, cols, rows, hitMap) {
     // ── 4. Responsive Main Layout ──
     let bodyLines = buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, hitMap);
     if (renderState.toast?.text) {
-      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH, { compact: W < 80 || H < 22 });
+      bodyLines = compositeToastPill(bodyLines, renderState.toast, W, bodyH);
     }
     lines.push(...bodyLines);
   }
@@ -1450,7 +1450,8 @@ function buildFrame(state, cols, rows, hitMap) {
   if (topModal) {
     // About reports copy/update results as info toasts, so it shows them on the notice line too.
     const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
-    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about' }) : '');
+    // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
+    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about' }) : ' '.repeat(W));
   } else {
     lines.push(buildFooter(renderState, W));
   }
