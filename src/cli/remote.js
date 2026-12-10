@@ -13,6 +13,7 @@ import { resolveRemoteTarget, callRemote, watchRemoteEvents } from '../remote/cl
 import { renderTapeToAnimatedSvg } from '../remote/animate.js';
 import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, parseSoakThresholds, runSoak } from '../remote/soak.js';
 import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
+import { SANDBOX_SCENARIOS, runSandboxForeground, spawnSandboxProcess } from '../remote/sandbox.js';
 import { runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
@@ -248,6 +249,12 @@ export async function cmdRemote(ctx) {
     });
   }
 
+  const sandbox = flags.has('--sandbox');
+  const scenario = ctx.cliScenario ?? null;
+  if (sub !== 'spawn' && (sandbox || scenario !== null)) {
+    throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
+  }
+
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
     const sessions = listLocalSessions();
     if (jsonMode) {
@@ -317,31 +324,15 @@ export async function cmdRemote(ctx) {
     const tlsCert = ctx.cliRemoteTlsCert || null;
     const tlsKey = ctx.cliRemoteTlsKey || null;
     const skipInitialRefresh = flags.has('--skip-refresh');
-
-    if (flags.has('--foreground')) {
-      const ctl = await runHeadlessRemoteTui({
-        cols,
-        rows,
-        http: httpFlag,
-        lan,
-        allowInsecureLan,
-        listen: listenRaw,
-        readonly,
-        tlsCert,
-        tlsKey,
-        skipInitialRefresh,
-        iconOverride: ctx.cliIconOverride,
-        themeOverride: ctx.cliThemeOverride,
-        viewModeOverride: ctx.cliViewModeOverride,
-      });
-      watchSoakParent(ctl);
-      if (ctl?.waitForExit) {
-        await ctl.waitForExit();
-      }
-      return;
+    if (scenario !== null && !sandbox) throw usageError('`--scenario` requires `--sandbox`.', 'INVALID_OPTION');
+    if (scenario !== null && !SANDBOX_SCENARIOS.includes(scenario)) {
+      throw usageError(
+        `Unknown sandbox scenario "${cleanSingleLine(scenario)}". Expected one of: ${SANDBOX_SCENARIOS.join(', ')}.`,
+        'INVALID_OPTION'
+      );
     }
 
-    const desc = await spawnHeadlessRemoteProcess({
+    const spawnOpts = {
       cols,
       rows,
       http: httpFlag,
@@ -355,6 +346,21 @@ export async function cmdRemote(ctx) {
       iconOverride: ctx.cliIconOverride,
       themeOverride: ctx.cliThemeOverride,
       viewModeOverride: ctx.cliViewModeOverride,
+    };
+
+    if (flags.has('--foreground')) {
+      if (sandbox) return runSandboxForeground({ ...spawnOpts, scenario, signal });
+      const ctl = await runHeadlessRemoteTui(spawnOpts);
+      watchSoakParent(ctl);
+      if (ctl?.waitForExit) {
+        await ctl.waitForExit();
+      }
+      return;
+    }
+
+    const desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
+      ...spawnOpts,
+      scenario,
       timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
       signal,
     });
@@ -364,6 +370,7 @@ export async function cmdRemote(ctx) {
       return;
     }
     console.log(c.green(`Spawned headless hm remote session (PID ${desc.pid})`));
+    if (desc.sandbox) console.log(`  Sandbox:          ${c.cyan(desc.sandbox.scenario || 'default')}`);
     if (desc.environmentId) console.log(`  Environment GUID: ${c.cyan(desc.environmentId)}`);
     console.log(`  Mode:             ${c.cyan(desc.mode)}${desc.readonly ? c.yellow(' (readonly)') : ''}`);
     if (desc.ipcEndpoint) console.log(`  Local IPC:        ${c.gray(desc.ipcEndpoint)}`);

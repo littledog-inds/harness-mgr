@@ -431,7 +431,7 @@ export async function runTui(opts = {}) {
     refreshRemoteRegistry,
     fetchReleaseNotes,
     copyToClipboardAsync,
-    openExternalTarget,
+    openExternalTarget: openExternalTargetService,
     checkGhCliAvailability,
     submitBugReportViaGh,
     updateHostHarness,
@@ -481,6 +481,20 @@ export async function runTui(opts = {}) {
     // Nothing to preload then, so keys must not wait for the import.
     ...(injectsConfigIo(rawServices) ? { snapshotSettingsSession: () => null, preloadAutoBackup: () => null } : {}),
     ...rawServices,
+  };
+  // Most callers announce success unconditionally, so a refusal replaces that notice once they return.
+  const openExternalTarget = (...args) => {
+    const before = state.notice;
+    const opened = openExternalTargetService(...args);
+    if (opened === false) {
+      queueMicrotask(() => {
+        // A caller that checks the result has just raised its own, more specific notice.
+        if (state.notice !== before && state.notice?.text.startsWith('Could not')) return;
+        setNotice('warn', `Could not open ${args[0]}`);
+        render();
+      });
+    }
+    return opened;
   };
   const runEcosystemScan =
     typeof rawServices.scanEcosystem === 'function'
