@@ -71,6 +71,10 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
   },
   {
+    name: 'HM_NO_DEPRECATION',
+    description: 'Set to 1 to suppress the deprecation notice printed to stderr on Node.js releases older than 24.',
+  },
+  {
     name: 'HM_CONFIG_DIR',
     description:
       'Override the directory used for hm configuration and custom theme files (registry and version caches use XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows).',

@@ -15,8 +15,8 @@ flowchart TD
   M --> G
   W --> G
 
-  MAIN[Push to main] --> FULL[All PR jobs<br/>+ macOS Node 20<br/>+ Windows Node 20]
-  FULL --> G2{CI Gate<br/>full 6-way matrix}
+  MAIN[Push to main] --> FULL[All PR jobs<br/>+ macOS and Windows Node 20<br/>+ Node 24, 26 on all 3 OSes<br/>+ full E2E]
+  FULL --> G2{CI Gate<br/>full matrix}
 
   TAG[Tag vX.Y.Z] --> ADV[Security advisory sign-off]
   ADV --> EXE[Build Windows hm.exe<br/>x64 + arm64]
@@ -26,7 +26,7 @@ flowchart TD
   VER --> HB[Homebrew tap bump]
 ```
 
-On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20 and 22. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
+On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
 
 ## Workflows
 
@@ -73,7 +73,7 @@ The `Protect main` ruleset requires a pull request, blocks force pushes and dele
 | `CodeQL` | CodeQL default setup |
 | `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
 
-Matrix jobs are not required individually. Their check names change whenever the matrix changes, and `test-node20-compat` does not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, and `test-node20-compat`, and fails unless each succeeded. The only skip it accepts is `test-node20-compat` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks.
+Matrix jobs are not required individually. Their check names change whenever the matrix changes, and some do not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node-lts`, and `full-e2e` on a pull request. Add any new `ci.yml` job to the gate's `needs` list and result checks.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 
@@ -82,10 +82,10 @@ Known gap: `refresh-registry.yml` still expects the six per-matrix check names b
 `package.json` declares `engines.node >=20.0.0`.
 
 - Pull requests test Node 20, the minimum supported version, and Node 22. Node 20 runs on ubuntu only, which keeps PR runs short.
-- `main` adds Node 20 on macOS and Windows.
+- `main` adds Node 20 on macOS and Windows, and Node 24 and 26 LTS on ubuntu, macOS, and Windows (`test-node-lts`).
 - The release job publishes with Node 24, because npm Trusted Publishing needs npm 11.5.1 or newer.
 
-Raising the floor to Node 22 is under evaluation in [#300](https://github.com/ookla-ariel-ride/harness-mgr/issues/300). Until that is decided, code must run on Node 20.
+harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/ookla-ariel-ride/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
 
 ## Release pipeline
 

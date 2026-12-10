@@ -169,6 +169,7 @@ function createIsolatedSandbox({
   env.LOCALAPPDATA = localappdata;
   env.HM_CONFIG_DIR = configDir;
   env.HM_NO_WELCOME = '1';
+  env.HM_NO_DEPRECATION = '1';
   env.NO_COLOR = '1';
   env.CI = '1';
 
