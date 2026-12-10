@@ -2,6 +2,9 @@
 // truncation, and `--ascii` folding. `ansi.js` re-exports them; core modules import from here.
 
 let asciiTextMode = false;
+// True while a TUI frame is built under ASCII icons: same folding, but one-cell `-` / `.` so the
+// fixed-width TUI layouts hold (#510).
+let asciiFrame = false;
 
 /**
  * Set the explicit ASCII text mode flag. UI code calls `setAsciiMode()` in `ansi.js`.
@@ -21,6 +24,24 @@ let truncateStyle = { isAsciiIcons: () => false, isColorEnabled: null };
 /** @param {{ isAsciiIcons: () => boolean, isColorEnabled: () => boolean }} style */
 export function setTruncateStyle(style) {
   truncateStyle = style;
+}
+
+/**
+ * Build one TUI frame as 7-bit ASCII (#510). Folding is on only while `build` runs, so the layout
+ * helpers measure the text that is printed and nothing else (clipboard, files) changes.
+ *
+ * @param {() => string} build
+ * @returns {string}
+ */
+export function buildAsciiFrame(build) {
+  const previous = [asciiTextMode, asciiFrame];
+  asciiTextMode = true;
+  asciiFrame = true;
+  try {
+    return asciiFold(build());
+  } finally {
+    [asciiTextMode, asciiFrame] = previous;
+  }
 }
 
 /** @returns {boolean} `true` when the user explicitly asked for 7-bit ASCII output. */
@@ -91,6 +112,7 @@ const BOX_HORIZONTAL_RE = /[─━┄┅┈┉═╴╶╸╺╼╾]/;
  * @returns {string}
  */
 function foldAsciiChar(ch) {
+  if (asciiFrame && ch === '—') return '-';
   const mapped = ASCII_FOLD_MAP[ch];
   if (mapped !== undefined) return mapped;
   const code = ch.charCodeAt(0);
@@ -622,7 +644,7 @@ export function truncateVisible(str, maxWidth) {
   const ansiRe = /\x1b(?:\[[0-9;]*m|\]8;[^\x07\x1b]*(?:\x07|\x1b\\))/g;
   const plain = stripAnsi(raw);
   // `--ascii` folds to a 3-cell `...` (#331); the ASCII icon preference keeps a 1-cell `.` so TUI layouts hold (#262)
-  const ellipsis = asciiTextMode ? (maxWidth >= 4 ? '...' : '.') : truncateStyle.isAsciiIcons() ? '.' : '…';
+  const ellipsis = asciiTextMode && !asciiFrame ? (maxWidth >= 4 ? '...' : '.') : truncateStyle.isAsciiIcons() ? '.' : '…';
   const limit = Math.max(0, maxWidth - ellipsis.length);
   // Standalone (no color preference): reset only when the kept text carries a style code.
   const suffix = (kept) =>

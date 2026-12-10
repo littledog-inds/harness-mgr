@@ -5,7 +5,7 @@ import {
   c,
   theme,
   BOX,
-  SPINNER_FRAMES,
+  getSpinnerFrame,
   padRight,
   createTableRowFormatter,
   truncateVisible,
@@ -16,6 +16,8 @@ import {
   sanitizeText,
   icons,
   getIconMode,
+  asciiVerbatim,
+  getUiGlyphs,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
@@ -443,7 +445,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
   const summary = computeSummaryFromState(state, rawAll);
 
   const filterBadge = state?.filtering
-    ? ` ${theme.accent2(`/${sanitizeText(state.filter || '')}▌`)}`
+    ? ` ${theme.accent2(`/${asciiVerbatim(sanitizeText(state.filter || ''))}${getUiGlyphs().cursor}`)}`
     : state?.filter
       ? ` ${theme.accent2(`/${sanitizeText(state.filter)}`)}`
       : '';
@@ -458,7 +460,7 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
     const sp = theme.accent(
       typeof opts.spinGlyph === 'string' && opts.spinGlyph.length > 0
         ? opts.spinGlyph
-        : SPINNER_FRAMES[spinIdx % SPINNER_FRAMES.length]
+        : getSpinnerFrame(spinIdx)
     );
     content.push(`  ${sp} ${theme.subtle(sanitizeText(state.statusMessage || 'Running diagnostics…'))}`);
     return renderBox({ title, rightTitle, width, height, content, focused: opts.focused ?? true });

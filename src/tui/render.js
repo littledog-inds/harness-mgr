@@ -37,7 +37,9 @@ import {
   c,
   theme,
   BOX,
-  SPINNER_FRAMES,
+  getSpinnerFrame,
+  asciiFold,
+  buildAsciiFrame,
   truncateVisible,
   visibleLength,
   stripAnsi,
@@ -441,6 +443,11 @@ export function buildDetailPopupPlainText(state, opts = {}) {
 }
 
 export function buildTerminalTabTitle(state) {
+  const title = composeTerminalTabTitle(state);
+  return getIconMode() === 'ascii' ? asciiFold(title) : title;
+}
+
+function composeTerminalTabTitle(state) {
   if (state?.modal?.running) {
     const title = sanitizeText(state.modal.title || '').trim() || 'Running';
     return `hm · ${title}`;
@@ -596,7 +603,7 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
     ? isAscii
       ? '.'
       : '…'
-    : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
+    : getSpinnerFrame(renderState.spinIdx);
 
   if (activeTabId === 'discover' && W >= 100) {
     const railW = 19;
@@ -756,6 +763,13 @@ function buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii
  * Pure snapshot renderer: computes exact terminal frame for (cols x rows) and optional 1-based mouse hitMap.
  */
 export function renderFrame(state, cols, rows, hitMap = null) {
+  if (getIconMode() !== 'ascii') return buildFrame(state, cols, rows, hitMap);
+  // ASCII icons promise a 7-bit screen (#510). The bundled theme name keeps its accent when
+  // folded (it is not typography), so replace it here.
+  return buildAsciiFrame(() => buildFrame(state, cols, rows, hitMap)).replaceAll('Rosé', 'Rose');
+}
+
+function buildFrame(state, cols, rows, hitMap) {
   const hasCols = typeof cols === 'number' && Number.isFinite(cols) && cols > 0;
   const hasRows = typeof rows === 'number' && Number.isFinite(rows) && rows > 0;
   if ((hasCols && cols < 60) || (hasRows && rows < 18)) {
@@ -1380,7 +1394,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       ? isAscii
         ? '.'
         : '…'
-      : SPINNER_FRAMES[(renderState.spinIdx || 0) % SPINNER_FRAMES.length];
+      : getSpinnerFrame(renderState.spinIdx);
     const logLines = renderLogModal(renderState.modal, W, bodyH, renderState.spinIdx || 0, {
       spinGlyph: modalSpinGlyph,
     });

@@ -14,6 +14,7 @@ import {
   visibleLength,
   truncateVisible,
   setAsciiTextMode,
+  buildAsciiFrame,
   isAsciiMode,
   asciiFold,
   asciiVerbatimData,
@@ -26,6 +27,7 @@ import {
 } from './text.js';
 
 export {
+  buildAsciiFrame,
   isAsciiMode,
   asciiFold,
   asciiVerbatim,
@@ -463,6 +465,22 @@ const BOX_ASCII = {
 export const BOX = { ...BOX_UNICODE };
 
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+export const SPINNER_FRAMES_ASCII = Object.freeze(['|', '/', '-', '\\']);
+
+/** Ticks after which both frame sets are back at frame 0. */
+export const SPINNER_CYCLE = 20;
+
+/**
+ * The spinner frame for tick `idx`; 7-bit under the ASCII icon mode (#510).
+ * @param {number} [idx]
+ * @param {boolean} [isAscii]
+ * @returns {string}
+ */
+export function getSpinnerFrame(idx = 0, isAscii = currentIconMode === 'ascii') {
+  const frames = isAscii ? SPINNER_FRAMES_ASCII : SPINNER_FRAMES;
+  return frames[(idx || 0) % frames.length];
+}
 
 const ICONS_UNICODE = {
   brand: '◆',

@@ -8,7 +8,7 @@ import { redactSensitiveOutput } from './troubleshoot.js';
 import {
   c,
   theme,
-  SPINNER_FRAMES,
+  getSpinnerFrame,
   sanitizeText,
   setIconMode,
   getIconMode,
@@ -190,7 +190,7 @@ export function getSpinnerGlyph(state, effectiveUi) {
   if (effectiveUi?.reducedMotion) {
     return getIconMode() === 'ascii' ? '...' : '…';
   }
-  return SPINNER_FRAMES[(state?.spinIdx || 0) % SPINNER_FRAMES.length];
+  return getSpinnerFrame(state?.spinIdx);
 }
 
 export function createAsyncRequestTracker() {
