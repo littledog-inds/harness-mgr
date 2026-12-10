@@ -3982,7 +3982,7 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   }
   if (statusRes.stdout.trim().length > 0) {
     onLine('Uncommitted local changes detected in the harness-mgr repo.', true);
-    onLine('Commit or stash your changes before running `hm self-update` so nothing is overwritten.', true);
+    onLine('Commit or stash your changes before running `hm update` so nothing is overwritten.', true);
     return { ok: false, mode: 'git', dirty: true, beforeVer, afterVer: beforeVer };
   }
 
