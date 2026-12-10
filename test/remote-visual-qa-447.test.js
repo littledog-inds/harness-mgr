@@ -127,6 +127,20 @@ test('renderAnsiToPng writes the browser output atomically', { skip: process.pla
   assert.equal(fs.statSync(out).mode & 0o777, 0o600);
 });
 
+test('renderAnsiToPng refuses a symlinked screenshot', { skip: process.platform === 'win32' }, async () => {
+  const target = path.join(ROOT, 'symlink-target.png');
+  fs.writeFileSync(target, '\x89PNG\r\n\x1a\nfake', 'latin1');
+  const fake = path.join(ROOT, 'symlink-browser.sh');
+  fs.writeFileSync(
+    fake,
+    `#!/bin/sh\nfor a in "$@"; do case "$a" in --screenshot=*) ln -s '${target}' "\${a#--screenshot=}";; esac; done\n`,
+    { mode: 0o700 }
+  );
+  const out = path.join(ROOT, 'symlink-shot.png');
+  await assert.rejects(renderAnsiToPng('hi', out, { browserPath: fake }), { code: 'PNG_RENDER_FAILED' });
+  assert.equal(fs.existsSync(out), false);
+});
+
 test('cropPngHeight keeps the top rows and leaves unknown input alone', () => {
   const chunk = (type, data) => {
     const len = Buffer.alloc(4);

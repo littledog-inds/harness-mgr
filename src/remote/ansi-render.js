@@ -371,6 +371,20 @@ export function cropPngHeight(png, height) {
   ]);
 }
 
+/** Read the browser's screenshot through one descriptor; null when missing, oversized, or not a regular file. */
+function readScreenshot(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
+    return stat.isFile() && stat.size <= MAX_PNG_BYTES ? fs.readFileSync(fd) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /**
  * Rasterize a frame with a locally installed headless browser.
  *
@@ -422,7 +436,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
       child.once('exit', (code, sig) => resolve(code === 0 ? null : `exit ${code ?? sig}`));
     });
     // Some browser builds linger after writing the screenshot; a complete file still counts.
-    const png = fs.existsSync(pngPath) && fs.statSync(pngPath).size <= MAX_PNG_BYTES ? fs.readFileSync(pngPath) : null;
+    const png = readScreenshot(pngPath);
     if (!png || png.subarray(1, 4).toString() !== 'PNG') {
       throw Object.assign(new Error(`Browser did not produce a PNG (${failure || 'no output file'}).`), {
         code: 'PNG_RENDER_FAILED',
