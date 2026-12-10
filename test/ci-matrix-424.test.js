@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+
+/** Returns the YAML block of one top-level job in ci.yml. */
+function jobBlock(id) {
+  const start = ciYml.indexOf(`\n  ${id}:\n`);
+  assert.notEqual(start, -1, `ci.yml must define job ${id}`);
+  const next = ciYml.slice(start + 1).search(/\n {2}[a-z0-9-]+:\n/);
+  return next === -1 ? ciYml.slice(start) : ciYml.slice(start, start + 1 + next);
+}
+
+test('#424: PR matrix keeps the ubuntu coverage gate and macOS Node 22', () => {
+  const block = jobBlock('test');
+  assert.doesNotMatch(block, /\n {4}if:/, 'test must run on every event');
+  assert.match(block, /os: ubuntu-latest\n\s+node-version: '20'/);
+  assert.match(block, /os: ubuntu-latest\n\s+node-version: '22'/);
+  assert.match(block, /os: macos-latest\n\s+node-version: '22'/);
+  assert.ok(block.includes('run: npm run test:coverage'));
+  assert.ok(jobBlock('static-analysis').includes('runs-on: ubuntu-slim'));
+});
+
+test('#424: Windows Node 22 runs in 2 shards with WinGet validation on shard 1', () => {
+  const block = jobBlock('test-windows');
+  assert.ok(block.includes('runs-on: windows-latest'));
+  assert.ok(block.includes('shard: [1, 2]'));
+  assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/2'));
+  assert.match(block, /- name: Validate WinGet manifests \(Windows\)\n\s+if: matrix\.shard == 1\n/);
+});
+
+test('#424: main keeps Node 20 on macOS and Windows', () => {
+  const block = jobBlock('test-node20-compat');
+  assert.ok(block.includes("if: github.event_name == 'push'"));
+  assert.ok(block.includes('os: [macos-latest, windows-latest]'));
+  assert.ok(block.includes("node-version: ['20']"));
+  assert.ok(block.includes('run: npm run test:coverage'));
+});
+
+test('#424: CI Gate aggregates every job and permits a skip only for test-node20-compat on pull_request', () => {
+  const block = jobBlock('ci-gate');
+  assert.ok(block.includes('name: CI Gate'));
+  assert.ok(block.includes('if: always()'));
+  assert.ok(block.includes('runs-on: ubuntu-slim'));
+  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat]'));
+  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat']) {
+    assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
+  }
+  assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
+  assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
+  assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
+  assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
+  assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ]; then compat_skip=1; fi'));
+  // No expression is interpolated into the gate script itself.
+  const script = block.slice(block.indexOf('run: |'));
+  assert.ok(!script.includes('${{'));
+});
