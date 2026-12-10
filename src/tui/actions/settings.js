@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from '../settings.js';
 import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
+import { CHANGELOG_URL } from '../changelog.js';
 import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
 import { DEFAULT_CONFIG, getConfigPath, resolveExistingConfigFile } from '../../config.js';
@@ -416,6 +417,16 @@ export function createSettingsActions(ctx) {
           }
         }
         openSettingsModal();
+      },
+      onOpenChangelog: () => {
+        let ok = false;
+        try {
+          ok = openExternalTarget(CHANGELOG_URL) !== false;
+        } catch {
+          // reported below
+        }
+        setNotice(ok ? 'info' : 'warn', `${ok ? 'Opened' : 'Could not open'} ${CHANGELOG_URL}`);
+        render();
       },
       onQuit: () => {
         triggerExit(0);

@@ -1046,6 +1046,7 @@ function buildFrame(state, cols, rows, hitMap) {
     hitMap.detailPopupBounds = null;
     hitMap.detailPopupMaxScroll = 0;
     hitMap.welcomeMaxScroll = 0;
+    hitMap.welcomeSize = null;
     hitMap.psMaxScroll = 0;
     hitMap.psBounds = null;
     hitMap.noticesMaxScroll = 0;
@@ -1203,6 +1204,7 @@ function buildFrame(state, cols, rows, hitMap) {
     lines.push(...renderCenteredOverlay(W, bodyH, builtLines, false, bgLines));
     if (hitMap) {
       hitMap.welcomeMaxScroll = Math.max(0, Math.floor(Number(welcomeMeta.maxScroll) || 0));
+      hitMap.welcomeSize = { width: W, height: bodyH };
     }
   } else if (topModal === 'palette') {
     const bgLines = getBgLines();

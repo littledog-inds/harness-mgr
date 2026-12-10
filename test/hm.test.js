@@ -5158,6 +5158,7 @@ test('v25 task3 welcome: parseChangelogForVersion, determineWelcomeMode triggers
       })),
     };
     const scrollWm = createWelcomeModalState({ mode: 'whats-new', config: DEFAULT_CONFIG, whatsNew: longNotes });
+    scrollWm.tab = 1; // This Release lists every item; Overview is a digest
     const metaTop = { maxScroll: 0 };
     buildWelcomeModal(scrollWm, 60, 18, metaTop);
     assert.ok(metaTop.maxScroll > 0, 'Expected positive rendered maxScroll on 60x18');
