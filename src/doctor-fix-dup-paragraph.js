@@ -235,6 +235,7 @@ export function planDuplicateParagraphFix(itemOrItems, opts, io) {
     const beforeCounts = countLoads();
     let changed = false;
     const notesBefore = notes.length;
+    const separatedRepeats = [];
 
     const agentsKey = keyOf(path.join(ctx.cwd, 'AGENTS.md'));
     const agents = involved.find((f) => f.key === agentsKey && !f.error);
@@ -306,9 +307,7 @@ export function planDuplicateParagraphFix(itemOrItems, opts, io) {
           summaries.push(`Remove ${redundant.length} adjacent repeat(s) in ${f.path}`);
           changed = true;
         }
-        if (found.length - redundant.length > 1) {
-          notes.push(`${f.path}: non-adjacent repeats need manual review (lines ${matches(f).map((p) => p.lineStart).join(', ')}).`);
-        }
+        if (found.length - redundant.length > 1) separatedRepeats.push(f);
       }
 
       // 2. Workspace CLAUDE.md / GEMINI.md that duplicates AGENTS.md.
@@ -367,6 +366,14 @@ export function planDuplicateParagraphFix(itemOrItems, opts, io) {
             ? 'Other projects will no longer get this paragraph from your global instructions.'
             : 'Teammates, CI, and clean homes will no longer get this paragraph from the project.'
         );
+      }
+    }
+
+    // Reported only after every rule ran: a shim or global strip may have removed these repeats.
+    for (const f of separatedRepeats) {
+      const left = matches(f);
+      if (left.length > 1) {
+        notes.push(`${f.path}: non-adjacent repeats need manual review (lines ${left.map((p) => p.lineStart).join(', ')}).`);
       }
     }
 
@@ -443,6 +450,10 @@ export function planDuplicateParagraphFix(itemOrItems, opts, io) {
  */
 export async function applyDuplicateParagraphFix(plan, opts, io) {
   const verify = () => {
+    if (plan.edits.some((e) => e.type === 'delete')) {
+      const suppressor = findClaudeFallbackSuppressor(buildContext(opts));
+      if (suppressor) return `${suppressor} would stop Claude Code from reading AGENTS.md`;
+    }
     for (const f of [...plan.edits, ...plan.guards]) {
       if (f.inProject) {
         const anc = io.verifyNoSymlinkedAncestors(plan.projectRoot, f.path, 'instruction file', opts.platform);

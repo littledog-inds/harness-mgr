@@ -282,6 +282,29 @@ for (const name of ['CLAUDE.md', 'CLAUDE.local.md']) {
   });
 }
 
+test('delete-claude rechecks for an ancestor CLAUDE.md at apply time', async (t) => {
+  const sb = sandbox(t);
+  sb.write('CLAUDE.md', `${PARA}\n`);
+  sb.write('AGENTS.md', `${PARA}\n`);
+  const del = { ...sb.opts, dupMode: 'delete-claude', claudeVersion: '2.1.300' };
+  const plan = await planDoctorFix(sb.items()[0], del);
+  assert.equal(plan.status, 'planned');
+  fs.writeFileSync(path.join(sb.root, 'work', 'CLAUDE.md'), 'ancestor\n');
+  const res = await applyDoctorFix(plan, del);
+  assert.equal(res.status, 'failed');
+  assert.match(res.error, /would stop Claude Code/);
+  assert.ok(fs.existsSync(sb.at('CLAUDE.md')));
+});
+
+test('no manual-review warning when the shim removes separated repeats', async (t) => {
+  const sb = sandbox(t);
+  sb.write('CLAUDE.md', `${PARA}\n\n## Other\n\n${PARA}\n`);
+  sb.write('AGENTS.md', `${PARA}\n`);
+  const plan = await planDoctorFix(sb.items()[0], sb.opts);
+  assert.equal(plan.status, 'planned');
+  assert.ok(!(plan.warnings || []).some((w) => /manual review/.test(w)));
+});
+
 // ── Global + project ────────────────────────────────────────────────────────
 
 test('global + project: keeps the project copy by default', async (t) => {
