@@ -59,15 +59,15 @@ function resolve(argv) {
   return { cmd: resolveRootUpdateAlias(parsed.cmd, parsed.flags), flags: parsed.flags };
 }
 
-test('#254 root --update resolves to self-update and consumes the alias flag', () => {
+test('#254 root --update resolves to update and consumes the alias flag', () => {
   const { cmd, flags } = resolve(['--update', '--check', '--json', '--no-color', '--timeout', '5s']);
-  assert.equal(cmd, 'self-update');
+  assert.equal(cmd, 'update');
   assert.ok(!flags.has('--update'));
   assert.ok(validateFlagsForSpec(findCommandSpec(cmd), flags));
 
   for (const extra of ['--check', '--apply', '--force', '--yes', '-y', '--json', '--debug', '--no-input', '--ascii', '--unicode']) {
     const r = resolve(['--update', extra]);
-    assert.equal(r.cmd, 'self-update', extra);
+    assert.equal(r.cmd, 'update', extra);
     assert.ok(validateFlagsForSpec(findCommandSpec(r.cmd), r.flags), extra);
   }
 });
@@ -109,12 +109,12 @@ test('#254 CLI: hm --update --check --json matches hm self-update --check --json
   assert.ok(!/Unknown option/.test(alias.stderr), alias.stderr);
 });
 
-test('#254 CLI: hm --update --help shows self-update scoped help', (t) => {
+test('#254 CLI: hm --update --help shows update scoped help', (t) => {
   const dir = sandbox(t);
   const alias = runHm(dir, ['--update', '--help']).stdout;
-  assert.equal(alias, runHm(dir, ['self-update', '--help']).stdout);
-  assert.match(alias, /hm self-update — /);
-  assert.match(alias, /hm --update --check/);
+  assert.equal(alias, runHm(dir, ['update', '--help']).stdout);
+  assert.match(alias, /hm update — /);
+  assert.equal(alias, runHm(dir, ['-U', '--help']).stdout);
 });
 
 test('#254 CLI: hm status --update exits 2 with a clear error and hint', (t) => {
@@ -139,7 +139,7 @@ test('#254 CLI: hm discover --update is still accepted by discover', (t) => {
 test('#254 root help, man page, and completions document --update', (t) => {
   assert.ok(ROOT_ALLOWED_FLAGS.has('--update'));
   const desc = ROOT_FLAG_DESCRIPTIONS['--update'];
-  assert.match(desc, /hm self-update/);
+  assert.match(desc, /hm update/);
 
   const help = runHm(sandbox(t), ['--help']).stdout;
   const rootOptions = help.split('Root Options:\n')[1].split('\n\n')[0];
@@ -151,7 +151,7 @@ test('#254 root help, man page, and completions document --update', (t) => {
   const manRoot = man.split('.SH ROOT OPTIONS\n')[1]?.split('.SH ')[0];
   assert.ok(manRoot?.includes('.B --update\n' + desc + '\n'), manRoot);
 
-  assert.ok(generateBashCompletion().includes('"$global_flags --update"'));
+  assert.ok(generateBashCompletion().includes('"$global_flags --update -U"'));
   assert.ok(generatePwshCompletion().includes("'--update', '--update', 'ParameterName'"));
-  assert.match(generateZshCompletion(), /'--update\[Shorthand for hm self-update/);
+  assert.match(generateZshCompletion(), /'--update\[Shorthand for hm update/);
 });
