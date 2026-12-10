@@ -1111,18 +1111,30 @@ export function projectHookRecord(hook) {
   return out;
 }
 
+// Part of the `hm discover --json` item contract even when `null`.
+const DISCOVER_NULLABLE_CONTRACT_KEYS = new Set(['platforms', 'worksWith']);
+
 /**
  * Project a discover catalog item onto the explicit allowlist of known diagnostic fields.
+ * To keep results small, `null` and empty-string values are omitted, and so are the per-platform
+ * installers when `defaultInstall` (the one resolved for this host) is present.
  *
  * @param {any} item
  * @returns {Record<string, any>}
  */
 export function projectDiscoverRecord(item) {
-  return projectCatalogRecord(item, {
+  const out = projectCatalogRecord(item, {
     scalars: DISCOVER_SCALAR_KEYS,
     arrays: DISCOVER_STRING_ARRAY_KEYS,
     actions: DISCOVER_ACTION_KEYS,
   });
+  if (out.defaultInstall) {
+    for (const key of ['install', 'installWin', 'installMac']) delete out[key];
+  }
+  for (const [key, val] of Object.entries(out)) {
+    if ((val === null || val === '') && !DISCOVER_NULLABLE_CONTRACT_KEYS.has(key)) delete out[key];
+  }
+  return out;
 }
 
 const PROJECT_AUDIT_MODULE_URL = new URL('./project-audit.js', import.meta.url);
@@ -1560,23 +1572,27 @@ export function createDefaultToolHandlers(deps = {}) {
       const needsDesktop =
         (effectiveFilter === 'all' || effectiveFilter === 'app' || effectiveFilter === 'new') &&
         cfg.detectDesktopApps !== false;
+      // Installed state of MCPs, skills, and LSPs is the only thing the ecosystem scan feeds.
+      const needsEcosystem = !['cli', 'app', 'utility'].includes(effectiveFilter);
 
       const [discoverMod, scannerMod, desktopMod, ecosystemMod, registry] = await Promise.all([
         loadSiblingModule('discover'),
         loadSiblingModule('scanner'),
         needsDesktop ? loadSiblingModule('desktop') : Promise.resolve(null),
-        loadSiblingModule('ecosystem'),
+        needsEcosystem ? loadSiblingModule('ecosystem') : Promise.resolve(null),
         loadReadOnlyRegistry(cfg),
       ]);
 
       const emptyDesktopInfo = { apps: [], installed: [], appxAvailable: false };
-      const workspaceCwd = await resolveImplicitWorkspaceCwd();
+      const workspaceCwd = needsEcosystem ? await resolveImplicitWorkspaceCwd() : null;
       const [hostRes, desktopInfo, ecosystem] = await Promise.all([
         needsHarnesses
           ? scannerMod.scanHostHarnesses({ config: cfg, useCachedInstalledOnly: true, skipCacheWrite: true, signal })
           : Promise.resolve({ harnesses: [] }),
         needsDesktop && desktopMod ? desktopMod.scanDesktopApps({ signal, noExec: true }) : Promise.resolve(emptyDesktopInfo),
-        ecosystemMod.scanEcosystemAsync({ cwd: workspaceCwd, registry, skipCacheWrite: true, signal }),
+        needsEcosystem
+          ? ecosystemMod.scanEcosystemAsync({ cwd: workspaceCwd, registry, skipCacheWrite: true, signal })
+          : Promise.resolve({}),
       ]);
 
       const fullItems = discoverMod.buildDiscoverCatalog(
@@ -2329,7 +2345,8 @@ export function createMcpServer(options = {}) {
           throw requestSignal.reason instanceof Error ? requestSignal.reason : new Error('Cancelled by client');
         }
         const redactedPayload = redactPayloadDeep(rawPayload, { homeDir });
-        const serialized = JSON.stringify(redactedPayload, null, 2);
+        // Compact: the result is sent twice (text and `structuredContent`) into an LLM context.
+        const serialized = JSON.stringify(redactedPayload);
         debugLog('mcp:tool:done', { tool: toolName, ok: true, bytes: Buffer.byteLength(serialized, 'utf8') });
         return makeResult(id, {
           content: [{ type: 'text', text: serialized }],

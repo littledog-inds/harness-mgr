@@ -313,7 +313,8 @@ export function getKnownInstallDirs(harness = null, opts = {}) {
           : []),
         '/usr/local/bin',
         '/usr/bin',
-        '/home/linuxbrew/.linuxbrew/bin',
+        // `/home` is an autofs mount on macOS: each miss under it costs tens of milliseconds.
+        ...(isMac ? [] : ['/home/linuxbrew/.linuxbrew/bin']),
         '/opt/homebrew/bin',
         '/snap/bin',
       ];
