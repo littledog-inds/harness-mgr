@@ -155,7 +155,7 @@ These object-root outputs carry no `schemaVersion` and are outside the versioned
 
 | Command | Root type | `schemaVersion` | Top-level contract |
 |---|---|---|---|
-| `hm status --json` (`check`) | object | `1` | `{ schemaVersion, harnesses[], artifacts[], desktopApps[], utilities[], ecosystemSummary: { mcps, skills, lsps, hooks } }` |
+| `hm status --json` (`check`) | object | `1` | `{ schemaVersion, harnesses[], artifacts[], desktopApps[], utilities[], skills[], ecosystemSummary: { mcps, skills, lsps, hooks } }` (`skills[]`: `{ name, installedVersion, source, commit?, sourceType?, updatedAt? }`) |
 | `hm doctor --json` | object | `1` | Host: `{ schemaVersion, summary, items[], configSyntax[], pathHygiene, hmInstall, toolchains[], authPresence, nativeDoctorTargets[], liveProbes? }`. Project (`--project`): `{ schemaVersion, mode: "project", cwd, gitRoot, ok, exitCode, failOn, summary, items[], budget, gitignore }`. Fix (`--fix`): `{ schemaVersion, ok, dryRun, safeOnly, kindFilter, summary, planned?, applied[], skipped[], failed[] }`. Bug report (`--bug-report`, read-only draft): `{ schemaVersion, title, body, bodyTruncated, githubUrl, issueUrl, urlTruncated, contextKind, includeDiagnostics, bugReportEnabled, savedPath?, diagnostics }` (`diagnostics` is an object or `null`). |
 | `hm discover [kind] --json` | array / object | `1` on `--update` | Default: `DiscoverItem[]` (each with `id`, `name`, `discoverKind`, `worksWith[]`, `platforms`). `--update`: `{ schemaVersion, ok, cached, status, diff }`. |
 | `hm ecosystem --json` (`eco`) | object | `1` | `{ schemaVersion, configs[], mcpServers[], mcpGroups[], skills[], lsps[], rules[], hooks[] }` |

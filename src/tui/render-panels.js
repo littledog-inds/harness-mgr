@@ -1,5 +1,5 @@
 import { IS_WIN } from '../platform.js';
-import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
+import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, truncatePathMiddle } from './hints.js';
 import {
@@ -1303,6 +1303,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       content.push(kvRow('Works with', theme.accent2(sanitizeText(item.worksWithLabel)), innerW));
     }
     content.push(kvRow('Source', theme.subtle(sanitizeText(item.source || '—')), innerW));
+    if (isSkill) {
+      // `item.source` lists scopes for skills; the upstream repo lives on the skill record.
+      const repo = item.skill?.lockSource || item.skill?.source;
+      if (repo) content.push(kvRow('Repo', theme.subtle(sanitizeText(repo)), innerW));
+      pushSkillProvenanceFields(content, item.skill, innerW);
+    }
     if (isMultiCopySkill) {
       const copies = skVerInfo.copies;
       content.push(kvRow('Copies', theme.subtle(`${copies.length} locations`), innerW));

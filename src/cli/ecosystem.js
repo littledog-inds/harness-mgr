@@ -1767,7 +1767,8 @@ export async function cmdSkills(ctx) {
   console.log(c.gray(dividerLine(cols)));
   for (const sk of skills) {
     const rawVer = sk.version || sk.installedVersion || null;
-    const verText = rawVer ? `v${String(rawVer).replace(/^v/i, '')}` : '—';
+    // Only numeric versions take a `v` prefix; revisions (`@sha`, `git:sha`, `#hash`) print as-is.
+    const verText = !rawVer ? '—' : /^v?\d/i.test(rawVer) ? `v${String(rawVer).replace(/^v/i, '')}` : String(rawVer);
     const locInfo = classifySkillLocations(sk);
     const breakdown = formatSkillLocationBreakdown(sk);
     const scopeStr = (sk.scopes || []).join(', ');
