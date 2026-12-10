@@ -6,6 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -554,7 +555,7 @@ test('installers: scripts/install.ps1 offline -CheckOnly & flag validation in is
     assert.notEqual(conflictDirRes.status, 0, 'unrelated non-empty InstallDir should fail -CheckOnly');
     assert.equal(fs.readFileSync(sentinelFile, 'utf8'), 'do-not-delete', '-CheckOnly must not modify unrelated directory');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -730,7 +731,7 @@ test('installers: scripts/install.sh bash -n, --help, --check-only & flag valida
     assert.equal(conflictDirRes.status, 1, `unrelated non-empty --dir should exit 1, got ${conflictDirRes.status}`);
     assert.equal(fs.readFileSync(sentinelFile, 'utf8'), 'do-not-delete', '--check-only must not modify unrelated directory');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1082,7 +1083,7 @@ test('installers: install.sh extract_nerd_font_zip handles >200 MiB 6-family arc
     assert.match(underCountRes.stderr, /central directory size mismatch/i);
     assert.deepEqual(fs.readdirSync(destUnderCount), []);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1218,7 +1219,7 @@ test('installers: install.sh WSL interop node guard, apt fallback hint, and WSL 
     assert.ok(wslFontExplicitRes.stdout.includes('INSTALL_NERD_FONT_CALLED'), 'explicit --install-font must still invoke install_nerd_font in WSL');
     assert.match(wslFontExplicitRes.stdout, /NOTE=installed-explicit/);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -1370,7 +1371,7 @@ test('installers: install.ps1 Expand-NerdFontArchive handles >200 MiB 6-family a
       ['CustomNerdFont-Regular.ttf']
     );
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

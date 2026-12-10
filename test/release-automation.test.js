@@ -32,6 +32,7 @@ import {
   runReleaseChecks,
   parseCliArgs as parseCheckCliArgs,
 } from '../scripts/check-release.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -253,7 +254,7 @@ test('#250: extract-release-notes CLI writes --out file and fails cleanly on bad
     assert.equal(parseRepoSlugFromPackage({ repository: { url: 'git+https://github.com/foo/bar.git' } }), 'foo/bar');
     assert.equal(parseRepoSlugFromPackage({ repository: { url: 'https://evil.example.com/foo/bar.git' } }), 'ookla-ariel-ride/harness-mgr');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -455,7 +456,7 @@ test('#250: checkReadmeRelativeLinks validates existing files, catches broken li
 
     assert.equal(extractMarkdownLinkTargets('```md\n[x](./y)\n```\n[a](./b)').length, 1);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -496,7 +497,7 @@ test('#250: checkNpmPackAllowlist requires core files and blocks leaked dev/secr
     assert.equal(resolved.found, true);
     assert.notEqual(path.resolve(resolved.displayPath || ''), path.resolve(fakeYarn));
   } finally {
-    fs.rmSync(tmpYarn, { recursive: true, force: true });
+    rmTemp(tmpYarn);
   }
 
   // Disallowed prefixes and files
@@ -1133,7 +1134,7 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
     assert.equal(withAlerts.ok, true, withAlerts.errors.join('\n'));
     assert.ok(withAlerts.summary.some((s) => s.includes('security-alerts: OK')));
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

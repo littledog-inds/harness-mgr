@@ -66,7 +66,7 @@ hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.10.0.tar.gz`. Starting with `v2.10.0`, each release also attaches Windows portable ZIPs (`harness-mgr-v<version>-win-x64.zip` and `-win-arm64.zip`) with a native `hm.exe` launcher. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.11.0.tar.gz`. Starting with `v2.10.0`, each release also attaches Windows portable ZIPs (`harness-mgr-v<version>-win-x64.zip` and `-win-arm64.zip`) with a native `hm.exe` launcher. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
 
 ### Homebrew (macOS and Linux)
 
@@ -94,7 +94,7 @@ try {
 <details>
 <summary>Windows installer flags (<code>-Yes</code>, <code>-CheckOnly</code>, <code>-InstallFont</code>, <code>-Version</code>, <code>-Git</code>)</summary>
 
-Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.10.0` (pin a tag), or `-Git` (contributor git checkout).
+Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags>` inside the `try` block above: `-Yes` (non-interactive), `-CheckOnly` (audit prerequisites only), `-InstallFont` (JetBrainsMono Nerd Font), `-Version v2.11.0` (pin a tag), or `-Git` (contributor git checkout).
 
 </details>
 
@@ -109,7 +109,7 @@ WSL requires a native Linux Node.js `>= 20` binary (Windows `node` binaries unde
 <details>
 <summary>Unix installer flags (<code>--yes</code>, <code>--check-only</code>, <code>--install-font</code>, <code>--version</code>, <code>--git</code>)</summary>
 
-Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.10.0` (pin a tag), or `--git` (contributor git checkout).
+Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit prerequisites only), `--install-font` (JetBrainsMono Nerd Font), `--version v2.11.0` (pin a tag), or `--git` (contributor git checkout).
 
 </details>
 
@@ -220,9 +220,9 @@ hm backup delete <snapshot-id> --yes
 
 Discovery and deduplication cover 18 coding CLIs and 24 companion desktop apps across known install paths, `PATH`, and npm. `hm` reads Windows PE, Linux ELF (`binfmt_misc`), and macOS Mach-O/Rosetta 2 headers to catch `x64` binaries running on `arm64` hosts, and `hm dedupe` removes duplicate copies safely. On Windows, WSL2 inspection reads `wsl.exe --list --verbose` without waking stopped distros until you run `hm wsl --scan` or press `w`.
 
-Ecosystem commands inspect MCP servers (with a cross-tool sync matrix), installed agent skills (version drift and side-by-side diffs), hooks, plugins, Language Servers (LSPs), rules files, and recent local sessions. Diagnostic, status, ecosystem, config, and backup commands support `--json`, list commands support `--plain` (tab-separated, one record per line), every command accepts `-q`/`--quiet`, and CLI workflows support `--no-input`, `-n`/`--dry-run` (where applicable), `--yes`/`-y` confirmation guards, `--timeout`/`HM_TIMEOUT`, `HTTP(S)_PROXY`/`NO_PROXY`, `COLUMNS`-aware tables, per-stream `NO_COLOR`/`HM_NO_COLOR`, TTY paging (`PAGER`/`--no-pager`), shell completions (`pwsh`, `bash`, `zsh`, `fish`), and `man hm`.
+Ecosystem commands inspect MCP servers (with a cross-tool sync matrix), installed agent skills (version drift and side-by-side diffs), hooks, plugins, Language Servers (LSPs), rules files, portable secret-safe dotfiles (`hm dotfiles`), recent local sessions with offline token and cost totals (`hm usage` / `hm sessions --usage`), and a persistent secret-redacted activity log (`hm log`). Diagnostic, status, ecosystem, config, refresh (`hm refresh`), and backup commands support `--json`, list commands support `--plain` (tab-separated, one record per line), every command accepts `-q`/`--quiet`, and CLI workflows support `--no-input`, `-n`/`--dry-run` (where applicable), `--yes`/`-y` confirmation guards, `--timeout`/`HM_TIMEOUT`, `HTTP(S)_PROXY`/`NO_PROXY`, `COLUMNS`-aware tables, per-stream `NO_COLOR`/`HM_NO_COLOR`, TTY paging (`PAGER`/`--no-pager`), shell completions (`pwsh`, `bash`, `zsh`, `fish`), and `man hm`.
 
-The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a clickable Doctor chip when findings exist), switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, filters its offline-first 117-entry Discover catalog to the active platform/WSL environment, and stores local content-addressable config backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) before destructive edits. Run `hm bug-report` (or press `!` / `Ctrl+B` in the TUI) to inspect, save, or submit secret-redacted diagnostics with a transparent, opt-outable Environment GUID and OS/Node snapshot. For debugging across terminals or machines on your network, opt in to remote control with `hm --remote-control`, `hm --remote-lan`, or `hm remote spawn`, and drive it via `hm remote`.
+The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a clickable Doctor chip when findings exist), hydrates its first frame from a local inventory cache while live scans stream in, switches to Full View (`V`) for `Doctor`, `Ecosystem`, and live telemetry, and organizes its offline-first 116-entry Discover catalog by sub-categories filtered to your active platform/WSL environment. Local content-addressable backups (excluding known credential files; exported non-credential configs can still contain embedded secrets) run before destructive edits. Press `?` then `a` (or use the Command Palette) for the About modal, or open Bug Report (`!` / `Ctrl+B` in the TUI, or `hm bug-report`) to inspect, save, or submit secret-redacted diagnostics with a transparent, opt-outable Environment GUID and OS/Node snapshot (item-specific TUI reports default to `focused`; general `hm bug-report` CLI runs default to `full` unless `--scope focused` or `--no-diagnostics` is passed). Remote control (`hm --remote-control`, `hm --remote-lan`, `hm remote spawn`, and `hm remote`) was originally built for automated cross-platform testing across Windows, macOS, WSL, and Linux, and remains in `hm` for anyone managing a fleet of development machines. Because remote control expands the local and network attack surface, it is off by default and locked down with 256-bit bearer authentication, required TLS on LAN binds, `Origin` blocking, rate limits, `--remote-readonly`, secret redaction, and transparent JSDoc boundary annotations audited in [`docs/trust-index.md`](./docs/trust-index.md) (see [`SECURITY.md`](./SECURITY.md) for its full threat model).
 
 `hm launch <agent>` checks that an installed CLI resolves on `PATH`, then opens it in the active `rex`, `tmux`, or `herdr` session (`--split`, `--window`, or `--session`), or directly when no multiplexer is running. `hm ps` and the TUI's `M` modal list the live agent panes, where you can jump to a pane or peek at its redacted output.
 
@@ -230,7 +230,7 @@ The interactive TUI opens in Simple View (`Installed` and `Discover`, plus a cli
 
 To keep several CLIs on the same instructions and MCP servers, run `hm rules sync` and `hm mcp sync`. The first writes a canonical `AGENTS.md` into `GEMINI.md`, `.github/copilot-instructions.md`, and `.cursor/rules/agents.mdc`, and points `CLAUDE.md` at it with an `@AGENTS.md` import. The second copies MCP server definitions between `.mcp.json`, the Gemini, OpenCode, and Cursor JSON configs, and Codex `config.toml`, and refuses to copy plaintext secrets. Both back up a file before they change it, and both ask (or follow `--on-drift`) before they touch a target you edited by hand. Commit an optional [`hm.json`](./docs/configuration.md#project-manifest-hmjson) to declare the CLIs, MCP servers, and instruction files a repository expects, and `hm doctor` reports what is missing.
 
-Agents and scripts can read the same data. `hm mcp-server` starts a read-only, secret-redacted stdio MCP server (see the [MCP server guide](./docs/mcp-server.md)), and Node.js code can import the scans from `harness-mgr` (see the [API reference](./docs/api.md)).
+Agents and scripts can read the same data. `hm mcp-server` starts a secret-redacted stdio MCP server with 12 read-only tools by default and 2 opt-in `--allow-write` tools (`hm_backup_create` and Tier 1 `hm_doctor_fix`; see the [MCP server guide](./docs/mcp-server.md)), and Node.js code can import the scans from `harness-mgr` (see the [API reference](./docs/api.md)).
 
 ## Support tiers
 
@@ -273,4 +273,4 @@ npm run release:check # Pre-release version, changelog, link, and pack audit
 
 Released under the [MIT License](./LICENSE).
 
-*Last reviewed: 2026-12-09*
+*Last reviewed: 2026-12-10*

@@ -34,6 +34,7 @@ import {
 } from '../scripts/smoke-remote.mjs';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -593,7 +594,7 @@ test('createSandboxFixture allocates a fresh child dir under rootDir, preserves 
     assert.doesNotThrow(() => fixture.cleanup());
   } finally {
     fixture.cleanup();
-    fs.rmSync(parentDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(parentDir);
   }
 });
 
@@ -759,10 +760,10 @@ test('smoke-remote.mjs --sandbox runs end-to-end, isolates HM_BACKUP_DIR & CODEX
       `sandbox spawned PID ${spawnedPid} must be dead after teardown`
     );
   } finally {
-    fs.rmSync(tmpOut, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    fs.rmSync(hostBackupSentinelDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    fs.rmSync(hostCodexSentinelDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    fs.rmSync(hostCfgSentinelDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpOut);
+    rmTemp(hostBackupSentinelDir);
+    rmTemp(hostCodexSentinelDir);
+    rmTemp(hostCfgSentinelDir);
   }
 });
 
@@ -1009,7 +1010,7 @@ test('runSmokeSuite validates mode, --distro, viewport bounds, and symlinked out
       );
     }
   } finally {
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -1306,7 +1307,7 @@ test('smoke-remote.mjs --url restores tab 1 with Escape + Escape + 1, supports c
     assert.ok(!bundleRaw.includes(mock.token), 'capture-bundle.json must not contain bearer token');
   } finally {
     await mock.close();
-    fs.rmSync(tmpOut, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpOut);
   }
 });
 
@@ -1350,7 +1351,7 @@ test('smoke-remote.mjs --url honors bugReportEnabled: false opt-out and propagat
   } finally {
     await optedOutMock.close();
     await enabledMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -1416,7 +1417,7 @@ test('smoke-remote.mjs --url handles systemInfoOptedOut, hidden tabs, empty inst
   } finally {
     await customMock.close();
     await brokenMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -1502,7 +1503,7 @@ test('runSmokeSuite skips interactive journey on busy target and runs teardown w
     else process.env.HM_TEST_BUSY_TOKEN = savedBusyToken;
     await abortMock.close();
     await busyMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -1575,7 +1576,7 @@ test('smoke-remote.mjs --url never sends quit or restore keys when info fails be
     );
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(tmpOut, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpOut);
   }
 });
 
@@ -1900,7 +1901,7 @@ test('smoke-remote.mjs --url handles Round 2 edge cases: omitted bugReportEnable
     await strictFailMock.close();
     await missingTabsMock.close();
     await abortBeforeBugFilingMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -1986,7 +1987,7 @@ test('runSmokeSuite sends a dropped mutating key exactly once but retries a drop
     if (saved === undefined) delete process.env.HM_TEST_REPLAY_TOKEN;
     else process.env.HM_TEST_REPLAY_TOKEN = saved;
     await mock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2033,7 +2034,7 @@ test('readHostReportingPolicy fails closed for unreadable or malformed host conf
     });
     assert.deepEqual(allowed, { hostBugReportEnabled: true, hostSystemInfoOptedOut: false, hostConfigState: 'ok' });
   } finally {
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2120,7 +2121,7 @@ test('Discover search never types the query when "/" is not confirmed as an acti
     else process.env.HM_TEST_SLASH_TOKEN = saved;
     await ignoredSlashMock.close();
     await failedSlashMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2168,7 +2169,7 @@ test('abort cancels an in-flight remote HTTP request immediately', async () => {
     if (saved === undefined) delete process.env.HM_TEST_INFLIGHT_TOKEN;
     else process.env.HM_TEST_INFLIGHT_TOKEN = saved;
     await mock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2217,7 +2218,7 @@ test(
         child.kill('SIGKILL');
       }
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmTemp(dir);
     }
   }
 );
@@ -2283,7 +2284,7 @@ test('theme-picker-revert fails when screen --ansi captures fail or return empty
     else process.env.HM_TEST_ANSI_TOKEN = saved;
     await emptyAnsiMock.close();
     await failedAnsiMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2353,7 +2354,7 @@ setInterval(() => {}, 1000);
       );
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(dir);
   }
 });
 
@@ -2411,7 +2412,7 @@ test(
         assert.equal(call[call.indexOf('-R') + 1], 'github.com/o/r', 'issue writes must use a host-qualified repo');
       }
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmTemp(dir);
     }
   }
 );
@@ -2473,7 +2474,7 @@ test(
         hostConfigState: 'unreadable',
       });
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmTemp(dir);
     }
   }
 );
@@ -2494,7 +2495,7 @@ test('readHostReportingPolicy derives the policy from one read and treats non-bo
       hostConfigState: 'ok',
     });
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   }
 });
 
@@ -2554,7 +2555,7 @@ test('--url target with a pre-existing modal or failed info receives zero keys, 
     else process.env.HM_TEST_UNTOUCHED_TOKEN = saved;
     await welcomeMock.close();
     await infoFailMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2602,7 +2603,7 @@ test('a missing Installed tab fails navigation checks instead of passing as a sk
     if (saved === undefined) delete process.env.HM_TEST_NOINST_TOKEN;
     else process.env.HM_TEST_NOINST_TOKEN = saved;
     await emptyTabsMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2646,7 +2647,7 @@ test('readHostReportingPolicy applies the strict reader to the legacy config and
     fs.writeFileSync(path.join(primaryDir, 'config.json'), JSON.stringify({ bugReportEnabled: true }));
     assert.deepEqual(read(), { hostBugReportEnabled: true, hostSystemInfoOptedOut: false, hostConfigState: 'ok' });
   } finally {
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2707,7 +2708,7 @@ test('--url session with a committed search filter receives zero keys', async ()
     if (saved === undefined) delete process.env.HM_TEST_FILTER_TOKEN;
     else process.env.HM_TEST_FILTER_TOKEN = saved;
     await mock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 
@@ -2754,7 +2755,7 @@ test('url-teardown-restore passes after a clean restore and fails when a restore
     else process.env.HM_TEST_TEARDOWN_TOKEN = saved;
     await cleanMock.close();
     await stuckMock.close();
-    fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    rmTemp(tmpBase);
   }
 });
 

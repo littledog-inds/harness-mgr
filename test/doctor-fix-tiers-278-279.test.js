@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -188,7 +189,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
     const liveItem = diag.items.find((it) => it.key === 'mcp-live-error:test');
     assert.equal(liveItem?.fixTier, 'manual-guided');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -255,7 +256,7 @@ test('#278: fixAuthPermissions applies fchmod 0600 on POSIX, refuses symlinks, a
     assert.equal(linkPlan.ok, false);
     assert.match(linkPlan.error || '', /symlink/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -301,7 +302,7 @@ test('#278: fixHookCrlf normalizes CRLF to LF, creates backup, preserves executa
       assert.equal(fs.statSync(hookPath).mode & 0o777, 0o755);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -371,7 +372,7 @@ test('#278: fixPathHygiene cleans Windows User PATH preserving %VARS%, REG_EXPAN
     assert.equal(writtenPayload?.value, cleaned.cleanedPath);
     assert.ok(applied.backupPath && fs.existsSync(applied.backupPath), 'must write PATH backup file');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -490,7 +491,7 @@ test('#279: mcp-windows rewrites bare Windows npx in JSON/JSONC and escapes Wind
     assert.equal(tomlApplied.ok, true);
     assert.equal(fs.readFileSync(tomlPath, 'utf8'), tomlRes.text);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -542,7 +543,7 @@ test('#279: skill-duplicate converts duplicate copy to symlink/junction (and sup
     assert.equal(fs.realpathSync.native(claudeSkillDir), fs.realpathSync.native(agentsSkillDir));
     assert.equal(fs.readFileSync(claudeMd, 'utf8'), '# Demo Skill\nSame content\n');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -618,7 +619,7 @@ test('#279: state-bloat prunes aged Claude file-history entries while keeping ne
     const dbPlan = await planDoctorFix(dbItem, { homeDir: tmp });
     assert.equal(dbPlan.status, 'skipped');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -704,7 +705,7 @@ test('#278/#279: CLI hm doctor --json exposes fixTier and hm doctor --fix valida
       assert.equal(p.fixTier, 'safe-auto', `expected only safe-auto under --safe-only, got ${p.fixTier}`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -826,7 +827,7 @@ test('#279: skill-duplicate remove mode, Codex turn-diffs pruning, and OpenCode 
     assert.equal(tdApplied.prunedCount, 3);
     assert.equal(fs.existsSync(freshRef), true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -904,7 +905,7 @@ test('#278: unified engine handles stale-lock, artifact, path, cache-bloat, and 
     assert.ok(memDiag.summary.byTier['safe-auto'] >= 1);
     assert.ok(memDiag.summary.byTier['confirm-with-diff'] >= 1);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -939,7 +940,7 @@ test('#278/#279: CLI hm doctor --fix mcp-windows respects --no-input (skips) and
     assert.equal(appliedJson.applied[0].kind, 'mcp-windows');
     assert.ok(fs.readFileSync(tomlPath, 'utf8').includes('command = "C:\\\\Users\\\\alice\\\\demo.exe"'));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1108,7 +1109,7 @@ test('#278/#279 Codex R1 regressions: structural env redaction, JSONC comment/st
     assert.equal(packedPlan.status, 'skipped');
     assert.match(packedPlan.reason || '', /packed-refs/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1213,7 +1214,7 @@ test('#278/#279 Codex R2 regressions: Gemini chats excluded, TOML unicode & reda
     const projSafe = runCli(['doctor', '--project', '--safe-only'], env, { cwd: tmp });
     assert.equal(projSafe.status, 2, `Expected exit 2 for --project --safe-only, got ${projSafe.status}`);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1325,6 +1326,6 @@ test('#278/#279 Codex R3 regressions: dotted TOML redaction, duplicate JSON keys
     assert.ok(tdPlan.previewLines.some((l) => /Manifest-only/i.test(l)));
     assert.ok(tdPlan.warnings.some((w) => /manifest-only/i.test(w)));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

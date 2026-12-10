@@ -277,12 +277,29 @@ function serializeBounded(entries) {
 }
 
 const LOCK_STALE_MS = 10_000;
-const LOCK_RETRY_DELAYS_MS = [1, 2, 4, 8, 16, 32, 64, 128];
+const LOCK_WAIT_MS = 3_000;
+// Backoff stays short: a waiter that sleeps long keeps losing the lock to a writer in a tight loop.
+const LOCK_MAX_DELAY_MS = 32;
+// Windows reports these for a file that is being deleted, renamed over, or briefly held by a scanner.
+const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WIN_IO_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160];
 
 function sleepSyncMs(ms) {
   try {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
   } catch {}
+}
+
+// Run one filesystem step, retrying transient Windows contention errors. Other platforms run it once.
+function retryWinTransient(step, isWin) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return step();
+    } catch (err) {
+      if (!isWin || !WIN_TRANSIENT_CODES.has(err?.code) || attempt >= WIN_IO_RETRY_DELAYS_MS.length) throw err;
+      sleepSyncMs(WIN_IO_RETRY_DELAYS_MS[attempt]);
+    }
+  }
 }
 
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
@@ -302,7 +319,14 @@ function readStaleLock(lockPath) {
       process.kill(ownerPid, 0);
       return null;
     } catch (err) {
-      return err?.code === 'ESRCH' ? stale : null;
+      // The owner may have released and exited after the token was read; the path then holds no lock, or
+      // another writer's. A dead owner cannot release any more, so an unchanged file is truly abandoned.
+      if (err?.code !== 'ESRCH') return null;
+      // lstat never follows or opens the path; a missing path throws and the caller keeps waiting.
+      // BigInt ids: 64-bit file ids rounded to a Number can collide.
+      const held = fs.fstatSync(fd, { bigint: true });
+      const current = fs.lstatSync(lockPath, { bigint: true });
+      return current.ino === held.ino && current.dev === held.dev ? stale : null;
     }
   } finally {
     fs.closeSync(fd);
@@ -347,16 +371,20 @@ function removeStaleLock(lockPath, stale, ownToken) {
  * The lock file carries an owner token: a holder only ever removes its own lock, and a stale lock left
  * by a crashed process is moved aside and verified before deletion, so a taker that loses the race
  * restores the winner's live lock instead of deleting it.
- * Returns a release function, or `null` when a live process keeps the lock busy (about 250 ms): the caller
- * then does a best-effort plain append without rotating, rather than block or fail the command.
+ * Returns a release function, or `null` when a live process keeps the lock busy for the whole wait budget
+ * (3 s by default): the caller then does a best-effort plain append without rotating, rather than block or
+ * fail the command.
  *
  * @param {string} lockPath
+ * @param {{ waitMs?: number, isWin?: boolean }} [opts]
  * @returns {(() => void) | null}
  */
-function acquireWriterLock(lockPath) {
+function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN } = {}) {
   const C = fs.constants;
   const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}`;
-  for (let attempt = 0; attempt <= LOCK_RETRY_DELAYS_MS.length; attempt++) {
+  // Monotonic clock and a finite budget: a clock change or a NaN must not make the wait unbounded.
+  const deadline = performance.now() + (Number.isFinite(waitMs) ? waitMs : LOCK_WAIT_MS);
+  for (let attempt = 0; ; attempt++) {
     let fd = null;
     try {
       fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
@@ -365,7 +393,9 @@ function acquireWriterLock(lockPath) {
       fd = null;
       return () => {
         try {
-          if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
+          retryWinTransient(() => {
+            if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
+          }, isWin);
         } catch {}
       };
     } catch (err) {
@@ -374,22 +404,25 @@ function acquireWriterLock(lockPath) {
           fs.closeSync(fd);
         } catch {}
       }
-      if (err?.code !== 'EEXIST') return null;
+      if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) return null;
       try {
         const stale = readStaleLock(lockPath);
         if (stale && removeStaleLock(lockPath, stale, token)) continue;
       } catch {}
-      if (attempt < LOCK_RETRY_DELAYS_MS.length) sleepSyncMs(LOCK_RETRY_DELAYS_MS[attempt]);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) return null;
+      // Jitter keeps several waiters from retrying in step.
+      const delay = Math.min(LOCK_MAX_DELAY_MS, 2 ** attempt);
+      sleepSyncMs(Math.min(remaining, Math.ceil(delay * (0.5 + Math.random()))));
     }
   }
-  return null;
 }
 
 /**
  * Append one redacted record. Never throws: a failed append must not fail the command that produced it.
  *
  * @param {unknown} rawEntry
- * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number }} [opts]
+ * @param {{ configDir?: string, enabled?: boolean, config?: Record<string, unknown> | null, now?: number, lockWaitMs?: number, platform?: string }} [opts]
  * @returns {{ ok: boolean, written: boolean, reason?: string, code?: string | null, entry?: import('./types.js').ActivityEntry, path?: string }}
  * @feature config-writes
  * @boundary Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false.
@@ -405,8 +438,9 @@ export function appendActivity(rawEntry, opts = {}) {
 
     const filePath = getActivityLogPath(opts);
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    releaseLock = acquireWriterLock(`${filePath}.lock`);
-    const opened = openActivityFd(filePath, { write: true });
+    const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
+    releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs, isWin });
+    const opened = retryWinTransient(() => openActivityFd(filePath, { write: true }), isWin);
     fd = opened.fd;
 
     const existingText = readFdText(fd, opened.size);
@@ -424,11 +458,12 @@ export function appendActivity(rawEntry, opts = {}) {
     if (overflow && releaseLock) {
       fs.closeSync(fd);
       fd = null;
-      writeFileAtomic(filePath, serializeBounded([...parseActivityText(existingText), entry]), {
-        mode: 0o600,
-        mkdir: false,
-        tmpPrefix: '.activity',
-      });
+      const rotated = serializeBounded([...parseActivityText(existingText), entry]);
+      // A reader or scanner holding the log open can block the rename for longer than one atomic write retries.
+      retryWinTransient(
+        () => writeFileAtomic(filePath, rotated, { mode: 0o600, mkdir: false, tmpPrefix: '.activity' }),
+        isWin
+      );
     } else {
       fs.writeSync(fd, needsSeparator ? `\n${line}` : line);
     }
@@ -507,7 +542,7 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
 /**
  * Delete the persisted log. `unlink` removes a symlink itself and never its target.
  *
- * @param {{ configDir?: string }} [opts]
+ * @param {{ configDir?: string, lockWaitMs?: number }} [opts]
  * @returns {{ ok: boolean, removed: boolean, path: string, error?: string, code?: string | null }}
  * @feature config-writes
  * @boundary Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records.
@@ -517,7 +552,7 @@ export function clearActivityLog(opts = {}) {
   let releaseLock = null;
   try {
     if (fs.existsSync(path.dirname(filePath))) {
-      releaseLock = acquireWriterLock(`${filePath}.lock`);
+      releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs });
       if (!releaseLock && fs.existsSync(`${filePath}.lock`)) {
         return {
           ok: false,

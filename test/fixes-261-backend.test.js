@@ -19,6 +19,7 @@ import {
   resolveIconMode,
 } from '../src/fonts.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -76,7 +77,7 @@ test('#166 doctor: identical hook across two settings files emits one hook-dupli
     assert.ok(dupItems[0].detail.includes(workspaceSettings), dupItems[0].detail);
     assert.deepEqual(dupItems[0].paths, [globalSettings, workspaceSettings]);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -229,7 +230,7 @@ test('#166 sessions: Gemini dataBytes does not over-subtract deeper files under 
     assert.equal(gemini.dataBytes, 1000, 'Gemini dataBytes must equal 1000 (not 0 from depth-5 over-subtraction)');
     assert.equal(agy.dataBytes, 5400, 'Antigravity dataBytes must count both shallow and depth-4 files');
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    rmTemp(tmpHome);
   }
 });
 
@@ -262,7 +263,7 @@ test('#166 sessions: excluded subfolder is only excluded from a parent dataDir t
       'dirA (1000) + dirB (750) must be 1750 without subtracting dirA/nested-excluded from dirB'
     );
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmTemp(root);
   }
 });
 
@@ -603,6 +604,6 @@ test('#174 fonts: detectNerdFont and resolveIconMode find Nerd Fonts installed u
     });
     assert.equal(iconRel.mode, 'unicode');
   } finally {
-    fs.rmSync(realTmp, { recursive: true, force: true });
+    rmTemp(realTmp);
   }
 });

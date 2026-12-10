@@ -20,6 +20,7 @@ import {
   parseCliArgs,
   validateFlagsForSpec,
 } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,7 +50,7 @@ function readShippedPs1ShimBody() {
 function createTempDir(t, prefix = 'hm-367-') {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   });
   return dir;
 }

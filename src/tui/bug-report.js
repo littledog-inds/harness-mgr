@@ -7,6 +7,7 @@ import {
   buildDiagnosticBundleFromState,
   buildTransparentEnvironmentMetadata,
   formatDiagnosticBundleMarkdown,
+  resolveDiagnosticScope,
 } from '../diagnostics.js';
 import {
   IS_WSL,
@@ -562,27 +563,38 @@ export function buildBugReportDraft(opts = {}) {
       ? Math.floor(opts.maxBodyChars)
       : MAX_GITHUB_BODY_CHARS;
 
-  const includeDiagnostics = Boolean(opts.includeDiagnostics);
-  const diagnosticsBundle = includeDiagnostics
-    ? opts.diagnosticsBundle ||
-      buildDiagnosticBundleFromState({
-        state,
-        config,
-        appVersion,
-        platform,
-        arch,
-        nodeVersion,
-        wslInfo: state.wslInfo,
-        isWsl: opts.isWsl,
-        wslDistro: opts.wslDistro,
-        env: opts.env,
-        homeDir,
-        doctorDiagnostics: opts.doctorDiagnostics ?? state.doctorDiagnostics,
-        harnesses: opts.harnesses ?? state.harnesses,
-        ecosystem: opts.ecosystem ?? state.ecosystem,
-        noticeHistory: opts.noticeHistory ?? state.noticeHistory,
-      })
-    : null;
+  const diagnosticScope = resolveDiagnosticScope({ ...opts, contextKind });
+  const includeDiagnostics = diagnosticScope !== 'off';
+  const provided = opts.diagnosticsBundle || null;
+  let diagnosticsBundle = null;
+  if (includeDiagnostics && provided && (provided.scope || 'full') === diagnosticScope) {
+    diagnosticsBundle = provided;
+  } else if (includeDiagnostics) {
+    const built = buildDiagnosticBundleFromState({
+      state,
+      config,
+      appVersion,
+      platform,
+      arch,
+      nodeVersion,
+      wslInfo: state.wslInfo,
+      isWsl: opts.isWsl,
+      wslDistro: opts.wslDistro,
+      env: opts.env,
+      homeDir,
+      doctorDiagnostics: opts.doctorDiagnostics ?? state.doctorDiagnostics,
+      harnesses: opts.harnesses ?? state.harnesses,
+      ecosystem: opts.ecosystem ?? state.ecosystem,
+      noticeHistory: opts.noticeHistory ?? state.noticeHistory,
+      diagnosticScope,
+      contextKind,
+      item: opts.item,
+    });
+    // A bundle of another scope is re-built, but it still owns the host description.
+    diagnosticsBundle = provided
+      ? { ...built, environment: provided.environment || built.environment, config: provided.config || built.config, tui: provided.tui || built.tui }
+      : built;
+  }
   const diagnosticsMarkdown = diagnosticsBundle
     ? formatDiagnosticBundleMarkdown(diagnosticsBundle, { homeDir })
     : '';
@@ -730,9 +742,12 @@ export function buildBugReportDraft(opts = {}) {
       if (item.fixTier) doctorLines.push(`- **Fix Tier:** ${redactSingleLine(item.fixTier, { homeDir, maxLen: 32 })}`);
       if (findingDetail) doctorLines.push(`- **Detail:** ${findingDetail}`);
     }
-    doctorLines.push(
-      `- **Summary:** ${s.total || 0} total (${s.errors || 0} errors, ${s.warnings || 0} warnings, ${s.info || 0} info)`
-    );
+    // Host-wide counts are unrelated to a single-finding report unless full scope was chosen.
+    if (!(item && findingTitle) || diagnosticScope === 'full') {
+      doctorLines.push(
+        `- **Summary:** ${s.total || 0} total (${s.errors || 0} errors, ${s.warnings || 0} warnings, ${s.info || 0} info)`
+      );
+    }
 
     bodyLines = [
       '### Description',
@@ -865,6 +880,7 @@ export function buildBugReportDraft(opts = {}) {
     urlTruncated,
     contextKind,
     includeDiagnostics,
+    diagnosticScope,
     description: finalDescription,
     autoDescription,
     userDescription: cleanUserDescription,
@@ -872,26 +888,19 @@ export function buildBugReportDraft(opts = {}) {
 }
 
 /**
- * Rebuild a bug report draft toggling the full redacted diagnostic snapshot on/off.
+ * Rebuild a bug report draft with a new diagnostic scope (`'focused' | 'full' | 'off'`).
+ * A boolean is also accepted: `true` selects the context's default scope.
  */
-export function rebuildBugReportDraftWithDiagnostics(draft, includeDiagnostics, diagnosticsBundle = null, opts = {}) {
+export function rebuildBugReportDraftWithDiagnostics(draft, scope, diagnosticsBundle = null, opts = {}) {
   const src = draft && typeof draft === 'object' ? draft : {};
-  const nextInclude = Boolean(includeDiagnostics);
-  if (src._draftOpts && typeof src._draftOpts === 'object') {
-    return buildBugReportDraft({
-      ...src._draftOpts,
-      ...opts,
-      userDescription: src.userDescription || '',
-      includeDiagnostics: nextInclude,
-      ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
-    });
-  }
+  const base = src._draftOpts && typeof src._draftOpts === 'object' ? src._draftOpts : { contextKind: src.contextKind || 'general' };
   return buildBugReportDraft({
-    contextKind: src.contextKind || 'general',
-    userDescription: src.userDescription || '',
-    includeDiagnostics: nextInclude,
-    ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
+    ...base,
     ...opts,
+    userDescription: src.userDescription || '',
+    includeDiagnostics: Boolean(scope),
+    diagnosticScope: typeof scope === 'string' ? scope : undefined,
+    ...(diagnosticsBundle ? { diagnosticsBundle } : {}),
   });
 }
 
@@ -908,6 +917,7 @@ export function rebuildBugReportDraftWithDescription(draft, userDescription, opt
       ...opts,
       includeDiagnostics:
         typeof opts.includeDiagnostics === 'boolean' ? opts.includeDiagnostics : Boolean(src.includeDiagnostics),
+      diagnosticScope: typeof opts.includeDiagnostics === 'boolean' ? opts.diagnosticScope : src.diagnosticScope,
       userDescription,
     });
   }
@@ -957,6 +967,7 @@ export function rebuildBugReportDraftWithDescription(draft, userDescription, opt
     urlTruncated,
     contextKind: VALID_CONTEXT_KINDS.has(src.contextKind) ? src.contextKind : 'general',
     includeDiagnostics: Boolean(src.includeDiagnostics),
+    diagnosticScope: resolveDiagnosticScope(src),
     description: nextDesc,
     autoDescription: autoDesc,
     userDescription: cleanUser,

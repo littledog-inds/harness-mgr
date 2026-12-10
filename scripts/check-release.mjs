@@ -163,6 +163,7 @@ const ALLOWED_PACK_ROOT_FILES = new Set(['package.json', 'README.md', 'LICENSE',
 const ALLOWED_PACK_RUNTIME_RE = /^(?:bin\/[^/]+\.(?:m?js)|src\/(?:[^/]+\/)*[^/]+\.(?:m?js))$/;
 const ALLOWED_PACK_CATALOG_RE = /^catalog\/[^/]+\.json$/;
 const ALLOWED_PACK_MAN_RE = /^man\/[a-z0-9._-]+\.[1-9]$/;
+const ALLOWED_PACK_TYPES_RE = /^types\/[a-z-]+\.d\.ts$/;
 
 /**
  * Parse a single top-level (column-0) YAML scalar value for `key`, handling
@@ -882,7 +883,8 @@ export function checkNpmPackAllowlist(filePaths, options = {}) {
       ALLOWED_PACK_ROOT_FILES.has(file) ||
       ALLOWED_PACK_RUNTIME_RE.test(file) ||
       ALLOWED_PACK_CATALOG_RE.test(file) ||
-      ALLOWED_PACK_MAN_RE.test(file);
+      ALLOWED_PACK_MAN_RE.test(file) ||
+      ALLOWED_PACK_TYPES_RE.test(file);
     if (!isAllowed) {
       errors.push(`npm pack: unexpected non-allowlisted file "${file}"`);
     }

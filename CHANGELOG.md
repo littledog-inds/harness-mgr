@@ -7,49 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-10
+This release completes the `hm mcp-server` toolset with opt-in `--allow-write`, speeds up TUI startup with first-frame inventory caching and tiered refreshes, adds `hm workspace up`, `hm dotfiles`, `hm usage`, `hm log`, Discover sub-categories, an About modal, and focused bug-report diagnostics, and fixes Windows ChatGPT Desktop detection, archived Discover entries, and duplicate instruction checks.
+
+### Highlights
+- **Complete `hm mcp-server` (14 tools + `--allow-write`):** Adds six read-only tools (`hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, `hm_wsl_status`), opt-in `--allow-write` (`hm_backup_create`, `hm_doctor_fix` with mandatory backups), and a nine-client guide in `docs/mcp-server.md` (#405, #476).
+- **Faster startup and tiered refresh:** First-frame TUI hydration reads `<configDir>/inventory-cache.json` while live scans stream in, CLI subcommands lazy-load only their own scanners, and `r` / `R` / `hm refresh <id>|--local|--versions|--all` refresh only what you need (#260, #269, #266).
+- **Declarative workspace layouts and portable dotfiles:** Open multi-pane `rex`, `tmux`, or `herdr` layouts from presets or `.hm-workspace.json` with `hm workspace up`, and sync secret-safe agent dotfiles across OS and WSL with `hm dotfiles` (#301, #290).
+- **Usage, activity history, and Discover sub-categories:** Inspect offline token and cost totals with `hm usage` / `hm sessions --usage`, view or clear past mutations with `hm log` and the `N` modal, and browse sub-category accordions across every Discover tab (#299, #255, #277).
+- **Smarter Doctor and focused bug reports:** `hm doctor` classifies duplicate instruction paragraphs per harness with a diff-previewed Tier 2 fixer, and TUI bug reports default to scoped diagnostics for the selected item instead of dumping unrelated harnesses and findings (#459, #460).
+- **About modal and Windows/Linux detection fixes:** Open the About modal (`?` then `a`, Command Palette, or Preferences), detect unified Windows ChatGPT Desktop (`OpenAI.ChatGPT` / `OpenAI.Codex`), drop archived Void Editor from Discover, and follow Linux `/usr/local/bin` symlinks to OS packages (#482, #456, #457, #458).
+
 ### Added
-- About harness-mgr modal in the TUI (Command Palette, `?` then `a`, or Preferences): version, update status, license, runtime, `~`-redacted paths, and quick actions to copy the info, update, open the homepage, or read What's New (#482).
-- `docs/mcp-server.md` documents setup for nine MCP clients and the Windows `.cmd` shim, every tool's parameters with sample output and prompts, and error codes and limits; a test fails when a tool or parameter is undocumented (#476).
-- `hm workspace list` / `hm workspace up [name]` open a declarative pane layout in rex, tmux, or herdr from built-in presets or a repo `.hm-workspace.json`; panes can run only catalog harnesses or allowlisted commands, repo-defined layouts need confirmation or `--yes`, and `-n`/`--dry-run` previews every adapter call (#301).
-- `main` pushes, manual CI runs, and release publishing are gated on the live CLI matrix, TUI remote smoke, and sandboxed mutating E2E suites (#469).
-- `hm doctor` classifies duplicate instruction paragraphs as `double-load` (warn) or `maintenance-duplicate` (info), catches repeats within one file, and adds a diff-previewed Tier 2 fixer with backup (#459).
-- `docs/ci.md` documents the CI matrix, `CI Gate`, required checks, workflows, and release pipeline, with a test that keeps it in sync (#467).
-- `hm remote resize`, `screenshot --out <file.svg|png>`, `screen --geometry`, and a redacted flight recorder with `record` / `replay` (#447).
+- About `harness-mgr` modal in the TUI (Command Palette `view:about`, `?` then `a`, or Preferences) with version, update status, license, runtime, `~`-redacted paths, and copy, update, homepage, and What's New actions (#482).
+- `hm workspace list` and `hm workspace up [name]` for opening built-in (`pair`, `solo`) or repo `.hm-workspace.json` pane layouts in `rex`, `tmux`, or `herdr` with confirmation and `-n`/`--dry-run` previews (#301).
+- `hm mcp-server` tools `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`, plus opt-in `--allow-write` (`hm_backup_create` and `hm_doctor_fix`) and expanded `docs/mcp-server.md` covering nine clients and Windows `.cmd` shims (#405, #476).
+- `hm dotfiles` (`status`, `export`, `link`, `unlink`) with backup-before-link safety and Windows/WSL parity (#290).
+- `hm usage` / `hm sessions --usage [--days <N>] [--json]` for offline daily and weekly token counts and estimated USD cost from local Claude Code, Codex, Gemini CLI, and OpenCode logs (#299).
+- Persistent, secret-redacted activity log (`<configDir>/activity.jsonl`), `hm log` (`--limit`, `--action`, `--json`, `--clear`), saved history inside the `N` Activity & Notices modal, and `hm config activity-log on|off` (#255).
+- Tiered refresh commands (`hm refresh <id>|--local|--versions|--all [--wsl]`), TUI `r` (selected item) vs `R` (full refresh), and per-layer freshness ages; Doctor copy report moves to `c` and clean `.old` moves to `O` (#266).
+- Discover sub-categories across all item kinds with TUI accordion pills (`c`/`C`), `hm discover <kind> --category <slug>`, and `hm config discover-categories on|off` (#277).
+- First-frame TUI inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) with `hm --fresh` bypass and `hm config purge` cleanup (#260).
+- Duplicate instruction paragraph classifier (`double-load` warn vs `maintenance-duplicate` info, including same-file repeats) and confirm-with-diff Tier 2 fixer in `hm doctor` (#459).
+- `hm remote resize`, `hm remote screenshot --out <file.svg|png>`, `hm remote screen --geometry`, and redacted `record` / `replay` flight recorder (#447).
 - Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
-- `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
-- `hm completion fish` prints Fish completions, and `hm completion powershell` is an alias for `pwsh` (#436).
-- Human-readable CLI errors end with a `Code:` line that matches the `--json` `"code"` field; `docs/cli-reference.md` lists the codes (#436).
-- `Ctrl+Z` in the TUI restores the terminal and suspends `hm` to the shell on POSIX; `fg` re-enters the alternate screen and repaints (#437).
-- `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).
-- `hm mcp-server` gains the read-only tools `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`, an opt-in `--allow-write` mode with `hm_backup_create` and `hm_doctor_fix` (Tier 1 fixes after a mandatory backup), and a client setup guide in `docs/mcp-server.md` (#405).
-- The TUI shows the last known harnesses, desktop apps, and utilities on the first frame from a non-sensitive inventory cache (`<configDir>/inventory-cache.json`, mode `0600`) while the live scan runs; `hm --fresh` skips the cache and `hm config purge` removes it (#260).
-- Discover sub-categories for every type: a TUI accordion with sub-pills and group dividers (`c`/`C` cycle), `hm discover <kind> --category <slug>`, and a `hm config discover-categories on|off` preference (#277).
-- Persistent, secret-redacted activity log: mutating CLI and TUI actions append bounded JSON Lines records to `<configDir>/activity.jsonl`; `hm log` (`--limit`, `--action`, `--json`, `--clear`) shows or clears it, the TUI Activity & Notices modal (`N`) lists saved history, and `hm config activity-log on|off` controls recording (#255).
-- Tiered refresh: `hm refresh <id>|--local|--versions|--all [--wsl]`; in the TUI `r` refreshes the selected item, `R` refreshes everything, freshness ages show per layer, and actions re-probe only what they touched. Doctor copy report moves from `R` to `c`, and clean `.old` from `c` to `O` (#266).
-- `npm run trust:check` now fails when a `src/` file spawns processes or writes to disk without a `@feature` annotation, and `docs/trust-index.md` covers the previously unannotated modules (#466).
+- `hm completion fish` for Fish shells and `hm completion powershell` alias for `pwsh` (#436).
+- `Code:` error-code line on human-readable CLI errors matching `--json` `"code"` fields, documented in `docs/cli-reference.md` (#436).
+- POSIX `Ctrl+Z` (`SIGTSTP`) suspend and `fg` resume in the TUI (#437).
+- `docs/ci.md` documenting the CI matrix, `CI Gate`, security workflows, and release pipeline (#467).
 
 ### Changed
-- TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).
-- Installs, updates, repairs, Doctor fixes, and backup restores invalidate the affected inventory cache entries, and a failed live scan keeps the last known rows labelled `Cached (scan failed)` (#260).
-- `hm --version` and `hm --help` return before font and theme setup, and the TUI loads its backup, Doctor worker, handoff, bug-report, settings, sessions, updater, and self-update backends on first use (#269).
-- `hm mcp`, `hm skills`, `hm lsp`, `hm rules`, and `hm hooks` run only their own scanner instead of a full ecosystem scan (#269).
-- Recent-session scans read title snippets only for the newest sessions, and running WSL distros are probed two at a time (#269).
-- TUI modals now carry their own key hints in one consistent footer, render without non-ASCII glyphs under the ASCII icon preference and cleanly under `NO_COLOR`, share `PgUp`/`PgDn`, `C` copy, and Backspace/Left back keys, and Preferences rows show `(CLI flag)` badges for session overrides (#262).
-- `SIGHUP` (`kill -HUP`, closed terminal) cancels CLI commands with the same cleanup as `SIGINT`/`SIGTERM` and exits `129` on POSIX (#436).
-- Commands that take no positional arguments (`status`, `check`, `refresh`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `bug-report`, `version`) reject stray ones with exit `2` and `UNEXPECTED_ARG` instead of ignoring them (#436).
-- `package.json` `"main"` points to `./src/api.js`, the same module as `exports["."]`; run the CLI from a checkout with `node bin/hm.js`, not `node .` (#436).
+- Bug reports triggered from a selected item, single Doctor finding, log, notice, or preview default to `focused` diagnostics instead of dumping all harnesses and Doctor findings; press `d` in the preview to cycle `focused`, `full`, and `off`, or pass `hm bug-report --scope focused|full` (#460).
+- Discovery streams results per bucket and patches TUI rows by stable ID, keeping selection, scroll position, filters, and open modals intact; mutations invalidate affected cache entries (#260).
+- `hm --version` and `hm --help` return before font and theme setup, TUI modals and backends lazy-load on first use, ecosystem subcommands run only their own scanner, and WSL probes run two at a time (#269).
+- TUI modals share one consistent footer, render cleanly under `--ascii` and `NO_COLOR`, support `PgUp`/`PgDn`, `C` copy, and Backspace/Left navigation, and show `(CLI flag)` badges on Preferences overrides (#262).
+- `SIGHUP` cancels CLI commands cleanly and exits `129` on POSIX (#436).
+- Commands that take no positional arguments reject stray arguments with exit `2` and `UNEXPECTED_ARG` (#436).
+- `package.json` `"main"` now points to `./src/api.js` (matching `exports["."]`); run from source with `node bin/hm.js` (#436).
 
 ### Fixed
-- The Welcome and What's New card keeps its action hints, intro, and title whole at `60x18` and keeps the hint row on shorter viewports (#437).
+- Detected the unified Windows ChatGPT Desktop MSIX package (`OpenAI.Codex` carrying `app/ChatGPT.exe` / `DisplayName: ChatGPT`) as installed and updated its catalog installer to `winget install --id OpenAI.ChatGPT -e` (#456).
+- Removed archived Void Editor (`app-void`) from `catalog/registry.json` and excluded `archived: true` entries from Discover recommendations while keeping passive installed-app detection (#457).
+- Followed `/usr/local/bin` symlinks to OS package managers (such as `bat` to `/usr/bin/batcat`), gated standalone installers on tool availability, and limited `Install standalone copy` to harness-bundled utilities (#458).
+- Showed update guidance in the status bar when pressing `u` on a bundled, OS-managed, or manual utility instead of opening a failing modal (#441, #442).
+- Redacted symlink target paths in Doctor identical-file diff previews (#433).
+- Accepted `hm rules sync --source <absolute-path>` inside symlinked project roots while still refusing targets that resolve outside the project root (#429).
+- Kept the Welcome and What's New card title, intro, and action hints intact at `60x18` and shorter viewports (#437).
+- Retried transient Windows `EPERM`/`EBUSY`/`EACCES` lock errors in `src/activity-log.js` (up to 3 s) to reduce dropped log entries under parallel contention (#475).
 
-### Fixed
-- Symlinks into OS package paths (`/usr/local/bin/bat` to `/usr/bin/batcat`) report the owning package manager, and utility Actions offer `Install standalone copy` only for harness-bundled utilities and only when the installer is present (#458).
-- Pressing `u` on a bundled, OS-package-manager, or manually installed utility shows its update guidance in the status bar instead of opening a modal that fails (#441, #442).
-- Doctor diff previews redact the symlink target path in the identical-file callout (#433).
-- `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).
+### Security
+- Annotated all remaining subprocess and disk-write modules in `docs/trust-index.md` (179 entrypoints) and enforced coverage in `npm run trust:check` (#466).
+- Restricted `hm mcp-server --allow-write` to `hm_backup_create` and Tier 1 `hm_doctor_fix` with mandatory pre-mutation backups and secret redaction (#405).
 
 ### Internal
-- WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).
+- Extracted `src/cli/dispatch.js` and `src/cli/command-loaders.js`, cutting `bin/hm.js` from 497 to 243 lines (#465).
+- Eliminated Windows `EBUSY` temp-directory teardown flakes across tests (`test/helpers/rm-temp.js`) and stabilized POSIX PTY smoke waits (#475).
+- Added a 4-job PR matrix with `CI Gate`, 2-shard Windows tests, Node 24 LTS coverage on `main`, and live `cli:matrix`, `smoke:remote`, and `e2e:live` gates on `main` pushes and release builds (#424, #468, #469).
+- Wired automated issue-hygiene spam defense, zero-secret GitHub Models triage, and automatic `outcome: shipped` labeling on closed issues (#449, #487).
+- Extracted shared `partitionWslPathDirs`, `src/app-version.js`, and `src/runtime-lifecycle.js` helpers (#260, #269).
 
 ## [2.10.0] - 2026-12-09
 This release adds `hm launch` with terminal multiplexer support, a read-only `hm mcp-server`, the `hm.json` project manifest, `AGENTS.md` and MCP sync, `--plain` and `--quiet` output modes, a programmatic ESM API, and Windows portable ZIP and WinGet packaging.
@@ -412,7 +427,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.10.0...HEAD
+[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.11.0...HEAD
+[2.11.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.1...v2.10.0
 [2.9.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.9.0...v2.9.1
 [2.9.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.1...v2.9.0

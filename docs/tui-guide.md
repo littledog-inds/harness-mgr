@@ -13,8 +13,8 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 ## Tabs
 
 1. `Installed` (`1`): Detected AI coding CLIs, companion desktop apps, and (on Windows) a `WSL` filter pill that reads stopped distros without waking `vmmemWSL`. Supports batch selection (`b` / `*` / `B`), in-app updates, deduplication, and native doctor runs.
-2. `Discover` (`2`): 3-pane browser for the offline-first 117-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, scoped to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
-3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[manual]`) with one-key repairs (`f`/`F`) and redacted report copy (`R`). A `[manual]` finding has no automatic fix: `v` opens a redacted preview of the file with numbered remediation steps, and `a` (Ask Agent) hands that redacted bundle to an installed coding agent.
+2. `Discover` (`2`): 3-pane browser for the offline-first 116-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, organized with sub-category accordions (`c`/`C`), filtered to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
+3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[manual]`) with one-key repairs (`f`/`F`) and redacted report copy (`c`). A `[manual]` finding has no automatic fix: `v` opens a redacted preview of the file with numbered remediation steps, and `a` (Ask Agent) hands that redacted bundle to an installed coding agent.
 4. `Ecosystem` (`4`): Inspects MCP servers (including grouped sync matrix `G`), installed agent skills (version drift and diff viewer `v`), hooks/plugins, LSPs, configs/auth, and global/workspace rules.
 
 ## Modals and overlays
@@ -26,7 +26,8 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 - Theme Selector (`t`) previews 17 built-in dark, light, and ANSI-16 themes plus custom JSON themes tagged `[custom]`.
 - Live Processes & Memory (`M`) lists running AI CLIs, companion desktop apps, macOS `.app` Helper RAM, and WSL2 memory usage. When `rex`, `tmux`, or `herdr` is active it also lists the live agent panes: `Tab` or `[` / `]` selects a pane, `f` jumps to it, and `p` peeks at its redacted output.
 - Activity & Notices (`N`) shows the scrollable session log (`c` copies, `X` or `Delete` clears session notices), followed by saved history from the persistent activity log (`hm log`; `hm log --clear` deletes it).
-- Backups and Bug Report open from the Command Palette (`:`), Action Menus (`Enter`), `!` / `Ctrl+B`, or `[B]` inside Notices (`N`), Text/Diff previews, Detail Popup, Log Modal, and Help (`?`). The Bug Report preview shows a transparent, opt-outable Environment GUID and OS/Node summary, supports inline `E` description editing, toggles the full redacted diagnostic snapshot with `D`, and submits via browser (`O`) or `gh` (`G`).
+- Backups and Bug Report open from the Command Palette (`:`), Action Menus (`Enter`), `!` / `Ctrl+B`, or `[B]` inside Notices (`N`), Text/Diff previews, Detail Popup, Log Modal, and Help (`?`). The Bug Report preview shows a transparent, opt-outable Environment GUID and OS/Node summary, supports inline `E` description editing, cycles scoped diagnostics (`focused` / `full` / `off`) with `d`, and submits via browser (`O`) or `gh` (`G`).
+- About (`?` then `a`, Command Palette `view:about`, or Preferences `P`) shows `harness-mgr` version, update status, MIT license, runtime details, and `~`-redacted install, config, cache, and backup paths, with `[c]` copy, `[u]` update check, `[o]` homepage, and `[w]` What's New.
 - When launched with `--remote-control`, `--remote-http`, `--remote-lan`, or `--remote-listen`, the top header displays a `REMOTE` / `REMOTE RO` / `REMOTE LAN` badge and Command Palette adds `Remote Control Connection Info`.
 
 ## Keyboard and mouse shortcuts
@@ -67,7 +68,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Installed` | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native doctor |
 | `Installed` | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection |
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
-| `Discover` | `i` / `o` / `H` / `L` | Install selected or batched items / open homepage / hide installed / cycle category cap (`10` -> `20` -> `All`) |
+| `Discover` | `i` / `o` / `c` / `H` / `L` | Install selected or batched items / open homepage / cycle sub-category (`c`/`C`) / hide installed / cycle category cap (`10` -> `20` -> `All`) |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |
 | `Doctor` | `v` / `a` | Preview the redacted file and remediation steps for a `[manual]` finding / Ask Agent |
 | `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |

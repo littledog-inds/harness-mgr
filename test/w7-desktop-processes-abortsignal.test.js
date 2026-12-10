@@ -20,6 +20,7 @@ import {
   scanRunningProcesses,
 } from '../src/processes.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function createMockChild(pid = 42424) {
   const child = new EventEmitter();
@@ -228,7 +229,7 @@ test('execCaptureAbortable: real subprocess mid-flight abort resolves promptly, 
     const exited = await waitUntil(() => !isPidAlive(childPid), 4000);
     assert.equal(exited, true, `Aborted child PID ${childPid} should be terminated`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -636,7 +637,7 @@ test('scanDesktopApps / isLinuxZedEditorBinary (Linux): pre-aborted & mid-loop a
     assert.equal(okRes.installed.length, 1);
     assert.equal(okRes.installed[0].id, 'cursor-ide');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

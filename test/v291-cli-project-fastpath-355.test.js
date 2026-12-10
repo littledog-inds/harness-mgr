@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -193,7 +194,7 @@ function runWithSpy(nodeArgs, sb, extraEnv = {}) {
 
 test('#355: importing src/themes.js and src/ansi.js never reads HM_CONFIG_DIR at module load; explicit reloadCustomThemes() loads custom themes', (t) => {
   const sb = makeSandbox('hm-355-module-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const script = `
     const themesMod = await import(${JSON.stringify(THEMES_URL)});
@@ -228,7 +229,7 @@ test('#355: importing src/themes.js and src/ansi.js never reads HM_CONFIG_DIR at
 
 test('#355: hm doctor --project performs ZERO reads of HM_CONFIG_DIR or HOME while hm config theme list still loads custom themes', (t) => {
   const sb = makeSandbox('hm-355-zero-reads-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   const cases = [
     ['doctor', '--project', '--cwd', sb.repoDir],
@@ -259,7 +260,7 @@ test('#355: hm doctor --project performs ZERO reads of HM_CONFIG_DIR or HOME whi
 
 test('#355: hm doctor --project validates --theme against built-in themes (exit 2 on unknown/unloaded, exit 0 on built-in)', (t) => {
   const sb = makeSandbox('hm-355-theme-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // Unknown theme -> exit 2 (INVALID_OPTION)
   const badRes = runWithSpy([BIN_PATH, 'doctor', '--project', '--ci', '--theme', 'does-not-exist', '--cwd', sb.repoDir], sb);
@@ -289,7 +290,7 @@ test('#355: hm doctor --project validates --theme against built-in themes (exit 
 
 test('#355: hm doctor --project honors --nerd, --unicode, --no-nerd, --ascii, HM_ICONS, and rejects conflicting icon flags', (t) => {
   const sb = makeSandbox('hm-355-icons-');
-  t.after(() => fs.rmSync(sb.root, { recursive: true, force: true }));
+  t.after(() => rmTemp(sb.root));
 
   // Default under --ci (no explicit icon flag) -> ascii divider (`-`)
   const ciDefault = runWithSpy([BIN_PATH, 'doctor', '--project', '--ci', '--debug', '--cwd', sb.repoDir], sb);

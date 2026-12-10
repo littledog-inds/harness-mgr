@@ -16,6 +16,7 @@ import {
   probeStdioMcpServer,
   probeTier1AuthHealth,
 } from '../src/live-probes.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix = 'hm-v291-lp-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -299,7 +300,7 @@ test('#347.2: expired access token with refresh credential is refreshable (no li
       assert.equal(serialized.includes(secret), false, `Must never leak ${secret}`);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -586,7 +587,7 @@ test('#347.4: single-pass env placeholder expansion covers command, args, env, u
     assert.equal(JSON.stringify(wsSkippedHttp).includes('DO_NOT_EXPAND_OR_SEND'), false);
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -712,7 +713,7 @@ test('#347.5: Gemini includeTools/excludeTools and Codex enabled_tools/disabled_
     assert.equal(codexFiltered?.toolCount, 2, 'Codex enabled_tools - disabled_tools should leave 2 tools');
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -765,7 +766,7 @@ setInterval(() => {}, 60_000);
     assert.ok(badClElapsed < 4000, `Expected immediate abort (<4000ms), took ${badClElapsed}ms`);
   } finally {
     try {
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmTemp(tmp);
     } catch {}
   }
 });
@@ -850,7 +851,7 @@ test('#348.1: ~/.claude.json > 512 KiB is read cleanly and hitting size cap alon
     assert.equal(wsTarget.notApproved, false, 'user-level ~/.claude/settings.json approval still works when ~/.claude.json hits size cap');
   } finally {
     try {
-      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      rmTemp(tmp);
     } catch {}
   }
 });
@@ -921,7 +922,7 @@ test('#348.2: all harness JSON configs parse JSONC (comments and trailing commas
     assert.equal(names.has('cursor-jsonc'), true, '~/.cursor/mcp.json JSONC must parse');
     assert.equal(names.has('desktop-jsonc'), true, 'claude_desktop_config.json JSONC must parse');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -984,7 +985,7 @@ test('#348.3: cwd at filesystem root or above home is never treated as a workspa
       assert.equal(authRes.auth.find((a) => a.harnessId === 'claude')?.cliStatus, 'authenticated');
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -1076,7 +1077,7 @@ test('#349: Gemini mcp.excluded/mcp.allowed (and legacy excludeMCPServers/allowM
     assert.equal(fs.existsSync(legacyAllowedSent), true);
     assert.equal(fs.existsSync(legacyDeniedSent), false, 'server outside legacy allowMCPServers must NEVER be spawned');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });
 
@@ -1202,6 +1203,6 @@ test('#349: under --allow-workspace-mcp, unapproved project .mcp.json servers ar
     assert.equal(fs.existsSync(unapprovedSent), true);
     assert.equal(fs.existsSync(disabledSent), false, 'disabledMcpjsonServers must still override enableAllProjectMcpServers');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    rmTemp(tmp);
   }
 });

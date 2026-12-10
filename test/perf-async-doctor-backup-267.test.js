@@ -30,6 +30,7 @@ import {
 } from '../src/backup.js';
 import { runTui } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 function makeTempDir(prefix = 'hm-267-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -42,7 +43,7 @@ function makeTempDir(prefix = 'hm-267-') {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

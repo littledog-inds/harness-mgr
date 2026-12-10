@@ -13,6 +13,7 @@ import {
   generateBashCompletion,
   generateZshCompletion,
 } from '../src/cli/completion.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -93,7 +94,7 @@ function createSandbox(prefix = 'hm-233-234-') {
     offlineStubUrl,
     env,
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
@@ -424,7 +425,7 @@ test('#233: expected CliErrors via bin/hm.js never emit crash bug-report URL, va
       assert.equal(fs.existsSync(newDir), false, 'Malformed args must NOT trigger legacy config migration');
       assert.equal(fs.existsSync(legacyDir), true, 'Legacy dir must remain untouched on malformed args');
     } finally {
-      fs.rmSync(migTmp, { recursive: true, force: true });
+      rmTemp(migTmp);
     }
 
     // Finding 7: config registry write failure exits 1 (CONFIG_WRITE_FAILED), NOT exit 2 (INVALID_ARG)
@@ -669,7 +670,7 @@ test('#233: resolvePagerCommand validates PAGER safely, blocks enclosing Git che
     );
     assert.equal(incompleteRes, null, 'Incomplete Git-root walk must fail closed and disable paging');
   } finally {
-    fs.rmSync(fakeRepoTmp, { recursive: true, force: true });
+    rmTemp(fakeRepoTmp);
   }
 
   // Valid quoted executable + args parsed safely without shell interpolation
@@ -931,7 +932,7 @@ test('#233: async writePagedOutput gates on TTY/wrapped-rows, scrubs child PATH 
       assert.equal(wwRes.fallback, true);
       assert.equal(wwOut.text, longText);
     } finally {
-      fs.rmSync(wwDir, { recursive: true, force: true });
+      rmTemp(wwDir);
     }
   }
 
@@ -1095,7 +1096,7 @@ test('#233: async writePagedOutput gates on TTY/wrapped-rows, scrubs child PATH 
     assert.equal(e2eOut.text, '', 'Direct stdout must remain empty when pager succeeds');
     assert.equal(fs.readFileSync(captureFile, 'utf8'), longText, 'Pager child must receive full text on stdin');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

@@ -29,6 +29,7 @@ import {
   validateConfigSyntax,
 } from '../src/doctor.js';
 import { writeVersionCache } from '../src/versions.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -207,7 +208,7 @@ test('#297: scanHostHarnesses and hm status --json surface tier on every harness
       assert.equal(parsed.harnesses.find((h) => h.id === id)?.tier, 1);
     }
   } finally {
-    fs.rmSync(isoTmp, { recursive: true, force: true });
+    rmTemp(isoTmp);
   }
 });
 
@@ -389,7 +390,7 @@ test('#297: Tier-1 contract — config parsing, MCP discovery, instruction rules
       );
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1383,6 +1384,6 @@ test('#313: scanHostHarnesses keeps latestSource pointed at @opencode/cli when l
     assert.match(oc.updateAction?.label || '', /npm uninstall -g.*opencode-ai.*&&.*npm install -g.*@opencode\/cli@latest/);
     assert.match(oc.updateAction?.note || '', /EEXIST/i);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });

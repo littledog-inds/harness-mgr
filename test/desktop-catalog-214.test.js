@@ -13,6 +13,7 @@ import {
 } from '../src/desktop.js';
 import { buildDynamicProcessRegistry, scanRunningProcesses } from '../src/processes.js';
 import { loadBundledRegistry, validateRegistryPayload } from '../src/registry.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const MOCK_PWSH = path.resolve('mock-pwsh');
 const REGISTRY_JSON_PATH = fileURLToPath(new URL('../catalog/registry.json', import.meta.url));
@@ -243,7 +244,7 @@ test('#214: Linux/WSL scanDesktopApps excludes claude-code-url-handler.desktop, 
     assert.equal(res.apps[0].archNote, null);
     assert.equal(res.apps[0].arm64Note, null);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -333,7 +334,7 @@ test('#214: Linux scanDesktopApps detects genuine claude-desktop .desktop and XD
     });
     assert.equal(maskedRes.installed.length, 0, 'User-level Hidden=true override must mask lower-priority system entry');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -572,7 +573,7 @@ test('#214: macOS scanMacDesktopApps detects Ghostty.app and Rex.app with CFBund
     });
     assert.equal(impostorRes.installed.length, 0, 'Unrelated Rex.app must be rejected by macBundleIds');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -640,7 +641,7 @@ test('#214: Linux scanDesktopApps detects Ghostty and Superlogical Rex via .desk
     });
     assert.equal(collisionRes.installed.length, 0, 'Bare /usr/bin/rex must not falsely detect Superlogical Rex');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -732,7 +733,7 @@ test('#214: catalog/registry.json contains validated Discover entries for Ghostt
   assert.equal(chatgpt.desktopId, 'chatgpt-desktop');
   assert.equal(chatgpt.githubRepo, null);
   assert.equal(chatgpt.homepage, 'https://openai.com/chatgpt/download');
-  assert.deepEqual(chatgpt.installWin?.args, ['install', '--id', '9NT1R1C2HH7J', '-e']);
+  assert.deepEqual(chatgpt.installWin?.args, ['install', '--id', 'OpenAI.ChatGPT', '-e']);
   assert.deepEqual(chatgpt.installMac?.args, ['install', '--cask', 'chatgpt']);
 });
 
@@ -891,7 +892,7 @@ test('#216: macOS scanMacDesktopApps propagates arm64Note/archNote on Rosetta mi
     assert.equal(byId.get('trae').archNote, null);
     assert.equal(byId.get('trae').arm64Note, null);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -949,7 +950,7 @@ test('#216: Linux scanDesktopApps propagates archNote when emulated mismatch occ
     assert.equal(emuRes.apps[0].archNote, customCursor.archNote);
     assert.equal(emuRes.apps[0].arm64Note, customCursor.archNote);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 

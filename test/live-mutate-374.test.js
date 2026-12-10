@@ -52,6 +52,7 @@ import {
   verifySnapshotCoverage,
 } from '../scripts/live-mutate-e2e.mjs';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -242,7 +243,7 @@ test('#374: --sandbox --dry-run guarantees zero mutations to backups, config, an
     const backupEntries = fs.readdirSync(sb.hmBackupDir);
     assert.equal(backupEntries.length, 0, 'no backup files should be written in --dry-run');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -333,7 +334,7 @@ for (const sbName of ['sb', 'sb with space']) test(`#374: --sandbox --live-mutat
       assert.throws(() => resolveSafeOutDir(linkTarget), /symlink|reparse/i);
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -638,7 +639,7 @@ const SNAP_ID = '20261209T120000Z-abc123';
 const MOCK_CONFIG_DIR = makeTempDir('hm-live-mutate-374-mockcfg-');
 const MOCK_CONFIG_PATH = path.join(MOCK_CONFIG_DIR, 'config.json');
 fs.writeFileSync(MOCK_CONFIG_PATH, '{}');
-process.on('exit', () => fs.rmSync(MOCK_CONFIG_DIR, { recursive: true, force: true }));
+process.on('exit', () => rmTemp(MOCK_CONFIG_DIR));
 const okJson = (data) => ({ ok: true, exitCode: 0, stdout: JSON.stringify(data), stderr: '', durationMs: 1 });
 const failRes = (stderr = 'boom') => ({ ok: false, exitCode: 1, stdout: '', stderr, durationMs: 1 });
 
@@ -789,7 +790,7 @@ test('#374 review P1-1: --sandbox never updates a harness whose executable or de
     assert.equal(flow5.mutated, false);
     assert.equal(lines(runner).some((l) => l.startsWith('update ')), false, 'hm update must not run');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -819,7 +820,7 @@ test('#374 review P1-2: sandbox commands run with cwd inside the fixture and Doc
     assert.ok(flow4.findings.some((f) => f.code === 'DOCTOR_FIX_OUTSIDE_SANDBOX'));
     assert.equal(lines(runner).some((l) => l.startsWith('doctor --fix') && l.includes('--yes')), false, 'fix must not be applied');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1000,7 +1001,7 @@ test('#374 review P1-10: sandbox fixture rejects pre-existing symlinked child pa
       assert.deepEqual(fs.readdirSync(outside), [], 'nothing may be written through the symlink');
       assert.deepEqual(fs.readdirSync(root), [child], 'no fixture directory may be created before validation');
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     }
   }
   const tmp = makeTempDir('hm-live-p1-10b-');
@@ -1014,7 +1015,7 @@ test('#374 review P1-10: sandbox fixture rejects pre-existing symlinked child pa
     assert.throws(() => createSandboxFixture(root), /symlink/i);
     assert.equal(fs.readFileSync(path.join(tmp, 'host-config.json'), 'utf8'), '{}');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1057,10 +1058,10 @@ test('#374 review P2-12: resolveSafeOutDir rejects a symlinked ancestor above th
     try {
       assert.equal(resolveSafeOutDir(viaAlias), path.resolve(viaAlias));
     } finally {
-      fs.rmSync(path.dirname(viaAlias), { recursive: true, force: true });
+      rmTemp(path.dirname(viaAlias));
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1315,7 +1316,7 @@ test('#374 R2 P1-1: sandbox pins the npm prefix and checks the destination of th
   } finally {
     if (prevUpper === undefined) delete process.env.NPM_CONFIG_PREFIX;
     else process.env.NPM_CONFIG_PREFIX = prevUpper;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1326,7 +1327,7 @@ test('#374 R2 P1-2: sandbox containment keeps path case on macOS and Linux', { s
     assert.equal(isPathInsideSandbox(path.join(tmp, 'missing', 'root', 'x'), path.join(tmp, 'missing', 'Root')), false);
     assert.equal(isPathInsideSandbox(path.join(tmp, 'missing', 'Root', 'x'), path.join(tmp, 'missing', 'Root')), true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1351,7 +1352,7 @@ test('#374 R2 P1-3: --sandbox never runs the kind-only `hm doctor --fix --yes` r
     assert.equal(flow4.checks.find((c) => c.name === 'doctor-plan-bound-to-checked-items').ok, false);
     assert.equal(lines(runner).some((l) => l.startsWith('doctor --fix') && l.includes('--yes')), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1530,7 +1531,7 @@ test('#374 R2 P2-8: --dry-run never creates or seeds anything inside a user-prov
     assert.equal(fs.existsSync(missing), false, 'a missing --sandbox-dir must not be created in --dry-run');
     assert.deepEqual(fs.readdirSync(empty), [], 'an existing --sandbox-dir must not be seeded in --dry-run');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1710,7 +1711,7 @@ test('#374 R2 P2-15: sandbox fixture works in a directory whose name contains a 
     assert.equal(res.status, 0, `stderr: ${res.stderr}\nstdout: ${res.stdout}`);
     assert.equal(JSON.parse(res.stdout).ok, true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1780,7 +1781,7 @@ test('#374 R3 P1-2: the sandbox update runs the exact checked sandbox-local comm
     assert.equal(skipped.flows.find((f) => f.id === 'flow-5-harness-update').status, 'skip');
     assert.equal(lines(noDirect).some((l) => l.startsWith('update ')), false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1833,7 +1834,7 @@ test('#374 R3 P1-3: sandbox Doctor fixes are applied in-process only to the chec
     assert.equal(calls.includes('apply'), false);
     assert.equal(fs.readFileSync(other, 'utf8'), crlf);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1917,7 +1918,7 @@ test('#374 R3 P1-4: no Flow 3/4 write happens unless the safety snapshot capture
     assert.deepEqual(covered.bound, [[hookPath]]);
     assert.equal(covered.flow4.mutated, true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1946,7 +1947,7 @@ test('#374 R4: local Doctor fixes bind to the checked targets; a hook that appea
     assert.equal(noTarget.bound, false);
     assert.equal(fs.readFileSync(lateHook, 'utf8'), crlf);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   // WSL: the plan cannot be bound, so Flow 4 applies nothing
@@ -2014,7 +2015,7 @@ test('#374 R4: sandbox children get no host output directories, and a failed fir
       if (prev[k] === undefined) delete process.env[k];
       else process.env[k] = prev[k];
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   // The first ANSI screen read fails before any mutation request: teardown sends no key and no action
@@ -2065,7 +2066,7 @@ test('#374 R3 P2-8: sandbox strips every case variant of the npm cache and logs 
       if (prev[k] === undefined) delete process.env[k];
       else process.env[k] = prev[k];
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2096,7 +2097,7 @@ test('#374 R3 P2-9: sandbox accepts `npm install -g --prefix` only when the pref
       assert.equal(confined(['install', '-g', '--prefix', link, 'tool@latest']), false, 'prefix must PHYSICALLY resolve inside the fixture');
     }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2118,7 +2119,7 @@ test('#374 R3 P2-10: a failed fixture validation removes the auto-created previe
     assert.throws(() => createSandboxFixture(seeded), /unexpected file type/);
     assert.ok(fs.existsSync(path.join(seeded, 'home')));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2154,7 +2155,7 @@ test('#374 R3 P2-11: corrupt backup manifests are reported, not counted as an em
     assert.equal(damaged.report.baseline.backupScanErrorCount, 1);
     assert.equal(damaged.report.ok, false);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2217,7 +2218,7 @@ test('#374 R3 P2-14: only successful filings count as filed and failed attempts 
   } finally {
     if (prevCfgDir === undefined) delete process.env.HM_CONFIG_DIR;
     else process.env.HM_CONFIG_DIR = prevCfgDir;
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2246,7 +2247,7 @@ test('#374 R5 H1: the sandbox npm update never runs package lifecycle scripts', 
     assert.equal(spec.args.at(-1), '--ignore-scripts');
     assert.deepEqual(Object.entries(spec.env).filter(([k]) => /^npm_config_ignore[-_]scripts$/i.test(k)), [['npm_config_ignore_scripts', 'true']]);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2278,7 +2279,7 @@ test('#374 R5 H2: --sandbox version probes never execute a harness outside the f
     const ok = await hm.probeBinaryVersion({ activePath: inside });
     assert.equal(ok.version, '1.2.3', JSON.stringify(ok));
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2356,7 +2357,7 @@ setInterval(() => {}, 1000);
     await suite;
     for (const n of sigFiles()) assert.equal(fs.readFileSync(path.join(tmp, n), 'utf8'), 'T', `${n} got more than one stop signal`);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2416,7 +2417,7 @@ test('#374 R5 M8: an explicit --timeout limits version probes and remote request
     assert.equal(probe.ok, false);
     assert.ok(Date.now() - t0 < 6_000, 'the probe must stop at --timeout, before the 10 s probe default');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -2467,7 +2468,7 @@ test('#374 R6: a pending legacy-directory migration stops the live run before an
       if (prev[k] === undefined) delete process.env[k];
       else process.env[k] = prev[k];
     }
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   for (const pending of [true, null]) {
@@ -2499,7 +2500,7 @@ test('#374 R6: one stop request per child, truncated output is incomplete, and s
     assert.equal(res.timedOut, true);
     assert.equal(fs.readFileSync(log, 'utf8'), 'T');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 
   const big = await spawnCapture(process.execPath, ['-e', 'process.stdout.write("x".repeat(5000))'], { maxCaptureBytes: 1000 });

@@ -1,12 +1,18 @@
 {
   "name": "harness-mgr",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "description": "Take control of your AI coding setup. Discover, install, inspect, update, fix, and back up coding agents, configs, MCPs, skills, hooks, and LSPs from one TUI/CLI.",
   "type": "module",
   "main": "./src/api.js",
   "exports": {
-    ".": "./src/api.js",
-    "./contracts": "./src/json-contracts.js"
+    ".": {
+      "types": "./types/api.d.ts",
+      "default": "./src/api.js"
+    },
+    "./contracts": {
+      "types": "./types/json-contracts.d.ts",
+      "default": "./src/json-contracts.js"
+    }
   },
   "bin": {
     "hm": "bin/hm.js",
@@ -18,6 +24,7 @@
     "src",
     "catalog",
     "man",
+    "types",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"
@@ -26,6 +33,8 @@
   "scripts": {
     "start": "node ./bin/hm.js",
     "status": "node ./bin/hm.js status",
+    "api:check": "node ./scripts/generate-api-types.mjs --check && node ./scripts/generate-api-docs.mjs --check",
+    "api:generate": "node ./scripts/generate-api-types.mjs && node ./scripts/generate-api-docs.mjs",
     "doctor": "node ./bin/hm.js doctor",
     "lint": "node ./scripts/lint.mjs",
     "typecheck": "node ./scripts/typecheck.mjs",

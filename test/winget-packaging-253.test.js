@@ -39,6 +39,7 @@ import {
 } from '../scripts/update-winget-manifests.mjs';
 import { checkVersionSync, extractTopLevelYamlScalar } from '../scripts/check-release.mjs';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,7 +54,7 @@ function makeTempDir(prefix = 'hm-winget-253-') {
 
 function safeRmDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+    rmTemp(dir);
   } catch {
     // Ignore transient Windows AV locks on freshly compiled temporary .exe files
   }
@@ -1074,8 +1075,9 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(ciYml.includes('validate --manifest'));
 
   // README documents downloading published release SHA256SUMS.txt for submission and local verification separately
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
   const dlIdx = wingetReadme.indexOf('gh release download');
-  const submitRenderIdx = wingetReadme.indexOf('update-winget-manifests.mjs --version 2.10.0 --checksums');
+  const submitRenderIdx = wingetReadme.indexOf(`update-winget-manifests.mjs --version ${pkgVersion} --checksums`);
   assert.ok(dlIdx !== -1 && submitRenderIdx !== -1 && dlIdx < submitRenderIdx);
   assert.ok(wingetReadme.includes('--write-checksums dist/SHA256SUMS.txt'));
   assert.ok(wingetReadme.includes('scripts/build-windows-launcher.mjs'));

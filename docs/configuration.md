@@ -10,6 +10,8 @@
 Files inside these directories:
 
 - `config.json`: persistent user preferences (written atomically with `0600` permissions on POSIX)
+- `activity.jsonl`: bounded, secret-redacted log of past CLI and TUI mutations (`hm log`; mode `0600`)
+- `inventory-cache.json`: non-sensitive first-frame TUI inventory cache (mode `0600`; skipped with `hm --fresh`)
 - `backups/`: local content-addressable backup store (`blobs/<sha256>.gz` and `manifests/<id>.json`)
 - `themes/*.json`: user-defined custom color themes
 - `version-cache.json`: installed binary version cache (keyed by path, size, and mtime), online version cache (10-minute TTL), and GitHub star cache (6-hour TTL)

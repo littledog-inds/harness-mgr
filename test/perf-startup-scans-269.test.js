@@ -23,6 +23,7 @@ import {
 import { cmdWsl } from '../src/cli/status.js';
 import { createCliContext, parseCliArgs, isAbortError } from '../src/cli/shared.js';
 import { runTui } from '../src/tui.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,7 +37,7 @@ function makeTempDir(prefix) {
 
 function cleanupDir(dir) {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   } catch {}
 }
 

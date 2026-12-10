@@ -37,6 +37,7 @@ import {
 } from '../src/tui/settings.js';
 import { generatePwshCompletion, generateBashCompletion, generateZshCompletion } from '../src/cli/completion.js';
 import { visibleLength, stripAnsi, setColorEnabled, setIconMode } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -165,7 +166,7 @@ test('#277 registry: validateSubCategory and validateRegistryPayload reject inva
     const active = getActiveRegistry({ registryUrl: url, cacheDir: tmpDir });
     assert.equal(active.apps.find((a) => a.id === 'app-cursor').subCategory, 'ai-ide');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -203,7 +204,7 @@ test('#277 discover: normalizeSubCategory, resolveSubCategoryKind, filterDiscove
   }
 
   const aiIdes = filterDiscoverBySubCategory(catalog, 'ai-ide', 'app');
-  assert.equal(aiIdes.length, 8);
+  assert.equal(aiIdes.length, 7);
   assert.ok(aiIdes.every((it) => it.discoverKind === 'app' && it.subCategory === 'ai-ide'));
 
   const pyLsps = filterDiscoverBySubCategory(catalog, 'python', 'lsp');
@@ -247,10 +248,10 @@ test('#277 tui: wide (>=100) accordion rail, narrow (<100) sub-pill bar, and gro
         if (iconMode === 'ascii') {
           assert.equal(/[\u2500-\u257f▾▸‹›]/.test(widePlain), false, 'ASCII mode must not emit Unicode box/accordion/arrow glyphs');
           assert.ok(widePlain.includes('v ') && widePlain.includes('> '), 'ASCII accordion must use v / > chevrons');
-          assert.ok(widePlain.includes('-- AI IDEs (8) --'), 'ASCII group divider must use -- dashes');
+          assert.ok(widePlain.includes('-- AI IDEs (7) --'), 'ASCII group divider must use -- dashes');
         } else {
           assert.ok(widePlain.includes('▾ ') && widePlain.includes('▸ '), 'Unicode accordion must use ▾ / ▸ chevrons');
-          assert.ok(widePlain.includes('── AI IDEs (8) ──'), 'Unicode group divider must render ── AI IDEs (8) ──');
+          assert.ok(widePlain.includes('── AI IDEs (7) ──'), 'Unicode group divider must render ── AI IDEs (7) ──');
         }
         // Only active type (`app`) expands its 4 sub-categories; sibling types stay collapsed
         assert.equal(wideHit.subCategoryPills.length, 4);
@@ -485,7 +486,7 @@ test('#277 cli: hm config discover-categories <on|off>, hm discover --category <
       }
     }
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    rmTemp(tmpHome);
   }
 });
 
@@ -512,7 +513,7 @@ test('#277 registry: the disk cache keeps subCategory for a remote-only entry of
       assert.equal(found?.subCategory, entry.subCategory, `${type} cache record must keep subCategory`);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

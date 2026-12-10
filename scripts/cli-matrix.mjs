@@ -1225,7 +1225,7 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   }
   const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
   const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
-  const dispatchedCommands = extractDispatchedCommands(binSrc);
+  const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
   const completionValueFlags = extractCompletionValueSkipFlags(compSrc);
 
   /** @type {Map<string, Set<string>>} */
@@ -1378,7 +1378,7 @@ export function runParityChecks(options = {}) {
     for (const f of spec.allowedFlags) allRegisteredFlags.add(f);
   }
 
-  // 1a. Every subcommand in COMMAND_SPECS is dispatched by bin/hm.js (and vice versa)
+  // 1a. Every subcommand in COMMAND_SPECS is dispatched by the CLI (and vice versa)
   for (const spec of meta.commandSpecs) {
     const isDispatched = meta.dispatchedCommands.has(spec.name);
     record({
@@ -1387,8 +1387,8 @@ export function runParityChecks(options = {}) {
       rule: 'command-dispatched-by-bin',
       status: isDispatched ? 'pass' : 'fail',
       message: isDispatched
-        ? `Subcommand "${spec.name}" is dispatched by bin/hm.js`
-        : `Subcommand "${spec.name}" is in COMMAND_SPECS but NOT dispatched by bin/hm.js`,
+        ? `Subcommand "${spec.name}" is dispatched by src/cli/dispatch.js`
+        : `Subcommand "${spec.name}" is in COMMAND_SPECS but NOT dispatched by src/cli/dispatch.js`,
     });
   }
   for (const dispatched of meta.dispatchedCommands) {
@@ -1398,7 +1398,7 @@ export function runParityChecks(options = {}) {
         command: dispatched,
         rule: 'dispatched-command-in-specs',
         status: 'fail',
-        message: `Subcommand "${dispatched}" is dispatched by bin/hm.js but missing from COMMAND_SPECS`,
+        message: `Subcommand "${dispatched}" is dispatched by src/cli/dispatch.js but missing from COMMAND_SPECS`,
       });
     }
   }
@@ -2865,6 +2865,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },
     { command: 'wsl', option: '--json', args: ['wsl', '--json'], expectExit: [0] },
     { command: 'wsl', option: '--shutdown --dry-run --json', args: ['wsl', '--shutdown', '--dry-run', '--json'], expectExit: wslDryRunExit },
+    { command: 'bug-report', option: '--scope focused --json', args: ['bug-report', '--scope', 'focused', '--json'], expectExit: [0], expectJson: true },
     { command: 'bug-report', option: '--no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--json'], expectExit: [0] },
     { command: 'bug-report', option: '--title --description --no-diagnostics --json', args: ['bug-report', '--no-diagnostics', '--title', 'Matrix test', '--description', 'Sample', '--json'], expectExit: [0] },
     { command: 'remote', option: 'sessions --json', args: ['remote', 'sessions', '--json'], expectExit: [0] },
@@ -3192,6 +3193,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'root', option: '--timeout bogus (invalid)', args: ['status', '--timeout', 'bogus'] },
     { command: 'root', option: '--timeout -5s (invalid)', args: ['status', '--timeout', '-5s'] },
     { command: 'root', option: '--theme nonexistent (invalid)', args: ['status', '--theme', 'nonexistent-theme-xyz'] },
+    { command: 'bug-report', option: '--scope bogus (invalid)', args: ['bug-report', '--scope', 'bogus'] },
     { command: 'bug-report', option: '--open --gh (conflict)', args: ['bug-report', '--no-diagnostics', '--open', '--gh'] },
     { command: 'bug-report', option: '--gh --no-input (guard)', args: ['bug-report', '--no-diagnostics', '--gh', '--no-input'] },
     { command: 'config', option: 'reset --no-input (guard)', args: ['config', 'reset', '--no-input'] },
