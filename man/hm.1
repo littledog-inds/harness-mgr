@@ -810,7 +810,7 @@ Set to 1 to suppress the deprecation notice printed to stderr on Node.js release
 Override the directory used for hm configuration and custom theme files (the version cache also moves here unless HM_CACHE_DIR is set).
 .TP
 .B HM_CACHE_DIR
-Override the directory used for hm caches and remote session files (defaults to harness\-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows). hm config purge cleans it only when the directory is named harness\-mgr.
+Override the directory used for hm caches and remote session files (defaults to harness\-mgr under XDG_CACHE_HOME on POSIX or LOCALAPPDATA on Windows). hm config purge cleans it only when the directory is named harness\-mgr (or legacy harness\-manager) and is not a symlink.
 .TP
 .B HM_BACKUP_DIR
 Override the directory used to store hm backup snapshots (defaults to <HM_CONFIG_DIR>/backups).

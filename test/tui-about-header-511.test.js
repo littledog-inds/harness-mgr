@@ -188,9 +188,12 @@ test('#511: config purge skips an HM_CACHE_DIR it does not own instead of aborti
     const bin = fileURLToPath(new URL('../bin/hm.js', import.meta.url));
     const res = spawnSync(process.execPath, [bin, 'config', 'purge', '--yes'], { env, encoding: 'utf8', timeout: 60000 });
     assert.equal(res.status, 0, res.stderr);
-    assert.match(res.stderr, /Skipping HM_CACHE_DIR/);
+    assert.match(res.stderr, /Skipping HM_CACHE_DIR .*not an hm-owned directory/);
     assert.ok(!fs.existsSync(path.join(config, 'config.json')));
     assert.ok(fs.existsSync(path.join(custom, 'wsl-cache.json')));
+    const json = spawnSync(process.execPath, [bin, 'config', 'purge', '--yes', '--json'], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(json.status, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout).skipped.map((s) => s.path), [custom]);
   } finally {
     rmTemp(root);
   }

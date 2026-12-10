@@ -1352,11 +1352,12 @@ export async function cmdConfig(ctx) {
       addPurgeOwner(path.dirname(getConfigPath()), [...CONFIG_OWNED_FILES, 'version-cache.json'], CONFIG_OWNED_DIRS);
     }
     const cacheDir = getCacheDir();
+    const skipped = [];
     // An HM_CACHE_DIR that is not an hm-owned directory is left alone; it must not block the rest of the purge.
     if (process.env.HM_CACHE_DIR?.trim() && !isSafePurgeDir(cacheDir)) {
-      console.error(
-        `Skipping HM_CACHE_DIR "${asciiVerbatim(cleanSingleLine(cacheDir))}": purge only cleans directories named "${APP_DIR_NAME}".`
-      );
+      const reason = `not an hm-owned directory (must be a non-symlink directory named "${APP_DIR_NAME}" or "${LEGACY_APP_DIR_NAME}", never home/root)`;
+      skipped.push({ path: cacheDir, reason });
+      console.error(`Skipping HM_CACHE_DIR "${asciiVerbatim(cleanSingleLine(cacheDir))}": ${reason}.`);
     } else {
       addPurgeOwner(cacheDir, CACHE_OWNED_FILES, CACHE_OWNED_DIRS);
     }
@@ -1595,6 +1596,7 @@ export async function cmdConfig(ctx) {
             unlinkedSymlinks,
             missing,
             errors,
+            ...(skipped.length ? { skipped } : {}),
             ...(backupId
               ? {
                   backupId,
