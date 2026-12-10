@@ -26,7 +26,6 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
-import { getAppVersion } from '../app-version.js';
 
 /**
  * Shared internal footer for all Detail Popup variants (Installed/Discover, Doctor, Ecosystem).
