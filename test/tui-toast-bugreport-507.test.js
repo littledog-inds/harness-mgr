@@ -32,13 +32,11 @@ const GUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const TOAST = { level: 'ok', text: 'Switched to Full View (all tabs, chips, and split Inspector are now visible everywhere)' };
 
 function frame(tab, toast, cols, rows) {
-  const state = createInitialTuiState();
-  Object.assign(state, {
-    loading: false,
-    activeTab: TABS.findIndex((t) => t.id === tab),
+  const state = createInitialTuiState({
     config: { ...DEFAULT_CONFIG, viewMode: 'full', ui: { ...DEFAULT_CONFIG.ui, inspectorMode: 'split' } },
-    toast,
   });
+  Object.assign(state, { loading: false, tab: TABS.findIndex((t) => t.id === tab), toast });
+  assert.equal(state.effectiveUi.inspectorMode, 'split');
   return stripAnsi(renderFrame(state, cols, rows)).split('\n');
 }
 
@@ -53,12 +51,14 @@ test('#507: toast changes only the bottom border row and draws no colliding bord
           const label = `${icon} ${tab} ${cols}x${rows}`;
           const base = frame(tab, null, cols, rows);
           const toasted = frame(tab, TOAST, cols, rows);
+          const junction = icon === 'ascii' ? /\+ ?\+/ : /╯ ?╰/;
+          assert.match(base[rows - 2], junction, `${label}: base must be a two-pane split`);
           const diff = base.map((l, i) => (l === toasted[i] ? -1 : i)).filter((i) => i >= 0);
           assert.deepEqual(diff, [rows - 2], `${label}: only the bottom border row may change`);
           const row = toasted[rows - 2];
           assert.ok(row.includes('Switched to Full View'), `${label}: ${row}`);
           assert.equal(visibleLength(row), cols, label);
-          assert.doesNotMatch(toasted.join('\n'), /╯╯|╰────╰|\+\+/, `${label}: doubled corner`);
+          assert.doesNotMatch(row, /╯╯|╰────╰/, `${label}: doubled corner`);
           assert.equal(row.slice(-2), base[rows - 2].slice(-2), `${label}: right corner preserved`);
         }
       }
@@ -101,6 +101,25 @@ test('#507: opted-out and remote bundles are also stated once, from the bundle h
   const { body } = buildBugReportDraft({ state: {}, includeDiagnostics: true, diagnosticsBundle: bundle });
   assertOnce(body, 'remote');
   assert.match(body, /\*\*OS \/ Platform:\*\* linux \(arm64\).*#1 SMP Fixture/);
+});
+
+test('#507: bundle OS build string is redacted against the supplied home directory', () => {
+  const homeDir = '/srv/fixture-homes/someone';
+  const bundle = buildDiagnosticBundleFromState({ state });
+  bundle.environment.osVersion = `build at ${homeDir}/kernel`;
+  const draft = buildBugReportDraft({ state, includeDiagnostics: true, diagnosticsBundle: bundle, homeDir });
+  assert.match(draft.body, /build at /);
+  assert.equal(draft.body.includes(homeDir), false, draft.body);
+  assert.equal(decodeURIComponent(draft.githubUrl.replaceAll('+', ' ')).includes(homeDir), false);
+});
+
+test('#507: an explicit environment ID survives with diagnostics on, and honors the opt-out', () => {
+  for (const includeDiagnostics of [true, false]) {
+    const base = { environmentId: GUID, includeDiagnostics };
+    assert.ok(buildBugReportDraft({ ...base, config: { ...DEFAULT_CONFIG } }).body.includes(GUID), `${includeDiagnostics}`);
+    const off = buildBugReportDraft({ ...base, config: { ...DEFAULT_CONFIG, shareEnvironmentId: false } });
+    assert.equal(off.body.includes(GUID), false, `${includeDiagnostics}`);
+  }
 });
 
 test('#507: the standalone diagnostics markdown keeps its identity lines', () => {

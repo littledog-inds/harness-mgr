@@ -248,10 +248,10 @@ function buildEnvironmentLines({
     } else {
       const cpuArch = redactSingleLine(bundleEnvironment.arch || arch || process.arch, { maxLen: 32 });
       const osExtra = bundleEnvironment.osRelease
-        ? ` - ${redactSingleLine(bundleEnvironment.osFamily || plat, { maxLen: 32 })} ${redactSingleLine(bundleEnvironment.osRelease, { maxLen: 48 })}`
+        ? ` - ${redactSingleLine(bundleEnvironment.osFamily || plat, { homeDir, maxLen: 32 })} ${redactSingleLine(bundleEnvironment.osRelease, { homeDir, maxLen: 48 })}`
         : '';
       const osBuild = bundleEnvironment.osVersion
-        ? ` - ${redactSingleLine(bundleEnvironment.osVersion, { maxLen: 96 })}`
+        ? ` - ${redactSingleLine(bundleEnvironment.osVersion, { homeDir, maxLen: 96 })}`
         : '';
       const nodeVer = redactSingleLine(bundleEnvironment.nodeVersion || nodeVersion || process.version, { maxLen: 32 });
       const v8Part = bundleEnvironment.v8Version ? ` (V8 ${redactSingleLine(bundleEnvironment.v8Version, { maxLen: 32 })})` : '';
@@ -570,6 +570,7 @@ export function buildBugReportDraft(opts = {}) {
       wslDistro: opts.wslDistro,
       env: opts.env,
       homeDir,
+      environmentId: opts.environmentId,
       doctorDiagnostics: opts.doctorDiagnostics ?? state.doctorDiagnostics,
       harnesses: opts.harnesses ?? state.harnesses,
       ecosystem: opts.ecosystem ?? state.ecosystem,
