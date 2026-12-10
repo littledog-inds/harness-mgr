@@ -7,7 +7,7 @@ import { getCacheDir, IS_WIN } from './platform.js';
 import { writeFileAtomic } from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, resolveNetworkTimeoutMs } from './net.js';
-import { HM_GITHUB_REPO } from './self-update.js';
+import { HM_GITHUB_REPO } from './app-version.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_REGISTRY_PATH = path.resolve(__dirname, '..', 'catalog', 'registry.json');

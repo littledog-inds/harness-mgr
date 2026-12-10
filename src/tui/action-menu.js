@@ -498,6 +498,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               beforeVersion: item.version || item.installedVersion || null,
               allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
               versionTarget: { kind: 'utility', id: item.id, name: item.name },
+              invalidates: { bucket: 'utilities', ids: [item.id] },
             }),
         });
       } else if (item.itemKind === 'utility') {
@@ -778,7 +779,9 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: 'Run native doctor',
           hint: item.doctorAction.label,
           run: () =>
-            runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal })),
+            runInModal(`Running ${item.doctorAction.label}`, (onLine, signal) => runNativeDoctor(item, onLine, { signal }), {
+              invalidates: false,
+            }),
         });
       }
       actions.push({
@@ -1292,7 +1295,8 @@ export function createActionMenuController({ state, services, core, actions }) {
           hint: item.harness.doctorAction.label,
           run: () =>
             runInModal(`Running ${item.harness.doctorAction.label}`, (onLine, signal) =>
-              runNativeDoctor(item.harness, onLine, { signal })
+              runNativeDoctor(item.harness, onLine, { signal }),
+              { invalidates: false }
             ),
         });
       }

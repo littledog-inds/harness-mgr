@@ -138,8 +138,10 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
       render();
     } else if (item?.harness?.doctorAction) {
       const h = item.harness;
-      await runInModal(`Running ${h.doctorAction.label}`, (onLine, signal) =>
-        runNativeDoctor(h, onLine, { signal })
+      await runInModal(
+        `Running ${h.doctorAction.label}`,
+        (onLine, signal) => runNativeDoctor(h, onLine, { signal }),
+        { invalidates: false }
       );
     } else if (item?.path) {
       openExternalTarget(item.path, true);

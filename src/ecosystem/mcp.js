@@ -3,7 +3,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN } from '../platform.js';
 import {
+  APPDATA,
   HOME,
+  LOCAL_APPDATA,
   canonicalizeForFingerprint,
   createPathCommandResolver,
   expandHomePath,
@@ -723,10 +725,24 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 }
 
 /**
- * @param {{ home: string, appData: string, hermesHome: string, opts?: Record<string, any> }} params
+ * @param {{ home?: string, homeDir?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, hermesHome?: string, opts?: Record<string, any> }} [params]
  * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[] }}
  */
-export function scanHarnessConfigsAndMcps({ home, appData, hermesHome, opts = {} }) {
+export function scanHarnessConfigsAndMcps(params = {}) {
+  const opts = params.opts || {};
+  const home = params.home || params.homeDir || opts.homeDir || HOME;
+  const appData =
+    params.appData ||
+    params.appDataDir ||
+    opts.appDataDir ||
+    (params.home || params.homeDir || opts.homeDir ? path.join(home, 'AppData', 'Roaming') : APPDATA);
+  const localAppData =
+    params.localAppData ||
+    params.localAppDataDir ||
+    opts.localAppDataDir ||
+    (params.home || params.homeDir || opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
+  const hermesHome =
+    params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
   const pathResolver = createPathCommandResolver(opts);
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
 

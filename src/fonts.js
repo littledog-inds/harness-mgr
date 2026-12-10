@@ -327,13 +327,25 @@ export function resolveIconMode(configSetting = 'auto', cliOverride = null, opts
     hasFontScanOverrides(resolvedOpts) ? detectNerdFont(true, resolvedOpts) : detectNerdFont();
 
   if (effectiveSetting === 'ascii') {
-    return { mode: 'ascii', setting: 'ascii', detection: detect() };
+    return {
+      mode: 'ascii',
+      setting: 'ascii',
+      detection: createSkippedDetection('explicit ascii icon mode'),
+    };
   }
   if (effectiveSetting === 'nerd') {
-    return { mode: 'nerd', setting: 'nerd', detection: detect() };
+    return {
+      mode: 'nerd',
+      setting: 'nerd',
+      detection: createSkippedDetection('explicit nerd icon mode'),
+    };
   }
   if (effectiveSetting === 'unicode') {
-    return { mode: 'unicode', setting: 'unicode', detection: detect() };
+    return {
+      mode: 'unicode',
+      setting: 'unicode',
+      detection: createSkippedDetection('explicit unicode icon mode'),
+    };
   }
 
   // Effective setting is 'auto': degrade cleanly to ASCII for machine output, TERM=dumb, or non-TTY stdout

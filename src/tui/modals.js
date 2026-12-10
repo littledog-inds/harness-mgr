@@ -26,7 +26,7 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
-import { getAppVersion } from '../self-update.js';
+import { getAppVersion } from '../app-version.js';
 
 /** @returns {any} */
 export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = false, bgLines = null, opts = {}) {

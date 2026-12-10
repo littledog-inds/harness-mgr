@@ -19,7 +19,7 @@ import {
 } from './diff.js';
 import { writeFileAtomic } from './fs-safe.js';
 import { redactSecretsText } from './redaction.js';
-import { getAppVersion } from './cli/shared.js';
+import { getAppVersion } from './app-version.js';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB

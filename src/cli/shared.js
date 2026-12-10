@@ -29,8 +29,27 @@ import { getConfigSubactions } from '../config.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { HM_GITHUB_REPO, getAppVersion } from '../app-version.js';
+import {
+  DUMB_TERMINAL_FALLBACK_HINT,
+  isDumbTerminal,
+  beginProtectedSwap,
+  hasActiveProtectedSwap,
+  registerForceExitHook,
+  runForceExitHooks,
+} from '../runtime-lifecycle.js';
 
-export { isCiEnv };
+export {
+  isCiEnv,
+  HM_GITHUB_REPO,
+  getAppVersion,
+  DUMB_TERMINAL_FALLBACK_HINT,
+  isDumbTerminal,
+  beginProtectedSwap,
+  hasActiveProtectedSwap,
+  registerForceExitHook,
+  runForceExitHooks,
+};
 
 /**
  * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
@@ -69,35 +88,33 @@ export function applyCliAsciiTextMode(explicitAscii, opts) {
   );
 }
 
+/**
+ * True when the effective icon setting is an explicit `ascii`, with the precedence of `resolveIconMode`
+ * (CLI override, then `HM_ICONS`, then saved config). It needs no font detection, so the help/version
+ * fast path can honor `--ascii` without loading `src/fonts.js` (#269, #331).
+ *
+ * @param {string | null | undefined} cliIconOverride
+ * @param {string | null | undefined} configIcons
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {boolean}
+ */
+export function isExplicitAsciiRequest(cliIconOverride, configIcons, env = process.env) {
+  const envRaw = String(env?.HM_ICONS || '').trim().toLowerCase();
+  const envSetting = ['nerd', 'unicode', 'ascii', 'auto'].includes(envRaw) ? envRaw : null;
+  return (cliIconOverride || envSetting || configIcons) === 'ascii';
+}
+
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
 const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
 
-export const HM_GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
 export const HM_DOCS_URL = `https://github.com/${HM_GITHUB_REPO}#readme`;
 export const HM_ISSUES_URL = `https://github.com/${HM_GITHUB_REPO}/issues`;
 export const HELP_COMMAND_GROUPS = Object.freeze(['Core', 'Maintenance', 'Ecosystem', 'Config & Tools']);
 export const DEFAULT_REGISTRY_URL = `https://raw.githubusercontent.com/${HM_GITHUB_REPO}/main/catalog/registry.json`;
 export const SKILL_CATEGORY_SLUGS_HINT = 'workflow|writing|frontend|backend|cloud|security|testing|ai';
-export const DUMB_TERMINAL_FALLBACK_HINT =
-  'TERM=dumb detected — falling back to plain status output. Set TERM=xterm-256color for the interactive TUI.';
 export const INTERRUPT_NOTICE =
   'Interrupted — cancelling in-flight operations... (press Ctrl+C again to force exit)\n';
-
-let cachedAppVersion = null;
-export function getAppVersion() {
-  if (cachedAppVersion) return cachedAppVersion;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    const raw = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
-    if (/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/.test(raw)) {
-      cachedAppVersion = raw;
-      return cachedAppVersion;
-    }
-  } catch {}
-  cachedAppVersion = '0.0.0';
-  return cachedAppVersion;
-}
 
 export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n', 'q']);
 
@@ -1364,17 +1381,6 @@ export function createCliContext(
 }
 
 /**
- * Return true when the environment declares a non-cursor-addressable dumb terminal (`TERM=dumb`).
- *
- * @param {Record<string, string | undefined>} [env]
- * @param {unknown} [_stdout]
- * @returns {boolean}
- */
-export function isDumbTerminal(env = process.env, _stdout = process.stdout) {
-  return String(env?.TERM || '').trim().toLowerCase() === 'dumb';
-}
-
-/**
  * Create a standard AbortError instance compatible with Node.js 20+.
  *
  * @param {string} [message]
@@ -1443,62 +1449,6 @@ export function raceWithAbort(promise, signal) {
       }
     );
   });
-}
-
-/** @type {Set<() => unknown>} */
-const forceExitHooks = new Set();
-let activeProtectedSwapCount = 0;
-
-/**
- * Mark a non-interruptible atomic swap section as active so a 2nd Ctrl+C defers
- * force-exit instead of killing a mid-swap installer and leaving hm partially replaced.
- * Returns an idempotent release function.
- *
- * @returns {() => void}
- */
-export function beginProtectedSwap() {
-  activeProtectedSwapCount += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    activeProtectedSwapCount = Math.max(0, activeProtectedSwapCount - 1);
-  };
-}
-
-/**
- * Return true while a non-interruptible atomic swap is currently in flight.
- *
- * @returns {boolean}
- */
-export function hasActiveProtectedSwap() {
-  return activeProtectedSwapCount > 0;
-}
-
-/**
- * Register a synchronous cleanup callback invoked immediately before force-exit
- * (e.g. killing active detached streaming child process groups on 2nd Ctrl+C).
- *
- * @param {() => unknown} fn
- * @returns {() => void}
- */
-export function registerForceExitHook(fn) {
-  if (typeof fn !== 'function') return () => {};
-  forceExitHooks.add(fn);
-  return () => {
-    forceExitHooks.delete(fn);
-  };
-}
-
-/**
- * Run all registered force-exit hooks safely without throwing.
- */
-export function runForceExitHooks() {
-  for (const fn of Array.from(forceExitHooks)) {
-    try {
-      fn();
-    } catch {}
-  }
 }
 
 /**

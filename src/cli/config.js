@@ -1168,7 +1168,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'purge') {
-    const CONFIG_OWNED_FILES = ['config.json'];
+    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json'];
     const CONFIG_OWNED_DIRS = ['themes'];
     const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
@@ -1349,7 +1349,7 @@ export async function cmdConfig(ctx) {
         const entryPath = path.join(dir, fileName);
         try {
           const st = fs.lstatSync(entryPath);
-          if (fileName === 'config.json' && st.isSymbolicLink()) {
+          if ((fileName === 'config.json' || fileName === 'inventory-cache.json') && st.isSymbolicLink()) {
             // Unlink only the symlink entry itself; never follow or delete the symlink target.
             fs.unlinkSync(entryPath);
             unlinkedSymlinks.push({ path: entryPath, targetUntouched: true });

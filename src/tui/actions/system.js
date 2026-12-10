@@ -2,7 +2,7 @@
 
 import { IS_WIN } from '../../platform.js';
 import { theme, sanitizeText } from '../../ansi.js';
-import { HM_RELEASES_URL } from '../../self-update.js';
+import { HM_RELEASES_URL } from '../../app-version.js';
 import { attachDesktopApps } from '../../desktop.js';
 import { attachProcessInfo } from '../../processes.js';
 
