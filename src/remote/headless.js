@@ -4,9 +4,15 @@ import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } from './protocol.js';
+import { assertRemoteControlEnabled, scrubRemoteEnv } from './policy.js';
+
+// Nobody is watching a headless session, so it does not live forever.
+export const HEADLESS_IDLE_TTL_MS = 2 * 3600_000;
+export const HEADLESS_MAX_TTL_MS = 24 * 3600_000;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +56,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
     ...opts.env,
   };
 
+  const launchNonce = env.HM_REMOTE_LAUNCH_NONCE || null;
   const ctl = await runTui({
     stdin: tty.stdin,
     stdout: tty.stdout,
@@ -74,6 +81,10 @@ export async function runHeadlessRemoteTui(opts = {}) {
       tlsKey: opts.tlsKey || null,
       token: opts.token !== undefined && opts.token !== null ? opts.token : env.HM_REMOTE_TOKEN,
       sessionDir: opts.sessionDir || null,
+      launchNonce,
+      ttlMs: opts.ttlMs || null,
+      maxTtlMs: HEADLESS_MAX_TTL_MS,
+      idleTtlMs: opts.idleTtlMs || HEADLESS_IDLE_TTL_MS,
     },
     ...(opts.services ? { services: opts.services } : {}),
     ...(opts.onFrame ? { onFrame: opts.onFrame } : {}),
@@ -127,6 +138,7 @@ export function buildSpawnArgs(opts = {}) {
   if (opts.readonly) args.push('--remote-readonly');
   if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
   if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
+  if (opts.ttlMs) args.push('--remote-ttl', `${Math.ceil(opts.ttlMs / 1000)}s`);
   if (opts.skipInitialRefresh) args.push('--skip-refresh');
   if (opts.viewModeOverride === 'full') args.push('--full');
   if (opts.viewModeOverride === 'simple') args.push('--simple');
@@ -149,6 +161,8 @@ export function buildSpawnArgs(opts = {}) {
  * @boundary Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor.
  */
 export async function spawnHeadlessRemoteProcess(opts = {}) {
+  // Checked in the parent: `opts.env` is merged over its environment and must not lift its lock.
+  assertRemoteControlEnabled({ env: opts.env });
   const cols = Math.max(60, Math.min(500, Math.floor(Number(opts.cols) || 120)));
   const rows = Math.max(18, Math.min(200, Math.floor(Number(opts.rows) || 34)));
   const timeoutMs = Math.max(1000, Math.min(30_000, Math.floor(Number(opts.timeoutMs) || 10_000)));
@@ -170,14 +184,19 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     throw makeAbortError();
   }
 
+  // Proves the descriptor was written by this child, not left behind by an earlier process with its PID.
+  const launchNonce = crypto.randomBytes(16).toString('hex');
   const baseEnv = opts.baseEnv || process.env;
+  const token = opts.token || baseEnv.HM_REMOTE_TOKEN;
   const childEnv = {
-    ...baseEnv,
+    ...scrubRemoteEnv(baseEnv),
     // The parent already printed any Node.js deprecation notice (#502).
     HM_NO_DEPRECATION: '1',
+    ...(token ? { HM_REMOTE_TOKEN: token } : {}),
     HM_NO_WELCOME: baseEnv.HM_NO_WELCOME ?? '1',
     TERM: baseEnv.TERM && baseEnv.TERM !== 'dumb' ? baseEnv.TERM : 'xterm-256color',
     ...opts.env,
+    HM_REMOTE_LAUNCH_NONCE: launchNonce,
   };
 
   let stderrTail = '';
@@ -196,6 +215,14 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     try {
       child.kill('SIGTERM');
     } catch {}
+    if (child.exitCode === null && child.signalCode === null) {
+      const escalate = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+      }, opts.killGraceMs || 3000);
+      child.once('exit', () => clearTimeout(escalate));
+    }
     try {
       child.stderr?.removeAllListeners('data');
       child.stderr?.destroy();
@@ -240,7 +267,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
           `Headless hm remote session exited prematurely (code ${exitCode ?? '?'}): ${stderrTail.trim() || 'no output'}`
         );
       }
-      const desc = readSessionDescriptor(expectedFile);
+      const found = readSessionDescriptor(expectedFile);
+      const desc = found?.launchNonce === launchNonce ? found : null;
       // With --http, the descriptor alone is not readiness: the listener must accept a loopback connect.
       let listening = true;
       if (desc && desc.pid === child.pid && desc.httpUrl) {
@@ -261,7 +289,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
         child.stderr?.removeAllListeners('data');
         child.stderr?.destroy();
         child.unref();
-        return desc;
+        const { launchNonce: _nonce, ...session } = desc;
+        return session;
       }
       await new Promise((r) => setTimeout(r, 40));
     }

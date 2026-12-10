@@ -1,6 +1,9 @@
 // Opt-in local IPC + authenticated loopback/LAN HTTP(S) debug remote control server (#335)
 
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
@@ -39,7 +42,17 @@ import {
   encodeBracketedPaste,
   encodeMouseSgr,
   parseViewportSize,
+  removeShortSocketDir,
 } from './protocol.js';
+import {
+  DEFAULT_INSECURE_LAN_TTL_MS,
+  assertRemoteControlEnabled,
+  readRemoteControlConfig,
+  isLanSourceAllowed,
+  isStrongRemoteToken,
+  isWildcardAddress,
+  rateLimitKey,
+} from './policy.js';
 import { analyzeScreenGeometry } from './geometry.js';
 import {
   TAPE_SCHEMA_VERSION,
@@ -223,11 +236,13 @@ function summarizeItemRedacted(item) {
   };
 }
 
-function createAuthRateLimiter() {
+export function createAuthRateLimiter({ maxBuckets = 1024, globalMax = 200 } = {}) {
   const buckets = new Map();
+  let global = { count: 0, resetAt: 0 };
   return {
     isBlocked(key) {
       const now = Date.now();
+      if (now < global.resetAt && global.count >= globalMax) return true;
       const entry = buckets.get(key);
       if (!entry) return false;
       if (now >= entry.resetAt) {
@@ -238,21 +253,66 @@ function createAuthRateLimiter() {
     },
     recordFailure(key) {
       const now = Date.now();
+      if (now >= global.resetAt) global = { count: 0, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS };
+      global.count += 1;
       let entry = buckets.get(key);
       if (!entry || now >= entry.resetAt) {
         entry = { count: 0, resetAt: now + AUTH_RATE_LIMIT_WINDOW_MS };
         buckets.set(key, entry);
       }
       entry.count += 1;
-      if (buckets.size > 256) {
-        for (const [k, v] of buckets.entries()) {
-          if (now >= v.resetAt) buckets.delete(k);
-        }
-      }
+      // Hard cap: drop the oldest buckets (Map keeps insertion order).
+      while (buckets.size > maxBuckets) buckets.delete(buckets.keys().next().value);
     },
     recordSuccess(key) {
       buckets.delete(key);
     },
+    size: () => buckets.size,
+  };
+}
+
+export const REMOTE_SERVER_LIMITS = Object.freeze({
+  maxConnections: 64,
+  keepAliveTimeout: 2000,
+  handshakeTimeout: 5000,
+  minTlsVersion: 'TLSv1.2',
+  maxConnectionsPerIp: 16,
+  maxEventSubscribers: 8,
+  maxWaitsPerConnection: 4,
+});
+
+/** Request ids are echoed back, so only short scalars are accepted. */
+function safeRequestId(id) {
+  if (typeof id === 'string') return id.length <= 64 ? id : null;
+  return Number.isFinite(id) ? id : null;
+}
+
+const bareHost = (h) => String(h || '').toLowerCase().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.$/, '');
+
+/** Hostname part of a `Host` header; the port is ignored so SSH and WSL port forwards keep working. */
+function hostHeaderName(header) {
+  const m = /^(\[[^\]]+\]|[^:]+)(?::\d{1,5})?$/.exec(String(header || '').trim());
+  return m ? bareHost(m[1]) : '';
+}
+
+/** Names this server answers to: loopback, this machine, the bind address, and the TLS certificate's names. */
+function createHostAllowList(listenHost, cert) {
+  const hostname = os.hostname().toLowerCase();
+  const short = hostname.split('.')[0];
+  const names = new Set(['localhost', '127.0.0.1', '::1', bareHost(listenHost), hostname, short, `${short}.local`]);
+  let x509 = null;
+  if (cert) {
+    try {
+      x509 = new crypto.X509Certificate(cert);
+    } catch {}
+  }
+  return (header) => {
+    const name = hostHeaderName(header);
+    if (!name) return false;
+    if (names.has(name)) return true;
+    // Node applies the real wildcard rules (`*.example.org` covers one label only).
+    if (x509 && (net.isIP(name) ? x509.checkIP(name) : x509.checkHost(name))) return true;
+    return Object.values(os.networkInterfaces()).some((list) => list?.some((i) => bareHost(i.address) === name));
   };
 }
 
@@ -304,18 +364,42 @@ function sendJson(res, statusCode, payload) {
  * @param {object} [opts]
  * @feature remote-control
  * @feature network
- * @boundary Starts the opt-in IPC and HTTP(S) TUI debug server with 256-bit bearer auth, Origin blocking, TLS-required LAN binds, rate limiting, 64 KiB body caps, and secret-redacted outputs.
+ * @boundary Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs.
  */
 export async function startRemoteControlServer(bridge, opts = {}) {
   const startedAt = new Date().toISOString();
   const startedMs = Date.now();
-  const readonly = Boolean(opts.readonly);
+  assertRemoteControlEnabled({ env: opts.env, config: bridge.state?.config });
   const enableIpc = opts.ipc !== false;
   const enableHttp = Boolean(opts.http || opts.lan || opts.listen);
   const tlsCertPath = typeof opts.tlsCert === 'string' && opts.tlsCert.trim() ? opts.tlsCert.trim() : null;
   const tlsKeyPath = typeof opts.tlsKey === 'string' && opts.tlsKey.trim() ? opts.tlsKey.trim() : null;
   const allowInsecureLan = Boolean(opts.allowInsecureLan);
   const sessionDir = getRemoteSessionDir(opts);
+  const hasTls = Boolean(tlsCertPath || tlsKeyPath);
+  const listenSpec = enableHttp ? parseListenSpec(opts.listen, { lan: Boolean(opts.lan) }) : null;
+  if (listenSpec && !listenSpec.ok) {
+    throw new Error(listenSpec.error);
+  }
+  const insecureLan = Boolean(listenSpec?.isLan && !hasTls && allowInsecureLan);
+  if (insecureLan) {
+    const bare = bareHost(listenSpec.host);
+    if (!net.isIP(bare) || isWildcardAddress(bare)) {
+      throw new Error(
+        '--remote-allow-insecure-lan requires an explicit interface IP (e.g. --remote-listen 192.168.1.50:45821), not a wildcard or hostname.'
+      );
+    }
+  }
+  // Plaintext LAN traffic can be sniffed, so a captured token must never grant control, or outlive its TTL.
+  const readonly = Boolean(opts.readonly) || insecureLan;
+  // The token TTL comes from the caller or the transport; `maxTtlMs` (headless sessions) only shortens it.
+  const tokenTtlMs = Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : insecureLan ? DEFAULT_INSECURE_LAN_TTL_MS : null;
+  const maxTtlMs = Number(opts.maxTtlMs) > 0 ? Number(opts.maxTtlMs) : null;
+  const ttlMs = maxTtlMs ? Math.min(tokenTtlMs ?? maxTtlMs, maxTtlMs) : tokenTtlMs;
+  const idleTtlMs = Number(opts.idleTtlMs) > 0 ? Number(opts.idleTtlMs) : null;
+  const expiresMs = ttlMs ? startedMs + ttlMs : null;
+  let lastActivityMs = startedMs;
+  const timers = [];
   let token;
   if (opts.token !== undefined && opts.token !== null && String(opts.token) !== '') {
     const rawToken = String(opts.token);
@@ -324,12 +408,19 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         'Invalid remote auth token (HM_REMOTE_TOKEN / opts.token): must be at least 16 characters with no whitespace or control characters.'
       );
     }
+    if (listenSpec?.isLan && !isStrongRemoteToken(rawToken)) {
+      throw new Error('LAN remote control requires a high-entropy custom HM_REMOTE_TOKEN of at least 32 characters.');
+    }
     token = rawToken;
   } else {
     token = createSessionToken();
   }
 
   const rateLimiter = createAuthRateLimiter();
+  // A generated 256-bit token cannot be guessed, so it is accepted even while a bucket is full and nobody
+  // can lock the owner out. A user-chosen token might be guessable, so there the limit is a hard one.
+  const userChosenToken = opts.token !== undefined && opts.token !== null && String(opts.token) !== '';
+  const isLockedOut = (key) => userChosenToken && rateLimiter.isBlocked(key);
   const recorder = createFlightRecorder(bridge.getDims());
   /** @type {Map<any, { paused: boolean, pending: string[], droppedRenders: number }>} */
   const eventClients = new Map();
@@ -410,6 +501,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       emitEvent('exit');
     }
     closed = true;
+    for (const timer of timers.splice(0)) clearTimeout(timer);
     for (const waiter of Array.from(waitListeners)) {
       waitListeners.delete(waiter);
       waiter.resolve({ matched: false, closed: true });
@@ -432,6 +524,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     }
     if (ipcEndpoint && !ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
       removeSessionFileQuietly(ipcEndpoint);
+      removeShortSocketDir(path.dirname(ipcEndpoint));
     }
     if (sessionFile) {
       removeSessionFileQuietly(sessionFile);
@@ -439,7 +532,43 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     }
   }
 
-  function buildInfoPayload() {
+  function shutdown(reason) {
+    if (closed) return;
+    close();
+    opts.onShutdown?.(reason);
+  }
+
+  const isExpired = () => Boolean(expiresMs && Date.now() >= expiresMs);
+  const startRevocation = readRemoteControlConfig().remoteControlRevocation;
+  /** Read from disk on every use: a saved switch-off applies before the TUI's next poll closes us. */
+  function isRevoked() {
+    const now = readRemoteControlConfig();
+    return now.remoteControlEnabled === false || now.remoteControlRevocation !== startRevocation;
+  }
+
+  /** Open streams and waits never authenticate again, so they are checked here while any exist. */
+  function closeIfRevoked() {
+    if (closed || (eventClients.size === 0 && waitListeners.size === 0) || !isRevoked()) return false;
+    shutdown('revoked');
+    return true;
+  }
+
+  /** Constant-time token check that also enforces expiry and revocation; a success counts as session activity. */
+  function authenticate(provided) {
+    if (!verifyTokenConstantTime(provided, token) || isExpired() || isRevoked()) return false;
+    lastActivityMs = Date.now();
+    return true;
+  }
+
+  function cancelWaits(owner) {
+    for (const waiter of Array.from(waitListeners)) {
+      if (waiter.owner !== owner) continue;
+      waitListeners.delete(waiter);
+      waiter.resolve({ matched: false, cancelled: true });
+    }
+  }
+
+  function buildInfoPayload({ viaHttp = false } = {}) {
     const state = bridge.state;
     const dims = bridge.getDims();
     const envMeta = buildTransparentEnvironmentMetadata({
@@ -472,7 +601,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       activeModal: getTopActiveModal(state),
       loading: Boolean(state.loading),
       busy: Boolean(state.busy),
-      ipcEndpoint,
+      // The socket path sits under the user's home directory and is useless to a network client.
+      ...(viaHttp ? {} : { ipcEndpoint }),
       httpUrl,
       lanUrls,
     };
@@ -563,7 +693,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     };
   }
 
-  function matchesWaitCondition(cond = {}) {
+  const readWaitFrame = () => scrubPlainScreenFrame(bridge.getLastFrame());
+
+  function matchesWaitCondition(cond = {}, getFrame = readWaitFrame) {
     const state = bridge.state;
     if (cond.idle && (state.loading || state.busy)) return false;
     if (typeof cond.tab === 'string' && cond.tab) {
@@ -575,15 +707,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       if (top !== want) return false;
     }
     if (typeof cond.text === 'string' && cond.text.length > 0) {
-      const plain = scrubPlainScreenFrame(bridge.getLastFrame());
-      if (!plain.includes(cond.text)) return false;
+      if (!getFrame().includes(cond.text)) return false;
     }
     return true;
   }
 
   function checkWaiters() {
+    // Scrubbing is the expensive part: do it at most once per render, however many waiters there are.
+    let frame;
+    const getFrame = () => (frame ??= readWaitFrame());
     for (const waiter of Array.from(waitListeners)) {
-      if (waiter.check()) {
+      if (waiter.check(getFrame)) {
         waitListeners.delete(waiter);
         waiter.resolve({ matched: true, elapsedMs: Date.now() - waiter.startedAt, state: buildStatePayload() });
       }
@@ -592,7 +726,11 @@ export async function startRemoteControlServer(bridge, opts = {}) {
 
   function emitEvent(type, extra = {}) {
     if (closed) return;
-    checkWaiters();
+    // The wall clock can jump past `expiresAt` before the relative timer fires.
+    if (type !== 'exit' && isExpired()) return shutdown('ttl'); // `close` itself emits 'exit'
+    if (type !== 'exit' && closeIfRevoked()) return;
+    // The exit event of a revoked server must not hand screen state to a pending wait.
+    if (type !== 'exit' || !isRevoked()) checkWaiters();
     if (eventClients.size === 0) return;
     const state = bridge.state;
     const payload = JSON.stringify({
@@ -825,12 +963,16 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   let inputGeneration = 0;
   let inputsInFlight = 0;
 
-  async function dispatchRpc(methodRaw, params = {}) {
+  async function dispatchRpc(methodRaw, params = {}, conn = {}) {
     const method = String(methodRaw || '').trim().toLowerCase();
     if (!method) {
       const err = new Error('Missing RPC method');
       err.statusCode = 400;
       throw err;
+    }
+    // Checked again here: the request may have authenticated before its body finished arriving.
+    if (closed || isRevoked() || isExpired()) {
+      throw Object.assign(new Error('Remote control was closed'), { statusCode: 403, code: 'REMOTE_CLOSED' });
     }
     if (readonly && !READONLY_ALLOWED_METHODS.has(method)) {
       const err = new Error(`Remote control is in read-only mode (method "${method}" is blocked)`);
@@ -839,14 +981,14 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       throw err;
     }
 
-    if (!RECORDED_METHODS.has(method)) return runRpc(method, params, []);
+    if (!RECORDED_METHODS.has(method)) return runRpc(method, params, [], conn);
     const textEntry = [];
     const t0 = performance.now();
     inputGeneration++;
     inputsInFlight++;
     let result;
     try {
-      result = await runRpc(method, params, textEntry);
+      result = await runRpc(method, params, textEntry, conn);
     } finally {
       inputsInFlight--;
     }
@@ -855,14 +997,20 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     return result;
   }
 
-  async function runRpc(method, params, textEntry) {
+  /** Input already queued (e.g. a long `keys` list) must not outlive revoked access. */
+  async function injectWhileOpen(seq) {
+    if (closed || isRevoked() || isExpired()) throw Object.assign(new Error('Remote control was closed'), { statusCode: 403, code: 'REMOTE_CLOSED' });
+    await bridge.injectInput(seq);
+  }
+
+  async function runRpc(method, params, textEntry, conn) {
     switch (method) {
       case 'record':
         return buildTape(params);
       case 'ping':
         return { pong: true, pid: process.pid, protocolVersion: REMOTE_PROTOCOL_VERSION, rssBytes: process.memoryUsage.rss(), firstPaintMs: bridge.getFirstPaintMs?.() ?? null };
       case 'info':
-        return buildInfoPayload();
+        return buildInfoPayload(conn);
       case 'screen':
         return buildScreenPayload({ ansi: Boolean(params.ansi), includeHitMap: Boolean(params.hitmap) });
       case 'state':
@@ -889,7 +1037,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         }
         textEntry.push(isTakingText(bridge.state));
         const paintMs = bridge.armPaintProbe?.();
-        await bridge.injectInput(seq);
+        await injectWhileOpen(seq);
         return { sent: spec, paintMs: paintMs?.() ?? null, activeTab: getTabId(bridge.state.tab, bridge.state), activeModal: getTopActiveModal(bridge.state) };
       }
       case 'keys': {
@@ -909,7 +1057,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
             throw err;
           }
           textEntry.push(isTakingText(bridge.state));
-          await bridge.injectInput(seq);
+          await injectWhileOpen(seq);
           for (let t = 0; t < delayTicks; t++) {
             await new Promise((r) => setTimeout(r, 15));
           }
@@ -923,17 +1071,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           err.statusCode = 400;
           throw err;
         }
-        await bridge.injectInput(text);
+        await injectWhileOpen(text);
         return { typedLength: text.length };
       }
       case 'paste': {
         const text = String(params.text ?? '');
-        await bridge.injectInput(encodeBracketedPaste(text));
+        await injectWhileOpen(encodeBracketedPaste(text));
         return { pastedLength: text.length };
       }
       case 'mouse': {
         const seq = encodeMouseSgr(params.action || 'click', params.col, params.row);
-        await bridge.injectInput(seq);
+        await injectWhileOpen(seq);
         return { ok: true, action: params.action || 'click', col: params.col, row: params.row };
       }
       case 'action':
@@ -952,13 +1100,18 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         if (matchesWaitCondition(params)) {
           return { matched: true, elapsedMs: 0, state: buildStatePayload() };
         }
+        const owner = conn.owner || null;
+        if (owner && Array.from(waitListeners).filter((w) => w.owner === owner).length >= REMOTE_SERVER_LIMITS.maxWaitsPerConnection) {
+          throw Object.assign(new Error('Too many concurrent wait calls on this connection'), { statusCode: 429, code: 'TOO_MANY_WAITS' });
+        }
         return new Promise((resolve) => {
           const startedWait = Date.now();
           let settled = false;
           let ticks = 0;
           const waiter = {
+            owner,
             startedAt: startedWait,
-            check: () => matchesWaitCondition(params),
+            check: (getFrame) => matchesWaitCondition(params, getFrame),
             resolve: (val) => {
               if (settled) return;
               settled = true;
@@ -969,7 +1122,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           const timer = setInterval(() => {
             ticks += 1;
             if (ticks < maxTicks) return;
-            if (settled) return;
+            if (settled || closeIfRevoked()) return;
             settled = true;
             clearInterval(timer);
             waitListeners.delete(waiter);
@@ -1002,6 +1155,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       socket.on('close', () => {
         activeSockets.delete(socket);
         eventClients.delete(socket);
+        cancelWaits(socket);
       });
       socket.on('error', () => {
         activeSockets.delete(socket);
@@ -1033,7 +1187,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           }
           const line = rawFrame.trim();
           if (!line) continue;
-          handleIpcLine(socket, line);
+          // A throw here would be an unhandled rejection that takes down the host TUI.
+          handleIpcLine(socket, line).catch(() => socket.destroy());
         }
       });
     });
@@ -1046,12 +1201,13 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         socket.write(JSON.stringify({ id: null, ok: false, error: 'Invalid JSON' }) + '\n');
         return;
       }
-      const id = msg?.id ?? null;
-      if (rateLimiter.isBlocked('ipc')) {
-        socket.write(JSON.stringify({ id, ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' }) + '\n');
-        return;
-      }
-      if (!verifyTokenConstantTime(msg?.token, token)) {
+      const id = safeRequestId(msg?.id);
+      // A valid token is checked first so a flood of bad attempts cannot lock the owner out.
+      if (isLockedOut('ipc') || !authenticate(msg?.token)) {
+        if (rateLimiter.isBlocked('ipc')) {
+          socket.write(JSON.stringify({ id, ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' }) + '\n');
+          return;
+        }
         rateLimiter.recordFailure('ipc');
         socket.write(JSON.stringify({ id, ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }) + '\n');
         return;
@@ -1059,13 +1215,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       rateLimiter.recordSuccess('ipc');
 
       if (msg?.method === 'subscribe' || msg?.method === 'watch') {
+        if (!eventClients.has(socket) && eventClients.size >= REMOTE_SERVER_LIMITS.maxEventSubscribers) {
+          socket.write(JSON.stringify({ id, ok: false, code: 'TOO_MANY_SUBSCRIBERS', error: 'Too many event subscribers' }) + '\n');
+          return;
+        }
         addEventClient(socket);
         socket.write(JSON.stringify({ id, ok: true, result: { subscribed: true } }) + '\n');
         return;
       }
 
       try {
-        const result = await dispatchRpc(msg?.method, msg?.params || {});
+        const result = await dispatchRpc(msg?.method, msg?.params || {}, { owner: socket });
         if (!socket.destroyed) {
           socket.write(JSON.stringify({ id, ok: true, result }) + '\n');
         }
@@ -1083,6 +1243,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       }
     };
 
+    ipcServer.maxConnections = REMOTE_SERVER_LIMITS.maxConnections;
     await new Promise((resolve, reject) => {
       ipcServer.once('error', reject);
       ipcServer.listen(ipcEndpoint, () => {
@@ -1099,13 +1260,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
 
   // 2. Start optional HTTP / HTTPS loopback or LAN server
   if (enableHttp) {
-    const parsedListen = parseListenSpec(opts.listen, { lan: Boolean(opts.lan) });
-    if (!parsedListen.ok) {
-      throw new Error(parsedListen.error);
-    }
+    const parsedListen = listenSpec;
     isLanExposed = parsedListen.isLan;
 
-    const hasTls = Boolean(tlsCertPath || tlsKeyPath);
     if (hasTls && (!tlsCertPath || !tlsKeyPath)) {
       throw new Error('Both --remote-tls-cert and --remote-tls-key are required for HTTPS remote control.');
     }
@@ -1122,15 +1279,24 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         return;
       }
 
-      const clientKey = String(req.socket?.remoteAddress || 'unknown');
-      if (rateLimiter.isBlocked(clientKey)) {
-        sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' });
+      // Browser-only headers and rebound hostnames are rejected before they can consume a rate-limit slot.
+      if (req.headers['sec-fetch-site'] || req.headers['sec-fetch-mode']) {
+        sendJson(res, 403, { ok: false, code: 'BROWSER_FORBIDDEN', error: 'Browser requests are not permitted' });
+        return;
+      }
+      if (!isAllowedHost(req.headers.host)) {
+        sendJson(res, 403, { ok: false, code: 'HOST_FORBIDDEN', error: 'Unexpected Host header' });
         return;
       }
 
+      const clientKey = rateLimitKey(req.socket?.remoteAddress);
       const authHeader = String(req.headers.authorization || '');
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      if (!verifyTokenConstantTime(bearer, token)) {
+      if (isLockedOut(clientKey) || !authenticate(bearer)) {
+        if (rateLimiter.isBlocked(clientKey)) {
+          sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many failed auth attempts' });
+          return;
+        }
         rateLimiter.recordFailure(clientKey);
         sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' });
         return;
@@ -1148,7 +1314,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       const pathname = urlObj.pathname;
       try {
         if (req.method === 'GET' && pathname === '/api/v1/info') {
-          sendJson(res, 200, { ok: true, result: buildInfoPayload() });
+          sendJson(res, 200, { ok: true, result: buildInfoPayload({ viaHttp: true }) });
           return;
         }
         if (req.method === 'GET' && pathname === '/api/v1/screen') {
@@ -1166,6 +1332,10 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           return;
         }
         if (req.method === 'GET' && pathname === '/api/v1/events') {
+          if (eventClients.size >= REMOTE_SERVER_LIMITS.maxEventSubscribers) {
+            sendJson(res, 429, { ok: false, code: 'TOO_MANY_SUBSCRIBERS', error: 'Too many event subscribers' });
+            return;
+          }
           res.writeHead(200, {
             'Content-Type': 'application/x-ndjson; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -1193,7 +1363,10 @@ export async function startRemoteControlServer(bridge, opts = {}) {
             sendJson(res, 400, { ok: false, error: 'Invalid JSON body' });
             return;
           }
-          const result = await dispatchRpc(parsed?.method, parsed?.params || {});
+          res.once('close', () => {
+            if (!res.writableFinished) cancelWaits(req.socket);
+          });
+          const result = await dispatchRpc(parsed?.method, parsed?.params || {}, { viaHttp: true, owner: req.socket });
           sendJson(res, 200, { ok: true, result });
           return;
         }
@@ -1209,10 +1382,15 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     };
 
     let useTls = false;
+    let isAllowedHost = createHostAllowList(parsedListen.host, null);
     if (hasTls) {
       const cert = fs.readFileSync(tlsCertPath);
       const key = fs.readFileSync(tlsKeyPath);
-      httpServer = https.createServer({ cert, key }, requestHandler);
+      isAllowedHost = createHostAllowList(parsedListen.host, cert);
+      httpServer = https.createServer(
+        { cert, key, minVersion: /** @type {const} */ ('TLSv1.2'), handshakeTimeout: REMOTE_SERVER_LIMITS.handshakeTimeout },
+        requestHandler
+      );
       useTls = true;
     } else {
       httpServer = http.createServer(requestHandler);
@@ -1220,9 +1398,24 @@ export async function startRemoteControlServer(bridge, opts = {}) {
 
     httpServer.headersTimeout = 5000;
     httpServer.requestTimeout = 35_000;
+    httpServer.maxConnections = REMOTE_SERVER_LIMITS.maxConnections;
+    httpServer.keepAliveTimeout = REMOTE_SERVER_LIMITS.keepAliveTimeout;
+    const perIp = new Map();
     httpServer.on('connection', (sock) => {
+      const ip = rateLimitKey(sock.remoteAddress);
+      const open = perIp.get(ip) || 0;
+      if ((insecureLan && !isLanSourceAllowed(sock.remoteAddress)) || open >= REMOTE_SERVER_LIMITS.maxConnectionsPerIp) {
+        sock.destroy();
+        return;
+      }
+      perIp.set(ip, open + 1);
       activeSockets.add(sock);
-      sock.on('close', () => activeSockets.delete(sock));
+      sock.on('close', () => {
+        activeSockets.delete(sock);
+        const left = (perIp.get(ip) || 1) - 1;
+        if (left > 0) perIp.set(ip, left);
+        else perIp.delete(ip);
+      });
     });
 
     await new Promise((resolve, reject) => {
@@ -1261,6 +1454,9 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       arch: info.systemInfoOptedOut ? null : info.environment?.arch || null,
       mode: info.mode,
       readonly,
+      headless: Boolean(opts.headless),
+      ...(opts.launchNonce ? { launchNonce: opts.launchNonce } : {}),
+      ...(expiresMs ? { expiresAt: new Date(expiresMs).toISOString() } : {}),
       ipcEndpoint,
       httpUrl,
       httpHost,
@@ -1272,6 +1468,15 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     });
   }
   started = true;
+  timers.push(setInterval(closeIfRevoked, 500).unref());
+  // Measured from the advertised expiry, not from now, so open subscriptions end exactly when the token does.
+  if (expiresMs) timers.push(setTimeout(() => shutdown('ttl'), Math.max(0, expiresMs - Date.now())).unref());
+  if (idleTtlMs) {
+    const check = setInterval(() => {
+      if (eventClients.size === 0 && waitListeners.size === 0 && Date.now() - lastActivityMs >= idleTtlMs) shutdown('idle');
+    }, Math.min(30_000, Math.max(25, Math.floor(idleTtlMs / 4))));
+    timers.push(check.unref());
+  }
   } catch (err) {
     close();
     throw err;
@@ -1286,7 +1491,10 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     httpUrl,
     lanUrls,
     sessionFile,
-    getInfo: buildInfoPayload,
+    expiresAt: expiresMs ? new Date(expiresMs).toISOString() : null,
+    limits: REMOTE_SERVER_LIMITS,
+    getHttpServer: () => httpServer,
+    getInfo: () => buildInfoPayload(),
     notifyRender: () => {
       screenMayShowText(); // also catches text typed at the local keyboard
       emitEvent('render');

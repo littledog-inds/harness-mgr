@@ -11,6 +11,7 @@ import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
 import { loadInventoryCache, saveInventoryCache, invalidateInventoryCache } from '../inventory-cache.js';
 import { registerForceExitHook } from '../runtime-lifecycle.js';
 import { BIN_PATH, buildSpawnArgs, runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from './headless.js';
+import { assertRemoteControlEnabled } from './policy.js';
 import { ensurePrivateDir, getRemoteSessionDir } from './protocol.js';
 import { sandboxHarnesses, sandboxUtilities } from './sandbox-fixtures.js';
 import { endChild, isOwnedRoot } from './soak-session.js';
@@ -48,7 +49,8 @@ function writePrivate(file, text) {
 
 /** Malformed state files, plus links whose targets stay inside the sandbox root. */
 function plantCorruptState(root, env) {
-  writePrivate(path.join(env.HM_CONFIG_DIR, 'config.json'), '{"ui": {"theme": ,,, \u0000\n');
+  // Wrong types, but parseable: an unparseable config.json switches remote control off (#495).
+  writePrivate(path.join(env.HM_CONFIG_DIR, 'config.json'), '{"ui": [null], "theme": 42, "density": {}, "discoverLimit": "\\u0000"}\n');
   writePrivate(path.join(env.HM_CONFIG_DIR, 'inventory-cache.json'), '{"schemaVersion":1,"buckets":{"harnesses":[{"id":');
   writePrivate(path.join(env.HM_CONFIG_DIR, 'activity.jsonl'), 'not json\n{"action":\n[1,2,3]\nnull\n');
   const victim = path.join(root, 'trap', 'victim.txt');
@@ -311,6 +313,8 @@ export async function runSandboxForeground(opts) {
   if (process.env.HM_SANDBOX_FOREGROUND) throw new Error('The sandbox root is missing or not owned by this session.');
   // An `abort` listener added later does not replay an abort that already happened.
   if (opts.signal?.aborted) throw abortError();
+  // Checked here: the sandbox child reads its own empty config, not the user's switch.
+  assertRemoteControlEnabled({ env: opts.env });
   const sandbox = createSandbox({ scenario: opts.scenario });
   let child = null;
   const unregister = registerForceExitHook(() => {
@@ -321,7 +325,7 @@ export async function runSandboxForeground(opts) {
   try {
     child = spawn(process.execPath, [BIN_PATH, ...buildSpawnArgs({ ...resolveCallerPaths(opts), sandbox: true })], {
       cwd: sandbox.cwd,
-      env: { ...sandbox.env, HM_SANDBOX_FOREGROUND: '1' },
+      env: { ...sandbox.env, ...(opts.token ? { HM_REMOTE_TOKEN: opts.token } : {}), HM_SANDBOX_FOREGROUND: '1' },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
       shell: false,
       windowsHide: true,
@@ -345,6 +349,7 @@ export async function runSandboxForeground(opts) {
 
 /** Detached variant: the session removes its own root when it exits. */
 export async function spawnSandboxProcess(opts) {
+  assertRemoteControlEnabled({ env: opts.env });
   const sandbox = createSandbox({ scenario: opts.scenario });
   let child = null;
   // A second Ctrl+C exits without unwinding, possibly before the child can clean up after itself.

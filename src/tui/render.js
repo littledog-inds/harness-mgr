@@ -1116,6 +1116,7 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'settings') {
     const bgLines = getBgLines();
     const sm = renderState.settingsModal;
+    sm.maskSensitiveInput = Boolean(renderState.remoteControl?.enabled);
     const built = buildSettingsModal(sm, W, bodyH, getTheme()?.name);
     const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
     lines.push(...placement.lines);
