@@ -50,7 +50,7 @@ jobs:
           - image: archlinux:latest
             expect: pacman
             node: host
-            install: pacman -Sy --noconfirm --disable-sandbox ripgrep jq
+            install: pacman -Syu --noconfirm --disable-sandbox ripgrep jq
           # musl: the runner's glibc Node cannot run here, so use Alpine's own.
           - image: alpine:3.21
             expect: apk
@@ -87,6 +87,6 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/repo:ro" \
             -v "${HOST_NODE_DIR}:/opt/hostnode:ro" \
             -w /tmp \
-            -e INSTALL_CMD -e EXPECT -e NODE_BIN \
+            -e INSTALL_CMD -e EXPECT -e NODE_BIN="${NODE_BIN}" \
             "${IMAGE}" \
             sh -ec 'eval "$INSTALL_CMD"; "$NODE_BIN" --version; "$NODE_BIN" /repo/scripts/verify-distro-pkg-manager.mjs --expect "$EXPECT"'
