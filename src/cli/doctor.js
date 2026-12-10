@@ -73,7 +73,30 @@ function resolveValidatedDirFlag(rawCwd) {
   return localRes.path;
 }
 
-export async function cmdDoctor(ctx) {
+/** `--fix-path` is shorthand for `--fix hm-shadowed` (#519). */
+function expandFixPathAlias(ctx) {
+  const { flags, positional } = ctx;
+  if (!flags.has('--fix-path')) return ctx;
+  const conflicts = ['--fix', '--safe-only', '--project', '--report', '--bug-report', '--live', '--ci', '--strict'].filter((f) => flags.has(f));
+  if (conflicts.length > 0 || positional.length > 0) {
+    throw new CliError(`\`--fix-path\` cannot be combined with ${conflicts.length > 0 ? `\`${conflicts[0]}\`` : 'a positional argument'}.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: "Run 'hm doctor --fix-path [--dry-run] [--yes]'.",
+    });
+  }
+  if (String(ctx.cliFormat || '').trim().toLowerCase() === 'github') {
+    throw new CliError('`--fix-path` does not support `--format github`.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Use `--fix-path` with `--json` or omit `--format`.',
+    });
+  }
+  return { ...ctx, flags: new Set([...flags, '--fix']), positional: ['hm-shadowed'] };
+}
+
+export async function cmdDoctor(rawCtx) {
+  const ctx = expandFixPathAlias(rawCtx);
   const { flags, positional, signal, cliCwd, cliFormat } = ctx;
   const isProjectMode = flags.has('--project');
   const isCiMode = flags.has('--ci');

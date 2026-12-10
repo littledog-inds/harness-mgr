@@ -301,6 +301,7 @@ export function createInitialTuiState(overrides = {}) {
     detailPopup: null,
     welcomeModal: null,
     aboutModal: null,
+    pathShadowModal: null,
     whatsNew: null,
     loading: false,
     busy: false,
@@ -649,6 +650,8 @@ export const MODAL_PRECEDENCE = Object.freeze([
   ['confirm', 'confirm'],
   ['backupModal', 'backup'],
   ['modal', 'modal'],
+  // Opens by itself, so it waits under anything the user opened (#519).
+  ['pathShadowModal', 'pathShadow'],
   ['detailPopup', 'detailPopup'],
 ]);
 
@@ -671,6 +674,9 @@ export function dismissActiveModal(state) {
     case 'about':
       state.aboutModal = null;
       return 'about';
+    case 'pathShadow':
+      state.pathShadowModal = null;
+      return 'pathShadow';
     case 'theme':
       if (state.themeModal.originalThemeId) {
         setTheme(state.themeModal.originalThemeId);

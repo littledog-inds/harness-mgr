@@ -1627,6 +1627,21 @@ async function runSelfUpdateCommand(ctx) {
     });
   }
 
+  // Load the post-update PATH check now: after the update, an import would mix new files with loaded old modules.
+  let pathCheck = null;
+  if (process.env.HM_NO_PATH_CHECK !== '1') {
+    try {
+      // Includes every module the hm-shadowed fixer loads lazily.
+      [pathCheck] = await Promise.all([
+        import('./path-check.js'),
+        import('../doctor-fixers.js'),
+        import('../doctor.js'),
+        import('../utilities.js'),
+        import('../updater.js'),
+      ]);
+    } catch {}
+  }
+
   const logs = [];
   const lastPartialIdx = { stdout: -1, stderr: -1 };
   let retainedLogBytes = 0;
@@ -1700,8 +1715,16 @@ async function runSelfUpdateCommand(ctx) {
     throw createAbortError('Self-update aborted');
   }
   process.exitCode = res.ok ? 0 : 1;
+  let pathShadow = null;
+  if (res.ok && pathCheck) {
+    try {
+      pathShadow = await pathCheck.checkPostUpdatePathShadow(ctx, { updated: completedAtomicSwap });
+    } catch (err) {
+      if (isAbortError(err)) throw err; // anything else is advisory: keep the update result
+    }
+  }
   if (isJson) {
-    console.log(JSON.stringify({ ...res, check, logs, ...(logsTruncated ? { logsTruncated: true } : {}) }, null, 2));
+    console.log(JSON.stringify({ ...res, check, logs, ...(logsTruncated ? { logsTruncated: true } : {}), ...(pathShadow ? { pathShadow } : {}) }, null, 2));
   }
 }
 

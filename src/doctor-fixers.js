@@ -6866,6 +6866,12 @@ export async function planHmShadowedFix(item, opts = {}) {
     removableTargets.push(cand);
   }
 
+  if (removableTargets.some((rt) => rt.isActive)) {
+    warnings.push(
+      `Removing the active hm copy: ${isWin ? 'open a new terminal' : 'restart your shell (or run `hash -r`)'} so \`hm\` resolves to ${keep.execPath}.`
+    );
+  }
+
   const allManualTargets = skippedTargets.length > 0 ? skippedTargets : candidates;
   const manualGuidance = buildManualGuidanceForHmInstalls(allManualTargets);
   const deletePaths = [];

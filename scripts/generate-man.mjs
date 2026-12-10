@@ -71,6 +71,10 @@ const ENVIRONMENT_SPECS = Object.freeze([
     description: 'Override OSC 9;4 terminal taskbar/tab progress emission (0/false/off disables, 1/true/on enables; overrides saved oscProgress config).',
   },
   {
+    name: 'HM_NO_PATH_CHECK',
+    description: 'Set to 1 to skip the check for other hm installs shadowing each other on PATH (TUI startup prompt, stderr warning, and the prompt after hm updates itself).',
+  },
+  {
     name: 'HM_NO_DEPRECATION',
     description: 'Set to 1 to suppress the deprecation notice printed to stderr on Node.js releases older than 24.',
   },

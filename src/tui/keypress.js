@@ -27,6 +27,7 @@ import {
 } from './keypress/list-modals.js';
 import { handleDiffModalKeypress, handleTextModalKeypress } from './keypress/viewer-modals.js';
 import { handleBugReportModalKeypress } from './keypress/bug-report-modal.js';
+import { handlePathShadowModalKeypress } from './keypress/path-shadow-modal.js';
 import { handleBackupModalKeypress } from './keypress/backup-modal.js';
 import { handleDetailPopupKeypress, handleRunModalKeypress } from './keypress/run-modal.js';
 import { handleInstalledTabKeypress } from './keypress/installed-tab.js';
@@ -54,6 +55,7 @@ const MODAL_KEY_HANDLERS = new Map([
   ['confirm', handleConfirmModalKeypress],
   ['backup', handleBackupModalKeypress],
   ['modal', handleRunModalKeypress],
+  ['pathShadow', handlePathShadowModalKeypress],
   ['detailPopup', handleDetailPopupKeypress],
 ]);
 

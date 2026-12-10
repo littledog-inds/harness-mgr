@@ -72,6 +72,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
 | `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
 | `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |
+| `HM_NO_PATH_CHECK=1` | Skip the `PATH` shadow check: the TUI prompt, the `stderr` warning, and the post-`hm update` prompt. The TUI prompt and warning are also skipped in CI and non-TTY runs, and can be silenced per install set from the prompt (stored in `<configDir>/path-check.json`) |
 | `HM_NO_DEPRECATION=1` | Suppress the Node.js < 24 deprecation notice on `stderr` (also suppressed by `--json`, `--plain`, `-q`/`--quiet`, `--format json\|github`, `mcp-server`, and `completion`) |
 | `HM_DISABLE_HOST_DISCOVERY=1` | Skip all host harness discovery (PATH, known install dirs, global npm roots) and the installed-utility scan; for sandboxed test runs |
 
