@@ -7,6 +7,7 @@ import {
   scrollSettingsModal,
 } from './settings.js';
 import { scrollWelcomeModal } from './welcome.js';
+import { PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { scrollBackupModal } from './backup.js';
 import {
   buildCommandPaletteItems,
@@ -96,6 +97,23 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         if (!(ab && col >= ab.startCol && col <= ab.endCol && row >= ab.startRow && row <= ab.endRow)) {
           state.aboutModal = null;
           render();
+        }
+      }
+      return;
+    }
+    if (topModal === 'pathShadow') {
+      if (isWheelUp || isWheelDown) {
+        const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.pathShadowMaxScroll) || 0));
+        const next = Math.min(maxScroll, state.pathShadowModal.scroll) + (isWheelUp ? -2 : 2);
+        state.pathShadowModal.scroll = Math.max(0, Math.min(maxScroll, next));
+        render();
+      } else if (isLeftClick) {
+        const hit = (runtime.lastHitMap.modalItems || []).find(
+          (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
+        );
+        if (hit) {
+          state.pathShadowModal.selected = hit.idx;
+          await actions.runPathShadowOption(PATH_SHADOW_OPTIONS[hit.idx].id);
         }
       }
       return;

@@ -13,6 +13,7 @@ import { createSettingsActions } from './actions/settings.js';
 import { createBackupActions } from './actions/backup.js';
 import { createMuxActions } from './actions/mux.js';
 import { createAboutActions } from './actions/about.js';
+import { createPathShadowActions } from './actions/path-shadow.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
@@ -35,6 +36,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createBackupActions(ctx),
     createMuxActions(ctx),
     createAboutActions(ctx),
+    createPathShadowActions(ctx),
   );
 
   return {
@@ -43,6 +45,8 @@ export function createTuiActions({ state, runtime, services, core }) {
     openTroubleshootAgentPicker: actions.openTroubleshootAgentPicker,
     openDedupePicker: actions.openDedupePicker,
     openHmShadowedPicker: actions.openHmShadowedPicker,
+    openPathShadowModal: actions.openPathShadowModal,
+    runPathShadowOption: actions.runPathShadowOption,
     openReleaseNotesModal: actions.openReleaseNotesModal,
     openSessionsMenu: actions.openSessionsMenu,
     showErrorDetails: actions.showErrorDetails,
