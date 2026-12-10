@@ -66,7 +66,7 @@ hm --version
 ```
 
 > [!NOTE]
-> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.11.0.tar.gz`. Starting with `v2.10.0`, each release also attaches Windows portable ZIPs (`harness-mgr-v<version>-win-x64.zip` and `-win-arm64.zip`) with a native `hm.exe` launcher. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
+> The `harness-manager` package on npmjs.com belongs to an unrelated project. Always install `harness-mgr` (never `harness-manager`). Tagged releases ship immutable GitHub Release tarballs with `SHA256SUMS.txt` and build-provenance attestations via [`.github/workflows/release.yml`](./.github/workflows/release.yml), and publish to npm with `--provenance` when npm publishing is enabled on the release workflow. You can also install any tag directly via `npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.11.0.tar.gz`. Starting with `v2.10.0`, each release also attaches Windows portable ZIPs (`harness-mgr-v<version>-win-x64.zip` and `-win-arm64.zip`) with a native `hm.exe` launcher. Local packaging files live in [`packaging/homebrew/harness-mgr.rb`](./packaging/homebrew/harness-mgr.rb) and [`packaging/winget/`](./packaging/winget/README.md).
 
 ### Homebrew (macOS and Linux)
 
@@ -84,7 +84,7 @@ Downloads the latest GitHub Release without `git`, installs Node.js `>= 20` if m
 ```powershell
 $s = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-install-" + [guid]::NewGuid().ToString("N") + ".ps1")
 try {
-  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.ps1' -OutFile $s
+  Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/scripts/install.ps1' -OutFile $s
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s
 } finally {
   if (Test-Path -LiteralPath $s -PathType Leaf) { [System.IO.File]::Delete($s) }
@@ -101,7 +101,7 @@ Pass flags to `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $s <flags
 ### Linux, macOS, and WSL
 
 ```bash
-(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s")
+(s="$(mktemp)" && trap 'rm -f "$s"' EXIT && curl -fsSL https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/scripts/install.sh -o "$s" && bash "$s")
 ```
 
 WSL requires a native Linux Node.js `>= 20` binary (Windows `node` binaries under `/mnt/*` are rejected). Install via `sudo apt-get update && sudo apt-get install -y nodejs` or rootless `fnm`.
@@ -116,7 +116,7 @@ Append flags after `bash "$s"`: `--yes` (non-interactive), `--check-only` (audit
 ### From source
 
 ```bash
-git clone https://github.com/ookla-ariel-ride/harness-mgr.git && cd harness-mgr && node ./bin/hm.js
+git clone https://github.com/littledog-inds/harness-mgr.git && cd harness-mgr && node ./bin/hm.js
 ```
 
 ### Migrating from a release installer or git checkout to `npm`

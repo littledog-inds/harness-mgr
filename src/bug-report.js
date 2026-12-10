@@ -23,7 +23,7 @@ import {
   resolveSafeExternalCommand,
 } from './safe-env.js';
 
-export const GITHUB_REPO = 'ookla-ariel-ride/harness-mgr';
+export const GITHUB_REPO = 'littledog-inds/harness-mgr';
 const GITHUB_HOST = 'github.com';
 const GITHUB_REPO_QUALIFIED = `${GITHUB_HOST}/${GITHUB_REPO}`;
 export const GITHUB_ISSUES_NEW_URL = `https://${GITHUB_HOST}/${GITHUB_REPO}/issues/new`;

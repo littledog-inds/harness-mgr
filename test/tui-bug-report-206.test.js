@@ -249,7 +249,7 @@ test('#206 buildBugReportDraft: general, log, and item contexts strictly redact 
   const genUrl = new URL(general.githubUrl);
   assert.equal(genUrl.protocol, 'https:');
   assert.equal(genUrl.hostname, 'github.com');
-  assert.equal(genUrl.pathname, '/ookla-ariel-ride/harness-mgr/issues/new');
+  assert.equal(genUrl.pathname, '/littledog-inds/harness-mgr/issues/new');
   assert.equal(genUrl.searchParams.has('labels'), false, 'Browser issue URL must not include permission-gated labels param');
 
   // 2. Log modal context
@@ -330,7 +330,7 @@ test('#206 buildGitHubIssueUrl: enforces <= 6000 char cap, marks urlTruncated, a
   const parsedShort = new URL(shortRes.githubUrl);
   assert.equal(parsedShort.protocol, 'https:');
   assert.equal(parsedShort.hostname, 'github.com');
-  assert.equal(parsedShort.pathname, '/ookla-ariel-ride/harness-mgr/issues/new');
+  assert.equal(parsedShort.pathname, '/littledog-inds/harness-mgr/issues/new');
   assert.equal(parsedShort.searchParams.has('labels'), false);
   assert.equal(parsedShort.searchParams.get('title'), 'Bug: short');
   assert.equal(parsedShort.searchParams.get('body'), 'Short body text');
@@ -390,7 +390,7 @@ test('#206 gh CLI helper & browser helper: safe shell:false execution, auth chec
       capturedSpawn = { cmd, args, opts };
       capturedChild = createFakeChild({
         code: 0,
-        stdout: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/999\n',
+        stdout: 'https://github.com/littledog-inds/harness-mgr/issues/999\n',
       });
       return capturedChild;
     },
@@ -399,13 +399,13 @@ test('#206 gh CLI helper & browser helper: safe shell:false execution, auth chec
   const createdUrl = new URL(subOk.issueUrl);
   assert.equal(createdUrl.protocol, 'https:');
   assert.equal(createdUrl.hostname, 'github.com');
-  assert.equal(createdUrl.pathname, '/ookla-ariel-ride/harness-mgr/issues/999');
+  assert.equal(createdUrl.pathname, '/littledog-inds/harness-mgr/issues/999');
   assert.equal(capturedSpawn.opts.shell, false);
   assert.deepEqual(capturedSpawn.args, [
     'issue',
     'create',
     '--repo',
-    'github.com/ookla-ariel-ride/harness-mgr',
+    'github.com/littledog-inds/harness-mgr',
     '--title',
     draft.title,
     '--body-file',
@@ -696,7 +696,7 @@ test('#206 interactive TUI: all 3 entry points open Preview Modal, never auto-su
         ghSubmits.push(draft);
         return {
           ok: true,
-          issueUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/555',
+          issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/555',
         };
       },
     },
@@ -734,7 +734,7 @@ test('#206 interactive TUI: all 3 entry points open Preview Modal, never auto-su
     assert.equal(openedUrls.length, 1, '[O] must open pre-filled GitHub issue URL');
     const openedParsed = new URL(openedUrls[0]);
     assert.equal(openedParsed.hostname, 'github.com');
-    assert.equal(openedParsed.pathname, '/ookla-ariel-ride/harness-mgr/issues/new');
+    assert.equal(openedParsed.pathname, '/littledog-inds/harness-mgr/issues/new');
     assert.equal(openedParsed.searchParams.has('labels'), false);
     await sendEsc(tty.stdin, () => ctl.state.bugReportModal === null);
 
@@ -838,7 +838,7 @@ test('#206 interactive TUI: bugReportEnabled=false blocks outbound browser/gh wh
       },
       submitBugReportViaGh: async () => {
         ghCalled = true;
-        return { ok: true, issueUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/1' };
+        return { ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/1' };
       },
     },
   });
@@ -867,7 +867,7 @@ test('#206 interactive TUI: bugReportEnabled=false blocks outbound browser/gh wh
 
 test('#206 review fixes (#1-#5, #10-#11): checkout-safe browser launcher, async failure fallback, copy-outcome URL note, no key leak, 60k body cap, WSL detection', async () => {
   // #1: Checkout-safe browser launcher resolution across Linux, WSL, macOS, Windows
-  const sampleUrl = 'https://github.com/ookla-ariel-ride/harness-mgr/issues/new?title=test&body=ok';
+  const sampleUrl = 'https://github.com/littledog-inds/harness-mgr/issues/new?title=test&body=ok';
   const linuxFs = {
     statSync: (p) => {
       if (p === '/repo/proj' || p === '/usr/bin') return { isDirectory: () => true, isFile: () => false };
@@ -1176,7 +1176,7 @@ test('#206 round 2 review fixes: non-Latin --ascii preservation, gh auth/submit 
       contextKind: 'log',
       title: 'Bug: café エラー',
       body: 'エラー: 日本語ファイル名が見つかりません (café)',
-      githubUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/new?title=test&body=test',
+      githubUrl: 'https://github.com/littledog-inds/harness-mgr/issues/new?title=test&body=test',
       urlTruncated: false,
       bugReportEnabled: true,
       scrollOffset: 0,

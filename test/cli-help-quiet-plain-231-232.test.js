@@ -89,7 +89,7 @@ function seedSandboxCaches(cacheDir, registryUrl = LOOPBACK_REGISTRY_URL) {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
+        releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases',
         publishedAt: null,
       },
       null,
@@ -191,10 +191,10 @@ globalThis.fetch = async (input) => {
   if (url.includes('/catalog/registry.json')) {
     return jsonResp(REGISTRY_JSON, 200);
   }
-  if (url.includes('api.github.com/repos/ookla-ariel-ride/harness-mgr/releases/latest')) {
+  if (url.includes('api.github.com/repos/littledog-inds/harness-mgr/releases/latest')) {
     return jsonResp({
       tag_name: STUB_HM_TAG,
-      html_url: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/' + STUB_HM_TAG,
+      html_url: 'https://github.com/littledog-inds/harness-mgr/releases/tag/' + STUB_HM_TAG,
       published_at: '2026-12-09T00:00:00Z',
     });
   }

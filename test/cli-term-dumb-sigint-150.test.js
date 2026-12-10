@@ -102,7 +102,7 @@ function createIsolatedSandbox() {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
+        releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases',
         publishedAt: null,
       },
       null,
@@ -1212,7 +1212,7 @@ test('#150 review #5: `hm self-update --apply --json` emits completed JSON resul
                   updateAvailable: true,
                   installMode: 'release',
                   isGitCheckout: false,
-                  releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
+                  releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases',
                 };
               }
               export async function runSelfUpdate(onLine, opts = {}) {

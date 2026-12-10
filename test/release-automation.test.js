@@ -62,9 +62,9 @@ Short summary for 2.7.0.
 ### Fixed
 - Older release entry (#200).
 
-[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD
-[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0
-[2.6.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.0...v2.6.1
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0
+[2.6.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.0...v2.6.1
 `;
 
 test('#250: extractChangelogSection extracts exact version, handles LF/CRLF, and stops before next heading or link defs', () => {
@@ -122,8 +122,8 @@ test('#250: extractChangelogSection extracts exact version, handles LF/CRLF, and
     '### Fixed',
     '- Post-reference fix must remain included (#301).',
     '',
-    '[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.8.0...HEAD',
-    '[2.8.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0',
+    '[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.8.0...HEAD',
+    '[2.8.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...v2.8.0',
   ].join('\n');
   const refSection = extractChangelogSection(refMidSection, '2.8.0');
   assert.ok(refSection.includes('Post-reference fix must remain included (#301).'));
@@ -144,23 +144,23 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
     changelogMarkdown: SAMPLE_CHANGELOG,
     version: '2.7.0',
     tag: 'v2.7.0',
-    repo: 'ookla-ariel-ride/harness-mgr',
+    repo: 'littledog-inds/harness-mgr',
     tarballName: 'harness-mgr-2.7.0.tgz',
     prevTag: 'v2.6.1',
-    generatedPrList: '## What\'s Changed\n* feat: backups by @dev in #199 </details>\n\n**Full Changelog**: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0\n',
+    generatedPrList: '## What\'s Changed\n* feat: backups by @dev in #199 </details>\n\n**Full Changelog**: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0\n',
   });
 
   assert.ok(notes.includes('Short summary for 2.7.0.'));
   assert.ok(notes.includes('\n---\n'));
   assert.ok(notes.includes('### Install or Upgrade'));
   assert.ok(notes.includes('hm self-update'));
-  assert.ok(notes.includes('https://github.com/ookla-ariel-ride/harness-mgr#quick-install'));
+  assert.ok(notes.includes('https://github.com/littledog-inds/harness-mgr#quick-install'));
   assert.ok(notes.includes('<summary>Verify release provenance & checksums</summary>'));
-  assert.ok(notes.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "ookla-ariel-ride/harness-mgr"'));
+  assert.ok(notes.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "littledog-inds/harness-mgr"'));
   assert.ok(notes.includes('sha256sum -c SHA256SUMS.txt'));
   assert.ok(notes.includes('<summary>Full PR list (v2.6.1...v2.7.0)</summary>'));
   assert.ok(notes.includes('&lt;/details&gt;'), 'PR title closing </details> must be escaped');
-  assert.ok(notes.includes('**Full Changelog**: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0'));
+  assert.ok(notes.includes('**Full Changelog**: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0'));
   // Ensure Full Changelog was not duplicated from generatedPrList
   assert.equal(notes.match(/\*\*Full Changelog\*\*:/g)?.length, 1);
 
@@ -171,7 +171,7 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
   });
   assert.ok(!minimal.includes('Full PR list'));
   assert.ok(!minimal.includes('**Full Changelog**:'));
-  assert.ok(minimal.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "ookla-ariel-ride/harness-mgr"'));
+  assert.ok(minimal.includes('gh attestation verify "harness-mgr-2.7.0.tgz" --repo "littledog-inds/harness-mgr"'));
 
   // Rejects unsafe repo, tarball name, or mismatched tag/version
   assert.throws(
@@ -191,24 +191,24 @@ test('#250: buildReleaseNotes formats curated notes, upgrade block, provenance c
   assert.ok(notes.includes('< v2.7.0'));
 
   // Prerelease notes pin the exact GitHub tag archive instead of suggesting bare `hm self-update` or unpublished npm registry versions
-  const preChangelog = `# Changelog\n\n## [2.8.0-rc.1] - 2026-12-09\n\n### Highlights\n- Release candidate.\n\n[2.8.0-rc.1]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...v2.8.0-rc.1\n`;
+  const preChangelog = `# Changelog\n\n## [2.8.0-rc.1] - 2026-12-09\n\n### Highlights\n- Release candidate.\n\n[2.8.0-rc.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...v2.8.0-rc.1\n`;
   const preNotes = buildReleaseNotes({
     changelogMarkdown: preChangelog,
     version: '2.8.0-rc.1',
     tag: 'v2.8.0-rc.1',
-    repo: 'ookla-ariel-ride/harness-mgr',
+    repo: 'littledog-inds/harness-mgr',
     prevTag: 'v2.7.0',
   });
   assert.ok(preNotes.includes('### Install or Upgrade (Prerelease)'));
   assert.ok(preNotes.includes('--version v2.8.0-rc.1'));
-  assert.ok(preNotes.includes('https://github.com/ookla-ariel-ride/harness-mgr/archive/refs/tags/v2.8.0-rc.1.tar.gz'));
+  assert.ok(preNotes.includes('https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.8.0-rc.1.tar.gz'));
   assert.ok(!preNotes.includes('npm install -g harness-mgr@2.8.0-rc.1'));
   assert.ok(preNotes.includes('-Version v2.8.0-rc.1'));
-  assert.equal(extractPrevTagFromChangelog(preChangelog, '2.8.0-rc.1', 'ookla-ariel-ride/harness-mgr'), 'v2.7.0');
+  assert.equal(extractPrevTagFromChangelog(preChangelog, '2.8.0-rc.1', 'littledog-inds/harness-mgr'), 'v2.7.0');
   // Case-insensitive reference label matching (CommonMark) with case-sensitive tag verification
   const upperLabelCl = preChangelog.replace('[2.8.0-rc.1]:', '[2.8.0-RC.1]:');
-  assert.equal(extractPrevTagFromChangelog(upperLabelCl, '2.8.0-rc.1', 'ookla-ariel-ride/harness-mgr'), 'v2.7.0');
-  assert.equal(extractPrevTagFromChangelog(SAMPLE_CHANGELOG, '2.7.0', 'ookla-ariel-ride/harness-mgr'), 'v2.6.1');
+  assert.equal(extractPrevTagFromChangelog(upperLabelCl, '2.8.0-rc.1', 'littledog-inds/harness-mgr'), 'v2.7.0');
+  assert.equal(extractPrevTagFromChangelog(SAMPLE_CHANGELOG, '2.7.0', 'littledog-inds/harness-mgr'), 'v2.6.1');
   assert.equal(extractPrevTagFromChangelog(SAMPLE_CHANGELOG, '2.7.0', 'other/repo'), null);
 });
 
@@ -252,7 +252,7 @@ test('#250: extract-release-notes CLI writes --out file and fails cleanly on bad
 
     assert.equal(parseExtractCliArgs(['--unknown']).error !== null, true);
     assert.equal(parseRepoSlugFromPackage({ repository: { url: 'git+https://github.com/foo/bar.git' } }), 'foo/bar');
-    assert.equal(parseRepoSlugFromPackage({ repository: { url: 'https://evil.example.com/foo/bar.git' } }), 'ookla-ariel-ride/harness-mgr');
+    assert.equal(parseRepoSlugFromPackage({ repository: { url: 'https://evil.example.com/foo/bar.git' } }), 'littledog-inds/harness-mgr');
   } finally {
     rmTemp(tmpDir);
   }
@@ -338,45 +338,45 @@ test('#250: checkVersionSync validates semver, calendar ISO date, non-empty body
 });
 
 test('#250: checkChangelogCompareLinks validates [Unreleased] and [<version>] GitHub compare URLs', () => {
-  const ok = checkChangelogCompareLinks(SAMPLE_CHANGELOG, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const ok = checkChangelogCompareLinks(SAMPLE_CHANGELOG, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(ok.ok, true, ok.errors.join('; '));
 
   // Missing [Unreleased]
   const noUnreleased = SAMPLE_CHANGELOG.replace(/^\[Unreleased\]:.*$/m, '');
-  const r1 = checkChangelogCompareLinks(noUnreleased, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const r1 = checkChangelogCompareLinks(noUnreleased, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(r1.ok, false);
   assert.ok(r1.errors.some((e) => e.includes('[Unreleased]')));
 
   // Wrong version in [Unreleased]
   const staleUnreleased = SAMPLE_CHANGELOG.replace('compare/v2.7.0...HEAD', 'compare/v2.6.1...HEAD');
-  const r2 = checkChangelogCompareLinks(staleUnreleased, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const r2 = checkChangelogCompareLinks(staleUnreleased, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(r2.ok, false);
 
   // Missing [2.7.0] link
   const noVersionLink = SAMPLE_CHANGELOG.replace(/^\[2\.7\.0\]:.*$/m, '');
-  const r3 = checkChangelogCompareLinks(noVersionLink, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const r3 = checkChangelogCompareLinks(noVersionLink, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(r3.ok, false);
   assert.ok(r3.errors.some((e) => e.includes('[2.7.0]')));
 
   // Non-GitHub host or non-default port rejected (full origin check)
   const spoofedHost = SAMPLE_CHANGELOG.replace(
-    'https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD',
-    'https://evil.example/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD'
+    'https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...HEAD',
+    'https://evil.example/littledog-inds/harness-mgr/compare/v2.7.0...HEAD'
   );
-  assert.equal(checkChangelogCompareLinks(spoofedHost, '2.7.0', 'ookla-ariel-ride/harness-mgr').ok, false);
+  assert.equal(checkChangelogCompareLinks(spoofedHost, '2.7.0', 'littledog-inds/harness-mgr').ok, false);
 
   const nonDefaultPort = SAMPLE_CHANGELOG.replaceAll('https://github.com/', 'https://github.com:8443/');
-  assert.equal(checkChangelogCompareLinks(nonDefaultPort, '2.7.0', 'ookla-ariel-ride/harness-mgr').ok, false);
-  assert.equal(extractPrevTagFromChangelog(nonDefaultPort, '2.7.0', 'ookla-ariel-ride/harness-mgr'), null);
+  assert.equal(checkChangelogCompareLinks(nonDefaultPort, '2.7.0', 'littledog-inds/harness-mgr').ok, false);
+  assert.equal(extractPrevTagFromChangelog(nonDefaultPort, '2.7.0', 'littledog-inds/harness-mgr'), null);
 
   // Duplicate [2.7.0] or [Unreleased] definitions rejected (even if second one is valid)
-  const dupVersion = `${SAMPLE_CHANGELOG}\n[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0\n`;
-  const dupVerRes = checkChangelogCompareLinks(dupVersion, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const dupVersion = `${SAMPLE_CHANGELOG}\n[2.7.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0\n`;
+  const dupVerRes = checkChangelogCompareLinks(dupVersion, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(dupVerRes.ok, false);
   assert.ok(dupVerRes.errors.some((e) => e.includes('duplicate [2.7.0]')));
 
-  const dupUnreleased = `${SAMPLE_CHANGELOG}\n[Unreleased]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.7.0...HEAD\n`;
-  const dupUnrelRes = checkChangelogCompareLinks(dupUnreleased, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const dupUnreleased = `${SAMPLE_CHANGELOG}\n[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.7.0...HEAD\n`;
+  const dupUnrelRes = checkChangelogCompareLinks(dupUnreleased, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(dupUnrelRes.ok, false);
   assert.ok(dupUnrelRes.errors.some((e) => e.includes('duplicate [Unreleased]')));
 
@@ -384,22 +384,22 @@ test('#250: checkChangelogCompareLinks validates [Unreleased] and [<version>] Gi
   const indentedDefs = SAMPLE_CHANGELOG
     .replace(/^\[Unreleased\]:/m, '    [Unreleased]:')
     .replace(/^\[2\.7\.0\]:/m, '    [2.7.0]:');
-  const indentRes = checkChangelogCompareLinks(indentedDefs, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const indentRes = checkChangelogCompareLinks(indentedDefs, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(indentRes.ok, false);
-  assert.equal(extractPrevTagFromChangelog(indentedDefs, '2.7.0', 'ookla-ariel-ride/harness-mgr'), null);
+  assert.equal(extractPrevTagFromChangelog(indentedDefs, '2.7.0', 'littledog-inds/harness-mgr'), null);
 
   // Reference definition with optional Markdown title (`"Previous release"`) is parsed & caught when stale or duplicate
   const titledStaleFirst = SAMPLE_CHANGELOG.replace(
-    '[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0',
-    '[2.7.0]: https://example.org/old "Previous release"\n[2.7.0]: https://github.com/ookla-ariel-ride/harness-mgr/compare/v2.6.1...v2.7.0'
+    '[2.7.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0',
+    '[2.7.0]: https://example.org/old "Previous release"\n[2.7.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.6.1...v2.7.0'
   );
-  const titledRes = checkChangelogCompareLinks(titledStaleFirst, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const titledRes = checkChangelogCompareLinks(titledStaleFirst, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(titledRes.ok, false);
   assert.ok(titledRes.errors.some((e) => e.includes('duplicate [2.7.0]')));
 
   // Nonexistent predecessor tag typo (`v2.6.11` instead of previous heading `v2.6.1`) fails offline preflight
   const wrongPrev = SAMPLE_CHANGELOG.replace('compare/v2.6.1...v2.7.0', 'compare/v2.6.11...v2.7.0');
-  const wrongPrevRes = checkChangelogCompareLinks(wrongPrev, '2.7.0', 'ookla-ariel-ride/harness-mgr');
+  const wrongPrevRes = checkChangelogCompareLinks(wrongPrev, '2.7.0', 'littledog-inds/harness-mgr');
   assert.equal(wrongPrevRes.ok, false);
   assert.ok(wrongPrevRes.errors.some((e) => e.includes('v2.6.11') && e.includes('v2.6.1')));
 
@@ -408,8 +408,8 @@ test('#250: checkChangelogCompareLinks validates [Unreleased] and [<version>] Gi
     '[Unreleased]:',
     '<!--\n[Unreleased]:'
   ) + '-->\n';
-  assert.equal(checkChangelogCompareLinks(commentedFooter, '2.7.0', 'ookla-ariel-ride/harness-mgr').ok, false);
-  assert.equal(extractPrevTagFromChangelog(commentedFooter, '2.7.0', 'ookla-ariel-ride/harness-mgr'), null);
+  assert.equal(checkChangelogCompareLinks(commentedFooter, '2.7.0', 'littledog-inds/harness-mgr').ok, false);
+  assert.equal(extractPrevTagFromChangelog(commentedFooter, '2.7.0', 'littledog-inds/harness-mgr'), null);
 });
 
 test('#250: checkReadmeRelativeLinks validates existing files, catches broken links, and ignores code blocks & external URLs', () => {
@@ -556,7 +556,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   const seenCalls = [];
   const publishedRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       repoMeta: (args) => {
@@ -576,14 +576,14 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   const hostFlagIdx0 = seenCalls[0].indexOf('--hostname');
   assert.ok(hostFlagIdx0 >= 0);
   assert.equal(seenCalls[0][hostFlagIdx0 + 1], 'github.com');
-  assert.ok(seenCalls[0].includes('-i') && seenCalls[0].includes('repos/ookla-ariel-ride/harness-mgr'));
+  assert.ok(seenCalls[0].includes('-i') && seenCalls[0].includes('repos/littledog-inds/harness-mgr'));
   const hostFlagIdx1 = seenCalls[1].indexOf('--hostname');
   assert.ok(hostFlagIdx1 >= 0);
   assert.equal(seenCalls[1][hostFlagIdx1 + 1], 'github.com');
   assert.ok(seenCalls[1].includes('--jq') && seenCalls[1].includes('.[].state'));
 
   const draftRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       list: () => ({ status: 0, stdout: 'published\ndraft\n', stderr: '' }),
@@ -594,7 +594,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   assert.ok(draftRes.errors.some((e) => e.includes('1 draft') && e.includes('/security/advisories')));
 
   const triageRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       list: () => ({ status: 0, stdout: 'triage\n', stderr: '' }),
@@ -606,7 +606,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   // Exact version-scoped acknowledgment allows shipping the fixing or deferred release
   const ackRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.1',
     acknowledgedVersion: '2.7.1',
     runGh: makeGhMock({
@@ -618,7 +618,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   // Stale acknowledgment version does NOT bypass the gate
   const staleAckRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.2',
     acknowledgedVersion: '2.7.1',
     runGh: makeGhMock({
@@ -630,7 +630,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   // Low-privilege / fine-grained token without provable advisory scope MUST fail closed without version ack,
   // even when GET /security-advisories returns HTTP 200 with zero drafts
   const unverifiedFailRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       repoMeta: () => ({ status: 0, stdout: LOW_PRIV_REPO_RESPONSE, stderr: '' }),
@@ -642,7 +642,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   // Low-privilege / fine-grained token with explicit version-scoped ack passes with explicit warning
   const unverifiedAckRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     acknowledgedVersion: '2.7.0',
     runGh: makeGhMock({
@@ -656,7 +656,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
   // Spawn error (e.g. ENOBUFS) with partial stdout containing private text must NEVER echo stdout
   const secretSummary = 'Zero-day RCE in secret-parser.js';
   const bufErrRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       list: () => ({
@@ -673,7 +673,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   // Unexpected stdout format must NEVER echo raw stdout
   const badFmtRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     runGh: makeGhMock({
       list: () => ({
@@ -688,7 +688,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 
   // Rate-limit HTTP 403 must FAIL (even if acknowledgedVersion is set)
   const rateLimitRes = checkSecurityAdvisories({
-    repoSlug: 'ookla-ariel-ride/harness-mgr',
+    repoSlug: 'littledog-inds/harness-mgr',
     version: '2.7.0',
     acknowledgedVersion: '2.7.0',
     runGh: makeGhMock({
@@ -701,7 +701,7 @@ test('#250: checkSecurityAdvisories verifies repo-admin scope, projects only sta
 });
 
 test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEASE_ACK_ALERTS_VERSION, low-only warnings, pagination, and fail-closed errors', () => {
-  const REPO = 'ookla-ariel-ride/harness-mgr';
+  const REPO = 'littledog-inds/harness-mgr';
   const http200 = (payload, extraHeaders = []) => ({
     status: 0,
     stdout: ['HTTP/2.0 200 OK', 'Content-Type: application/json', ...extraHeaders, '', JSON.stringify(payload)].join('\r\n'),
@@ -853,7 +853,7 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
     version: '2.12.0',
     env: {},
     runGh: makeAlertsGh({
-      codeScanning: () => http200([], ['Link: <https://evil.example/repos/ookla-ariel-ride/harness-mgr/code-scanning/alerts?page=2>; rel="next"']),
+      codeScanning: () => http200([], ['Link: <https://evil.example/repos/littledog-inds/harness-mgr/code-scanning/alerts?page=2>; rel="next"']),
     }),
   });
   assert.equal(badLinkRes.ok, false);
@@ -865,7 +865,7 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
     version: '2.12.0',
     env: {},
     runGh: makeAlertsGh({
-      codeScanning: () => http200([], ['Link: https://api.github.com/repos/ookla-ariel-ride/harness-mgr/code-scanning/alerts?page=2; rel="next"']),
+      codeScanning: () => http200([], ['Link: https://api.github.com/repos/littledog-inds/harness-mgr/code-scanning/alerts?page=2; rel="next"']),
     }),
   });
   assert.equal(malformedLinkRes.ok, false);

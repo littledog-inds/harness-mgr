@@ -4,7 +4,7 @@
 
 You can verify both claims directly:
 
-- From a source checkout, run `npm run trust:check`, or inspect the published [docs/trust-index.md](https://github.com/ookla-ariel-ride/harness-mgr/blob/main/docs/trust-index.md) (`telemetry: 0 entrypoints`).
+- From a source checkout, run `npm run trust:check`, or inspect the published [docs/trust-index.md](https://github.com/littledog-inds/harness-mgr/blob/main/docs/trust-index.md) (`telemetry: 0 entrypoints`).
 - Run any command with `--offline` or `HM_OFFLINE=1` (or `hm config offline on`), which blocks all outbound HTTP(S) sockets inside `src/net.js`.
 - Run any command with `--trace-net` or `HM_DEBUG_NET=1` to print every secret-redacted outbound HTTP(S) request URL and purpose made by `hm` (`fetchWithNetPolicy` and `hm remote` HTTP clients) to `stderr` as it happens. External subprocesses spawned by explicit user actions (such as `npm`, `brew`, `pip`, `gh`, or opt-in stdio MCP servers) open their own connections outside `--trace-net` visibility; use `--offline` to block those actions.
 

@@ -80,7 +80,7 @@ function seedSandboxCaches(cacheDir, configDir = null) {
       {
         latestVersion: PKG.version,
         checkedAt: now,
-        releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases',
+        releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases',
         publishedAt: null,
       },
       null,

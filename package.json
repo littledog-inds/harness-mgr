@@ -65,11 +65,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ookla-ariel-ride/harness-mgr.git"
+    "url": "git+https://github.com/littledog-inds/harness-mgr.git"
   },
-  "homepage": "https://github.com/ookla-ariel-ride/harness-mgr#readme",
+  "homepage": "https://github.com/littledog-inds/harness-mgr#readme",
   "bugs": {
-    "url": "https://github.com/ookla-ariel-ride/harness-mgr/issues"
+    "url": "https://github.com/littledog-inds/harness-mgr/issues"
   },
   "keywords": [
     "ai",

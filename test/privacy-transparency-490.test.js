@@ -425,7 +425,7 @@ describe('#490: --offline / HM_OFFLINE=1 / offlineMode hard kill-switch', () => 
     assert.equal(ghOffline.ok, false);
     assert.equal(ghOffline.offline, true);
     const browserOffline = await openBugReportInBrowser(
-      { title: 'Bug', body: 'Body', githubUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/issues/new' },
+      { title: 'Bug', body: 'Body', githubUrl: 'https://github.com/littledog-inds/harness-mgr/issues/new' },
       { env: { HM_OFFLINE: '1' }, spawn: countingSpawn }
     );
     assert.equal(browserOffline.ok, false);
@@ -1104,7 +1104,7 @@ describe('#490: Config, Preferences, Environment GUID, Bug-Report GUID toggle, a
         const responseGate = new Promise((resolve) => {
           resolveResponse = resolve;
         });
-        const targetUrl = 'https://raw.githubusercontent.com/ookla-ariel-ride/harness-mgr/main/catalog/registry.json';
+        const targetUrl = 'https://raw.githubusercontent.com/littledog-inds/harness-mgr/main/catalog/registry.json';
         const pendingRefresh = refreshRemoteRegistry({
           force: true,
           registryUrl: targetUrl,

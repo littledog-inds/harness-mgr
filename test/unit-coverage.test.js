@@ -274,7 +274,7 @@ function buildSyntheticMachO(cpuType, { is64 = true } = {}) {
 
 test('self-update: metadata exports match package.json and repo layout', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  assert.equal(HM_GITHUB_REPO, 'ookla-ariel-ride/harness-mgr');
+  assert.equal(HM_GITHUB_REPO, 'littledog-inds/harness-mgr');
   assert.equal(HM_RELEASES_URL, `https://github.com/${HM_GITHUB_REPO}/releases/latest`);
   assert.equal(getRepoRoot(), REPO_ROOT);
   assert.equal(readAppVersionFresh(), pkg.version);

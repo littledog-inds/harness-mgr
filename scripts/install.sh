@@ -5,7 +5,8 @@ set -euo pipefail
 # Default mode installs from GitHub Release archives (no git required).
 # Pass --git to install/update via git clone / git pull --ff-only.
 
-readonly REPO_SLUG="ookla-ariel-ride/harness-mgr"
+readonly REPO_SLUG="littledog-inds/harness-mgr"
+readonly PREV_REPO_SLUG="ookla-ariel-ride/harness-mgr"
 readonly LEGACY_REPO_SLUG="ookla-ariel-ride/harness-manager"
 readonly REPO_URL="https://github.com/${REPO_SLUG}.git"
 readonly LATEST_RELEASE_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
@@ -693,6 +694,12 @@ is_canonical_origin_url() {
     "git@github.com:${REPO_SLUG}.git"|\
     "ssh://git@github.com/${REPO_SLUG}"|\
     "ssh://git@github.com/${REPO_SLUG}.git"|\
+    "https://github.com/${PREV_REPO_SLUG}"|\
+    "https://github.com/${PREV_REPO_SLUG}.git"|\
+    "git@github.com:${PREV_REPO_SLUG}"|\
+    "git@github.com:${PREV_REPO_SLUG}.git"|\
+    "ssh://git@github.com/${PREV_REPO_SLUG}"|\
+    "ssh://git@github.com/${PREV_REPO_SLUG}.git"|\
     "https://github.com/${LEGACY_REPO_SLUG}"|\
     "https://github.com/${LEGACY_REPO_SLUG}.git"|\
     "git@github.com:${LEGACY_REPO_SLUG}"|\

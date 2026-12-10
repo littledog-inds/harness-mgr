@@ -478,7 +478,7 @@ function createMockServices(fixtures, overrides = {}) {
       currentVersion: '2.5.0',
       latestVersion: '2.6.0',
       updateAvailable: true,
-      releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.6.0',
+      releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
     }),
     refreshRemoteRegistry: async () => ({ ok: true, cached: true, registry: null }),
     fetchReleaseNotes: async (h) => {
@@ -752,7 +752,7 @@ test('runTui: batch selection (b/B), scoped update confirm + log modal, Discover
         artifacts: fixtures.artifacts,
         wslInfo: fixtures.wslInfo,
         processInfo: fixtures.processInfo,
-        selfUpdate: { currentVersion: '2.5.0', latestVersion: '2.6.0', updateAvailable: true, releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases' },
+        selfUpdate: { currentVersion: '2.5.0', latestVersion: '2.6.0', updateAvailable: true, releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases' },
       },
       services,
     });
@@ -1106,7 +1106,7 @@ test('runTui: Welcome modal lifecycle, Action Menu execution across tabs, Dedupe
             currentVersion: '2.5.0',
             latestVersion: '2.6.0',
             updateAvailable: true,
-            releaseUrl: 'https://github.com/ookla-ariel-ride/harness-mgr/releases/tag/v2.6.0',
+            releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
           },
         },
         services,

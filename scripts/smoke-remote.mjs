@@ -33,7 +33,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 
-const DEFAULT_REPO = 'ookla-ariel-ride/harness-mgr';
+const DEFAULT_REPO = 'littledog-inds/harness-mgr';
 const DEFAULT_VIEWPORTS = Object.freeze([
   Object.freeze({ cols: 60, rows: 18, spec: '60x18' }),
   Object.freeze({ cols: 110, rows: 32, spec: '110x32' }),
