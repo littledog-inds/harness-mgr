@@ -10,7 +10,7 @@ import { readSessionDescriptor, getSessionDescriptorPath, getRemoteSessionDir } 
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
+export const BIN_PATH = path.resolve(__dirname, '..', '..', 'bin', 'hm.js');
 
 function createVirtualTty({ cols = 120, rows = 34 } = {}) {
   const safeCols = Math.max(60, Math.min(500, Math.floor(Number(cols) || 120)));
@@ -114,6 +114,30 @@ export function probeHttpListener(host, port, timeoutMs = 250) {
   });
 }
 
+/** Arguments after `bin/hm.js` that start the same session with `--foreground`. */
+export function buildSpawnArgs(opts = {}) {
+  const args = ['remote', 'spawn', '--foreground', '--cols', String(opts.cols || 120), '--rows', String(opts.rows || 34)];
+  if (opts.sandbox) args.push('--sandbox');
+  if (opts.scenario) args.push('--scenario', String(opts.scenario));
+  if (opts.http) args.push('--remote-http');
+  if (opts.lan) args.push('--remote-lan');
+  if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
+  if (opts.listen) args.push('--remote-listen', String(opts.listen));
+  if (opts.readonly) args.push('--remote-readonly');
+  if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
+  if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
+  if (opts.skipInitialRefresh) args.push('--skip-refresh');
+  if (opts.viewModeOverride === 'full') args.push('--full');
+  if (opts.viewModeOverride === 'simple') args.push('--simple');
+  if (opts.iconOverride === 'ascii') args.push('--ascii');
+  else if (opts.iconOverride === 'nerd') args.push('--nerd');
+  else if (opts.iconOverride === 'unicode') args.push('--unicode');
+  if (typeof opts.themeOverride === 'string' && opts.themeOverride.trim()) {
+    args.push('--theme', opts.themeOverride.trim());
+  }
+  return args;
+}
+
 /**
  * Spawn a detached background headless `hm` TUI process with remote control enabled,
  * wait until its `session-<pid>.json` descriptor is ready (and, with HTTP, until the listener accepts a
@@ -131,23 +155,7 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
 
   // `entry` is an alternative script that accepts the same arguments (the UX gallery's offline child).
-  const args = [opts.entry || BIN_PATH, 'remote', 'spawn', '--foreground', '--cols', String(cols), '--rows', String(rows)];
-  if (opts.http) args.push('--remote-http');
-  if (opts.lan) args.push('--remote-lan');
-  if (opts.allowInsecureLan) args.push('--remote-allow-insecure-lan');
-  if (opts.listen) args.push('--remote-listen', String(opts.listen));
-  if (opts.readonly) args.push('--remote-readonly');
-  if (opts.tlsCert) args.push('--remote-tls-cert', String(opts.tlsCert));
-  if (opts.tlsKey) args.push('--remote-tls-key', String(opts.tlsKey));
-  if (opts.skipInitialRefresh) args.push('--skip-refresh');
-  if (opts.viewModeOverride === 'full') args.push('--full');
-  if (opts.viewModeOverride === 'simple') args.push('--simple');
-  if (opts.iconOverride === 'ascii') args.push('--ascii');
-  else if (opts.iconOverride === 'nerd') args.push('--nerd');
-  else if (opts.iconOverride === 'unicode') args.push('--unicode');
-  if (typeof opts.themeOverride === 'string' && opts.themeOverride.trim()) {
-    args.push('--theme', opts.themeOverride.trim());
-  }
+  const args = [opts.entry || BIN_PATH, ...buildSpawnArgs({ ...opts, cols, rows })];
 
   const signal = opts.signal || null;
   const makeAbortError = () => {
@@ -161,12 +169,13 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
     throw makeAbortError();
   }
 
+  const baseEnv = opts.baseEnv || process.env;
   const childEnv = {
-    ...process.env,
+    ...baseEnv,
     // The parent already printed any Node.js deprecation notice (#502).
     HM_NO_DEPRECATION: '1',
-    HM_NO_WELCOME: process.env.HM_NO_WELCOME ?? '1',
-    TERM: process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color',
+    HM_NO_WELCOME: baseEnv.HM_NO_WELCOME ?? '1',
+    TERM: baseEnv.TERM && baseEnv.TERM !== 'dumb' ? baseEnv.TERM : 'xterm-256color',
     ...opts.env,
   };
 
@@ -174,9 +183,9 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const child = spawn(process.execPath, args, {
     detached: true,
     shell: false,
-    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     windowsHide: true,
     env: childEnv,
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
     stdio: ['ignore', 'ignore', 'pipe'],
   });
 
