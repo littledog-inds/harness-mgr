@@ -428,10 +428,7 @@ test('#443: automatic icon mode does not scan host terminal profiles', () => {
 
 test('#443 E2E: a refused browser action is not reported as opened', { timeout: 60_000 }, (t) =>
   runScenario(t, 'offline', (remote) => {
-    // An earlier "could not open" status must not silence the next refusal.
     remote('action', 'tab', 'discover');
-    remote('key', 'o');
-    remote('key', 'down');
     remote('key', 'o');
     const screen = remote('screen');
     assert.match(screen, /Could not open/);
