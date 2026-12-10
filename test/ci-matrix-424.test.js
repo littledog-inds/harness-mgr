@@ -104,3 +104,30 @@ test('#469: release depends on a credential-free job that runs the live suites',
   assert.match(release, /\n {4}needs: \[[^\]]*\blive-e2e\b[^\]]*\]\n/);
   assert.doesNotMatch(release, /\n {4}if:/, 'release must not override a failed dependency');
 });
+
+const readWorkflow = (name) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', name), 'utf8').replace(/\r\n/g, '\n');
+
+test('#503: every workflow uses the Node 24 artifact actions', () => {
+  const dir = path.join(REPO_ROOT, '.github', 'workflows');
+  const seen = [];
+  for (const name of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
+    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(\S+)/g)) {
+      assert.equal(ref, action === 'upload' ? 'v7' : 'v8', `${name}: actions/${action}-artifact@${ref}`);
+      seen.push(`${name}:${action}`);
+    }
+  }
+  assert.ok(seen.includes('release.yml:upload'));
+  assert.ok(seen.includes('release.yml:download'));
+});
+
+test('#503: distro matrix covers each package manager on a non-EOL image', () => {
+  const pairs = [...readWorkflow('distro-pkg-matrix.yml').matchAll(/- image: (\S+)\n\s+expect: (\S+)/g)].map(([, image, expect]) => `${image} ${expect}`);
+  assert.deepEqual(pairs, [
+    'debian:bookworm-slim apt',
+    'fedora:44 dnf',
+    'rockylinux:9 dnf',
+    'opensuse/leap:16.0 zypper',
+    'archlinux:latest pacman',
+    'alpine:3.23 apk',
+  ]);
+});

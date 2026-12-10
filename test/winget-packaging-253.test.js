@@ -988,12 +988,12 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(launcherJobBlock.includes('runs-on: windows-latest'));
   assert.ok(launcherJobBlock.includes('persist-credentials: false'));
   assert.ok(launcherJobBlock.includes('scripts/build-windows-launcher.mjs --arch all'));
-  assert.ok(launcherJobBlock.includes('uses: actions/upload-artifact@v4'));
+  assert.ok(launcherJobBlock.includes('uses: actions/upload-artifact@v7'));
   assert.ok(launcherJobBlock.includes('retention-days: 30'));
 
   // Release job depends on build-windows-launchers, verifies launcher hashes, and bundles hm.exe into both zips
   assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e]'));
-  assert.ok(releaseYml.includes('uses: actions/download-artifact@v4'));
+  assert.ok(releaseYml.includes('uses: actions/download-artifact@v8'));
   assert.ok(releaseYml.includes('--launcher-exe-x64 "$LAUNCHER_X64"'));
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));
   assert.ok(releaseYml.includes('win_x64_zip_name: ${{ steps.pack.outputs.win_x64_zip_name }}'));
@@ -1075,8 +1075,9 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(ciYml.includes('validate --manifest'));
 
   // README documents downloading published release SHA256SUMS.txt for submission and local verification separately
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
   const dlIdx = wingetReadme.indexOf('gh release download');
-  const submitRenderIdx = wingetReadme.indexOf('update-winget-manifests.mjs --version 2.10.0 --checksums');
+  const submitRenderIdx = wingetReadme.indexOf(`update-winget-manifests.mjs --version ${pkgVersion} --checksums`);
   assert.ok(dlIdx !== -1 && submitRenderIdx !== -1 && dlIdx < submitRenderIdx);
   assert.ok(wingetReadme.includes('--write-checksums dist/SHA256SUMS.txt'));
   assert.ok(wingetReadme.includes('scripts/build-windows-launcher.mjs'));

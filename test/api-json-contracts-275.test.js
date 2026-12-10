@@ -224,8 +224,8 @@ function runHm(args, sandbox) {
 
 test('#275: package.json exports "." and "./contracts" and dynamic import produces zero stdout/stderr', () => {
   assert.deepEqual(PKG.exports, {
-    '.': './src/api.js',
-    './contracts': './src/json-contracts.js',
+    '.': { types: './types/api.d.ts', default: './src/api.js' },
+    './contracts': { types: './types/json-contracts.d.ts', default: './src/json-contracts.js' },
   });
   assert.deepEqual(PKG.dependencies, {});
 

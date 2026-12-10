@@ -48,6 +48,11 @@ jobs:
           HM_REQUIRE_TSC: '1'
         run: npm run typecheck
 
+      - name: Verify API declarations and docs/api.md
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run api:check
+
       - name: Verify JSDoc trust index
         run: npm run trust:check
 
@@ -329,7 +334,7 @@ jobs:
 
       - name: Upload TUI smoke report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smoke-remote-${{ matrix.os }}
           path: ${{ runner.temp }}/smoke-remote
