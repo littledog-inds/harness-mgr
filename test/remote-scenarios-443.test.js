@@ -154,9 +154,10 @@ test('#443: network scenarios are deterministic', async () => {
 
 test('#443: corrupt-cache plants malformed state and symlink traps inside the root', (t) => {
   const { root, env } = makeSandbox(t, 'corrupt-cache');
-  for (const file of ['config.json', 'inventory-cache.json']) {
-    assert.throws(() => JSON.parse(fs.readFileSync(path.join(env.HM_CONFIG_DIR, file), 'utf8')), SyntaxError);
-  }
+  const read = (file) => fs.readFileSync(path.join(env.HM_CONFIG_DIR, file), 'utf8');
+  // The config must stay parseable, or the #495 kill switch refuses to start the session.
+  assert.equal(JSON.parse(read('config.json')).theme, 42);
+  assert.throws(() => JSON.parse(read('inventory-cache.json')), SyntaxError);
   assert.match(fs.readFileSync(path.join(env.HM_CONFIG_DIR, 'activity.jsonl'), 'utf8'), /not json/);
   // Windows without Developer Mode cannot create the file link.
   if (process.platform === 'win32') return;

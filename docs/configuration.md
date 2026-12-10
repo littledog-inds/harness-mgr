@@ -39,6 +39,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `bugReportEnabled` | `true` | Enable the in-app Bug Report modal (`hm config bug-report <on\|off>`) |
 | `autoBackupEnabled` | `true` | Take change-detected snapshots in the background while the TUI runs (`hm config auto-backup <on\|off>`). Restore is always manual |
 | `autoBackupIntervalHours` | `24` | Minimum hours between automatic snapshots, 1 to 8760 (`hm config auto-backup <hours>` or TUI Preferences) |
+| `remoteControlEnabled` | `true` | Hard switch for remote control (`hm config remote-control <on\|off>`). `false` makes every `hm remote` subcommand and `--remote-*` flag exit 2 and closes a running remote server. `HM_NO_REMOTE=1` does the same and overrides this key. |
 | `activityLogEnabled` | `true` | Persist the secret-redacted activity log to `<configDir>/activity.jsonl` for `hm log` and the TUI Activity & Notices popup (`hm config activity-log <on\|off>`; `false` disables all disk writes) |
 | `environmentId` | `null` | Random UUIDv4 uniquely identifying this `hm` environment (never hardware-derived; view/regenerate/clear with `hm config env-id <show\|regenerate\|clear>`) |
 | `shareEnvironmentId` | `true` | Include `environmentId` in transparent redacted diagnostics, bug reports, and remote control info (`hm config share-env-id <on\|off>`) |
