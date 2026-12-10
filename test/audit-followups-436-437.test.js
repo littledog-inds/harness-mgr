@@ -37,7 +37,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
 
-const [shared, completion, welcome, input, { runTui }, { stripAnsi, visibleLength, setIconMode, getIconMode }] =
+const [shared, completion, welcome, input, { runTui }, { stripAnsi, visibleLength, setIconMode, getIconMode, setColorEnabled, theme }] =
   await Promise.all([
     import('../src/cli/shared.js'),
     import('../src/cli/completion.js'),
@@ -47,11 +47,14 @@ const [shared, completion, welcome, input, { runTui }, { stripAnsi, visibleLengt
     import('../src/ansi.js'),
   ]);
 
+// Node warns on stderr when a child gets both NO_COLOR and FORCE_COLOR, so children never inherit the latter.
+const { FORCE_COLOR: _forceColor, ...CHILD_BASE_ENV } = process.env;
+
 function runHm(args, extraEnv = {}) {
   return spawnSync(process.execPath, [HM_BIN, ...args], {
     encoding: 'utf8',
     timeout: 60_000,
-    env: { ...process.env, ...ISOLATED_ENV, NO_COLOR: '1', HM_NO_UPDATE_CHECK: '1', ...extraEnv },
+    env: { ...CHILD_BASE_ENV, ...ISOLATED_ENV, NO_COLOR: '1', HM_NO_UPDATE_CHECK: '1', ...extraEnv },
   });
 }
 
@@ -142,7 +145,7 @@ test('#436: installCliSignalHandlers does not trap SIGHUP on Windows', () => {
 test('#436: `kill -HUP` on a running hm command exits 129 after cooperative cancel', { skip: IS_WIN }, async () => {
   // `hm mcp-server` waits on stdin, so it is still running when the signal arrives.
   const child = spawn(process.execPath, [HM_BIN, 'mcp-server'], {
-    env: { ...process.env, ...ISOLATED_ENV, NO_COLOR: '1' },
+    env: { ...CHILD_BASE_ENV, ...ISOLATED_ENV, NO_COLOR: '1' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -504,25 +507,37 @@ function withIconMode(mode, fn) {
   }
 }
 
+function withColor(enabled, fn) {
+  setColorEnabled(enabled);
+  try {
+    return fn();
+  } finally {
+    setColorEnabled(null);
+  }
+}
+
+// A keycap is `[Enter]`, or a padded ` Enter ` pill on truecolor terminals (the Windows CI runner).
+const keyCapText = (key) => stripAnsi(theme.keyCap(key));
+
 // A 60x18 terminal leaves 15 body rows: 2 header lines and 1 footer line are outside the modal.
 const BODY_ROWS_60X18 = 15;
 const FOOTER_KEYS = {
-  'first-run': ['[Enter]', '[Esc]', 'Skip', 'change', '[P] Prefs'],
-  'whats-new': ['[Enter]', 'Continue', '[P]', 'scroll'],
-  manual: ['[Enter] Save', '[Esc]', 'Close', 'change', '[P] Prefs'],
+  'first-run': (cap) => [cap('Enter'), cap('Esc'), 'Skip', 'change', `${cap('P')} Prefs`],
+  'whats-new': (cap) => [cap('Enter'), 'Continue', cap('P'), 'scroll'],
+  manual: (cap) => [`${cap('Enter')} Save`, cap('Esc'), 'Close', 'change', `${cap('P')} Prefs`],
 };
 
 for (const iconMode of ['unicode', 'ascii']) {
-  for (const mode of ['first-run', 'whats-new', 'manual']) {
-    test(`#437: Welcome modal (${mode}, ${iconMode}) fits 60x18 with whole title, intro, and hint rows`, () => {
-      withIconMode(iconMode, () => {
+  for (const mode of ['first-run', 'whats-new', 'manual']) for (const color of [false, true]) {
+    test(`#437: Welcome modal (${mode}, ${iconMode}, color ${color ? 'on' : 'off'}) fits 60x18 with whole title, intro, and hint rows`, () => {
+      withColor(color, () => withIconMode(iconMode, () => {
         const { lines, plain } = renderWelcome(mode, 60, BODY_ROWS_60X18);
         assert.ok(lines.length <= BODY_ROWS_60X18, `modal is ${lines.length} rows, body has ${BODY_ROWS_60X18}`);
         for (const line of lines) {
           assert.ok(visibleLength(line) <= 60, `row wider than 60 columns: ${stripAnsi(line)}`);
         }
         const footer = plain[plain.length - 2];
-        for (const token of FOOTER_KEYS[mode]) {
+        for (const token of FOOTER_KEYS[mode](keyCapText)) {
           assert.ok(footer.includes(token), `hint row must show "${token}" whole: ${footer}`);
         }
         const ellipsis = iconMode === 'ascii' ? /\.\.\.|…/ : /…/;
@@ -543,30 +558,30 @@ for (const iconMode of ['unicode', 'ascii']) {
         if (iconMode === 'ascii') {
           assert.doesNotMatch(plain.join('\n'), /[^\x00-\x7f]/, 'ASCII mode must stay ASCII');
         }
-      });
+      }));
     });
   }
 }
 
 test('#437: Welcome modal keeps the hint row and setup rows on bodies shorter than 60x18', () => {
-  withIconMode('unicode', () => {
+  for (const color of [false, true]) withColor(color, () => withIconMode('unicode', () => {
     for (const bodyRows of [8, 9, 10, 11, 12, 13, 14]) {
       for (const mode of ['first-run', 'whats-new', 'manual']) {
         const { lines, plain } = renderWelcome(mode, 60, bodyRows);
         assert.ok(lines.length <= bodyRows, `${mode}@${bodyRows}: ${lines.length} rows`);
         const footer = plain[plain.length - 2];
-        assert.ok(footer.includes('[Enter]'), `${mode}@${bodyRows}: hint row missing: ${footer}`);
+        assert.ok(footer.includes(keyCapText('Enter')), `${mode}@${bodyRows}: hint row missing: ${footer}`);
         assert.doesNotMatch(footer, /…/, `${mode}@${bodyRows}: hint row clipped: ${footer}`);
         if (mode !== 'whats-new') {
           assert.ok(plain.some((l) => l.includes('Icon & Border Set')), `${mode}@${bodyRows}: setup rows must stay`);
         }
       }
     }
-  });
+  }));
 });
 
 test('#437: Welcome modal keeps the full-length wording when the terminal is wide', () => {
-  withIconMode('unicode', () => {
+  withColor(false, () => withIconMode('unicode', () => {
     const first = renderWelcome('first-run', 110, 29).plain;
     assert.ok(first[0].includes('First-Run Setup'));
     assert.ok(first[1].includes('Quick setup (live preview - change anytime in [P] Prefs):'));
@@ -575,11 +590,11 @@ test('#437: Welcome modal keeps the full-length wording when the terminal is wid
     assert.ok(whatsNew[whatsNew.length - 2].includes('[P] Open Preferences'));
     assert.ok(whatsNew[whatsNew.length - 3].includes("Tip: mute upgrade cards anytime in [P] Prefs -> Show What's New"));
     assert.ok(whatsNew[0].includes('v2.10.0 · 2026-12-09'));
-  });
+  }));
 });
 
 test('#437: Welcome modal reports a scroll range that matches the rows it shows at 60x18', () => {
-  withIconMode('unicode', () => {
+  withColor(false, () => withIconMode('unicode', () => {
     const wm = welcome.createWelcomeModalState({ mode: 'first-run', whatsNew: LONG_WHATS_NEW });
     const meta = { maxScroll: 0 };
     const top = welcome.buildWelcomeModal(wm, 60, BODY_ROWS_60X18, meta).map((l) => stripAnsi(l));
@@ -591,7 +606,7 @@ test('#437: Welcome modal reports a scroll range that matches the rows it shows 
     const bottom = welcome.buildWelcomeModal(wm, 60, BODY_ROWS_60X18, meta).map((l) => stripAnsi(l));
     assert.ok(bottom.join('\n').includes(`-${m[2]}/${m[2]})`), 'the last note is reachable');
     assert.ok(bottom[bottom.length - 2].includes('[Enter]'), 'hint row stays while scrolled');
-  });
+  }));
 });
 
 // ---------------------------------------------------------------------------------------------
