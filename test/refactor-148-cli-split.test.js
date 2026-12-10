@@ -18,6 +18,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 const CLI_DIR = path.join(REPO_ROOT, 'src', 'cli');
+const DISPATCH_PATH = path.join(CLI_DIR, 'dispatch.js');
 
 test('#148: all src/cli/* modules export expected command and helper symbols', () => {
   for (const fn of [
@@ -77,21 +78,30 @@ test('#148: bin/hm.js is a thin lazy dispatcher covering every COMMAND_SPECS com
   const lineCount = src.split(/\r?\n/).length;
   assert.ok(lineCount < 500, `bin/hm.js should stay thin (<500 lines), got ${lineCount}`);
   assert.ok(src.startsWith('#!/usr/bin/env node'), 'bin/hm.js must keep shebang');
+  const dispatchSrc = fs.readFileSync(DISPATCH_PATH, 'utf8');
+  const loadersSrc = fs.readFileSync(path.join(CLI_DIR, 'command-loaders.js'), 'utf8');
 
   // Must not statically import any CLI subcommand module besides shared.js
   for (const mod of ['status.js', 'doctor.js', 'packages.js', 'config.js', 'ecosystem.js', 'completion.js']) {
     const staticRe = new RegExp(`^import\\s+[\\s\\S]*?from\\s+['"]\\.\\.\\/src\\/cli\\/${mod.replace('.', '\\.')}['"]`, 'm');
     assert.equal(staticRe.test(src), false, `bin/hm.js must lazy-import ../src/cli/${mod}`);
-    assert.ok(src.includes(`import('../src/cli/${mod}')`), `bin/hm.js must dynamically import ../src/cli/${mod}`);
+    assert.equal(dispatchSrc.includes(`from './${mod}'`), false, `src/cli/dispatch.js must lazy-import ./${mod}`);
+    assert.equal(loadersSrc.includes(`from './${mod}'`), false, `src/cli/command-loaders.js must lazy-import ./${mod}`);
+    assert.ok(loadersSrc.includes(`import(/** @type {string} */ ('./${mod}'))`), `src/cli/command-loaders.js must dynamically import ./${mod}`);
   }
 
-  // Every non-meta command in COMMAND_SPECS must have an explicit dispatch case in bin/hm.js
+  // The `string` cast hides these specifiers from lint's import check, so resolve them here.
+  for (const [, specifier] of loadersSrc.matchAll(/\('(\.[^']+\.js)'\)/g)) {
+    assert.ok(fs.existsSync(path.join(CLI_DIR, specifier)), `command-loaders.js imports missing module ${specifier}`);
+  }
+
+  // Every non-meta command in COMMAND_SPECS must have an explicit dispatch case in src/cli/dispatch.js
   const metaCommands = new Set(['help', 'version']);
   for (const spec of shared.COMMAND_SPECS) {
     if (metaCommands.has(spec.name)) continue;
     assert.ok(
-      src.includes(`case '${spec.name}':`),
-      `bin/hm.js switch must handle COMMAND_SPECS command "${spec.name}"`
+      dispatchSrc.includes(`case '${spec.name}':`),
+      `src/cli/dispatch.js switch must handle COMMAND_SPECS command "${spec.name}"`
     );
   }
 });
@@ -101,8 +111,10 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   assert.deepEqual(cliFiles, [
     'backup.js',
     'bug-report.js',
+    'command-loaders.js',
     'completion.js',
     'config.js',
+    'dispatch.js',
     'doctor.js',
     'dotfiles.js',
     'ecosystem.js',
@@ -123,7 +135,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
   for (const file of cliFiles) {
     const src = fs.readFileSync(path.join(CLI_DIR, file), 'utf8');
     const deps = [];
-    for (const m of src.matchAll(/(?:from|import\()\s*['"](\.\/[^'"]+\.js)['"]/g)) {
+    for (const m of src.matchAll(/(?:from|import\((?:\s*\/\*\*[^*]*\*\/\s*\()?)\s*['"](\.\/[^'"]+\.js)['"]/g)) {
       deps.push(m[1].slice(2));
     }
     edges.set(file, deps);

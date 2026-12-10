@@ -597,9 +597,9 @@ test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and th
   const sessionsSpec = COMMAND_SPECS.find((s) => s.name === 'sessions');
   assert.ok(sessionsSpec.allowedFlags.includes('--usage') && sessionsSpec.allowedFlags.includes('--days'));
 
-  const bin = fs.readFileSync(BIN_PATH, 'utf8');
-  assert.ok(bin.includes("case 'usage':"));
-  assert.match(bin, /case 'usage':.*import\('\.\.\/src\/cli\/ecosystem\.js'\)\)\.cmdUsage\(ctx\)/);
+  const dispatch = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'dispatch.js'), 'utf8');
+  assert.ok(dispatch.includes("case 'usage':"));
+  assert.match(dispatch, /case 'usage':.*loadEcosystem\(\)\)\.cmdUsage\(ctx\)/);
 
   const man = fs.readFileSync(path.join(REPO_ROOT, 'man', 'hm.1'), 'utf8');
   assert.match(man, /hm usage \[id\] \[\\-\\-days <N>\] \[\\-\\-json\]/);

@@ -1225,7 +1225,7 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   }
   const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
   const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
-  const dispatchedCommands = extractDispatchedCommands(binSrc);
+  const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
   const completionValueFlags = extractCompletionValueSkipFlags(compSrc);
 
   /** @type {Map<string, Set<string>>} */
@@ -1378,7 +1378,7 @@ export function runParityChecks(options = {}) {
     for (const f of spec.allowedFlags) allRegisteredFlags.add(f);
   }
 
-  // 1a. Every subcommand in COMMAND_SPECS is dispatched by bin/hm.js (and vice versa)
+  // 1a. Every subcommand in COMMAND_SPECS is dispatched by the CLI (and vice versa)
   for (const spec of meta.commandSpecs) {
     const isDispatched = meta.dispatchedCommands.has(spec.name);
     record({
@@ -1387,8 +1387,8 @@ export function runParityChecks(options = {}) {
       rule: 'command-dispatched-by-bin',
       status: isDispatched ? 'pass' : 'fail',
       message: isDispatched
-        ? `Subcommand "${spec.name}" is dispatched by bin/hm.js`
-        : `Subcommand "${spec.name}" is in COMMAND_SPECS but NOT dispatched by bin/hm.js`,
+        ? `Subcommand "${spec.name}" is dispatched by src/cli/dispatch.js`
+        : `Subcommand "${spec.name}" is in COMMAND_SPECS but NOT dispatched by src/cli/dispatch.js`,
     });
   }
   for (const dispatched of meta.dispatchedCommands) {
@@ -1398,7 +1398,7 @@ export function runParityChecks(options = {}) {
         command: dispatched,
         rule: 'dispatched-command-in-specs',
         status: 'fail',
-        message: `Subcommand "${dispatched}" is dispatched by bin/hm.js but missing from COMMAND_SPECS`,
+        message: `Subcommand "${dispatched}" is dispatched by src/cli/dispatch.js but missing from COMMAND_SPECS`,
       });
     }
   }
