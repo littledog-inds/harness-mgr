@@ -981,7 +981,8 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   const releaseJobIdx = releaseYml.indexOf('\n  release:\n');
   assert.notEqual(launcherJobIdx, -1, 'release.yml must define build-windows-launchers job');
   assert.ok(launcherJobIdx < releaseJobIdx, 'build-windows-launchers must appear before release');
-  const launcherJobBlock = releaseYml.slice(launcherJobIdx, releaseJobIdx);
+  const nextJob = releaseYml.slice(launcherJobIdx + 1).search(/\r?\n {2}[a-z0-9-]+:\r?\n/);
+  const launcherJobBlock = releaseYml.slice(launcherJobIdx, launcherJobIdx + 1 + nextJob);
   assert.ok(launcherJobBlock.includes('needs: [advisory-gate]'));
   assert.ok(launcherJobBlock.includes('runs-on: windows-latest'));
   assert.ok(launcherJobBlock.includes('persist-credentials: false'));
@@ -990,7 +991,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(launcherJobBlock.includes('retention-days: 30'));
 
   // Release job depends on build-windows-launchers, verifies launcher hashes, and bundles hm.exe into both zips
-  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers]'));
+  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e]'));
   assert.ok(releaseYml.includes('uses: actions/download-artifact@v4'));
   assert.ok(releaseYml.includes('--launcher-exe-x64 "$LAUNCHER_X64"'));
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));
