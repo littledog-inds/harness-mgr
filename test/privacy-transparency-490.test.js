@@ -716,7 +716,9 @@ describe('#490: --trace-net / HM_DEBUG_NET=1 redacted live stderr tracing', () =
     );
     assert.equal(redirLines.length, 2);
     assert.match(redirLines[0], /https:\/\/api\.github\.com\/repos\/example\/tool\/releases\/latest/);
-    assert.match(redirLines[1], /https:\/\/github\.com \[redirect #1\]/);
+    const hopUrl = redirLines[1].split(' ').find((part) => part.startsWith('https:'));
+    assert.equal(new URL(String(hopUrl)).href, 'https://github.com/');
+    assert.match(redirLines[1], / \[redirect #1\]/);
   });
 
   it('activates via HM_DEBUG_NET=1 and logs BLOCKED (offline) when combined with --offline', async () => {
@@ -1460,6 +1462,10 @@ describe('#490: PRIVACY.md, README.md, SECURITY.md, and global flags wiring', ()
       return p;
     };
 
+    // Lock fixtures: create exclusively and owner-only; read presence from the parent listing.
+    const exclusive = { encoding: 'utf8', flag: 'wx', mode: 0o600 };
+    const isListed = (p) => fs.readdirSync(path.dirname(p)).includes(path.basename(p));
+
     // 1. probeTier1AuthHealth & runDoctorLiveProbes skip native auth CLI probes in offline mode
     //    and recheck offline mode between consecutive probes
     let spawned = 0;
@@ -1516,7 +1522,7 @@ describe('#490: PRIVACY.md, README.md, SECURITY.md, and global flags wiring', ()
     fs.mkdirSync(lockDir, { recursive: true });
     const lockFile = getCacheWipeLockPath(lockDir, { create: true });
     assert.ok(lockFile, 'external cache wipe lock path must resolve');
-    fs.writeFileSync(lockFile, `${process.pid}:deadbeefcafebabe\n`, 'utf8');
+    fs.writeFileSync(lockFile, `${process.pid}:deadbeefcafebabe\n`, exclusive);
     const oldTime = new Date(Date.now() - 60_000);
     fs.utimesSync(lockFile, oldTime, oldTime);
     let ranBody = false;
@@ -1531,7 +1537,7 @@ describe('#490: PRIVACY.md, README.md, SECURITY.md, and global flags wiring', ()
       );
       assert.equal(lockResult, 'busy', 'lock owned by live PID must not be reclaimed solely due to old mtime');
       assert.equal(ranBody, false);
-      assert.equal(fs.existsSync(lockFile), true, 'live owner lock file must remain untouched');
+      assert.equal(isListed(lockFile), true, 'live owner lock file must remain untouched');
     } finally {
       try {
         fs.unlinkSync(lockFile);
@@ -1543,7 +1549,7 @@ describe('#490: PRIVACY.md, README.md, SECURITY.md, and global flags wiring', ()
     assert.ok(recoverLockFile);
     const recoverGuardFile = recoverLockFile.replace(/\.lock$/, '.recover.lock');
     const deadPid = 999999999;
-    fs.writeFileSync(recoverLockFile, `${deadPid}:deadlocktok\n`, 'utf8');
+    fs.writeFileSync(recoverLockFile, `${deadPid}:deadlocktok\n`, exclusive);
     fs.utimesSync(recoverLockFile, oldTime, oldTime);
     let recovered = false;
     const recRes = withCacheWipeLock(
@@ -1556,18 +1562,18 @@ describe('#490: PRIVACY.md, README.md, SECURITY.md, and global flags wiring', ()
     );
     assert.equal(recRes, 'ok', 'dead primary lock must be reclaimed cleanly');
     assert.equal(recovered, true);
-    assert.equal(fs.existsSync(recoverLockFile), false);
-    assert.equal(fs.existsSync(recoverGuardFile), false);
+    assert.equal(isListed(recoverLockFile), false);
+    assert.equal(isListed(recoverGuardFile), false);
 
     // Existing recovery guard must remain in place rather than being renamed non-atomically
-    fs.writeFileSync(recoverLockFile, `${deadPid}:deadlocktok\n`, 'utf8');
-    fs.writeFileSync(recoverGuardFile, `${deadPid}:existingguard\n`, 'utf8');
+    fs.writeFileSync(recoverLockFile, `${deadPid}:deadlocktok\n`, exclusive);
+    fs.writeFileSync(recoverGuardFile, `${deadPid}:existingguard\n`, exclusive);
     fs.utimesSync(recoverLockFile, oldTime, oldTime);
     fs.utimesSync(recoverGuardFile, oldTime, oldTime);
     try {
       const blockedRes = withCacheWipeLock(lockDir, () => 'should-not-run', { busyValue: 'busy' });
       assert.equal(blockedRes, 'busy');
-      assert.equal(fs.existsSync(recoverGuardFile), true, 'existing recovery guard must stay intact');
+      assert.equal(isListed(recoverGuardFile), true, 'existing recovery guard must stay intact');
     } finally {
       try {
         fs.unlinkSync(recoverLockFile);

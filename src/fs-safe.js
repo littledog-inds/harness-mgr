@@ -641,6 +641,19 @@ export function getCacheWipeLockIdentity(dir) {
 }
 
 /**
+ * Read a lock or epoch record (at most 256 bytes) through one descriptor, so the type and size
+ * checks apply to the same file that is read.
+ *
+ * @param {string} filePath
+ * @returns {{ raw: string, mtimeMs: number } | null} `null` unless `filePath` is a small regular file
+ */
+function readSmallRecord(filePath) {
+  const res = readRegularFileNoFollowSafe(filePath, { maxBytes: 256 });
+  if (res.status !== 'ok' || res.truncated) return null;
+  return { raw: res.raw.trim(), mtimeMs: res.st.mtimeMs };
+}
+
+/**
  * Read the cross-process cache wipe epoch marker for `dir` from external coordination storage
  * (surviving even when `hm config purge` deletes and removes `dir`). Returns `null` when no wipe
  * or purge epoch has ever been recorded for `dir`.
@@ -673,13 +686,8 @@ export function readCacheWipeMarker(dir) {
       if (check.status === 'unsafe') return null;
       if (check.status !== 'ok' || !check.path) continue;
       const markerPath = path.join(check.path, `epoch-${key}.txt`);
-      try {
-        const st = fs.lstatSync(markerPath);
-        if (!st.isSymbolicLink() && st.isFile() && st.size <= 256) {
-          const val = fs.readFileSync(markerPath, 'utf8').trim();
-          if (val) return val;
-        }
-      } catch {}
+      const val = readSmallRecord(markerPath)?.raw;
+      if (val) return val;
     }
     return null;
   } catch {
@@ -809,12 +817,9 @@ function trySerializedStaleLockRecovery(lockPath, recoverPath) {
   if (!recoverPayload) return false;
 
   try {
-    const lst = fs.lstatSync(lockPath);
-    if (lst.isSymbolicLink() || !lst.isFile()) return false;
-    if (Date.now() - lst.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
-    if (lst.size > 256) return false;
-    const raw = fs.readFileSync(lockPath, 'utf8').trim();
-    const match = /^(\d+):/.exec(raw);
+    const record = readSmallRecord(lockPath);
+    if (!record || Date.now() - record.mtimeMs <= CACHE_WIPE_LOCK_STALE_MS) return false;
+    const match = /^(\d+):/.exec(record.raw);
     const canReclaim = !match || !isPidAlive(Number(match[1]));
     if (!canReclaim) return false;
     fs.unlinkSync(lockPath);
@@ -823,12 +828,7 @@ function trySerializedStaleLockRecovery(lockPath, recoverPath) {
     return false;
   } finally {
     try {
-      const rst = fs.lstatSync(recoverPath);
-      if (!rst.isSymbolicLink() && rst.isFile() && rst.size <= 256) {
-        if (fs.readFileSync(recoverPath, 'utf8').trim() === recoverPayload) {
-          fs.unlinkSync(recoverPath);
-        }
-      }
+      if (readSmallRecord(recoverPath)?.raw === recoverPayload) fs.unlinkSync(recoverPath);
     } catch {}
   }
 }
@@ -934,13 +934,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
   } finally {
     if (acquired) {
       try {
-        const lst = fs.lstatSync(lockPath);
-        if (!lst.isSymbolicLink() && lst.isFile() && lst.size <= 256) {
-          const current = fs.readFileSync(lockPath, 'utf8').trim();
-          if (current === lockPayload) {
-            fs.unlinkSync(lockPath);
-          }
-        }
+        if (readSmallRecord(lockPath)?.raw === lockPayload) fs.unlinkSync(lockPath);
       } catch {}
     }
   }
