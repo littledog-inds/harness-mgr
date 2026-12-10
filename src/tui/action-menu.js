@@ -1024,6 +1024,47 @@ export function createActionMenuController({ state, services, core, actions }) {
           },
         });
       }
+      if (item.duplicateParagraph) {
+        const dp = item.duplicateParagraph;
+        const names = dp.files.map((f) => path.basename(f));
+        actions.push({
+          label: 'Deduplicate paragraph (diff preview)',
+          hint: '[f] confirm',
+          run: () => confirmApplyDoctorItemFix(item),
+        });
+        if (dp.scopes.includes('global') && dp.scopes.some((s) => s !== 'global')) {
+          actions.push({
+            label: 'Deduplicate: strip the project copy, keep global',
+            hint: 'confirm',
+            run: () => confirmApplyDoctorItemFix(item, { dupStrip: 'project' }),
+          });
+        }
+        if (dp.files.length > 1 && dp.scopes.every((s) => s === 'global')) {
+          actions.push({
+            label: 'Consolidate identical global files with a symlink',
+            hint: 'confirm',
+            run: () => confirmApplyDoctorItemFix(item, { dupMode: 'symlink' }),
+          });
+        }
+        if (names.includes('CLAUDE.md') && names.includes('AGENTS.md')) {
+          actions.push({
+            label: 'Delete redundant CLAUDE.md (Claude reads AGENTS.md)',
+            hint: 'confirm',
+            run: () =>
+              confirmApplyDoctorItemFix(item, {
+                dupMode: 'delete-claude',
+                claudeVersion: state.harnesses?.find((h) => h.id === 'claude')?.installedVersion || null,
+              }),
+          });
+        }
+        if (item.path) {
+          actions.push({
+            label: 'Preview instruction file',
+            hint: '[v]',
+            run: () => previewEcosystemItem({ kind: 'rules', name: item.title, path: item.path }),
+          });
+        }
+      }
       if (item.kind === 'skill-duplicate' && item.skill) {
         actions.push({
           label: 'Convert duplicate copy to symlink/junction (preserve multi-harness)',

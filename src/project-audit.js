@@ -41,6 +41,7 @@ import {
 } from './project-manifest.js';
 import { resolveEffectiveRules } from './rules-effective.js';
 import { JSON_SCHEMA_VERSION } from './json-contracts.js';
+import { buildDuplicateParagraphFinding } from './doctor/duplicate-paragraph.js';
 
 const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
 const MCP_MOD_URL = new URL('./ecosystem/mcp.js', import.meta.url);
@@ -2080,16 +2081,14 @@ export async function runProjectDoctorAudit({
   for (const dup of budget.duplicateParagraphs.slice(0, 10)) {
     const relFiles = dup.files.map((f) => toPosixRelPath(f, absCwd));
     pushItem({
+      ...buildDuplicateParagraphFinding(dup, (f) => toPosixRelPath(f, absCwd)),
       key: `instruction-hygiene:duplicate-paragraph:${dup.hash}`,
       kind: 'instruction-hygiene',
-      severity: 'warn',
-      title: `Duplicate instruction paragraph (~${dup.estimatedTokens} tokens) across ${relFiles.length} files`,
-      subtitle: relFiles.slice(0, 2).join(' & '),
-      detail: `Duplicated paragraph (${dup.charLength} chars, ~${dup.estimatedTokens} tokens) appears in ${relFiles.join(', ')}. Deduplicate using @imports or shared AGENTS.md.`,
+      subtitle: `${dup.classification} · ${relFiles.slice(0, 2).join(' & ')}`,
       harness: null,
       path: dup.files[0] || null,
       relPath: relFiles[0] || null,
-      line: 1,
+      line: dup.occurrences[0]?.lineStart || 1,
       sizeBytes: dup.charLength,
     });
   }
@@ -3573,6 +3572,7 @@ export function formatProjectAuditJson(audit) {
         ...d,
         preview: rStr(d.preview),
         files: (d.files || []).map((f) => rStr(f)),
+        occurrences: (d.occurrences || []).map((o) => ({ ...o, path: rStr(o.path) })),
       })),
       deprecatedRules: (audit.budget.deprecatedRules || []).map((d) => ({
         ...d,

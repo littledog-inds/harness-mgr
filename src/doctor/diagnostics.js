@@ -28,6 +28,7 @@ import { checkCacheAndLocks } from './locks-cache.js';
 import { checkPathAndToolchains } from './toolchains.js';
 import { checkHmInstallHygiene } from './installs.js';
 import { checkAuthPresence } from './auth.js';
+import { buildDuplicateParagraphFinding } from './duplicate-paragraph.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 
@@ -537,12 +538,9 @@ export function runDoctorDiagnostics({
       if (existingKeys.has(k)) continue;
       existingKeys.add(k);
       items.push({
+        ...buildDuplicateParagraphFinding(dup),
         key: k,
         kind: 'instruction-hygiene',
-        severity: 'warn',
-        title: `Duplicate instruction paragraph (~${dup.estimatedTokens} tokens) across ${dup.files.length} files`,
-        subtitle: dup.crossScope ? 'global & project' : 'multi-file',
-        detail: `Duplicated paragraph (${dup.charLength} chars, ~${dup.estimatedTokens} tokens) appears in ${dup.files.join(', ')}. Deduplicate with @imports or shared AGENTS.md.`,
         harness: null,
         path: dup.files[0] || null,
         sizeBytes: dup.charLength,
