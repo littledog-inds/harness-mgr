@@ -429,10 +429,18 @@ test('#443: automatic icon mode does not scan host terminal profiles', () => {
 test('#443 E2E: a refused browser action is not reported as opened', { timeout: 60_000 }, (t) =>
   runScenario(t, 'offline', (remote) => {
     remote('action', 'tab', 'discover');
+    const refusals = () => JSON.parse(remote('state', '--json')).notice?.text || '';
     remote('key', 'o');
-    const screen = remote('screen');
-    assert.match(screen, /Could not open/);
-    assert.doesNotMatch(screen, /Opened http/);
+    const first = refusals();
+    assert.match(first, /^Could not open http/);
+    // A second item must raise its own refusal while the first warning is still up.
+    remote('key', 'down');
+    remote('key', 'down');
+    remote('key', 'down');
+    remote('key', 'o');
+    assert.match(refusals(), /^Could not open http/);
+    assert.notEqual(refusals(), first);
+    assert.doesNotMatch(remote('screen'), /Opened http/);
   })
 );
 
