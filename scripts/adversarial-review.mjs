@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +21,9 @@ export const MAX_CLAUDE_DIFF_CHARS = 256 * 1024;
 
 export const VALID_REVIEWERS = new Set(['auto', 'codex', 'claude']);
 export const VALID_FALLBACKS = new Set(['claude', 'none']);
+export const VALID_EFFORTS = new Set(['low', 'medium', 'high']);
+export const DEFAULT_MAX_ROUNDS = 3;
+export const MAX_ALLOWED_ROUNDS = 10;
 export const DEFAULT_CLAUDE_MODEL = 'claude-opus-5-5';
 
 const DISALLOWED_SHELL_NAMES_WIN = new Set(['cmd.exe', 'command.com']);
@@ -71,6 +76,14 @@ function appendBoundedTail(existing, chunk, maxChars) {
   return combined.slice(combined.length - maxChars);
 }
 
+export function resolveStagedEffort(round, maxRounds = DEFAULT_MAX_ROUNDS) {
+  const cap = Math.max(1, Math.min(MAX_ALLOWED_ROUNDS, Math.floor(Number(maxRounds) || DEFAULT_MAX_ROUNDS)));
+  const r = Math.max(1, Math.floor(Number(round) || 1));
+  if (cap === 1 || r >= cap) return 'high';
+  if (r === 1) return 'low';
+  return 'medium';
+}
+
 export function parseCliArgs(argv, env = process.env) {
   const parsed = {
     isPreCommit: false,
@@ -82,6 +95,9 @@ export function parseCliArgs(argv, env = process.env) {
     extraFocus: null,
     reviewer: null,
     fallback: 'claude',
+    effort: null,
+    maxRounds: DEFAULT_MAX_ROUNDS,
+    resetRounds: false,
   };
 
   if (argv.includes('-h') || argv.includes('--help')) {
@@ -97,6 +113,7 @@ export function parseCliArgs(argv, env = process.env) {
     ['--fallback-model', 'fallbackModel'],
     ['--focus', 'extraFocus'],
     ['--reviewer', 'reviewer'],
+    ['--effort', 'effort'],
   ]);
   const isRecognizedFlag = (tok) => {
     if (boolFlags.has(tok) || valueFlags.has(tok)) return true;
@@ -198,6 +215,39 @@ export function parseCliArgs(argv, env = process.env) {
     parsed.fallback = env.HM_REVIEW_FALLBACK;
   }
 
+  if (parsed.effort !== null) {
+    if (!VALID_EFFORTS.has(parsed.effort)) {
+      throw new Error(
+        `Error: Invalid --effort value ${JSON.stringify(parsed.effort)}. Allowed values: low, medium, high.`
+      );
+    }
+  } else if (env?.HM_REVIEW_EFFORT !== undefined && env.HM_REVIEW_EFFORT !== '') {
+    if (!VALID_EFFORTS.has(env.HM_REVIEW_EFFORT)) {
+      throw new Error(
+        `Error: Invalid HM_REVIEW_EFFORT value ${JSON.stringify(env.HM_REVIEW_EFFORT)}. Allowed values: low, medium, high.`
+      );
+    }
+    parsed.effort = env.HM_REVIEW_EFFORT;
+  }
+
+  if (env?.HM_REVIEW_MAX_ROUNDS !== undefined && env.HM_REVIEW_MAX_ROUNDS !== '') {
+    const rawRounds = String(env.HM_REVIEW_MAX_ROUNDS).trim();
+    if (!/^[1-9]\d*$/.test(rawRounds)) {
+      throw new Error(
+        `Error: Invalid HM_REVIEW_MAX_ROUNDS value ${JSON.stringify(env.HM_REVIEW_MAX_ROUNDS)}. Expected an integer between 1 and ${MAX_ALLOWED_ROUNDS}.`
+      );
+    }
+    const n = Number.parseInt(rawRounds, 10);
+    if (!Number.isSafeInteger(n) || n < 1 || n > MAX_ALLOWED_ROUNDS) {
+      throw new Error(
+        `Error: Invalid HM_REVIEW_MAX_ROUNDS value ${JSON.stringify(env.HM_REVIEW_MAX_ROUNDS)}. Expected an integer between 1 and ${MAX_ALLOWED_ROUNDS}.`
+      );
+    }
+    parsed.maxRounds = n;
+  }
+
+  parsed.resetRounds = env?.HM_REVIEW_RESET_ROUNDS === '1' || env?.HM_REVIEW_RESET_ROUNDS === 'true';
+
   return parsed;
 }
 
@@ -212,11 +262,15 @@ Usage:
   npm run review -- --commit <sha>       Review a specific commit
   npm run review -- --reviewer <mode>    Reviewer engine: auto (default), codex, or claude
   npm run review -- --model <name>       Override reviewer model
+  npm run review -- --effort <level>     Override reasoning effort: low, medium, or high
   npm run review -- --fallback-model <m> Override Claude fallback model (default: ${DEFAULT_CLAUDE_MODEL})
   npm run review -- --focus "<notes>"    Add extra review focus instructions
 
 Environment variables:
   HM_REVIEWER=<auto|codex|claude>        Default reviewer engine when --reviewer is not passed
+  HM_REVIEW_EFFORT=<low|medium|high>     Override reasoning effort (default pre-commit staging: R1 low, R2 medium, R3 high)
+  HM_REVIEW_MAX_ROUNDS=<1..10>           Max blocked pre-commit rounds per HEAD before escalating (default: ${DEFAULT_MAX_ROUNDS})
+  HM_REVIEW_RESET_ROUNDS=1               Reset pre-commit round counter for the current HEAD after maintainer sign-off
   HM_REVIEW_FALLBACK=<claude|none>       Fallback reviewer when Codex hits limits/is unavailable (default: claude)
   HM_REVIEW_CLAUDE_MODEL=<name>          Claude Code model override (default: ${DEFAULT_CLAUDE_MODEL})
   SKIP_CODEX_REVIEW=1                    Skip pre-commit review for one commit (or use \`git commit --no-verify\`)
@@ -657,6 +711,9 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
   let hasAmbiguous = false;
   let hasNativeBlock = false;
   let hasNativeComments = false;
+  let hasNativeAdvisory = false;
+  let inAdvisoryItem = false;
+  let hasAdvisoryDisqualifier = false;
   let lastBlockLine = null;
   let terminal = { verdict: null, line: null, ambiguous: false };
 
@@ -668,7 +725,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
   for (let i = 0; i <= lastNonEmptyIdx; i++) {
     const rawLine = rawLines[i];
 
-    // Never let an abbreviated diff hunk swallow a native Codex P0/P1 finding.
+    // Never let an abbreviated diff hunk swallow a native Codex P0/P1 bullet
+    // (supports `- [P1] ...`, `- [P1]: ...`, and `- [P1](file#L1) ...`; ignores `+[P1]` diff lines).
     if (reviewer === 'codex' && /^-\s*\[P[01]\]/.test(rawLine)) {
       hasNativeBlock = true;
     }
@@ -717,10 +775,18 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     }
     if (isFenceDelimiter) {
       inBlockquote = false;
+      if (reviewer === 'codex') {
+        inAdvisoryItem = false;
+        hasAdvisoryDisqualifier = true;
+      }
       continue;
     }
 
     if (updateHunkHeader(rawLine, hunkState)) {
+      if (reviewer === 'codex') {
+        inAdvisoryItem = false;
+        hasAdvisoryDisqualifier = true;
+      }
       continue;
     }
 
@@ -740,11 +806,45 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     }
 
     if (reviewer === 'codex') {
-      if (!fence && allowPass && rawLine.startsWith('Full review comments:')) {
+      if (!fence && !inBlockquote && allowPass && rawLine.startsWith('Full review comments:')) {
         hasNativeComments = true;
       }
-      if (/^-\s*\[P[01]\]/.test(rawLine)) {
-        hasNativeBlock = true;
+      if (fence || inBlockquote) {
+        inAdvisoryItem = false;
+        hasAdvisoryDisqualifier = true;
+      } else {
+        const plainLine = rawLine.replace(/[*`_]/g, '');
+        if (
+          /^\s*(?:[-*+]|\d+[.)]|#{1,6})\s+\[P[01]\]/.test(rawLine) ||
+          /^\s*(?:[-*+]|\d+[.)]|#{1,6})\s+\[P[01]\]/.test(plainLine) ||
+          /^\s*\[P[01]\]/.test(plainLine)
+        ) {
+          hasNativeBlock = true;
+        }
+        const hasBlockingSeverityText =
+          /\b(?:CRITICAL|HIGH)\b/.test(plainLine) ||
+          /(?:^|[\s[-])(?:severity\s*:\s*\[?\s*)?(?:critical|high)\s*[:—–-]/i.test(plainLine) ||
+          /\b(?:critical|high)\s+severity\b/i.test(plainLine) ||
+          /\[P[01]\]/i.test(plainLine);
+
+        // Strict whitelist: verdict-less advisory pass requires every non-empty top-level line
+        // in the final section to parse as a `- [P2]`/`- [P3]` entry or its indented continuation.
+        if (allowPass && /^-\s*\[P[23]\](?:\s|:|\()/.test(rawLine)) {
+          hasNativeAdvisory = true;
+          inAdvisoryItem = true;
+          if (hasBlockingSeverityText) {
+            hasAdvisoryDisqualifier = true;
+          }
+        } else if (inAdvisoryItem && /^[ \t]+\S/.test(rawLine)) {
+          if (hasBlockingSeverityText) {
+            hasAdvisoryDisqualifier = true;
+          }
+        } else if (allowPass && rawLine.trim() === 'Full review comments:') {
+          inAdvisoryItem = false;
+        } else {
+          inAdvisoryItem = false;
+          hasAdvisoryDisqualifier = true;
+        }
       }
     }
 
@@ -765,6 +865,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
 
   if (fence) {
     hasNativeComments = false;
+    hasNativeAdvisory = false;
   }
 
   return {
@@ -773,6 +874,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     hasAmbiguous,
     hasNativeBlock,
     hasNativeComments,
+    hasNativeAdvisory,
+    hasAdvisoryDisqualifier,
     lastBlockLine,
     terminal,
   };
@@ -789,6 +892,7 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   let hasBlockDirective = false;
   let hasAmbiguous = false;
   let hasNativeBlock = false;
+  let hasAdvisoryDisqualifier = false;
   let lastBlockLine = null;
 
   for (const section of priorSections) {
@@ -799,6 +903,7 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
     }
     if (prior.hasAmbiguous) hasAmbiguous = true;
     if (prior.hasNativeBlock) hasNativeBlock = true;
+    if (prior.hasAdvisoryDisqualifier) hasAdvisoryDisqualifier = true;
   }
 
   // If `exec` tool output was mixed into stdout, a bare `codex` line from command output cannot
@@ -810,11 +915,13 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   }
   if (tail.hasAmbiguous) hasAmbiguous = true;
   if (tail.hasNativeBlock) hasNativeBlock = true;
+  if (tail.hasAdvisoryDisqualifier) hasAdvisoryDisqualifier = true;
 
   const isAmbiguous = hasAmbiguous || (hasBlockDirective && tail.hasPassDirective);
   const isBlock = hasBlockDirective || isAmbiguous || hasNativeBlock;
   const isPass = !isBlock && !sawExec && tail.terminal.verdict === 'PASS';
   const verdictLine = isAmbiguous ? null : isBlock ? lastBlockLine : isPass ? tail.terminal.line : null;
+  const hasNativeAdvisoryOnly = !isBlock && !sawExec && tail.hasNativeAdvisory && !hasAdvisoryDisqualifier;
 
   return {
     finalSection,
@@ -825,6 +932,7 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
     isAmbiguous,
     hasNativeBlock,
     hasNativeComments: tail.hasNativeComments,
+    hasNativeAdvisoryOnly,
   };
 }
 
@@ -923,13 +1031,13 @@ export function detectCodexFallbackReason(result, { isPreCommit = false } = {}) 
   const diagnosticStdout = extractCodexDiagnosticText(assessment.finalSection);
 
   if (result.code === 0) {
-    // Completed review with PASS verdict or native comments -> never fall back.
+    // Completed review with PASS verdict or full native comments section -> never fall back.
     if (assessment.isPass || assessment.hasNativeComments) {
       return null;
     }
 
     if (isPreCommit) {
-      // Missing terminal verdict in pre-commit mode: fall back only if diagnostics indicate quota/rate-limit error.
+      // Check quota/rate-limit diagnostics BEFORE accepting a partial verdict-less advisory review.
       return matchCodexQuotaPattern(diagnosticStderr) || matchCodexQuotaPattern(diagnosticStdout);
     }
 
@@ -949,18 +1057,26 @@ export function isCodexQuotaOrUnavailable(result, options = {}) {
   return detectCodexFallbackReason(result, options) !== null;
 }
 
-export function buildCodexArgs({ model = null } = {}) {
+export function buildCodexArgs({ model = null, effort = null } = {}) {
   // Note: `codex review` does not allow combining --uncommitted/--base/--commit with a custom [PROMPT].
   // Pass `-` so Codex reads our full adversarial prompt (including exact git scope) cleanly from stdin.
   const args = ['review'];
   if (model) {
     args.push('-c', `model=${JSON.stringify(model)}`);
   }
+  if (effort && VALID_EFFORTS.has(effort)) {
+    args.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
+  }
   args.push('-');
   return args;
 }
 
-export function buildClaudeArgs({ model = null, fallbackModel = DEFAULT_CLAUDE_MODEL, isFallback = false } = {}) {
+export function buildClaudeArgs({
+  model = null,
+  fallbackModel = DEFAULT_CLAUDE_MODEL,
+  isFallback = false,
+  effort = null,
+} = {}) {
   const effectiveModel = isFallback
     ? fallbackModel || DEFAULT_CLAUDE_MODEL
     : model || fallbackModel || DEFAULT_CLAUDE_MODEL;
@@ -971,7 +1087,7 @@ export function buildClaudeArgs({ model = null, fallbackModel = DEFAULT_CLAUDE_M
   // - `--safe-mode`, `--strict-mcp-config`, `--disable-slash-commands` disable repo customizations.
   // - `--tools Read,Grep,Glob --allowedTools Read,Grep,Glob` removes Bash completely (scoped git
   //   diff is supplied on stdin by verified gitBin).
-  return [
+  const args = [
     '-p',
     '--model',
     effectiveModel,
@@ -987,6 +1103,10 @@ export function buildClaudeArgs({ model = null, fallbackModel = DEFAULT_CLAUDE_M
     '--allowedTools',
     'Read,Grep,Glob',
   ];
+  if (effort && VALID_EFFORTS.has(effort)) {
+    args.push('--effort', effort);
+  }
+  return args;
 }
 
 export function buildReviewPrompt({
@@ -1029,6 +1149,25 @@ export function buildReviewPrompt({
     .join('\n');
 }
 
+const REVIEWER_STRIPPED_ENV_KEYS = new Set(['HM_REVIEW_GIT_DIR', 'HM_REVIEW_HEAD_OID']);
+
+export function buildReviewerChildEnv(baseEnv = process.env, extraEnv = {}) {
+  const childEnv = {};
+  if (baseEnv && typeof baseEnv === 'object') {
+    for (const [key, value] of Object.entries(baseEnv)) {
+      if (REVIEWER_STRIPPED_ENV_KEYS.has(key.toUpperCase())) continue;
+      childEnv[key] = value;
+    }
+  }
+  if (extraEnv && typeof extraEnv === 'object') {
+    for (const [key, value] of Object.entries(extraEnv)) {
+      if (REVIEWER_STRIPPED_ENV_KEYS.has(key.toUpperCase())) continue;
+      childEnv[key] = value;
+    }
+  }
+  return childEnv;
+}
+
 function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
   return new Promise((resolve) => {
     let settled = false;
@@ -1043,7 +1182,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         windowsHide: false,
-        env,
+        env: buildReviewerChildEnv(env),
       });
     } catch (err) {
       resolve({
@@ -1299,6 +1438,17 @@ function resolveVerifiedCommitOid(gitBin, flagName, ref) {
   return oid;
 }
 
+function getBlockingAssessment(result, reviewer = 'codex') {
+  if (!result || typeof result !== 'object') return null;
+  const stdoutAssessment = extractPreCommitAssessment(result.stdout, reviewer);
+  if (stdoutAssessment.isBlock) return stdoutAssessment;
+  if (result.signal && typeof result.stderr === 'string' && result.stderr.length > 0) {
+    const stderrAssessment = extractPreCommitAssessment(result.stderr, reviewer);
+    if (stderrAssessment.isBlock) return stderrAssessment;
+  }
+  return null;
+}
+
 function logBlockedAssessment(assessment) {
   if (assessment.isAmbiguous) {
     console.error('\n[codex-review] BLOCKED: Reviewer emitted conflicting or ambiguous verdicts.');
@@ -1365,16 +1515,7 @@ export function finalizeReviewResult(
   }
 
   if (result.signal) {
-    const stdoutAssessment = extractPreCommitAssessment(result.stdout, reviewer);
-    const stderrAssessment =
-      typeof result.stderr === 'string' && result.stderr.length > 0
-        ? extractPreCommitAssessment(result.stderr, reviewer)
-        : null;
-    const blocked = stdoutAssessment.isBlock
-      ? stdoutAssessment
-      : stderrAssessment?.isBlock
-        ? stderrAssessment
-        : null;
+    const blocked = getBlockingAssessment(result, reviewer);
     if (isPreCommit && blocked) {
       logBlockedAssessment(blocked);
       return 1;
@@ -1437,7 +1578,10 @@ export function finalizeReviewResult(
       return 1;
     }
 
-    if (!assessment.hasVerdict && !assessment.hasNativeComments) {
+    const advisoryAccepted =
+      assessment.hasNativeAdvisoryOnly &&
+      !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null);
+    if (!assessment.hasVerdict && !assessment.hasNativeComments && !advisoryAccepted) {
       if (failOpen) {
         console.warn('\n[codex-review] Missing final review verdict; allowing commit (CODEX_REVIEW_FAIL_OPEN=1).');
         return 0;
@@ -1451,6 +1595,316 @@ export function finalizeReviewResult(
   }
 
   return 0;
+}
+
+export function didReviewPass(result, reviewer = 'codex') {
+  if (!result || typeof result !== 'object') return false;
+  if (result.notFound || result.spawnError || result.preflightError || result.signal) return false;
+  if (result.code !== 0 || result.stdoutTruncated) return false;
+  const assessment = extractPreCommitAssessment(result.stdout, reviewer);
+  if (assessment.isBlock) return false;
+  if (assessment.isPass || assessment.hasNativeComments) return true;
+  return (
+    assessment.hasNativeAdvisoryOnly &&
+    !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null)
+  );
+}
+
+const ROUND_STATE_DIRNAME = 'hm-review-rounds';
+const REPO_KEY_DIR_RE = /^[0-9a-f]{16}$/;
+const HEAD_OID_DIR_RE = /^(?:UNBORN|[0-9a-f]{40,64})$/i;
+const BLOCK_RECORD_FILE_RE = /^block-\d+-\d+-\d+-[0-9a-f]{8}\.json$/;
+const ROUND_STATE_SCHEMA = 'hm-review-round-v1';
+let roundRecordSeq = 0;
+
+function isValidRoundDirPath(roundDir) {
+  if (typeof roundDir !== 'string' || roundDir.length === 0 || CTRL_CHAR_RE.test(roundDir)) return false;
+  const repoDir = path.dirname(roundDir);
+  const roundsRoot = path.dirname(repoDir);
+  return (
+    path.basename(roundsRoot) === ROUND_STATE_DIRNAME &&
+    REPO_KEY_DIR_RE.test(path.basename(repoDir)) &&
+    HEAD_OID_DIR_RE.test(path.basename(roundDir))
+  );
+}
+
+function readRegularFileBounded(filePath, maxBytes) {
+  let lst;
+  try {
+    lst = fs.lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 'missing', raw: '' };
+    return { status: 'unsafe', raw: '' };
+  }
+  if (!lst.isFile() || lst.isSymbolicLink() || lst.size > maxBytes) {
+    return { status: 'unsafe', raw: '' };
+  }
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0);
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, openFlags);
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile() || fst.size > maxBytes) {
+      return { status: 'unsafe', raw: '' };
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let offset = 0;
+    while (offset <= maxBytes) {
+      const n = fs.readSync(fd, buf, offset, buf.length - offset, null);
+      if (n <= 0) break;
+      offset += n;
+    }
+    if (offset > maxBytes) {
+      return { status: 'unsafe', raw: '' };
+    }
+    return { status: 'ok', raw: buf.subarray(0, offset).toString('utf8') };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 'missing', raw: '' };
+    return { status: 'unsafe', raw: '' };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function isSafeGitDirPath(p) {
+  return typeof p === 'string' && p.length > 0 && path.isAbsolute(p) && !CTRL_CHAR_RE.test(p);
+}
+
+function ensureOwnedPrivateDir(dirPath) {
+  try {
+    fs.mkdirSync(dirPath, { mode: 0o700 });
+  } catch (err) {
+    if (err?.code !== 'EEXIST') return false;
+  }
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveUserCacheBaseDir(env = process.env) {
+  const xdg = typeof env?.XDG_CACHE_HOME === 'string' ? env.XDG_CACHE_HOME.trim() : '';
+  const localAppData = typeof env?.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+  if (process.platform === 'win32') {
+    if (isSafeGitDirPath(localAppData)) return localAppData;
+    if (isSafeGitDirPath(xdg)) return xdg;
+    const home = os.homedir();
+    return isSafeGitDirPath(home) ? path.join(home, 'AppData', 'Local') : null;
+  }
+  if (isSafeGitDirPath(xdg)) return xdg;
+  const home = os.homedir();
+  return isSafeGitDirPath(home) ? path.join(home, '.cache') : null;
+}
+
+function ensureSafeRepoRoundsRoot(gitDir, env = process.env) {
+  let realGitDir;
+  try {
+    const gitSt = fs.lstatSync(gitDir);
+    if (!gitSt.isDirectory() || gitSt.isSymbolicLink()) return null;
+    realGitDir = realPathSafe(gitDir);
+  } catch {
+    return null;
+  }
+  const cacheBase = resolveUserCacheBaseDir(env);
+  if (!cacheBase) return null;
+  // Store review round records in a per-user cache directory keyed by repository realpath + HEAD
+  // so group-shared POSIX repositories never suffer 0700 cross-user EACCES lockouts.
+  if (!ensureOwnedPrivateDir(cacheBase)) return null;
+  const appDir = path.join(cacheBase, 'harness-mgr');
+  if (!ensureOwnedPrivateDir(appDir)) return null;
+  const roundsRoot = path.join(appDir, ROUND_STATE_DIRNAME);
+  if (!ensureOwnedPrivateDir(roundsRoot)) return null;
+  const repoKey = crypto.createHash('sha256').update(realGitDir).digest('hex').slice(0, 16);
+  const repoRoundsDir = path.join(roundsRoot, repoKey);
+  if (!ensureOwnedPrivateDir(repoRoundsDir)) return null;
+  return repoRoundsDir;
+}
+
+export function resolveReviewRoundDir(gitBin, env = process.env, headOid = 'UNBORN') {
+  const safeOid = headOid === 'UNBORN' || GIT_OID_RE.test(String(headOid || '')) ? String(headOid) : 'UNBORN';
+  const fromEnv = typeof env?.HM_REVIEW_GIT_DIR === 'string' ? env.HM_REVIEW_GIT_DIR.trim() : '';
+  let gitDir = null;
+  if (isSafeGitDirPath(fromEnv)) {
+    gitDir = fromEnv;
+  } else {
+    const res = spawnSync(gitBin, ['rev-parse', '--git-dir'], {
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    });
+    const raw = !res.error && res.status === 0 ? (res.stdout || '').trim() : '';
+    if (!raw || CTRL_CHAR_RE.test(raw)) return null;
+    gitDir = path.resolve(raw);
+  }
+  const repoRoundsDir = ensureSafeRepoRoundsRoot(gitDir, env);
+  if (!repoRoundsDir) return null;
+  return path.join(repoRoundsDir, safeOid);
+}
+
+export function resolveCurrentHeadOid(gitBin, env = process.env) {
+  const fromEnv = typeof env?.HM_REVIEW_HEAD_OID === 'string' ? env.HM_REVIEW_HEAD_OID.trim() : '';
+  if (fromEnv === 'UNBORN' || GIT_OID_RE.test(fromEnv)) {
+    return fromEnv;
+  }
+  const res = spawnSync(gitBin, ['rev-parse', '--verify', 'HEAD'], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+  });
+  const oid = !res.error && res.status === 0 ? (res.stdout || '').trim() : '';
+  return GIT_OID_RE.test(oid) ? oid : 'UNBORN';
+}
+
+function isManagedBlockRecordFile(filePath, headOid) {
+  if (!BLOCK_RECORD_FILE_RE.test(path.basename(filePath))) return { status: 'invalid' };
+  const readRes = readRegularFileBounded(filePath, 4096);
+  if (readRes.status === 'missing') return { status: 'missing' };
+  if (readRes.status !== 'ok') return { status: 'invalid' };
+  try {
+    const parsed = JSON.parse(readRes.raw);
+    const valid = Boolean(
+      parsed &&
+      typeof parsed === 'object' &&
+      parsed.schema === ROUND_STATE_SCHEMA &&
+      parsed.headOid === headOid
+    );
+    return { status: valid ? 'valid' : 'invalid' };
+  } catch {
+    return { status: 'invalid' };
+  }
+}
+
+export function readReviewRoundState(roundDir, headOid) {
+  if (!isValidRoundDirPath(roundDir)) {
+    return { headOid, roundsBlocked: 0, invalidFile: true };
+  }
+  let dirSt;
+  try {
+    dirSt = fs.lstatSync(roundDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { headOid, roundsBlocked: 0, invalidFile: false };
+    return { headOid, roundsBlocked: 0, invalidFile: true };
+  }
+  if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) {
+    return { headOid, roundsBlocked: 0, invalidFile: true };
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(roundDir);
+  } catch {
+    return { headOid, roundsBlocked: 0, invalidFile: true };
+  }
+  let count = 0;
+  for (const name of entries) {
+    const res = isManagedBlockRecordFile(path.join(roundDir, name), headOid);
+    if (res.status === 'missing') continue;
+    if (res.status !== 'valid') {
+      return { headOid, roundsBlocked: 0, invalidFile: true };
+    }
+    count += 1;
+  }
+  return { headOid, roundsBlocked: Math.min(count, MAX_ALLOWED_ROUNDS), invalidFile: false };
+}
+
+export function recordBlockedReviewRound(roundDir, { headOid, effort = null }) {
+  if (!isValidRoundDirPath(roundDir)) return false;
+  const parentDir = path.dirname(roundDir);
+  let tmpPath = null;
+  let createdTmp = false;
+  try {
+    const parentSt = fs.lstatSync(parentDir);
+    if (!parentSt.isDirectory() || parentSt.isSymbolicLink()) return false;
+    try {
+      fs.mkdirSync(roundDir, { mode: 0o700 });
+    } catch (err) {
+      if (err?.code !== 'EEXIST') return false;
+    }
+    const dirSt = fs.lstatSync(roundDir);
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return false;
+
+    roundRecordSeq += 1;
+    const rand = crypto.randomBytes(4).toString('hex');
+    const recordName = `block-${Date.now()}-${process.pid}-${roundRecordSeq}-${rand}.json`;
+    // Stage temp file in parent directory so readers of `roundDir` never see partial or `.tmp` files.
+    tmpPath = path.join(parentDir, `.tmp-${recordName}`);
+    const payload = JSON.stringify({
+      schema: ROUND_STATE_SCHEMA,
+      headOid,
+      effort: effort ?? null,
+      recordedAt: new Date().toISOString(),
+    });
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    createdTmp = true;
+    fs.renameSync(tmpPath, path.join(roundDir, recordName));
+    createdTmp = false;
+    return true;
+  } catch {
+    if (createdTmp && tmpPath) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    return false;
+  }
+}
+
+export function clearReviewRoundState(roundDir, headOid) {
+  if (!isValidRoundDirPath(roundDir)) return;
+  let dirSt;
+  try {
+    dirSt = fs.lstatSync(roundDir);
+  } catch {
+    return;
+  }
+  if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(roundDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const fullPath = path.join(roundDir, name);
+    if (isManagedBlockRecordFile(fullPath, headOid).status === 'valid') {
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // Ignore missing/unremovable record
+      }
+    }
+  }
+  try {
+    fs.rmdirSync(roundDir);
+  } catch {
+    // Ignore non-empty or already removed directory
+  }
+}
+
+export function shouldCountBlockedRound(result, reviewer = 'codex') {
+  if (!result || typeof result !== 'object') return false;
+  // Infrastructure / CLI failures before reviewer output do not consume a review round.
+  if (result.notFound || result.spawnError || result.preflightError) return false;
+  // Explicit blocking findings count even if the reviewer exited non-zero or terminated by signal.
+  if (getBlockingAssessment(result, reviewer)) return true;
+  if (result.signal || result.code !== 0) return false;
+  if (reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null) {
+    return false;
+  }
+  const assessment = extractPreCommitAssessment(result.stdout, reviewer);
+  return !assessment.hasVerdict && !assessment.hasNativeComments && !assessment.hasNativeAdvisoryOnly;
 }
 
 async function main() {
@@ -1472,6 +1926,9 @@ async function main() {
     showHelp,
     reviewer,
     fallback,
+    effort: explicitEffort,
+    maxRounds,
+    resetRounds,
   } = config;
 
   if (showHelp) {
@@ -1514,6 +1971,11 @@ async function main() {
 
   let scopeInstruction = '';
   let scopeMeta = { kind: 'head' };
+  let roundDir = null;
+  let currentHeadOid = 'UNBORN';
+  let currentRound = 1;
+  let effectiveEffort = explicitEffort;
+
   if (isPreCommit) {
     const staged = spawnSync(gitBin, ['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only'], {
       encoding: 'utf8',
@@ -1530,7 +1992,42 @@ async function main() {
     if (files.length === 0) {
       process.exit(0);
     }
-    console.log(`[codex-review] Running adversarial pre-commit review on ${files.length} staged file(s)…`);
+
+    currentHeadOid = resolveCurrentHeadOid(gitBin, process.env);
+    roundDir = resolveReviewRoundDir(gitBin, process.env, currentHeadOid);
+    if (!roundDir) {
+      console.error(
+        '[codex-review] BLOCKED: Could not resolve review round state directory. Fix git metadata or bypass once with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.'
+      );
+      process.exit(1);
+    }
+    let roundState = readReviewRoundState(roundDir, currentHeadOid);
+    if (roundState.invalidFile) {
+      console.error(
+        `[codex-review] BLOCKED: Refusing to use unrecognized or unsafe review round state at ${roundDir}.`
+      );
+      process.exit(1);
+    }
+    if (resetRounds) {
+      clearReviewRoundState(roundDir, currentHeadOid);
+      roundState = readReviewRoundState(roundDir, currentHeadOid);
+    }
+    if (roundState.roundsBlocked >= maxRounds) {
+      const shortOid = currentHeadOid === 'UNBORN' ? 'UNBORN' : currentHeadOid.slice(0, 7);
+      console.error(
+        `\n[codex-review] ROUND LIMIT REACHED (${roundState.roundsBlocked}/${maxRounds}) on HEAD ${shortOid}.`
+      );
+      console.error(
+        `[codex-review] Refusing to start round ${roundState.roundsBlocked + 1} automatically. Stop and report the open findings to the maintainer, or reset after sign-off with \`HM_REVIEW_RESET_ROUNDS=1\`.`
+      );
+      process.exit(1);
+    }
+    currentRound = roundState.roundsBlocked + 1;
+    effectiveEffort = explicitEffort || resolveStagedEffort(currentRound, maxRounds);
+
+    console.log(
+      `[codex-review] Round ${currentRound}/${maxRounds} (effort: ${effectiveEffort}) — running adversarial pre-commit review on ${files.length} staged file(s)…`
+    );
     scopeInstruction = `Review ONLY the staged changes (\`git diff --cached --no-ext-diff --no-textconv\`) for these files: ${files.join(', ')}.`;
     scopeMeta = { kind: 'pre-commit', files };
   } else if (baseBranch) {
@@ -1558,6 +2055,41 @@ async function main() {
   }
 
   const prompt = buildReviewPrompt({ scopeInstruction, extraFocus, isPreCommit });
+
+  const finalizeAndExit = (result, opts) => {
+    const exitCode = finalizeReviewResult(result, opts);
+    if (isPreCommit && roundDir) {
+      const reviewerName = opts?.reviewer || 'codex';
+      if (exitCode === 0) {
+        // Clear blocked-round history only when the reviewer actually passed (not on CODEX_REVIEW_FAIL_OPEN=1).
+        if (didReviewPass(result, reviewerName)) {
+          clearReviewRoundState(roundDir, currentHeadOid);
+        }
+      } else if (shouldCountBlockedRound(result, reviewerName)) {
+        const persisted = recordBlockedReviewRound(roundDir, {
+          headOid: currentHeadOid,
+          effort: effectiveEffort,
+        });
+        if (!persisted) {
+          console.error(
+            `[codex-review] Warning: Could not persist review round record to ${roundDir}; round cap tracking may be incomplete.`
+          );
+        } else {
+          const updated = readReviewRoundState(roundDir, currentHeadOid);
+          if (updated.roundsBlocked >= maxRounds) {
+            const shortOid = currentHeadOid === 'UNBORN' ? 'UNBORN' : currentHeadOid.slice(0, 7);
+            console.error(
+              `\n[codex-review] ROUND LIMIT REACHED (${updated.roundsBlocked}/${maxRounds}) on HEAD ${shortOid}.`
+            );
+            console.error(
+              '[codex-review] Autonomous agents must stop retrying and report the open findings above to the maintainer (or reset after sign-off with `HM_REVIEW_RESET_ROUNDS=1`).'
+            );
+          }
+        }
+      }
+    }
+    process.exit(exitCode);
+  };
 
   const runClaude = async ({ isFallback }) => {
     const claudeBin = resolveSafeCliBin('claude', { excludedDirs });
@@ -1600,17 +2132,22 @@ async function main() {
       inlineDiff: diffPayload.diff,
     });
 
-    const claudeArgs = buildClaudeArgs({ model: safeModel, fallbackModel, isFallback });
+    const claudeArgs = buildClaudeArgs({
+      model: safeModel,
+      fallbackModel,
+      isFallback,
+      effort: effectiveEffort,
+    });
     if (!isPreCommit) {
       console.log(`Running: claude ${claudeArgs.join(' ')}\n`);
     }
-    const claudeEnv = { ...process.env, CLAUDE_CODE_SAFE_MODE: '1' };
+    const claudeEnv = buildReviewerChildEnv(process.env, { CLAUDE_CODE_SAFE_MODE: '1' });
     return runReviewerProcess(claudeBin, claudeArgs, claudePrompt, { env: claudeEnv });
   };
 
   if (reviewer === 'claude') {
     const claudeResult = await runClaude({ isFallback: false });
-    process.exit(finalizeReviewResult(claudeResult, { reviewer: 'claude', isPreCommit, isFallback: false }));
+    finalizeAndExit(claudeResult, { reviewer: 'claude', isPreCommit, isFallback: false });
   }
 
   const codexBin = resolveSafeCliBin('codex', { excludedDirs });
@@ -1625,7 +2162,7 @@ async function main() {
       stderr: '',
     };
   } else {
-    const codexArgs = buildCodexArgs({ model: safeModel });
+    const codexArgs = buildCodexArgs({ model: safeModel, effort: effectiveEffort });
     if (!isPreCommit) {
       console.log(`Running: codex ${codexArgs.join(' ')}\n`);
     }
@@ -1640,18 +2177,16 @@ async function main() {
         `[codex-review] Codex CLI unavailable or hit usage/rate limit (${fallbackReason}); falling back to Claude Code CLI...`
       );
       const claudeResult = await runClaude({ isFallback: true });
-      process.exit(
-        finalizeReviewResult(claudeResult, {
-          reviewer: 'claude',
-          isPreCommit,
-          isFallback: true,
-          fallbackReason,
-        })
-      );
+      finalizeAndExit(claudeResult, {
+        reviewer: 'claude',
+        isPreCommit,
+        isFallback: true,
+        fallbackReason,
+      });
     }
   }
 
-  process.exit(finalizeReviewResult(codexResult, { reviewer: 'codex', isPreCommit }));
+  finalizeAndExit(codexResult, { reviewer: 'codex', isPreCommit });
 }
 
 function isDirectCliRun() {

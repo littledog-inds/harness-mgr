@@ -407,10 +407,12 @@ fi
 # Capture exact staged tree SHA and object format up front so we verify bit-for-bit equality before & after all checks
 OBJ_FMT="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse --show-object-format 2>/dev/null || echo sha1)"
 BEFORE_TREE="$("$GIT_BIN" -C "$REPO_ROOT" write-tree)"
+HEAD_COMMIT_OID="UNBORN"
 HEAD_TREE=""
-if "$GIT_BIN" -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
-  HEAD_TREE="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse HEAD^{tree})"
+if HEAD_COMMIT_OID="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse --verify HEAD 2>/dev/null)"; then
+  HEAD_TREE="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse "${HEAD_COMMIT_OID}^{tree}")"
 else
+  HEAD_COMMIT_OID="UNBORN"
   HEAD_TREE="$("$GIT_BIN" -C "$REPO_ROOT" hash-object -t tree /dev/null)"
 fi
 
@@ -1164,9 +1166,9 @@ else
       gitleaks dir --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" "$BASE_TREE_DIR"
   )
 
-  # Extract trusted review driver from HEAD (fail closed if unavailable so unstaged edits cannot alter the gate)
+  # Extract trusted review driver from the exact HEAD commit selected for the snapshot
   DRIVER_TMP="$TMP_DIR/adversarial-review.mjs"
-  if ! "$GIT_BIN" -C "$REPO_ROOT" show HEAD:scripts/adversarial-review.mjs > "$DRIVER_TMP" 2>/dev/null; then
+  if [ "$HEAD_COMMIT_OID" = "UNBORN" ] || ! "$GIT_BIN" -C "$REPO_ROOT" show "${HEAD_COMMIT_OID}:scripts/adversarial-review.mjs" > "$DRIVER_TMP" 2>/dev/null; then
     echo "[codex-review] ERROR: Could not load trusted HEAD:scripts/adversarial-review.mjs; blocking commit." >&2
     exit 1
   fi
@@ -1184,12 +1186,34 @@ else
       gitleaks stdin --redact --no-banner --ignore-gitleaks-allow --config "$CFG_TMP" --gitleaks-ignore-path "$IGN_TMP" < "$DIFF_TMP"
   )
 
+  # Only pass live Git metadata to a trusted driver known to strip it before spawning reviewers.
+  REAL_GIT_DIR=""
+  if grep -q 'buildReviewerChildEnv' "$DRIVER_TMP" 2>/dev/null; then
+    REAL_GIT_DIR="$("$GIT_BIN" -C "$REPO_ROOT" rev-parse --git-dir 2>/dev/null || echo "")"
+    if [ -n "$REAL_GIT_DIR" ]; then
+      case "$REAL_GIT_DIR" in
+        /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+        *) REAL_GIT_DIR="$REPO_ROOT/$REAL_GIT_DIR" ;;
+      esac
+    fi
+  fi
+
   (
     cd "$REVIEW_REPO"
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
-      -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
-      GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
-      node "$DRIVER_TMP" --pre-commit
+    if [ -n "$REAL_GIT_DIR" ]; then
+      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+        HM_REVIEW_GIT_DIR="$REAL_GIT_DIR" \
+        HM_REVIEW_HEAD_OID="$HEAD_COMMIT_OID" \
+        node "$DRIVER_TMP" --pre-commit
+    else
+      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        -u GIT_EXTERNAL_DIFF -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        -u HM_REVIEW_GIT_DIR -u HM_REVIEW_HEAD_OID \
+        GIT_CONFIG_GLOBAL="$EMPTY_GITCONFIG" GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 PATH="$SAFE_TOOL_PATH" \
+        node "$DRIVER_TMP" --pre-commit
+    fi
   )
 fi
 
