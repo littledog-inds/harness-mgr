@@ -27,7 +27,8 @@ const SUBPROCESS_TIMEOUT_MS = 20_000;
 // Per-step PTY wait (#475). Every wait returns as soon as its condition holds, so only a stuck TUI pays it:
 // a loaded CI runner can keep the event loop busy for seconds while startup scans run.
 const PTY_STEP_TIMEOUT_S = 30;
-const PTY_SESSION_TIMEOUT_MS = 180_000;
+// Cover all 7 interactive step waits (startup, resize, P, Esc, N, Esc, q-exit) plus child cleanup.
+const PTY_SESSION_TIMEOUT_MS = (7 * PTY_STEP_TIMEOUT_S + 30) * 1000;
 
 function buildMinimalPath() {
   const dirs = [path.dirname(process.execPath)];
@@ -485,13 +486,45 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    return ("Installed" in plain) or ("Harness Manager" in plain)',
     'def in_raw_mode():',
     '    return not (termios.tcgetattr(slave_fd)[3] & (termios.ICANON | termios.ECHO))',
-    'def saw_since(start, text):',
-    '    return text in strip_ansi(bytes(buf[start:]))',
-    'def press_escape():',
-    '    start = len(buf)',
+    'row_pat = re.compile(rb"\\x1b\\[(\\d+);1H")',
+    'screen = {}',
+    'parsed_pos = 0',
+    'def sync_screen():',
+    '    global parsed_pos',
+    '    while True:',
+    '        s = buf.find(b"\\x1b[?2026h", parsed_pos)',
+    '        if s == -1:',
+    '            break',
+    '        e = buf.find(b"\\x1b[?2026l", s + 8)',
+    '        if e == -1:',
+    '            break',
+    '        frame = bytes(buf[s + 8:e])',
+    '        parsed_pos = e + 8',
+    '        if frame.startswith(b"\\x1b[H\\x1b[2J"):',
+    '            screen.clear()',
+    '            for idx, line in enumerate(strip_ansi(frame[7:]).splitlines(), 1):',
+    '                screen[idx] = line',
+    '        else:',
+    '            matches = list(row_pat.finditer(frame))',
+    '            for i, m in enumerate(matches):',
+    '                row_num = int(m.group(1))',
+    '                seg_end = matches[i + 1].start() if i + 1 < len(matches) else len(frame)',
+    '                screen[row_num] = strip_ansi(frame[m.end():seg_end])',
+    'def screen_has(text):',
+    '    sync_screen()',
+    '    return any(text in line for line in screen.values())',
+    'def is_main_screen_restored(modal_title):',
+    '    sync_screen()',
+    '    if screen_has(modal_title) or screen_has("Preferences") or screen_has("Activity & Notices"):',
+    '        return False',
+    '    footer = screen.get(resized_rows, "")',
+    '    if ("tabs" in footer) and ("details" in footer) and ("actions" in footer):',
+    '        return True',
+    '    return ("dismiss" in footer) and (not screen_has("Close")) and (not screen_has("close"))',
+    'def press_escape(modal_title):',
     '    os.write(master_fd, b"\\x1b")',
-    '    drain(5.0, lambda: saw_since(start, "Installed"))',
-    '    drain(0.5)',
+    '    drain(step_s, lambda: is_main_screen_restored(modal_title))',
+    '    return is_main_screen_restored(modal_title)',
     'try:',
     '    fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))',
     '    initial_lflag = termios.tcgetattr(slave_fd)[3]',
@@ -515,6 +548,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    rendered_after_resize = False',
     '    resized_rows, resized_cols = 30, 100',
     '    saw_preferences = False',
+    '    closed_preferences = False',
     '    saw_notices = False',
     '    if rendered_initial and proc.poll() is None:',
     '        raw_mode_entered = in_raw_mode()',
@@ -539,16 +573,14 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '            rendered_after_resize = has_resized_frame()',
     '            alive_after_resize = proc.poll() is None',
     '            resized_rows, resized_cols = struct.unpack("HHHH", fcntl.ioctl(slave_fd, termios.TIOCGWINSZ, b"\\x00" * 8))[:2]',
-    '            pref_start = len(buf)',
     '            os.write(master_fd, b"P")',
-    '            drain(step_s, lambda: saw_since(pref_start, "Preferences"))',
-    '            saw_preferences = saw_since(pref_start, "Preferences")',
-    '            press_escape()',
-    '            notices_start = len(buf)',
+    '            drain(step_s, lambda: screen_has("Preferences"))',
+    '            saw_preferences = screen_has("Preferences")',
+    '            closed_preferences = press_escape("Preferences")',
     '            os.write(master_fd, b"N")',
-    '            drain(step_s, lambda: saw_since(notices_start, "Notices"))',
-    '            saw_notices = saw_since(notices_start, "Notices")',
-    '            press_escape()',
+    '            drain(step_s, lambda: screen_has("Activity & Notices"))',
+    '            saw_notices = screen_has("Activity & Notices")',
+    '            press_escape("Activity & Notices")',
     '            os.write(master_fd, b"q")',
     '        elif mode == "ctrl-c":',
     '            os.write(master_fd, b"\\x03")',
@@ -601,6 +633,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    "resizedCols": resized_cols,',
     '    "sawAltEnter": b"\\x1b[?1049h" in raw_out,',
     '    "sawPreferences": saw_preferences,',
+    '    "closedPreferences": closed_preferences,',
     '    "sawNotices": saw_notices,',
     '    "sawAltExit": b"\\x1b[?1049l" in raw_out,',
     '    "sawCursorRestore": b"\\x1b[?25h" in raw_out,',
@@ -684,6 +717,7 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
     assert.equal(interactive.payload.resizedCols, 120, 'PTY columns should reflect 120 after TIOCSWINSZ');
     assert.equal(interactive.payload.resizedRows, 34, 'PTY rows should reflect 34 after TIOCSWINSZ');
     assert.equal(interactive.payload.sawPreferences, true, 'Pressing P must render the Preferences modal');
+    assert.equal(interactive.payload.closedPreferences, true, 'Pressing Esc must close the Preferences modal');
     assert.equal(interactive.payload.sawNotices, true, 'Pressing N must render the Notices modal');
     assertPtyCleanRestore(interactive.payload, interactive.ptyOutput, 'PTY interactive q-exit');
 
