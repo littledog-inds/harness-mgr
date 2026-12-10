@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `hm_discover` is faster, omits empty item fields and redundant installers, and MCP tool text is compact JSON (#477).
+- A live stdio MCP E2E suite (`npm run test:e2e:mcp`) now gates `main` pushes and releases (#477).
 - TUI discovery results stream in per bucket and patch rows by stable ID, so the selection, scroll position, filter, and open modals stay in place (#260).
 - Installs, updates, repairs, Doctor fixes, and backup restores invalidate the affected inventory cache entries, and a failed live scan keeps the last known rows labelled `Cached (scan failed)` (#260).
 - `hm --version` and `hm --help` return before font and theme setup, and the TUI loads its backup, Doctor worker, handoff, bug-report, settings, sessions, updater, and self-update backends on first use (#269).
@@ -50,7 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hm rules sync --source <absolute-path>` accepts a path inside the project when the project root or the path is reached through a symlink; paths that resolve outside the real project root are still refused (#429).
 
 ### Internal
-- A live stdio MCP E2E suite (`npm run test:e2e:mcp`) gates `main` pushes and releases (#477).
 - WSL host scans share one `/mnt/<drive>` PATH partition helper (`partitionWslPathDirs`), and `src/app-version.js` and `src/runtime-lifecycle.js` hold the version and force-exit helpers that core modules previously imported from `src/cli/shared.js` (#260, #269).
 
 ## [2.10.0] - 2026-12-09
