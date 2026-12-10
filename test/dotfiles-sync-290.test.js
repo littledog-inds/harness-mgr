@@ -2485,7 +2485,7 @@ test('#290 R5 redaction: anchored and nested YAML header maps, header arguments,
   assert.equal(redactDotfileContent('& "C:\\Users\\alice\\bin\\x.ps1"\n', 'run.ps1', { homeDir: 'C:\\Users\\alice' }).content, '& "$HOME\\bin\\x.ps1"\n');
   assert.equal(redactDotfileContent('See /home/alice/notes\n', 'CLAUDE.md', { homeDir: '/home/alice' }).content, 'See ~/notes\n');
   // P2-9: `dotfiles status` and dry runs take the read-only startup path (no legacy directory migration).
-  const hmSource = fs.readFileSync(BIN_PATH, 'utf8');
+  const hmSource = fs.readFileSync(path.join(path.dirname(BIN_PATH), '..', 'src', 'cli', 'dispatch.js'), 'utf8');
   assert.match(hmSource, /const isDotfilesReadOnly =[\s\S]{0,300}--dry-run/);
   assert.match(hmSource, /const shouldSkipConfigLoad =[\s\S]{0,200}isDotfilesReadOnly/);
 });
