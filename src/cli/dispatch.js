@@ -131,6 +131,8 @@ export function analyzeStartup(parsed) {
     resolvedCmdName === 'dotfiles' &&
     !isMetaHelpOrVersion &&
     (!['link', 'unlink', 'export'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
+  // `hm remote soak` runs an isolated child; the parent must not migrate the caller's config either.
+  const isRemoteSoak = resolvedCmdName === 'remote' && String(positional[0] || '').toLowerCase() === 'soak';
   const shouldSkipConfigLoad =
     isMetaHelpOrVersion ||
     isProjectDoctorFastPath ||
@@ -140,6 +142,7 @@ export function analyzeStartup(parsed) {
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
+    isRemoteSoak ||
     startupError !== null;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
