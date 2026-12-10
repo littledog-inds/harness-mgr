@@ -1067,15 +1067,21 @@ export async function cmdChangelog(ctx) {
       hint: "Run 'hm status' to see known harnesses.",
     });
   }
-  const notes = await raceWithAbort(fetchReleaseNotes(target, { force: flags.has('--fresh'), signal }), signal);
+  const ascii = flags.has('--ascii') || getIconMode() === 'ascii';
+  const notes = await raceWithAbort(
+    fetchReleaseNotes(target, { force: flags.has('--fresh'), signal, ascii }),
+    signal
+  );
   throwIfAborted(signal);
   if (flags.has('--json')) {
     console.log(JSON.stringify(notes, null, 2));
     return;
   }
+  const dash = ascii ? '--' : SYM.dash;
+  const dot = ascii ? '|' : SYM.dot;
   const outLines = [
-    `\n${c.bold(c.cyan(`${target.name} — Release Notes (${notes.version})`))}`,
-    `  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` · ${notes.publishedAt}` : ''}`)}`,
+    `\n${c.bold(c.cyan(`${target.name} ${dash} Release Notes (${notes.version})`))}`,
+    `  ${c.gray(`Source: ${notes.source}${notes.publishedAt ? ` ${dot} ${notes.publishedAt}` : ''}`)}`,
   ];
   if (notes.url) outLines.push(`  ${c.gray(`URL:    ${linkUrl(notes.url)}`)}`);
   outLines.push('');
