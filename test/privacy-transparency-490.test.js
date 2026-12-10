@@ -715,9 +715,14 @@ describe('#490: --trace-net / HM_DEBUG_NET=1 redacted live stderr tracing', () =
       }
     );
     assert.equal(redirLines.length, 2);
-    assert.match(redirLines[0], /https:\/\/api\.github\.com\/repos\/example\/tool\/releases\/latest/);
-    const hopUrl = redirLines[1].split(' ').find((part) => part.startsWith('https:'));
-    assert.equal(new URL(String(hopUrl)).href, 'https://github.com/');
+    const tracedUrls = redirLines.map((line) => {
+      const url = line.split(' ').find((part) => part.startsWith('https:'));
+      return url ? new URL(String(url)).href : null;
+    });
+    assert.deepEqual(tracedUrls, [
+      'https://api.github.com/repos/example/tool/releases/latest',
+      'https://github.com/',
+    ]);
     assert.match(redirLines[1], / \[redirect #1\]/);
   });
 

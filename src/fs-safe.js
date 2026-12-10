@@ -318,6 +318,7 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192 } = {}) 
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
   try {
+    // Read-only open never creates a file (flags lack O_CREAT).
     fd = fs.openSync(filePath, flags);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return fail('invalid');
