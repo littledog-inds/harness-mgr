@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "target": "ES2023",
+    "rootDir": "src",
+    "outDir": "types",
+    "skipLibCheck": true,
+    "types": []
+  },
+  "files": ["types/node-runtime.d.ts", "src/api.js", "src/json-contracts.js"]
+}
