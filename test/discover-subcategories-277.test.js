@@ -37,6 +37,7 @@ import {
 } from '../src/tui/settings.js';
 import { generatePwshCompletion, generateBashCompletion, generateZshCompletion } from '../src/cli/completion.js';
 import { visibleLength, stripAnsi, setColorEnabled, setIconMode } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -165,7 +166,7 @@ test('#277 registry: validateSubCategory and validateRegistryPayload reject inva
     const active = getActiveRegistry({ registryUrl: url, cacheDir: tmpDir });
     assert.equal(active.apps.find((a) => a.id === 'app-cursor').subCategory, 'ai-ide');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -485,7 +486,7 @@ test('#277 cli: hm config discover-categories <on|off>, hm discover --category <
       }
     }
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    rmTemp(tmpHome);
   }
 });
 
@@ -512,7 +513,7 @@ test('#277 registry: the disk cache keeps subCategory for a remote-only entry of
       assert.equal(found?.subCategory, entry.subCategory, `${type} cache record must keep subCategory`);
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 

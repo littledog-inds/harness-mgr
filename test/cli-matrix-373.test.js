@@ -55,6 +55,7 @@ import {
 import { scanLeftoverArtifacts } from '../src/scanner.js';
 import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
 import { getInstalledUtilities, getInstalledUtilitiesAsync, scanInstalledUtilities } from '../src/utilities.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -338,7 +339,7 @@ Usage:
     assert.ok(rules.has('doc-example-flag-valid:alpha:--bad-readme-flag'), 'should flag unsupported README flag');
     assert.ok(rules.has('doc-example-flag-valid:root:--bad-root-flag'), 'should flag unsupported README root flag');
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    rmTemp(tmpDir);
   }
 });
 
@@ -676,7 +677,7 @@ test('cli-matrix-373 review P2#6: missing repo root, missing inputs, or zero com
     assert.equal(zeroSpecs.ok, false);
     assert.ok(zeroSpecs.findings.some((f) => f.rule === 'required-input' && /zero entries/.test(f.message)));
   } finally {
-    fs.rmSync(empty, { recursive: true, force: true });
+    rmTemp(empty);
   }
 
   const zeroReport = formatHumanReport({ only: 'all', summary: { total: 0, passed: 0, failed: 0, skipped: 0, durationMs: 1 }, checks: [], findings: [] });
@@ -849,7 +850,7 @@ test('cli-matrix-373 review P2#8 / P2#12: failed backup setup is a check with sk
     const plain = buildExecutionMatrix(meta, { work: '/w', outDir: '/o' }, { wslDryRunExit: [1] });
     assert.equal(plain.some((c) => c.id === 'json:backup:show --json'), false);
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -874,7 +875,7 @@ test('cli-matrix-373 review P2#9: parity mode reports every failed or empty help
     assert.match(captures.find((f) => f.id.endsWith('root-help')).message, /exit code 3/);
     assert.match(captures.find((f) => f.id.endsWith('completion-bash')).message, /empty stdout/);
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1081,7 +1082,7 @@ test('cli-matrix-373 R2 P2#4: output over the per-case byte limit kills the chil
     assert.match(run.checks[0].message, /100000 bytes/);
   } finally {
     sandbox.cleanup();
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1104,7 +1105,7 @@ test('cli-matrix-373 R2 P2#5: --ascii check rejects icons and borders, not user 
       assert.equal(run.checks[0].status, expected, out);
       if (expected === 'fail') assert.equal(run.checks[0].rule, 'ascii-only');
     } finally {
-      fs.rmSync(fixture, { recursive: true, force: true });
+      rmTemp(fixture);
     }
   }
 });
@@ -1131,7 +1132,7 @@ test('cli-matrix-373 R2 P2#6: --only all with --case still runs every live parit
     assert.ok(captures.includes('parity:live-capture:help-backup'));
     assert.ok(captures.includes('parity:live-capture:completion-zsh'));
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1154,7 +1155,7 @@ test('cli-matrix-373 R2 P2#7: completion parity reads each shell top-level candi
     assert.ok(res.findings.some((f) => f.id === 'parity:completion-command-list:bash'));
     assert.equal(res.checks.some((c) => c.id === 'parity:completion-command:bash:status'), false);
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1184,7 +1185,7 @@ test('cli-matrix-373 R2 P2#8 / P2#9: root help rejects subcommand-only flags; ev
     assert.equal(res.checks.filter((c) => c.rule === 'global-flag-documented-in-cmd-help').length, 6);
     assert.equal(new Set(res.checks.map((c) => c.id)).size, res.checks.length, 'check ids are unique');
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1195,7 +1196,7 @@ test('cli-matrix-373 R2 P2#10: a --json error case always needs the JSON error p
     try {
       return (await runExecutionMatrix({ repoRoot: fixture, caseId })).checks[0];
     } finally {
-      fs.rmSync(fixture, { recursive: true, force: true });
+      rmTemp(fixture);
     }
   };
   // stderr text alone used to pass
@@ -1435,7 +1436,7 @@ test('cli-matrix-373 R3 P2#7: an empty src/cli/shared.js is a zero-command-specs
     assert.equal(missing.length, 1);
     assert.match(missing[0].reason, /missing or unreadable/);
   } finally {
-    fs.rmSync(fixture, { recursive: true, force: true });
+    rmTemp(fixture);
   }
 });
 
@@ -1537,7 +1538,7 @@ test('cli-matrix-373 R4 P1: HM_DISABLE_HOST_DISCOVERY also disables the direct l
   } finally {
     if (prev === undefined) delete process.env.HM_DISABLE_HOST_DISCOVERY;
     else process.env.HM_DISABLE_HOST_DISCOVERY = prev;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmTemp(dir);
   }
 });
 
@@ -1768,7 +1769,7 @@ test('cli-matrix-373 R8 HIGH: HM_DISABLE_HOST_DISCOVERY also disables the host u
   } finally {
     if (prev === undefined) delete process.env.HM_DISABLE_HOST_DISCOVERY;
     else process.env.HM_DISABLE_HOST_DISCOVERY = prev;
-    fs.rmSync(homeDir, { recursive: true, force: true });
+    rmTemp(homeDir);
   }
 });
 
@@ -1847,7 +1848,7 @@ test('cli-matrix-373 #232: the runner fails stdout under -q and a control charac
     try {
       return (await runExecutionMatrix({ repoRoot: fixture, caseId })).checks[0];
     } finally {
-      fs.rmSync(fixture, { recursive: true, force: true });
+      rmTemp(fixture);
     }
   };
   const noisy = await runWith(`console.log('Refreshed 3 harnesses');\n`, 'quiet:refresh:-q');

@@ -23,6 +23,7 @@ import {
   buildDoctorInspectorPanel,
 } from '../src/tui/doctor.js';
 import { stripAnsi } from '../src/ansi.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +65,7 @@ function writeBytesEnsure(filePath, sizeBytes) {
 
 test('#157: detects bloated Claude, Codex, OpenCode (db+wal+shm), and Gemini state dirs with warn/error severity', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-157-bloat-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Default constants sanity check
   assert.equal(DEFAULT_STATE_BLOAT_WARN_BYTES, 500 * 1024 * 1024);
@@ -121,7 +122,7 @@ test('#157: detects bloated Claude, Codex, OpenCode (db+wal+shm), and Gemini sta
 
 test('#157: skips below-threshold state dirs, never reads live home when homeDir omitted, and rejects symlinks', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-157-safe-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Below threshold files
   writeBytesEnsure(path.join(homeDir, '.claude', 'debug', 'small.log'), 100);
@@ -176,7 +177,7 @@ test('#157: skips below-threshold state dirs, never reads live home when homeDir
 
 test('#158: validates project-scoped harness configs in cwd and honors cwd: null opt-out', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-proj-syntax-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const sentinel = 'do-not-leak-project-sentinel-777';
   writeFileEnsure(path.join(cwd, '.mcp.json'), `{"mcpServers": {"a": "${sentinel}", }\n`);
@@ -215,7 +216,7 @@ test('#158: validates project-scoped harness configs in cwd and honors cwd: null
 
 test('#158: validateConfigSyntax rejects leaf symlinks in project configs', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-sym-cfg-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const outsideTarget = path.join(root, 'outside.json');
   writeFileEnsure(outsideTarget, '{invalid');
@@ -243,7 +244,7 @@ test('#158: validateConfigSyntax rejects leaf symlinks in project configs', (t) 
 
 test('#158: detects hardcoded plaintext secrets across global & project configs with zero secret leakage', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-secrets-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Construct synthetic tokens via concatenation so Gitleaks stays clean
   const tokAnt = ['sk', 'ant', 'FakeAnthropicTestToken0123456789'].join('-');
@@ -337,7 +338,7 @@ test('#158: detects hardcoded plaintext secrets across global & project configs 
 
 test('#158: flags risky workspace approvals (Bash(*), bypassPermissions, Codex never/danger-full-access) as warn', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-approvals-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(cwd, '.claude', 'settings.json'),
@@ -390,7 +391,7 @@ test('#158: flags risky workspace approvals (Bash(*), bypassPermissions, Codex n
 
 test('#158: does not flag safe scoped workspace approvals', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-safe-approvals-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   writeFileEnsure(
     path.join(cwd, '.claude', 'settings.json'),
@@ -416,7 +417,7 @@ test('#158: does not flag safe scoped workspace approvals', (t) => {
 
 test('#158: warns on overly permissive POSIX credential file modes via safe lstat without reading content', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-158-perms-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const canary = 'CREDENTIAL_CANARY_NEVER_READ_999';
   const claudeCreds = path.join(homeDir, '.claude', '.credentials.json');
@@ -561,7 +562,7 @@ test('#157/#158: TUI Doctor category filters, master panel, and inspector render
 
 test('#157/#158: CLI hm doctor, hm doctor --json, and hm doctor --report render new diagnostics without leaking secrets', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-157-158-cli-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const tokAnt = ['sk', 'ant', 'CliTestSecretTokenCanary01234567'].join('-');
   writeFileEnsure(
@@ -631,7 +632,7 @@ test('#157/#158: CLI hm doctor, hm doctor --json, and hm doctor --report render 
 
 test('#157 regression (items 1, 4, 5): no git gc --prune=now, bounded opendirSync without off-by-one, and capped state scans surface as info', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-157-reg-cap-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1. Codex turn-diffs bloat: must never recommend git gc --prune=now
   const refsDir = path.join(cwd, '.git', 'refs', 'codex', 'turn-diffs');
@@ -711,7 +712,7 @@ test('#157 regression (items 1, 4, 5): no git gc --prune=now, bounded opendirSyn
 
 test('#157 regression (items 6, 7, 8): OpenCode XDG_DATA_HOME, regular-DB VACUUM gate, orphaned sidecars & shell-safe command templates', (t) => {
   const { root, homeDir } = makeTempSandbox('hm-157-reg-opencode-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1. Orphaned -wal / -shm without opencode.db -> must NOT suggest sqlite3 VACUUM
   const xdgOrphan = path.join(root, 'xdg-orphan');
@@ -779,7 +780,7 @@ test('#157 regression (items 6, 7, 8): OpenCode XDG_DATA_HOME, regular-DB VACUUM
 
 test('#157/#158 regression (items 6, 9, 10): default homeDir preserves redirected XDG_DATA_HOME, APPDATA, and LOCALAPPDATA without touching real home', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-157-158-reg-env-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const redirectedXdgData = path.join(root, 'redirected-xdg-data');
   const redirectedAppData = path.join(root, 'redirected-appdata');
@@ -913,7 +914,7 @@ test('#157/#158 regression (items 6, 9, 10): default homeDir preserves redirecte
 
 test('#158 regression (items 2, 12, 13): bare Bash flag, safe guidance without Bash(npm test), and TOML table/multiline scope tracking', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-reg-approvals-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1. Bare "Bash" in permissions.allow must be flagged, and detail must NOT call Bash(npm test) safe
   writeFileEnsure(
@@ -985,7 +986,7 @@ test('#158 regression (items 2, 12, 13): bare Bash flag, safe guidance without B
 
 test('#158 regression (items 3, 8, 11, 14): multi-secret single-line scan, placeholder skip, harness-specific advice, POSIX single-quoting, single-FD O_NOFOLLOW', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-158-reg-sec-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // 1. Minified single-line JSON with placeholder Bearer + literal Bearer + multiple API keys on ONE line
   const tokAnt = ['sk', 'ant', 'MinifiedLineFirstSecret012345678'].join('-');
@@ -1094,7 +1095,7 @@ test('#158 regression (items 3, 8, 11, 14): multi-secret single-line scan, place
 
 test('Round 2 (finding 1): Base64-padded Bearer token on TOML line never leaks into keyHint, title, or detail', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-r2-keyhint-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Construct synthetic Base64-padded Bearer token and second Bearer token via concatenation
   const b64Part = ['YWJjZGVm', 'Z2hpamts', 'bW5vcHFy'].join('');
@@ -1140,7 +1141,7 @@ test('Round 2 (finding 1): Base64-padded Bearer token on TOML line never leaks i
 
 test('Round 2 (findings 3, 6, 7): Codex TOML profile names never echoed, separate profiles preserved, dotted/quoted keys parsed', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-r2-toml-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const secretProfileName = ['SECRET', 'PROFILE', 'CANARY', '987654321'].join('_');
   writeFileEnsure(
@@ -1200,7 +1201,7 @@ test('Round 2 (findings 3, 6, 7): Codex TOML profile names never echoed, separat
 
 test('Round 2 (findings 4, 5, 11): XDG_CONFIG_HOME global OpenCode, project .opencode/ configs, explicit maxBytes: 0, and parent-bound open', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-r2-opencode-cfg-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   const customXdgCfg = path.join(root, 'custom-xdg-cfg');
   const tokGlobalOc = ['sk', 'ant', 'GlobalXdgOpenCodeSecret01234567'].join('-');
@@ -1282,7 +1283,7 @@ test('Round 2 (findings 4, 5, 11): XDG_CONFIG_HOME global OpenCode, project .ope
 
 test('Round 2 (findings 8, 9, 10): incomplete FS error state scans, packed turn-diff refs deduplication, and WAL-safe SQLite backup guidance', (t) => {
   const { root, homeDir, cwd } = makeTempSandbox('hm-r2-state-');
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
 
   // Finding 8: FS error during state directory walk must emit an incomplete info finding (not clean)
   const debugDir = path.join(homeDir, '.claude', 'debug');

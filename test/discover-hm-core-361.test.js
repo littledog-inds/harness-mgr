@@ -35,6 +35,7 @@ import { runTui } from '../src/tui.js';
 import { runBugReportCli } from '../src/cli/bug-report.js';
 import { runInstallWithPrerequisiteCheck, resolveInstallCandidate } from '../src/cli/packages.js';
 import { planDoctorFix } from '../src/doctor-fixers.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const EXPECTED_HM_CORE_IDS = [
   'util-skills-cli',
@@ -178,7 +179,7 @@ test('#361 registry: validateRegistryPayload and mergeById preserve hmCore and a
     assert.equal(rustup?.hmCore, true, 'mergeById must preserve bundled hmCore: true');
     assert.deepEqual(rustup?.altCmds, ['rustup'], 'mergeById must preserve bundled altCmds');
   } finally {
-    fs.rmSync(cacheDir, { recursive: true, force: true });
+    rmTemp(cacheDir);
   }
 });
 
@@ -771,7 +772,7 @@ test('#361 R1 regressions: detectMissingInstallPrerequisite checks only actual P
     );
     assert.equal(present, null, 'Must return null once binary is on actual env.PATH');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -935,7 +936,7 @@ test('#361 R1 regressions: post-prerequisite step 2 resolves newly installed bin
       `Expected TUI modal log line with restart guidance, got: ${JSON.stringify(tuiLines)}`
     );
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    rmTemp(tmpRoot);
   }
 });
 
@@ -1039,7 +1040,7 @@ test('#361 cli discover utils: emits hmCore: true in --json and [HM Core] badge 
       assert.ok(plain.includes(id), `hm discover utils text output must list ${id}`);
     }
   } finally {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
+    rmTemp(tmpHome);
   }
 });
 
@@ -1086,7 +1087,7 @@ test('#361 resolveInstalledPrerequisiteTarget: refuses to report stale explicit 
     assert.equal(populatedRes.resolved, true);
     assert.equal(populatedRes.ok, true);
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1391,7 +1392,7 @@ test('#361 R3 #3: CLI bug-report --gh resolves util-gh installer outside the rep
     }
     assert.equal(blockedStreamed.length, 0, 'must NOT execute checkout-local installer binary');
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    rmTemp(tmp);
   }
 });
 
@@ -1737,8 +1738,8 @@ test('#361 pre-commit HIGH: resolveInstallItemOutsideCheckout keeps a safe confi
       assert.match(refused.error || '', /configured working directory/);
     }
   } finally {
-    fs.rmSync(checkout, { recursive: true, force: true });
-    fs.rmSync(wrapperDir, { recursive: true, force: true });
+    rmTemp(checkout);
+    rmTemp(wrapperDir);
   }
 });
 

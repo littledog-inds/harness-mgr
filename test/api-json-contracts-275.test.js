@@ -19,6 +19,7 @@ import { loadBundledRegistry, writeCachedRemoteRegistry } from '../src/registry.
 import { writeVersionCache } from '../src/versions.js';
 import { cmdWsl } from '../src/cli/status.js';
 import { parseCliArgs, createCliContext } from '../src/cli/shared.js';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -198,7 +199,7 @@ function createSandbox(prefix = 'hm-api-275-') {
     offlineStubUrl,
     env,
     cleanup() {
-      fs.rmSync(tmp, { recursive: true, force: true });
+      rmTemp(tmp);
     },
   };
 }
