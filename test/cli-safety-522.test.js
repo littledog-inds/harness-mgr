@@ -35,7 +35,7 @@ function sandbox({ legacy = false } = {}) {
     HM_DISABLE_HOST_DISCOVERY: '1',
     NO_COLOR: '1',
   };
-  for (const k of ['HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'HM_THEME', 'HM_TIMEOUT', 'FORCE_COLOR']) delete env[k];
+  for (const k of ['HM_NO_DEPRECATION', 'HM_CONFIG_DIR', 'HM_BACKUP_DIR', 'HM_THEME', 'HM_TIMEOUT', 'FORCE_COLOR']) delete env[k];
   const legacyDir = path.join(cfgBase, 'harness-manager');
   const currentDir = path.join(cfgBase, 'harness-mgr');
   if (legacy) {
@@ -97,6 +97,12 @@ test('#522 fix alias warns on stderr; repair does not', () => {
   assert.match(fix.stderr, /`hm fix` is deprecated.*`hm repair`/);
   assert.doesNotMatch(fix.stdout, /deprecated/);
   assert.doesNotMatch(hm(['repair', '--all']).stderr, /deprecated/);
+  for (const flag of ['-q', '--json']) {
+    assert.doesNotMatch(hm(['fix', '--all', flag]).stderr, /deprecated/, flag);
+  }
+  const sb = sandbox();
+  sb.env.HM_NO_DEPRECATION = '1';
+  assert.doesNotMatch(hm(['fix', '--all'], sb).stderr, /deprecated/);
 });
 
 test('#522 repair -n/--dry-run is accepted off-TTY', () => {
@@ -272,5 +278,37 @@ test('#522 backup restore -n previews a snapshot still in the legacy store witho
   const res = hm(['backup', 'restore', id, '-n'], sb);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(fs.existsSync(store), true);
+  assert.equal(fs.existsSync(sb.currentDir), false);
+});
+
+test('#522 on a TTY, bare repair that cannot prompt is still a read-only usage error', async () => {
+  const { isUsageErrorInvocation } = await import('../src/cli/safety.js');
+  const streams = [process.stdin, process.stdout, process.stderr];
+  const saved = streams.map((s) => Object.getOwnPropertyDescriptor(s, 'isTTY'));
+  const savedCi = process.env.CI;
+  delete process.env.CI;
+  try {
+    for (const s of streams) Object.defineProperty(s, 'isTTY', { value: true, configurable: true });
+    const probe = (...argv) => isUsageErrorInvocation(parseCliArgs(argv));
+    for (const flag of ['--no-input', '--ci', '--json']) {
+      assert.equal(probe('repair', flag), true, flag);
+    }
+    assert.equal(probe('repair'), false);
+    assert.equal(probe('repair', '--json', '-y'), false);
+  } finally {
+    streams.forEach((s, i) => {
+      if (saved[i]) Object.defineProperty(s, 'isTTY', saved[i]);
+      else delete s.isTTY;
+    });
+    if (savedCi !== undefined) process.env.CI = savedCi;
+  }
+});
+
+test('#522 previews read settings still in the legacy config.json', () => {
+  const sb = sandbox({ legacy: true });
+  const script = `const { loadConfigReadOnly } = await import(${JSON.stringify(new URL('../src/config.js', import.meta.url).href)});
+console.log(loadConfigReadOnly().density);`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: sb.env });
+  assert.equal(res.stdout.trim(), 'compact', res.stderr);
   assert.equal(fs.existsSync(sb.currentDir), false);
 });

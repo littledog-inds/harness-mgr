@@ -27,6 +27,7 @@ import {
   throwMissingArgumentError,
   findCommandSpec,
 } from './shared.js';
+import { canConfirmBareRepair } from './safety.js';
 import { createCliProgress } from './progress.js';
 import { isQuietMode } from './plain.js';
 import { runDedupeRemovalPlan } from '../updater.js';
@@ -2532,11 +2533,8 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   const autoYes = flags.has('--yes') || flags.has('-y');
   // Neither <id> nor --all: repairing everything needs an interactive confirmation (#522).
   const isBare = !fixAll && !flags.has('--all') && !positional[0];
-  if (isBare && !dryRun) {
-    const isInteractive = deps?.isInteractive ? deps.isInteractive(ctx) : canPromptInteractively(ctx);
-    if (!isInteractive || (flags.has('--json') && !autoYes)) {
-      throwMissingArgumentError(findCommandSpec('repair'), 'Missing required harness <id> (or pass --all).');
-    }
+  if (isBare && !dryRun && !canConfirmBareRepair(ctx, deps?.isInteractive)) {
+    throwMissingArgumentError(findCommandSpec('repair'), 'Missing required harness <id> (or pass --all).');
   }
   const [{ scanHostHarnesses }, { repairHostHarness: defaultRepair }] = await Promise.all([
     import('../scanner.js'),

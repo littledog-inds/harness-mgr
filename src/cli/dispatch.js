@@ -16,7 +16,6 @@ import {
   DUMB_TERMINAL_FALLBACK_HINT,
 } from './shared.js';
 import { deleteRemoteEnv, getRemoteDisableReason, isRemoteControlEnvOn, parseRemoteTtl } from '../remote/policy.js';
-import { setLegacyMigrationSuspended } from '../platform.js';
 import {
   assertVersionFlagIsRootOnly,
   hasHelpFlag,
@@ -143,7 +142,6 @@ export function analyzeStartup(parsed) {
   // Previews and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isReadOnlyInvocation =
     flags.has('--dry-run') || flags.has('-n') || startupError !== null || isUsageErrorInvocation(parsed);
-  setLegacyMigrationSuspended(isReadOnlyInvocation);
   const shouldSkipConfigLoad =
     isReadOnlyInvocation ||
     isMetaHelpOrVersion ||
@@ -178,6 +176,7 @@ export function analyzeStartup(parsed) {
 
   return {
     isHelpFlag,
+    isReadOnlyInvocation,
     isMetaHelpOrVersion,
     dumbTerminal,
     startupError,
@@ -194,10 +193,10 @@ export function analyzeStartup(parsed) {
 const SELF_UPDATE_DEPRECATION_NOTICE =
   'hm self-update is deprecated and will be removed in v3.0.0; use "hm update" instead';
 
-function warnSelfUpdateDeprecated(flags) {
+function warnDeprecated(flags, notice) {
   if (process.env.HM_NO_DEPRECATION === '1') return;
   if (['--json', '--plain', '-q', '--quiet'].some((f) => flags.has(f))) return;
-  process.stderr.write(`${SELF_UPDATE_DEPRECATION_NOTICE}\n`);
+  process.stderr.write(`${notice}\n`);
 }
 
 /**
@@ -340,7 +339,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
 
   const updateRoute = validateInvocation(spec, flags, positional);
   if (String(cmd).toLowerCase() === 'fix') {
-    process.stderr.write(`${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.\n`);
+    warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.`);
   }
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
 
@@ -384,7 +383,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
     case 'self-update':
-      warnSelfUpdateDeprecated(flags);
+      warnDeprecated(flags, SELF_UPDATE_DEPRECATION_NOTICE);
       await (await loadPackages()).cmdSelfUpdate(ctx);
       break;
     case 'wsl': await (await loadStatus()).cmdWsl(ctx); break;

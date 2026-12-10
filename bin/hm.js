@@ -12,6 +12,7 @@ import {
   setOscProgressEnabled,
 } from '../src/ansi.js';
 import { loadConfig, loadConfigReadOnly, DEFAULT_CONFIG } from '../src/config.js';
+import { setLegacyMigrationSuspended } from '../src/platform.js';
 import { setConfigNetworkTimeoutMs, setNetworkDebugLogger } from '../src/net.js';
 import {
   getAppVersion,
@@ -48,10 +49,11 @@ const DEBUG_ENABLED = isDebugEnabled(flags, process.env);
 
 const startup = analyzeStartup(parsed);
 const {
-  isHelpFlag, isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
+  isHelpFlag, isReadOnlyInvocation, isMetaHelpOrVersion, dumbTerminal, resolvedCmdName, isProjectDoctorFastPath, isMcpServerReadOnly,
   shouldSkipConfigLoad, isPureVersionFastPath, willLaunchTui, shouldInterceptSignals,
 } = startup;
 let { startupError } = startup;
+setLegacyMigrationSuspended(isReadOnlyInvocation);
 
 // Run config/cache migration and reload custom themes BEFORE validating `--theme`,
 // while keeping `--version` / `--help`, `doctor --project`, and malformed-arg fast paths strictly read-only

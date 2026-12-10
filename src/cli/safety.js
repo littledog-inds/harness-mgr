@@ -5,7 +5,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigDir, getLegacyConfigDir } from '../platform.js';
-import { CliError, cleanSingleLine, findCommandSpec, isDryRun, validateFlagsForSpec } from './shared.js';
+import {
+  CliError,
+  canPromptInteractively,
+  cleanSingleLine,
+  findCommandSpec,
+  isDryRun,
+  validateFlagsForSpec,
+} from './shared.js';
 
 export function hasHelpFlag(flags) {
   return flags.has('-h') || flags.has('--help');
@@ -100,6 +107,14 @@ export function validateInvocation(spec, flags, positional) {
 }
 
 /**
+ * Whether bare `hm repair` may ask for (or was given) confirmation. Startup and the handler share this.
+ */
+export function canConfirmBareRepair(ctx, isInteractive = canPromptInteractively) {
+  const { flags } = ctx;
+  return Boolean(isInteractive(ctx)) && (!flags.has('--json') || flags.has('--yes') || flags.has('-y'));
+}
+
+/**
  * True when the invocation is certain to end in a usage error, so startup must stay read-only.
  */
 export function isUsageErrorInvocation({ cmd, flags, positional }) {
@@ -114,8 +129,8 @@ export function isUsageErrorInvocation({ cmd, flags, positional }) {
   }
   if (positional.length > 0 || flags.has('--all')) return false;
   if (spec.name === 'install') return true;
-  // Bare `hm repair` fails when it cannot prompt; deciding to proceed migrates later, on the next command.
-  return spec.name === 'repair' && !isDryRun(flags) && !(process.stdin.isTTY && process.stderr.isTTY);
+  if (spec.name !== 'repair' || isDryRun(flags)) return false;
+  return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });
 }
 
 function isRealDir(p) {
@@ -127,7 +142,8 @@ function isRealDir(p) {
 }
 
 /**
- * The pre-rename backup store, when it has not been migrated yet. Previews read it in place.
+ * The pre-rename backup store, when it has not been migrated yet. Previews read it in place; the only
+ * write is the store lock the restore preview holds while reading (reclaimed if the process dies).
  *
  * @returns {string | null}
  */
