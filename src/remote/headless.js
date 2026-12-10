@@ -63,6 +63,7 @@ export async function runHeadlessRemoteTui(opts = {}) {
     viewModeOverride: opts.viewModeOverride || null,
     remoteControl: {
       enabled: true,
+      headless: true,
       ipc: opts.ipc !== false,
       http: Boolean(opts.http || opts.lan || opts.listen),
       lan: Boolean(opts.lan),
