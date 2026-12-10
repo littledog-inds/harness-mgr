@@ -53,7 +53,7 @@ This release completes the `hm mcp-server` toolset with opt-in `--allow-write`, 
 - Redacted symlink target paths in Doctor identical-file diff previews (#433).
 - Accepted `hm rules sync --source <absolute-path>` inside symlinked project roots while still refusing targets that resolve outside the project root (#429).
 - Kept the Welcome and What's New card title, intro, and action hints intact at `60x18` and shorter viewports (#437).
-- Retried transient Windows `EPERM`/`EBUSY`/`EACCES` lock errors in `src/activity-log.js` so parallel `hm` runs do not drop log entries (#475).
+- Retried transient Windows `EPERM`/`EBUSY`/`EACCES` lock errors in `src/activity-log.js` (up to 3 s) to reduce dropped log entries under parallel contention (#475).
 
 ### Security
 - Annotated all remaining subprocess and disk-write modules in `docs/trust-index.md` (179 entrypoints) and enforced coverage in `npm run trust:check` (#466).

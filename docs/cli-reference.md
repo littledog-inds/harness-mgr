@@ -263,7 +263,7 @@ Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. 
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version and takes a best-effort pre-reset backup; run `hm backup create` first if verified rollback is required) |
 | `hm config purge [-y\|--yes]` | | Remove `hm` config and cache files cleanly (takes a best-effort pre-purge backup) |
 | `hm backup <create\|list\|show\|diff\|restore\|export\|delete\|prune>` | `backups` | Manage local content-addressable snapshots (`--json`; `-n`/`--dry-run` on `restore`; `-y`/`--yes` on `restore` and `delete`) |
-| `hm dotfiles <status\|export\|link\|unlink> [--source\|--repo <dir>] [--wsl [--scan]] [-n\|--dry-run] [-y\|--yes] [--json]` | `dots` | Inspect, export, link, or unlink portable secret-safe agent dotfiles across OS and WSL (backs up existing targets before linking) |
+| `hm dotfiles <status\|export\|link\|unlink> [--source\|--repo <dir>] [--json]` | `dots` | Inspect, export, link, or unlink portable secret-safe agent dotfiles across OS and WSL (`--wsl [--scan]` on `status`/`link`; `-n`/`--dry-run` and `-y`/`--yes` on `export`/`link`/`unlink`; `link` backs up existing targets) |
 | `hm log [--limit <N\|all>] [--action <type>] [--json] [--clear [-y\|--yes]]` | `activity` | Show the persistent secret-redacted activity log of past mutations (newest first, 20 by default), filter by action type, or delete it with `--clear` (`activityLogEnabled` / `hm config activity-log <on\|off>` controls recording) |
 | `hm completion <pwsh\|bash\|zsh\|fish>` | | Print opt-in shell completion script for PowerShell (`powershell` is an alias for `pwsh`), Bash, Zsh, or Fish |
 
