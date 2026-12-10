@@ -22,6 +22,11 @@ import {
   buildRedactedDoctorPreview,
   buildRedactedDoctorHandoffPrompt,
 } from './doctor-tier3.js';
+import {
+  isDuplicateParagraphItem,
+  planDuplicateParagraphFix,
+  applyDuplicateParagraphFix,
+} from './doctor-fix-dup-paragraph.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -275,6 +280,7 @@ export function isFixableWinTomlBackslashItem(item) {
 export function getItemFixTier(item) {
   if (!item || typeof item !== 'object') return FIX_TIERS.MANUAL_GUIDED;
   if (isFixableWinTomlBackslashItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
+  if (isDuplicateParagraphItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
   if (item.kind === 'path-hygiene' && item.hygieneKind === 'skipped-wsl') {
     return FIX_TIERS.MANUAL_GUIDED;
   }
@@ -405,6 +411,8 @@ export function isItemAutoFixable(item) {
       return Boolean(item.harness?.repairAction?.cmd);
     case 'mcp-windows':
       return Boolean(item.path);
+    case 'instruction-hygiene':
+      return isDuplicateParagraphItem(item);
     case 'skill-duplicate':
       return Boolean(item.skill?.paths?.length >= 2);
     case 'state-bloat':
@@ -7596,6 +7604,19 @@ async function applyNpmAllowScriptsFix(plan, opts = {}) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// Tier 2: duplicate instruction paragraphs (#459, logic in doctor-fix-dup-paragraph.js)
+// ═════════════════════════════════════════════════════════════════════════════
+
+const DUP_PARAGRAPH_IO = {
+  readFileSingleFd,
+  verifyNoSymlinkedAncestors,
+  buildRedactedUnifiedDiff,
+  invokeBackupStrict,
+  mergeExtraAllowedRoots,
+  maxBytes: MAX_FIX_TEXT_BYTES,
+};
+
+// ═════════════════════════════════════════════════════════════════════════════
 // Unified Plan & Apply Entrypoints
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -7613,6 +7634,9 @@ export async function planDoctorFix(item, opts = {}) {
   }
   if (isFixableWinTomlBackslashItem(item)) {
     return planMcpWindowsFix(item, opts);
+  }
+  if (isDuplicateParagraphItem(item)) {
+    return planDuplicateParagraphFix(opts.dupItems || item, opts, DUP_PARAGRAPH_IO);
   }
   switch (item.kind) {
     case 'auth-perms':
@@ -7702,6 +7726,8 @@ export async function applyDoctorFix(plan, opts = {}) {
       return applyRepairFix(plan, opts);
     case 'mcp-windows':
       return applyMcpWindowsFix(plan, opts);
+    case 'instruction-hygiene':
+      return applyDuplicateParagraphFix(plan, opts, DUP_PARAGRAPH_IO);
     case 'skill-duplicate':
       return applySkillDuplicateFix(plan, opts);
     case 'state-bloat':
@@ -7745,6 +7771,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
   const artifactItems = [];
   /** @type {Map<string, any[]>} */
   const mcpByFile = new Map();
+  const dupParagraphItems = [];
 
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -7789,6 +7816,11 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
 
     if (item.kind === 'artifact') {
       artifactItems.push(item);
+      continue;
+    }
+
+    if (isDuplicateParagraphItem(item)) {
+      dupParagraphItems.push(item);
       continue;
     }
 
@@ -7888,6 +7920,13 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         reason: 'Broken directory artifact skipped under safe-auto (use `hm clean --all`)',
       });
     }
+  }
+
+  // One combined plan: several duplicate paragraphs usually edit the same instruction file
+  if (dupParagraphItems.length > 0) {
+    const plan = planDuplicateParagraphFix(dupParagraphItems, opts, DUP_PARAGRAPH_IO);
+    if (plan.status === 'planned') tier2.push(plan);
+    else skipped.push(plan);
   }
 
   // Combined MCP/TOML plans per canonical config file
