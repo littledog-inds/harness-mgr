@@ -385,6 +385,12 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   checkLatestVersions,
   checkUtilityLatestVersions,
   checkSelfUpdate: (...args) => loadSelfUpdateModule().then((m) => m.checkSelfUpdate(...args)),
+  checkHmSelfInstalls: async (opts) => {
+    const m = await import('./doctor/path-check.js');
+    const found = await m.checkHmSelfInstalls(opts);
+    return found && !m.isPathCheckSilenced(found.fingerprint, { configDir: opts?.env?.HM_CONFIG_DIR }) ? found : null;
+  },
+  silenceHmPathCheck: (fingerprint, opts) => import('./doctor/path-check.js').then((m) => m.silencePathCheck(fingerprint, opts)),
   refreshRemoteRegistry,
   fetchReleaseNotes,
   copyToClipboardAsync,
@@ -489,6 +495,8 @@ export async function runTui(opts = {}) {
     checkLatestVersions,
     checkUtilityLatestVersions,
     checkSelfUpdate,
+    checkHmSelfInstalls,
+    silenceHmPathCheck,
     refreshRemoteRegistry,
     fetchReleaseNotes,
     copyToClipboardAsync,
@@ -3190,6 +3198,7 @@ export async function runTui(opts = {}) {
     checkLatestVersions,
     checkUtilityLatestVersions,
     checkSelfUpdate,
+    silenceHmPathCheck,
     refreshRemoteRegistry,
     fetchReleaseNotes,
     copyToClipboardAsync,
@@ -4345,6 +4354,25 @@ export async function runTui(opts = {}) {
     }
   }
   render();
+
+  // Self-PATH shadow check (#519): after frame 1, only in a real interactive session.
+  const runPathCheck =
+    typeof rawServices.checkHmSelfInstalls === 'function' ||
+    (!injectsConfigIo(rawServices) && (opts.pathCheck === true || (stdin === process.stdin && stdout === process.stdout)));
+  if (runPathCheck && stdin.isTTY && stdout.isTTY && !isCi && env.HM_NO_PATH_CHECK !== '1') {
+    // The modal binds letter keys, so it waits until the user is not typing a filter or in another modal.
+    const openWhenIdle = (found) => {
+      if (exited) return;
+      if (state.filtering || getTopActiveModal(state)) setTimeout(openWhenIdle, 500, found).unref?.();
+      else actions.openPathShadowModal(found);
+    };
+    Promise.resolve()
+      .then(() => checkHmSelfInstalls({ env }))
+      .then((found) => {
+        if (found) openWhenIdle(found);
+      })
+      .catch(() => {}); // advisory only
+  }
 
   // Load the backup helper right after frame 1; keys wait for it, so every edit is snapshotted.
   const preloading = preloadAutoBackup?.();

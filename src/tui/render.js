@@ -29,6 +29,7 @@ import {
 import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
 import { buildAboutModal } from './about.js';
+import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
 import { renderBackupModal } from './backup.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
@@ -1104,6 +1105,25 @@ function buildFrame(state, cols, rows, hitMap) {
         startRow: 3 + placement.topPad,
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
+    }
+  } else if (topModal === 'pathShadow') {
+    const bgLines = getBgLines();
+    const shadowMeta = { maxScroll: 0 };
+    const built = buildPathShadowModal(renderState.pathShadowModal, W, bodyH, shadowMeta);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.pathShadowMaxScroll = shadowMeta.maxScroll;
+      const firstRow = 3 + placement.topPad + built.firstOptionOffset;
+      PATH_SHADOW_OPTIONS.forEach((_, idx) => {
+        hitMap.modalItems.push({
+          idx,
+          rowStart: firstRow + idx,
+          rowEnd: firstRow + idx,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      });
     }
   } else if (topModal === 'theme') {
     const bgLines = getBgLines();

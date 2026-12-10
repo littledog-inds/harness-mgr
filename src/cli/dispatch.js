@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { cErr } from '../ansi.js';
 import { setDefaultNetworkTimeoutMs, parseTimeoutDurationMs, validateEnvTimeout } from '../net.js';
 import {
@@ -169,7 +171,7 @@ export function analyzeStartup(parsed) {
     (!cmd ||
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
-          (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix'))) ||
+          (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix') || flags.has('--fix-path'))) ||
           ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
             typeof positional[0] === 'string' &&
             positional[0].toLowerCase() === 'sync'))));
@@ -296,6 +298,32 @@ function remoteControlOptions(ctx) {
 }
 
 /**
+ * Cheap pre-filter: on POSIX, shadowing needs `hm` or `harness-mgr` in two PATH directories. The full check
+ * loads the Doctor module tree, which a clean machine should not pay for on every command.
+ * Windows always runs it: one directory can hold `.cmd` and `.ps1` shims for different installs.
+ */
+export function mayShadowHm(env, platform = process.platform) {
+  if (platform === 'win32') return true;
+  let found = 0;
+  for (const raw of new Set(String(env.PATH || '').split(':'))) {
+    const dir = path.resolve(raw);
+    if (['hm', 'harness-mgr'].some((name) => fs.existsSync(path.join(dir, name)))) found++;
+    if (found > 1) return true;
+  }
+  return false;
+}
+
+/** Skip the import entirely on runs that never warn (#519). Advisory: it must not fail the command. */
+async function warnOnPathShadow(ctx, cmdName) {
+  if (!process.stderr.isTTY || process.env.HM_NO_PATH_CHECK === '1') return;
+  try {
+    if (!mayShadowHm(process.env)) return;
+    const { maybeWarnPathShadow } = await import('./path-check.js');
+    await maybeWarnPathShadow(ctx, cmdName);
+  } catch {}
+}
+
+/**
  * @feature remote-control
  * @boundary Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands.
  */
@@ -309,6 +337,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     if (!willLaunchTui || dumbTerminal) deleteRemoteEnv(process.env);
     if (dumbTerminal && !flags.has('--json') && !flags.has('--plain') && !flags.has('-q') && !flags.has('--quiet')) {
       process.stderr.write(`${DUMB_TERMINAL_FALLBACK_HINT}\n`);
+      await warnOnPathShadow(ctx, 'status');
       const { cmdStatus } = await loadStatus();
       await cmdStatus(ctx, flags.has('--fresh'));
     } else if (willLaunchTui) {
@@ -324,6 +353,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
         ...remote,
       });
     } else {
+      await warnOnPathShadow(ctx, 'status');
       const { cmdStatus } = await loadStatus();
       await cmdStatus(ctx, flags.has('--fresh'));
     }
@@ -342,6 +372,9 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     warnDeprecated(flags, `${cErr.yellow('Warning:')} \`hm fix\` is deprecated; use \`hm repair\` instead.`);
   }
   ctx.debugLog('dispatch', { command: spec.name, positionalCount: positional.length, flags: [...flags] });
+
+  // A self-update runs its own check afterwards.
+  await warnOnPathShadow(ctx, updateRoute?.self ? 'self-update' : spec.name);
 
   switch (spec.name) {
     case 'status': await (await loadStatus()).cmdStatus(ctx, flags.has('--fresh')); break;
