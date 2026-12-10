@@ -24,6 +24,20 @@ Individual test suites can be run with `npm run test:unit`, `npm run test:integr
 
 The fuzzer (`node scripts/fuzz-remote.mjs --seed <N> --steps <M>`) checks every frame for torn or overflowing boxes, leaked escape codes, `undefined`/`NaN`, home paths, secrets, and out-of-range selections. On failure it shrinks the input to a minimal tape with ANSI and SVG snapshots; rerun it with `--replay <tape.json>`.
 
+### Fleet contact sheet
+
+`npm run qa:fleet` runs one navigation journey against several machines in lockstep and writes `index.html` (screens side by side, differing rows highlighted), `diff-report.md`, `diff-report.json`, `bundle.json`, and per-target `state.json`, `.ansi`, and `.svg` captures:
+
+```bash
+docker run -d --rm --name hm-fleet -v "$PWD:/hm:ro" node:24-alpine sleep 600
+HM_MAC_TOKEN=<token> npm run qa:fleet -- --local \
+  --docker linux=hm-fleet --docker-hm /hm/bin/hm.js \
+  --url mac=https://<host>:<port> --token-env HM_MAC_TOKEN \
+  --out fleet-new --baseline fleet-previous
+```
+
+`--local` and `--docker` use throwaway home directories. `--wsl` (Windows only) uses the distro's own home. `--url` attaches to a headless session you started with `hm remote spawn --http --full`, restores its size afterwards, and never quits it (it refuses a session with an open modal or filter, and stops if anyone else sends it input or types in it). Use a freshly spawned session running this version or later. The first target that captures a screen is the cross-target reference. Pass an earlier `--out` directory as `--baseline` to compare releases at the same `--viewport`; `--out` itself must be new or empty (on Windows, inside your user profile). A plain `http://` URL is accepted only for loopback unless you pass `--allow-insecure-http`. Captures are redacted, but read them before you share them. See `--help` for every option.
+
 ## Non-negotiable rules
 
 1. **Zero runtime dependencies:** `package.json` `dependencies`, `optionalDependencies`, `peerDependencies`, and `bundledDependencies` must stay empty.
