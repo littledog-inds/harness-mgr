@@ -44,14 +44,14 @@ function isAlive(pid) {
 }
 
 /** Only a directory directly under the temp dir that carries this run's marker may be removed. */
-function isOwnedRoot(root, owner) {
+export function isOwnedRoot(root, owner, prefix = ROOT_PREFIX, ownerFile = OWNER_FILE) {
   try {
     const real = fs.realpathSync.native(root);
     return (
       Boolean(owner) &&
-      path.basename(real).startsWith(ROOT_PREFIX) &&
+      path.basename(real).startsWith(prefix) &&
       path.dirname(real) === fs.realpathSync.native(os.tmpdir()) &&
-      fs.readFileSync(path.join(real, OWNER_FILE), 'utf8') === owner
+      fs.readFileSync(path.join(real, ownerFile), 'utf8') === owner
     );
   } catch {
     return false;

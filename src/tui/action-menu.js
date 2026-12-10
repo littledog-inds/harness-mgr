@@ -478,8 +478,8 @@ export function createActionMenuController({ state, services, core, actions }) {
             label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
             hint: path.dirname(item.installPath),
             run: () => {
-              openExternalTarget(item.installPath, true);
-              state.statusMessage = `Opened folder for ${item.name}`;
+              const opened = openExternalTarget(item.installPath, true) !== false;
+              state.statusMessage = opened ? `Opened folder for ${item.name}` : `Could not open folder for ${item.name}`;
               render();
             },
           });
@@ -877,8 +877,8 @@ export function createActionMenuController({ state, services, core, actions }) {
           label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
           hint: path.dirname(item.activePath),
           run: () => {
-            openExternalTarget(item.activePath, true);
-            state.statusMessage = `Opened folder for ${item.name}`;
+            const opened = openExternalTarget(item.activePath, true) !== false;
+            state.statusMessage = opened ? `Opened folder for ${item.name}` : `Could not open folder for ${item.name}`;
             render();
           },
         });

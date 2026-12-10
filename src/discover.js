@@ -394,6 +394,8 @@ function buildWorksWithFields(primary, fallback, installedHarnesses) {
 }
 
 function isCommandInstalled(cmdName) {
+  // A sandbox session (#443) takes "installed" from its fixtures only.
+  if (process.env.HM_SANDBOX_ROOT) return false;
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
   const extraDirs = IS_WIN
@@ -432,7 +434,7 @@ function isCommandInstalled(cmdName) {
 }
 
 function isGlobalNpmPkgInstalled(pkgName) {
-  if (!pkgName) return false;
+  if (!pkgName || process.env.HM_SANDBOX_ROOT) return false;
   const bases = IS_WIN
     ? [path.join(APPDATA, 'npm', 'node_modules')]
     : [
@@ -601,6 +603,8 @@ function getStandardPrerequisiteBinDirs(opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
   const home = opts.homeDir || HOME;
+  // A sandbox session (#443) sees no system-wide tool directories.
+  if (env.HM_SANDBOX_ROOT) return [];
   if (isWin) {
     const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
