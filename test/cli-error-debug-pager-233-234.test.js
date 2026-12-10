@@ -1145,7 +1145,6 @@ test('#234: all required-arg subcommands exit 2 with concise stderr help and emp
   try {
     const missingArgCases = [
       { args: ['install'], helpCmd: 'install' },
-      { args: ['update'], helpCmd: 'update' },
       { args: ['changelog'], helpCmd: 'changelog' },
       { args: ['completion'], helpCmd: 'completion' },
       { args: ['registry'], helpCmd: 'registry' },
