@@ -1,0 +1,155 @@
+/**
+ * Argument-safety checks that run before any scan or mutation (#522): root-only version flags,
+ * conflicting destructive selectors, usage-error detection, and read-only preview support.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { getConfigDir, getLegacyConfigDir } from '../platform.js';
+import {
+  CliError,
+  canPromptInteractively,
+  cleanSingleLine,
+  findCommandSpec,
+  isDryRun,
+  validateFlagsForSpec,
+} from './shared.js';
+
+export function hasHelpFlag(flags) {
+  return flags.has('-h') || flags.has('--help');
+}
+
+export function hasVersionFlag(flags) {
+  return flags.has('-v') || flags.has('-V') || flags.has('--version');
+}
+
+/**
+ * `-v` / `-V` / `--version` belong to bare `hm` (and `hm version`) only.
+ *
+ * @throws {CliError} when a version flag accompanies any other subcommand.
+ */
+export function assertVersionFlagIsRootOnly(cmd, flags) {
+  if (!cmd || !hasVersionFlag(flags) || findCommandSpec(cmd)?.name === 'version') return;
+  const safeCmd = cleanSingleLine(cmd);
+  throw new CliError(`Options \`-v\`, \`-V\`, and \`--version\` cannot be combined with \`hm ${safeCmd}\`.`, {
+    exitCode: 2,
+    code: 'ROOT_ONLY_OPTION',
+    hint: "Run 'hm --version' on its own to print the installed version.",
+  });
+}
+
+function conflict(message, hint) {
+  return new CliError(message, { exitCode: 2, code: 'CONFLICTING_OPTIONS', hint });
+}
+
+const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
+const HARNESS_UPDATE_FLAGS = ['--all', '--json'];
+
+/**
+ * Decide whether `hm update` targets hm itself or installed harnesses (#517).
+ *
+ * @param {Set<string>} flags
+ * @param {string[]} positional
+ * @returns {{ self: boolean, positional: string[] }} `positional` excludes a consumed `self` / `hm` target.
+ */
+export function resolveUpdateRoute(flags, positional) {
+  const target = positional[0]?.toLowerCase();
+  if (target !== undefined && SELF_UPDATE_TARGETS.has(target)) return { self: true, positional: positional.slice(1) };
+  const self = target === undefined && !flags.has('--all');
+  return { self, positional };
+}
+
+function assertNoIdWithAll(spec, flags, positional) {
+  if (!flags.has('--all') || positional.length === 0) return;
+  throw conflict(
+    `Cannot combine a harness <id> with \`--all\` for \`hm ${spec.name}\`.`,
+    `Pass either 'hm ${spec.name} <id>' or 'hm ${spec.name} --all', not both.`
+  );
+}
+
+/** Validate `hm update` against the flags of the route it takes, so `hm update <id> --check` stays an error. */
+function validateUpdateRoute(spec, flags, positional) {
+  const route = resolveUpdateRoute(flags, positional);
+  if (route.self) {
+    const { allowedFlags } = findCommandSpec('self-update');
+    validateFlagsForSpec({ ...spec, allowedFlags, maxPositionals: 0 }, flags, route.positional);
+  } else {
+    validateFlagsForSpec({ ...spec, allowedFlags: HARNESS_UPDATE_FLAGS, maxPositionals: 1 }, flags, positional);
+    assertNoIdWithAll(spec, flags, positional);
+  }
+  return route;
+}
+
+/**
+ * Validate flags and positionals for one subcommand, rejecting selectors that would silently widen scope.
+ *
+ * @returns {{ self: boolean, positional: string[] } | null} the update route for `hm update`, else null.
+ * @throws {CliError}
+ */
+export function validateInvocation(spec, flags, positional) {
+  if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
+  validateFlagsForSpec(spec, flags, positional);
+  if (spec.name === 'repair') assertNoIdWithAll(spec, flags, positional);
+  if (spec.name !== 'wsl' || !flags.has('--shutdown')) return null;
+  if (flags.has('--stop')) {
+    throw conflict(
+      'Conflicting options `--stop` and `--shutdown` cannot be used together.',
+      "Use 'hm wsl --stop <distro>' for one distro, or 'hm wsl --shutdown' for the whole WSL2 VM."
+    );
+  }
+  if (positional.length > 0) {
+    throw new CliError(`Unexpected argument "${cleanSingleLine(positional[0])}": \`hm wsl --shutdown\` stops every distro.`, {
+      exitCode: 2,
+      code: 'UNEXPECTED_ARG',
+      hint: "Use 'hm wsl --stop <distro>' to stop one distro.",
+    });
+  }
+  return null;
+}
+
+/**
+ * Whether bare `hm repair` may ask for (or was given) confirmation. Startup and the handler share this.
+ */
+export function canConfirmBareRepair(ctx, isInteractive) {
+  const { flags } = ctx;
+  return Boolean((isInteractive || canPromptInteractively)(ctx)) && (!flags.has('--json') || flags.has('--yes') || flags.has('-y'));
+}
+
+/**
+ * True when the invocation is certain to end in a usage error, so startup must stay read-only.
+ */
+export function isUsageErrorInvocation({ cmd, flags, positional }) {
+  if (!cmd) return false;
+  const spec = findCommandSpec(cmd);
+  if (!spec) return true;
+  try {
+    assertVersionFlagIsRootOnly(cmd, flags);
+    validateInvocation(spec, flags, positional);
+  } catch {
+    return true;
+  }
+  if (positional.length > 0 || flags.has('--all')) return false;
+  if (spec.name === 'install') return true;
+  if (spec.name !== 'repair' || isDryRun(flags)) return false;
+  return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });
+}
+
+function isRealDir(p) {
+  try {
+    return fs.lstatSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The pre-rename backup store, when it has not been migrated yet. Previews read it in place; the only
+ * write is the store lock the restore preview holds while reading (reclaimed if the process dies).
+ *
+ * @returns {string | null}
+ */
+export function findPendingLegacyBackupDir(env = process.env) {
+  if (env.HM_BACKUP_DIR?.trim() || env.HM_CONFIG_DIR?.trim()) return null;
+  if (isRealDir(path.join(getConfigDir(), 'backups'))) return null;
+  const legacy = path.join(getLegacyConfigDir(), 'backups');
+  return isRealDir(getLegacyConfigDir()) && isRealDir(legacy) ? legacy : null;
+}

@@ -499,12 +499,9 @@ test('#255 CLI wiring: mutating commands append redacted records; read-only comm
       ['cli', 'config', 'ok'],
       ['cli', 'config', 'ok'],
       ['cli', 'backup', 'ok'],
-      ['cli', 'restore', 'dry-run'],
     ]
   );
   assert.deepEqual(entries[0].targets, ['registryUrl']);
-  assert.deepEqual(entries[3].targets, [snapId]);
-  assert.equal(entries[3].summary, 'hm backup restore');
   assert.ok(entries[2].durationMs >= 0);
   if (!IS_WIN) assert.equal(fs.statSync(logFile(dir)).mode & 0o777, 0o600);
 });
@@ -520,7 +517,7 @@ test('#255 CLI wiring: a failing activity-log append never fails the command', (
   assert.deepEqual([direct.ok, direct.written], [false, false]);
 });
 
-test('#255 withCliActivity: maps results to ok / failed / cancelled / dry-run and skips usage errors', async () => {
+test('#255 withCliActivity: maps results to ok / failed / cancelled and skips dry runs and usage errors', async () => {
   const savedExit = process.exitCode;
   const logPath = logFile(PROCESS_CONFIG);
   const lastEntry = () => readActivityLog().entries.at(-1);
@@ -538,8 +535,9 @@ test('#255 withCliActivity: maps results to ok / failed / cancelled / dry-run an
     assert.equal(lastEntry().outcome, 'failed');
     process.exitCode = 0;
 
+    const beforePreview = count();
     await withCliActivity(ctx({ dryRun: true }), { action: 'clean' }, () => {});
-    assert.equal(lastEntry().outcome, 'dry-run');
+    assert.equal(count(), beforePreview, 'dry runs are not recorded (#522)');
 
     await withCliActivity(ctx(), { action: 'dedupe' }, (tracker) => {
       tracker.set({ outcome: 'cancelled' });

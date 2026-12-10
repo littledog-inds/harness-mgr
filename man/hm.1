@@ -18,13 +18,13 @@ Show help
 Show help (general or scoped to a subcommand)
 .TP
 .B \-v
-Show installed hm version
+Show installed hm version (bare `hm` only)
 .TP
 .B \-V
-Show installed hm version
+Show installed hm version (bare `hm` only)
 .TP
 .B \-\-version
-Show installed hm version
+Show installed hm version (bare `hm` only)
 .TP
 .B \-q
 Suppress non\-essential informational output (alias for \-\-quiet)
@@ -242,18 +242,20 @@ Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audit
 .br
 \ \ hm doctor \-\-fix
 .TP
-.B hm repair [id|\-\-all] [\-\-json]
+.B hm repair [id|\-\-all] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-ci] [\-\-json]
 Repair broken harness environments and verify with doctor
 .br
 \fBAliases:\fR fix
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-ci (Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
 \ \ hm repair hermes
 .br
 \ \ hm repair \-\-all
+.br
+\ \ hm repair \-\-all \-\-dry\-run
 .TP
 .B hm dedupe [id] [\-\-dry\-run|\-n] [\-\-yes|\-y]
 Remove duplicate installations of a harness

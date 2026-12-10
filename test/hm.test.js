@@ -863,12 +863,12 @@ test('cli: bin/hm.js handles --version, rejects invalid --theme/--limit, enforce
     assert.equal(verOut, `hm v${getAppVersion()}`);
 
     assert.throws(
-      () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme', '--help'], { stdio: 'pipe', env: isoEnv }),
+      () => execFileSync(process.execPath, [HM_BIN, 'clean', '--theme'], { stdio: 'pipe', env: isoEnv }),
       (err) => err.status === 2
     );
 
     assert.throws(
-      () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit', '--help'], { stdio: 'pipe', env: isoEnv }),
+      () => execFileSync(process.execPath, [HM_BIN, 'discover', '--limit'], { stdio: 'pipe', env: isoEnv }),
       (err) => err.status === 2
     );
 
