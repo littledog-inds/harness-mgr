@@ -52,6 +52,23 @@ export function enableAsciiTextMode(enabled) {
   installAsciiOutputFilter();
 }
 
+/**
+ * Apply CLI stdout/stderr ASCII folding when explicitly requested and output is human-readable (#331).
+ *
+ * @param {boolean} explicitAscii
+ * @param {{ flags: Set<string>, positional: string[], resolvedCmdName: string | null | undefined, isMetaHelpOrVersion: boolean, isMachineFormat: boolean, willLaunchTui: boolean }} opts
+ */
+export function applyCliAsciiTextMode(explicitAscii, opts) {
+  const { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui } = opts;
+  const remoteSub = resolvedCmdName === "remote" && !isMetaHelpOrVersion ? String(positional[0] ?? "").toLowerCase() : "";
+  const isJsonlStreamCommand = remoteSub === "watch";
+  const isForegroundRemoteTui = remoteSub === "spawn" && flags.has("--foreground");
+  enableAsciiTextMode(
+    explicitAscii &&
+      !(flags.has("--json") || isMachineFormat || isJsonlStreamCommand || willLaunchTui || isForegroundRemoteTui)
+  );
+}
+
 const SHARED_FILENAME = fileURLToPath(import.meta.url);
 const SHARED_DIRNAME = path.dirname(SHARED_FILENAME);
 const DEFAULT_REPO_ROOT = path.resolve(SHARED_DIRNAME, '..', '..');
@@ -148,6 +165,8 @@ export const FLAG_DESCRIPTIONS = {
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',
+  '--usage': 'Show local daily/weekly token usage and estimated cost from on-disk session logs',
+  '--days': 'Number of daily usage rows to show (<N>, 1-90; default 7)',
   '--format': 'Output format for doctor audit (<text|json|github>)',
   '--strict': 'Fail with exit code 1 on warnings as well as errors in CI/project doctor mode',
   '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
@@ -209,7 +228,9 @@ export const FLAG_DESCRIPTIONS = {
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
   '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
-  '--source': 'Canonical source file path for sync (<path>)',
+  '--source': 'Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)',
+  '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
+  '--wsl': 'Compare or sync host dotfiles with running WSL distros (never wakes stopped distros without --scan)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
 };
 
@@ -441,9 +462,18 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Ecosystem',
     summary: 'List recent local sessions across harnesses with resume commands',
-    usage: 'hm sessions [id] [--plain|--json]',
-    allowedFlags: ['--plain', '--json'],
-    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --plain', 'hm sessions --json'],
+    usage: 'hm sessions [id] [--usage [--days <N>]] [--plain|--json]',
+    allowedFlags: ['--usage', '--days', '--plain', '--json'],
+    examples: ['hm sessions', 'hm sessions claude', 'hm sessions --plain', 'hm sessions --json', 'hm sessions --usage', 'hm sessions --usage --days 14 --json'],
+  },
+  {
+    name: 'usage',
+    aliases: [],
+    group: 'Ecosystem',
+    summary: 'Summarize local daily/weekly token usage and estimated cost from on-disk session logs (offline, read-only)',
+    usage: 'hm usage [id] [--days <N>] [--json]',
+    allowedFlags: ['--days', '--json'],
+    examples: ['hm usage', 'hm usage claude', 'hm usage --days 14', 'hm usage --json'],
   },
   {
     name: 'changelog',
@@ -498,6 +528,22 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'dotfiles',
+    aliases: ['dots'],
+    summary: 'Inspect, export, link, and unlink portable secret-safe agent dotfiles across OS and WSL',
+    usage: 'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]',
+    allowedFlags: ['--source', '--repo', '--wsl', '--scan', '--dry-run', '-n', '--yes', '-y', '--json'],
+    subactions: ['status', 'link', 'unlink', 'export'],
+    examples: [
+      'hm dotfiles status --source ~/src/agent-dotfiles',
+      'hm dotfiles status --wsl',
+      'hm dotfiles export --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --dry-run',
+      'hm dotfiles link --source ~/src/agent-dotfiles --yes',
+      'hm dotfiles unlink --source ~/src/agent-dotfiles --yes',
+    ],
+  },
+  {
     name: 'registry',
     aliases: [],
     group: 'Config & Tools',
@@ -514,7 +560,7 @@ export const COMMAND_SPECS = [
     summary: 'Check for hm updates and self-update safely via git, release installer, or global npm',
     usage: 'hm self-update [--check|--apply] [--force] [--yes|-y] [--json]',
     allowedFlags: ['--check', '--apply', '--force', '--yes', '-y', '--json'],
-    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
+    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json', 'hm --update --check'],
   },
   {
     name: 'wsl',
@@ -610,8 +656,32 @@ for (const spec of COMMAND_SPECS) {
   }
 }
 
+/** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
+export const ROOT_FLAG_DESCRIPTIONS = {
+  '--update': 'Shorthand for hm self-update (accepts --check, --apply, --force, --yes|-y, --json)',
+};
+
+export function describeRootFlag(flag) {
+  return ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
+}
+
+/**
+ * Resolve the root `hm --update` shorthand (#254): with no subcommand it dispatches to `self-update`
+ * and the alias flag is consumed, so the remaining flags are validated against the `self-update` spec.
+ *
+ * @param {string | null | undefined} cmd
+ * @param {Set<string>} flags
+ * @returns {string | null | undefined}
+ */
+export function resolveRootUpdateAlias(cmd, flags) {
+  if (cmd || !flags.has('--update')) return cmd;
+  flags.delete('--update');
+  return 'self-update';
+}
+
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
+  '--update',
   '--fresh',
   '--desktop',
   '--no-desktop',
@@ -649,6 +719,7 @@ export function parseCliArgs(argv) {
   let cliCategoryOverride = null;
   let cliNote = null;
   let cliCwd = null;
+  let cliDays = null;
   let cliFormat = null;
   let cliTitle = null;
   let cliDescription = null;
@@ -669,6 +740,7 @@ export function parseCliArgs(argv) {
   let cliWaitText = null;
   let cliOnDrift = null;
   let cliSource = null;
+  let cliSourceDir = null;
   let cliTargets = null;
   let cliArgError = null;
   let afterDoubleDash = false;
@@ -803,6 +875,26 @@ export function parseCliArgs(argv) {
         continue;
       }
       cliNote = val;
+    } else if (a === '--days') {
+      flags.add('--days');
+      const next = rawArgs[i + 1];
+      if (!next || next.startsWith('-')) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days 14`).';
+        }
+        continue;
+      }
+      cliDays = rawArgs[++i];
+    } else if (a.startsWith('--days=')) {
+      flags.add('--days');
+      const val = a.slice('--days='.length).trim();
+      if (!val) {
+        if (!cliArgError) {
+          cliArgError = 'Option `--days` requires a number of days (e.g. `--days=14`).';
+        }
+        continue;
+      }
+      cliDays = val;
     } else if (a === '--cwd') {
       flags.add('--cwd');
       const next = rawArgs[i + 1];
@@ -922,7 +1014,8 @@ export function parseCliArgs(argv) {
       a === '--text' ||
       a === '--on-drift' ||
       a === '--source' ||
-      a === '--targets'
+      a === '--targets' ||
+        a === '--repo'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -947,10 +1040,13 @@ export function parseCliArgs(argv) {
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
       else if (a === '--on-drift') cliOnDrift = val;
-      else if (a === '--source') cliSource = val;
+      else if (a === '--source') {
+          cliSource = val;
+          cliSourceDir = val;
+        } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|url|token-file|ca|pid|session|cols|rows|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -977,7 +1073,10 @@ export function parseCliArgs(argv) {
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
       else if (keyName === '--on-drift') cliOnDrift = val;
-      else if (keyName === '--source') cliSource = val;
+      else if (keyName === '--source') {
+        cliSource = val;
+        cliSourceDir = val;
+      } else if (keyName === '--repo') cliSourceDir = val;
       else if (keyName === '--targets') cliTargets = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
@@ -1025,6 +1124,7 @@ export function parseCliArgs(argv) {
     cliCategoryOverride,
     cliNote,
     cliCwd,
+    cliDays,
     cliFormat,
     cliTitle,
     cliDescription,
@@ -1044,6 +1144,7 @@ export function parseCliArgs(argv) {
     cliWaitText,
     cliOnDrift,
     cliSource,
+    cliSourceDir,
     cliTargets,
     cliViewModeOverride,
     cliIconOverride,
@@ -1230,6 +1331,7 @@ export function createCliContext(
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
     cliCwd: /** @type {any} */ (parsed).cliCwd ?? null,
+    cliDays: /** @type {any} */ (parsed).cliDays ?? null,
     cliFormat: /** @type {any} */ (parsed).cliFormat ?? null,
     cliTitle: /** @type {any} */ (parsed).cliTitle ?? null,
     cliDescription: /** @type {any} */ (parsed).cliDescription ?? null,
@@ -1249,6 +1351,7 @@ export function createCliContext(
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
     cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
+    cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
@@ -1715,6 +1818,7 @@ export async function promptConfirm(
   const normalized = String(answer).trim().toLowerCase();
   return normalized === 'y' || normalized === 'yes';
 }
+
 
 /**
  * A streamed installer/updater line for printing under `--ascii`: the echoed command, the child
@@ -3055,6 +3159,13 @@ export function validateFlagsForSpec(spec, flags) {
   for (const f of flags) {
     if (!allowed.has(f)) {
       const safeFlag = cleanSingleLine(f);
+      if (spec && f === '--update') {
+        throw new CliError(`Option "--update" cannot be combined with \`hm ${spec.name}\`.`, {
+          exitCode: 2,
+          code: 'ROOT_UPDATE_WITH_COMMAND',
+          hint: "Run 'hm --update' (shorthand for 'hm self-update') on its own to update hm, or 'hm discover --update' to refresh the Discover registry.",
+        });
+      }
       const suggestion = suggestFlag(safeFlag, spec);
       const baseMsg = spec
         ? `Unknown or unsupported option "${safeFlag}" for \`hm ${spec.name}\`.`
@@ -3073,10 +3184,10 @@ export function validateFlagsForSpec(spec, flags) {
   return true;
 }
 
-function formatHelpOptions(flags) {
+function formatHelpOptions(flags, describe = (flag) => FLAG_DESCRIPTIONS[flag] || '') {
   const width = Math.max(16, ...flags.map((flag) => visibleLength(flag)));
   return flags.map((flag) =>
-    `  ${padRight(c.cyan(flag), width)} ${FLAG_DESCRIPTIONS[flag] || ''}`
+    `  ${padRight(c.cyan(flag), width)} ${describe(flag)}`
   ).join('\n');
 }
 
@@ -3127,7 +3238,9 @@ const HELP_COMMAND_SIGNATURES = {
   hooks: 'hm hooks [--plain|--json]',
   desktop: 'hm desktop [--plain|--json]',
   ps: 'hm ps [--plain|--json]',
-  sessions: 'hm sessions [id] [--plain|--json]',
+  sessions: 'hm sessions [id] [--usage] [--plain|--json]',
+  usage: 'hm usage [id] [--days <N>] [--json]',
+  dotfiles: 'hm dotfiles <status|link|unlink|export>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
@@ -3159,6 +3272,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
+  hm --update [self-update options]    Shorthand for \`hm self-update\`
 
 ${c.bold('Examples:')}
   hm                                   # Open interactive Terminal TUI
@@ -3177,7 +3291,7 @@ ${c.bold('Global Options:')}
 ${formatHelpOptions(GLOBAL_FLAGS)}
 
 ${c.bold('Root Options:')}
-${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)))}
+${formatHelpOptions([...ROOT_ALLOWED_FLAGS].filter((flag) => !GLOBAL_FLAG_SET.has(flag)), describeRootFlag)}
 
 ${c.bold('Environment:')}
   NO_COLOR / HM_NO_COLOR        Disable ANSI colors and terminal links when non-empty

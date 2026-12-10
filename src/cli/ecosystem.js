@@ -1989,3 +1989,133 @@ export async function cmdMcpServer(ctx) {
     setTimeout(() => process.exit(typeof process.exitCode === 'number' ? process.exitCode : 0), 0);
   }
 }
+
+function formatUsageTokens(n) {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 1000) return String(n);
+  const units = /** @type {[number, string][]} */ ([[1e3, 'K'], [1e6, 'M'], [1e9, 'B']]);
+  for (let i = 0; i < units.length; i++) {
+    const v = n / units[i][0];
+    const text = v >= 100 ? String(Math.round(v)) : v.toFixed(1);
+    // Pick the unit after rounding so 999,600 renders as 1.0M, never 1000K.
+    if (Number(text) < 1000 || i === units.length - 1) return `${text}${units[i][1]}`;
+  }
+  return String(n);
+}
+
+function formatUsageCost(cost, tokens) {
+  const unpricedTokens = cost.unpriced ? tokens.total : cost.unpricedTokens || 0;
+  if (unpricedTokens > 0 && unpricedTokens >= tokens.total) return 'unpriced';
+  const usd = cost.usd || 0;
+  const text = `~$${usd > 0 && usd < 0.01 ? usd.toFixed(4) : usd.toFixed(2)}`;
+  return unpricedTokens > 0 ? `${text}+` : text;
+}
+
+/**
+ * `hm usage` / `hm sessions --usage`: offline, read-only daily/weekly token usage and estimated
+ * cost summary aggregated from local session logs (#299).
+ */
+export async function cmdUsage(ctx) {
+  const { flags, positional } = ctx;
+  const { collectSessionUsage, parseUsageDays, DEFAULT_USAGE_DAYS, MAX_USAGE_DAYS, USAGE_HARNESSES } = await import(
+    '../session-usage.js'
+  );
+  if (flags.has('--plain')) {
+    throw new CliError('Option `--plain` is not supported with the usage summary.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Use `--json` for machine-readable usage output.',
+    });
+  }
+  let days = DEFAULT_USAGE_DAYS;
+  if (flags.has('--days')) {
+    const parsed = parseUsageDays(ctx.cliDays);
+    if (parsed === null) {
+      throw new CliError(`Invalid \`--days\` value "${cleanSingleLine(String(ctx.cliDays ?? ''))}".`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Use a whole number from 1 to ${MAX_USAGE_DAYS} (e.g. \`hm usage --days 14\`).`,
+      });
+    }
+    days = parsed;
+  }
+  const harnessId = positional[0] ? String(positional[0]).toLowerCase() : null;
+  if (harnessId && !USAGE_HARNESSES.some((h) => h.id === harnessId)) {
+    throw new CliError(`Unknown harness "${cleanSingleLine(harnessId)}" for usage summary.`, {
+      exitCode: 2,
+      code: 'INVALID_ARGUMENT',
+      hint: `Use one of: ${USAGE_HARNESSES.map((h) => h.id).join(', ')}.`,
+    });
+  }
+
+  const usage = collectSessionUsage({ days, harnessId });
+  if (flags.has('--json')) {
+    console.log(JSON.stringify(usage, null, 2));
+    return;
+  }
+
+  const dash = ctx.asciiMode ? '-' : '—';
+  const cols = resolveCliColumns();
+  const widths = [10, 12, 7, 7, 7, 7, 7, 10];
+  const head = ['HARNESS', 'INPUT', 'OUTPUT', 'CACHE R', 'CACHE W', 'TOTAL', 'EST. COST'];
+  const row = (cells, paint = (s, _i) => s) =>
+    `  ${cells.map((cell, i) => paint(i < 2 ? String(cell).padEnd(widths[i]) : String(cell).padStart(widths[i]), i)).join('  ')}`;
+  const tokenCells = (t) => [t.input, t.output, t.cacheRead, t.cacheWrite, t.total].map(formatUsageTokens);
+  const ruleWidth = Math.max(10, Math.min(cols, 82) - 2);
+  const divider = c.gray(ctx.asciiMode ? `  ${'-'.repeat(ruleWidth)}` : dividerLine(Math.min(cols, 82)));
+  const paintRow = (s, i) => (i === 0 ? c.bold(s) : i === 1 ? c.cyan(s) : i === 7 ? c.yellow(s) : s);
+  const dayLabel = `last ${usage.window.days} day${usage.window.days === 1 ? '' : 's'}`;
+
+  const printBuckets = (title, label, buckets, keyOf) => {
+    console.log(c.bold(title));
+    console.log(row([label, ...head], (s) => c.bold(s)));
+    console.log(divider);
+    for (const b of buckets) {
+      if (b.harnesses.length === 0) {
+        console.log(row([keyOf(b), dash], (s, i) => (i === 1 ? c.gray(s) : s)));
+        continue;
+      }
+      b.harnesses.forEach((h, idx) => {
+        const name = h.harnessName.length > widths[1] ? h.harnessName.slice(0, widths[1]) : h.harnessName;
+        console.log(row([idx === 0 ? keyOf(b) : '', name, ...tokenCells(h.tokens), formatUsageCost(h.cost, h.tokens)], paintRow));
+      });
+    }
+    console.log('');
+  };
+
+  console.log(`\n${c.bold(c.cyan('Local Usage Summary'))} ${c.gray('(estimated costs, local session logs only)')}\n`);
+  if (usage.totals.tokens.total === 0 && usage.weekly.every((w) => w.tokens.total === 0)) {
+    console.log(`  ${c.gray('No local token usage found in the selected window.')}\n`);
+  } else {
+    printBuckets(`Daily ${dash} ${dayLabel}`, 'DATE', usage.daily, (b) => b.date);
+    printBuckets(`Weekly ${dash} last ${usage.window.weeks} weeks (week of Monday)`, 'WEEK OF', usage.weekly, (b) => b.weekStart);
+    if (usage.totals.harnesses.length > 0) {
+      console.log(c.bold(`By model ${dash} ${dayLabel}`));
+      for (const h of usage.totals.harnesses) {
+        for (const m of h.models) {
+          const cost = m.cost.unpriced ? c.gray('unpriced') : c.yellow(formatUsageCost(m.cost, m.tokens));
+          console.log(`  ${c.cyan(h.harnessName)}  ${cleanSingleLine(m.model)}  ${formatUsageTokens(m.tokens.total)} tokens  ${cost}`);
+        }
+      }
+      console.log('');
+    }
+  }
+
+  const noteLines = [
+    `Estimated: costs use a static list-price table (${usage.rates.unit}, as of ${usage.rates.asOf}), not billing data.`,
+  ];
+  if (usage.rates.unpricedModels.length > 0) {
+    noteLines.push(
+      `Unpriced models (tokens counted, cost excluded; "+" marks a partial total): ${usage.rates.unpricedModels.join(', ')}.`
+    );
+  }
+  const unsupported = usage.sources.filter((s) => s.status === 'unsupported').map((s) => s.harnessName);
+  if (unsupported.length > 0) noteLines.push(`No token metadata in local logs for: ${unsupported.join(', ')}.`);
+  const partial = usage.sources.filter((s) => s.truncated).map((s) => s.harnessName);
+  if (partial.length > 0) noteLines.push(`Some logs exceeded read bounds; totals are partial for: ${partial.join(', ')}.`);
+  noteLines.push('Read-only and offline: no network requests or credential reads. Use --json for per-model detail.');
+  for (const note of noteLines) {
+    for (const line of wrapIndentedText(note, cols, { indent: 2, continuationIndent: 2 })) console.log(c.gray(line));
+  }
+  console.log('');
+}

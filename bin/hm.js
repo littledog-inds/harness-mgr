@@ -27,6 +27,7 @@ import {
   createCliContext,
   validateFlagsForSpec,
   createUnknownCommandError,
+  resolveRootUpdateAlias,
   printCommandHelp,
   printHelp,
   cleanSingleLine,
@@ -42,7 +43,7 @@ import {
   DUMB_TERMINAL_FALLBACK_HINT,
   installCliSignalHandlers,
   isAbortError,
-  enableAsciiTextMode,
+  applyCliAsciiTextMode,
 } from '../src/cli/shared.js';
 
 // Startup Node.js >= 20 compatibility check (§4.3)
@@ -55,7 +56,10 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 20) {
 }
 
 const parsed = parseCliArgs(process.argv.slice(2));
-const { flags, cmd, positional } = parsed;
+const { flags, positional } = parsed;
+// Root `hm --update` is shorthand for `hm self-update` (#254); `hm discover --update` is unaffected.
+const cmd = resolveRootUpdateAlias(parsed.cmd, flags);
+parsed.cmd = cmd;
 const noInputEnabled = flags.has('--no-input') || flags.has('--ci');
 setNoInputMode(noInputEnabled);
 if (noInputEnabled) {
@@ -123,6 +127,11 @@ const isDryRunSync =
   !isMetaHelpOrVersion;
 const isBugReportReadOnly = resolvedCmdName === 'bug-report' && !isMetaHelpOrVersion;
 const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
+// `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
+const isDotfilesReadOnly =
+  resolvedCmdName === 'dotfiles' &&
+  !isMetaHelpOrVersion &&
+  (!['link', 'unlink', 'export'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
 const shouldSkipConfigLoad =
   isMetaHelpOrVersion ||
   isProjectDoctorFastPath ||
@@ -131,6 +140,7 @@ const shouldSkipConfigLoad =
   isDryRunSync ||
   isBugReportReadOnly ||
   isMcpServerReadOnly ||
+  isDotfilesReadOnly ||
   startupError !== null;
 const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 const initialConfig = shouldSkipConfigLoad
@@ -160,24 +170,8 @@ setColorPolicy(colorPolicy);
 setOscProgressEnabled(!flags.has('--ci') && !isMcpServerReadOnly && initialConfig.oscProgress !== false);
 setConfigNetworkTimeoutMs(initialConfig.networkTimeout ?? null);
 
-const isJsonlStreamCommand =
-  resolvedCmdName === 'remote' && !isMetaHelpOrVersion && String(positional[0] ?? '').toLowerCase() === 'watch';
-
-// `hm remote spawn --foreground` runs the headless TUI in this process. Like the local TUI it
-// renders through `icons`/`BOX` only: CLI text folding would also rewrite its input buffers.
-const isForegroundRemoteTui =
-  resolvedCmdName === 'remote' &&
-  !isMetaHelpOrVersion &&
-  String(positional[0] ?? '').toLowerCase() === 'spawn' &&
-  flags.has('--foreground');
-
-// Explicit ASCII request: machine-readable output (JSON, JSONL from `hm remote watch`) and the TUI
-// keep their own rendering; every other command folds stdout/stderr to 7-bit ASCII (#331).
 const applyAsciiTextMode = (explicitAscii) =>
-  enableAsciiTextMode(
-    explicitAscii &&
-      !(flags.has('--json') || isMachineFormat || isJsonlStreamCommand || willLaunchTui || isForegroundRemoteTui)
-  );
+  applyCliAsciiTextMode(explicitAscii, { flags, positional, resolvedCmdName, isMetaHelpOrVersion, isMachineFormat, willLaunchTui });
 
 let customThemesReloaded = false;
 async function ensureThemeAndIconsConfigured() {
@@ -260,7 +254,7 @@ async function ensureThemeAndIconsConfigured() {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server',
+  'self-update', 'install', 'desktop', 'ps', 'launch', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
 ]);
 
 const willLaunchTui =
@@ -438,10 +432,15 @@ async function main() {
     case 'lsp': await (await import('../src/cli/ecosystem.js')).cmdLsp(ctx); break;
     case 'rules': await (await import('../src/cli/ecosystem.js')).cmdRules(ctx); break;
     case 'hooks': await (await import('../src/cli/ecosystem.js')).cmdHooks(ctx); break;
-    case 'sessions': await (await import('../src/cli/status.js')).cmdSessions(ctx); break;
+    case 'sessions':
+      if (ctx.flags.has('--usage') || ctx.flags.has('--days')) await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx);
+      else await (await import('../src/cli/status.js')).cmdSessions(ctx);
+      break;
+    case 'usage': await (await import('../src/cli/ecosystem.js')).cmdUsage(ctx); break;
     case 'changelog': await (await import('../src/cli/status.js')).cmdChangelog(ctx); break;
     case 'config': await (await import('../src/cli/config.js')).cmdConfig(ctx); break;
     case 'backup': await (await import('../src/cli/backup.js')).cmdBackup(ctx); break;
+    case 'dotfiles': await (await import('../src/cli/dotfiles.js')).cmdDotfiles(ctx); break;
     case 'bug-report': await (await import('../src/cli/bug-report.js')).cmdBugReport(ctx); break;
     case 'remote': await (await import('../src/cli/remote.js')).cmdRemote(ctx); break;
     case 'self-update': await (await import('../src/cli/packages.js')).cmdSelfUpdate(ctx); break;

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Root `hm --update` / `hm -U` shorthand alias for `hm self-update` (#254).
+- `hm dotfiles` (`export`, `link`, `status`) with backup-before-link safety and Windows/WSL parity (#290).
+- `hm usage` / `hm sessions --usage [--days <N>] [--json]`: offline, read-only daily and weekly token counts with estimated USD cost per harness and model, read from local Claude Code, Codex, Gemini CLI, and OpenCode session logs (#299).
+
 ## [2.10.0] - 2026-12-09
 This release adds `hm launch` with terminal multiplexer support, a read-only `hm mcp-server`, the `hm.json` project manifest, `AGENTS.md` and MCP sync, `--plain` and `--quiet` output modes, a programmatic ESM API, and Windows portable ZIP and WinGet packaging.
 
