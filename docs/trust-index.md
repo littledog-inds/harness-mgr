@@ -63,8 +63,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `submitBugReportViaGh` | [src/bug-report.js#L1409](../src/bug-report.js#L1409) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `openBugReportInBrowser` | [src/bug-report.js#L1490](../src/bug-report.js#L1490) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L2974](../src/cli/shared.js#L2974) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L3006](../src/cli/shared.js#L3006) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L2980](../src/cli/shared.js#L2980) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L3012](../src/cli/shared.js#L3012) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -83,9 +83,9 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `probeStdioMcpServer` | [src/live-probes.js#L2546](../src/live-probes.js#L2546) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
 | `probeTier1AuthHealth` | [src/live-probes.js#L5130](../src/live-probes.js#L5130) | Probes Tier-1 harness CLI auth health via read-only subprocesses and inspects JWT expiry metadata without exposing token values. |
 | `runMuxCommandTail` | [src/mux/detect.js#L768](../src/mux/detect.js#L768) | Spawns a terminal multiplexer capture command and retains a bounded tail of its stdout. |
-| `copyToClipboard` | [src/platform.js#L1348](../src/platform.js#L1348) | Pipes text to a platform clipboard command with shell: false. |
-| `copyToClipboardAsync` | [src/platform.js#L1470](../src/platform.js#L1470) | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
-| `openExternalTarget` | [src/platform.js#L1567](../src/platform.js#L1567) | Spawns the platform file manager or browser to open a URL, file, or folder. |
+| `copyToClipboard` | [src/platform.js#L1355](../src/platform.js#L1355) | Pipes text to a platform clipboard command with shell: false. |
+| `copyToClipboardAsync` | [src/platform.js#L1477](../src/platform.js#L1477) | Asynchronously pipes text to a platform clipboard command with a per-candidate timeout. |
+| `openExternalTarget` | [src/platform.js#L1574](../src/platform.js#L1574) | Spawns the platform file manager or browser to open a URL, file, or folder. |
 | `scanRunningProcesses` | [src/processes.js#L525](../src/processes.js#L525) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `checkGitignoreLeaksAsync` | [src/project-audit.js#L1022](../src/project-audit.js#L1022) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `checkGitignoreLeaksSync` | [src/project-audit.js#L1096](../src/project-audit.js#L1096) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
@@ -154,7 +154,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `restoreBackupSnapshot` | [src/backup.js#L4772](../src/backup.js#L4772) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `deleteBackupSnapshot` | [src/backup.js#L5173](../src/backup.js#L5173) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
 | `exportBackupSnapshot` | [src/backup.js#L5321](../src/backup.js#L5321) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `cmdBackup` | [src/cli/backup.js#L114](../src/cli/backup.js#L114) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
+| `cmdBackup` | [src/cli/backup.js#L115](../src/cli/backup.js#L115) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
 ## `config-writes` — Config & File Writes (66)
@@ -172,7 +172,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L115](../src/cli/config.js#L115) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L133](../src/cli/config.js#L133) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1672](../src/cli/shared.js#L1672) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1675](../src/cli/shared.js#L1675) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L831](../src/config.js#L831) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1260](../src/config.js#L1260) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1274](../src/config.js#L1274) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -207,12 +207,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L442](../src/inventory-cache.js#L442) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
-| `ensureSafeTargetDir` | [src/platform.js#L113](../src/platform.js#L113) | Creates a 0700 migration target directory. |
-| `tryReclaimStaleBackupLockLocal` | [src/platform.js#L218](../src/platform.js#L218) | Writes a reclaim marker and deletes a stale backup migration lock. |
-| `acquireExclusiveBackupMigrationLock` | [src/platform.js#L306](../src/platform.js#L306) | Creates the exclusive backup migration lockfile. |
-| `copyFileSingleFdNoFollow` | [src/platform.js#L354](../src/platform.js#L354) | Copies one file into place without following symlinks. |
-| `copyDirNoFollowSafe` | [src/platform.js#L510](../src/platform.js#L510) | Recursively copies a directory without following symlinks. |
-| `migrateLegacyDirPair` | [src/platform.js#L583](../src/platform.js#L583) | Moves a legacy hm directory to its new location and removes the emptied source. |
+| `ensureSafeTargetDir` | [src/platform.js#L119](../src/platform.js#L119) | Creates a 0700 migration target directory. |
+| `tryReclaimStaleBackupLockLocal` | [src/platform.js#L224](../src/platform.js#L224) | Writes a reclaim marker and deletes a stale backup migration lock. |
+| `acquireExclusiveBackupMigrationLock` | [src/platform.js#L312](../src/platform.js#L312) | Creates the exclusive backup migration lockfile. |
+| `copyFileSingleFdNoFollow` | [src/platform.js#L360](../src/platform.js#L360) | Copies one file into place without following symlinks. |
+| `copyDirNoFollowSafe` | [src/platform.js#L516](../src/platform.js#L516) | Recursively copies a directory without following symlinks. |
+| `migrateLegacyDirPair` | [src/platform.js#L589](../src/platform.js#L589) | Moves a legacy hm directory to its new location and removes the emptied source. |
 | `writeCachedRemoteRegistry` | [src/registry.js#L1056](../src/registry.js#L1056) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L179](../src/remote/protocol.js#L179) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `pruneHarnessCache` | [src/sessions.js#L1042](../src/sessions.js#L1042) | Deletes entries only inside the designated cache subdirectories of a harness. |
@@ -266,7 +266,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `dispatchCommand` | [src/cli/dispatch.js#L325](../src/cli/dispatch.js#L325) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
+| `dispatchCommand` | [src/cli/dispatch.js#L303](../src/cli/dispatch.js#L303) | Parses CLI/TUI startup flags, forwards opt-in remote-control server options to runTui, and dispatches subcommands. |
 | `cmdRemote` | [src/cli/remote.js#L287](../src/cli/remote.js#L287) | Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions. |
 | `renderAnsiToPng` | [src/remote/ansi-render.js#L395](../src/remote/ansi-render.js#L395) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `callRemote` | [src/remote/client.js#L446](../src/remote/client.js#L446) | Sends authenticated JSON-RPC commands to a local IPC pipe/socket or remote HTTP(S) hm debug server. |

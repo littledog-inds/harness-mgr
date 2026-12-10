@@ -227,9 +227,9 @@ export const VALUE_FLAG_MAP = new Map(VALUE_FLAGS.map((entry) => [entry.flag, en
 export const FLAG_DESCRIPTIONS = {
   '-h': 'Show help',
   '--help': 'Show help (general or scoped to a subcommand)',
-  '-v': 'Show installed hm version',
-  '-V': 'Show installed hm version',
-  '--version': 'Show installed hm version',
+  '-v': 'Show installed hm version (bare `hm` only)',
+  '-V': 'Show installed hm version (bare `hm` only)',
+  '--version': 'Show installed hm version (bare `hm` only)',
   '-q': 'Suppress non-essential informational output (alias for --quiet)',
   '--quiet': 'Suppress non-essential informational stdout and progress output while preserving errors on stderr',
   '--theme': 'Override TUI color theme for this run (<id>)',
@@ -432,9 +432,10 @@ export const COMMAND_SPECS = [
     aliases: ['fix'],
     group: 'Maintenance',
     summary: 'Repair broken harness environments and verify with doctor',
-    usage: 'hm repair [id|--all] [--json]',
-    allowedFlags: ['--all', '--json'],
-    examples: ['hm repair hermes', 'hm repair --all'],
+    usage: 'hm repair [id|--all] [--dry-run|-n] [--yes|-y] [--ci] [--json]',
+    allowedFlags: ['--all', '--dry-run', '-n', '--yes', '-y', '--ci', '--json'],
+    maxPositionals: 1,
+    examples: ['hm repair hermes', 'hm repair --all', 'hm repair --all --dry-run'],
   },
   {
     name: 'dedupe',
@@ -736,6 +737,7 @@ export const COMMAND_SPECS = [
     summary: 'Inspect WSL distros, native Linux harnesses, and WSL LSPs',
     usage: 'hm wsl [--scan|--stop [distro]|--shutdown] [--dry-run|-n] [--yes|-y] [--json]',
     allowedFlags: ['--scan', '--stop', '--shutdown', '--dry-run', '-n', '--yes', '-y', '--json'],
+    maxPositionals: 1,
     examples: [
       'hm wsl',
       'hm wsl --scan',
@@ -1281,10 +1283,11 @@ export function parseCliArgs(argv) {
       flags.add(a);
       const next = rawArgs[i + 1];
       const flagMeta = VALUE_FLAG_MAP.get(a);
+      // `--text` accepts dash-prefixed values, but never swallows a help flag (#522).
       const allowsNext =
         Boolean(next) &&
         (!next.startsWith('-') ||
-          Boolean(flagMeta?.allowAnyValue) ||
+          (Boolean(flagMeta?.allowAnyValue) && next !== '-h' && next !== '--help') ||
           (Boolean(flagMeta?.allowDash) && next === '-') ||
           (Boolean(flagMeta?.signedNumber) && isSignedNumeric(next)));
       if (!allowsNext) {
@@ -1659,7 +1662,7 @@ export function createCliContext(
 /**
  * Run one mutating CLI command and append exactly one redacted activity-log record for it (#255).
  * The handler may refine the record through `ctx.activity` (`set({ outcome, summary, targets })`)
- * or call `ctx.activity.skip()` on a read-only path. Usage errors (exit code 2) are never recorded.
+ * or call `ctx.activity.skip()` on a read-only path. Usage errors (exit code 2) and `--dry-run` previews are never recorded.
  *
  * @template T
  * @param {any} ctx
@@ -1670,6 +1673,8 @@ export function createCliContext(
  * @boundary Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code.
  */
 export async function withCliActivity(ctx, meta, fn) {
+  // Previews change nothing, so they leave no activity record (#522).
+  const preview = isDryRun(ctx);
   const targets = Array.isArray(meta?.targets) ? meta.targets.filter(Boolean) : [];
   const tracker = createActivityTracker({
     source: 'cli',
@@ -1682,6 +1687,7 @@ export async function withCliActivity(ctx, meta, fn) {
   const prevActivity = ctx?.activity;
   if (ctx && typeof ctx === 'object') ctx.activity = tracker;
   const finish = (defaults) => {
+    if (preview) return;
     try {
       tracker.finish(defaults);
     } catch {}
@@ -1691,7 +1697,7 @@ export async function withCliActivity(ctx, meta, fn) {
     const code = process.exitCode;
     const failed = typeof code === 'number' && code !== 0;
     const outcome =
-      ctx?.signal?.aborted || code === 130 ? 'cancelled' : failed ? 'failed' : isDryRun(ctx) ? 'dry-run' : 'ok';
+      ctx?.signal?.aborted || code === 130 ? 'cancelled' : failed ? 'failed' : 'ok';
     finish({ outcome });
     return res;
   } catch (err) {
@@ -3548,7 +3554,7 @@ const HELP_COMMAND_SIGNATURES = {
   discover: 'hm discover [kind] [--plain|--json]',
   changelog: 'hm changelog <id> [--fresh]',
   doctor: 'hm doctor [id|--fix|--live|--project|--report]',
-  repair: 'hm repair [id|--all] [-q]',
+  repair: 'hm repair [id|--all] [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|delete|prune|export>',
