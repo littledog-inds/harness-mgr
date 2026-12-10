@@ -65,7 +65,7 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 
 - Only `coverage-upload` has `code-quality: write`, and it runs no repository code.
 - On a pull request, `coverage-report` checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The `test` matrix still tests the merge commit.
-- Fork pull requests skip the upload because their token is read-only.
+- Fork pull requests skip both jobs because their token is read-only.
 - Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
 - A PR head that predates `--cobertura` publishes nothing.
 - `coverage/` is git-ignored.

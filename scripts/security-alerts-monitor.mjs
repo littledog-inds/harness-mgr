@@ -119,7 +119,9 @@ function formatIssueBody(results, repoUrl) {
   return [
     ISSUE_MARKER,
     `<!-- security-alerts-state: ${JSON.stringify(state)} -->`,
-    'Security alerts are open. Fix or dismiss them in the Security tab.',
+    results.some((r) => r.count > 0)
+      ? 'Security alerts are open. Fix or dismiss them in the Security tab.'
+      : 'The monitor cannot check whether all alerts are closed. Keep this issue open unless you can check every source in the Security tab and find no tracked alert.',
     '',
     '| Source | Open alerts | Details |',
     '| --- | --- | --- |',
@@ -163,7 +165,10 @@ export async function runMonitor({ env = process.env, fetchImpl = fetch, log = c
   for (const r of results) {
     if (r.count !== null) r.carried = 0;
     else if (!tracking) r.carried = 0;
-    else r.carried = Number.isInteger(previous[r.key]) ? previous[r.key] : null;
+    else {
+      const saved = previous[r.key];
+      r.carried = Number.isSafeInteger(saved) && saved >= 0 ? saved : null;
+    }
   }
   const total = results.reduce((sum, r) => sum + (r.count ?? r.carried ?? 1), 0);
   const counts = Object.fromEntries(results.map((r) => [r.key, r.count]));

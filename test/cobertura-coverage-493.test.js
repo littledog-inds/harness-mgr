@@ -183,6 +183,7 @@ test('#493: the required test matrix still checks the merge commit', () => {
 
 test('#493: coverage-report writes Cobertura XML from the PR head commit', () => {
   const block = jobBlock('coverage-report');
+  assert.ok(block.includes(`\n    if: ${FORK_GUARD}\n`), 'forks cannot upload, so they start no runner');
   assert.ok(block.includes('runs-on: ubuntu-latest'));
   assert.ok(block.includes("node-version: '22'"));
   assert.ok(block.includes('ref: ${{ github.event.pull_request.head.sha || github.sha }}'));
@@ -198,16 +199,15 @@ test('#493: coverage-report writes Cobertura XML from the PR head commit', () =>
 
 test('#493: coverage-upload uses the SHA-pinned action with code-quality: write and a fork guard', () => {
   const block = jobBlock('coverage-upload');
-  assert.match(block, /\n {4}needs: coverage-report\n {4}if: \$\{\{ !cancelled\(\) \}\}\n/);
+  assert.match(block, /\n {4}needs: coverage-report\n/);
+  assert.ok(block.includes(`\n    if: \${{ !cancelled() && (${FORK_GUARD}) }}\n`), 'job is fork-guarded');
   assert.match(block, /\n {4}permissions:\n {6}contents: read\n {6}code-quality: write\n/);
   assert.match(block, /uses: actions\/upload-code-coverage@[0-9a-f]{40} # v1\n/);
-  assert.ok(block.includes(`if: ${FORK_GUARD}\n`), 'download is fork-guarded');
-  assert.ok(block.includes(`if: steps.download.outcome == 'success' && (${FORK_GUARD})\n`), 'upload is fork-guarded');
+  assert.ok(block.includes("if: steps.download.outcome == 'success'\n"), 'no upload without the report');
   for (const line of ['file: coverage/cobertura.xml', 'language: JavaScript', 'label: code-coverage/node-test']) {
     assert.ok(block.includes(line), line);
   }
   assert.match(block, /id: download\n(?: {8}.*\n)*? {8}continue-on-error: true\n/);
-  assert.ok(block.includes("steps.download.outcome == 'success'"), 'no upload without the report');
   assert.doesNotMatch(block, /run:/, 'no repository code runs with code-quality: write');
 });
 

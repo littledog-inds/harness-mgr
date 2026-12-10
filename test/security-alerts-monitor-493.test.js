@@ -181,6 +181,9 @@ test('#493: the issue stays open while a source that had alerts cannot be read',
     const gh = fakeGitHub({ secrets: () => json({}, { status: 403 }), issues: [botIssue(30, body)] });
     assert.equal((await run(gh)).action, 'updated', `run ${i + 1}`);
     body = gh.writes()[0].body.body;
+    // A saved count is not a current one: do not claim the alert is still open.
+    assert.match(body, /cannot check whether all alerts are closed/);
+    assert.match(body, /1 at last check/);
   }
 });
 
@@ -190,7 +193,8 @@ test('#493: every Dependabot alert the filtered query returns is counted', async
 });
 
 test('#493: an unreadable source with no saved count keeps the issue open', async () => {
-  for (const damaged of [ISSUE_MARKER, `${ISSUE_MARKER}\n<!-- security-alerts-state: {broken} -->`]) {
+  const saved = (value) => `${ISSUE_MARKER}\n<!-- security-alerts-state: {"secretScanning":${value}} -->`;
+  for (const damaged of [ISSUE_MARKER, saved('}'), saved(-1), saved(1.5), saved('"0"'), saved(1e300)]) {
     let body = damaged;
     // Two runs: "unknown" must not turn into a saved zero.
     for (let i = 0; i < 2; i++) {
@@ -198,8 +202,17 @@ test('#493: an unreadable source with no saved count keeps the issue open', asyn
       assert.equal((await run(gh)).action, 'updated', `run ${i + 1}`);
       body = gh.writes()[0].body.body;
       assert.match(body, /last count unknown/);
+      assert.match(body, /cannot check whether all alerts are closed/);
+      assert.doesNotMatch(body, /Security alerts are open/);
     }
   }
+});
+
+test('#493: a damaged saved count cannot cancel out a real alert', async () => {
+  const body = `${ISSUE_MARKER}\n<!-- security-alerts-state: {"secretScanning":-1} -->`;
+  const gh = fakeGitHub({ dependabot: [depAlert('high')], secrets: () => json({}, { status: 403 }), issues: [botIssue(30, body)] });
+  assert.equal((await run(gh)).action, 'updated');
+  assert.match(gh.writes()[0].body.body, /Security alerts are open/);
 });
 
 test('#493: server errors, bad credentials, and rate limits fail the run without writes', async () => {
