@@ -26,7 +26,7 @@ import {
   buildEcosystemMasterPanel,
   buildEcosystemInspectorPanel,
 } from './ecosystem.js';
-import { SETTINGS_CATEGORIES, buildSettingsModal } from './settings.js';
+import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
 import { buildAboutModal } from './about.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
@@ -1116,7 +1116,7 @@ export function renderFrame(state, cols, rows, hitMap = null) {
       const isMainMode = !sm.mode || sm.mode === 'main';
       const isTwoPane = isMainMode && built.firstItemOffset === 3;
       const innerModalW = Math.max(4, placement.modalW - 2);
-      const catW = isTwoPane ? Math.min(24, Math.max(20, Math.floor(innerModalW * 0.27))) : 0;
+      const catW = isTwoPane ? settingsCategoryWidth(innerModalW) : 0;
       const firstRow = 3 + placement.topPad + built.firstItemOffset;
       if (isTwoPane) {
         hitMap.settingsLeftPaneBounds = {
