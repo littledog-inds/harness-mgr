@@ -24,6 +24,7 @@ export const ACTIVITY_ACTIONS = Object.freeze([
   'restore',
   'config',
   'wsl',
+  'remote',
 ]);
 const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'dry-run']);
 

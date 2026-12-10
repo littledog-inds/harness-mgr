@@ -256,14 +256,20 @@ export function buildSandboxServices(scenario) {
 async function runInsideSandbox(opts) {
   const root = process.env.HM_SANDBOX_ROOT;
   const owner = process.env.HM_SANDBOX_OWNER;
-  process.once('exit', () => {
+  const removeRoot = () => {
     if (!isOwnedRoot(root, owner, ROOT_PREFIX, OWNER_FILE)) return;
     try {
       // Windows cannot remove the current directory of a process.
       process.chdir(os.tmpdir());
     } catch {}
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
-  });
+  };
+  process.once('exit', removeRoot);
+  // The TUI's own `exit` teardown writes to the activity log, which would recreate a removed root.
+  const removeRootLast = () => {
+    process.off('exit', removeRoot);
+    process.once('exit', removeRoot);
+  };
   // A signal that arrived during startup went to the CLI handler and will not be delivered again.
   if (opts.signal?.aborted) throw abortError();
   // Before the TUI installs its handlers, a signal would skip the `exit` cleanup.
@@ -286,6 +292,7 @@ async function runInsideSandbox(opts) {
       ...opts,
       sessionDir: process.env.HM_SANDBOX_SESSION_DIR,
       services: buildSandboxServices(opts.scenario),
+      onSafetyHooks: removeRootLast,
     });
   } finally {
     process.off('SIGTERM', early);

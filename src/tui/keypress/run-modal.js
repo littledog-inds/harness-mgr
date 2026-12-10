@@ -198,6 +198,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
     return true;
   }
   if (!m.running && m.done && m.ok && m.allowRestart && (str === 'R' || str === 'r')) {
+    if (ctx.services.authorizeMutation?.('restart hm') === false) return true;
     exitAltScreen();
     const relaunch = spawnSync(process.execPath, [process.argv[1], ...process.argv.slice(2)], {
       stdio: 'inherit',

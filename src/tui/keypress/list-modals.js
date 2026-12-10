@@ -1,5 +1,6 @@
 // TUI keypress controller: list-modals
 
+import { getInputSource } from '../../remote/capability.js';
 import { IS_WIN } from '../../platform.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { attachProcessInfo } from '../../processes.js';
@@ -423,7 +424,7 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
   if (str === 'y' || str === 'Y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
     const fn = cf.onConfirm;
     state.confirm = null;
-    await fn();
+    await fn({ source: getInputSource() });
     return true;
   }
   if (

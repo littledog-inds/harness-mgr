@@ -2646,6 +2646,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--remote-lan': SKIP_ROOT_REMOTE,
   '--remote-listen': SKIP_ROOT_REMOTE,
   '--remote-readonly': SKIP_ROOT_REMOTE,
+  '--remote-allow-mutations': SKIP_ROOT_REMOTE,
   '--remote-allow-insecure-lan': SKIP_ROOT_REMOTE,
   '--remote-tls-cert': SKIP_ROOT_REMOTE,
   '--remote-tls-key': SKIP_ROOT_REMOTE,
