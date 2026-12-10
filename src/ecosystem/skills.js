@@ -164,10 +164,13 @@ function pickLockProvenance(record) {
   return Object.fromEntries(SKILL_LOCK_PROVENANCE_KEYS.filter((k) => record?.[k]).map((k) => [k, record[k]]));
 }
 
-/** A named revision (version or commit) beats a folder hash, which beats bare metadata. */
+/**
+ * A named revision (version or commit) beats everything and ties keep search order.
+ * Below that, a folder hash beats a source repo, which beats bare metadata.
+ */
 function rankLockRecord(rec) {
-  if (rec.lockVersion || rec.provenance.commit) return 2;
-  return rec.provenance.skillFolderHash ? 1 : 0;
+  if (rec.lockVersion || rec.provenance.commit) return 4;
+  return (rec.provenance.skillFolderHash ? 2 : 0) + (rec.lockSource ? 1 : 0);
 }
 
 function readSkillsLockMap(candidateDirs) {

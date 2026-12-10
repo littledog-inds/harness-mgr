@@ -138,10 +138,16 @@ test('#514 a lockfile that names no revision yields to one that does', (t) => {
 test('#514 an empty lock entry does not hide a later entry that has a source', (t) => {
   const home = sandbox(t);
   addSkill(home, 'blank');
-  writeLock(home, { blank: { source: 'acme/skills' } });
-  write(path.join(home, '.agents', 'skills', 'skills-lock.json'), JSON.stringify({ skills: { blank: {} } }));
+  addSkill(home, 'metadata-only');
+  writeLock(home, { blank: { source: 'acme/skills' }, 'metadata-only': { source: 'acme/skills' } });
+  write(
+    path.join(home, '.agents', 'skills', 'skills-lock.json'),
+    JSON.stringify({ skills: { blank: {}, 'metadata-only': { sourceType: 'github' } } })
+  );
 
-  assert.equal(byName(home).get('blank').lockSource, 'acme/skills');
+  const skills = byName(home);
+  assert.equal(skills.get('blank').lockSource, 'acme/skills');
+  assert.equal(skills.get('metadata-only').lockSource, 'acme/skills');
 });
 
 test('#514 lockfile @sha and checkout git:sha are the same revision', (t) => {
