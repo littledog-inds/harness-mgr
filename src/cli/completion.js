@@ -432,13 +432,13 @@ fi
  */
 export const COMPLETION_VALUE_FLAGS = Object.freeze([
   '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--title',
-  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows',
+  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out',
   '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--tab', '--modal', '--text', '--source',
   '--targets', '--on-drift', '--days', '--repo',
 ]);
 
 const FISH_PATH_VALUE_FLAGS = new Set([
-  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo',
+  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo', '--out',
 ]);
 
 export function generateFishCompletion() {
