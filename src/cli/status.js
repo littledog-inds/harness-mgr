@@ -45,6 +45,7 @@ import {
 import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { toSkillStatusRecord } from '../ecosystem/skills.js';
 import { resolveRefreshScope, runScopedRefresh, buildCachedHarnessRows, scanWslForRefresh } from './refresh.js';
 
 /**
@@ -526,6 +527,7 @@ export async function cmdStatus(ctx, force = false) {
           artifacts,
           desktopApps: desktopInfo?.installed || [],
           utilities: installedUtilities,
+          skills: (ecosystem.skills || []).map(toSkillStatusRecord),
           ecosystemSummary: {
             mcps: ecosystem.mcpGroups?.length || ecosystem.mcpServers?.length || 0,
             skills: ecosystem.skills?.length || 0,
