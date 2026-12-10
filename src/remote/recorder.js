@@ -121,7 +121,7 @@ export function parseTape(raw) {
   if (!Array.isArray(tape.events) || tape.events.length > MAX_TAPE_EVENTS) {
     throw invalidTape(`events must be an array of at most ${MAX_TAPE_EVENTS}`);
   }
-  if (!tape.events.every((e) => e && typeof e.type === 'string' && e.payload && typeof e.payload === 'object')) {
+  if (!tape.events.every((e) => typeof e?.type === 'string' && e.payload && typeof e.payload === 'object' && !Array.isArray(e.payload))) {
     throw invalidTape('every event needs a type and a payload');
   }
   return tape;
@@ -149,7 +149,12 @@ function compareStep(expected, actual) {
 export async function replayTape(tape, { call }) {
   const steps = [];
   const { cols, rows } = tape.baseline || {};
-  if (cols && rows) await call('resize', { cols, rows }).catch(() => {});
+  if (cols && rows) {
+    // Every later comparison depends on this size, so a rejection must not be reported as divergence.
+    await call('resize', { cols, rows }).catch((err) => {
+      throw new Error(`Cannot apply the tape's baseline size ${cols}x${rows}: ${err?.message || err}`);
+    });
+  }
   for (const event of tape.events) {
     const step = { seq: event.seq, type: event.type, payload: event.payload };
     const quits = event.type === 'action' && String(event.payload.action).toLowerCase() === 'quit';

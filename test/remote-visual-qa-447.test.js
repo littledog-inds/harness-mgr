@@ -242,7 +242,7 @@ test('recorder is a bounded ring that keeps the evicted state as its baseline', 
 });
 
 test('parseTape rejects invalid tapes', () => {
-  for (const bad of ['nope', '{}', '{"schemaVersion":2,"events":[]}', '{"schemaVersion":1,"events":{}}', '{"schemaVersion":1,"events":[null]}']) {
+  for (const bad of ['nope', '{}', '{"schemaVersion":2,"events":[]}', '{"schemaVersion":1,"events":{}}', '{"schemaVersion":1,"events":[null]}', '{"schemaVersion":1,"events":[{"type":"key","payload":[]}]}']) {
     assert.throws(() => parseTape(bad), { code: 'INVALID_TAPE' }, bad);
   }
 });
@@ -266,6 +266,14 @@ test('replayTape skips redacted steps and reports divergence', async () => {
   assert.deepEqual(res.steps.map((s) => s.status), ['match', 'skipped', 'diverged']);
   assert.deepEqual(res.steps[2].differences, ['stateHash']);
   assert.deepEqual(sent.map((s) => s[0]), ['resize', 'key', 'key']);
+});
+
+test('replayTape fails loudly when the target rejects the baseline size', async () => {
+  const tape = { schemaVersion: 1, baseline: { cols: 20, rows: 8 }, events: [] };
+  const call = async () => {
+    throw new Error('resize requires integer cols (40..300)');
+  };
+  await assert.rejects(replayTape(tape, { call }), /baseline size 20x8.*40\.\.300/);
 });
 
 // ---------------------------------------------------------------- live session
