@@ -1416,16 +1416,159 @@ export async function checkLatestVersions(harnesses, opts = {}) {
   return harnesses;
 }
 
+const TRANSIENT_NOTES_FALLBACK_PREFIX = 'Could not fetch release notes right now';
+const SAFE_GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const STABLE_NPM_VERSION_RE = /^v?\d+\.\d+\.\d+$/;
+const NPM_PLATFORM_TAG_RE =
+  /-(?:win32|windows|darwin|macos|osx|linux|freebsd|openbsd|sunos|aix|android|ios|x64|x86_64|amd64|arm64|aarch64|ia32|arm|mips|ppc64|s390x|gnu|musl|msvc)\b/i;
+const CHANGELOG_HEADING_RE =
+  /^##\s+\[?(v?\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\]?(?:\s*[-–—(]\s*(\d{4}-\d{2}-\d{2})\)?)?\s*$/;
+
+export function isTransientNotesFallback(data) {
+  return typeof data?.body === 'string' && data.body.startsWith(TRANSIENT_NOTES_FALLBACK_PREFIX);
+}
+
 /**
- * Fetch changelog / release notes preview for a harness (GitHub Releases, npm metadata, or PyPI summary).
- * Cached for 1 hour in version-cache.json.
+ * Select the most recent npm releases from a packument `time` map, prioritizing
+ * stable `X.Y.Z` releases over prerelease (`-alpha`/`-beta`/`-rc`) and
+ * platform-suffixed (`-win32-arm64`, `-darwin-x64`, `-linux-x64`) tags.
+ */
+export function selectRecentNpmReleases(timeMap, { limit = 8 } = {}) {
+  if (!timeMap || typeof timeMap !== 'object') return [];
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : 8;
+  const entries = [];
+  let idx = 0;
+  for (const [ver, rawTs] of Object.entries(timeMap)) {
+    if (ver === 'created' || ver === 'modified') continue;
+    const tsStr = typeof rawTs === 'string' ? rawTs : String(rawTs ?? '');
+    const parsedMs = Date.parse(tsStr);
+    entries.push({
+      ver,
+      date: tsStr.slice(0, 10),
+      ms: Number.isFinite(parsedMs) ? parsedMs : null,
+      idx: idx++,
+    });
+  }
+  entries.sort((a, b) => {
+    if (a.ms !== null && b.ms !== null && a.ms !== b.ms) return b.ms - a.ms;
+    return b.idx - a.idx;
+  });
+
+  const stable = entries.filter((e) => STABLE_NPM_VERSION_RE.test(e.ver));
+  const selected = stable.length > 0 ? stable : entries.filter((e) => !NPM_PLATFORM_TAG_RE.test(e.ver));
+  return selected.slice(0, cap).map((e) => [e.ver, e.date]);
+}
+
+/**
+ * Extract the newest versioned release section from a raw `CHANGELOG.md` document.
+ */
+export function parseLatestChangelogSection(markdown) {
+  if (typeof markdown !== 'string' || !markdown.trim()) return null;
+  const lines = markdown.split(/\r?\n/);
+  let startIdx = -1;
+  let version = null;
+  let publishedAt = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = CHANGELOG_HEADING_RE.exec(lines[i].trim());
+    if (m) {
+      startIdx = i + 1;
+      version = m[1];
+      publishedAt = m[2] || null;
+      break;
+    }
+  }
+  if (startIdx < 0 || !version) return null;
+  const bodyLines = [];
+  for (let i = startIdx; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i])) break;
+    bodyLines.push(lines[i]);
+  }
+  const body = bodyLines.join('\n').trim();
+  if (!body) return null;
+  return {
+    version,
+    publishedAt,
+    body: body.slice(0, MAX_NOTES_BODY_CHARS),
+  };
+}
+
+async function fetchTextBounded(url, timeoutMs, opts = {}, maxBytes = 64 * 1024) {
+  const signal = opts?.signal || null;
+  if (signal?.aborted) return null;
+  const env = opts?.env || process.env;
+  const fetchFn = typeof opts?.fetchFn === 'function' ? opts.fetchFn : undefined;
+  const effectiveTimeoutMs = resolveNetworkTimeoutMs({
+    timeoutMs: timeoutMs ?? opts?.timeoutMs,
+    defaultMs: opts?.defaultTimeoutMs ?? 4000,
+    env,
+  });
+  const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
+  try {
+    const res = await fetchWithNetPolicy(
+      url,
+      {
+        signal: linked.signal,
+        headers: {
+          'User-Agent': 'harness-mgr/1.0',
+          Accept: 'text/plain, text/markdown;q=0.9, */*;q=0.1',
+        },
+      },
+      { env, timeoutMs: effectiveTimeoutMs, fetchFn }
+    );
+    if (!res?.ok) {
+      await res?.body?.cancel?.().catch(() => {});
+      return null;
+    }
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          const remaining = maxBytes - total;
+          if (value.byteLength > remaining) {
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
+            total += remaining;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+          total += value.byteLength;
+        }
+      } finally {
+        reader.releaseLock?.();
+      }
+      return Buffer.concat(chunks, total).toString('utf8');
+    }
+    const text = await res.text();
+    return typeof text === 'string' ? text.slice(0, maxBytes) : null;
+  } catch {
+    return null;
+  } finally {
+    linked.cleanup();
+  }
+}
+
+function formatNotesForAscii(notes, ascii) {
+  if (!ascii || !notes || typeof notes !== 'object') return notes;
+  const body = typeof notes.body === 'string' ? notes.body.replace(/^([ \t]*)• /gm, '$1- ') : notes.body;
+  return body === notes.body ? notes : { ...notes, body };
+}
+
+/**
+ * Fetch changelog / release notes preview for a harness (GitHub Releases, raw CHANGELOG.md, npm metadata, or PyPI summary).
+ * Cached for 1 hour in version-cache.json (transient failure payloads are never persisted).
  *
  * @feature network
- * @boundary Fetches latest harness release notes from GitHub Releases, npm, or PyPI and caches sanitized summaries in version-cache.json.
+ * @boundary Fetches latest harness release notes from GitHub Releases, raw GitHub CHANGELOG.md, npm, or PyPI and caches sanitized non-error summaries in version-cache.json.
  */
 export async function fetchReleaseNotes(harness, opts = {}) {
   const signal = opts.signal || null;
   const force = Boolean(opts.force);
+  const ascii = Boolean(opts.ascii);
   const hasCustomFetchJson = typeof opts.fetchJson === 'function';
   const fetchJsonFn = hasCustomFetchJson ? opts.fetchJson : fetchJson;
   const callFetchJson = (url, defaultMs) =>
@@ -1437,25 +1580,60 @@ export async function fetchReleaseNotes(harness, opts = {}) {
           env: opts.env,
           fetchFn: opts.fetchFn,
         });
+  const hasCustomFetchText = typeof opts.fetchText === 'function';
+  const callFetchText = (url, defaultMs) =>
+    hasCustomFetchText
+      ? opts.fetchText(url, resolveNetworkTimeoutMs({ timeoutMs: opts.timeoutMs, defaultMs, env: opts.env }), { signal })
+      : fetchTextBounded(url, opts.timeoutMs, {
+          signal,
+          defaultTimeoutMs: defaultMs,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
+        });
   const cache = readVersionCache(opts);
   const id = sanitizeHarnessId(harness?.id);
   const key = id ? sanitizeSourceKey(`notes:${id}`) : null;
   const now = Math.trunc(Date.now());
-  if (!force && key && Object.hasOwn(cache, key) && cache[key]?.data && now - cache[key].ts < NOTES_TTL_MS) {
-    return cache[key].data;
+  if (
+    !force &&
+    key &&
+    Object.hasOwn(cache, key) &&
+    cache[key]?.data &&
+    !isTransientNotesFallback(cache[key].data) &&
+    now - cache[key].ts < NOTES_TTL_MS
+  ) {
+    return formatNotesForAscii(cache[key].data, ascii);
   }
 
   let data = null;
+  const cleanGithubRepo =
+    typeof harness.githubRepo === 'string' && SAFE_GITHUB_REPO_RE.test(harness.githubRepo.trim())
+      ? harness.githubRepo.trim()
+      : null;
 
-  if (!signal?.aborted && harness.githubRepo) {
-    const rel = await callFetchJson(`https://api.github.com/repos/${harness.githubRepo}/releases/latest`, 5000);
+  if (!signal?.aborted && cleanGithubRepo) {
+    const rel = await callFetchJson(`https://api.github.com/repos/${cleanGithubRepo}/releases/latest`, 5000);
     if (rel && (rel.tag_name || rel.body)) {
       data = {
-        source: `GitHub (${harness.githubRepo})`,
+        source: `GitHub (${cleanGithubRepo})`,
         version: rel.tag_name || rel.name || harness.latestVersion || 'latest',
         publishedAt: rel.published_at ? String(rel.published_at).slice(0, 10) : null,
-        url: rel.html_url || `https://github.com/${harness.githubRepo}/releases`,
+        url: rel.html_url || `https://github.com/${cleanGithubRepo}/releases`,
         body: (rel.body || 'No release notes text provided.').trim(),
+      };
+    }
+  }
+
+  if (!signal?.aborted && !data && cleanGithubRepo) {
+    const rawMd = await callFetchText(`https://raw.githubusercontent.com/${cleanGithubRepo}/main/CHANGELOG.md`, 4000);
+    const parsed = parseLatestChangelogSection(rawMd);
+    if (parsed) {
+      data = {
+        source: `GitHub CHANGELOG (${cleanGithubRepo})`,
+        version: parsed.version,
+        publishedAt: parsed.publishedAt,
+        url: `https://github.com/${cleanGithubRepo}/blob/main/CHANGELOG.md`,
+        body: parsed.body,
       };
     }
   }
@@ -1463,14 +1641,13 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   if (!signal?.aborted && !data && harness.latestSource?.type === 'npm' && harness.latestSource.pkg) {
     const encoded = encodeURIComponent(harness.latestSource.pkg).replaceAll('%40', '@');
     const pkg = await callFetchJson(`https://registry.npmjs.org/${encoded}`, 5000);
+    const bullet = ascii ? '-' : '•';
     if (pkg) {
       const latestTag = pkg['dist-tags']?.latest || harness.latestVersion || 'latest';
       const pubTime = pkg.time?.[latestTag] ? String(pkg.time[latestTag]).slice(0, 10) : null;
-      const recent = Object.entries(pkg.time || {})
-        .filter(([k]) => k !== 'created' && k !== 'modified')
-        .slice(-8)
-        .reverse()
-        .map(([ver, ts]) => `  • v${ver}  (${String(ts).slice(0, 10)})`);
+      const recent = selectRecentNpmReleases(pkg.time, { limit: 8 }).map(
+        ([ver, date]) => `  ${bullet} v${ver}  (${date})`
+      );
       data = {
         source: `npm (${harness.latestSource.pkg})`,
         version: latestTag,
@@ -1485,6 +1662,17 @@ export async function fetchReleaseNotes(harness, opts = {}) {
           .filter((l, i, arr) => l !== '' || (i > 0 && arr[i - 1] !== ''))
           .join('\n'),
       };
+    } else if (!signal?.aborted) {
+      const latestPkg = await callFetchJson(`https://registry.npmjs.org/${encoded}/latest`, 3000);
+      if (latestPkg?.version) {
+        data = {
+          source: `npm (${harness.latestSource.pkg})`,
+          version: latestPkg.version,
+          publishedAt: null,
+          url: latestPkg.homepage || `https://www.npmjs.com/package/${harness.latestSource.pkg}`,
+          body: latestPkg.description || harness.description || `Latest npm release: v${latestPkg.version}.`,
+        };
+      }
     }
   }
 
@@ -1501,23 +1689,26 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     }
   }
 
+  let isTransientFailure = false;
   if (!data) {
+    const isManagedNoFeed = harness.latestSource?.type === 'none';
+    isTransientFailure = !isManagedNoFeed;
     data = {
       source: harness.vendor || 'Local catalog',
       version: harness.latestVersion || harness.installedVersion || 'managed',
       publishedAt: null,
       url: harness.homepage || null,
-      body: harness.latestSource?.type === 'none'
+      body: isManagedNoFeed
         ? `${harness.name} auto-updates through its companion app and does not publish a public CLI release feed.`
-        : `Could not fetch release notes right now (check network or visit ${harness.homepage || 'project homepage'}).`,
+        : `${TRANSIENT_NOTES_FALLBACK_PREFIX} (check network or visit ${harness.homepage || 'project homepage'}).`,
     };
   }
 
   const cachedData = sanitizeNotesData(data);
-  if (!signal?.aborted && key && cachedData) {
+  if (!signal?.aborted && key && cachedData && !isTransientFailure && !isTransientNotesFallback(cachedData)) {
     const merged = readVersionCache(opts);
     setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
     writeVersionCache(merged, opts);
   }
-  return cachedData || data;
+  return formatNotesForAscii(cachedData || data, ascii);
 }
