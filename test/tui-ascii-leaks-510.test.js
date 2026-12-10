@@ -17,6 +17,7 @@ const { createInitialTuiState } = await import('../src/tui/state.js');
 
 const { auditAsciiScreens } = await import('../scripts/lib/ascii-tui-audit.mjs');
 const { findAsciiModeViolation } = await import('../scripts/smoke-remote.mjs');
+const { resolveRemoteTarget } = await import('../src/remote/client.js');
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
@@ -213,4 +214,13 @@ test('#510: an applied filter renders as typed on every tab, and the bundled the
   const rose = listThemes().find((t) => t.id.startsWith('rose'));
   assert.equal(rose.name, 'Ros\u00e9 Pine');
   assert.equal(buildAsciiFrame(() => rose.name), 'Rose Pine');
+});
+
+test('#510: on Windows a sandbox session file resolves only with its own session directory', () => {
+  const sessionDir = fs.mkdtempSync(path.join(root, 'sandbox-sessions-'));
+  const sessionFile = path.join(sessionDir, 'session-1.json');
+  fs.writeFileSync(sessionFile, JSON.stringify({ pid: 1, token: 'sandbox', httpUrl: 'http://127.0.0.1:9' }), { mode: 0o600 });
+  const env = {};
+  assert.equal(resolveRemoteTarget({ sessionFile, sessionDir, env, isWin: true }).token, 'sandbox');
+  assert.throws(() => resolveRemoteTarget({ sessionFile, env, isWin: true }), /session/i);
 });

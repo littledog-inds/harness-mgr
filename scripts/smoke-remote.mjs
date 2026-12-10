@@ -2912,7 +2912,7 @@ export async function runSmokeSuite(opts) {
         if (session.token) extraRedactTokens.push(session.token);
         target = resolveRemoteTarget(
           session.sessionFile
-            ? { sessionFile: session.sessionFile, token: session.token }
+            ? { sessionFile: session.sessionFile, sessionDir: path.dirname(session.sessionFile) }
             : { url: session.httpUrl, token: session.token }
         );
         const call = (method, params) =>
