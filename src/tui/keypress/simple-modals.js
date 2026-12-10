@@ -2,7 +2,7 @@
 
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { handleSettingsModalKey } from '../settings.js';
-import { handleWelcomeModalKey } from '../welcome.js';
+import { handleWelcomeModalKey, buildWelcomeModal } from '../welcome.js';
 import { buildCommandPaletteItems, filterPaletteItems, handleCommandPaletteKey } from '../palette.js';
 
 // Help overlay
@@ -184,8 +184,11 @@ export async function handleWelcomeModalKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
   const { render } = core;
   const { getWelcomeCallbacks } = actions;
-  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
-  handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks(), { maxScroll });
+  // Lay out again from the live state: a queued key can arrive before the frame for a new tab.
+  const size = runtime.lastHitMap.welcomeSize;
+  const layout = { maxScroll: Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0)) };
+  if (size) buildWelcomeModal(state.welcomeModal, size.width, size.height, layout);
+  handleWelcomeModalKey(state.welcomeModal, str, key, getWelcomeCallbacks(), layout);
   render();
   return true;
 }
