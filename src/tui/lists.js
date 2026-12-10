@@ -56,7 +56,7 @@ function normalizeSkillVersionScalar(raw) {
 export function normalizeSkillVersionKey(raw) {
   const clean = normalizeSkillVersionScalar(raw);
   if (!clean) return null;
-  return clean.replace(/^v(?=\d)/i, '').toLowerCase();
+  return clean.replace(/^v(?=\d)/i, '').replace(/^git:/i, '@').toLowerCase();
 }
 
 

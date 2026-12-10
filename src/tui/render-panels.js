@@ -1,5 +1,5 @@
 import { IS_WIN } from '../platform.js';
-import { formatSkillVersionTag, resolveSkillDuplicateStatus } from './ecosystem.js';
+import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, truncatePathMiddle } from './hints.js';
 import {
@@ -1332,6 +1332,12 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       }
     } else if (item.activePath) {
       content.push(kvRow('Path', theme.muted(sanitizeText(item.activePath)), innerW));
+    }
+    if (isSkill) {
+      // `item.source` lists scopes for skills; the upstream repo lives on the skill record.
+      const repo = item.skill?.lockSource || item.skill?.source;
+      if (repo) content.push(kvRow('Repo', theme.subtle(sanitizeText(repo)), innerW));
+      pushSkillProvenanceFields(content, item.skill, innerW);
     }
     if (item.itemKind === 'utility') {
       if (item.updateAction?.cmd && item.updateAction.label) {

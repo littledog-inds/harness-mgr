@@ -728,6 +728,7 @@ function matchesEcosystemQuery(row, query) {
       row.skill.author,
       row.skill.source,
       row.skill.lockSource,
+      row.skill.commit,
       row.skill.duplicateStatus,
       row.hasDanglingSymlink || row.skill.hasDanglingSymlink ? 'broken symlink dangling' : null,
       (row.symlinkCount || row.skill.symlinkCount || 0) > 0 ? 'symlink' : null,
@@ -1593,6 +1594,13 @@ function pushWrappedField(content, label, text, innerW, colorFn = theme.muted) {
   }
 }
 
+/** Lockfile revision rows (full commit, origin type, update time) for a skill; omits absent fields. */
+export function pushSkillProvenanceFields(content, sk, innerW) {
+  if (sk?.commit) pushWrappedField(content, 'Commit', sk.commit, innerW, theme.subtle);
+  if (sk?.sourceType) pushWrappedField(content, 'Origin', sk.sourceType, innerW, theme.subtle);
+  if (sk?.updatedAt) pushWrappedField(content, 'Updated', sk.updatedAt, innerW, theme.subtle);
+}
+
 /**
  * Right Inspector Panel showing rich contextual details for the selected Ecosystem item.
  */
@@ -1867,6 +1875,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     if (sk.lockSource || sk.source) {
       pushWrappedField(content, 'Source', sk.lockSource || sk.source, innerW, theme.subtle);
     }
+    pushSkillProvenanceFields(content, sk, innerW);
     if (sk.contentHash) {
       content.push(kvRow('SHA-256', theme.muted(String(sk.contentHash).slice(0, 12)), innerW));
     }
