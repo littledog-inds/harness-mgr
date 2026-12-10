@@ -153,7 +153,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const sessionDir = getRemoteSessionDir(opts);
   const probeListener = typeof opts.probeListener === 'function' ? opts.probeListener : probeHttpListener;
 
-  const args = [BIN_PATH, ...buildSpawnArgs({ ...opts, cols, rows })];
+  // `entry` is an alternative script that accepts the same arguments (the UX gallery's offline child).
+  const args = [opts.entry || BIN_PATH, ...buildSpawnArgs({ ...opts, cols, rows })];
 
   const signal = opts.signal || null;
   const makeAbortError = () => {

@@ -77,3 +77,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Ecosystem` | `o` / `p` / `i` / `d` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill |
 | Output modal | `x` / `Ctrl+C` / `G` / `c` / `a` | Cancel command / toggle log follow / copy redacted output / hand off to AI agent |
 | Processes modal (`M`) | `Tab` / `[` / `]` / `f` / `p` | Select next or previous live agent pane / jump to it / peek at its redacted output |
+
+## Visual UX review
+
+To capture every screen across themes, icon modes, and `NO_COLOR` as images, see [ux-review.md](./ux-review.md).
