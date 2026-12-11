@@ -5,6 +5,10 @@ import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath
 import { writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 
+// Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
+// lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
+const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
+
 export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
 export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
 
@@ -1173,7 +1177,7 @@ function readExistingConfigStrict(targetPath, displayPath) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1223,7 +1227,7 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean, target?: any }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1312,7 +1316,10 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
       process.platform !== 'win32' && target.exists && target.existingStat
         ? (target.existingStat.mode & 0o600) || 0o600
         : 0o600;
+    // `fsOps` and `platform` are test seams for the rename retry.
+    const renameOpts = { retryDelaysMs: CONFIG_RENAME_RETRY_DELAYS_MS, fsOps: opts.fsOps, platform: opts.platform };
     writeFileAtomic(target.targetPath, payload, {
+      ...renameOpts,
       mode: clampedMode,
       mkdir: false,
       tmpPrefix: '.config',
@@ -1320,7 +1327,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
     // Config first, marker second, both under the writer lock: a server that can see the new marker
     // can then only read a config that already says off.
     if (markerPath) {
-      writeFileAtomic(markerPath, `${crypto.randomUUID()}\n`, { mode: 0o600, tmpPrefix: '.remote-revocation' });
+      writeFileAtomic(markerPath, `${crypto.randomUUID()}\n`, { ...renameOpts, mode: 0o600, tmpPrefix: '.remote-revocation' });
     }
     return { ok: true, config: next, path: configFile };
   } catch (err) {
@@ -1339,7 +1346,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
  * a structured result so callers can surface write errors cleanly.
  *
  * @param {Record<string, unknown>} patch
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting.

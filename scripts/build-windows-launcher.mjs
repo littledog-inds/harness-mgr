@@ -16,6 +16,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// A cold Windows CI runner can need more than 90 s for the first Roslyn start (#611).
+const COMPILE_TIMEOUT_MS = 180_000;
+
 export const LAUNCHER_SOURCE_PATH = path.join(
   REPO_ROOT,
   'packaging',
@@ -134,7 +137,7 @@ export function buildWindowsLaunchers(options = {}) {
       encoding: 'utf8',
       shell: false,
       windowsHide: true,
-      timeout: 90_000,
+      timeout: COMPILE_TIMEOUT_MS,
     });
 
     if (res.error || res.signal || res.status !== 0) {
