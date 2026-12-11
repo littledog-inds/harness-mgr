@@ -23,6 +23,7 @@ import {
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
 import { getTabId, resolveRefreshTarget } from './state.js';
+import { canOfferUninstall } from './actions/uninstall.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
@@ -195,7 +196,14 @@ export function createActionMenuController({ state, services, core, actions }) {
     confirmStopWsl,
     openBackupsModal,
     openBugReportModal,
+    confirmUninstallItem,
   } = actions;
+
+  /** Enter-menu twin of the `X` key (#690); `confirmUninstallItem` still refuses unsupported rows. */
+  function buildUninstallAction(item) {
+    if (typeof confirmUninstallItem !== 'function' || !canOfferUninstall(item)) return null;
+    return { id: 'uninstall', label: 'Uninstall', hint: '[X] backup first', run: () => confirmUninstallItem(item) };
+  }
 
   function openEcosystemItemTarget(item) {
     if (!item) return;
@@ -322,6 +330,8 @@ export function createActionMenuController({ state, services, core, actions }) {
         onResolveSkillDrift: typeof openSkillDriftModal === 'function' ? (it) => openSkillDriftModal(it) : undefined,
       });
       if (menu && menu.actions.length > 0) {
+        const ecoUninstall = buildUninstallAction(item);
+        if (ecoUninstall) menu.actions.push(ecoUninstall);
         const ecoRefresh = buildRefreshAction(item, tabId);
         if (ecoRefresh) menu.actions.push(ecoRefresh);
         if (typeof openBackupsModal === 'function') {
@@ -1464,6 +1474,8 @@ export function createActionMenuController({ state, services, core, actions }) {
       }
     }
 
+    const uninstallAction = tabId === 'installed' || tabId === 'discover' ? buildUninstallAction(item) : null;
+    if (uninstallAction) actions.push(uninstallAction);
     if (actions.length === 0) return;
     const refreshAction = buildRefreshAction(item, tabId);
     if (refreshAction) actions.push(refreshAction);

@@ -1645,6 +1645,7 @@ export async function runTui(opts = {}) {
   const skillUpdateWatcher = createSkillUpdateWatcher({
     state,
     setNotice: (level, text) => setNotice(level, text),
+    render: () => render(),
     refreshAfterMutation: (target) => refreshAfterMutation(target),
   });
 

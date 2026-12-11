@@ -1166,10 +1166,15 @@ export function sliceVisible(str, startCol, endCol, opts = {}) {
   return out;
 }
 
+/** Truecolor shadow/backdrop only for palette themes; `system` (ANSI-16) keeps the terminal's own colors (#690). */
+function useTruecolorOverlay() {
+  return hasTruecolor() && !currentThemeSpec?.ansiOnly && Boolean(currentThemeSpec?.palette);
+}
+
 function styleDimBackdrop(plainSegment) {
   if (!plainSegment) return '';
   if (!isColorEnabled()) return plainSegment;
-  const fg = hasTruecolor() ? '\x1b[38;2;92;98;112m' : '\x1b[90m';
+  const fg = useTruecolorOverlay() ? '\x1b[38;2;92;98;112m' : '\x1b[90m';
   return `\x1b[0m\x1b[2m${fg}${plainSegment}\x1b[0m`;
 }
 
@@ -1195,7 +1200,7 @@ function resolveShadowColors() {
 function styleShadowSegment(plainSegment) {
   if (!plainSegment) return '';
   if (!isColorEnabled()) return plainSegment;
-  if (hasTruecolor()) {
+  if (useTruecolorOverlay()) {
     const {
       bg: [br, bg, bb],
       fg: [fr, fg, fb],

@@ -1,7 +1,7 @@
 // "Resolve Skill Drift" modal (#583): pure renderer, option list and item helpers.
 
 import path from 'node:path';
-import { c, theme, BOX, getIconMode, getUiGlyphs, renderBox, sanitizeText, truncateVisible } from '../ansi.js';
+import { asciiVerbatim, c, theme, BOX, getIconMode, getUiGlyphs, renderBox, sanitizeText, truncateVisible, visibleLength } from '../ansi.js';
 import { normalizeFsPath } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
 import { rankSkillCopyRecords, skillScopeId } from '../skill-drift.js';
@@ -81,10 +81,10 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   const innerW = boxW - 2;
   const isAscii = getIconMode() === 'ascii';
   const g = getUiGlyphs(isAscii);
-  const clean = (v) => {
-    const s = sanitizeText(String(v ?? ''));
-    return isAscii ? s.replace(/[^\x20-\x7e]/g, '?') : s;
-  };
+  // User names, versions and paths print verbatim, also under `--ascii`: a folded path names a
+  // directory that does not exist (#690). `asciiVerbatim` is a no-op outside the ASCII frame.
+  const clean = (v) => asciiVerbatim(sanitizeText(String(v ?? '')));
+  const padCells = (/** @type {string} */ s, /** @type {number} */ n) => s + ' '.repeat(Math.max(0, n - visibleLength(s)));
   const item = sm?.item || {};
   const sk = item.skill || {};
   const name = clean(sk.name || item.title || 'skill');
@@ -100,7 +100,7 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   for (const cp of copies) {
     const version = cp.version ? clean(cp.version) : 'no version';
     const marker = cp.canonical ? theme.ok(isAscii ? '*' : '★') : ' ';
-    const head = `${clean(cp.scopeId).padEnd(12)} ${version.padEnd(12)} ${(cp.lock ? 'lock' : g.dash).padEnd(5)}${cp.linkType}`;
+    const head = `${padCells(clean(cp.scopeId), 12)} ${padCells(version, 12)} ${(cp.lock ? 'lock' : g.dash).padEnd(5)}${cp.linkType}`;
     const tag = cp.canonical ? theme.ok(' canonical') : '';
     const color = cp.canonical ? theme.text : cp.linkType === 'dangling' ? theme.err : theme.subtle;
     rows.push(truncateVisible(` ${marker} ${color(head)}${tag}`, innerW));
@@ -125,7 +125,8 @@ export function buildSkillDriftModal(sm, totalW, totalH, meta = null) {
   content.push(truncateVisible(` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('select')} ${theme.keyCap('Enter')} ${theme.subtle('run')}`, innerW));
 
   const lines = renderBox({
-    title: c.bold(theme.accent2(truncateVisible(`Resolve Skill Drift ${g.sep} ${name}`, Math.max(10, innerW - 14)))),
+    // Room for ` PgUp/PgDn ` plus the border dashes and corner, so neither clips at 60x18 (#690).
+    title: c.bold(theme.accent2(truncateVisible(`Resolve Skill Drift ${g.sep} ${name}`, Math.max(10, innerW - (maxScroll > 0 ? 16 : 4))))),
     rightTitle: maxScroll > 0 ? theme.muted('PgUp/PgDn') : '',
     width: boxW,
     height: content.length + 2,

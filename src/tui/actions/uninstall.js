@@ -46,6 +46,21 @@ export function resolveTuiUninstallTarget(row, catalog = []) {
   return { error: `${row.name || row.id || 'This item'} cannot be uninstalled by hm (harnesses and apps use their own uninstallers)` };
 }
 
+const UNINSTALL_KINDS = new Set(['skill', 'mcp', 'mcp-group', 'utility', 'lsp']);
+
+/**
+ * True when a row gets the Uninstall (`X`) entry in its Enter action menu (#690): an installed or
+ * partly installed Discover skill, MCP, utility or LSP, or an Installed or Ecosystem row of those kinds.
+ *
+ * @param {any} row
+ * @returns {boolean}
+ */
+export function canOfferUninstall(row) {
+  if (!row) return false;
+  if (row.discoverKind) return Boolean(row.alreadyInstalled || row.partialMatch) && UNINSTALL_KINDS.has(row.discoverKind);
+  return UNINSTALL_KINDS.has(row.itemKind || row.kind);
+}
+
 /** Confirmation lines for a plan; every path is already `~/`-relative. */
 export function describeUninstallPlan(p) {
   const lines = [`Item:    ${c.bold(theme.text(sanitizeText(p.name || p.id)))} (${sanitizeText(p.kind || 'item')})`];

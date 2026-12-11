@@ -15,7 +15,7 @@ import { handleEcosystemTabKeypress } from '../src/tui/keypress/ecosystem-tab.js
 import { buildEcosystemActionMenu } from '../src/tui/ecosystem.js';
 import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS, describeSkillDriftCopies } from '../src/tui/skill-drift.js';
 import { renderFrame } from '../src/tui/render.js';
-import { getIconMode, setIconMode, stripAnsi, visibleLength } from '../src/ansi.js';
+import { buildAsciiFrame, getIconMode, setIconMode, stripAnsi, visibleLength } from '../src/ansi.js';
 import { scanSkills } from '../src/ecosystem/skills.js';
 import { planDoctorFix, applyDoctorFix } from '../src/doctor-fixers.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -148,16 +148,17 @@ test('#583: canonical row comes first; symlink, junction and dangling copies are
   assert.equal(describeSkillDriftCopies({ copyHashes: [{ path: '/x/SKILL.md', scope: 'X' }] })[0].version, null);
 });
 
-test('#583: pinned re-alert line and ASCII mode stay ASCII-only', () => {
+test('#583: pinned re-alert line and ASCII mode stay ASCII-only (user names stay verbatim, #690)', () => {
   const prev = getIconMode();
   try {
     setIconMode('ascii');
     const sk = fakeSkill('démo★');
     const item = { ...fakeItem(sk), pinnedOverride: { pinnedVersion: '1.0.0', canonicalVersion: '2.0.0' } };
     for (const [w, hgt] of [[60, 14], [110, 28]]) {
-      const { lines } = buildSkillDriftModal({ item, selected: 0, scroll: 0 }, w, hgt);
-      const plain = stripAnsi(lines.join('\n'));
-      assert.equal(plain.match(/[^\x00-\x7f]/g), null, `non-ASCII at ${w}x${hgt}: ${plain}`);
+      const plain = stripAnsi(buildAsciiFrame(() => buildSkillDriftModal({ item, selected: 0, scroll: 0 }, w, hgt).lines.join('\n')));
+      assert.ok(plain.includes('démo★'), `name kept verbatim at ${w}x${hgt}`);
+      const chrome = plain.split('démo★').join('');
+      assert.equal(chrome.match(/[^\x00-\x7f]/g), null, `non-ASCII at ${w}x${hgt}: ${plain}`);
       assert.match(plain, /Pin re-opened: canonical moved 1\.0\.0 -> 2\.0\.0/);
       assert.match(plain, /\* agents/);
     }
