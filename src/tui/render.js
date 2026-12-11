@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { redactBackdropRow } from '../redaction.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import { BRACKETED_PASTE_OFF } from './input.js';
 import {
@@ -1109,7 +1110,9 @@ function buildFrame(state, cols, rows, hitMap) {
   const bodyH = Math.max(10, H - 3); // 2 header lines + 1 footer line
 
   // ── 3. Overlay Modals (Canonical Z-Order via getTopActiveModal) ──
-  const getBgLines = () => buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null);
+  // Redact home paths while backdrop rows are whole: a modal can leave only part of one visible (#588).
+  const getBgLines = () =>
+    buildMainBodyLines(renderState, safeTab, W, bodyH, effectiveUi, isAscii, null).map(redactBackdropRow);
   const topModal = getTopActiveModal(renderState);
 
   if (topModal === 'help') {
