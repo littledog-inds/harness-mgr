@@ -3055,10 +3055,6 @@ for (const [name, opener] of [['Theme picker', 't'], ['Command Palette', ':'], [
       assert.deepEqual(keys.slice(keys.indexOf(opener) + 1).filter((k) => k !== 'Down' && k !== 'Up'), ['Escape']);
       // One defect, not one per later probe that could not run.
       const later = ['modal-preferences', 'modal-palette', 'modal-bug-report', 'modal-action-menu'];
-      const after = later.slice(['t', ':', '!'].indexOf(opener));
-      for (const check of res.bundle.checks.filter((c) => after.includes(c.name) && c.detail.startsWith('skipped'))) {
-        assert.equal(check.ok, true);
-      }
       assert.deepEqual(res.bundle.checks.filter((c) => later.includes(c.name) && !c.ok), []);
       const restore = res.bundle.checks.find((c) => c.name === 'url-teardown-restore');
       assert.equal(restore?.ok, false);

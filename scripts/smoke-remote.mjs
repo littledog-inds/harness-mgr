@@ -1904,11 +1904,12 @@ export async function runSmokeSuite(opts) {
       outDir
     );
   saveManifest();
-  // Recorded before each write, so an interrupted run's files are still removed next time.
+  // Recorded only after the write succeeds: a failed write must not claim a user's file of that name.
+  // The cost is that a run killed between the two steps leaves that one file behind.
   const writeOutput = (filePath, content, parentDir) => {
+    writeFilePrivate(filePath, content, parentDir);
     ownedOutputs.add(path.relative(outDir, filePath).split(path.sep).join('/'));
     saveManifest();
-    writeFilePrivate(filePath, content, parentDir);
   };
 
   const abortController = new AbortController();
