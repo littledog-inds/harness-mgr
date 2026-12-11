@@ -115,7 +115,7 @@ test('renderTapeToAnimatedSvg drops frames larger than any real terminal', () =>
 });
 
 test('an IPC request is cancelled as soon as its signal aborts', async () => {
-  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\hm-446-${process.pid}` : path.join(ROOT, 's.sock');
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\hm-remote-${process.pid}-446` : path.join(ROOT, 's.sock');
   const sockets = [];
   const server = net.createServer((socket) => sockets.push(socket));
   await new Promise((r) => server.listen(endpoint, r));
@@ -124,7 +124,8 @@ test('an IPC request is cancelled as soon as its signal aborts', async () => {
     setTimeout(() => controller.abort(), 50);
     const t0 = Date.now();
     await assert.rejects(
-      callRemote({ transport: 'ipc', ipcEndpoint: endpoint, token: 'x' }, 'ping', {}, { timeoutMs: 20_000, signal: controller.signal }),
+      // The Windows pipe-identity probe (#526) is not under test here and would delay the abort.
+      callRemote({ transport: 'ipc', ipcEndpoint: endpoint, token: 'x' }, 'ping', {}, { timeoutMs: 20_000, signal: controller.signal, verifyPipeServer: () => {} }),
       { code: 'ABORT_ERR' }
     );
     await assert.rejects(callRemote({ transport: 'ipc', ipcEndpoint: endpoint, token: 'x' }, 'ping', {}, { signal: controller.signal }), { code: 'ABORT_ERR' });
