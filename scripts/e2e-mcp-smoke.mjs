@@ -147,6 +147,31 @@ function createSandbox() {
   return { root, work, project, env, settings, hookScript };
 }
 
+/**
+ * The transcript must not name the real home directory or hostname. Messages never print either
+ * value. The Node install and this checkout are expected paths (the planted
+ * `node` MCP server resolves to the former) and often sit under the real home.
+ */
+function assertNoHostIdentity(output) {
+  const escaped = (value) => JSON.stringify(value).slice(1, -1).toLowerCase();
+  let text = output.toLowerCase();
+  const expected = [process.execPath, fs.realpathSync(process.execPath)].map((p) => path.dirname(p));
+  for (const dir of [...expected, path.resolve(HM_BIN, '..', '..')]) text = text.replaceAll(escaped(dir), '<expected>');
+  const home = os.homedir();
+  if (path.parse(home).root !== home) {
+    const prefix = escaped(home + path.sep);
+    const at = text.indexOf(prefix);
+    // Only the part below the home directory is printed, which does not name the user.
+    assert.equal(at, -1, `real home directory leaked: <home>/${text.slice(at + prefix.length).slice(0, 80)}`);
+  }
+  // Short or generic hostnames also occur as ordinary catalog text.
+  const hostname = os.hostname().toLowerCase();
+  if (hostname.length >= 8 && !hostname.startsWith('localhost')) {
+    const pattern = new RegExp(`(?<![a-z0-9-])${hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9-])`);
+    assert.equal(pattern.test(text), false, 'real hostname leaked');
+  }
+}
+
 function startServer(sandbox, calls, extraArgs) {
   const child = spawn(process.execPath, [HM_BIN, 'mcp-server', ...extraArgs], {
     cwd: sandbox.work,
@@ -258,12 +283,7 @@ function startServer(sandbox, calls, extraArgs) {
       assert.equal(output.includes(SECRET), false, 'planted secret leaked');
       const at = output.toLowerCase().indexOf(USER_MARKER);
       assert.equal(at, -1, `user name / home path leaked: …${output.slice(Math.max(0, at - 200), at + 60)}…`);
-      // The real identity of the host. Messages omit the value so a failure does not print it.
-      const lower = output.toLowerCase();
-      const hostHome = JSON.stringify(os.homedir() + path.sep).slice(1, -1).toLowerCase();
-      assert.equal(lower.includes(hostHome), false, 'real home directory leaked');
-      const hostname = os.hostname().toLowerCase();
-      if (hostname.length >= 8) assert.equal(lower.includes(hostname), false, 'real hostname leaked');
+      assertNoHostIdentity(output);
     },
     /** Kill and wait, so the sandbox is not removed under a live process. */
     async kill() {
@@ -273,7 +293,10 @@ function startServer(sandbox, calls, extraArgs) {
   };
 }
 
-/** Valid arguments that an invalid probe can break in one way without changing anything. */
+/**
+ * Valid arguments that an invalid probe breaks in one way. Probes that drop or break `dryRun` would
+ * apply fixes if validation regressed; `HM_SANDBOX_ROOT` and the sandbox HOME contain that case.
+ */
 function probeBase(name, snapshotId) {
   if (name === 'hm_backup_diff') return { id: snapshotId };
   if (name === 'hm_doctor_fix') return { dryRun: true, kind: 'hook-crlf' };
@@ -376,6 +399,11 @@ async function runDiscoverMatrix(server) {
   const everything = await server.call('hm_discover', { onlyNew: false, limit: 0 });
   const fresh = await server.call('hm_discover', { onlyNew: true, limit: 0 });
   assert.ok(fresh.totalCount < everything.totalCount, 'onlyNew filters');
+  // `isNew` expires with the catalog dates, so the result may be empty; what it returns must qualify.
+  assert.ok(
+    fresh.items.every((i) => (i.isNew || i.isTrending) && !i.archived),
+    'onlyNew returns only new or trending items'
+  );
   const names = (res) => res.items.map((i) => i.name);
   const plain = await server.call('hm_discover', { trending: false, limit: 0 });
   const ranked = await server.call('hm_discover', { trending: true, limit: 0 });
