@@ -39,7 +39,8 @@ jobs:
           set -euo pipefail
           TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
           mkdir -p "${TOOLS_DIR}"
-          npm --prefix "${TOOLS_DIR}" install --ignore-scripts --no-audit --no-fund oxlint@1.97.0 typescript@7.0.2
+          cp .github/tools/static-analysis/package.json .github/tools/static-analysis/package-lock.json "${TOOLS_DIR}/"
+          (cd "${TOOLS_DIR}" && npm ci --ignore-scripts --no-audit --no-fund)
           echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
 
       - name: Run lint checks (Oxlint required)
