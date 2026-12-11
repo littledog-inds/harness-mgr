@@ -94,7 +94,7 @@ import {
 export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(6, Math.floor(Number(totalH) || 25));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
+  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(98, safeW - 8)));
   const innerW = Math.max(20, boxW - 2);
   const g = getUiGlyphs();
   const verStr = `v${state?.appVersion || getAppVersion()}`;
@@ -103,34 +103,67 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
     : '';
   const effective = getEffectiveUi(state);
   const viewLabel = effective.viewMode === 'full' ? 'Full' : 'Simple';
-  const rows = [
+  const sections = [
+    {
+      heading: 'Navigation & Views',
+      entries: [
+        { keys: `${theme.keyCap(g.arrowsLR)} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}`, desc: `Switch visible tabs (${viewLabel} View)` },
+        { keys: `${theme.keyCap('V')}`, desc: 'Toggle Simple / Full View (tabs, chips & inspector)' },
+        { keys: `${theme.keyCap('Space')} / ${theme.keyCap('I')}`, desc: 'Inspect selected item details popup' },
+        { keys: `${theme.keyCap('P')} / ${theme.keyCap(',')}`, desc: "Open Preferences (view, tabs, Welcome & What's New)" },
+        { keys: `${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}`, desc: 'Command Palette (includes hidden tabs & Welcome)' },
+        { keys: `${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}`, desc: `Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})` },
+        { keys: `${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}`, desc: 'Category filter / Sort / Live search' },
+        { keys: `${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}`, desc: 'Actions menu / Scroll Inspector / Preview notes' },
+        { keys: `${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}`, desc: 'Theme / Notices / RAM / Icons / Mouse' },
+        { keys: `${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}`, desc: 'Update / Bug+Diag / Help / Quit' },
+        { keys: `${theme.keyCap('r')} / ${theme.keyCap('R')}`, desc: 'Refresh selected item / Refresh everything (bypass caches)' },
+      ],
+    },
+    {
+      heading: `Installed ${g.sep} Discover ${g.sep} Doctor ${g.sep} Ecosystem`,
+      entries: [
+        { keys: `${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}`, desc: 'Update / Update ALL / Batch select / Outdated' },
+        { keys: `${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
+        { keys: `${theme.keyCap('w')} ${theme.keyCap('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
+        { keys: `${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}`, desc: 'Install / Web / Batch / Hide / Limit (Discover)' },
+        { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
+        { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}`, desc: 'Group MCP / Hide uncfg / Tool pivot (Ecosystem)' },
+      ],
+    },
+  ];
+
+  const indent = '   ';
+  const gutter = '  ';
+  const maxKeyLen = Math.max(
+    0,
+    ...sections.flatMap((sec) => sec.entries.map((entry) => visibleLength(entry.keys)))
+  );
+  const maxKeyColW = Math.max(12, innerW - indent.length - gutter.length - 30);
+  const keyColW = Math.min(maxKeyLen, maxKeyColW);
+  const descCol = indent.length + keyColW + gutter.length;
+  const descPad = ' '.repeat(descCol);
+
+  const rawRows = [
     '',
     ` ${c.bold(theme.accent(`Harness Manager ${verStr}`))}${upHint ? theme.warn(upHint) : theme.muted(` ${g.sep} github.com/littledog-inds/harness-mgr`)}`,
     '',
-    ` ${c.bold(theme.accent('Navigation & Views'))}`,
-    `   ${theme.keyCap(g.arrowsLR)} ${theme.keyCap('1-4')} ${theme.keyCap('Tab')}  Switch visible tabs (${viewLabel} View)`,
-    `   ${theme.keyCap('V')}             Toggle Simple / Full View (tabs, chips & inspector)`,
-    `   ${theme.keyCap('Space')} / ${theme.keyCap('I')}     Inspect selected item details popup`,
-    `   ${theme.keyCap('P')} / ${theme.keyCap(',')}         Open Preferences (view, tabs, Welcome & What's New)`,
-    `   ${theme.keyCap(':')} / ${theme.keyCap('Ctrl+P')}    Command Palette (includes hidden tabs & Welcome)`,
-    `   ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('PgUp/Dn')} ${theme.keyCap('j k')}  Move selection (${theme.keyCap('Home')} / ${theme.keyCap('End')})`,
-    `   ${theme.keyCap('g')} ${theme.keyCap('s')} ${theme.keyCap('/')}       Category filter / Sort / Live search`,
-    `   ${theme.keyCap('Enter')} ${theme.keyCap('[ ]')} ${theme.keyCap('v')}  Actions menu / Scroll Inspector / Preview notes`,
-    `   ${theme.keyCap('t')} ${theme.keyCap('N')} ${theme.keyCap('M')} ${theme.keyCap('n')} ${theme.keyCap('m')}  Theme / Notices / RAM / Icons / Mouse`,
-    `   ${theme.keyCap('Ctrl+U')} ${theme.keyCap('!')} ${theme.keyCap('Ctrl+B')} ${theme.keyCap('?')} ${theme.keyCap('q')}  Update / Bug+Diag / Help / Quit`,
-    `   ${theme.keyCap('r')} / ${theme.keyCap('R')}         Refresh selected item / Refresh everything (bypass caches)`,
-    '',
-    ` ${c.bold(theme.accent(`Installed ${g.sep} Discover ${g.sep} Doctor ${g.sep} Ecosystem`))}`,
-    `   ${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}   Update / Update ALL / Batch select / Outdated`,
-    `   ${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}  Launch / Toggle apps / Dupes / PATH / Doctor`,
-    `   ${theme.keyCap('w')} ${theme.keyCap('S')}         WSL scan / Stop VM (Installed ${g.arrowR} WSL)`,
-    `   ${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}  Install / Web / Batch / Hide / Limit (Discover)`,
-    `   ${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}  Fix / All / Cache prune / Clean .old / Doctors / Copy report`,
-    `   ${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}       Group MCP / Hide uncfg / Tool pivot (Ecosystem)`,
-    '',
-  ].map((row) => (row ? truncateVisible(row, innerW) : ''));
+  ];
+  for (const sec of sections) {
+    rawRows.push(` ${c.bold(theme.accent(sec.heading))}`);
+    for (const entry of sec.entries) {
+      const keyW = visibleLength(entry.keys);
+      if (keyW <= keyColW) {
+        rawRows.push(`${indent}${entry.keys}${' '.repeat(keyColW - keyW)}${gutter}${entry.desc}`);
+      } else {
+        rawRows.push(`${indent}${entry.keys}`, `${descPad}${entry.desc}`);
+      }
+    }
+    rawRows.push('');
+  }
+  const rows = rawRows.map((row) => (row ? truncateVisible(row, innerW) : ''));
 
-  const cappedH = Math.min(safeH, Math.min(27, Math.max(12, safeH)));
+  const cappedH = Math.min(safeH, Math.min(28, Math.max(12, safeH)));
   const boxH = Math.min(cappedH, rows.length + 4);
   const innerH = Math.max(4, boxH - 2);
   const listH = Math.max(2, innerH - 2);
