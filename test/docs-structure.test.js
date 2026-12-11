@@ -70,9 +70,12 @@ function anchorsOf(text) {
     if (fence) continue;
     const h = line.match(/^#{1,6}\s+(.*?)\s*#*\s*$/);
     if (!h) continue;
-    const base = h[1]
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/<[^>]+>/g, '')
+    let title = h[1].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+    for (let prev = ''; prev !== title; ) {
+      prev = title;
+      title = title.replace(/<[^<>]*>/g, '');
+    }
+    const base = title
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s_-]/gu, '')
       .replace(/\s/g, '-');
