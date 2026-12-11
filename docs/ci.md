@@ -76,6 +76,8 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 - Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
 - A PR head that predates `--cobertura` publishes nothing.
 - `coverage/` is git-ignored.
+- Prerequisite: [GitHub Code Quality must be enabled](https://docs.github.com/en/code-security/how-tos/maintain-quality-code/enable-code-quality) in **Settings > Code quality** (under **Security**). It is a [paid product](https://docs.github.com/en/billing/concepts/product-billing/github-code-quality), billed per active committer, plus Actions minutes and AI credits. Until it is enabled, the upload gets HTTP 403 `Code quality is not enabled for this repository`.
+- A green `coverage-upload` job does not prove that the upload worked, because of `fail-on-error: false`. Check the job's annotations. `gh api repos/littledog-inds/harness-mgr/code-quality/setup --jq .state` prints `not-configured` while the feature is off.
 
 ## Workflow security and lint
 - Pin every action to a full commit SHA with the version in a comment, for example `uses: actions/checkout@<40-hex SHA> # v7.0.1`. `test/ci-supply-chain-497.test.js` enforces this. Renovate updates both parts (see [Dependency updates](#dependency-updates)).
