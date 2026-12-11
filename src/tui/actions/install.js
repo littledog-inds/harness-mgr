@@ -14,6 +14,7 @@ import {
 } from '../state.js';
 import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
 import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
+import { detectSkillInstallHarnesses, runSkillHarnessLink } from '../../skill-install.js';
 
 /**
  * Discover installs, batch selection, and batch update/install confirms.
@@ -71,23 +72,36 @@ export function createInstallActions(ctx) {
           : null;
 
     // #613: an MCP item with mcpConfig offers its detected harnesses as checkboxes (all checked).
-    const mcpToggles = discoverKind === 'mcp' && item.mcpConfig ? detectedMcpToggles() : null;
-    const mcpLines = mcpToggles
+    // #617: a skill item offers the detected skill-capable harnesses the same way.
+    const isSkillItem = discoverKind === 'skill';
+    const harnessToggles = discoverKind === 'mcp' && item.mcpConfig ? detectedMcpToggles() : isSkillItem ? detectedSkillToggles() : null;
+    const harnessLines = harnessToggles
       ? [
           '',
-          mcpToggles.length > 0
-            ? theme.subtle(`Registers MCP server "${sanitizeText(item.mcpConfig.serverName)}" in the checked harnesses (backup first).`)
-            : theme.warn('No MCP-capable harness detected: installs the package only.'),
+          isSkillItem
+            ? harnessToggles.length > 0
+              ? theme.subtle('Links the installed skills into the checked harnesses (stale copies are backed up first).')
+              : theme.warn('No skill-capable harness detected: installs the skills only.')
+            : harnessToggles.length > 0
+              ? theme.subtle(`Registers MCP server "${sanitizeText(item.mcpConfig.serverName)}" in the checked harnesses (backup first).`)
+              : theme.warn('No MCP-capable harness detected: installs the package only.'),
         ]
       : [];
-    const confirmExtras = mcpToggles?.length
-      ? { toggles: mcpToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' }
+    const confirmExtras = harnessToggles?.length
+      ? { toggles: harnessToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' }
       : {};
-    /** Run `install`, then register the MCP server in the checked harnesses when it succeeded. */
-    const withMcpConfigure = (install, toggles) => async (onLine, signal) => {
+    /** Run `install`, then register the MCP server (or link the skills) in the checked harnesses when it succeeded. */
+    const withHarnessSetup = (install, toggles) => async (onLine, signal) => {
       const res = await install(onLine, signal);
       const ids = (toggles || []).filter((t) => t.checked).map((t) => t.id);
       if (!res?.ok || res?.cancelled || signal?.aborted || ids.length === 0) return res;
+      if (isSkillItem) {
+        const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(item, ids, {
+          onLine,
+          ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+        });
+        return linked.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Skills installed, but a harness skill link was not created' };
+      }
       const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, {
         onLine,
         signal,
@@ -133,7 +147,7 @@ export function createInstallActions(ctx) {
           `Step 2:       ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
           '',
           theme.subtle(`Confirm to install ${prereq.name} first, then ${item.name}.`),
-          ...mcpLines,
+          ...harnessLines,
         ],
         ...confirmExtras,
         onConfirm: async ({ toggles = null } = {}) => {
@@ -144,7 +158,7 @@ export function createInstallActions(ctx) {
           };
           await runInModal(
             `Installing ${prereq.name} → ${item.name}`,
-            withMcpConfigure(async (onLine, signal) => {
+            withHarnessSetup(async (onLine, signal) => {
               onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
               const installPrereq =
                 typeof services.runStandaloneDiscoverInstall === 'function'
@@ -208,14 +222,14 @@ export function createInstallActions(ctx) {
       lines: [
         `Item:    ${c.bold(theme.text(sanitizeText(item.name)))} (${sanitizeText(item.vendor || item.category || 'Tool')}${item.category && item.vendor ? ` · ${sanitizeText(item.category)}` : ''})`,
         `Command: ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
-        ...mcpLines,
+        ...harnessLines,
       ],
       ...confirmExtras,
       onConfirm: async ({ toggles = null } = {}) => {
         await runInModal(
           `Installing ${item.name}`,
           // Resolve the installer outside the active checkout even when no prerequisite is missing
-          withMcpConfigure(
+          withHarnessSetup(
             (onLine, signal) =>
               (typeof services.runStandaloneDiscoverInstall === 'function'
                 ? services.runStandaloneDiscoverInstall
@@ -463,10 +477,26 @@ export function createInstallActions(ctx) {
       .map((h) => ({ id: h.id, label: h.label, note: h.path, checked: true }));
   }
 
+  /** Detected skill-capable harnesses as checked confirm-modal toggles (#617). */
+  function detectedSkillToggles() {
+    return detectSkillInstallHarnesses({
+      installedHarnessIds: (state.harnesses || []).filter((h) => h?.installed).map((h) => h.id),
+      ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+    })
+      .filter((h) => h.detected)
+      .map((h) => ({ id: h.id, label: h.label, note: h.path, checked: true }));
+  }
+
   function confirmBatchInstallDiscover(targets) {
     const items = targets.slice();
     const hasMcp = items.some((it) => it.discoverKind === 'mcp' && it.mcpConfig);
-    const batchToggles = hasMcp ? detectedMcpToggles() : [];
+    const hasSkill = items.some((it) => it.discoverKind === 'skill');
+    // One toggle per harness id; MCP items use the checked MCP ids, skill items the checked skill ids.
+    const mcpToggleList = hasMcp ? detectedMcpToggles() : [];
+    const skillToggleList = hasSkill ? detectedSkillToggles() : [];
+    const mcpIdSet = new Set(mcpToggleList.map((t) => /** @type {string} */ (t.id)));
+    const skillIdSet = new Set(skillToggleList.map((t) => /** @type {string} */ (t.id)));
+    const batchToggles = [...mcpToggleList, ...skillToggleList.filter((t) => !mcpIdSet.has(t.id))];
     state.confirm = {
       title: `Install Selected (${items.length})`,
       scrollOffset: 0,
@@ -480,15 +510,25 @@ export function createInstallActions(ctx) {
         ...(hasMcp
           ? [
               '',
-              batchToggles.length > 0
+              mcpToggleList.length > 0
                 ? theme.subtle('MCP servers are registered in the checked harnesses (backup first).')
                 : theme.warn('No MCP-capable harness detected: MCP items install the package only.'),
+            ]
+          : []),
+        ...(hasSkill
+          ? [
+              '',
+              skillToggleList.length > 0
+                ? theme.subtle('Skills are linked into the checked harnesses (stale copies are backed up first).')
+                : theme.warn('No skill-capable harness detected: skill items install the skills only.'),
             ]
           : []),
       ],
       ...(batchToggles.length > 0 ? { toggles: batchToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' } : {}),
       onConfirm: async ({ toggles = null } = {}) => {
-        const mcpIds = (toggles || []).filter((t) => t.checked).map((t) => t.id);
+        const checkedIds = (toggles || []).filter((t) => t.checked).map((t) => t.id);
+        const mcpIds = checkedIds.filter((id) => mcpIdSet.has(id));
+        const skillIds = checkedIds.filter((id) => skillIdSet.has(id));
         clearBatchSelection(state);
         await runInModal(`Install Selected (${items.length})`, async (onLine, signal) => {
           const total = items.length;
@@ -563,6 +603,13 @@ export function createInstallActions(ctx) {
                   ...(services.homeDir ? { homeDir: services.homeDir } : {}),
                 });
                 if (!cfg.ok) r = { ...r, ok: false, code: r.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
+              }
+              if (r?.ok && !signal.aborted && it.discoverKind === 'skill' && skillIds.length > 0) {
+                const linked = await (services.runSkillHarnessLink || runSkillHarnessLink)(it, skillIds, {
+                  onLine,
+                  ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+                });
+                if (!linked.ok) r = { ...r, ok: false, code: r.code || 1, error: 'Skills installed, but a harness skill link was not created' };
               }
             }
             if (r?.cancelled || signal.aborted) {

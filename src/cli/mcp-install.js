@@ -14,7 +14,7 @@ import {
 import { isQuietMode } from './plain.js';
 import { canPromptInteractively, CliError, cleanSingleLine, promptConfirm, promptLine } from './shared.js';
 
-const SELECTION_FLAGS = ['--harnesses', '--all-harnesses', '--no-configure'];
+const SELECTION_FLAGS = ['--harnesses', '--all-harnesses', '--no-configure', '--no-link'];
 
 export const isMcpInstallTarget = (target) => (target?.discoverKind || target?._kind) === 'mcp';
 
@@ -25,42 +25,43 @@ function usageError(message, hint) {
   return new CliError(message, { exitCode: 2, code: 'INVALID_OPTION', hint });
 }
 
-/** Reject harness-selection flags that conflict, or that target a non-MCP item. */
+/** Reject harness-selection flags that conflict, or that target an item that is not an MCP server or skill. */
 export function checkMcpInstallFlags(ctx, target) {
   const used = SELECTION_FLAGS.filter((f) => ctx.flags.has(f));
   if (used.length > 1) {
     throw usageError(`${used.join(' and ')} cannot be combined.`, 'Pick one of --harnesses <list>, --all-harnesses or --no-configure.');
   }
-  if (used.length === 1 && !isMcpInstallTarget(target)) {
-    throw usageError(`${used[0]} applies only to MCP server items.`, "Run 'hm discover mcp' to list MCP server IDs.");
+  // #617: skill items take the same harness selection (see ./skill-install.js).
+  if (used.length === 1 && !isMcpInstallTarget(target) && (target?.discoverKind || target?._kind) !== 'skill') {
+    throw usageError(`${used[0]} applies only to MCP server and skill items.`, "Run 'hm discover mcp' or 'hm discover skills' to list their IDs.");
   }
 }
 
 /**
- * Decide which harnesses `hm install <mcp-id>` configures. Prompts only on an interactive terminal
- * without --yes/--json/--dry-run and without an explicit selection flag.
+ * Shared harness picker for `hm install` (#613 MCP servers, #617 skills). Prompts only on an
+ * interactive terminal without --yes/--json/--dry-run and without an explicit selection flag.
  *
- * @returns {Promise<{ ids: string[], detected: ReturnType<typeof detectMcpInstallHarnesses>, skipped: string | null }>}
+ * @param {any} ctx
+ * @param {{ detected: Array<{ id: string, label: string, detected: boolean }>, parse: (raw: string) => { ids: string[], unknown: string[] },
+ *   allIds: readonly string[], noun: string, question: string, skip?: string | null }} cfg
+ * @param {any} [deps]
  */
-export async function selectMcpHarnesses(ctx, target, deps = {}) {
-  const detected = detectMcpInstallHarnesses({ installedHarnessIds: deps.installedHarnessIds || [], ...(deps.homeDir ? { homeDir: deps.homeDir } : {}) });
+export async function pickInstallHarnesses(ctx, cfg, deps = {}) {
+  const { detected } = cfg;
   const found = detected.filter((h) => h.detected);
-  if (ctx.flags.has('--no-configure')) return { ids: [], detected, skipped: 'no-configure' };
-  if (!target?.mcpConfig) return { ids: [], detected, skipped: 'no-mcp-config' };
+  if (ctx.flags.has('--no-configure') || ctx.flags.has('--no-link')) return { ids: [], detected, skipped: 'no-configure' };
+  if (cfg.skip) return { ids: [], detected, skipped: cfg.skip };
   if (ctx.flags.has('--harnesses')) {
-    const { ids, unknown } = parseMcpHarnessList(ctx.cliHarnesses);
+    const { ids, unknown } = cfg.parse(ctx.cliHarnesses);
     if (unknown.length > 0 || ids.length === 0) {
-      throw usageError(
-        `Invalid --harnesses value "${cleanSingleLine(ctx.cliHarnesses || '')}".`,
-        `Use a comma-separated list of: ${MCP_INSTALL_HARNESS_IDS.join(', ')}.`
-      );
+      throw usageError(`Invalid --harnesses value "${cleanSingleLine(ctx.cliHarnesses || '')}".`, `Use a comma-separated list of: ${cfg.allIds.join(', ')}.`);
     }
     const missing = ids.filter((id) => !found.some((h) => h.id === id));
     if (missing.length > 0) {
       throw new CliError(`Harness not detected on this machine: ${missing.join(', ')}.`, {
         exitCode: 1,
         code: 'HARNESS_NOT_DETECTED',
-        hint: found.length ? `Detected MCP-capable harnesses: ${found.map((h) => h.id).join(', ')}.` : 'Install a supported harness first, or pass --no-configure.',
+        hint: found.length ? `Detected ${cfg.noun} harnesses: ${found.map((h) => h.id).join(', ')}.` : 'Install a supported harness first, or pass --no-configure.',
       });
     }
     return { ids, detected, skipped: null };
@@ -78,14 +79,35 @@ export async function selectMcpHarnesses(ctx, target, deps = {}) {
     deps.promptLine || ((q) => promptLine(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal }));
   const choices = found.map((h) => `${h.id} (${h.label})`).join(', ');
   for (;;) {
-    const answer = String((await ask(`Register ${target.name} in which harnesses? Detected: ${choices}.\nEnter ids, "all" or "none" [all]: `)) ?? '').trim().toLowerCase();
+    const answer = String((await ask(`${cfg.question} Detected: ${choices}.\nEnter ids, "all" or "none" [all]: `)) ?? '').trim().toLowerCase();
     if (answer === '' || answer === 'all') return { ids: found.map((h) => h.id), detected, skipped: null };
     if (answer === 'none') return { ids: [], detected, skipped: 'declined' };
-    const { ids, unknown } = parseMcpHarnessList(answer);
+    const { ids, unknown } = cfg.parse(answer);
     const bad = [...unknown, ...ids.filter((id) => !found.some((h) => h.id === id))];
     if (bad.length === 0 && ids.length > 0) return { ids, detected, skipped: null };
     console.error(cErr.yellow(`Not a detected harness: ${bad.map(cleanSingleLine).join(', ')}.`));
   }
+}
+
+/**
+ * Decide which harnesses `hm install <mcp-id>` configures.
+ *
+ * @returns {Promise<{ ids: string[], detected: ReturnType<typeof detectMcpInstallHarnesses>, skipped: string | null }>}
+ */
+export async function selectMcpHarnesses(ctx, target, deps = {}) {
+  const detected = detectMcpInstallHarnesses({ installedHarnessIds: deps.installedHarnessIds || [], ...(deps.homeDir ? { homeDir: deps.homeDir } : {}) });
+  return pickInstallHarnesses(
+    ctx,
+    {
+      detected,
+      parse: parseMcpHarnessList,
+      allIds: MCP_INSTALL_HARNESS_IDS,
+      noun: 'MCP-capable',
+      question: `Register ${target.name} in which harnesses?`,
+      skip: target?.mcpConfig ? null : 'no-mcp-config',
+    },
+    deps
+  );
 }
 
 function envHints(envVars) {

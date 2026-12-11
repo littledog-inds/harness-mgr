@@ -1,0 +1,414 @@
+// `hm install skill-*` (#617): after `skills add` puts a skill in the canonical store
+// (`~/.agents/skills/<name>`), link it into every selected skill-capable harness.
+// Missing harness copies get a new junction/symlink (or copy); stale copies go through the #583
+// drift resolver, which takes the #259 pre-mutation backup before it replaces anything.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { lstatSafe, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
+import { normalizeFsPath } from './platform.js';
+import { parseSafeSkillRepo, parseSafeSkillSelector } from './registry.js';
+
+/** Skill roots that `hm install` links into. Every root is also a #583 trusted skill root. */
+export const SKILL_INSTALL_TARGETS = Object.freeze([
+  Object.freeze({ id: 'claude', label: 'Claude Code', rel: ['.claude', 'skills'], detect: ['.claude'], scanIds: ['claude'] }),
+  Object.freeze({ id: 'codex', label: 'Codex CLI', rel: ['.codex', 'skills'], detect: ['.codex'], scanIds: ['codex'] }),
+  Object.freeze({ id: 'antigravity', label: 'Antigravity', rel: ['.gemini', 'antigravity', 'skills'], detect: ['.gemini', 'antigravity'], scanIds: ['agy', 'antigravity'] }),
+  Object.freeze({ id: 'cursor', label: 'Cursor', rel: ['.cursor', 'skills'], detect: ['.cursor'], scanIds: ['cursor'] }),
+  Object.freeze({ id: 'opencode', label: 'OpenCode', rel: ['.config', 'opencode', 'skills'], detect: ['.config', 'opencode'], scanIds: ['opencode'] }),
+  Object.freeze({ id: 'hermes', label: 'Hermes', rel: ['.hermes', 'skills'], detect: ['.hermes'], scanIds: ['hermes'] }),
+]);
+
+export const SKILL_INSTALL_HARNESS_IDS = Object.freeze(SKILL_INSTALL_TARGETS.map((t) => t.id));
+
+const ALIASES = new Map([
+  ...SKILL_INSTALL_HARNESS_IDS.map((id) => /** @type {[string, string]} */ ([id, id])),
+  ['claude-code', 'claude'],
+  ['codex-cli', 'codex'],
+  ['agy', 'antigravity'],
+]);
+
+const SAFE_SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_LOCK_BYTES = 4 * 1024 * 1024;
+
+const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
+const platformOf = (opts) => (typeof opts?.platform === 'string' ? opts.platform : process.platform);
+const isSafeSkillName = (name) => typeof name === 'string' && SAFE_SKILL_NAME_RE.test(name) && !name.includes('..');
+
+/** Absolute skill root of a harness. Hermes on native Windows lives under `%LOCALAPPDATA%`. */
+function rootOf(t, opts) {
+  const home = homeOf(opts);
+  if (t.id === 'hermes' && platformOf(opts) === 'win32') {
+    const local = path.resolve(opts?.localAppDataDir || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
+    return path.join(local, 'hermes', 'skills');
+  }
+  return path.join(home, ...t.rel);
+}
+
+/** Replace the home directory with `~` so output never names the user. */
+function display(p, home) {
+  const abs = path.resolve(p);
+  const rel = path.relative(home, abs);
+  if (rel === '') return '~';
+  if (!rel.startsWith('..') && !path.isAbsolute(rel)) return `~/${rel.split(path.sep).join('/')}`;
+  return abs;
+}
+
+const scrub = (text, home) => {
+  const str = String(text ?? '');
+  return home ? str.split(home).join('~') : str;
+};
+
+/**
+ * Parse a `--harnesses` list for skills. Accepts ids and the aliases `claude-code`, `codex-cli`, `agy`.
+ *
+ * @param {string | null | undefined} raw
+ * @returns {{ ids: string[], unknown: string[] }}
+ */
+export function parseSkillHarnessList(raw) {
+  const ids = [];
+  const unknown = [];
+  for (const part of String(raw || '').split(',')) {
+    const key = part.trim().toLowerCase();
+    if (!key) continue;
+    const id = ALIASES.get(key);
+    if (!id) unknown.push(part.trim());
+    else if (!ids.includes(id)) ids.push(id);
+  }
+  return { ids, unknown };
+}
+
+/**
+ * Skill-capable harnesses, each marked `detected` when its CLI is installed or its home directory
+ * or skill root exists. Paths are shown as `~/...`.
+ *
+ * @param {{ homeDir?: string, platform?: string, localAppDataDir?: string, installedHarnessIds?: Iterable<string> }} [opts]
+ */
+export function detectSkillInstallHarnesses(opts = {}) {
+  const home = homeOf(opts);
+  const installed = new Set([...(opts.installedHarnessIds || [])].map((id) => String(id).toLowerCase()));
+  return SKILL_INSTALL_TARGETS.map((t) => {
+    const root = rootOf(t, opts);
+    const detected =
+      t.scanIds.some((id) => installed.has(id)) ||
+      Boolean(lstatSafe(root)) ||
+      Boolean(lstatSafe(t.id === 'hermes' && platformOf(opts) === 'win32' ? path.dirname(root) : path.join(home, ...t.detect)));
+    return { id: t.id, label: t.label, path: display(root, home), detected };
+  });
+}
+
+/** Lower-case `owner/repo` of a lock `source`/`sourceUrl` value, or null. */
+function repoKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^git\+/, '')
+    .replace(/^(?:https?:\/\/|ssh:\/\/git@|git@)?(?:www\.)?github\.com[/:]/, '')
+    .replace(/\.git$/, '')
+    .replace(/\/+$/, '')
+    .match(/^([a-z0-9_.-]+)\/([a-z0-9_.-]+)$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** Skill names that the canonical `skills` lockfile records for `owner/repo`. */
+function lockedSkillNames(home, wantRepo) {
+  const names = [];
+  for (const file of ['.skill-lock.json', '.skills-lock.json', 'skills-lock.json']) {
+    const read = readRegularFileNoFollowSafe(path.join(home, '.agents', file), { maxBytes: MAX_LOCK_BYTES });
+    if (read.status !== 'ok' || read.truncated) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(read.raw);
+    } catch {
+      continue;
+    }
+    const container = parsed?.skills && typeof parsed.skills === 'object' ? parsed.skills : null;
+    if (!container) continue;
+    const entries = Array.isArray(container)
+      ? container.map((v) => /** @type {[string, any]} */ ([v?.name, v]))
+      : Object.entries(container);
+    for (const [name, val] of entries) {
+      if (!isSafeSkillName(name) || !val || typeof val !== 'object') continue;
+      if ([val.source, val.sourceUrl, val.repo].some((s) => repoKey(s) === wantRepo) && !names.includes(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Names of the skills a catalog skill entry installs into `~/.agents/skills`.
+ * A selector (`owner/repo@skill` or `skillSelector`) names one skill. A whole-repo install uses the
+ * lockfile records for that repo, else the catalog `skillIds`.
+ *
+ * @param {any} entry
+ * @param {{ homeDir?: string }} [opts]
+ * @returns {string[]}
+ */
+export function resolveCatalogSkillNames(entry, opts = {}) {
+  const parsed = parseSafeSkillRepo(entry?.skillRepo);
+  const selector = parsed?.skill || (entry?.skillSelector != null ? parseSafeSkillSelector(entry.skillSelector) : null);
+  if (selector) return isSafeSkillName(selector) ? [selector] : [];
+  const repo = parsed ? repoKey(parsed.slug || parsed.url) : null;
+  const locked = repo ? lockedSkillNames(homeOf(opts), repo) : [];
+  if (locked.length > 0) return locked.sort();
+  return (Array.isArray(entry?.skillIds) ? entry.skillIds : []).filter(isSafeSkillName);
+}
+
+function scanRecordFor(skill, dir) {
+  const want = normalizeFsPath(dir);
+  for (const rec of Array.isArray(skill?.copyHashes) ? skill.copyHashes : []) {
+    if (!rec || typeof rec.path !== 'string') continue;
+    const recDir = path.basename(rec.path).toLowerCase() === 'skill.md' ? path.dirname(rec.path) : rec.path;
+    if (normalizeFsPath(recDir) === want) return rec;
+  }
+  return null;
+}
+
+function canonicalInfo(name, skill, opts) {
+  const home = homeOf(opts);
+  const dir = path.join(home, '.agents', 'skills', name);
+  const lst = lstatSafe(dir);
+  const real = lst ? realpathSafe(dir) : null;
+  const present = Boolean(lst?.isDirectory() && !lst.isSymbolicLink() && real && lstatSafe(path.join(dir, 'SKILL.md'))?.isFile());
+  const rec = present ? scanRecordFor(skill, dir) : null;
+  return {
+    dir,
+    real,
+    present,
+    record: rec,
+    path: display(dir, home),
+    version: rec?.version || null,
+    lockVersion: rec?.installedVersion || null,
+  };
+}
+
+const linkTypeOf = (lst, platform) => (lst?.isSymbolicLink() ? (platform === 'win32' ? 'junction' : 'symlink') : 'shared-root');
+
+/**
+ * Plan how each skill reaches each harness. Pure with respect to disk writes.
+ *
+ * Target `status`: `link` (nothing there yet), `present` (already the canonical copy: a link to it,
+ * a shared root, or an identical copy under `--strategy copy`), `replace` (an identical or strictly
+ * older plain copy), `conflict` (local edits, a newer or unversioned copy, or a link elsewhere; kept
+ * unless forced), `blocked` (cannot be replaced safely), `pending` (dry run before the install).
+ *
+ * @param {string[]} names
+ * @param {string[]} harnessIds
+ * @param {{ homeDir?: string, platform?: string, localAppDataDir?: string, strategy?: 'link'|'copy',
+ *   preview?: boolean, skills?: any[], fixers?: any }} opts
+ */
+export async function planSkillHarnessLinks(names, harnessIds, opts = {}) {
+  const home = homeOf(opts);
+  const platform = platformOf(opts);
+  const strategy = opts.strategy === 'copy' ? 'copy' : 'link';
+  const fixers = opts.fixers || (await import('./doctor-fixers.js'));
+  const skills = Array.isArray(opts.skills)
+    ? opts.skills
+    : (await import('./ecosystem/skills.js')).scanSkills({ home, cwd: home, ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}) });
+  const fixOpts = { homeDir: home, platform, strategy, ...(opts.localAppDataDir ? { localAppDataDir: opts.localAppDataDir } : {}) };
+  const targets = SKILL_INSTALL_TARGETS.filter((t) => harnessIds.includes(t.id));
+  const out = [];
+  for (const name of names.filter(isSafeSkillName)) {
+    const skill = skills.find((s) => String(s?.name || '').toLowerCase() === name.toLowerCase()) || null;
+    const canon = canonicalInfo(name, skill, opts);
+    const rows = [];
+    for (const t of targets) {
+      const dir = path.join(rootOf(t, opts), name);
+      const row = { id: t.id, label: t.label, path: display(dir, home), status: 'link', reason: '', version: null, _dir: dir, _plan: null, _relink: false };
+      rows.push(row);
+      if (!canon.present) {
+        Object.assign(row, opts.preview ? { status: 'pending', reason: 'linked after the install' } : { status: 'blocked', reason: `no canonical copy at ${canon.path}` });
+        continue;
+      }
+      const lst = lstatSafe(dir);
+      if (!lst) {
+        row.reason = strategy === 'link' ? `new ${platform === 'win32' ? 'junction' : 'symlink'} to ${canon.path}` : `new copy of ${canon.path}`;
+        continue;
+      }
+      const real = realpathSafe(dir);
+      if (real && normalizeFsPath(real) === normalizeFsPath(canon.real)) {
+        Object.assign(row, { status: 'present', reason: 'already resolves to the canonical copy', linkType: linkTypeOf(lst, platform), version: canon.version });
+        continue;
+      }
+      if (lst.isSymbolicLink()) {
+        Object.assign(row, { status: 'conflict', reason: real ? 'links to a different directory' : 'is a broken link', _relink: true });
+        continue;
+      }
+      if (!lst.isDirectory()) {
+        Object.assign(row, { status: 'blocked', reason: 'is not a directory' });
+        continue;
+      }
+      const copyRec = scanRecordFor(skill, dir);
+      row.version = copyRec?.version || null;
+      const canonRec = canon.record || { path: path.join(canon.dir, 'SKILL.md') };
+      const item = { kind: 'skill-override', key: `skill-install:${name}:${t.id}`, skill: { name, copyHashes: [canonRec, copyRec || { path: path.join(dir, 'SKILL.md') }] } };
+      const plan = fixers.planSkillDriftResolution(item, { ...fixOpts, source: canon.dir, confirmAmbiguous: true });
+      if (plan.status === 'noop') {
+        Object.assign(row, { status: 'present', reason: 'identical copy', linkType: 'copy' });
+      } else if (plan.status !== 'planned') {
+        const why = plan.copies?.find((c) => c.reason)?.reason || plan.error || plan.reason || 'cannot be compared safely';
+        Object.assign(row, { status: 'blocked', reason: scrub(why, home) });
+      } else {
+        const pt = plan.targets[0];
+        row._plan = plan;
+        if (pt.identical) Object.assign(row, { status: 'replace', reason: 'identical copy' });
+        else if (pt.olderVersion) Object.assign(row, { status: 'replace', reason: `older copy (${pt.version} < ${plan.canonical.version})` });
+        else
+          Object.assign(row, {
+            status: 'conflict',
+            reason: pt.newerVersion
+              ? `newer copy (${pt.version} > ${plan.canonical.version})`
+              : 'differs from the canonical copy with an equal or unknown version (local edits?)',
+          });
+      }
+    }
+    out.push({ name, canonical: { path: canon.path, present: canon.present, version: canon.version, lockVersion: canon.lockVersion }, targets: rows });
+  }
+  return { ok: true, strategy, home, platform, skills: out, _fixOpts: fixOpts };
+}
+
+/** Plan without internal fields, for `--json` and previews. */
+export function publicSkillPlan(plan) {
+  return {
+    strategy: plan.strategy,
+    skills: plan.skills.map((s) => ({
+      name: s.name,
+      canonical: s.canonical,
+      harnesses: s.targets.map(publicRow),
+    })),
+  };
+}
+
+function publicRow(r) {
+  const { _dir, _plan, _relink, ...rest } = r;
+  return rest;
+}
+
+/**
+ * Apply a plan: one #259 backup for every replaced copy, then new links. Conflicts are replaced
+ * only when `forceKeys` holds `<skill>:<harness>` (or `force` is true); a backup failure replaces nothing.
+ *
+ * @param {any} plan from planSkillHarnessLinks
+ * @param {{ force?: boolean, forceKeys?: Set<string>, createBackup?: Function, configDir?: string, backupDir?: string, fixers?: any }} [opts]
+ * @feature config-writes
+ * @boundary Links catalog skills into harness skill roots; replaced copies are backed up first.
+ */
+export async function applySkillHarnessLinks(plan, opts = {}) {
+  const fixers = opts.fixers || (await import('./doctor-fixers.js'));
+  const forced = (s, r) => Boolean(opts.force || opts.forceKeys?.has(`${s.name}:${r.id}`));
+  const fixOpts = {
+    ...plan._fixOpts,
+    action: 'install',
+    ...(opts.createBackup ? { createBackup: opts.createBackup } : {}),
+    ...(opts.configDir ? { configDir: opts.configDir } : {}),
+    ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
+  };
+  const rows = plan.skills.flatMap((s) => s.targets.map((r) => ({ s, r })));
+  const replace = rows.filter(({ s, r }) => r._plan && (r.status === 'replace' || (r.status === 'conflict' && forced(s, r))));
+  let backupId = null;
+  const results = new Map();
+  if (replace.length > 0) {
+    const applied = await fixers.applySkillDriftResolutions(replace.map(({ r }) => r._plan), fixOpts);
+    backupId = applied.backupId || null;
+    replace.forEach(({ r }, i) => {
+      const res = applied.results[i];
+      results.set(r, res?.ok
+        ? { status: 'replaced', reason: `${r.reason}; replaced${backupId ? ` (backup: ${backupId})` : ''}`, linkType: plan.strategy === 'copy' ? 'copy' : plan.platform === 'win32' ? 'junction' : 'symlink' }
+        : { status: 'error', reason: scrub(res?.error || 'replace failed', plan.home) });
+    });
+  }
+  for (const { s, r } of rows) {
+    if (results.has(r)) continue;
+    if (r.status === 'link' || (r.status === 'conflict' && r._relink && forced(s, r))) {
+      if (r._relink) {
+        try {
+          // A link holds no data; it is removed only when the user forced this target.
+          fs.unlinkSync(r._dir);
+        } catch (err) {
+          results.set(r, { status: 'error', reason: `cannot remove the old link: ${err?.code || err?.message || err}` });
+          continue;
+        }
+      }
+      const canonDir = path.join(plan.home, '.agents', 'skills', s.name);
+      const made = fixers.createSkillHarnessLink(canonDir, r._dir, plan._fixOpts);
+      results.set(r, made.ok ? { status: 'linked', reason: r._relink ? 'replaced a link to another directory' : r.reason, linkType: made.linkType } : { status: 'error', reason: scrub(made.error, plan.home) });
+    }
+  }
+  const skills = plan.skills.map((s) => ({
+    ...s,
+    targets: s.targets.map((r) => ({ ...r, ...results.get(r) })),
+  }));
+  const ok = skills.every((s) => s.targets.every((r) => r.status !== 'error'));
+  return { ...plan, ok, backupId, skills };
+}
+
+/**
+ * Re-scan after the writes: each harness is `configured` when its entry resolves to the canonical
+ * copy (or is an identical copy), and each skill reports whether `hm skills` still sees version drift.
+ *
+ * @param {any} applied from applySkillHarnessLinks
+ * @param {{ skills?: any[], fixers?: any, localAppDataDir?: string }} [opts]
+ */
+export async function verifySkillHarnessLinks(applied, opts = {}) {
+  const names = applied.skills.map((s) => s.name);
+  const ids = [...new Set(applied.skills.flatMap((s) => s.targets.map((r) => r.id)))];
+  const scanned = Array.isArray(opts.skills)
+    ? opts.skills
+    : (await import('./ecosystem/skills.js')).scanSkills({ home: applied.home, cwd: applied.home, ...(opts.localAppDataDir ? { localAppData: opts.localAppDataDir } : {}) });
+  const fresh = await planSkillHarnessLinks(names, ids, {
+    homeDir: applied.home,
+    platform: applied.platform,
+    strategy: applied.strategy,
+    skills: scanned,
+    ...(opts.localAppDataDir ? { localAppDataDir: opts.localAppDataDir } : {}),
+    ...(opts.fixers ? { fixers: opts.fixers } : {}),
+  });
+  return {
+    strategy: applied.strategy,
+    backupId: applied.backupId || null,
+    skills: applied.skills.map((s, i) => {
+      const now = fresh.skills[i];
+      const sk = scanned.find((x) => String(x?.name || '').toLowerCase() === s.name.toLowerCase());
+      return {
+        name: s.name,
+        canonical: now.canonical,
+        versionDrift: Boolean(sk?.versionMismatch || sk?.isOverride),
+        harnesses: s.targets.map((r, j) => {
+          const cur = now.targets[j];
+          const configured = cur.status === 'present';
+          return { ...publicRow(r), configured, ...(configured ? { version: now.canonical.version } : {}), ...(configured && cur.linkType ? { linkType: cur.linkType } : {}) };
+        }),
+      };
+    }),
+  };
+}
+
+/**
+ * TUI Discover path: link the installed skills into `harnessIds` without prompting. Conflicts are kept.
+ *
+ * @param {any} entry
+ * @param {string[]} harnessIds
+ * @param {{ onLine?: (line: string, isErr: boolean) => void, homeDir?: string, strategy?: 'link'|'copy', createBackup?: Function, skills?: any[], fixers?: any }} [opts]
+ */
+export async function runSkillHarnessLink(entry, harnessIds, opts = {}) {
+  const onLine = opts.onLine || (() => {});
+  const names = resolveCatalogSkillNames(entry, opts.homeDir ? { homeDir: opts.homeDir } : {});
+  if (names.length === 0 || harnessIds.length === 0) return { ok: true, skills: [] };
+  onLine(`\n=== Linking ${names.length} skill${names.length === 1 ? '' : 's'} into ${harnessIds.join(', ')} ===`, false);
+  try {
+    const plan = await planSkillHarnessLinks(names, harnessIds, { ...opts, strategy: opts.strategy || 'link' });
+    const applied = await applySkillHarnessLinks(plan, { ...(opts.createBackup ? { createBackup: opts.createBackup } : {}), ...(opts.fixers ? { fixers: opts.fixers } : {}) });
+    const verified = await verifySkillHarnessLinks(applied, opts);
+    for (const s of verified.skills) {
+      for (const h of s.harnesses) onLine(`${s.name} → ${h.label}: ${h.status} (${h.path}${h.reason ? `: ${h.reason}` : ''})`, h.status === 'error');
+    }
+    if (verified.skills.some((s) => s.harnesses.some((h) => h.status === 'conflict'))) {
+      onLine(`Kept copies marked "conflict". Run 'hm install ${entry.id} --force' to replace them (backup first).`, false);
+    }
+    return { ok: applied.ok, skills: verified.skills };
+  } catch (err) {
+    onLine(String(err?.message || err), true);
+    return { ok: false, skills: [] };
+  }
+}

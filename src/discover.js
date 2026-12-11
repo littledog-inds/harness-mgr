@@ -470,6 +470,30 @@ function isGlobalNpmPkgInstalled(pkgName) {
   return false;
 }
 
+// Skill scope labels from scanSkills() -> `hm install --harnesses` skill ids (#617).
+const SKILL_SCOPE_HARNESS = new Map([
+  ['claude (~/.claude)', 'claude'],
+  ['codex (~/.codex)', 'codex'],
+  ['antigravity', 'antigravity'],
+  ['cursor (~/.cursor)', 'cursor'],
+  ['opencode (~/.config/opencode)', 'opencode'],
+  ['hermes', 'hermes'],
+]);
+
+/** Harness ids whose global skill root holds a valid copy or link of any of `ids`. */
+function skillHarnessIds(scannedSkills, ids) {
+  const want = new Set((ids || []).map((id) => String(id).toLowerCase()));
+  const out = new Set();
+  for (const sk of Array.isArray(scannedSkills) ? scannedSkills : []) {
+    if (!want.has(String(sk?.name || '').toLowerCase()) && !want.has(String(sk?.id || '').toLowerCase())) continue;
+    for (const rec of Array.isArray(sk.copyHashes) ? sk.copyHashes : []) {
+      const id = rec && !rec.isDanglingSymlink ? SKILL_SCOPE_HARNESS.get(String(rec.scope || '').toLowerCase()) : null;
+      if (id) out.add(id);
+    }
+  }
+  return [...out].sort();
+}
+
 function detectViaBadge(installAction) {
   if (!installAction?.cmd) return 'web';
   const cmd = path.basename(String(installAction.cmd)).toLowerCase().replace(/\.exe$/, '');
@@ -1407,6 +1431,8 @@ export function buildDiscoverCatalog(state, opts = {}) {
       const defaultInstall = resolveInstall(sk, 'skill');
       const ids = sk.skillIds || [];
       const matchedCount = ids.filter((id) => installedSkills.has(id.toLowerCase())).length;
+      // #617: harness skill roots that hold a valid copy or link, so `hm discover skills --json` shows them.
+      const configuredHarnesses = skillHarnessIds(state.ecosystem?.skills, ids);
       const subFields = buildSubCategoryFields('skill', sk);
       const skillCategory =
         typeof sk.skillCategory === 'string' && SKILL_CATEGORY_BY_SLUG.has(sk.skillCategory)
@@ -1428,6 +1454,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         isNew: isRecentlyAdded(sk.addedAt),
         alreadyInstalled: ids.length > 0 && matchedCount === ids.length,
         partialMatch: matchedCount > 0 && matchedCount < ids.length,
+        configuredHarnesses,
         key: `disc:skill:${sk.id}`,
       };
     });

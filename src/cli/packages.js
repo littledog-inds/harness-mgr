@@ -1439,9 +1439,10 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       }
     }
   }
-  const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
-  // #613: register an MCP server in harness configs only after its package installed.
+  // #613/#617: register an MCP server, or link the skills, only after the package installed. Skill
+  // links come before the #584 drift check, so it reports only the drift that is left.
   const after = ok && typeof deps.afterInstall === 'function' ? await deps.afterInstall() : null;
+  const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
   if (after && !after.ok) ok = false;
   if (isJson) {
     console.log(
@@ -1471,8 +1472,16 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
               }
             : {}),
           ...(verifyError ? { code: 'INSTALL_VERIFICATION_FAILED' } : {}),
-          ...(after ? { mcp: after.value } : {}),
-          ...(ok ? {} : { error: verifyError || (after && !after.ok ? 'Package installed, but a harness MCP config was not updated' : res?.error || `Install failed (exit code ${res?.code ?? 1})`) }),
+          ...(after ? { [after.key || 'mcp']: after.value } : {}),
+          ...(ok
+            ? {}
+            : {
+                error:
+                  verifyError ||
+                  (after && !after.ok
+                    ? after.error || 'Package installed, but a harness MCP config was not updated'
+                    : res?.error || `Install failed (exit code ${res?.code ?? 1})`),
+              }),
         },
         null,
         2
@@ -1637,6 +1646,11 @@ async function runInstallCommand(ctx, deps = null) {
   mcpCli.checkMcpInstallFlags(ctx, target);
   const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...deps?.mcpInstall };
   const mcpSelection = mcpCli.isMcpInstallTarget(target) ? await mcpCli.selectMcpHarnesses(ctx, target, mcpDeps) : null;
+  // #617: a skill item links the installed skills into the selected harness skill roots.
+  const skillCli = deps?.skillInstallCli || (await import('./skill-install.js'));
+  skillCli.checkSkillInstallFlags(ctx, target);
+  const skillDeps = { installedHarnessIds: mcpDeps.installedHarnessIds, dryRun, ...deps?.skillInstall };
+  const skillSelection = skillCli.isSkillInstallTarget(target) ? await skillCli.selectSkillHarnesses(ctx, target, skillDeps) : null;
   if (dryRun) {
     const prereq = detectMissingInstallPrerequisite(target.defaultInstall, {
       registry: activeRegistry,
@@ -1644,6 +1658,7 @@ async function runInstallCommand(ctx, deps = null) {
       ...deps?.prereqOpts,
     });
     const commandLabel = target.defaultInstall?.label || null;
+    const skillPreview = skillSelection && isJson ? await skillCli.previewSkillInstall(ctx, target, skillSelection, skillDeps) : null;
     if (isJson) {
       console.log(
         JSON.stringify(
@@ -1664,6 +1679,7 @@ async function runInstallCommand(ctx, deps = null) {
                 }
               : null,
             ...(mcpSelection ? { mcp: mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
+            ...(skillPreview ? { skillLinks: skillPreview } : {}),
           },
           null,
           2
@@ -1685,6 +1701,7 @@ async function runInstallCommand(ctx, deps = null) {
       console.log(`  Command: ${c.cyan(asciiVerbatim(commandLabel || 'No automated install command available'))}`);
     }
     if (mcpSelection) mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps);
+    if (skillSelection) await skillCli.previewSkillInstall(ctx, target, skillSelection, skillDeps);
     return;
   }
   const force = flags.has('--force') || flags.has('-f');
@@ -1747,6 +1764,7 @@ async function runInstallCommand(ctx, deps = null) {
     installDiscoverHarness,
     ...deps,
     ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
+    ...(skillSelection ? { afterInstall: () => skillCli.linkSkillsAfterInstall(ctx, target, skillSelection, skillDeps) } : {}),
     registry: activeRegistry,
   });
 }
