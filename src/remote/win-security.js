@@ -78,6 +78,8 @@ export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSy
   return parseKeyValueLines(res.stdout);
 }
 
+// The scripts call no cmdlets, only .NET: a cmdlet such as New-Object makes PowerShell 5.1 load its module,
+// and with an empty LOCALAPPDATA (sandbox and headless sessions) it scans every module first (#526 CI).
 const OWNER_SCRIPT = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
@@ -87,8 +89,8 @@ foreach ($p in ($env:HM_OWNER_CHECK_PATHS -split "\`n")) {
   if (-not $p) { continue }
   try {
     $section = [Security.AccessControl.AccessControlSections]::Owner
-    if ([IO.Directory]::Exists($p)) { $sd = New-Object Security.AccessControl.DirectorySecurity($p, $section) }
-    else { $sd = New-Object Security.AccessControl.FileSecurity($p, $section) }
+    if ([IO.Directory]::Exists($p)) { $sd = [Security.AccessControl.DirectorySecurity]::new($p, $section) }
+    else { $sd = [Security.AccessControl.FileSecurity]::new($p, $section) }
     $owner = $sd.GetOwner([Security.Principal.SecurityIdentifier]).Value
   } catch { $owner = '?' }
   $lines += ('owner' + $i + '=' + $owner)
@@ -152,7 +154,7 @@ export function assertWindowsOwnerChain(target, opts = {}) {
 const PIPE_SCRIPT = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
-$asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly((New-Object Reflection.AssemblyName('HmPipeIdentity')), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+$asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('HmPipeIdentity'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
 $tb = $asm.DefineDynamicModule('HmPipeIdentity').DefineType('HmPipeIdentity.Native', 'Public,Class,Sealed')
 function Def($dll, $name, $ret, [Type[]]$params) {
   $m = $tb.DefinePInvokeMethod($name, $dll, [Reflection.MethodAttributes]'Public,Static,PinvokeImpl', [Reflection.CallingConventions]::Standard, $ret, $params, [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::Unicode)
@@ -163,7 +165,7 @@ Def 'kernel32.dll' 'OpenProcess' ([IntPtr]) @([UInt32], [bool], [UInt32])
 Def 'advapi32.dll' 'OpenProcessToken' ([bool]) @([IntPtr], [UInt32], [IntPtr].MakeByRefType())
 Def 'kernel32.dll' 'CloseHandle' ([bool]) @([IntPtr])
 $native = $tb.CreateType()
-$client = New-Object IO.Pipes.NamedPipeClientStream('.', $env:HM_PIPE_NAME, [IO.Pipes.PipeDirection]::InOut)
+$client = [IO.Pipes.NamedPipeClientStream]::new('.', $env:HM_PIPE_NAME, [IO.Pipes.PipeDirection]::InOut)
 $serverPid = [UInt32]0
 try {
   $client.Connect(5000)
@@ -174,7 +176,7 @@ if ($proc -eq [IntPtr]::Zero) { throw 'server process unavailable' }
 $token = [IntPtr]::Zero
 try { if (-not $native::OpenProcessToken($proc, 8, [ref]$token)) { throw 'server process token unavailable' } }
 finally { [void]$native::CloseHandle($proc) }
-try { $owner = (New-Object Security.Principal.WindowsIdentity($token)).User.Value }
+try { $owner = [Security.Principal.WindowsIdentity]::new($token).User.Value }
 finally { [void]$native::CloseHandle($token) }
 $self = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 [Console]::Out.Write("pid=$serverPid\`nowner=$owner\`nself=$self\`n")

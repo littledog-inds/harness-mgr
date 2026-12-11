@@ -285,7 +285,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `startRemoteControlServer` | [src/remote/server.js#L387](../src/remote/server.js#L387) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
 | `startIsolatedSession` | [src/remote/soak-session.js#L89](../src/remote/soak-session.js#L89) | Spawns a headless hm session with a temporary home/config/cache; the soak run and the UX gallery sweep send it navigation, modal, and resize requests only. |
 | `runTrustedPowerShell` | [src/remote/win-security.js#L54](../src/remote/win-security.js#L54) | Spawns `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` (shell: false, -NoProfile, timeout) to read Windows owner SIDs and named-pipe server identity. |
-| `assertWindowsPipeServerIdentity` | [src/remote/win-security.js#L203](../src/remote/win-security.js#L203) | Verifies a Windows named-pipe server's process ID and owning user SID against the session before the client sends its bearer token. |
+| `assertWindowsPipeServerIdentity` | [src/remote/win-security.js#L205](../src/remote/win-security.js#L205) | Verifies a Windows named-pipe server's process ID and owning user SID against the session before the client sends its bearer token. |
 
 ## Reserved / Zero-Entrypoint Domains
 

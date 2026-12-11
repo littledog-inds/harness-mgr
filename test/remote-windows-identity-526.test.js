@@ -108,6 +108,7 @@ test('#526 a directory owned by another user anywhere in the chain is refused', 
   assert.deepEqual(res.checked, ['C:\\', 'C:\\Users', 'C:\\Users\\me', 'C:\\Users\\me\\remote']);
   const script = decodeScript(ok.calls[0].args);
   assert.ok(!script.includes('C:\\Users\\me'), 'paths travel in the environment, not the script text');
+  assert.doesNotMatch(script, /New-Object|Get-Acl|ConvertTo-Json/, 'no cmdlet triggers module autoloading');
   assert.equal(ok.calls[0].options.env.HM_OWNER_CHECK_PATHS, res.checked.join('\n'));
 
   const admins = fakeSpawn({ ownerFor: () => 'S-1-5-32-544' });
@@ -188,6 +189,7 @@ test('#526 the pipe server must be the session process, run by the current user'
   assert.equal(ok.calls[0].options.env.HM_PIPE_NAME, 'hm-remote-4242-abc123');
   assert.match(decodeScript(ok.calls[0].args), /GetNamedPipeServerProcessId/);
   assert.match(decodeScript(ok.calls[0].args), /OpenProcessToken/);
+  assert.doesNotMatch(decodeScript(ok.calls[0].args), /New-Object|Get-Acl|ConvertTo-Json/, 'no cmdlet triggers module autoloading');
   // Without a session PID, the PID in the pipe name is the expected server.
   assert.doesNotThrow(() => win.assertWindowsPipeServerIdentity(endpoint, undefined, winOps(fakeSpawn())));
 
