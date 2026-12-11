@@ -71,7 +71,7 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
 });
 
 // `persist-credentials: false` must sit inside the checkout step's own `with` block.
-const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@v7\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
+const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@[0-9a-f]{40} # v7\.\d+\.\d+\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
 
 const LIVE_SUITES = [
   'npm run test:cli:matrix',
@@ -112,8 +112,8 @@ test('#503: every workflow uses the Node 24 artifact actions', () => {
   const dir = path.join(REPO_ROOT, '.github', 'workflows');
   const seen = [];
   for (const name of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
-    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(\S+)/g)) {
-      assert.equal(ref, action === 'upload' ? 'v7' : 'v8', `${name}: actions/${action}-artifact@${ref}`);
+    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(.+)/g)) {
+      assert.match(ref, action === 'upload' ? /^[0-9a-f]{40} # v7\.\d+\.\d+$/ : /^[0-9a-f]{40} # v8\.\d+\.\d+$/, `${name}: actions/${action}-artifact@${ref}`);
       seen.push(`${name}:${action}`);
     }
   }
@@ -123,12 +123,22 @@ test('#503: every workflow uses the Node 24 artifact actions', () => {
 
 test('#503: distro matrix covers each package manager on a non-EOL image', () => {
   const pairs = [...readWorkflow('distro-pkg-matrix.yml').matchAll(/- image: (\S+)\n\s+expect: (\S+)/g)].map(([, image, expect]) => `${image} ${expect}`);
-  assert.deepEqual(pairs, [
-    'debian:bookworm-slim apt',
-    'fedora:44 dnf',
-    'rockylinux:9 dnf',
-    'opensuse/leap:16.0 zypper',
-    'archlinux:latest pacman',
-    'alpine:3.23 apk',
-  ]);
+  // Renovate bumps the numbered tags (#499), so match their shape, not one version.
+  const expected = [
+    /^debian:bookworm-slim apt$/,
+    /^fedora:\d+ dnf$/,
+    /^rockylinux:\d+(\.\d+)? dnf$/,
+    /^opensuse\/leap:\d+\.\d+ zypper$/,
+    /^archlinux:latest pacman$/,
+    /^alpine:3\.\d+ apk$/,
+  ];
+  assert.equal(pairs.length, expected.length);
+  expected.forEach((pattern, i) => assert.match(pairs[i], pattern));
+
+  // A bump may only move forward: never below the oldest versions known to be supported.
+  const floors = { fedora: '44', rockylinux: '9', 'opensuse/leap': '16.0', alpine: '3.23' };
+  for (const [name, floor] of Object.entries(floors)) {
+    const version = pairs.find((p) => p.startsWith(`${name}:`)).slice(name.length + 1).split(' ')[0];
+    assert.ok(version.localeCompare(floor, 'en', { numeric: true }) >= 0, `${name}:${version} is older than ${floor}`);
+  }
 });

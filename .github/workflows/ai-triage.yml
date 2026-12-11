@@ -3,7 +3,7 @@ name: AI Issue Triage (GitHub Models)
 on:
   issues:
     types: [opened]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] job is gated to OWNER/MEMBER; no PR code runs
     types: [created]
 
 permissions:

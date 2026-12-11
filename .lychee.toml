@@ -1,0 +1,21 @@
+# lychee settings for .github/workflows/link-check.yml.
+# lychee only auto-loads `lychee.toml`, so pass `--config .lychee.toml`.
+timeout = 20
+max_retries = 3
+retry_wait_time = 5
+max_concurrency = 8
+
+# 429 means the host is rate limiting the runner, not that the page is gone.
+accept = ["200..=299", "429"]
+
+exclude = [
+  # Local addresses
+  '^https?://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)',
+  # Placeholders: example domains and <host>-style template values
+  '^https?://([\w-]+\.)*example\.(com|org|net)([:/]|$)',
+  '^https?://[^/]*(<|%3[Cc])',
+  # Bare API root cited in prose; answers 403
+  '^https://api\.github\.com/?$',
+  # npmjs.com blocks automated clients with 403
+  '^https://(www\.)?npmjs\.com/',
+]
