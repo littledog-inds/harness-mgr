@@ -174,7 +174,7 @@ export function analyzeStartup(parsed) {
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
           (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix') || flags.has('--fix-path'))) ||
-          ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp') &&
+          ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills') &&
             typeof positional[0] === 'string' &&
             positional[0].toLowerCase() === 'sync'))));
 

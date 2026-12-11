@@ -338,7 +338,7 @@ test('#436: validatePositionalsForSpec rejects extras with UNEXPECTED_ARG and le
     (err) => !/[\x1b\n]/.test(err.message)
   );
   // Specs without the field, and a null spec, validate nothing here.
-  assert.equal(shared.validatePositionalsForSpec(shared.findCommandSpec('install'), ['a', 'b', 'c']), true);
+  assert.equal(shared.validatePositionalsForSpec(shared.findCommandSpec('update'), ['a', 'b', 'c']), true);
   assert.equal(shared.validatePositionalsForSpec(null, ['a']), true);
   // validateFlagsForSpec checks positionals only when it is handed them.
   assert.equal(shared.validateFlagsForSpec(status, new Set(['--plain'])), true);

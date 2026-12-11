@@ -10,7 +10,7 @@ import {
   withCliActivity,
   writePagedOutput,
 } from './shared.js';
-import { isPlainMode, writePlainRecords } from './plain.js';
+import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
@@ -1862,7 +1862,7 @@ async function cmdSkillsSync(ctx) {
       if (!ok) process.exitCode = 1;
       return;
     }
-    renderSkillSyncText(payload, resolveCliColumns());
+    if (!isQuietMode(ctx)) renderSkillSyncText(payload, resolveCliColumns());
     if (!ok) {
       const bad = records.filter((r) => (dryRun ? r.status === 'failed' : SKILL_SYNC_INCOMPLETE.has(r.status)));
       const onlySource = bad.every((r) => r.status === 'needs-source');
