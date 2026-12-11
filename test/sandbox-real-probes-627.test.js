@@ -64,8 +64,11 @@ out.cleanup = { onExecPath: isCommandOnExecPath('ruff'), ruff: lsp('lsp-ruff') }
 process.stdout.write(JSON.stringify(out));
 `;
 
+// The PATH fixer refuses /tmp, /var/tmp and /dev/shm on POSIX, so a sandbox there (Linux CI's
+// os.tmpdir()) cannot exercise it. Use the home directory off Windows, where tmpdir is user-owned.
 function tempDir(t, prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const base = IS_WIN ? os.tmpdir() : os.homedir();
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(base, `.${prefix}`)));
   t.after(() => rmTemp(dir));
   return dir;
 }
