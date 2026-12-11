@@ -1611,6 +1611,9 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       const dActs = [];
       if (item.defaultInstall?.cmd) dActs.push({ key: 'i', label: item.alreadyInstalled ? 'reinstall' : 'install', style: theme.ok });
       if (item.homepage) dActs.push({ key: 'o', label: 'web', style: theme.subtle });
+      if ((item.alreadyInstalled || item.partialMatch) && ['mcp', 'skill', 'utility', 'lsp'].includes(item.discoverKind)) {
+        dActs.push({ key: 'X', label: 'uninstall', style: theme.warn });
+      }
       dActs.push({ key: 'Enter', label: wslCmd ? 'actions / WSL' : 'more', short: wslCmd ? 'actions' : 'more' });
       actionFooter.push(sep, fitActionHints(dActs, innerW));
     }
@@ -1758,6 +1761,7 @@ export function buildFooter(state, width) {
         if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
         if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
       }
+      if (['skill', 'mcp', 'utility', 'lsp'].includes(cur?.itemKind)) pairs.push(['X', 'uninstall']);
       pairs.push(['r', 'refresh'], ['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
     }
   } else if (tabId === 'discover') {

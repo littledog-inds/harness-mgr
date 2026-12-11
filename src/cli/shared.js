@@ -190,7 +190,7 @@ export const VALUE_FLAGS = Object.freeze([
     flag: '--action',
     metavar: '<type>',
     kind: 'enum',
-    values: Object.freeze(['install', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl', 'remote']),
+    values: Object.freeze(['install', 'uninstall', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl', 'remote']),
   }),
   Object.freeze({ flag: '--cwd', metavar: '<dir>', kind: 'dir' }),
   Object.freeze({ flag: '--format', metavar: '<text|json|github>', kind: 'enum', values: Object.freeze(['text', 'json', 'github']) }),
@@ -296,7 +296,7 @@ export const FLAG_DESCRIPTIONS = {
   '--new': 'Show only recently added and trending Discover entries',
   '--trending': 'Sort Discover entries by star momentum / velocity',
   '--limit': 'Cap Discover results per category, or `hm log` entries shown (<N|all>)',
-  '--action': 'Filter `hm log` entries by action type (<install|update|self-update|repair|clean|dedupe|backup|restore|config|wsl|remote>)',
+  '--action': 'Filter `hm log` entries by action type (<install|uninstall|update|self-update|repair|clean|dedupe|backup|restore|config|wsl|remote>)',
   '--clear': 'Delete the persisted activity log (prompts unless --yes)',
   '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
@@ -368,10 +368,11 @@ export const FLAG_DESCRIPTIONS = {
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
-  '--harnesses': 'Comma-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode) or to link a skill into (claude, codex, antigravity, cursor, opencode, hermes)',
+  '--harnesses': 'Comma-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode) or to link a skill into (claude, codex, antigravity, cursor, opencode, hermes); on uninstall, the harnesses to remove an MCP server from',
   '--all-harnesses': 'Register an MCP server, or link a skill, in every detected harness (default with --yes or without a TTY)',
   '--no-configure': 'Install the package only; do not edit any harness MCP config or skill directory',
   '--no-link': 'Alias for --no-configure on a skill item: install the skills without linking them into harnesses',
+  '--keep-package': 'Uninstall an MCP server from harness configs only; keep its npm/uv package installed',
 };
 
 export const COMMAND_SPECS = [
@@ -496,6 +497,16 @@ export const COMMAND_SPECS = [
     usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--json] [--desktop|--no-desktop] [--harnesses <list>|--all-harnesses|--no-configure|--no-link] [--strategy <link|copy>] [--force|-f]',
     allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--desktop', '--no-desktop', '--harnesses', '--all-harnesses', '--no-configure', '--no-link', '--strategy', '--force', '-f'],
     examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install gemini --force', 'hm install util-tokenade', 'hm install skill-superpowers', 'hm install mcp-context7 --harnesses claude,codex', 'hm install mcp-github --all-harnesses --dry-run --json', 'hm install skill-humanizer --harnesses claude,codex --dry-run'],
+  },
+  {
+    name: 'uninstall',
+    aliases: ['remove'],
+    group: 'Core',
+    summary: 'Uninstall a catalog MCP server, skill pack or skill, utility, or LSP (backup first)',
+    usage: 'hm uninstall <id> [--dry-run|-n] [--yes|-y] [--json] [--harnesses <list>] [--keep-package] [--force|-f]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--harnesses', '--keep-package', '--force', '-f'],
+    maxPositionals: 1,
+    examples: ['hm uninstall mcp-context7 --dry-run', 'hm uninstall mcp-context7 --harnesses codex --keep-package', 'hm remove skill-superpowers --yes', 'hm uninstall util-tokenade --json --yes', 'hm uninstall lsp-typescript -n'],
   },
   {
     name: 'desktop',

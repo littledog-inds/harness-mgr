@@ -128,7 +128,7 @@ export function isUsageErrorInvocation({ cmd, flags, positional }) {
     return true;
   }
   if (positional.length > 0 || flags.has('--all')) return false;
-  if (spec.name === 'install') return true;
+  if (spec.name === 'install' || spec.name === 'uninstall') return true;
   if (spec.name !== 'repair' || isDryRun(flags)) return false;
   return !canConfirmBareRepair({ flags, noInput: flags.has('--no-input') || flags.has('--ci') });
 }

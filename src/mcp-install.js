@@ -394,3 +394,111 @@ export async function runMcpConfigure(entry, harnessIds, opts = {}) {
   }
   return { ok: applied.ok, harnesses: applied.targets.map((t) => ({ ...t, configured: verified.includes(t.id) })) };
 }
+
+// --- #614: de-register a catalog MCP server -------------------------------------------------------
+
+const MCP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * Lower-cased names a catalog MCP entry may be registered under: its `mcpConfig.serverName` and its
+ * `mcpNames` aliases. Names that are not plain identifiers are dropped.
+ *
+ * @param {any} entry
+ * @returns {Set<string>}
+ */
+export function catalogMcpNames(entry) {
+  const raw = [entry?.mcpConfig?.serverName, ...(Array.isArray(entry?.mcpNames) ? entry.mcpNames : [])];
+  return new Set(raw.filter((n) => typeof n === 'string' && MCP_NAME_RE.test(n)).map((n) => n.toLowerCase()));
+}
+
+/**
+ * Plan one harness target for removal: read it once, find every entry registered under one of `names`,
+ * render the content without them. `status`: `remove` | `absent` | `error`.
+ */
+function planRemoveTarget(t, names, opts) {
+  const home = homeOf(opts);
+  const abs = path.join(home, ...t.rel);
+  const def = targetDefFor(t);
+  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs };
+  const read = readFileUtf8Safe(abs, { allowSymlink: false });
+  if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
+  if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
+  const parsed = parseServersFromTarget(def, read.content);
+  if (!parsed.ok) return { ...base, status: 'error', reason: tildify(parsed.error || 'unparseable config', home) };
+  const servers = parsed.servers.map((s) => s.name).filter((n) => names.has(String(n).toLowerCase()));
+  if (servers.length === 0) return { ...base, status: 'absent', reason: 'not registered', servers };
+  const rendered = renderMcpTargetContent(def, read.content, [], { removeNames: servers });
+  if (rendered.code === 'JSONC_COMMENTS_PRESENT') {
+    return { ...base, status: 'error', reason: `${def.relPath} has comments that a rewrite would drop; remove them or delete "${servers[0]}" by hand`, servers };
+  }
+  if (!rendered.ok || rendered.content === null) {
+    return { ...base, status: 'error', reason: tildify(rendered.error || rendered.warnings[0] || 'render failed', home), servers };
+  }
+  const left = parseServersFromTarget(def, rendered.content);
+  if (!left.ok || left.servers.some((s) => servers.includes(s.name))) {
+    // Codex inline tables (`mcp_servers = { ... }`) are not rewritten by the TOML updater.
+    return { ...base, status: 'error', reason: `could not remove "${servers[0]}" from ${def.relPath}; delete it by hand`, servers };
+  }
+  return { ...base, status: 'remove', reason: `removes ${servers.map((s) => `"${s}"`).join(', ')}`, servers, content: rendered.content, expectedHash: read.sha256 };
+}
+
+/**
+ * Plan removing a catalog MCP server from `harnessIds` (default: every supported harness). Reads only.
+ *
+ * @param {any} entry
+ * @param {{ harnessIds?: string[], homeDir?: string }} [opts]
+ */
+export function planMcpUninstall(entry, opts = {}) {
+  const names = catalogMcpNames(entry);
+  const ids = Array.isArray(opts.harnessIds) ? opts.harnessIds : MCP_INSTALL_HARNESS_IDS;
+  const targets = names.size === 0
+    ? []
+    : ids.map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id)).filter(Boolean).map((t) => planRemoveTarget(t, names, opts));
+  return { names, targets };
+}
+
+/**
+ * Write every `remove` target after one #259 snapshot of the files that change. A file changed since
+ * the plan is re-planned once.
+ *
+ * @feature config-writes
+ * @boundary Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept.
+ * @param {ReturnType<typeof planMcpUninstall>} plan
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, signal?: AbortSignal | null }} opts
+ */
+export async function applyMcpUninstallPlan(plan, opts) {
+  const results = plan.targets.map((t) => ({ ...t }));
+  const writes = results.filter((t) => t.status === 'remove');
+  if (writes.length === 0) return { ok: results.every((t) => t.status !== 'error'), backupId: null, targets: results.map(publicTarget) };
+  const backupId = await opts.snapshot(writes.map((t) => t.absPath));
+  const home = homeOf(opts);
+  for (const t of writes) {
+    opts.signal?.throwIfAborted();
+    let cur = t;
+    /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
+    let res = writeTarget(home, cur, opts.signal);
+    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
+      cur = planRemoveTarget(MCP_INSTALL_TARGETS.find((x) => x.id === t.id), plan.names, { homeDir: home });
+      // The first backup holds the file before the other writer's change: back up the new content too.
+      if (cur.status === 'remove') await opts.snapshot([cur.absPath]);
+      res = cur.status === 'remove' ? writeTarget(home, cur, opts.signal) : { ok: true, code: null };
+    }
+    Object.assign(t, cur, res.ok
+      ? { status: cur.status === 'remove' ? 'removed' : cur.status }
+      : { status: 'error', reason: tildify(String(res.error || res.code || 'write failed').replaceAll(t.absPath, t.path), home) });
+  }
+  return { ok: results.every((t) => t.status !== 'error'), backupId, targets: results.map(publicTarget) };
+}
+
+/**
+ * Harness ids (of all supported ones) whose config still registers one of `names`. Unreadable configs
+ * count as still registered, so a package is never removed from under a harness hm could not check.
+ *
+ * @param {Set<string>} names
+ * @param {{ homeDir?: string }} [opts]
+ */
+export function mcpHarnessesStillRegistered(names, opts = {}) {
+  return MCP_INSTALL_TARGETS.map((t) => planRemoveTarget(t, names, opts))
+    .filter((t) => t.status !== 'absent')
+    .map((t) => t.id);
+}

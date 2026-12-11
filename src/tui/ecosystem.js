@@ -1703,7 +1703,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
 
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'flat', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'flat', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
     }
   } else if (selectedItem.kind === 'mcp') {
     const s = selectedItem.mcp || {};
@@ -1742,7 +1742,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
     }
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'matrix', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+      content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'G', label: 'matrix', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
     }
   } else if (selectedItem.kind === 'config') {
     const cfg = selectedItem.config || {};
@@ -1845,7 +1845,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       } else if (isBroken) {
         content.push(fitActionHints([{ key: 'i', label: 'Install in Discover', short: 'install', style: theme.accent2 }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
-        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
   } else if (selectedItem.kind === 'skill') {
@@ -1992,7 +1992,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       } else if (dupStatus === 'override') {
         content.push(fitActionHints([{ key: 'f', label: 'resolve', style: theme.accent2 }, { key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
-        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+        content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'X', label: 'uninstall', style: theme.warn }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
   } else if (selectedItem.kind === 'rule') {

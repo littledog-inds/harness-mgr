@@ -15,6 +15,7 @@ export const ACTIVITY_LOG_MAX_BYTES = 512 * 1024;
 
 export const ACTIVITY_ACTIONS = Object.freeze([
   'install',
+  'uninstall',
   'update',
   'self-update',
   'repair',

@@ -69,6 +69,8 @@ Runtime errors (exit `1`):
 | `DRIFT_CONFLICT` / `AMBIGUOUS_PULL` / `PULL_FAILED` | `hm rules sync` or `hm mcp sync` stopped on local drift (see `--on-drift`) |
 | `SOURCE_NOT_FOUND` / `SOURCE_READ_ERROR` / `INVALID_SOURCE` | The sync source is missing, unreadable, or invalid |
 | `NEEDS_SOURCE` / `SYNC_FAILED` | `hm skills sync` left a skill unsynced: its copies have equal versions and need `--source <scope>`, or the change failed |
+| `UNINSTALL_REFUSED` / `MANUAL_UNINSTALL` / `UNINSTALL_FAILED` | `hm uninstall` refused the item (`hm` itself or a harness), found no package manager it can run for it, or could not read a config it must change |
+| `PRE_BACKUP_FAILED` | The pre-mutation backup failed, so nothing was changed (`hm uninstall --force` continues without it) |
 | `UNSAFE_PATH` / `UNSAFE_DEDUPE` | `hm` refused to act on a path or duplicate it could not prove safe |
 | `CONFIG_WRITE_FAILED` / `CACHE_WRITE_FAILED` / `BASELINE_SAVE_FAILED` | A config, cache, or sync baseline file could not be written |
 | `CORRUPT_STORE` | The backup store has unreadable snapshots |
@@ -84,7 +86,7 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 |---|---|
 | `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`). Help wins over malformed or conflicting flags and exits `0` |
 | `-v`, `-V`, `--version` | Print installed `hm` version. Root only: with any subcommand except `version` it exits `2` (`ROOT_ONLY_OPTION`) |
-| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `dedupe`, `clean`, `install`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`, `changelog`, `config`, `backup`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
+| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `dedupe`, `clean`, `install`, `uninstall`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`, `changelog`, `config`, `backup`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
 | `--plain` | Output stable, uncolored, untruncated tab-separated records, one per line, for `awk`, `cut`, and `grep` (`status`, `check`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`); `--plain` with `--json` exits `2` |
 | `-q`, `--quiet` | Suppress informational `stdout` and progress output; errors still go to `stderr`, and `--json`, `--plain`, and query output are unchanged |
 | `--no-input` | Disable all prompts, paging, and TUI launch (bare `hm --no-input` runs `hm status`; sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`) |
@@ -139,11 +141,11 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 
 ### Destructive command guards
 
-Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdown`/`--stop`, `hm config reset`/`purge`, and `hm backup restore`/`delete`) follow one rule:
+Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `hm wsl --shutdown`/`--stop`, `hm config reset`/`purge`, and `hm backup restore`/`delete`) follow one rule:
 
-- Pass `-n` or `--dry-run` on preview-capable operations (`dedupe`, `clean`, `backup restore`, and `wsl --shutdown`/`--stop`) to preview changes without mutating anything. (`backup delete` and `backup prune` do not accept `--dry-run`/`-n`.)
+- Pass `-n` or `--dry-run` on preview-capable operations (`dedupe`, `uninstall`, `clean`, `backup restore`, and `wsl --shutdown`/`--stop`) to preview changes without mutating anything. (`backup delete` and `backup prune` do not accept `--dry-run`/`-n`.)
 - In an interactive TTY, `hm` prompts `[y/N]` on `stderr` (default is No).
-- In non-interactive shells or under `--no-input` (and under `--json` on JSON-capable destructive commands `config`, `backup`, and `wsl`), `hm` fails fast with exit code `2` unless you pass `-y` or `--yes`. For unattended `dedupe` or `clean`, pass `--no-input --yes`.
+- In non-interactive shells or under `--no-input` (and under `--json` on JSON-capable destructive commands `config`, `backup`, `uninstall`, and `wsl`), `hm` fails fast with exit code `2` unless you pass `-y` or `--yes`. For unattended `dedupe` or `clean`, pass `--no-input --yes`.
 
 `--dry-run` previews and usage errors never migrate legacy `harness-manager` directories, and previews are not recorded in the activity log. `hm update <id> --all`, `hm repair <id> --all`, and `hm wsl --stop --shutdown` exit `2` (`CONFLICTING_OPTIONS`); extra operands exit `2` (`UNEXPECTED_ARG`).
 
@@ -164,6 +166,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
 | `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure\|--no-link] [--strategy <link\|copy>]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. An item that is already installed is skipped; `-f`/`--force` reinstalls it |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry |
+| `hm uninstall <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--harnesses <list>] [--keep-package]` | `remove` | Uninstall a catalog MCP server, skill pack or skill, utility, or LSP after a pre-mutation backup (see [Uninstalling MCP servers, skills, utilities, and LSPs](#uninstalling-mcp-servers-skills-utilities-and-lsps)) |
 
 ### Installing MCP servers into harnesses
 
@@ -207,6 +210,24 @@ In the TUI, press `i` on an MCP item in Discover. The confirm dialog lists the d
 - After the links, `hm` re-scans. `--json` output has a `skillLinks` block with `strategy`, `backupId`, and one `skills` entry per skill: `canonical` (path, version, lockfile version), `versionDrift`, and one `harnesses` entry per target with `status` (`linked`, `present`, `replaced`, `conflict`, `blocked`, or `error`), `configured`, and `linkType` (`junction`, `symlink`, `copy`, or `shared-root`). `hm skills --json` and `hm discover skills --json` (`configuredHarnesses`) show the same links.
 
 In the TUI, press `i` on a skill item in Discover. The confirm dialog lists the detected skill-capable harnesses as checkboxes, as for MCP items.
+
+### Uninstalling MCP servers, skills, utilities, and LSPs
+
+`hm uninstall <id>` (alias `hm remove <id>`) reverses `hm install <id>` for catalog MCP servers, skill packs, utilities, and LSPs. It also takes the name of an installed skill directory (`hm uninstall brainstorming`); an exact catalog id wins over a skill directory, and a skill directory wins over a short catalog alias. It never removes `hm` itself or a harness (exit `1`, `UNINSTALL_REFUSED`).
+
+| Kind | What `hm uninstall` removes |
+|---|---|
+| MCP server | Every entry registered under the catalog server name or its aliases in the user-level harness configs listed above, then the package (see below) |
+| Skill pack or skill | `~/.agents/skills/<name>`, every harness skill link (symlink or Windows junction) that points at it, and its `~/.agents/.skill-lock.json` entry. For a pack, the names are the lock entries whose source is the pack's repository plus its listed `skillIds`. Separate copies and links to other places are kept and listed |
+| Utility or LSP | The package, through the package manager that owns the active binary: `npm uninstall -g`, `uv tool uninstall`, `cargo uninstall`, `rustup component remove`, `brew uninstall` (the Homebrew that owns the keg, and only the formula the catalog installs, so a binary from a bigger keg such as `llvm` is a manual uninstall), `winget uninstall`, or `scoop uninstall` (user scope). OS packages, `go install` binaries, bundled copies, and unknown owners exit `1` with `MANUAL_UNINSTALL` and the path to remove by hand |
+
+- `-n`/`--dry-run` prints the plan (`--json` adds `mcp.harnesses`, `skills`, and `package` blocks) and changes nothing. An item with nothing to remove exits `1` with `NOT_INSTALLED`.
+- Without `--yes`, `hm` shows the plan and asks `[y/N]` on a terminal. Under `--json`, `--no-input`, `--ci`, or without a TTY it exits `2` (`CONFIRMATION_REQUIRED` or `INTERACTION_DISABLED`).
+- Before it changes a harness config, a skill directory, a skill link, or a lock file, `hm` takes one pre-mutation backup (`hm backup list`). If the backup fails, nothing changes and `hm` exits `1` with `PRE_BACKUP_FAILED`; `--force` continues without the backup. Config and lock files are written atomically with mode `0600`. A skill tree that changes between the backup and the removal is kept.
+- `--harnesses <list>` removes an MCP server from the listed harnesses only. `--keep-package` removes the config entries and keeps the package. When other harnesses still register the server, or a harness config cannot be updated, the package is kept automatically. Both flags apply only to MCP items (otherwise `hm` exits `2`).
+- A harness config that cannot be rewritten (JSONC comments, a Codex inline table) is reported as `error` and keeps its package installed. Package managers run with `shell: false`, resolved outside the current checkout.
+
+In the TUI, press `X` on an MCP server, skill, utility, or LSP in the Installed, Discover, or Ecosystem tab. The confirmation dialog opens with Cancel selected and lists every change; for an MCP server registered in several harnesses (or with a package), checkboxes pick what to remove. The package is removed only when every harness is checked.
 
 ### Launching agents
 

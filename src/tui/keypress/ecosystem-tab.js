@@ -44,6 +44,10 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
     render();
     return true;
   }
+  if (str === 'X' && item && typeof actions.confirmUninstallItem === 'function') {
+    await actions.confirmUninstallItem(item);
+    return true;
+  }
   if (str === 'o' && item) {
     openEcosystemItemTarget(item);
     return true;

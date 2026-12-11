@@ -8,6 +8,7 @@ import { createPreviewActions } from './actions/preview.js';
 import { createDoctorFixActions } from './actions/doctor-fixes.js';
 import { createCleanupActions } from './actions/cleanup.js';
 import { createInstallActions } from './actions/install.js';
+import { createUninstallActions } from './actions/uninstall.js';
 import { createSystemActions } from './actions/system.js';
 import { createSettingsActions } from './actions/settings.js';
 import { createBackupActions } from './actions/backup.js';
@@ -32,6 +33,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createDoctorFixActions(ctx),
     createCleanupActions(ctx),
     createInstallActions(ctx),
+    createUninstallActions(ctx),
     createSystemActions(ctx),
     createSettingsActions(ctx),
     createBackupActions(ctx),
@@ -77,6 +79,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     runBatchNativeDoctors: actions.runBatchNativeDoctors,
     copyRedactedDoctorReport: actions.copyRedactedDoctorReport,
     confirmInstallDiscoverItem: actions.confirmInstallDiscoverItem,
+    confirmUninstallItem: actions.confirmUninstallItem,
     confirmInstallDiscoverInWsl: actions.confirmInstallDiscoverInWsl,
     toggleDesktopDetection: actions.toggleDesktopDetection,
     scanTargetWslDistro: actions.scanTargetWslDistro,

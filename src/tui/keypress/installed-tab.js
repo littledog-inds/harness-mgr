@@ -183,6 +183,10 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     }
     return true;
   }
+  if (str === 'X' && item && typeof actions.confirmUninstallItem === 'function') {
+    await actions.confirmUninstallItem(item);
+    return true;
+  }
   if (str === 'x' && item) {
     if (item.itemKind === 'app') {
       state.statusMessage = `${item.name} is a desktop app (no CLI duplicates)`;
