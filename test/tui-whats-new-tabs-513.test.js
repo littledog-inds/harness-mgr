@@ -259,9 +259,9 @@ test('#513 Full Changelog marks releases newer than lastSeenVersion', () => {
 test('#513 bottom bar shows the GitHub changelog link and O / g opens it', () => {
   withDisplay({}, () => {
     const wm = sampleState();
-    assert.equal(CHANGELOG_URL, 'https://github.com/ookla-ariel-ride/harness-mgr/blob/main/CHANGELOG.md');
+    assert.equal(CHANGELOG_URL, 'https://github.com/littledog-inds/harness-mgr/blob/main/CHANGELOG.md');
     assert.ok(render(wm, 110, 29).text.includes(`Full changelog: ${CHANGELOG_URL.slice('https://'.length)}`));
-    assert.ok(render(wm, 60, 15).text.includes('[O] github.com/ookla-ariel-ride/harness-mgr'));
+    assert.ok(render(wm, 60, 15).text.includes('[O] github.com/littledog-inds/harness-mgr'));
     let opened = 0;
     for (const key of ['o', 'O', 'g']) press(wm, key, key, { onOpenChangelog: () => opened++ });
     assert.equal(opened, 3);

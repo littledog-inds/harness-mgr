@@ -2839,11 +2839,13 @@ async function runDedupeCommand(ctx, deps = null) {
   } else if (withDups.length === 1) {
     target = withDups[0];
   } else {
+    ctx.activity?.skip();
     if (isJson) {
+      if (!dryRun) process.exitCode = 2;
       console.log(
         JSON.stringify(
           {
-            ok: true,
+            ok: dryRun,
             dryRun,
             duplicatesFound: true,
             requiresTargetSelection: true,

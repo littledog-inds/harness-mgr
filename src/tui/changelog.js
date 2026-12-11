@@ -2,7 +2,7 @@
 
 import { sanitizeText } from '../ansi.js';
 
-export const CHANGELOG_URL = 'https://github.com/ookla-ariel-ride/harness-mgr/blob/main/CHANGELOG.md';
+export const CHANGELOG_URL = 'https://github.com/littledog-inds/harness-mgr/blob/main/CHANGELOG.md';
 
 const OVERVIEW_GROUPS = [
   ['added', 'NEW'],

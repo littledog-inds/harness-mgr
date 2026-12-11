@@ -190,7 +190,7 @@ export const VALUE_FLAGS = Object.freeze([
     flag: '--action',
     metavar: '<type>',
     kind: 'enum',
-    values: Object.freeze(['install', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl']),
+    values: Object.freeze(['install', 'update', 'self-update', 'repair', 'clean', 'dedupe', 'backup', 'restore', 'config', 'wsl', 'remote']),
   }),
   Object.freeze({ flag: '--cwd', metavar: '<dir>', kind: 'dir' }),
   Object.freeze({ flag: '--format', metavar: '<text|json|github>', kind: 'enum', values: Object.freeze(['text', 'json', 'github']) }),

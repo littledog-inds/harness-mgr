@@ -2161,7 +2161,11 @@ export async function runSmokeSuite(opts) {
         return remoteRpc('type', { text: subArgs[1] }, { retry });
       }
       if (sub === 'wait') {
-        return remoteRpc('wait', { idle: subArgs.includes('--idle'), timeoutMs: 15_000 }, { retry, timeoutMs: 20_000 });
+        const timeoutIdx = subArgs.indexOf('--timeout');
+        const rawSec = timeoutIdx >= 0 ? String(subArgs[timeoutIdx + 1] || '') : '';
+        const secMatch = /^(\d+)s$/i.exec(rawSec.trim());
+        const waitMs = secMatch ? Math.min(60_000, Math.max(1_000, Number(secMatch[1]) * 1000)) : 15_000;
+        return remoteRpc('wait', { idle: subArgs.includes('--idle'), timeoutMs: waitMs }, { retry, timeoutMs: waitMs + 5_000 });
       }
       if (sub === 'action' && subArgs[1] === 'resize') {
         return remoteRpc('action', { action: 'resize', cols: Number(subArgs[2]), rows: Number(subArgs[3]) }, { retry });
@@ -2330,7 +2334,8 @@ export async function runSmokeSuite(opts) {
     // 4. Wait for initial scan idle (loading === false && busy === false, bounded wait)
     let idleOk = false;
     let idleDetail = 'timed out waiting for loading=false && busy=false';
-    const waitRes = await remoteJson(['wait', '--idle', '--timeout', '15s'], true);
+    const idleWaitSec = mode === 'sandbox' ? '15s' : '30s';
+    const waitRes = await remoteJson(['wait', '--idle', '--timeout', idleWaitSec], true);
     if (waitRes.ok && waitRes.data?.matched) {
       idleOk = true;
       idleDetail = 'loading=false, busy=false';
@@ -2804,9 +2809,74 @@ export async function runSmokeSuite(opts) {
                       detail: `activeModal=actionMenu listLength=${stData.listLength ?? 0}`,
                     }),
                   });
+
+                  // Item Detail popup (Space -> verify detailPopup -> Escape; owned sessions only)
+                  if (mode !== 'url') {
+                    await probeModal({
+                      checkName: 'modal-detail-popup',
+                      frameLabel: 'modal-detail-popup',
+                      key: 'Space',
+                      expectedModal: 'detailPopup',
+                      vp,
+                    });
+                  }
                 }
               }
             }
+          }
+
+          // Extended read-only modals on primary viewport for owned sessions: What's New (all 3 tabs), Processes, Backups (#563)
+          if (mode !== 'url') {
+            const probePaletteModal = async ({ checkName, frameLabel, query, expectedModal, extraTabs = [] }) => {
+              await sendKey(':');
+              const palSt = await remoteJson(['state']);
+              if (!palSt.ok || palSt.data?.activeModal !== 'palette') {
+                recordCheck(checks, checkName, false, `palette did not open (activeModal=${palSt.data?.activeModal ?? 'none'})`);
+                return;
+              }
+              await sendType(query);
+              await sendKey('Enter');
+              const st = await remoteJson(['state']);
+              const opened = Boolean(st.ok && st.data?.activeModal === expectedModal);
+              if (opened) {
+                await captureAndAnalyze(frameLabel, vp.cols, vp.rows);
+                for (const extraLabel of extraTabs) {
+                  await sendKey('Tab');
+                  await captureAndAnalyze(extraLabel, vp.cols, vp.rows);
+                }
+              }
+              await sendKey('Escape');
+              const after = await remoteJson(['state']);
+              if (after.ok && after.data?.activeModal) {
+                await sendKey('Escape');
+              }
+              recordCheck(
+                checks,
+                checkName,
+                opened,
+                opened ? `activeModal=${expectedModal}` : `expected ${expectedModal}, got ${st.data?.activeModal ?? 'none'}`
+              );
+            };
+
+            await probePaletteModal({
+              checkName: 'modal-whats-new-tabs',
+              frameLabel: 'modal-whats-new-overview',
+              query: 'Welcome',
+              expectedModal: 'welcome',
+              extraTabs: ['modal-whats-new-release', 'modal-whats-new-changelog'],
+            });
+            await probePaletteModal({
+              checkName: 'modal-processes',
+              frameLabel: 'modal-processes',
+              query: 'Processes',
+              expectedModal: 'processes',
+            });
+            await probePaletteModal({
+              checkName: 'modal-backups',
+              frameLabel: 'modal-backups',
+              query: 'Backups',
+              expectedModal: 'backup',
+            });
           }
 
           // Simple/Full View toggle roundtrip (V -> V + assert state restored)
@@ -2993,6 +3063,8 @@ export async function runSmokeSuite(opts) {
 
     // 7. CLI Read-Only Matrix (sandbox, live, wsl; skipped in --url)
     if (mode !== 'url') {
+      const cliTimeoutMs = mode === 'sandbox' ? 30_000 : 60_000;
+      const cliConcurrency = mode === 'sandbox' ? 6 : 3;
       const runCli = async (cliArgs) => {
         checkCancelled();
         if (mode === 'wsl') {
@@ -3003,7 +3075,7 @@ export async function runSmokeSuite(opts) {
           const r = await execAsync(resolveTrustedWslExe(), wslCmdArgs, {
             cwd: REPO_ROOT,
             env: baseEnv,
-            timeoutMs: 30_000,
+            timeoutMs: cliTimeoutMs,
             signal: abortController.signal,
           });
           if (r.aborted) throw makeAbortError(r.error);
@@ -3012,14 +3084,14 @@ export async function runSmokeSuite(opts) {
         const r = await execAsync(process.execPath, [HM_BIN, ...cliArgs], {
           cwd: execCwd,
           env: baseEnv,
-          timeoutMs: 30_000,
+          timeoutMs: cliTimeoutMs,
           signal: abortController.signal,
         });
         if (r.aborted) throw makeAbortError(r.error);
         return r;
       };
 
-      // Run all read-only CLI matrix checks with bounded concurrency (4) while preserving deterministic order
+      // Run all read-only CLI matrix checks with bounded concurrency while preserving deterministic order
       const cliTasks = [
         { kind: 'version', label: 'cli:--version', args: ['--version'] },
         { kind: 'help', label: 'cli:--help', args: ['--help'] },
@@ -3044,7 +3116,7 @@ export async function runSmokeSuite(opts) {
         })),
       ];
 
-      const cliOutputs = await mapWithConcurrency(cliTasks, 6, async (task) => ({
+      const cliOutputs = await mapWithConcurrency(cliTasks, cliConcurrency, async (task) => ({
         task,
         res: await runCli(task.args),
       }));

@@ -119,8 +119,9 @@ function findBoxes(grid) {
   const boxes = [];
   for (const c of corners) {
     const others = intact.filter((o) => o.c !== c).map((o) => o.box);
-    const within = (margin) => (x, y) => others.some((b) => x >= b.x - margin && x < b.x + b.w + margin && y >= b.y && y < b.y + b.h);
-    // `covered` tolerates the column beside an overlay; `hidden` means strictly underneath it.
+    const within = (margin) => (x, y) =>
+      others.some((b) => x >= b.x - margin && x < b.x + b.w + margin && y >= b.y - margin && y < b.y + b.h + margin);
+    // `covered` tolerates the 1-cell NO_COLOR halo around an overlay; `hidden` means strictly underneath it.
     const box = traceBox(grid, c.x, c.y, c.spec, within(1), within(0));
     if (!box) continue;
     boxes.push({

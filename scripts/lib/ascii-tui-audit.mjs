@@ -20,7 +20,7 @@ const MODAL_STEPS = Object.freeze(
     { label: 'bug-report', modal: 'bugReport', keys: ['!'] },
     { label: 'action-menu', modal: 'actionMenu', keys: ['Enter'] },
     { label: 'about', modal: 'about', palette: 'About harness-mgr' },
-    { label: 'welcome', modal: 'welcome', palette: 'Welcome' },
+    { label: 'welcome', modal: 'welcome', palette: 'Welcome', extraTabs: ['welcome-this-release', 'welcome-full-changelog'] },
     { label: 'notices', modal: 'notices', palette: 'Notices' },
     { label: 'backups', modal: 'backup', palette: 'Backups' },
     { label: 'processes', modal: 'processes', palette: 'Processes' },
@@ -74,6 +74,12 @@ export async function auditAsciiScreens({ call, findViolation, settle = async ()
       for (const key of step.keys) await press(key);
     }
     await check(step.label, step.modal);
+    if (Array.isArray(step.extraTabs)) {
+      for (const tabLabel of step.extraTabs) {
+        await press('Tab');
+        await check(tabLabel, step.modal);
+      }
+    }
     await press('Escape');
     // Some views need a second Escape (nested pane or search field).
     if ((await call('state', {}))?.activeModal) await press('Escape');
