@@ -179,6 +179,21 @@ if (hang) setInterval(() => {}, 1000);
 else setTimeout(() => { process.stdout.write('codex\\n- [P1] Bug.\\nVERDICT: BLOCK\\n'); process.exitCode = 0; process.stdin.destroy(); }, 1500);
 `;
 
+function readLaunches(log) {
+  if (!fs.existsSync(log)) return [];
+  // Polled while the fake CLI appends: only newline-terminated records are complete.
+  return fs.readFileSync(log, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l));
+}
+
+test('the launch log reader skips a record that is still being written', (t) => {
+  const log = path.join(tmpDir(t), 'launches.log');
+  assert.deepEqual(readLaunches(log), []);
+  fs.writeFileSync(log, '');
+  assert.deepEqual(readLaunches(log), []);
+  fs.writeFileSync(log, '{"pid":1}\n{"pi');
+  assert.deepEqual(readLaunches(log), [{ pid: 1 }]);
+});
+
 function setup(t) {
   const drivers = [];
   let launches = () => [];
@@ -212,8 +227,7 @@ function setup(t) {
     FAKE_LOG: log,
   };
   const roundDir = resolveReviewRoundDir(gitBin, env, HEAD);
-  launches = () =>
-    fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  launches = () => readLaunches(log);
   return { repo, env, gitDir, roundDir, drivers, launches: () => launches() };
 }
 

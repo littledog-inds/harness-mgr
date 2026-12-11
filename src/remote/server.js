@@ -376,7 +376,7 @@ export function acceptHttpConnection(sock, { insecureLan = false, perIp, activeS
 /**
  * Start an opt-in debug remote control server attached to a live TUI controller bridge.
  *
- * @param {object} bridge - Live TUI hooks (`state`, `getLastFrame`, `getLastHitMap`, `getDims`,
+ * @param {object} bridge - Live TUI hooks (`state`, `getLastFrame`, `getLastFrameModal`, `getLastHitMap`, `getDims`,
  *   `injectInput`, `resize`, `render`, `refreshAll`, `collectLiveDiagnostics`, `openModal`,
  *   `selectTab`, `selectItem`, `exit`)
  * @param {object} [opts]
@@ -705,7 +705,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       cols: dims.cols,
       rows: dims.rows,
       activeTab: getTabId(bridge.state.tab, bridge.state),
-      activeModal: getTopActiveModal(bridge.state),
+      // The modal on the returned frame: live state may already have dismissed or opened one (#531).
+      activeModal: bridge.getLastFrameModal ? bridge.getLastFrameModal() : getTopActiveModal(bridge.state),
       text: ansi ? safeAnsi : plain,
       ansi: Boolean(ansi),
       hasColor,

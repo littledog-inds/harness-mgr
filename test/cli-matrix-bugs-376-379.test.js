@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBackupSnapshot, createBackupSnapshotAsync } from '../src/backup.js';
 import { GLOBAL_FLAGS, ROOT_ALLOWED_FLAGS } from '../src/cli/shared.js';
+import { readRegularFileNoFollowSafe } from '../src/fs-safe.js';
 import { withoutV8Coverage } from '../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -183,12 +184,13 @@ for (const [kind, snapshot] of [['sync', createBackupSnapshot], ['async', create
   });
 }
 
-test('#379 Windows sharing errors during acquisition and lock inspection report contention', {
+for (const code of ['EACCES', 'EPERM', 'EBUSY']) {
+test(`#379 Windows ${code} during acquisition and lock inspection reports contention`, {
   skip: process.platform !== 'win32',
 }, (t) => {
   const { opts, lock } = store(t);
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
-  const denied = () => Object.assign(new Error('sharing violation'), { code: 'EACCES' });
+  const denied = () => Object.assign(new Error('sharing violation'), { code });
   const open = fs.openSync;
   t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
     if (file === lock && (flags & fs.constants.O_EXCL)) throw denied();
@@ -203,6 +205,32 @@ test('#379 Windows sharing errors during acquisition and lock inspection report 
   assert.equal(result.code, 'ELOCKED', result.error);
   assert.match(result.error, /locked by another hm process/);
 });
+}
+
+// #556: Windows resolves a file unlinked while open to `\\$Extend\\$Deleted\\...`. `noFollow: 0` selects
+// that canonical-path check on every platform.
+for (const [name, during, expected] of [
+  ['released', (lock) => fs.unlinkSync(lock), 'missing'],
+  ['replaced', (lock) => {
+    // Not a rename: Windows refuses to rename over a file that is still open.
+    fs.unlinkSync(lock);
+    fs.writeFileSync(lock, 'next owner');
+  }, 'error'],
+  ['unchanged but resolving elsewhere', () => {}, 'invalid'],
+]) {
+  test(`#556 a lock ${name} during the canonical-path check reads as ${expected}`, (t) => {
+    const { lock } = store(t);
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+    const native = fs.realpathSync.native;
+    let calls = 0;
+    t.mock.method(fs.realpathSync, 'native', function (file, ...rest) {
+      if (file !== lock) return native(file, ...rest);
+      if (++calls === 1) during(lock);
+      return path.join(path.dirname(lock), '$Deleted', 'gone');
+    });
+    assert.equal(readRegularFileNoFollowSafe(lock, { noFollow: 0 }).status, expected);
+  });
+}
 
 test('#379 a directory or symlink at the lock path still fails as invalid', async (t) => {
   const { opts, lock } = store(t);

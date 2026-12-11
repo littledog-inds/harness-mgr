@@ -129,8 +129,8 @@ test('guarded TUI mutators snapshot before update and refuse nothing when the ba
     },
     { runSelfUpdate: record('self') }
   );
-  await guarded.updateHostHarness({ id: 'claude' }, () => {});
-  await guarded.repairHostHarness({ id: 'claude' }, () => {});
+  await guarded.updateHostHarness({ id: 'claude', updateAction: { cmd: 'npm' } }, () => {});
+  await guarded.repairHostHarness({ id: 'claude', repairAction: { cmd: 'npm' } }, () => {});
   await guarded.removeInstallAction({ label: 'x' }, () => {});
   assert.deepEqual(seen, ['update:1', 'repair:2', 'dedupe:3']);
 });
@@ -464,7 +464,7 @@ test('pending pre-mutation backups can be awaited before exit', async (t) => {
   await run;
 });
 
-test('removal footprints cover filePath, dir and prefix, so the kept install survives', (t) => {
+test('removal footprints cover filePath, dir and prefix, so the kept install survives', async (t) => {
   const s = sandbox(t);
   const wrapper = path.join(s.homeDir, 'wrapper');
   const inWrapper = s.write('wrapper/node_modules/.bin/tool', 'kept');
@@ -475,19 +475,19 @@ test('removal footprints cover filePath, dir and prefix, so the kept install sur
   const neighbour = s.write('prefix/bin/other', 'native');
   const project = s.write('project/node_modules/tool/cli.js', 'kept');
 
-  const refuses = (kept, action) => watchKeptInstall(kept)([action]) !== null;
-  assert.equal(refuses(inWrapper, { type: 'file', filePath: inWrapper }), true);
-  assert.equal(refuses(inWrapper, { type: 'local-npm-dir', dir: wrapper, pkg: 'tool', verifiedWrapper: true }), true);
-  assert.equal(refuses(project, { type: 'npm-local', dir: path.join(s.homeDir, 'project'), pkg: 'tool' }), true);
+  const refuses = async (kept, action) => (await watchKeptInstall(kept)([action])) !== null;
+  assert.equal(await refuses(inWrapper, { type: 'file', filePath: inWrapper }), true);
+  assert.equal(await refuses(inWrapper, { type: 'local-npm-dir', dir: wrapper, pkg: 'tool', verifiedWrapper: true }), true);
+  assert.equal(await refuses(project, { type: 'npm-local', dir: path.join(s.homeDir, 'project'), pkg: 'tool' }), true);
   const global = { type: 'npm-global', pkg: '@acme/tool', prefix };
-  assert.equal(refuses(inPrefix, global), true);
-  assert.equal(refuses(shim, global), true);
+  assert.equal(await refuses(inPrefix, global), true);
+  assert.equal(await refuses(shim, global), true);
   // Another install that merely shares the prefix is not part of the package.
-  assert.equal(refuses(neighbour, global), false);
-  assert.equal(refuses(neighbour, { type: 'file', filePath: shim }), false);
+  assert.equal(await refuses(neighbour, global), false);
+  assert.equal(await refuses(neighbour, { type: 'file', filePath: shim }), false);
 });
 
-test('removing a link to the kept file is safe; removing a link the kept path goes through is not', (t) => {
+test('removing a link to the kept file is safe; removing a link the kept path goes through is not', async (t) => {
   if (process.platform === 'win32') return t.skip('needs symlinks');
   const s = sandbox(t);
   const real = s.write('real/tool', 'bin');
@@ -495,8 +495,8 @@ test('removing a link to the kept file is safe; removing a link the kept path go
   const kept = path.join(s.homeDir, 'kept');
   fs.symlinkSync(real, middle);
   fs.symlinkSync(middle, kept);
-  assert.equal(watchKeptInstall(real)([{ type: 'file', filePath: middle }]), null);
-  assert.match(watchKeptInstall(kept)([{ type: 'file', filePath: middle }]), /chosen to keep/);
+  assert.equal(await watchKeptInstall(real)([{ type: 'file', filePath: middle }]), null);
+  assert.match(await watchKeptInstall(kept)([{ type: 'file', filePath: middle }]), /chosen to keep/);
 });
 
 test('interactive dedupe aborts when the kept link is retargeted during the backup', async (t) => {

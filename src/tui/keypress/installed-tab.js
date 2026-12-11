@@ -250,10 +250,12 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
             let allOk = true;
             const blockedInstallScripts = [];
             const allowScriptsGroups = [];
+            // One pre-change snapshot for the whole batch, not one per harness.
+            const mutationBatch = { harnessIds: targets.map((t) => t.id), result: null };
             for (const h of targets) {
               if (signal.aborted) return { ok: false, cancelled: true };
               onLine(`\n=== ${h.name} (${h.installedVersion || '—'} → ${h.latestVersion || '—'}) ===`, false);
-              const r = await updateHostHarness(h, onLine, { signal });
+              const r = await updateHostHarness(h, onLine, { signal, mutationBatch });
               if (!r.ok) allOk = false;
               if (Array.isArray(r?.blockedInstallScripts) && r.blockedInstallScripts.length > 0) {
                 blockedInstallScripts.push(...r.blockedInstallScripts);

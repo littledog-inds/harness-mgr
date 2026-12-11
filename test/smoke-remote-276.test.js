@@ -21,6 +21,8 @@ import {
   parseOpenIssuesOutput,
   findAsciiModeViolation,
   runSmokeSuite,
+  removeRecordedOutputs,
+  SMOKE_MANIFEST,
   shouldRetryRemoteRpc,
   executeBugFiling,
   liveStartupWouldWriteConfig,
@@ -2853,6 +2855,13 @@ for (const [title, hooks] of [
       });
       assert.equal(res.bundle.checks.find((c) => c.name.startsWith('help-dismiss'))?.ok, false);
       assert.equal(mock.requestLog.some((r) => r.method === 'key' && r.params?.key === 't'), false);
+      // #531: no restore keys at a modal that was never confirmed closed. Only the one dismiss
+      // attempt (when state could be read) may follow `?`.
+      const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
+      assert.deepEqual(keys.slice(keys.indexOf('?') + 1), hooks.dropEscape ? ['Escape'] : []);
+      const restore = res.bundle.checks.find((c) => c.name === 'url-teardown-restore');
+      assert.equal(restore?.ok, false);
+      assert.match(restore.detail, /no restore keys sent/);
     } finally {
       if (saved === undefined) delete process.env.HM_TEST_STUCK_TOKEN;
       else process.env.HM_TEST_STUCK_TOKEN = saved;
@@ -2948,3 +2957,164 @@ test('#506: the gallery skips a screen reply that does not confirm no modal is o
     rmTemp(tmpBase);
   }
 });
+
+test('#531: a reused --out drops only the files an earlier run recorded', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-531-reuse-'));
+  const mock = await startMockRemoteServer();
+  const saved = process.env.HM_TEST_REUSE_TOKEN;
+  try {
+    process.env.HM_TEST_REUSE_TOKEN = ['hm', 'smoke', 'url', 'mock', '0'.repeat(16)].join('-');
+    const outDir = path.join(tmpBase, 'out');
+    const run = (visualReport) =>
+      runSmokeSuite({ mode: 'url', url: mock.baseUrl, tokenEnv: 'HM_TEST_REUSE_TOKEN', outDir, visualReport });
+    const visuals = () => fs.readdirSync(path.join(outDir, 'frames')).filter((f) => f.startsWith('visual-')).sort();
+
+    await run(true);
+    const recorded = visuals();
+    assert.ok(recorded.length > 0);
+    assert.ok(fs.existsSync(path.join(outDir, 'index.html')));
+    // Files the suite never wrote, including ones named like its own.
+    const foreign = ['visual-mine-1x1.svg', 'modal-about-1x1.txt', 'notes.txt'];
+    for (const f of foreign) fs.writeFileSync(path.join(outDir, 'frames', f), 'keep');
+
+    await run(false);
+    assert.deepEqual(visuals(), ['visual-mine-1x1.svg']);
+    assert.equal(fs.existsSync(path.join(outDir, 'index.html')), false);
+    for (const f of foreign) assert.equal(fs.readFileSync(path.join(outDir, 'frames', f), 'utf8'), 'keep');
+    const manifest = JSON.parse(fs.readFileSync(path.join(outDir, SMOKE_MANIFEST), 'utf8'));
+    assert.ok(manifest.files.includes('capture-bundle.json'));
+    assert.ok(manifest.files.every((f) => fs.existsSync(path.join(outDir, f))));
+    assert.equal(manifest.files.some((f) => foreign.includes(path.basename(f))), false);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(path.join(outDir, SMOKE_MANIFEST)).mode & 0o777, 0o600);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.HM_TEST_REUSE_TOKEN;
+    else process.env.HM_TEST_REUSE_TOKEN = saved;
+    await mock.close();
+    rmTemp(tmpBase);
+  }
+});
+
+test('#531: manifest cleanup never leaves the output directory or follows links', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-531-manifest-'));
+  try {
+    const outDir = path.join(tmpBase, 'out');
+    fs.mkdirSync(path.join(outDir, 'frames', 'sub'), { recursive: true });
+    const keep = ['victim.txt', 'out/user.txt', 'out/frames/sub/deep.txt'].map((f) => path.join(tmpBase, f));
+    for (const f of keep) fs.writeFileSync(f, 'keep');
+    fs.writeFileSync(path.join(outDir, 'frames', 'own.txt'), 'x');
+    const files = ['../victim.txt', 'frames/../../victim.txt', keep[0], 'user.txt', 'frames/sub/deep.txt', 'frames/..', 'frames/sub', 7, 'frames/gone.txt', 'frames/own.txt'];
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(keep[0], path.join(outDir, 'frames', 'link.txt'));
+      files.push('frames/link.txt');
+    }
+    fs.writeFileSync(path.join(outDir, SMOKE_MANIFEST), JSON.stringify({ schemaVersion: 1, files }));
+    removeRecordedOutputs(outDir);
+    assert.equal(fs.existsSync(path.join(outDir, 'frames', 'own.txt')), false);
+    for (const f of keep) assert.equal(fs.readFileSync(f, 'utf8'), 'keep');
+    if (process.platform !== 'win32') assert.ok(fs.lstatSync(path.join(outDir, 'frames', 'link.txt')).isSymbolicLink());
+
+    // A missing or unreadable manifest deletes nothing.
+    for (const body of [null, '{broken', 'null', '{"files":"index.html"}']) {
+      fs.writeFileSync(path.join(outDir, 'index.html'), 'keep');
+      if (body === null) fs.rmSync(path.join(outDir, SMOKE_MANIFEST), { force: true });
+      else fs.writeFileSync(path.join(outDir, SMOKE_MANIFEST), body);
+      removeRecordedOutputs(outDir);
+      assert.ok(fs.existsSync(path.join(outDir, 'index.html')), String(body));
+    }
+
+    // Neither does a manifest that is a directory or a symlink.
+    const manifestPath = path.join(outDir, SMOKE_MANIFEST);
+    fs.rmSync(manifestPath, { force: true });
+    fs.mkdirSync(manifestPath);
+    removeRecordedOutputs(outDir);
+    assert.ok(fs.existsSync(path.join(outDir, 'index.html')), 'directory manifest');
+    if (process.platform !== 'win32') {
+      fs.rmdirSync(manifestPath);
+      const target = path.join(tmpBase, 'linked-manifest.json');
+      fs.writeFileSync(target, JSON.stringify({ files: ['index.html'] }));
+      fs.symlinkSync(target, manifestPath);
+      removeRecordedOutputs(outDir);
+      assert.ok(fs.existsSync(path.join(outDir, 'index.html')), 'symlinked manifest');
+    }
+  } finally {
+    rmTemp(tmpBase);
+  }
+});
+
+for (const [name, opener] of [['Theme picker', 't'], ['Command Palette', ':'], ['Bug Report', '!']]) {
+  test(`#531: a ${name} that will not close gets no further keys on --url`, async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-531-stuck-'));
+    let opened = false;
+    const mock = await startMockRemoteServer({
+      onRequest: ({ req, method, params }) => {
+        if (method === 'key' && params.key === opener) opened = true;
+        if (opened && method === 'key' && params.key === 'Escape') {
+          req.socket.destroy();
+          return true;
+        }
+        return false;
+      },
+    });
+    const saved = process.env.HM_TEST_MODAL_TOKEN;
+    try {
+      process.env.HM_TEST_MODAL_TOKEN = ['hm', 'smoke', 'url', 'mock', '0'.repeat(16)].join('-');
+      const res = await runSmokeSuite({
+        mode: 'url',
+        url: mock.baseUrl,
+        tokenEnv: 'HM_TEST_MODAL_TOKEN',
+        outDir: path.join(tmpBase, 'out'),
+      });
+      const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
+      assert.deepEqual(keys.slice(keys.indexOf(opener) + 1).filter((k) => k !== 'Down' && k !== 'Up'), ['Escape']);
+      // One defect, not one per later probe that could not run.
+      const later = ['modal-preferences', 'modal-palette', 'modal-bug-report', 'modal-action-menu'];
+      assert.deepEqual(res.bundle.checks.filter((c) => later.includes(c.name) && !c.ok), []);
+      const restore = res.bundle.checks.find((c) => c.name === 'url-teardown-restore');
+      assert.equal(restore?.ok, false);
+      assert.match(restore.detail, /no restore keys sent/);
+    } finally {
+      if (saved === undefined) delete process.env.HM_TEST_MODAL_TOKEN;
+      else process.env.HM_TEST_MODAL_TOKEN = saved;
+      await mock.close();
+      rmTemp(tmpBase);
+    }
+  });
+}
+
+for (const [name, opener, modal] of [['Theme picker', 't', 'theme'], ['Command Palette', ':', 'palette']]) {
+  test(`#531: a ${name} opened behind a failed screen read is still closed on --url`, async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-531-unread-'));
+    let blind = false;
+    const mock = await startMockRemoteServer({
+      onRequest: ({ req, method, params }) => {
+        if (method === 'key' && params.key === opener) blind = true;
+        if (method === 'key' && params.key === 'Escape') blind = false;
+        if (blind && method === 'screen') {
+          req.socket.destroy();
+          return true;
+        }
+        return false;
+      },
+    });
+    const saved = process.env.HM_TEST_UNREAD_TOKEN;
+    try {
+      process.env.HM_TEST_UNREAD_TOKEN = ['hm', 'smoke', 'url', 'mock', '0'.repeat(16)].join('-');
+      const res = await runSmokeSuite({
+        mode: 'url',
+        url: mock.baseUrl,
+        tokenEnv: 'HM_TEST_UNREAD_TOKEN',
+        outDir: path.join(tmpBase, 'out'),
+      });
+      const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
+      assert.equal(keys[keys.indexOf(opener) + 1], 'Escape', `${modal} must be dismissed`);
+      assert.equal(res.bundle.checks.find((c) => c.name === 'url-teardown-restore')?.ok, true);
+    } finally {
+      if (saved === undefined) delete process.env.HM_TEST_UNREAD_TOKEN;
+      else process.env.HM_TEST_UNREAD_TOKEN = saved;
+      await mock.close();
+      rmTemp(tmpBase);
+    }
+  });
+}

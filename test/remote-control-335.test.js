@@ -290,6 +290,17 @@ test('#335 local IPC + authenticated HTTP remote control, security checks, redac
     await callRemote(ipcTarget, 'action', { action: 'dismiss' });
     assert.equal((await callRemote(ipcTarget, 'state')).activeModal, null);
 
+    // #531: `screen` reports the modal of the frame it returns, not of state that has not been painted.
+    const screenModal = async () => (await callRemote(ipcTarget, 'screen')).activeModal;
+    ctl.render();
+    ctl.state.showHelp = true;
+    assert.equal(await screenModal(), null, 'unpainted modal must not be reported');
+    ctl.render();
+    ctl.state.showHelp = false;
+    assert.equal(await screenModal(), 'help', 'a dismissed modal still on the last frame must be reported');
+    ctl.render();
+    assert.equal(await screenModal(), null);
+
     // Watch live events over IPC
     const seenEvents = [];
     const watchAc = new AbortController();
