@@ -295,3 +295,9 @@ test('#598 classifyHmCommand keeps `hm config view <mode>` static because it sav
   assert.equal(verdict.live, false);
   assert.ok(verdict.reason);
 });
+
+test('#598 extractCommands skips shell comments and drops output redirects', () => {
+  const doc = md('```bash', '# hm status shows versions', 'hm status --json > out.json', 'hm doctor 2>&1', '```');
+  const got = extractCommands('x.md', doc).map((e) => e.command);
+  assert.deepEqual(got, ['hm status --json', 'hm doctor']);
+});

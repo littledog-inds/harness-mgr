@@ -47,7 +47,8 @@ const COMMAND_START = /^(?:hm|npm\s+run|npm\s+test)(?:\s|$)/;
 /** `harness-mgr` is the package's second bin name; `npx harness-mgr ...` runs the same CLI as `hm ...`. */
 const HARNESS_MGR_BIN = /^(?:npx\s+(?:-y\s+)?)?harness-mgr(?=\s|$)/;
 const ENV_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/;
-const PROMPT_PREFIX = /^(?:\$|>|%|#|PS>|PS [^>]*>)\s+/;
+// `#` is not a prompt: in shell fences `# hm status ...` is a comment, not a command.
+const PROMPT_PREFIX = /^(?:\$|>|%|PS>|PS [^>]*>)\s+/;
 const TEMPLATE_MARKERS = /[<>[\]{}|…]|\.\.\./;
 
 /**
@@ -86,6 +87,7 @@ export function normalizeCommand(text) {
     .replace(ENV_PREFIX, '')
     .replace(HARNESS_MGR_BIN, 'hm')
     .replace(/\s+#\s.*$/, '')
+    .replace(/\s+[12]?>>?\s*\S+$/, '')
     .replace(/(?:[,:;]|(?<=[^\s.])\.)+$/, '')
     .trim();
 }
