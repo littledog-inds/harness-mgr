@@ -184,7 +184,8 @@ test('#319 catalog: bundled catalog/registry.json and HARNESS_CATALOG have accur
     assert.ok(h.platforms.every((p) => VALID_PLATFORMS.includes(p)), `HARNESS_CATALOG/${h.id} invalid platforms`);
   }
   const agy = HARNESS_CATALOG.find((h) => h.id === 'agy');
-  assert.equal(agy?.platforms?.includes('wsl'), false, 'agy has no WSL install and should exclude wsl');
+  // #639: the Linux install.sh also covers WSL, so agy now lists wsl alongside its script installer.
+  assert.equal(agy?.platforms?.includes('wsl'), Boolean(agy?.wslInstall), 'agy lists wsl only with a script installer');
   const claude = HARNESS_CATALOG.find((h) => h.id === 'claude');
   assert.deepEqual(claude?.platforms, ['win32', 'darwin', 'linux', 'wsl']);
 });
@@ -335,7 +336,8 @@ test('#319 discover: buildDiscoverCatalog scopes all 6 categories uniformly acro
     0,
     'WSL must exclude ALL desktop GUI apps (bundled and remote fallback)'
   );
-  assert.equal(wslIds.has('agy'), false, 'WSL must exclude agy (non-WSL harness)');
+  // #639: agy ships a Linux install.sh, so WSL lists it with the script installer.
+  assert.equal(wslItems.find((it) => it.id === 'agy')?.via, 'script', 'WSL must offer agy via install.sh');
   assert.equal(wslIds.has('claude'), true, 'WSL must keep cross-platform CLIs');
   assert.equal(wslIds.has('remote-posix-cli'), true, 'WSL must include remote posix harness');
   assert.equal(wslIds.has('remote-mac-cli'), false, 'WSL must exclude darwin-only remote harness');

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { captureSubprocess, captureSubprocessSync } from '../subprocess.js';
 import { getActiveRegistry, loadBundledRegistry, validateVersionArgs } from '../registry.js';
 import { readFileBoundedSingleFd } from '../diff.js';
@@ -513,9 +514,45 @@ function isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excl
 }
 
 /**
- * Return well-known user/system bin directories searched for LSP binaries alongside PATH.
+ * Bin directories named by package-manager env overrides, resolved the same way as the utility installer
+ * destinations in `utilities.js`: `GOBIN` (else the first `GOPATH` entry + `/bin`), `CARGO_INSTALL_ROOT` or
+ * `CARGO_HOME` + `/bin`, and `UV_TOOL_BIN_DIR` (else `XDG_BIN_HOME`). Relative values are ignored so a
+ * checkout-relative override can never become a probe directory.
  */
-export function getLspExtraBinDirs(homeDir = HOME) {
+function getLspEnvOverrideBinDirs(env) {
+  if (!env || typeof env !== 'object') return [];
+  const read = (key) => {
+    const raw = getEnvCaseInsensitive(env, key);
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  };
+  const firstGoPath = read('GOPATH')
+    .split(path.delimiter)
+    .map((p) => p.trim())
+    .find(Boolean);
+  const cargoRoot = read('CARGO_INSTALL_ROOT') || read('CARGO_HOME');
+  const candidates = [
+    read('GOBIN') || (firstGoPath ? path.join(firstGoPath, 'bin') : ''),
+    cargoRoot ? path.join(cargoRoot, 'bin') : '',
+    read('UV_TOOL_BIN_DIR') || read('XDG_BIN_HOME'),
+  ];
+  return candidates.filter((d) => d && path.isAbsolute(d));
+}
+
+/**
+ * Return well-known user/system bin directories searched for LSP binaries alongside PATH, led by any
+ * `GOBIN`/`GOPATH`, `CARGO_INSTALL_ROOT`/`CARGO_HOME`, and `UV_TOOL_BIN_DIR`/`XDG_BIN_HOME` overrides in `env`.
+ */
+export function getLspExtraBinDirs(homeDir = HOME, env = process.env) {
+  const seen = new Set();
+  return [...getLspEnvOverrideBinDirs(env), ...getLspDefaultBinDirs(homeDir)].filter((d) => {
+    const key = normalizeFsPath(path.resolve(d));
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function getLspDefaultBinDirs(homeDir) {
   return IS_WIN
     ? [
         path.join(homeDir, '.local', 'bin'),
@@ -590,7 +627,7 @@ export function scanLsps(opts = {}) {
       : Boolean(opts.cacheDir) || typeof opts.spawnSync !== 'function';
   const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
 
-  const extraDirs = getLspExtraBinDirs(home).filter(inScope);
+  const extraDirs = getLspExtraBinDirs(home, opts.env || process.env).filter(inScope);
 
   const allDirs = [...pathDirs, ...extraDirs];
   const foundByKey = new Map();
@@ -856,7 +893,7 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
   const env = buildSafeLspProbeEnv(opts.env, excludedRoots);
   const pathDirsForTrust = parsePathEnvDirs(opts.pathEnv);
   const trustedDirsSet = buildTrustedLspBinDirsSet(
-    [...pathDirsForTrust, ...getLspExtraBinDirs(homeDir)],
+    [...pathDirsForTrust, ...getLspExtraBinDirs(homeDir, opts.env || process.env)],
     excludedRoots
   );
   const versionTimeoutMs =

@@ -880,6 +880,9 @@ function checkRegistryCatalog() {
       if (rawItem.installLinux && !valItem.installLinux) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "installLinux" action`);
       }
+      if (rawItem.linuxPackages && !valItem.linuxPackages) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "linuxPackages" map`);
+      }
       if (rawItem.platforms === undefined) {
         errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" is missing required "platforms" metadata`);
       } else if (!valItem.platforms) {

@@ -496,6 +496,7 @@ function skillHarnessIds(scannedSkills, ids) {
 
 function detectViaBadge(installAction) {
   if (!installAction?.cmd) return 'web';
+  if (typeof installAction.nativePackageManager === 'string') return installAction.nativePackageManager;
   const cmd = path.basename(String(installAction.cmd)).toLowerCase().replace(/\.exe$/, '');
   if (cmd === 'pwsh' || cmd === 'powershell' || cmd === 'bash') return 'script';
   return cmd;
@@ -897,6 +898,7 @@ export function resolveCatalogUtilityInstallAction(utilId, opts = {}) {
   if (typeof opts.platform === 'string') resolveOpts.platform = opts.platform;
   if (opts.brewCmd !== undefined) resolveOpts.brewCmd = opts.brewCmd;
   if (opts.hasBrew !== undefined) resolveOpts.hasBrew = opts.hasBrew;
+  if (opts.nativePackageManager !== undefined) resolveOpts.nativePackageManager = opts.nativePackageManager;
   const resolved = resolveRegistryInstallAction(entry, 'utility', resolveOpts);
   return {
     entry,
@@ -968,6 +970,7 @@ export function detectMissingInstallPrerequisite(installAction, opts = {}) {
     platform: opts.platform,
     brewCmd: opts.brewCmd,
     hasBrew: opts.hasBrew,
+    nativePackageManager: opts.nativePackageManager,
   });
   if (!entry || entry.hmCore !== true) {
     return null;
@@ -1260,6 +1263,12 @@ export function buildDiscoverCatalog(state, opts = {}) {
     if (curKind !== 'win32') return cur;
     if (!isUserCustom && runtimeEnv.platform === 'darwin' && regMeta?.installMac) {
       return resolveInstall(regMeta, 'harness');
+    }
+    // A built-in macOS installer (e.g. agy's Homebrew cask) wins over the shell script, but only when
+    // Homebrew is present: without it, fall through to the script installer instead of "See homepage".
+    if (!isUserCustom && runtimeEnv.platform === 'darwin' && h.installMac) {
+      const macAction = resolveInstall({ installMac: h.installMac }, 'harness');
+      if (macAction?.cmd) return macAction;
     }
     if (typeof h.wslInstall === 'string' && h.wslInstall.trim()) {
       const cmdStr = h.wslInstall.trim();
