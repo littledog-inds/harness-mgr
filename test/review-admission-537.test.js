@@ -20,9 +20,12 @@ const HEAD = '1'.repeat(40);
 const POSIX_ONLY = { skip: process.platform === 'win32' ? 'POSIX fake CLI and signals' : false };
 const FAST = { heartbeatMs: 25, leaseMs: 400 };
 
-function tmpDir(t) {
+function tmpDir(t, beforeRemove = () => {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-admit-'));
-  t.after(() => rmTemp(dir));
+  t.after(() => {
+    beforeRemove();
+    return rmTemp(dir);
+  });
   return dir;
 }
 
@@ -129,6 +132,39 @@ test('unusable admission directory fails closed', async (t) => {
   assert.equal((await acquireReviewAdmission(gitDir, HEAD, FAST)).status, 'error');
 });
 
+test('a git dir that cannot hold a claim is an error, not "busy"', async (t) => {
+  const root = tmpDir(t);
+  const missing = await acquireReviewAdmission(path.join(root, 'nope'), HEAD, FAST);
+  assert.equal(missing.status, 'error');
+  assert.match(missing.message, /ENOENT/);
+  if (process.platform === 'win32' || process.getuid() === 0) return;
+  const readOnly = path.join(root, 'ro');
+  fs.mkdirSync(readOnly, { mode: 0o500 });
+  const denied = await acquireReviewAdmission(readOnly, HEAD, FAST);
+  assert.equal(denied.status, 'error');
+  assert.match(denied.message, /EACCES|EPERM/);
+});
+
+test('abandoned claims of an earlier HEAD are reaped so the directory can go away', async (t) => {
+  const gitDir = tmpDir(t);
+  const probe = await acquireReviewAdmission(gitDir, HEAD, FAST);
+  const [, scope] = claims(gitDir)[0].split('.');
+  probe.release();
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const dead = plantClaim(gitDir, { scope, pid: deadPid });
+  const ancient = plantClaim(gitDir, { pid: 777 });
+  const longAgo = new Date(Date.now() - 48 * 3_600_000);
+  fs.utimesSync(ancient, longAgo, longAgo);
+  const recent = plantClaim(gitDir, { pid: 888 });
+
+  const got = await acquireReviewAdmission(gitDir, '2'.repeat(40), FAST);
+  assert.equal(got.status, 'held');
+  assert.ok(!fs.existsSync(dead));
+  assert.ok(!fs.existsSync(ancient));
+  assert.ok(fs.existsSync(recent), 'a possibly live foreign claim stays');
+  got.release();
+});
+
 // --- end to end through `--pre-commit` ---
 
 // Fake codex: logs each launch with its pid and a grandchild pid, then blocks or hangs.
@@ -144,7 +180,15 @@ else setTimeout(() => { process.stdout.write('codex\\n- [P1] Bug.\\nVERDICT: BLO
 `;
 
 function setup(t) {
-  const root = tmpDir(t);
+  const drivers = [];
+  let launches = () => [];
+  // One hook, so the launch log is read before the directory that holds it is removed.
+  const root = tmpDir(t, () => {
+    for (const child of drivers) child.kill('SIGKILL');
+    for (const { pid, grandchild } of launches()) {
+      for (const p of [pid, grandchild]) if (p) killQuietly(p);
+    }
+  });
   const [repo, bin, cache, gitDir] = ['repo', 'bin', 'cache', 'git-state'].map((n) => path.join(root, n));
   for (const d of [repo, bin, cache, gitDir]) fs.mkdirSync(d);
   const gitBin = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
@@ -168,14 +212,9 @@ function setup(t) {
     FAKE_LOG: log,
   };
   const roundDir = resolveReviewRoundDir(gitBin, env, HEAD);
-  const launches = () =>
+  launches = () =>
     fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-  t.after(() => {
-    for (const { pid, grandchild } of launches()) {
-      for (const p of [pid, grandchild]) if (p) killQuietly(p);
-    }
-  });
-  return { repo, env, gitDir, roundDir, launches };
+  return { repo, env, gitDir, roundDir, drivers, launches: () => launches() };
 }
 
 function killQuietly(pid) {
@@ -190,11 +229,12 @@ function isRunning(pid) {
   return res.status === 0 && !res.stdout.trim().startsWith('Z');
 }
 
-function startDriver({ repo, env }, extraEnv = {}) {
+function startDriver({ repo, env, drivers }, extraEnv = {}) {
   const child = spawn(process.execPath, [SCRIPT, '--pre-commit', '--reviewer', 'codex'], {
     cwd: repo,
     env: { ...env, ...extraEnv },
   });
+  drivers.push(child);
   let output = '';
   child.stdout.on('data', (c) => (output += c));
   child.stderr.on('data', (c) => (output += c));
@@ -241,6 +281,39 @@ for (const [signal, exitCode] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 
     assert.equal(readReviewRoundState(ctx.roundDir, HEAD).roundsBlocked, 0);
   });
 }
+
+const processState = (pid) => spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+
+test('Ctrl-Z stops the reviewer tree with the hook, and continuing resumes both', POSIX_ONLY, async (t) => {
+  const ctx = setup(t);
+  const { child, done } = startDriver(ctx, { FAKE_HANG: '1' });
+  await waitFor(() => ctx.launches().length === 1, 'reviewer launch');
+  const [{ pid, grandchild }] = ctx.launches();
+  const all = [child.pid, pid, grandchild];
+
+  child.kill('SIGTSTP');
+  await waitFor(() => all.every((p) => processState(p).startsWith('T')), 'all to stop');
+  child.kill('SIGCONT');
+  await waitFor(() => all.every((p) => !processState(p).startsWith('T')), 'all to resume');
+
+  child.kill('SIGTERM');
+  assert.equal((await done).code, 143);
+});
+
+test('a hook that lost its claim reports no pass and records no round', POSIX_ONLY, async (t) => {
+  const ctx = setup(t);
+  recordBlockedReviewRound(ctx.roundDir, { headOid: HEAD });
+  const { done } = startDriver(ctx);
+  await waitFor(() => ctx.launches().length === 1, 'reviewer launch');
+  fs.rmSync(claimDir(ctx.gitDir), { recursive: true });
+
+  const result = await done;
+
+  assert.equal(result.code, 1);
+  assert.match(result.output, /Lost the review admission claim/);
+  assert.doesNotMatch(result.output, /PASSED/);
+  assert.equal(readReviewRoundState(ctx.roundDir, HEAD).roundsBlocked, 1);
+});
 
 test('a SIGKILLed hook takes its reviewer tree with it, and the next hook reclaims the claim', POSIX_ONLY, async (t) => {
   const ctx = setup(t);

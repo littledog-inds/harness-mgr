@@ -20,7 +20,7 @@ npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
 ```
 
-The pre-commit review runs once at a time per worktree and HEAD, including across Windows and WSL on a shared checkout. A second `git commit` is blocked while it runs. A claim left by a killed hook clears itself on the next commit (after up to 15 seconds if its process cannot be checked). The round counter is still kept per user cache, so Windows and WSL count rounds separately.
+The pre-commit review runs once at a time per worktree and HEAD, including across Windows and WSL on a shared checkout. A second `git commit` is blocked while it runs. A claim left by a killed hook clears itself on the next commit (after up to 15 seconds if its process cannot be checked). On Windows, force-killing the hook can leave subprocesses of the reviewer running; end them by hand. The round counter is still kept per user cache, so Windows and WSL count rounds separately.
 
 Individual test suites can be run with `npm run test:unit`, `npm run test:integration`, and `npm run test:smoke`. `npm run test:cli:matrix` runs every documented command and flag against its help and docs, `npm run test:smoke:remote` drives the TUI through `hm remote` in a sandbox, `npm run test:fuzz:remote` throws 200 seeded random keys, clicks, and resizes at a sandboxed TUI, `npm run test:e2e:mcp` drives `hm mcp-server` over stdio in a sandbox, and `npm run test:e2e:live` is an opt-in suite that changes real installs.
 
