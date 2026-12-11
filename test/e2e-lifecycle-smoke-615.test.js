@@ -105,7 +105,7 @@ test('#615: the leak scanner finds home, user, hostname, and secret, and masks e
   assert.deepEqual(findIdentityLeaks('/home/alice-dev/tmp/hm-lifecycle-x1-other', sandboxed), ['home directory', 'user name']);
   // A JSON-escaped Windows home is caught too.
   const win = { ...opts, home: 'C:\\Users\\alice-dev', user: '', expectedDirs: [] };
-  assert.deepEqual(findIdentityLeaks(JSON.stringify({ p: 'C:\\Users\\alice-dev\\x' }), win), path.sep === '\\' ? ['home directory'] : []);
+  assert.deepEqual(findIdentityLeaks(JSON.stringify({ p: 'C:\\Users\\alice-dev\\x' }), win), ['home directory']);
 });
 
 test('#615: fixture tarballs are valid ustar archives under package/', () => {

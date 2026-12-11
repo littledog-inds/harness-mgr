@@ -386,7 +386,12 @@ function hostFingerprint() {
     const f = path.join(home, ...rel);
     const key = `~/${rel.join('/')}`;
     try {
-      out[key] = rel[0] === '.claude.json' ? claudeMcpFingerprint(fs.readFileSync(f, 'utf8')) : `${fs.statSync(f).mtimeMs}:${sha256(fs.readFileSync(f))}`;
+      const fd = fs.openSync(f, 'r'); // one handle for stat and read: no check-then-use race
+      try {
+        out[key] = rel[0] === '.claude.json' ? claudeMcpFingerprint(fs.readFileSync(fd, 'utf8')) : `${fs.fstatSync(fd).mtimeMs}:${sha256(fs.readFileSync(fd))}`;
+      } finally {
+        fs.closeSync(fd);
+      }
     } catch {
       out[key] = 'absent';
     }
@@ -424,7 +429,7 @@ export function findIdentityLeaks(text, { home = os.homedir(), user = safeUserNa
     for (const s of spellings(dir)) lower = lower.replace(new RegExp(`${literal(s)}(?![\\w.-])`, 'g'), '<expected>');
   }
   const leaks = [];
-  if (home && path.parse(home).root !== home && spellings(home + path.sep).some((s) => lower.includes(s))) leaks.push('home directory');
+  if (home && path.parse(home).root !== home && spellings(home).some((s) => ['/', '\\', '\\\\'].some((sep) => lower.includes(s + sep)))) leaks.push('home directory');
   const u = String(user || '').toLowerCase();
   if (u.length >= 4 && u !== USER_MARKER && new RegExp(`(?<![a-z0-9_-])${literal(u)}(?![a-z0-9_-])`).test(lower)) leaks.push('user name');
   const host = String(hostname || '').toLowerCase();
