@@ -58,6 +58,7 @@ function sanitizeTmpPrefix(rawPrefix) {
  *   fsync?: boolean,
  *   tmpPrefix?: string,
  *   retries?: number,
+ *   retryDelaysMs?: number[],
  *   fsOps?: typeof fs,
  *   platform?: string,
  * }} [opts]
@@ -72,10 +73,11 @@ export function writeFileAtomic(destPath, data, opts = {}) {
   const encoding = typeof opts.encoding === 'string' ? opts.encoding : 'utf8';
   const shouldMkdir = opts.mkdir !== false;
   const shouldFsync = opts.fsync !== false;
+  const retryDelays = opts.retryDelaysMs ?? WIN_RETRY_DELAYS_MS;
   const maxRetries =
     Number.isFinite(opts.retries) && opts.retries >= 0
-      ? Math.min(Math.trunc(opts.retries), WIN_RETRY_DELAYS_MS.length)
-      : WIN_RETRY_DELAYS_MS.length;
+      ? Math.min(Math.trunc(opts.retries), retryDelays.length)
+      : retryDelays.length;
 
   const dir = path.dirname(destPath);
   const prefix = sanitizeTmpPrefix(opts.tmpPrefix);
@@ -142,7 +144,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
         break;
       } catch (renameErr) {
         if (isWin && RETRYABLE_WIN_RENAME_CODES.has(renameErr?.code || '') && attempt < maxRetries) {
-          sleepSyncMs(WIN_RETRY_DELAYS_MS[attempt] ?? 25);
+          sleepSyncMs(retryDelays[attempt]);
           attempt++;
           continue;
         }
