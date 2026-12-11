@@ -321,16 +321,18 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop]
+.B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json] [\-\-desktop|\-\-no\-desktop]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
 .br
 \fBExamples:\fR
 .br
 \ \ hm install gemini
 .br
 \ \ hm install gemini \-\-dry\-run
+.br
+\ \ hm install gemini \-\-force
 .br
 \ \ hm install util\-tokenade
 .br

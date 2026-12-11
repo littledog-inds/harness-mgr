@@ -548,13 +548,13 @@ function getPathEnvKey(env, isWin = IS_WIN) {
   return 'PATH';
 }
 
-function getPathEnvValue(env, isWin = IS_WIN) {
+export function getPathEnvValue(env, isWin = IS_WIN) {
   if (!env || typeof env !== 'object') return '';
   const key = getPathEnvKey(env, isWin);
   return typeof env[key] === 'string' ? env[key] : '';
 }
 
-function parsePathDirs(pathEnv, isWin = IS_WIN) {
+export function parsePathDirs(pathEnv, isWin = IS_WIN) {
   if (typeof pathEnv !== 'string' || !pathEnv) return [];
   const sep = isWin ? ';' : ':';
   return pathEnv
@@ -563,7 +563,7 @@ function parsePathDirs(pathEnv, isWin = IS_WIN) {
     .filter(Boolean);
 }
 
-function findExecutableInDirs(cmdName, dirs, opts = {}) {
+export function findExecutableInDirs(cmdName, dirs, opts = {}) {
   const name = typeof cmdName === 'string' ? cmdName.trim() : '';
   if (!name || !Array.isArray(dirs) || dirs.length === 0) return null;
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
@@ -599,7 +599,7 @@ export function isCommandOnExecPath(cmdName, env = process.env, opts = {}) {
   return Boolean(findExecutableInDirs(cmdName, dirs, { ...opts, isWin }));
 }
 
-function getStandardPrerequisiteBinDirs(opts = {}) {
+export function getStandardPrerequisiteBinDirs(opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
   const home = opts.homeDir || HOME;

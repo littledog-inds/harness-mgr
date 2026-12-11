@@ -488,9 +488,9 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Core',
     summary: 'Install a harness, desktop app, utility, MCP server, skill pack, or LSP',
-    usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--json] [--desktop|--no-desktop]',
-    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--desktop', '--no-desktop'],
-    examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install util-tokenade', 'hm install skill-superpowers'],
+    usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--force|-f] [--json] [--desktop|--no-desktop]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--force', '-f', '--json', '--desktop', '--no-desktop'],
+    examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install gemini --force', 'hm install util-tokenade', 'hm install skill-superpowers'],
   },
   {
     name: 'desktop',
