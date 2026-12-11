@@ -114,14 +114,20 @@ function snapshotTree(dir) {
     for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
       const full = path.join(cur, ent.name);
       const rel = path.relative(dir, full).replace(/\\/g, '/');
-      const st = fs.lstatSync(full);
-      if (st.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(full)}`;
-      else if (st.isDirectory()) {
+      if (ent.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(full)}`;
+      else if (ent.isDirectory()) {
         out[rel] = 'dir';
         walk(full);
       } else {
-        const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
-        out[rel] = `${hash}:${!IS_WIN && (st.mode & 0o111) !== 0 ? 'x' : '-'}`;
+        // One descriptor for both the mode and the bytes, so they describe the same file.
+        const fd = fs.openSync(full, 'r');
+        try {
+          const { mode } = fs.fstatSync(fd);
+          const hash = crypto.createHash('sha256').update(fs.readFileSync(fd)).digest('hex');
+          out[rel] = `${hash}:${!IS_WIN && (mode & 0o111) !== 0 ? 'x' : '-'}`;
+        } finally {
+          fs.closeSync(fd);
+        }
       }
     }
   };
@@ -845,7 +851,7 @@ test('#583 safety: a stale copy with a unique binary file or .git content is ref
       assert.equal(plan.status, 'planned', `${name}/${strategy}`);
       const res = await applySkillDriftResolutions([plan], sb.opts);
       assert.equal(res.results[0].status, 'failed', `${name}/${strategy}`);
-      assert.match(res.results[0].error, new RegExp(`holds ${rel.replace(/\./g, '\\.')}`));
+      assert.ok(res.results[0].error.includes(`holds ${rel}`), res.results[0].error);
       assert.ok(!res.results[0].error.includes(sb.home), 'error is home-redacted');
       assert.equal(fs.lstatSync(dir).isSymbolicLink(), false, 'stale copy left in place');
       assert.ok(fs.existsSync(path.join(dir, ...rel.split('/'))), `${rel} still on disk`);
