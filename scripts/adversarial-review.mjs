@@ -275,6 +275,9 @@ Environment variables:
   HM_REVIEW_CLAUDE_MODEL=<name>          Claude Code model override (default: ${DEFAULT_CLAUDE_MODEL})
   SKIP_CODEX_REVIEW=1                    Skip pre-commit review for one commit (or use \`git commit --no-verify\`)
   CODEX_REVIEW_FAIL_OPEN=1               Allow commit with a warning if reviewer CLI is offline/unavailable
+
+Only one pre-commit review runs per worktree and HEAD; a second one is blocked until the first exits.
+Its claim file lives in <git-dir>/hm-review-admission/ and a claim left by a crashed run is reclaimed.
 `;
 }
 
@@ -1168,6 +1171,49 @@ export function buildReviewerChildEnv(baseEnv = process.env, extraEnv = {}) {
   return childEnv;
 }
 
+// Set while a pre-commit review holds admission: reviewers then get their own POSIX process group so
+// cancellation can kill the whole tree.
+let isolateReviewerGroup = false;
+let activeReviewer = null;
+
+function killActiveReviewer() {
+  const child = activeReviewer;
+  activeReviewer = null;
+  if (!child?.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+      spawnSync(taskkill, ['/pid', String(child.pid), '/t', '/f'], { shell: false, windowsHide: true, timeout: 5000 });
+    } else if (isolateReviewerGroup) {
+      process.kill(-child.pid, 'SIGKILL');
+    } else {
+      child.kill('SIGKILL');
+    }
+  } catch {
+    // Already gone.
+  }
+}
+
+// SIGKILL on the hook cannot be caught, and the reviewer is outside its process group. This helper sits
+// in its own session holding a pipe from us; the pipe closes however we die, and it kills the group.
+const REVIEWER_WATCHDOG_SOURCE =
+  "process.stdin.resume().on('end',()=>{try{process.kill(-process.argv[1],'SIGKILL')}catch{}})";
+
+function startReviewerWatchdog(child) {
+  if (!isolateReviewerGroup || process.platform === 'win32' || !child.pid) return null;
+  const watchdog = spawn(process.execPath, ['-e', REVIEWER_WATCHDOG_SOURCE, String(child.pid)], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+    detached: true,
+    shell: false,
+    env: {},
+  });
+  watchdog.on('error', () => {});
+  watchdog.stdin?.on('error', () => {});
+  watchdog.unref();
+  watchdog.stdin?.unref?.();
+  return watchdog;
+}
+
 function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
   return new Promise((resolve) => {
     let settled = false;
@@ -1176,14 +1222,18 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let child;
+    let watchdog = null;
 
     try {
       child = spawn(bin.cmd, [...bin.prefixArgs, ...args], {
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         windowsHide: false,
+        detached: isolateReviewerGroup && process.platform !== 'win32',
         env: buildReviewerChildEnv(env),
       });
+      activeReviewer = child;
+      watchdog = startReviewerWatchdog(child);
     } catch (err) {
       resolve({
         notFound: false,
@@ -1201,6 +1251,9 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (activeReviewer === child) activeReviewer = null;
+      // SIGKILL, so the closing pipe never makes it signal a process group that has already exited.
+      watchdog?.kill('SIGKILL');
       resolve(result);
     };
 
@@ -1721,22 +1774,23 @@ function ensureSafeRepoRoundsRoot(gitDir, env = process.env) {
   return repoRoundsDir;
 }
 
+function resolveReviewGitDir(gitBin, env) {
+  const fromEnv = typeof env?.HM_REVIEW_GIT_DIR === 'string' ? env.HM_REVIEW_GIT_DIR.trim() : '';
+  if (isSafeGitDirPath(fromEnv)) return fromEnv;
+  const res = spawnSync(gitBin, ['rev-parse', '--git-dir'], {
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+  });
+  const raw = !res.error && res.status === 0 ? (res.stdout || '').trim() : '';
+  if (!raw || CTRL_CHAR_RE.test(raw)) return null;
+  return path.resolve(raw);
+}
+
 export function resolveReviewRoundDir(gitBin, env = process.env, headOid = 'UNBORN') {
   const safeOid = headOid === 'UNBORN' || GIT_OID_RE.test(String(headOid || '')) ? String(headOid) : 'UNBORN';
-  const fromEnv = typeof env?.HM_REVIEW_GIT_DIR === 'string' ? env.HM_REVIEW_GIT_DIR.trim() : '';
-  let gitDir = null;
-  if (isSafeGitDirPath(fromEnv)) {
-    gitDir = fromEnv;
-  } else {
-    const res = spawnSync(gitBin, ['rev-parse', '--git-dir'], {
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-    });
-    const raw = !res.error && res.status === 0 ? (res.stdout || '').trim() : '';
-    if (!raw || CTRL_CHAR_RE.test(raw)) return null;
-    gitDir = path.resolve(raw);
-  }
+  const gitDir = resolveReviewGitDir(gitBin, env);
+  if (!gitDir) return null;
   const repoRoundsDir = ensureSafeRepoRoundsRoot(gitDir, env);
   if (!repoRoundsDir) return null;
   return path.join(repoRoundsDir, safeOid);
@@ -1883,6 +1937,159 @@ export function clearReviewRoundState(roundDir, headOid) {
   }
 }
 
+// Pre-launch admission (#537). Each contender creates its own uniquely named claim file, then lists the
+// directory: it is admitted only if no other claim for this HEAD exists. A claim name is never reused, so
+// removing an abandoned one cannot delete another process's live claim. Claims live in the git dir, which
+// Windows and WSL share, unlike the per-user round cache.
+const ADMISSION_DIRNAME = 'hm-review-admission';
+const ADMISSION_CLAIM_RE = /^(?:[0-9a-f]{40,64}|UNBORN)\.([0-9a-f]{12})\.(\d+)\.[0-9a-f]{16}\.claim$/;
+const ADMISSION_HEARTBEAT_MS = 1_000;
+const ADMISSION_LEASE_MS = 15_000;
+const ADMISSION_ATTEMPTS = 8;
+
+// A pid only means something to the OS, host, and PID namespace that issued it.
+function admissionOwnerScope() {
+  let pidNamespace = '';
+  try {
+    pidNamespace = fs.readlinkSync('/proc/self/ns/pid');
+  } catch {
+    // Not Linux.
+  }
+  return crypto
+    .createHash('sha256')
+    .update(`${process.platform}\0${os.hostname()}\0${pidNamespace}`)
+    .digest('hex')
+    .slice(0, 12);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function claimMtime(claimPath) {
+  try {
+    return fs.lstatSync(claimPath).mtimeMs;
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+// True when the claim's owner is gone. A dead pid in our own scope proves it at once. Otherwise (Windows
+// vs WSL, another container, or a reused pid) only the heartbeat can tell: watch for it to move during one
+// lease, timed on our clock, so clock skew between the two sides does not matter.
+async function isClaimAbandoned(claimPath, name, scope, { heartbeatMs, leaseMs }) {
+  const [, ownerScope, ownerPid] = ADMISSION_CLAIM_RE.exec(name);
+  if (ownerScope === scope) {
+    try {
+      process.kill(Number(ownerPid), 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') return true;
+    }
+  }
+  const first = claimMtime(claimPath);
+  const deadline = performance.now() + leaseMs;
+  while (performance.now() < deadline) {
+    await sleep(Math.min(heartbeatMs, 200));
+    const current = claimMtime(claimPath);
+    if (current === null) return true;
+    if (current !== first) return false;
+  }
+  return true;
+}
+
+/**
+ * Reserve the right to run one review for `headOid` in the worktree that owns `gitDir`.
+ * Resolves to `{ status: 'held', release, isHeld }`, `{ status: 'busy' }`, or `{ status: 'error', message }`.
+ * `onLost` fires if another process reclaimed the claim (this one was suspended past the lease).
+ */
+export async function acquireReviewAdmission(
+  gitDir,
+  headOid,
+  { heartbeatMs = ADMISSION_HEARTBEAT_MS, leaseMs = ADMISSION_LEASE_MS, onLost = () => {} } = {}
+) {
+  const dir = path.join(gitDir, ADMISSION_DIRNAME);
+  const scope = admissionOwnerScope();
+  const name = `${headOid}.${scope}.${process.pid}.${crypto.randomBytes(8).toString('hex')}.claim`;
+  const claimPath = path.join(dir, name);
+  const listOthers = () =>
+    fs.readdirSync(dir).filter((n) => n !== name && n.startsWith(`${headOid}.`) && ADMISSION_CLAIM_RE.test(n));
+  // The directory is removed on release, so another OS user of a shared repo is not locked out afterwards.
+  const drop = () => {
+    for (const remove of [() => fs.unlinkSync(claimPath), () => fs.rmdirSync(dir)]) {
+      try {
+        remove();
+      } catch {
+        // Already removed, or still holds another claim.
+      }
+    }
+  };
+
+  for (let attempt = 0; attempt < ADMISSION_ATTEMPTS; attempt++) {
+    try {
+      if (!ensureOwnedPrivateDir(dir)) {
+        // A releasing process may have removed it between our mkdir and lstat.
+        if (fs.existsSync(dir)) {
+          return {
+            status: 'error',
+            message: `unsafe or foreign-owned admission directory ${dir} (remove it if no review is running)`,
+          };
+        }
+        continue;
+      }
+      for (const other of listOthers()) {
+        const otherPath = path.join(dir, other);
+        if (!(await isClaimAbandoned(otherPath, other, scope, { heartbeatMs, leaseMs }))) {
+          return { status: 'busy', claimPath: otherPath };
+        }
+        fs.rmSync(otherPath, { force: true });
+      }
+      fs.writeFileSync(claimPath, '', { mode: 0o600, flag: 'wx' });
+      if (listOthers().length === 0) {
+        let released = false;
+        const isHeld = () => !released && fs.existsSync(claimPath);
+        const timer = setInterval(() => {
+          try {
+            const now = new Date();
+            fs.utimesSync(claimPath, now, now);
+          } catch (err) {
+            if (err?.code !== 'ENOENT') return;
+            clearInterval(timer);
+            onLost();
+          }
+        }, heartbeatMs);
+        timer.unref();
+        const release = () => {
+          if (released) return;
+          released = true;
+          clearInterval(timer);
+          drop();
+        };
+        return { status: 'held', release, isHeld };
+      }
+      // Lost a tie: withdraw, back off by a random delay, and look again.
+      drop();
+      await sleep(10 + Math.random() * 40 * (attempt + 1));
+    } catch (err) {
+      drop();
+      // ENOENT: the directory was removed under us by a releasing process (Windows may say EPERM).
+      const raced = err?.code === 'ENOENT' || (process.platform === 'win32' && err?.code === 'EPERM');
+      if (!raced) return { status: 'error', message: err?.message || String(err) };
+    }
+  }
+  return { status: 'busy' };
+}
+
+// Cancellation must not leave a claim behind or a reviewer running. SIGKILL cannot be caught; the
+// reviewer watchdog and the dead-owner check above cover that case.
+function releaseAdmissionOnExit(release) {
+  process.on('exit', () => {
+    killActiveReviewer();
+    release();
+  });
+  for (const [signal, number] of [['SIGHUP', 1], ['SIGINT', 2], ['SIGQUIT', 3], ['SIGTERM', 15], ['SIGBREAK', 21]]) {
+    process.on(signal, () => process.exit(128 + number));
+  }
+}
+
 export function shouldCountBlockedRound(result, reviewer = 'codex') {
   if (!result || typeof result !== 'object') return false;
   // Infrastructure / CLI failures before reviewer output do not consume a review round.
@@ -1962,6 +2169,7 @@ async function main() {
   let scopeInstruction = '';
   let scopeMeta = { kind: 'head' };
   let roundDir = null;
+  let admission = null;
   let currentHeadOid = 'UNBORN';
   let currentRound = 1;
   let effectiveEffort = explicitEffort;
@@ -1991,6 +2199,24 @@ async function main() {
       );
       process.exit(1);
     }
+    // Held until exit, so the round count read below cannot go stale before this review records its own.
+    admission = await acquireReviewAdmission(resolveReviewGitDir(gitBin, process.env), currentHeadOid, {
+      onLost: () => {
+        console.error('[codex-review] BLOCKED: Lost the review admission claim; retry the commit.');
+        process.exit(1);
+      },
+    });
+    if (admission.status !== 'held') {
+      console.error(
+        admission.status === 'busy'
+          ? `[codex-review] BLOCKED: Another pre-commit review is already running for this worktree and HEAD. Wait for it to finish, then retry.${admission.claimPath ? ` Claim: ${admission.claimPath}` : ''}`
+          : `[codex-review] BLOCKED: Could not reserve a review round: ${admission.message}`
+      );
+      process.exit(1);
+    }
+    isolateReviewerGroup = true;
+    releaseAdmissionOnExit(admission.release);
+
     let roundState = readReviewRoundState(roundDir, currentHeadOid);
     if (roundState.invalidFile) {
       console.error(
@@ -2047,7 +2273,11 @@ async function main() {
   const prompt = buildReviewPrompt({ scopeInstruction, extraFocus, isPreCommit });
 
   const finalizeAndExit = (result, opts) => {
-    const exitCode = finalizeReviewResult(result, opts);
+    let exitCode = finalizeReviewResult(result, opts);
+    if (admission && !admission.isHeld()) {
+      console.error('[codex-review] BLOCKED: Lost the review admission claim; retry the commit.');
+      exitCode = 1;
+    }
     if (isPreCommit && roundDir) {
       const reviewerName = opts?.reviewer || 'codex';
       if (exitCode === 0) {
