@@ -712,3 +712,11 @@ test('TUI Discover install: MCP confirm lists detected harnesses and configures 
   await state.confirm.onConfirm({ source: 'keyboard', toggles: state.confirm.toggles });
   assert.deepEqual(configured[1], ['mcp-github', ['claude', 'codex']]);
 });
+
+test('native Windows: an identical existing entry stays unchanged, not unsupported', (t) => {
+  const home = tmpHome(t);
+  const first = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: {} });
+  put(abs(home, 'claude'), first.targets[0].content);
+  const again = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: { PATH: '' }, platform: 'win32' });
+  assert.equal(again.targets[0].status, 'unchanged');
+});

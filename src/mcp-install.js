@@ -169,9 +169,9 @@ function planTarget(t, resolved, opts) {
   if (alias) return { ...base, status: 'present', reason: `already configured as "${alias.name}"` };
   const desired = roundTripServerThroughTarget(def, server);
   if (!desired) return { ...base, status: 'unsupported', reason: `${t.label} cannot represent this server` };
+  if (exact && sameServer(exact, desired)) return { ...base, status: 'unchanged', reason: 'already configured' };
   const winProblem = windowsLaunchProblem(server, opts);
   if (winProblem) return { ...base, status: 'unsupported', reason: winProblem };
-  if (exact && sameServer(exact, desired)) return { ...base, status: 'unchanged', reason: 'already configured' };
   if (exact && !opts.force) {
     return {
       ...base,
@@ -281,7 +281,7 @@ function windowsLaunchProblem(server, opts) {
   if ((opts.platform || process.platform) !== 'win32' || server.transport !== 'stdio') return null;
   const env = opts.env || process.env;
   const pathVar = env.PATH ?? env.Path ?? '';
-  const exe = `${server.command}.exe`;
+  const exe = /\.exe$/i.test(server.command) ? server.command : `${server.command}.exe`;
   if (String(pathVar).split(';').some((dir) => dir && path.isAbsolute(dir) && isPresent(path.join(dir, exe)))) return null;
   return `${exe} is not on PATH; Windows harnesses cannot start an npm .cmd shim without a shell, so add this server by hand (see docs/mcp-server.md, "Windows .cmd shim")`;
 }
