@@ -2194,16 +2194,19 @@ export async function promptLine(
  *   input?: any,
  *   output?: any,
  *   signal?: AbortSignal | null,
- * }} [opts]
+ *   defaultYes?: boolean,
+ * }} [opts] `defaultYes` makes an empty answer (Enter) confirm; EOF/abort still declines.
  * @returns {Promise<boolean>}
  */
 export async function promptConfirm(
   question,
-  { input = process.stdin, output = process.stderr, signal = null } = {}
+  { input = process.stdin, output = process.stderr, signal = null, defaultYes = false } = {}
 ) {
   const answer = await promptLine(question, { input, output, signal });
+  // EOF or abort never confirms, even for a `[Y/n]` prompt.
   if (answer === null) return false;
   const normalized = String(answer).trim().toLowerCase();
+  if (defaultYes && normalized === '') return true;
   return normalized === 'y' || normalized === 'yes';
 }
 

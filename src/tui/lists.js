@@ -714,7 +714,7 @@ function rankDiscoverMatches(sorted, query) {
   const q = query.toLowerCase();
   const tiers = [[], [], [], []];
   for (const item of sorted) {
-    const ids = [item.id, item.cmd, item.checkCmd].concat(item.commands || [], item.aliases || [])
+    const ids = [item.id, item.cmd, item.checkCmd].concat(item.commands || [], item.aliases || [], item.altCmds || [])
       .filter(value => typeof value === 'string')
       .map(value => value.toLowerCase());
     const name = String(item.name || '').toLowerCase();
@@ -797,7 +797,13 @@ function applyTabSort(tabId, items, sortId) {
     } else if (sortId === 'newest') {
       list.sort((a, b) => (b.addedAt || '0000-00-00').localeCompare(a.addedAt || '0000-00-00') || (a.popularRank ?? 99) - (b.popularRank ?? 99));
     } else if (sortId === 'type') {
-      list.sort((a, b) => (typeKindRank[a.discoverKind] ?? 9) - (typeKindRank[b.discoverKind] ?? 9) || (a.popularRank ?? 99) - (b.popularRank ?? 99));
+      // #681: hm core toolchains lead the utility group in Type sort as they do in Popular sort.
+      list.sort(
+        (a, b) =>
+          (typeKindRank[a.discoverKind] ?? 9) - (typeKindRank[b.discoverKind] ?? 9) ||
+          (a.discoverKind === 'utility' && b.discoverKind === 'utility' ? (b.hmCore ? 1 : 0) - (a.hmCore ? 1 : 0) : 0) ||
+          (a.popularRank ?? 99) - (b.popularRank ?? 99)
+      );
     } else if (sortId === 'stars') list.sort((a, b) => (b.stars || 0) - (a.stars || 0) || a.name.localeCompare(b.name));
     else if (sortId === 'name') list.sort((a, b) => a.name.localeCompare(b.name));
     else if (sortId === 'category') list.sort((a, b) => (a.category || '').localeCompare(b.category || '') || a.name.localeCompare(b.name));

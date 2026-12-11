@@ -568,6 +568,12 @@ const PREREQUISITE_TOOL_TO_CATALOG_ID = Object.freeze({
   git: 'util-git',
 });
 
+/** Catalog utility ID (`util-go`, …) that provides toolchain command `tool`, or `null`. */
+export function getPrerequisiteCatalogId(tool) {
+  const key = normalizeInstallCommandName(tool);
+  return key && Object.hasOwn(PREREQUISITE_TOOL_TO_CATALOG_ID, key) ? PREREQUISITE_TOOL_TO_CATALOG_ID[key] : null;
+}
+
 export function normalizeInstallCommandName(rawCmd) {
   if (typeof rawCmd !== 'string') return '';
   const trimmed = rawCmd.trim().replace(/^["']|["']$/g, '').trim();
@@ -576,7 +582,7 @@ export function normalizeInstallCommandName(rawCmd) {
   return base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/i, '');
 }
 
-function getPathEnvKey(env, isWin = IS_WIN) {
+export function getPathEnvKey(env, isWin = IS_WIN) {
   if (!env || typeof env !== 'object') return 'PATH';
   if (!isWin) return 'PATH';
   for (const key of Object.keys(env)) {
@@ -734,7 +740,7 @@ function readWindowsRegistryPathDirs(env = process.env) {
   return dirs;
 }
 
-function prependDirToEnvPath(env, dir, isWin = IS_WIN) {
+export function prependDirToEnvPath(env, dir, isWin = IS_WIN) {
   const baseEnv = { ...(env || process.env) };
   if (!dir) return baseEnv;
   const sep = isWin ? ';' : ':';
@@ -907,19 +913,14 @@ export function resolveCatalogUtilityInstallAction(utilId, opts = {}) {
 }
 
 /**
- * Inspect an install action's command binary (`uv`, `uvx`, `cargo`, `rustup`, `go`, `git`)
- * and detect if it is missing on PATH and maps to a catalog `hmCore` utility.
- * Guards against self-recursion and cycles via `targetId` / `visitedIds`.
+ * True when the command an install action runs (`installAction.cmd`) is available: an explicit
+ * path must be an executable file; a bare name must resolve on the child process `PATH`.
+ * `opts.isCommandAvailable` overrides the check (tests, TUI services).
  */
-export function detectMissingInstallPrerequisite(installAction, opts = {}) {
-  if (!installAction || typeof installAction !== 'object' || typeof installAction.cmd !== 'string') {
-    return null;
-  }
+export function isInstallCommandAvailable(installAction, opts = {}) {
+  if (!installAction || typeof installAction.cmd !== 'string') return false;
   const tool = normalizeInstallCommandName(installAction.cmd);
-  if (!tool || !Object.hasOwn(PREREQUISITE_TOOL_TO_CATALOG_ID, tool)) {
-    return null;
-  }
-  const catalogId = PREREQUISITE_TOOL_TO_CATALOG_ID[tool];
+  if (!tool) return false;
   const rawCmd = installAction.cmd.trim().replace(/^["']|["']$/g, '');
   const hasExplicitPath = /[\\/]/.test(rawCmd);
   const isCmdAvail =
@@ -947,7 +948,24 @@ export function detectMissingInstallPrerequisite(installAction, opts = {}) {
             ...(opts.fs ? { fs: opts.fs } : {}),
           });
         };
-  if (isCmdAvail(tool)) {
+  return Boolean(isCmdAvail(tool));
+}
+
+/**
+ * Inspect an install action's command binary (`uv`, `uvx`, `cargo`, `rustup`, `go`, `git`)
+ * and detect if it is missing on PATH and maps to a catalog `hmCore` utility.
+ * Guards against self-recursion and cycles via `targetId` / `visitedIds`.
+ */
+export function detectMissingInstallPrerequisite(installAction, opts = {}) {
+  if (!installAction || typeof installAction !== 'object' || typeof installAction.cmd !== 'string') {
+    return null;
+  }
+  const tool = normalizeInstallCommandName(installAction.cmd);
+  if (!tool || !Object.hasOwn(PREREQUISITE_TOOL_TO_CATALOG_ID, tool)) {
+    return null;
+  }
+  const catalogId = PREREQUISITE_TOOL_TO_CATALOG_ID[tool];
+  if (isInstallCommandAvailable(installAction, opts)) {
     return null;
   }
 
@@ -1003,6 +1021,7 @@ export function detectMissingInstallPrerequisite(installAction, opts = {}) {
 
 /**
  * Resolve an ordered, cycle-safe chain of missing prerequisites (deepest dependency first).
+ * `opts.detect` replaces `detectMissingInstallPrerequisite` (test seam).
  */
 export function collectMissingInstallPrerequisites(installAction, opts = {}) {
   const maxDepth = Number.isInteger(opts.maxDepth) && opts.maxDepth > 0 ? Math.min(opts.maxDepth, 6) : 4;
@@ -1016,10 +1035,11 @@ export function collectMissingInstallPrerequisites(installAction, opts = {}) {
     visited.add(opts.targetId.trim().toLowerCase());
   }
 
+  const detect = typeof opts.detect === 'function' ? opts.detect : detectMissingInstallPrerequisite;
   const chain = [];
   let curAction = installAction;
   for (let depth = 0; depth < maxDepth; depth++) {
-    const missing = detectMissingInstallPrerequisite(curAction, {
+    const missing = detect(curAction, {
       ...opts,
       targetId: undefined,
       visitedIds: visited,
@@ -1031,6 +1051,66 @@ export function collectMissingInstallPrerequisites(installAction, opts = {}) {
     curAction = missing.installAction;
   }
   return chain.reverse();
+}
+
+// #681: the Discover Inspector `Requires:` row.
+/**
+ * Every toolchain prerequisite an install action needs, outermost first, with live status.
+ * Walks into a missing prerequisite's own install command; stops at an installed one.
+ * `blocked` marks a missing chain hm cannot install on its own (no automated installer or a cycle).
+ * @param {any} installAction
+ * @param {any} [opts] registry/platform/brewCmd/hasBrew/isCommandAvailable/env/isWin/fs/targetId
+ * @returns {{ tool: string, catalogId: string, name: string, installed: boolean, via: string|null, canAutoInstall: boolean, blocked: boolean }[]}
+ */
+export function listInstallRequirements(installAction, opts = {}) {
+  const base = {
+    ...(opts.registry ? { registry: opts.registry } : {}),
+    ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+    ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
+    ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
+    ...(typeof opts.isCommandAvailable === 'function' ? { isCommandAvailable: opts.isCommandAvailable } : {}),
+    ...(opts.env !== undefined ? { env: opts.env } : {}),
+    ...(typeof opts.isWin === 'boolean' ? { isWin: opts.isWin } : {}),
+    ...(opts.fs ? { fs: opts.fs } : {}),
+  };
+  const seen = new Set();
+  if (typeof opts.targetId === 'string' && opts.targetId.trim()) seen.add(opts.targetId.trim().toLowerCase());
+  const out = [];
+  let action = installAction;
+  for (let depth = 0; depth < 6; depth++) {
+    const tool = normalizeInstallCommandName(action?.cmd);
+    const catalogId = getPrerequisiteCatalogId(tool);
+    if (!catalogId || seen.has(catalogId)) break;
+    seen.add(catalogId);
+    const { entry, installAction: next } = resolveCatalogUtilityInstallAction(catalogId, base);
+    if (!entry || entry.hmCore !== true) break;
+    const installed = isInstallCommandAvailable(action, base);
+    const nextTool = normalizeInstallCommandName(next?.cmd);
+    const cyclic = Boolean(next?.cmd) && (nextTool === tool || seen.has(getPrerequisiteCatalogId(nextTool) || ''));
+    const canAutoInstall = Boolean(next?.cmd) && !cyclic;
+    out.push({
+      tool,
+      catalogId,
+      name: String(entry.name || catalogId),
+      installed,
+      via: canAutoInstall ? String(next.label || next.cmd) : null,
+      canAutoInstall,
+      blocked: false,
+    });
+    if (installed || !canAutoInstall) break;
+    action = next;
+  }
+  if (out.some((r) => !r.installed && !r.canAutoInstall)) {
+    for (const r of out) if (!r.installed) r.blocked = true;
+  }
+  return out;
+}
+
+/** `Go (installed)`, `Go (missing — will install first)`, or the manual-install form. */
+export function formatRequirementStatus(req) {
+  if (req.installed) return `${req.name} (installed)`;
+  if (req.blocked) return `${req.name} (missing — install manually: hm install ${req.catalogId})`;
+  return `${req.name} (missing — will install first)`;
 }
 
 /**
@@ -1499,6 +1579,32 @@ export function buildDiscoverCatalog(state, opts = {}) {
   const all = [...cliAndTui, ...apps, ...utils, ...mcps, ...skills, ...lsps].filter(
     (item) => opts.includeArchived || item.archived !== true
   );
+  // #681: toolchain prerequisites (with live status) for the Inspector `Requires:` row. Without
+  // host probes the status is unknown, so reproducible captures carry no row.
+  const toolProbe = new Map();
+  const isToolOnPath = (cmd) => {
+    if (!toolProbe.has(cmd)) toolProbe.set(cmd, isCommandOnExecPath(cmd));
+    return toolProbe.get(cmd);
+  };
+  for (const item of hostProbes ? all : []) {
+    if (!getPrerequisiteCatalogId(item?.defaultInstall?.cmd)) continue;
+    let brewOpts;
+    if (hasExplicitEnv) brewOpts = { platform: runtimeEnv.platform };
+    else {
+      if (!cachedBrewResolved) {
+        cachedBrewResolved = true;
+        cachedBrewCmd = IS_WIN ? null : resolveHomebrewExecutable();
+      }
+      brewOpts = { brewCmd: cachedBrewCmd };
+    }
+    const requires = listInstallRequirements(item.defaultInstall, {
+      registry,
+      ...brewOpts,
+      isCommandAvailable: isToolOnPath,
+      targetId: item.id,
+    });
+    if (requires.length > 0) item.requires = requires;
+  }
   if (opts.limitPerCategory !== undefined) {
     return applyDiscoverCategoryLimit(all, opts.limitPerCategory);
   }
