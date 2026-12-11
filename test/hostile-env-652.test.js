@@ -56,13 +56,15 @@ test('#652: createHostileHome sets the locale and timezone and keeps every direc
   });
 });
 
-test('#652: the long-path variant pushes the home past the Windows MAX_PATH limit', () => {
+test('#652: the long-path variant pushes the config and temp directories past the Windows MAX_PATH limit', () => {
   const segments = longPathSegments('C:\\r');
   assert.ok(segments.join('/').length + 4 > WINDOWS_MAX_PATH);
   withTemp((root) => {
     // POSIX allows 4096 characters in a path, so the nested home is creatable on any CI host.
-    const { home } = createHostileHome(root, { longPath: true });
-    assert.ok(home.length > WINDOWS_MAX_PATH, String(home.length));
+    const { home, base, env } = createHostileHome(root, { longPath: true });
+    assert.ok(base.length > WINDOWS_MAX_PATH, String(base.length));
+    assert.ok(home.length < WINDOWS_MAX_PATH, 'the home stays short so os.homedir() works on Windows');
+    assert.ok(env.XDG_CONFIG_HOME.startsWith(base + path.sep));
   });
 });
 

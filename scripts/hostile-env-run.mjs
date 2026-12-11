@@ -68,17 +68,17 @@ function main() {
   }
 
   // Canonical path: the macOS temp directory sits behind a symlink, and several checks compare real paths.
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hostile-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hostile-')));
   let status = 0;
   try {
     for (const name of opts.suites) {
       const suite = SUITES[name];
-      const { home, env } = createHostileHome(path.join(root, name), { longPath: opts.longPath, hostileTmp: suite.hostileTmp });
-      if (opts.longPath && home.length <= WINDOWS_MAX_PATH) {
-        process.stderr.write(`Long-path home is only ${home.length} characters.\n`);
+      const { home, base, env } = createHostileHome(path.join(root, name), { longPath: opts.longPath, hostileTmp: suite.hostileTmp });
+      if (opts.longPath && base.length <= WINDOWS_MAX_PATH) {
+        process.stderr.write(`Long-path base is only ${base.length} characters.\n`);
         return 1;
       }
-      process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
+      process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
       const res = spawnSync(process.execPath, suite.args, {
         cwd: REPO_ROOT,
         env: { ...process.env, ...env },

@@ -35,18 +35,20 @@ export function longPathSegments(root, minLength = WINDOWS_MAX_PATH + 20) {
  *
  * @param {string} root Existing directory that holds the hostile home.
  * @param {{ platform?: NodeJS.Platform, longPath?: boolean, hostileTmp?: boolean }} [options]
- * @returns {{ home: string, env: Record<string, string> }}
+ * @returns {{ home: string, base: string, env: Record<string, string> }}
  */
 export function createHostileHome(root, { platform = process.platform, longPath = false, hostileTmp = true } = {}) {
-  let home = path.join(root, HOSTILE_DIR_NAME);
-  if (longPath) home = path.join(home, ...longPathSegments(home));
+  const home = path.join(root, HOSTILE_DIR_NAME);
+  // The home itself stays short: `os.homedir()` throws ENOBUFS on Windows when the profile path is long.
+  // The long segments sit below it, where the config, data, cache, and temp directories live.
+  const base = longPath ? path.join(home, ...longPathSegments(home)) : home;
   const dirs = {
-    config: path.join(home, '.config'),
-    data: path.join(home, '.local', 'share'),
-    cache: path.join(home, '.cache'),
-    tmp: path.join(home, 'tmp'),
-    appData: path.join(home, 'AppData', 'Roaming'),
-    localAppData: path.join(home, 'AppData', 'Local'),
+    config: path.join(base, '.config'),
+    data: path.join(base, '.local', 'share'),
+    cache: path.join(base, '.cache'),
+    tmp: path.join(base, 'tmp'),
+    appData: path.join(base, 'AppData', 'Roaming'),
+    localAppData: path.join(base, 'AppData', 'Local'),
   };
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
@@ -66,5 +68,5 @@ export function createHostileHome(root, { platform = process.platform, longPath 
   } else if (hostileTmp) {
     env.TMPDIR = dirs.tmp;
   }
-  return { home, env };
+  return { home, base, env };
 }
