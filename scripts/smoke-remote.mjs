@@ -1818,10 +1818,27 @@ export async function closeHelpAndAbout({ readState, sendEscape, aboutProbed }) 
   return Boolean(st.ok && st.data?.activeModal === null);
 }
 
-/** An earlier run's About frames hold system details this run may have to withhold. */
-export function removeStaleAboutCaptures(framesDir) {
-  for (const name of fs.readdirSync(framesDir)) {
-    if (/^modal-about-\d+x\d+\.(?:txt|ansi|svg)$/.test(name)) fs.rmSync(path.join(framesDir, name), { force: true });
+/** Lists the files runs wrote into an output directory, so a later run deletes those and nothing else. */
+export const SMOKE_MANIFEST = '.hm-smoke-manifest.json';
+// Only the shapes the suite writes: no entry can name a path outside the output directory.
+const OWNED_OUTPUT_RE = /^(?:index\.html|capture-bundle\.json|frames\/[a-z0-9_-][a-z0-9._-]*)$/;
+
+/** Delete what an earlier run recorded as its own. No readable manifest means nothing is deleted. */
+export function removeRecordedOutputs(outDir) {
+  const manifestPath = path.join(outDir, SMOKE_MANIFEST);
+  let files;
+  try {
+    if (!fs.lstatSync(manifestPath).isFile()) return;
+    files = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.files;
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err instanceof SyntaxError) return;
+    throw err;
+  }
+  if (!Array.isArray(files)) return;
+  for (const name of files) {
+    if (typeof name !== 'string' || !OWNED_OUTPUT_RE.test(name)) continue;
+    const file = path.join(outDir, name);
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) fs.unlinkSync(file);
   }
 }
 
@@ -1878,7 +1895,21 @@ export async function runSmokeSuite(opts) {
     label: 'frames directory',
     expectedParentDir: outDir,
   });
-  removeStaleAboutCaptures(framesDir);
+  removeRecordedOutputs(outDir);
+  const ownedOutputs = new Set();
+  const saveManifest = () =>
+    writeFilePrivate(
+      path.join(outDir, SMOKE_MANIFEST),
+      `${JSON.stringify({ schemaVersion: 1, files: [...ownedOutputs] }, null, 2)}\n`,
+      outDir
+    );
+  saveManifest();
+  // Recorded after each write, so an interrupted run's files are still removed next time.
+  const writeOutput = (filePath, content, parentDir) => {
+    writeFilePrivate(filePath, content, parentDir);
+    ownedOutputs.add(path.relative(outDir, filePath).split(path.sep).join('/'));
+    saveManifest();
+  };
 
   const abortController = new AbortController();
   const externalSignal = opts?.signal || null;
@@ -1971,6 +2002,8 @@ export async function runSmokeSuite(opts) {
   let activeViewports = [];
   // True once the suite sent its first key/type to the target; --url teardown restores only after that.
   let droveTarget = false;
+  // True when a modal could not be confirmed closed: later keys, teardown's included, could act on it.
+  let screenStateUnknown = false;
 
   try {
     try {
@@ -2174,10 +2207,20 @@ export async function runSmokeSuite(opts) {
     };
 
     const sendKey = async (keySpec) => {
+      if (screenStateUnknown) {
+        return { ok: false, data: null, res: { stdout: '', stderr: 'not sent: a modal was not confirmed closed', status: 1 } };
+      }
       droveTarget = true;
       const r = await remoteJson(['key', keySpec]);
       await delaySettle(abortController.signal);
       return r;
+    };
+
+    // A shared session only: owned ones are quit at teardown, whatever they show.
+    const confirmModalClosed = async () => {
+      if (mode !== 'url' || screenStateUnknown) return;
+      const st = await remoteJson(['state']);
+      screenStateUnknown = !(st.ok && st.data?.activeModal === null);
     };
 
     const sendType = async (text) => {
@@ -2206,7 +2249,7 @@ export async function runSmokeSuite(opts) {
       const safeFile = sanitizeFrameFileName(fullLabel);
       const framePath = path.join(framesDir, safeFile);
       const redactedFrame = redactSmokeText(screenData.text, getRedactOpts());
-      writeFilePrivate(framePath, `${redactedFrame}\n`, framesDir);
+      writeOutput(framePath, `${redactedFrame}\n`, framesDir);
       frames.push({ label: fullLabel, cols, rows, file: `frames/${safeFile}` });
       const bugAnomalies = analysis.anomalies.filter((a) => a.severity === 'bug');
       recordCheck(
@@ -2285,8 +2328,9 @@ export async function runSmokeSuite(opts) {
           false,
           `keyOk=${keyRes.ok} activeModal=${observedModal === undefined ? 'missing' : observedModal || 'none'} expected=${expectedModal}`
         );
-        if (dismiss && observedModal) {
-          await sendKey('Escape');
+        if (dismiss) {
+          if (observedModal) await sendKey('Escape');
+          await confirmModalClosed();
         }
         return { opened: false, ok: false, cap: null };
       }
@@ -2304,6 +2348,7 @@ export async function runSmokeSuite(opts) {
       }
       if (dismiss) {
         await sendKey('Escape');
+        await confirmModalClosed();
       }
       return { opened: true, ok: cap.bugCount === 0 && extraOk, cap };
     };
@@ -2372,9 +2417,6 @@ export async function runSmokeSuite(opts) {
         primaryVpIdx = i;
       }
     }
-
-    // Set when a modal may be stuck open: later screens would be wrong, so they are not taken.
-    let screenStateUnknown = false;
 
     // 5. Viewport & Read-Only TUI Feature Journey (skip if target never became idle)
     if (idleOk) {
@@ -2678,6 +2720,7 @@ export async function runSmokeSuite(opts) {
               previewCap.data.activeModal === 'theme';
             await sendKey('Escape');
           }
+          await confirmModalClosed();
 
           const stateAfterTheme = await remoteJson(['state']);
           const diagAfterTheme = await remoteJson(['diagnostics']);
@@ -2954,13 +2997,13 @@ export async function runSmokeSuite(opts) {
           const ansi = redactSmokeText(shot.data.text, getRedactOpts());
           const dims = { cols: shot.data.cols, rows: shot.data.rows };
           const base = sanitizeFrameFileName(label).replace(/\.txt$/, '');
-          writeFilePrivate(path.join(framesDir, `${base}.ansi`), `${ansi}\n`, framesDir);
-          writeFilePrivate(path.join(framesDir, `${base}.svg`), renderAnsiToSvg(ansi, dims), framesDir);
+          writeOutput(path.join(framesDir, `${base}.ansi`), `${ansi}\n`, framesDir);
+          writeOutput(path.join(framesDir, `${base}.svg`), renderAnsiToSvg(ansi, dims), framesDir);
           gallery.push({ label, html: ansiToHtml(ansi) });
         }
       }
       const sections = gallery.map((g) => `<h2>${ansiToHtml(g.label)}</h2>\n<pre>${g.html}</pre>`).join('\n');
-      writeFilePrivate(
+      writeOutput(
         path.join(outDir, 'index.html'),
         `<!doctype html>\n<meta charset="utf-8">\n<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">\n<title>hm visual report</title>\n<style>body{background:#0a0c10;color:#dee2ea;font-family:system-ui}pre{background:#11141c;padding:12px;overflow:auto;line-height:1.2;font-family:"JetBrainsMono Nerd Font","CascadiaMono Nerd Font","MesloLGS NF",ui-monospace,monospace}</style>\n<h1>hm remote visual report</h1>\n${sections}\n`,
         outDir
@@ -2970,8 +3013,8 @@ export async function runSmokeSuite(opts) {
 
     // Never leave an earlier run's gallery beside this run's bundle.
     if (opts.visualReport && (!idleOk || screenStateUnknown)) {
-      const why = idleOk ? 'Help was not confirmed closed' : 'could not confirm idle state';
-      writeFilePrivate(
+      const why = idleOk ? 'a modal was not confirmed closed' : 'could not confirm idle state';
+      writeOutput(
         path.join(outDir, 'index.html'),
         `<!doctype html>\n<meta charset="utf-8">\n<title>hm visual report</title>\n<p>Gallery unavailable: ${why}.</p>\n`,
         outDir
@@ -3369,9 +3412,13 @@ export async function runSmokeSuite(opts) {
   } finally {
     // Clean teardown (always runs without abort signal so cleanup completes cleanly):
     // - --url mode: NEVER send quit! Restore tab 1 with modals dismissed (Escape, Escape, 1), but only when
-    //   the suite itself sent keys; a target it never drove (info failed, never idle, unsafe state) stays untouched.
+    //   the suite itself sent keys; a target it never drove (info failed, never idle, unsafe state) stays untouched,
+    //   and so does one with a modal that could not be confirmed closed.
     // - self-spawned modes: send quit, wait on owned child handle, force-kill owned child only if still running, clean up sandbox.
-    if (mode === 'url' && remoteTarget && droveTarget) {
+    if (mode === 'url' && remoteTarget && droveTarget && screenStateUnknown) {
+      // Escape or `1` would reach whatever is still open on the shared session.
+      recordCheck(checks, 'url-teardown-restore', false, 'skipped: modal not confirmed closed; no restore keys sent');
+    } else if (mode === 'url' && remoteTarget && droveTarget) {
       // Every restore key is attempted even when an earlier one fails; the result is then checked against
       // the target's final state so a session left on another tab or modal fails the suite.
       const failedKeys = [];
@@ -3505,7 +3552,7 @@ export async function runSmokeSuite(opts) {
 
   const redactedBundle = redactJsonValue(rawBundle, getRedactOpts());
   const bundlePath = path.join(outDir, 'capture-bundle.json');
-  writeFilePrivate(bundlePath, JSON.stringify(redactedBundle, null, 2) + '\n', outDir);
+  writeOutput(bundlePath, JSON.stringify(redactedBundle, null, 2) + '\n', outDir);
 
   const bugFilingFailed = Boolean(bugFiling && bugFiling.ok === false);
   const exitCode = failed === 0 && bugCount === 0 && !bugFilingFailed ? 0 : 1;
