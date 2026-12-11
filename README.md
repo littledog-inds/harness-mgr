@@ -71,7 +71,7 @@ hm --version
 ### Homebrew (macOS and Linux)
 
 ```bash
-brew install ookla-ariel-ride/tap/harness-mgr
+brew install littledog-inds/tap/harness-mgr
 hm --version
 ```
 

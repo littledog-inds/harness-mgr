@@ -1446,7 +1446,7 @@ test('Integration 5: Full TUI Frame & Modal State-Machine across viewports, mode
             subtitle: 'v2.4.0',
             lines: ['Added integration test coverage.', 'Verified NO_COLOR and ASCII rendering.'],
             scrollOffset: 0,
-            url: 'https://github.com/ookla-ariel-ride/harness-manager/releases',
+            url: 'https://github.com/littledog-inds/harness-mgr/releases',
           },
         },
       },
