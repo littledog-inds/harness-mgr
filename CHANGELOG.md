@@ -7,12 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-10
+This release transfers `harness-mgr` to the `littledog-inds` GitHub organization, adds an `--offline` kill-switch and `PRIVACY.md`, locks down remote control behind a hard disable switch and default mutation gate, introduces automatic change-detected and pre-mutation backups, redesigns What's New into three tabs, checks for shadowed `hm` installs on startup, moves self-updating to bare `hm update`, and tightens CLI flag conventions and multi-OS visual QA.
+
+> [!IMPORTANT]
+> **Repository move and deprecations:**
+> - **Repository URL:** `harness-mgr` moved from `ookla-ariel-ride/harness-mgr` to `littledog-inds/harness-mgr` (#427). Existing git remotes and release redirects keep working, and cached registry metadata migrates on first run.
+> - **`hm self-update` deprecated:** Bare `hm update` now updates `hm` itself (`hm update <id>` and `hm update --all` still update harnesses). `hm self-update` remains a deprecated alias through `v2.x` and will be removed in `v3.0.0` (#517).
+> - **Node.js < 24 deprecated:** Running on Node 20 or 22 prints a one-line `stderr` deprecation notice (hide with `HM_NO_DEPRECATION=1`); `v3.0.0` will require Node 24 LTS (#502).
+> - **Remote control mutation gate:** Writable remote control sessions now permit navigation and inspection by default while blocking host-mutating TUI actions unless started with `--remote-allow-mutations` (#496).
+
+### Highlights
+- **Offline mode and privacy transparency:** Block all outbound sockets with `--offline`, `HM_OFFLINE=1`, or `hm config offline on`, trace outbound URLs on `stderr` with `--trace-net`, opt out of `GITHUB_TOKEN` reuse, and inspect or wipe all local state via `PRIVACY.md` and `hm config purge` (#490).
+- **Hardened remote control with kill-switch and mutation gate:** Disable remote control globally with `hm config remote-control off` or `HM_NO_REMOTE=1`, enforce TLS and rate limits on LAN binds, strip C1/OSC escapes from remote CLI output, and block host-mutating TUI actions from remote input unless `--remote-allow-mutations` is set (#495, #496).
+- **Automatic and pre-mutation backups:** Periodic change-detected snapshots with tiered retention and pre-mutation backup guards before `update`, `repair`, `clean`, `dedupe`, and skill removal keep restore manual-only (#259).
+- **Three-tab What's New and startup `PATH`-shadow checks:** Browse `Overview`, `This Release`, and `Full Changelog` tabs with a GitHub link inside What's New, and catch duplicate `hm` binaries on `PATH` at startup or after `hm update` with confirm-gated fixes (`hm doctor --fix-path`) (#513, #519).
+- **Bare `hm update` and skill revision provenance:** Update `hm` itself with `hm update`, inspect lockfile commits and update sources for installed skills (including WSL), and rely on unified CLI flags (`--ci`, `-o`/`--output`, `-d`, `-f`, `--plain` on `usage`) synced across all four shell completions (#517, #514, #522, #523).
+- **Multi-OS visual QA and security release gates:** Added ugly-world sandbox scenarios (`--scenario`), seeded TUI chaos fuzzing, multi-OS fleet contact sheets, animated SVG replays and soak profiling, a 297-frame theme/icon UX gallery, live stdio MCP E2E checks, and a GitHub Security alerts release gate (#443, #444, #445, #446, #448, #477, #492, #563).
+
 ### Added
-- `hm remote animate <tape> --out <file.svg>` exports an animated SVG replay, and `hm remote soak` profiles first-frame time, keystroke and resize latency, and memory growth with configurable CI limits (#446).
+- `--offline` / `HM_OFFLINE=1` / `hm config offline on|off`, `--trace-net` / `HM_DEBUG_NET=1`, `hm config github-token on|off`, `PRIVACY.md`, and expanded local-data wipe controls (#490).
+- Hard remote-control disable switch (`hm config remote-control off`, Preferences toggle, and unoverridable `HM_NO_REMOTE=1`) plus TLS-required LAN binds, TTL expiry, and connection/rate limits (#495).
+- Remote input source tagging (`source: "remote"`) that blocks host-mutating TUI actions with `MUTATION_FORBIDDEN` unless `--remote-allow-mutations` is passed, with `activity.jsonl` audit entries (#496).
+- Automatic change-detected periodic backups (`hm config auto-backup`) with tiered retention and pre-mutation backup guards for `update`, `repair`, `clean`, `dedupe`, and skill removal (#259).
+- Three-tab What's New dialog (`Overview`, `This Release`, `Full Changelog` with `[`/`]` version jumps and `O` GitHub changelog link) with no 24-item truncation cap (#513).
+- Startup self-`PATH` shadow check (non-blocking TUI modal, interactive CLI `stderr` warning, post-`hm update` prompt) and `hm doctor --fix-path [--dry-run] [--yes]` (#519).
+- Skill lockfile revision hashes and update provenance in `hm skills` and the TUI Ecosystem inspector (#514).
+- `hm remote spawn --sandbox --scenario <name>` ugly-world presets (`bundled-utils`, `shadowed-path`, `offline`, `slow-net`, `http-429`, `corrupt-cache`, `dense-200`) (#443).
+- Seeded TUI chaos fuzzer (`npm run test:fuzz:remote`), multi-OS fleet contact sheet (`npm run qa:fleet`), animated SVG replay (`hm remote animate`) and latency/memory soak profiler (`hm remote soak`), and 297-frame theme/icon UX gallery (`npm run ux:gallery`) (#444, #445, #446, #448).
+- Permanent multi-dimension QA hardening suite (`test/qa-hardening-v212.test.js`) and extended live remote modal captures (What's New 3 tabs, Detail popup, Processes, Backups) (#563).
+- Global `--ci`, `-o`/`--output` (including `-` for text stdout), `-d`/`--debug`, scoped `-f`/`--force`, `--plain` on `hm usage` / `hm sessions --usage`, `--new-session` / `--session-file`, `hm remote ping`, and `--json` / `--dry-run` parity on `dedupe`, `clean`, and `install` (#523).
 
 ### Changed
-- `hm_discover` is faster, omits empty item fields and redundant installers, and MCP tool text is compact JSON (#477).
-- A live stdio MCP E2E suite (`npm run test:e2e:mcp`) now gates `main` pushes and releases (#477).
+- Bare `hm update` now updates `hm` itself; `hm self-update` prints a deprecation warning on `stderr` in human mode and remains available until `v3.0.0` (#517).
+- Migrated repository URLs, provenance checks, workflows, packaging templates, and test fixtures from `ookla-ariel-ride/harness-mgr` to `littledog-inds/harness-mgr` while preserving legacy redirect and cache-migration compatibility (#427, #563).
+- Unified value-taking flag metadata in `VALUE_FLAGS` so the parser, help text, and `bash`/`zsh`/`fish`/`pwsh` shell completions (including `--action remote` and Zsh `--token-file`) stay in sync (#523, #563).
+- Node.js < 24 prints a one-line `stderr` deprecation notice ahead of the `v3.0.0` Node 24 LTS floor (suppress with `HM_NO_DEPRECATION=1`) (#502).
+- `hm_discover` runs faster, omits empty item fields and redundant installers, emits compact MCP JSON text, and is gated by a live stdio MCP E2E suite (`npm run test:e2e:mcp`) (#477).
+- Widened the Preferences category rail on wide terminals and prevented Ecosystem Inspector CTA and path truncation (#508).
+- Documented explicitly across `README.md`, `PRIVACY.md`, and docs that automatic GitHub issue submission (`--open`/`--gh`) requires a GitHub account with no anonymous relay (#490).
+
+### Fixed
+- Eliminated `--ascii` Unicode leaks (`spinner`, `·`, `→`, `—`) across every tab and modal and enforced a zero-leak check across all screens in `scripts/smoke-remote.mjs` (#510, #563).
+- Fixed modal footer row-count drop (`rows - 1`), `60x18` narrow double-border slivers, floating toast border collisions, duplicate Bug Report Environment GUID lines, and `NO_COLOR` 1-cell halo geometry false positives (#506, #507, #563).
+- Fixed About modal WSL status reporting, `HM_CACHE_DIR` path display, and `60x18` header `REMOTE` chip truncation (#511).
+- Stopped caching failed changelog fetches, added a raw `CHANGELOG.md` fallback, and filtered npm prerelease/platform tags when resolving release notes (#524).
+- Rejected `-v`/`--version` on subcommands (`ROOT_ONLY_OPTION`), guarded bare `hm repair` against unintended mutation, ensured `-h`/`--help` always wins over bad flags, rejected conflicting selectors (`--url` + `--pid`), and returned exit `2` (`ok: false`) on ambiguous `hm dedupe --yes --json` (#522, #523, #563).
+
+### Security
+- Fixed 5 open CodeQL alerts and added a GitHub Code Scanning, Dependabot, and Secret Scanning release gate to `npm run release:check -- --check-alerts` (#492).
+- Stripped C1/8-bit OSC/CSI control sequences in `hm remote screen` (`--ansi`, `--json`, `--geometry`) and escaped DEL/C1 controls in `hm remote record -o -` stdout output (#495, #563).
+- Enforced `HM_NO_REMOTE=1` kill-switch, loopback proxy bypass, non-private LAN source rejection, session-file directory/ownership checks, and remote-input mutation gating (#495, #496).
+
+### Internal
+- Enabled GitHub Merge Queue (`merge_group` triggers in `ci.yml` and `dependency-review.yml`) on `littledog-inds/harness-mgr` (#427).
+- Extracted `src/text.js`, `src/bug-report.js`, and `src/fs-safe.js` lockfile helpers and pruned dead exports (#483).
+- Uploaded Cobertura XML coverage to GitHub Code Quality, added a weekly security-alerts monitor, added Node 26 LTS testing on `main`, upgraded artifact actions to v7/v8, replaced EOL distro images in `distro-pkg-matrix.yml`, and auto-synced PR milestones from linked `Closes #N` issues (#493, #502, #503, #515).
+- Staged adversarial pre-commit review across 3 rounds (`low`/`medium`/`high`) with advisory pass for P2/P3-only notes (#527).
 
 ## [2.11.0] - 2026-12-10
 This release completes the `hm mcp-server` toolset with opt-in `--allow-write`, speeds up TUI startup with first-frame inventory caching and tiered refreshes, adds `hm workspace up`, `hm dotfiles`, `hm usage`, `hm log`, Discover sub-categories, an About modal, and focused bug-report diagnostics, and fixes Windows ChatGPT Desktop detection, archived Discover entries, and duplicate instruction checks.
@@ -434,7 +485,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...HEAD
+[2.12.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.9.1...v2.10.0
 [2.9.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.9.0...v2.9.1

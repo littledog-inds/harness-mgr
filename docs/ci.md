@@ -87,15 +87,12 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 
 ## Branch protection
 
-The `Protect main` ruleset requires a pull request, blocks force pushes and deletion, and requires the branch to be up to date with these checks passing:
+The `Protect main` ruleset requires a pull request, routes merges through GitHub Merge Queue (`HEADGREEN`, squash merge, up to 5 entries per batch), blocks force pushes and deletion, and enforces native `code_scanning` (CodeQL) and `code_quality` rules alongside these required status checks:
 
 | Required check | Source |
 | --- | --- |
-| `CI Gate` | `ci.yml` |
-| `Analyze (javascript-typescript)` | CodeQL default setup |
-| `Analyze (actions)` | CodeQL default setup |
-| `CodeQL` | CodeQL default setup |
-| `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` |
+| `CI Gate` | `ci.yml` (`pull_request` and `merge_group`) |
+| `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` (`pull_request` and `merge_group`) |
 
 Matrix jobs are not required individually. Their check names change whenever the matrix changes, and some do not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node-lts`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node-lts`, and `full-e2e` on a pull request or merge group. Add any new `ci.yml` job to the gate's `needs` list and result checks, except the publishing jobs `coverage-report` and `coverage-upload`.
 

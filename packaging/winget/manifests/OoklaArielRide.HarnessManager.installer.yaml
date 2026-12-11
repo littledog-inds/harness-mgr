@@ -4,7 +4,7 @@
 # manifests from the published release's SHA256SUMS.txt.
 
 PackageIdentifier: OoklaArielRide.HarnessManager
-PackageVersion: 2.11.0
+PackageVersion: 2.12.0
 InstallerLocale: en-US
 Platform:
   - Windows.Desktop
@@ -24,11 +24,11 @@ Commands:
 ReleaseDate: 2026-12-10
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.11.0/harness-mgr-v2.11.0-win-x64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.12.0/harness-mgr-v2.12.0-win-x64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
   - Architecture: arm64
     MinimumOSVersion: 10.0.22621.0
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.11.0/harness-mgr-v2.11.0-win-arm64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.12.0/harness-mgr-v2.12.0-win-arm64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
 ManifestType: installer
 ManifestVersion: 1.6.0

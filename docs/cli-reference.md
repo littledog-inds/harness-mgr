@@ -38,13 +38,14 @@ Usage errors (exit `2`):
 |---|---|
 | `UNKNOWN_COMMAND` | The subcommand does not exist (the message suggests the closest match) |
 | `UNKNOWN_OPTION` | The flag does not exist or the subcommand does not accept it |
-| `UNEXPECTED_ARG` | A positional argument was passed to a command that takes none (`status`, `check`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `update self`, `bug-report`, `version`), or more than one positional argument to a single-argument command (`completion`, `help`, `registry`, `changelog`) |
+| `UNEXPECTED_ARG` | A positional argument was passed to a command that takes none (`status`, `check`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `update self`, `bug-report`, `version`), or more than one positional argument to a single-argument command (`completion`, `help`, `registry`, `changelog`, `repair`, `wsl`, `update <id>`) |
 | `UNKNOWN_ARG` | `hm remote` got a subcommand it does not know |
 | `MISSING_ARG` | A required argument or subcommand is missing |
 | `INVALID_ARG` / `INVALID_ARGUMENT` | An argument has a value the command does not accept |
 | `INVALID_OPTION` | A flag has an invalid value, such as `--limit nope` |
 | `CONFLICTING_OPTIONS` | Two flags cannot be combined |
 | `ROOT_UPDATE_WITH_COMMAND` | Root `--update` or `-U` was combined with a subcommand |
+| `ROOT_ONLY_OPTION` | `-v`, `-V`, or `--version` was combined with a subcommand |
 | `CONFIRMATION_REQUIRED` | The action needs an interactive confirmation that `--no-input` or a non-TTY stream rules out |
 | `INTERACTION_DISABLED` | The command needs an interactive terminal and input is disabled |
 
@@ -68,7 +69,6 @@ Runtime errors (exit `1`):
 | `GH_UNAVAILABLE` / `GH_INSTALL_FAILED` / `GH_SUBMIT_FAILED` | `hm bug-report --gh` could not use the GitHub CLI |
 | `DISTRO_NOT_FOUND` | `hm wsl --stop <distro>` named a distro that does not exist |
 | `PAGER_FAILED` | The configured pager failed |
-| `ROOT_ONLY_OPTION` | `-v`, `-V`, or `--version` was combined with a subcommand |
 
 Less common codes appear only in the commands that raise them; the `Code:` line always shows the exact value.
 
