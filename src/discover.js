@@ -4,6 +4,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 import { isWslInteropDir } from './inventory-cache.js';
+import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import {
   REGISTRY_SUB_CATEGORIES,
@@ -395,8 +396,10 @@ function buildWorksWithFields(primary, fallback, installedHarnesses) {
 }
 
 function isCommandInstalled(cmdName) {
-  // A sandbox session (#443) takes "installed" from its fixtures only.
-  if (process.env.HM_SANDBOX_ROOT) return false;
+  // A sandbox session (#443) takes "installed" from its fixtures only, unless confined real
+  // probes (#627) are on: then only paths that resolve inside the root count.
+  const sandbox = getSandboxProbeGuard();
+  if (process.env.HM_SANDBOX_ROOT && !sandbox) return false;
   const pathEnv = process.env.PATH || process.env.Path || '';
   const sep = IS_WIN ? ';' : ':';
   const extraDirs = IS_WIN
@@ -422,12 +425,13 @@ function isCommandInstalled(cmdName) {
       .map((d) => d.trim().replace(/^"|"$/g, ''))
       .filter((d) => d && !isWslInteropDir(d, { isWsl: IS_WSL })),
     ...extraDirs,
-  ];
+  ].filter((d) => !sandbox || sandbox.contains(d));
   const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
       try {
         const p = path.join(dir, cmdName + ext);
+        if (sandbox && !sandbox.contains(p)) continue;
         if (!fs.existsSync(p) || !fs.statSync(p).isFile()) continue;
         if (!IS_WIN) fs.accessSync(p, fs.constants.X_OK);
         return true;
@@ -438,7 +442,8 @@ function isCommandInstalled(cmdName) {
 }
 
 function isGlobalNpmPkgInstalled(pkgName) {
-  if (!pkgName || process.env.HM_SANDBOX_ROOT) return false;
+  const sandbox = getSandboxProbeGuard();
+  if (!pkgName || (process.env.HM_SANDBOX_ROOT && !sandbox)) return false;
   const bases = IS_WIN
     ? [path.join(APPDATA, 'npm', 'node_modules')]
     : [
@@ -456,7 +461,10 @@ function isGlobalNpmPkgInstalled(pkgName) {
   }
   for (const base of bases) {
     try {
-      if (fs.existsSync(path.join(base, ...pkgName.split('/'), 'package.json'))) return true;
+      const manifest = path.join(base, ...pkgName.split('/'), 'package.json');
+      // Confined probes (#627) ignore global prefixes outside the sandbox root.
+      if (sandbox && !(sandbox.contains(base) && sandbox.contains(manifest))) continue;
+      if (fs.existsSync(manifest)) return true;
     } catch {}
   }
   return false;
@@ -576,13 +584,17 @@ export function findExecutableInDirs(cmdName, dirs, opts = {}) {
   const hasWinExt =
     lower.endsWith('.exe') || lower.endsWith('.com') || lower.endsWith('.cmd') || lower.endsWith('.bat');
   const exts = isWin ? (hasWinExt ? [''] : ['.exe', '.com', '.cmd', '.bat']) : [''];
+  // Confined real probes (#627) skip anything whose real location is outside the sandbox root.
+  const guard = opts.sandboxGuard || null;
 
   for (const rawDir of dirs) {
     const dir = typeof rawDir === 'string' ? rawDir.trim().replace(/^"|"$/g, '') : '';
     if (!dir) continue;
     if (isWin && !path.win32.isAbsolute(dir)) continue;
+    if (guard && !guard.contains(dir)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, name + ext);
+      if (guard && !guard.contains(candidate)) continue;
       try {
         if (!fsOps.existsSync(candidate) || !fsOps.statSync(candidate).isFile()) continue;
         if (!isWin) fsOps.accessSync(candidate, fs.constants.X_OK);
@@ -600,15 +612,22 @@ export function findExecutableInDirs(cmdName, dirs, opts = {}) {
 export function isCommandOnExecPath(cmdName, env = process.env, opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const dirs = parsePathDirs(getPathEnvValue(env, isWin), isWin);
-  return Boolean(findExecutableInDirs(cmdName, dirs, { ...opts, isWin }));
+  return Boolean(findExecutableInDirs(cmdName, dirs, { ...opts, isWin, sandboxGuard: getSandboxProbeGuard(env) }));
 }
 
 export function getStandardPrerequisiteBinDirs(opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
   const home = opts.homeDir || HOME;
-  // A sandbox session (#443) sees no system-wide tool directories.
-  if (env.HM_SANDBOX_ROOT) return [];
+  // A sandbox session (#443) sees no system-wide tool directories; with confined real probes
+  // (#627) it sees the ones that resolve inside its root.
+  if (env.HM_SANDBOX_ROOT) {
+    const sandbox = getSandboxProbeGuard(env);
+    if (!sandbox) return [];
+    return getStandardPrerequisiteBinDirs({ ...opts, env: { ...env, HM_SANDBOX_ROOT: '' } }).filter((d) =>
+      sandbox.contains(d)
+    );
+  }
   if (isWin) {
     const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const appData = env.APPDATA || path.join(home, 'AppData', 'Roaming');
@@ -719,8 +738,9 @@ export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
   }
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
   const env = opts.env || process.env;
+  const sandboxGuard = getSandboxProbeGuard(env);
   const pathDirs = parsePathDirs(getPathEnvValue(env, isWin), isWin);
-  const fromPath = findExecutableInDirs(tool, pathDirs, { ...opts, isWin });
+  const fromPath = findExecutableInDirs(tool, pathDirs, { ...opts, isWin, sandboxGuard });
   if (fromPath) return fromPath;
 
   const extraDirs = Array.isArray(opts.searchDirs)
@@ -729,7 +749,7 @@ export function resolvePrerequisiteExecutable(cmdName, opts = {}) {
         ...getStandardPrerequisiteBinDirs({ ...opts, isWin, env }),
         ...(Array.isArray(opts.extraDirs) ? opts.extraDirs : []),
       ];
-  const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin });
+  const fromExtra = findExecutableInDirs(tool, extraDirs, { ...opts, isWin, sandboxGuard });
   if (fromExtra) return fromExtra;
 
   // The registry holds the real user's PATH, which a sandbox session (#443) must not see.

@@ -14,6 +14,7 @@ import {
   resolveWindowsPowerShellExe,
 } from '../updater.js';
 import { hasCacheWipeOccurred, isPathInsideDir, readCacheWipeMarker, withCacheWipeLock } from '../fs-safe.js';
+import { getSandboxProbeGuard } from '../sandbox-probes.js';
 import {
   getBinaryVersionSignature,
   getCachedBinaryVersion,
@@ -561,9 +562,11 @@ function resolveLspProbeDeadlineMs(opts = {}) {
  */
 export function scanLsps(opts = {}) {
   // Language servers are searched in system directories too, so a sandbox session (#443) searches
-  // only directories inside its root and executes nothing (#589).
+  // only directories inside its root and executes nothing (#589). Confined real probes (#627) also
+  // drop any path whose real location (through links) leaves the root.
   const sandboxRoot = String((opts.env || process.env).HM_SANDBOX_ROOT || '').trim();
-  const inScope = (p) => !sandboxRoot || isPathInsideDir(p, sandboxRoot);
+  const sandboxGuard = sandboxRoot ? getSandboxProbeGuard(opts.env || process.env) : null;
+  const inScope = (p) => !sandboxRoot || (sandboxGuard ? sandboxGuard.contains(p) : isPathInsideDir(p, sandboxRoot));
   const home = opts.homeDir || HOME;
   const registry = opts.registry || getActiveRegistry();
   const pathDirs = parsePathEnvDirs(opts.pathEnv).filter(inScope);
@@ -598,7 +601,7 @@ export function scanLsps(opts = {}) {
     if (!isSafeBareLspCmdName(spec?.checkCmd)) continue;
     const checkCmd = spec.checkCmd.trim();
     const hit = findExecutableInDirs(checkCmd, allDirs, winExts);
-    if (!hit) continue;
+    if (!hit || (sandboxGuard && !sandboxGuard.contains(hit.path))) continue;
     const inPath = pathDirSet.has(normalizeFsPath(hit.dir));
     const specNpmPkg = typeof spec.npmPkg === 'string' && spec.npmPkg.trim() ? spec.npmPkg.trim() : null;
     const specVersionArgs = validateVersionArgs(spec.versionArgs);

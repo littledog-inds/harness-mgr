@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir, isPidAlive } from './fs-safe.js';
+import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { asciiVerbatim, stripAnsi } from './text.js';
 import { redactSecretsText } from './redaction.js';
@@ -7835,6 +7836,29 @@ const HOST_REACHING_FIX_KINDS = new Set([
   'hm-shadowed', 'npm-allow-scripts',
 ]);
 
+// With confined real probes (#627) these may run: on POSIX a PATH fix only appends to the shell
+// profile in HOME, so it stays inside the sandbox when every path it touches does.
+const SANDBOX_CONFINED_FIX_KINDS = new Set(['path', 'not-in-path', 'lsp-off-path']);
+
+/**
+ * Why a host-reaching fix may not run in this sandbox session, or `null` when it may.
+ * @param {any} plan
+ * @param {any} opts
+ * @returns {Promise<string | null>}
+ */
+async function sandboxFixRefusal(plan, opts) {
+  const disabled = 'Disabled in a sandbox session.';
+  const guard = getSandboxProbeGuard();
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  if (!guard || !SANDBOX_CONFINED_FIX_KINDS.has(plan.kind) || platform === 'win32') return disabled;
+  const { resolveUserPathProfile } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const { getBackupStoreDir } = await loadLazyMod('backup', BACKUP_MOD_URL);
+  const profile = resolveUserPathProfile({ isWin: false });
+  const touched = [plan.addPathDir, os.homedir(), profile?.profilePath, getBackupStoreDir()];
+  if (profile?.legacyFishPath) touched.push(profile.legacyFishPath);
+  return touched.every((p) => guard.contains(p)) ? null : `${disabled} A path it touches is outside the sandbox root.`;
+}
+
 /**
  * Shared pre-change snapshots for a fix-all run: every repair shares one snapshot, every
  * duplicate removal another, and every PATH edit a third, so a bulk run spends one retention
@@ -7873,7 +7897,8 @@ export async function applyDoctorFix(plan, opts = {}) {
   }
   // A sandbox session (#443) has a temporary home, but these reach the real machine.
   if (process.env.HM_SANDBOX_ROOT && HOST_REACHING_FIX_KINDS.has(plan.kind)) {
-    return { ...plan, ok: false, status: 'failed', error: 'Disabled in a sandbox session.' };
+    const refusal = await sandboxFixRefusal(plan, opts);
+    if (refusal) return { ...plan, ok: false, status: 'failed', error: refusal };
   }
   switch (plan.kind) {
     case 'auth-perms':
