@@ -1,6 +1,13 @@
 # Programmatic ESM API & `--json` Schema Contracts
 
+[README](../README.md) › API and JSON contracts
+
 `harness-mgr` exposes a zero-dependency Node.js `>= 20` ESM API and versioned `--json` CLI contracts for scripts, IDE extensions, and CI tooling.
+
+**Audience:** Node.js developers, IDE extension authors, and CI scripts that consume `hm` data.
+
+> [!NOTE]
+> The [API reference](#api-reference) section is generated from JSDoc by `npm run api:generate`. Edit the JSDoc in `src/`, not that section; CI runs `npm run api:check`.
 
 Importing `harness-mgr` or `harness-mgr/contracts` performs no CLI argument parsing, TUI initialization, configuration migration, stdout/stderr writes, or `process.exit()` calls.
 

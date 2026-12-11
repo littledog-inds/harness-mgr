@@ -1,5 +1,11 @@
 # Configuration
 
+[README](../README.md) › Configuration
+
+Where `hm` keeps its files, every `config.json` key and environment variable, custom themes, the `hm.json` project manifest, and how local backups work.
+
+**Audience:** Users who want to change defaults, pin versions, add themes, or understand backups.
+
 ## State and cache locations
 
 `hm` stores settings and caches per user (migrating legacy `harness-manager` directories automatically on first run):

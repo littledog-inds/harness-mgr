@@ -1,6 +1,10 @@
 # MCP server
 
+[README](../README.md) › MCP server
+
 `hm mcp-server` lets an MCP client (any client that can start a command) read what `hm` knows about your machine: installed harnesses, Doctor findings, MCP servers, skills, LSPs, hooks, running processes, backups, and WSL distros.
+
+**Audience:** Anyone connecting an MCP client (Claude Code, Codex, Cursor, and others) to `hm`.
 
 It speaks JSON-RPC 2.0 over stdio ([protocol details](#protocol-errors-and-limits)), has no runtime dependencies, and opens no network port. Every tool is read-only unless you start the server with `--allow-write`.
 

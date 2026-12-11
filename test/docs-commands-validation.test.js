@@ -35,6 +35,7 @@ const REQUIRED_DOCS = [
   'ROADMAP.md',
   'docs/cli-reference.md',
   'docs/configuration.md',
+  'docs/install.md',
   'packaging/winget/README.md',
   'man/hm.1',
 ];
