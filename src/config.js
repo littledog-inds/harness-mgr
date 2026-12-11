@@ -492,13 +492,17 @@ function normalizeLastSeenVersion(val) {
 function normalizeUi(rawUi) {
   const src = rawUi && typeof rawUi === 'object' && !Array.isArray(rawUi) ? rawUi : {};
   const rawTabs = src.tabs && typeof src.tabs === 'object' && !Array.isArray(src.tabs) ? src.tabs : {};
+  // Unknown keys (written by a newer or older release) pass through so upgrades and rollbacks keep them.
+  const { tabs: _tabs, ...extraUi } = copySafeRecord(src);
   return {
+    ...extraUi,
     showRamChip: normalizeTriBool(src.showRamChip),
     showDoctorChip: normalizeTriBool(src.showDoctorChip),
     showWslChip: normalizeTriBool(src.showWslChip),
     showThemeHint: normalizeTriBool(src.showThemeHint),
     inspectorMode: normalizeInspectorMode(src.inspectorMode),
     tabs: {
+      ...copySafeRecord(rawTabs),
       discover: normalizeTriBool(rawTabs.discover),
       doctor: normalizeTriBool(rawTabs.doctor),
       ecosystem: normalizeTriBool(rawTabs.ecosystem),
