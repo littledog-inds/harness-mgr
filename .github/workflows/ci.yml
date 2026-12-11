@@ -249,7 +249,7 @@ jobs:
             Write-Host '::warning::winget CLI not available on runner; skipping winget validate.'
             exit 0
           }
-          $installerYaml = Get-Content -LiteralPath .\packaging\winget\manifests\OoklaArielRide.HarnessManager.installer.yaml -Raw
+          $installerYaml = Get-Content -LiteralPath .\packaging\winget\manifests\LittleDogInds.HarnessManager.installer.yaml -Raw
           if ($installerYaml -notmatch '(?m)^\s*InstallerSha256:\s*<SHA256_PLACEHOLDER>') {
             & $wingetCmd.Source validate --manifest .\packaging\winget\manifests
             if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
@@ -259,7 +259,7 @@ jobs:
           New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
           try {
             Copy-Item -LiteralPath (Get-ChildItem -Path .\packaging\winget\manifests -Filter '*.yaml' | Select-Object -ExpandProperty FullName) -Destination $tmpDir
-            $copiedInstaller = Join-Path $tmpDir 'OoklaArielRide.HarnessManager.installer.yaml'
+            $copiedInstaller = Join-Path $tmpDir 'LittleDogInds.HarnessManager.installer.yaml'
             $content = Get-Content -LiteralPath $copiedInstaller -Raw
             $regex = [regex]'(?m)^(\s*InstallerSha256:\s*)<SHA256_PLACEHOLDER>'
             $content = $regex.Replace($content, ('$1' + ('A' * 64)), 1)

@@ -1037,7 +1037,7 @@ jobs:
 
             & $wingetCreate.Source submit `
               --token $env:WINGET_GITHUB_TOKEN `
-              --prtitle "New version: OoklaArielRide.HarnessManager version $($env:PKG_VERSION)" `
+              --prtitle "New version: LittleDogInds.HarnessManager version $($env:PKG_VERSION)" `
               $manifestDir
             if ($LASTEXITCODE -ne 0) { throw "wingetcreate submit failed with exit $LASTEXITCODE" }
             Write-Host "Submitted WinGet manifests for v$($env:PKG_VERSION) to microsoft/winget-pkgs."

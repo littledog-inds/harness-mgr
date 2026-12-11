@@ -1,13 +1,13 @@
-# WinGet packaging (`OoklaArielRide.HarnessManager`)
+# WinGet packaging (`LittleDogInds.HarnessManager`)
 
 > [!NOTE]
 > The tracked manifests are templates: they carry the current version (`2.12.0`) and `<SHA256_PLACEHOLDER>` digests, because the real SHA-256 values exist only after a release is published. Starting with `v2.10.0`, each tagged release builds both Windows portable `.zip` assets, renders manifests with the published digests via `scripts/update-winget-manifests.mjs`, and checks them with `winget validate`. `v2.9.1` and earlier shipped no Windows `.zip` assets.
 
 This directory contains WinGet 1.6 multi-file manifests and the thin native Windows launcher source for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 
-- `manifests/OoklaArielRide.HarnessManager.yaml`: version manifest
-- `manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml`: default locale metadata manifest
-- `manifests/OoklaArielRide.HarnessManager.installer.yaml`: installer manifest (`OpenJS.NodeJS.LTS >= 20.0.0`, `x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
+- `manifests/LittleDogInds.HarnessManager.yaml`: version manifest
+- `manifests/LittleDogInds.HarnessManager.locale.en-US.yaml`: default locale metadata manifest
+- `manifests/LittleDogInds.HarnessManager.installer.yaml`: installer manifest (`OpenJS.NodeJS.LTS >= 20.0.0`, `x64` Windows 10 `10.0.17763.0`, `arm64` Windows 11 22H2 `10.0.22621.0` for native ARM64 .NET Framework 4.8.1 runtime support)
 - `launcher/hm-launcher.cs`: zero-dependency native Windows PE launcher source compiled to `hm.exe` for `x64` (`0x8664`) and `arm64` (`0xaa64`), with Job Object child-lifetime binding (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
 
 ## Automated Release Pipeline
@@ -52,7 +52,7 @@ wingetcreate submit dist\winget-manifests
 2. Create the versioned manifest directory:
 
    ```text
-   manifests/o/OoklaArielRide/HarnessManager/<version>/
+   manifests/l/LittleDogInds/HarnessManager/<version>/
    ```
 
 3. Copy the three files from `dist\winget-manifests\` into that folder, run `winget validate --manifest <path>`, commit on a new branch, and open a PR against `microsoft/winget-pkgs`.

@@ -4,8 +4,7 @@
  *
  * The bare legacy on-disk name `harness-manager` (state dirs, marker owners,
  * package names) and the `@ookla-ariel-ride` user handle are legitimate and
- * must not match. The WinGet PackageIdentifier `OoklaArielRide.HarnessManager`
- * is not matched either: the current manifests and tooling still use it.
+ * must not match. The old WinGet publisher prefix must not return (#607).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,8 +19,11 @@ const SELF = 'test/repo-slug-guard.test.js';
 // Patterns and samples are assembled from parts so this file never matches itself.
 const OLD_OWNER = ['ookla', 'ariel', 'ride'].join('-');
 const LEGACY_NAME = ['harness', 'manager'].join('-');
+const OLD_WINGET_PUBLISHER = ['Ookla', 'Ariel', 'Ride'].join('');
 
 const PATTERNS = [
+  // old WinGet PackageIdentifier and manifest path
+  new RegExp(`${OLD_WINGET_PUBLISHER}[./\\\\]HarnessManager`, 'i'),
   // owner/repo slug, including the regex-source forms `owner\/repo` and `(a|owner)\/repo`
   new RegExp(`${OLD_OWNER}(?:\\|[\\w-]+)*\\)?\\\\?/(?:harness-|tap|homebrew-tap)`, 'i'),
   // owner-only URL, e.g. a publisher URL
@@ -100,7 +102,9 @@ test('slug patterns catch old references and ignore legitimate names', () => {
     `https://raw.githubusercontent.com/someone/${LEGACY_NAME}/main/catalog/registry.json`,
     `https://codeload.github.com/someone/${LEGACY_NAME}/tar.gz/v1`,
     `https://api.github.com/repos/someone/${LEGACY_NAME}/releases`,
-    `github:someone/${LEGACY_NAME}#v1.0.0`
+    `github:someone/${LEGACY_NAME}#v1.0.0`,
+    `PackageIdentifier: ${OLD_WINGET_PUBLISHER}.HarnessManager`,
+    `manifests/o/${OLD_WINGET_PUBLISHER}/HarnessManager/1.0.0/`
   ];
   const good = [
     `* @${OLD_OWNER}`,
@@ -109,7 +113,7 @@ test('slug patterns catch old references and ignore legitimate names', () => {
     'brew install littledog-inds/tap/harness-mgr',
     `~/.config/${LEGACY_NAME}/state.json`,
     `"name": "${LEGACY_NAME}"`,
-    'PackageIdentifier: OoklaArielRide.HarnessManager'
+    'PackageIdentifier: LittleDogInds.HarnessManager'
   ];
 
   for (const sample of bad) assert.ok(matches(sample), `should be flagged: ${sample}`);
