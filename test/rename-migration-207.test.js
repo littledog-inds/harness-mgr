@@ -565,11 +565,11 @@ test('#207: package.json, WinGet manifests, and installers use harness-mgr with 
   assert.equal(pkg.bugs?.url, 'https://github.com/littledog-inds/harness-mgr/issues');
 
   const wingetInstaller = fs.readFileSync(
-    path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'OoklaArielRide.HarnessManager.installer.yaml'),
+    path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'LittleDogInds.HarnessManager.installer.yaml'),
     'utf8'
   );
   const wingetLocale = fs.readFileSync(
-    path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'OoklaArielRide.HarnessManager.locale.en-US.yaml'),
+    path.join(REPO_ROOT, 'packaging', 'winget', 'manifests', 'LittleDogInds.HarnessManager.locale.en-US.yaml'),
     'utf8'
   );
   const installerUrls = [...wingetInstaller.matchAll(/^\s*InstallerUrl:\s*(\S+)/gm)].map((m) => new URL(m[1]));

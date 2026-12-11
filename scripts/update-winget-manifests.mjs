@@ -14,7 +14,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-export const PACKAGE_IDENTIFIER = 'OoklaArielRide.HarnessManager';
+export const PACKAGE_IDENTIFIER = 'LittleDogInds.HarnessManager';
 export const MANIFEST_VERSION = '1.6.0';
 export const DEFAULT_REPO_SLUG = 'littledog-inds/harness-mgr';
 export const SHA256_PLACEHOLDER = '<SHA256_PLACEHOLDER>';

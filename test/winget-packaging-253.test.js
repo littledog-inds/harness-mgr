@@ -650,6 +650,13 @@ test('#253: renderWingetManifests produces valid synchronized manifests with ARM
     repoSlug: DEFAULT_REPO_SLUG,
   });
 
+  assert.equal(PACKAGE_IDENTIFIER, 'LittleDogInds.HarnessManager');
+  assert.deepEqual(Object.keys(rendered.files).sort(), [
+    'LittleDogInds.HarnessManager.installer.yaml',
+    'LittleDogInds.HarnessManager.locale.en-US.yaml',
+    'LittleDogInds.HarnessManager.yaml',
+  ]);
+
   // Zero placeholders and LF-only endings across all 3 manifests
   for (const [filename, content] of Object.entries(rendered.files)) {
     assert.ok(!content.includes(SHA256_PLACEHOLDER), `${filename} must not contain ${SHA256_PLACEHOLDER}`);

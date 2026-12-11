@@ -25,9 +25,9 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
 export const WINGET_MANIFEST_FILES = Object.freeze([
-  'packaging/winget/manifests/OoklaArielRide.HarnessManager.yaml',
-  'packaging/winget/manifests/OoklaArielRide.HarnessManager.locale.en-US.yaml',
-  'packaging/winget/manifests/OoklaArielRide.HarnessManager.installer.yaml',
+  'packaging/winget/manifests/LittleDogInds.HarnessManager.yaml',
+  'packaging/winget/manifests/LittleDogInds.HarnessManager.locale.en-US.yaml',
+  'packaging/winget/manifests/LittleDogInds.HarnessManager.installer.yaml',
 ]);
 
 export const REQUIRED_PACK_FILES = Object.freeze([
