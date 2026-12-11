@@ -25,10 +25,10 @@ jobs:
        github.event.issue.pull_request == null &&
        (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER') &&
        (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@8ccd15c40dd56a16abf301f12a89e89efada206e # main
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # v1.0.0
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
-      helper_ref: '8ccd15c40dd56a16abf301f12a89e89efada206e'
+      helper_ref: '04139e31c3d689a395083ef5592f3eb6a9a1d1ea'
       model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issue_comment' && 'command' || 'opened' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
