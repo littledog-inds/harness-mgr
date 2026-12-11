@@ -5,7 +5,9 @@ import {
   sanitizeCliErrorText,
   CliError,
   isDryRun,
+  promptConfirm,
   promptLine,
+  withCliActivity,
   writePagedOutput,
 } from './shared.js';
 import { isPlainMode, writePlainRecords } from './plain.js';
@@ -1506,8 +1508,388 @@ export async function cmdHooks(ctx) {
   );
 }
 
+/**
+ * Resolve one skill by name or query, or throw `AMBIGUOUS_SKILL` / `NOT_FOUND` (exit 1).
+ *
+ * @param {any[]} skills
+ * @param {string} query
+ * @param {(skills: any[], query: string) => any} resolveSkillByQuery
+ */
+function resolveSkillOrThrow(skills, query, resolveSkillByQuery) {
+  const resolved = resolveSkillByQuery(skills, query);
+  if (resolved.ok) return resolved.skill;
+  if (resolved.ambiguous) {
+    const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
+    const safeCandidates = candidates.map((name) => cleanSingleLine(name)).join(', ');
+    throw new CliError(
+      `Skill query "${cleanSingleLine(query)}" is ambiguous (${candidates.length} matches): ${safeCandidates}.`,
+      {
+        exitCode: 1,
+        code: 'AMBIGUOUS_SKILL',
+        hint: 'Specify an exact skill name.',
+        details: { ambiguous: true, query, candidates, skill: null },
+      }
+    );
+  }
+  throw new CliError(`Skill "${cleanSingleLine(query)}" not found.`, {
+    exitCode: 1,
+    code: 'NOT_FOUND',
+    hint: "Run 'hm skills' to list installed skills.",
+    details: { skill: null },
+  });
+}
+
+const SKILLS_SYNC_ONLY_FLAGS = ['--all', '--strategy', '--source', '--dry-run', '-n', '--yes', '-y'];
+
+/** Statuses that leave a requested skill drifted and make `hm skills sync` exit 1. */
+const SKILL_SYNC_INCOMPLETE = new Set(['failed', 'partial', 'needs-source']);
+
+/**
+ * Validate `hm skills sync` arguments; returns the skill query (or null for `--all`).
+ *
+ * @param {any} ctx
+ * @returns {string | null}
+ */
+function validateSkillsSyncArgs(ctx) {
+  const { flags, positional } = ctx;
+  for (const f of ['--plain', '--diff']) {
+    if (flags.has(f)) {
+      throw new CliError(`Conflicting option \`${f}\` cannot be used with \`hm skills sync\`.`, {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm skills sync <name> --dry-run` to preview, or `hm skills sync --all --json` for machine-readable results.',
+      });
+    }
+  }
+  if (positional.length > 2) {
+    throw new CliError(`Unexpected argument "${cleanSingleLine(positional[2])}": \`hm skills sync\` takes one skill name.`, {
+      exitCode: 2,
+      code: 'UNEXPECTED_ARG',
+      hint: 'Run `hm skills sync <name>` for one skill, or `hm skills sync --all` for every drifted skill.',
+    });
+  }
+  const name = typeof positional[1] === 'string' && positional[1].trim() ? positional[1].trim() : null;
+  const all = flags.has('--all');
+  if (name && all) {
+    throw new CliError('Conflicting arguments: pass a skill name or `--all`, not both.', {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: `Run \`hm skills sync ${cleanSingleLine(name)}\` or \`hm skills sync --all\`.`,
+    });
+  }
+  if (!name && !all) {
+    throw new CliError('`hm skills sync` needs a skill name or `--all`.', {
+      exitCode: 2,
+      code: 'MISSING_ARG',
+      hint: 'Run `hm skills sync <name>` for one skill, or `hm skills sync --all --dry-run` to preview every drifted skill.',
+    });
+  }
+  return name;
+}
+
+/**
+ * The JSON/text record for one skill in `hm skills sync`.
+ *
+ * @param {string} name
+ * @param {string} status
+ * @param {any} [plan]
+ * @param {{ reason?: string | null, error?: string | null, hint?: string | null, includeDiff?: boolean }} [extra]
+ */
+function skillSyncRecord(name, status, plan = null, extra = {}) {
+  const targets = Array.isArray(plan?.targets)
+    ? plan.targets.map((t) => ({
+        path: t.path,
+        scope: t.scope,
+        scopeId: t.scopeId,
+        version: t.version ?? null,
+        identical: Boolean(t.identical),
+        olderVersion: Boolean(t.olderVersion),
+      }))
+    : [];
+  const reason = extra.reason ?? plan?.reason ?? null;
+  const error = extra.error ?? plan?.error ?? null;
+  return {
+    name,
+    status,
+    canonical: plan?.canonical || null,
+    targets,
+    copies: Array.isArray(plan?.copies) ? plan.copies : [],
+    ...(reason ? { reason } : {}),
+    ...(error ? { error } : {}),
+    ...(plan?.code && status === 'failed' ? { code: plan.code } : {}),
+    ...(extra.hint ? { hint: extra.hint } : {}),
+    ...(Array.isArray(plan?.warnings) && plan.warnings.length ? { warnings: plan.warnings } : {}),
+    ...(extra.includeDiff && plan?.diffText ? { diffText: plan.diffText } : {}),
+    // Text-mode only; stripped from JSON.
+    _plan: plan,
+  };
+}
+
+function needsSourceHint(name, plan) {
+  const scopes = [...new Set((plan?.copies || []).filter((cp) => cp.trusted).map((cp) => cp.scopeId).filter(Boolean))];
+  const safe = /^[A-Za-z0-9._-]+$/.test(name) ? name : '<name>';
+  return `Re-run with \`hm skills sync ${safe} --source <scope>\`${scopes.length ? ` (scopes: ${scopes.join(', ')})` : ''}.`;
+}
+
+const SKILL_SYNC_BADGES = {
+  planned: (t) => c.cyan(t),
+  applied: (t) => c.green(t),
+  noop: (t) => c.gray(t),
+  pinned: (t) => c.gray(t),
+  skipped: (t) => c.yellow(t),
+  'needs-source': (t) => c.yellow(t),
+  partial: (t) => c.red(t),
+  failed: (t) => c.red(t),
+};
+
+/**
+ * Print a plan's preview and diff lines (stdout, or stderr for prompts).
+ *
+ * @param {any} plan
+ * @param {(line: string) => void} write
+ */
+function writeSkillPlanPreview(plan, write) {
+  for (const line of plan?.previewLines || []) write(`      ${c.gray(cleanSingleLine(line))}`);
+  const diffLines = Array.isArray(plan?.diffLines) ? plan.diffLines : [];
+  for (const line of diffLines.slice(0, 80)) write(`      ${formatDiffLineForTerminal(line)}`);
+  if (diffLines.length > 80) write(`      ${c.gray(`... (${diffLines.length - 80} more diff line(s))`)}`);
+}
+
+function renderSkillSyncText(payload, cols) {
+  console.log(`\n${c.bold(c.cyan(payload.dryRun ? 'Skill Sync (dry-run)' : 'Skill Sync'))}`);
+  console.log(c.gray(dividerLine(cols)));
+  console.log(`  ${c.bold('Strategy:')} ${payload.strategy}`);
+  console.log('');
+  if (payload.skills.length === 0) {
+    console.log(`  ${c.gray('No drifted skills found. Nothing to sync.')}\n`);
+    return;
+  }
+  for (const rec of payload.skills) {
+    const badge = (SKILL_SYNC_BADGES[rec.status] || ((t) => t))(`[${rec.status}]`);
+    console.log(`  ${badge} ${c.bold(cleanSingleLine(rec.name))}`);
+    const plan = rec._plan;
+    const detail = rec.error || (rec.status === 'applied' || rec.status === 'planned' ? plan?.summary : rec.reason);
+    if (detail) {
+      for (const line of wrapIndentedText(cleanSingleLine(detail), cols, { indent: 6, continuationIndent: 6, style: c.gray })) {
+        console.log(line);
+      }
+    }
+    if (payload.dryRun && (rec.status === 'planned' || rec.status === 'needs-source')) {
+      writeSkillPlanPreview(plan, (line) => console.log(line));
+    }
+    for (const w of rec.warnings || []) {
+      console.log(`      ${c.yellow('[WARN]')} ${cleanSingleLine(w)}`);
+    }
+    if (rec.hint && !String(detail || '').includes('--source')) console.log(`      ${c.yellow('Hint:')} ${cleanSingleLine(rec.hint)}`);
+  }
+  console.log('');
+  if (payload.backupId) console.log(`  ${c.gray(`Backup snapshot: ${cleanSingleLine(payload.backupId)}`)}`);
+  if (payload.dryRun) console.log(`  ${c.gray('Dry-run only: no files were modified.')}`);
+  console.log('');
+}
+
+/**
+ * `hm skills sync [<name>|--all]`: replace drifted skill copies with a link to, or a copy of,
+ * the canonical copy behind one batch backup snapshot (#583).
+ *
+ * @param {any} ctx
+ */
+async function cmdSkillsSync(ctx) {
+  const { flags } = ctx;
+  const name = validateSkillsSyncArgs(ctx);
+  const strategy = String(ctx.cliStrategy || 'link').trim().toLowerCase() === 'copy' ? 'copy' : 'link';
+  const source = typeof ctx.cliSource === 'string' && ctx.cliSource.trim() ? ctx.cliSource.trim() : null;
+  const dryRun = isDryRun(ctx);
+  const jsonMode = Boolean(ctx.jsonMode || flags.has('--json'));
+  const autoYes = flags.has('--yes') || flags.has('-y');
+  const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
+  const interactive = !jsonMode && !noInput && canPromptInteractively(ctx);
+
+  return withCliActivity(ctx, { action: 'skills-sync', targets: name ? [name] : [] }, async (tracker) => {
+    const [{ scanSkills, resolveSkillByQuery }, { planSkillDriftResolution, applySkillDriftResolutions }, { loadSkillOverridePins, evaluateSkillOverridePin }] =
+      await Promise.all([import('../ecosystem/skills.js'), import('../doctor-fixers.js'), import('../skill-drift.js')]);
+    const skills = scanSkills();
+    const plan = (sk, extra = {}) =>
+      planSkillDriftResolution({ kind: 'skill-override', key: `skill-override:${sk.name}`, skill: sk }, { strategy, ...(source ? { source } : {}), ...extra });
+
+    /** @type {any[]} */
+    const records = [];
+    /** @type {Array<{ sk: any, plan: any, index: number }>} */
+    const ambiguous = [];
+    /** @type {Array<{ plan: any, index: number }>} */
+    const planned = [];
+    const addPlan = (sk) => {
+      const p = plan(sk);
+      const index = records.length;
+      if (p.status === 'planned') {
+        planned.push({ plan: p, index });
+        records.push(skillSyncRecord(sk.name, 'planned', p, { includeDiff: dryRun }));
+      } else if (p.status === 'skipped' && p.needsSource) {
+        ambiguous.push({ sk, plan: p, index });
+        records.push(skillSyncRecord(sk.name, 'needs-source', p, { includeDiff: dryRun, hint: needsSourceHint(sk.name, p) }));
+      } else {
+        records.push(skillSyncRecord(sk.name, p.status === 'failed' ? 'failed' : p.status === 'noop' ? 'noop' : 'skipped', p));
+      }
+    };
+
+    if (name) {
+      const sk = resolveSkillOrThrow(skills, name, resolveSkillByQuery);
+      if (sk.duplicateStatus !== 'override') {
+        records.push(
+          skillSyncRecord(sk.name, 'noop', null, {
+            reason: `Skill ${sk.name} has no drifted copies (${sk.duplicateStatus || 'single copy'}); nothing to sync.`,
+          })
+        );
+      } else {
+        addPlan(sk);
+      }
+    } else {
+      const pins = loadSkillOverridePins();
+      for (const sk of skills) {
+        if (sk?.duplicateStatus !== 'override') continue;
+        const pinState = evaluateSkillOverridePin(sk, pins);
+        if (pinState.suppressed) {
+          records.push(
+            skillSyncRecord(sk.name, 'pinned', null, {
+              reason: 'Kept separate by `pinnedSkillOverrides`; sync it by name to override the pin.',
+            })
+          );
+          continue;
+        }
+        addPlan(sk);
+      }
+    }
+
+    let backupId = null;
+    if (!dryRun) {
+      // Normal plans need --yes or one interactive confirmation for the whole batch.
+      if (planned.length > 0 && !autoYes) {
+        if (!interactive) {
+          const reason = noInput ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
+          throw new CliError(
+            `${reason}; re-run with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`,
+            {
+              exitCode: 2,
+              code: noInput ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED',
+              hint: 'Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview.',
+            }
+          );
+        }
+        const err = (line) => process.stderr.write(`${line}\n`);
+        err('');
+        for (const { plan: p } of planned) {
+          err(`  ${c.bold(cleanSingleLine(p.skillName))}`);
+          writeSkillPlanPreview(p, err);
+        }
+        const ok = await promptConfirm(`Sync ${planned.length} skill${planned.length === 1 ? '' : 's'} (${strategy})? [y/N] `, {
+          input: ctx?.stdin || process.stdin,
+          output: ctx?.stderr || process.stderr,
+          signal: ctx?.signal || null,
+        });
+        if (!ok) {
+          for (const { index } of planned) {
+            records[index] = { ...records[index], status: 'skipped', reason: 'Declined at the prompt' };
+          }
+          planned.length = 0;
+        }
+      }
+
+      // Equal or unknown versions: never resolved by --yes alone. Interactive users see the diff
+      // and confirm each skill; everyone else gets `needs-source`.
+      if (interactive) {
+        for (const amb of ambiguous) {
+          const err = (line) => process.stderr.write(`${line}\n`);
+          err('');
+          err(`  ${c.yellow('Equal or unknown versions:')} ${c.bold(cleanSingleLine(amb.sk.name))}`);
+          writeSkillPlanPreview(amb.plan, err);
+          const ok = await promptConfirm(
+            `Make ${cleanSingleLine(amb.plan.canonical?.path || 'the first copy')} the canonical copy of ${cleanSingleLine(amb.sk.name)}? [y/N] `,
+            { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null }
+          );
+          if (!ok) {
+            records[amb.index] = { ...records[amb.index], status: 'skipped', reason: 'Declined at the prompt' };
+            delete records[amb.index].hint;
+            continue;
+          }
+          // Apply exactly the plan whose diff the user saw: apply re-checks its tree hashes.
+          const confirmed = amb.plan.canonicalTreeHash
+            ? { ...amb.plan, status: 'planned', needsSource: false }
+            : plan(amb.sk, { confirmAmbiguous: true });
+          if (confirmed.status === 'planned') {
+            planned.push({ plan: confirmed, index: amb.index });
+            records[amb.index] = skillSyncRecord(amb.sk.name, 'planned', confirmed);
+          } else {
+            records[amb.index] = skillSyncRecord(amb.sk.name, confirmed.status === 'failed' ? 'failed' : 'skipped', confirmed);
+          }
+        }
+      }
+
+      if (planned.length > 0) {
+        // One call: one pre-mutation snapshot for the whole batch.
+        const applied = await applySkillDriftResolutions(
+          planned.map((p) => p.plan),
+          { action: 'skills-sync' }
+        );
+        backupId = applied.backupId || null;
+        applied.results.forEach((res, i) => {
+          const { index } = planned[i];
+          const status = res?.status === 'applied' || res?.status === 'partial' ? res.status : 'failed';
+          records[index] = skillSyncRecord(records[index].name, status, res, { error: res?.error || null });
+        });
+      }
+    }
+
+    const ok = !records.some((r) => (dryRun ? r.status === 'failed' : SKILL_SYNC_INCOMPLETE.has(r.status)));
+    const payload = {
+      schemaVersion: JSON_SCHEMA_VERSION,
+      ok,
+      dryRun,
+      strategy,
+      backupId,
+      skills: records,
+    };
+    const appliedNames = records.filter((r) => r.status === 'applied' || r.status === 'partial').map((r) => r.name);
+    tracker.set({
+      outcome: ok ? 'ok' : 'failed',
+      summary: `hm skills sync: ${appliedNames.length} skill(s) synced${backupId ? ` (backup ${backupId})` : ''}`,
+      targets: appliedNames,
+    });
+
+    if (jsonMode) {
+      console.log(
+        JSON.stringify({ ...payload, skills: records.map(({ _plan, ...rest }) => rest) }, null, 2)
+      );
+      if (!ok) process.exitCode = 1;
+      return;
+    }
+    renderSkillSyncText(payload, resolveCliColumns());
+    if (!ok) {
+      const bad = records.filter((r) => (dryRun ? r.status === 'failed' : SKILL_SYNC_INCOMPLETE.has(r.status)));
+      const onlySource = bad.every((r) => r.status === 'needs-source');
+      throw new CliError(`${bad.length} skill(s) were not synced: ${bad.map((r) => cleanSingleLine(r.name)).join(', ')}.`, {
+        exitCode: 1,
+        ...(onlySource
+          ? { code: 'NEEDS_SOURCE', hint: 'Pick the winning copy with `--source <scope>`, or run in a terminal to confirm each diff.' }
+          : { code: 'SYNC_FAILED', hint: 'Fix the errors above, then re-run `hm skills sync`.' }),
+      });
+    }
+  });
+}
+
 export async function cmdSkills(ctx) {
   const { flags, positional, cliDiffTarget } = ctx;
+  if (typeof positional?.[0] === 'string' && positional[0].toLowerCase() === 'sync') {
+    return cmdSkillsSync(ctx);
+  }
+  for (const f of SKILLS_SYNC_ONLY_FLAGS) {
+    if (flags.has(f)) {
+      throw new CliError(`Option \`${f}\` is only valid with \`hm skills sync\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: `Run \`hm skills sync ${f === '--all' ? '' : '<name> '}${f}\` or \`hm skills --help\`.`,
+      });
+    }
+  }
   const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
   const skills = scanSkills();
   if (flags.has('--diff')) {
@@ -1516,29 +1898,7 @@ export async function cmdSkills(ctx) {
       import('../redaction.js'),
     ]);
     const query = String(cliDiffTarget || positional[0] || '').trim();
-    const resolved = resolveSkillByQuery(skills, query);
-    if (!resolved.ok) {
-      if (resolved.ambiguous) {
-        const candidates = resolved.matches.map((sk) => sk.name || sk.id).filter(Boolean);
-        const safeCandidates = candidates.map((name) => cleanSingleLine(name)).join(', ');
-        throw new CliError(
-          `Skill query "${cleanSingleLine(query)}" is ambiguous (${candidates.length} matches): ${safeCandidates}.`,
-          {
-            exitCode: 1,
-            code: 'AMBIGUOUS_SKILL',
-            hint: 'Specify an exact skill name.',
-            details: { ambiguous: true, query, candidates, skill: null },
-          }
-        );
-      }
-      throw new CliError(`Skill "${cleanSingleLine(query)}" not found.`, {
-        exitCode: 1,
-        code: 'NOT_FOUND',
-        hint: "Run 'hm skills' to list installed skills.",
-        details: { skill: null },
-      });
-    }
-    const skill = resolved.skill;
+    const skill = resolveSkillOrThrow(skills, query, resolveSkillByQuery);
     const copyRecords =
       Array.isArray(skill.copyHashes) && skill.copyHashes.length > 0
         ? skill.copyHashes.filter((rec) => typeof rec?.path === 'string' && rec.path.trim() && !rec.isDanglingSymlink)

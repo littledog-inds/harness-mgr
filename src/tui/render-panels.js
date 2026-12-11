@@ -1800,7 +1800,7 @@ export function buildFooter(state, width) {
             ...(curDoc?.path ? [['v', 'preview'], ['o', 'open']] : []),
             ['a', 'ask agent'],
           ]
-        : [['f', 'fix'], ['a', 'ask agent']]),
+        : [['f', curDoc?.kind === 'skill-override' ? 'resolve' : 'fix'], ['a', 'ask agent']]),
       ['r', 'refresh'],
       ['B', 'doctors'],
       ['c', 'report'],

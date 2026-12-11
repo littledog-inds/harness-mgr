@@ -23,6 +23,7 @@ import { checkNpmAllowScriptsHygiene } from './npm-scripts.js';
 import { validateConfigSyntax } from './syntax.js';
 import { checkConfigSecurity } from './security.js';
 import { checkEcosystemHealth } from './ecosystem-health.js';
+import { applySkillOverridePins, loadSkillOverridePins } from '../skill-drift.js';
 import { checkInstructionAndRulesHygiene } from './instructions.js';
 import { checkCacheAndLocks } from './locks-cache.js';
 import { checkPathAndToolchains } from './toolchains.js';
@@ -203,6 +204,7 @@ export function runDoctorDiagnostics({
   stateProbeMaxEntries,
   lstatSync,
   configFiles,
+  pinnedSkillOverrides,
 } = {}) {
   const items = [];
   const isDefaultHomeDir = homeDir === undefined;
@@ -655,6 +657,9 @@ export function runDoctorDiagnostics({
   items.push(...authPresence.items);
 
   // Sort deterministically by severity, kind rank, then title
+  // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
+  const unpinned = applySkillOverridePins(items, pinnedSkillOverrides ?? loadSkillOverridePins());
+  if (unpinned !== items) items.splice(0, items.length, ...unpinned);
   items.sort((a, b) => {
     const sDiff = (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9);
     if (sDiff !== 0) return sDiff;

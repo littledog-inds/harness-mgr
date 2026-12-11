@@ -533,6 +533,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
  * @property {string[]} ignoredHarnesses
+ * @property {Record<string, { scopes: string[], canonicalVersion: string | null, pinnedAt?: string }>} pinnedSkillOverrides
  * @property {Record<string, string>} updateOverrides
  * @property {Array<Record<string, any>>} customHarnesses
  * @property {'simple' | 'full'} viewMode

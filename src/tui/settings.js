@@ -194,6 +194,7 @@ function cloneConfigSnapshot(config = {}) {
     ui: cloneUiSnapshot(normalized.ui),
     pinnedVersions: { ...normalized.pinnedVersions },
     ignoredHarnesses: [...normalized.ignoredHarnesses],
+    pinnedSkillOverrides: { ...normalized.pinnedSkillOverrides },
     updateOverrides: { ...normalized.updateOverrides },
     customHarnesses: [...normalized.customHarnesses],
   };
@@ -360,6 +361,7 @@ export function getSettingsRows(sm, currentThemeName) {
   const ignoredList = normalizeIgnoredList(cfg.ignoredHarnesses);
   const customList = Array.isArray(cfg.customHarnesses) ? cfg.customHarnesses : [];
   const overrideEntries = Object.entries(cfg.updateOverrides || {});
+  const skillPinCount = Object.keys(cfg.pinnedSkillOverrides || {}).length;
   const discoverLimit =
     typeof cfg.discoverLimitPerCategory === 'number' && Number.isFinite(cfg.discoverLimitPerCategory)
       ? cfg.discoverLimitPerCategory
@@ -1138,6 +1140,20 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: overrideEntries.length > 0,
       keywords: ['override', 'overrides', 'update', 'commands', 'config', 'json', 'reveal'],
       hint: 'Press Enter or [o] to reveal config.json in your file manager to configure updateOverrides.',
+    },
+    {
+      key: 'pinnedSkillOverrides',
+      categoryId: 'advanced',
+      section: 'Catalog & Advanced',
+      kind: 'config-file',
+      label: 'Pinned Skill Overrides',
+      value: cfg.pinnedSkillOverrides || {},
+      displayValue: `${skillPinCount} ${skillPinCount === 1 ? 'pin' : 'pins'}`,
+      defaultValue: {},
+      resetPatch: { pinnedSkillOverrides: {} },
+      modified: skillPinCount > 0,
+      keywords: ['skill', 'skills', 'pin', 'pinned', 'override', 'drift', 'doctor', 'keep', 'separate'],
+      hint: 'Skills kept separate from Doctor > Resolve Skill Drift [K]. Press Enter or [o] to reveal config.json; reset clears all pins.',
     },
     {
       key: 'clearLocalData',

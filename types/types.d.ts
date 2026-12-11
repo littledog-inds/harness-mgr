@@ -500,6 +500,11 @@ export type HmConfig = {
     keepLatestOldBackup: boolean;
     pinnedVersions: Record<string, string>;
     ignoredHarnesses: string[];
+    pinnedSkillOverrides: Record<string, {
+        scopes: string[];
+        canonicalVersion: string | null;
+        pinnedAt?: string;
+    }>;
     updateOverrides: Record<string, string>;
     customHarnesses: Array<Record<string, any>>;
     viewMode: 'simple' | 'full';
@@ -1173,6 +1178,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} keepLatestOldBackup
  * @property {Record<string, string>} pinnedVersions
  * @property {string[]} ignoredHarnesses
+ * @property {Record<string, { scopes: string[], canonicalVersion: string | null, pinnedAt?: string }>} pinnedSkillOverrides
  * @property {Record<string, string>} updateOverrides
  * @property {Array<Record<string, any>>} customHarnesses
  * @property {'simple' | 'full'} viewMode

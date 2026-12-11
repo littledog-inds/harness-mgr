@@ -30,6 +30,7 @@ import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from '
 import { buildWelcomeModal } from './welcome.js';
 import { buildAboutModal } from './about.js';
 import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
+import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
 import { renderBackupModal } from './backup.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
@@ -1106,6 +1107,25 @@ function buildFrame(state, cols, rows, hitMap) {
         startRow: 3 + placement.topPad,
         endRow: 3 + placement.topPad + placement.modalH - 1,
       };
+    }
+  } else if (topModal === 'skillDrift') {
+    const bgLines = getBgLines();
+    const driftMeta = { maxScroll: 0 };
+    const built = buildSkillDriftModal(renderState.skillDriftModal, W, bodyH, driftMeta);
+    const placement = renderCenteredOverlay(W, bodyH, built.lines, true, bgLines);
+    lines.push(...placement.lines);
+    if (hitMap) {
+      hitMap.skillDriftMaxScroll = driftMeta.maxScroll;
+      const firstRow = 3 + placement.topPad + built.firstOptionOffset;
+      SKILL_DRIFT_OPTIONS.forEach((_, idx) => {
+        hitMap.modalItems.push({
+          idx,
+          rowStart: firstRow + idx,
+          rowEnd: firstRow + idx,
+          startCol: placement.leftPad + 2,
+          endCol: placement.leftPad + placement.modalW - 1,
+        });
+      });
     }
   } else if (topModal === 'pathShadow') {
     const bgLines = getBgLines();

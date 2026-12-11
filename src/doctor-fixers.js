@@ -27,6 +27,7 @@ import {
   planDuplicateParagraphFix,
   applyDuplicateParagraphFix,
 } from './doctor-fix-dup-paragraph.js';
+import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles } from './skill-drift.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -196,6 +197,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   // Tier 2: config / skill / state / install mutations requiring preview + confirmation
   'mcp-windows': 'confirm-with-diff',
   'skill-duplicate': 'confirm-with-diff',
+  'skill-override': 'confirm-with-diff',
   'state-bloat': 'confirm-with-diff',
   'lsp-broken': 'confirm-with-diff',
   toolchain: 'confirm-with-diff',
@@ -231,7 +233,6 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   arch: 'manual-guided',
   'arch-mismatch': 'manual-guided',
   'hm-cloud-git': 'manual-guided',
-  'skill-override': 'manual-guided',
   'auth-conflict': 'manual-guided',
   'auth-override': 'manual-guided',
   auth: 'manual-guided',
@@ -417,6 +418,8 @@ export function isItemAutoFixable(item) {
       return isDuplicateParagraphItem(item);
     case 'skill-duplicate':
       return Boolean(item.skill?.paths?.length >= 2);
+    case 'skill-override':
+      return Boolean(item.skill?.paths?.length >= 2 || item.skill?.copyHashes?.length >= 2);
     case 'state-bloat':
       return PRUNABLE_STATE_BLOAT_IDS.has(String(item.stateBloat?.id || ''));
     case 'lsp-broken':
@@ -4016,49 +4019,11 @@ async function applySkillDuplicateFix(plan, opts = {}) {
   const { classifyBackupTargetEligibility } = await loadLazyMod('backup', BACKUP_MOD_URL);
   const eligibleFiles = [];
   const ineligibleFiles = [];
-  const collectSkillFiles = (rootDir) => {
-    const stack = [rootDir];
-    while (stack.length > 0) {
-      const cur = stack.pop();
-      let entries;
-      try {
-        entries = fs.readdirSync(cur, { withFileTypes: true });
-      } catch (err) {
-        return { ok: false, error: `Unable to read skill directory ${cur}: ${err?.message || err}` };
-      }
-      for (const ent of entries) {
-        const full = path.join(cur, ent.name);
-        const lst = lstatSafe(full);
-        if (!lst) return { ok: false, error: `Unable to stat ${full}` };
-        if (lst.isSymbolicLink()) {
-          return { ok: false, error: `Skill directory contains internal symlink (${full})` };
-        }
-        if (lst.isDirectory()) {
-          stack.push(full);
-        } else if (lst.isFile()) {
-          const cls = classifyBackupTargetEligibility(full, {
-            configDir: opts.configDir,
-            backupDir: opts.backupDir,
-            checkContent: true,
-          });
-          if (cls.eligible) {
-            eligibleFiles.push(full);
-          } else if (BENIGN_MANIFEST_ONLY_REASONS.has(cls.reason)) {
-            ineligibleFiles.push({
-              path: full,
-              relPath: path.relative(rootDir, full).replace(/\\/g, '/'),
-              sizeBytes: lst.size,
-              mtimeMs: lst.mtimeMs,
-              reason: cls.reason,
-            });
-          } else {
-            return { ok: false, error: `Refusing skill companion file (${full}): backup ineligible (${cls.reason})` };
-          }
-        }
-      }
-    }
-    return { ok: true };
-  };
+  const classify = (file) =>
+    classifyBackupTargetEligibility(file, { configDir: opts.configDir, backupDir: opts.backupDir, checkContent: true });
+  const collectedFiles = { eligible: eligibleFiles, manifestOnly: ineligibleFiles };
+  const collectSkillFiles = (rootDir) =>
+    collectSkillBackupFiles(rootDir, classify, BENIGN_MANIFEST_ONLY_REASONS, collectedFiles);
 
   for (const dupDir of plan.duplicateDirs) {
     const collected = collectSkillFiles(dupDir);
@@ -7752,6 +7717,46 @@ const DUP_PARAGRAPH_IO = {
   maxBytes: MAX_FIX_TEXT_BYTES,
 };
 
+const SKILL_DRIFT_IO = {
+  fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
+  readFileSingleFd,
+  getAllowedSkillRootSpecs,
+  validateSkillDirInsideAllowedRoots,
+  buildRedactedUnifiedDiff,
+  invokeBackupStrict,
+  mergeExtraAllowedRoots,
+  resolveValidatedBackupStoreDir,
+  loadBackupMod: () => loadLazyMod('backup', BACKUP_MOD_URL),
+  benignManifestReasons: BENIGN_MANIFEST_ONLY_REASONS,
+  maxFileBytes: MAX_BACKUP_FILE_BYTES,
+  maxTreeFiles: MAX_SKILL_TREE_FILES,
+  maxTreeBytes: MAX_SKILL_TREE_BYTES,
+};
+
+/**
+ * Plan a skill-drift resolution (#583) for a `skill-override` item or `{ skill }`.
+ * Options: `strategy`/`skillStrategy` (`link`|`copy`), `source`, `confirmAmbiguous`, `homeDir`.
+ *
+ * @param {any} item
+ * @param {any} [opts]
+ */
+export function planSkillDriftResolution(item, opts = {}) {
+  const strategy = opts.strategy || opts.skillStrategy;
+  return planSkillDrift(item, { ...opts, ...(strategy ? { strategy } : {}) }, SKILL_DRIFT_IO);
+}
+
+/**
+ * Apply planned skill-drift resolutions behind one pre-mutation snapshot (#583, #259).
+ *
+ * @param {any[]} plans
+ * @param {any} [opts]
+ * @feature config-writes
+ * @boundary Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup.
+ */
+export function applySkillDriftResolutions(plans, opts = {}) {
+  return applySkillDriftPlans(Array.isArray(plans) ? plans : [], opts, SKILL_DRIFT_IO);
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // Unified Plan & Apply Entrypoints
 // ═════════════════════════════════════════════════════════════════════════════
@@ -7797,6 +7802,8 @@ export async function planDoctorFix(item, opts = {}) {
       return planMcpWindowsFix(item, opts);
     case 'skill-duplicate':
       return planSkillDuplicateFix(item, opts);
+    case 'skill-override':
+      return planSkillDriftResolution(item, opts);
     case 'state-bloat':
       return planStateBloatFix(item, opts);
     case 'lsp-broken':
@@ -7893,6 +7900,10 @@ export async function applyDoctorFix(plan, opts = {}) {
       return applyDuplicateParagraphFix(plan, opts, DUP_PARAGRAPH_IO);
     case 'skill-duplicate':
       return applySkillDuplicateFix(plan, opts);
+    case 'skill-override': {
+      const res = await applySkillDriftResolutions([plan], { ...opts, action: 'doctor-fix-skill-override' });
+      return res.results[0] || { ...plan, ok: false, status: 'failed', error: 'Skill drift fix produced no result' };
+    }
     case 'state-bloat':
       return applyStateBloatFix(plan, opts);
     case 'lsp-broken':

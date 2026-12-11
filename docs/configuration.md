@@ -50,10 +50,33 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
 | `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
 | `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |
+| `pinnedSkillOverrides` | `{}` | Skills kept as separate copies on purpose, keyed by lowercased skill name. Doctor hides the `skill-override` finding for a pinned skill until the canonical copy's major version rises above the pinned major. The TUI Doctor's Resolve Skill Drift modal creates pins with `[K]` (Keep separate). List or remove pins with `hm config pinned-skill-overrides [clear\|remove <skill>]` (alias `skill-pins`). See [Pinned skill overrides](#pinned-skill-overrides) |
 | `updateOverrides` | `{}` | Custom update command overrides per harness |
 | `customHarnesses` | `[]` | User-defined custom harness entries |
 | `lastSeenVersion` | `null` | Last `hm` version seen by the Welcome / What's New card |
 | `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides (`hm config ui.inspectorMode <auto\|split\|popup>`, `hm config ui.<chip> <auto\|on\|off>`, `hm config ui.tabs.<tab> <auto\|on\|off>`) |
+
+### Pinned skill overrides
+
+Each entry records which scopes to keep separate and the canonical copy's version at pin time:
+
+```json
+{
+  "pinnedSkillOverrides": {
+    "pdf": {
+      "scopes": ["claude"],
+      "canonicalVersion": "1.4.0",
+      "pinnedAt": "2026-12-11T09:30:00.000Z"
+    }
+  }
+}
+```
+
+- `scopes`: scope IDs to keep separate, such as `claude`, `antigravity`, or `hermes` (lowercase letters, digits, and `-`; at most 16). An empty array covers every non-canonical copy.
+- `canonicalVersion`: the canonical copy's version when you pinned it, or `null` if it had none. When the canonical major version rises above this major, Doctor shows the finding again.
+- `pinnedAt`: optional ISO 8601 timestamp.
+
+`hm` drops malformed entries when it loads `config.json` and keeps at most 500 pins. Run `hm config pinned-skill-overrides` to list pins, `hm config pinned-skill-overrides remove pdf` to remove one, or `hm config pinned-skill-overrides clear` to remove all.
 
 ## Environment variables and precedence
 

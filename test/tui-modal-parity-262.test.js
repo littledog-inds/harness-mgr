@@ -25,6 +25,7 @@ import {
 import { computeLineDiff, renderSideBySideDiff } from '../src/diff.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import * as modalsMod from '../src/tui/modals.js';
+import { buildSkillDriftModal } from '../src/tui/skill-drift.js';
 import {
   buildActionMenuModal,
   buildDedupePickerModal,
@@ -273,6 +274,28 @@ test('#262 --ascii mode: zero non-ASCII leaks across all modals, swatches, and t
       ['buildWelcomeModal', buildWelcomeModal(createWelcomeModalState({ mode: 'first-run', config: DEFAULT_CONFIG, whatsNew: { version: '2.9.1', items: [{ category: 'Added', text: 'Feature' }] } }), 80, 20)],
       ['buildSettingsModal', buildSettingsModal(createSettingsModalState(DEFAULT_CONFIG, []), 80, 20, 'Copper').lines],
       ['buildDetailPopupFooter', [buildDetailPopupFooter(76), buildDetailPopupFooter(54)]],
+      [
+        'buildSkillDriftModal',
+        buildSkillDriftModal(
+          {
+            item: {
+              kind: 'skill-override',
+              pinnedOverride: { pinnedVersion: '1.0.0', canonicalVersion: '2.0.0' },
+              skill: {
+                name: 'd\u00e9mo',
+                copyHashes: [
+                  { path: '/home/user/.agents/skills/demo/SKILL.md', scope: 'Universal (~/.agents)', hash: 'a', version: '2.0.0', lockSource: 'org/demo' },
+                  { path: '/home/user/.claude/skills/demo/SKILL.md', scope: 'Claude (~/.claude)', hash: 'b', isSymlink: true },
+                ],
+              },
+            },
+            selected: 0,
+            scroll: 0,
+          },
+          80,
+          18
+        ).lines,
+      ],
     ];
 
     for (const [label, lines] of modalOutputs) {

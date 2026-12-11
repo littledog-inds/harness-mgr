@@ -6,6 +6,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
+import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js';
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
@@ -212,6 +213,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
  *   ecosystem?: any,
  *   desktopInfo?: any,
  *   detectDesktopApps?: boolean,
+ *   pinnedSkillOverrides?: Record<string, any>,
  * }} [opts]
  */
 export function computeInMemoryDoctorDiagnostics({
@@ -220,8 +222,9 @@ export function computeInMemoryDoctorDiagnostics({
   ecosystem = null,
   desktopInfo = null,
   detectDesktopApps = false,
+  pinnedSkillOverrides,
 } = {}) {
-  const items = [];
+  let items = [];
 
   for (const h of harnesses || []) {
     if (!h || typeof h !== 'object') continue;
@@ -558,8 +561,8 @@ export function computeInMemoryDoctorDiagnostics({
           subtitle: 'override (modified)',
           // Skill names are untrusted frontmatter: only a shell-safe name goes into a suggested command
           detail: isShellSafeSkillName(sk.name)
-            ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
-            : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [v] in Ecosystem to compare the copies.`,
+            ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
+            : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
           harness: null,
           path: paths[0] || null,
           sizeBytes: 0,
@@ -570,6 +573,8 @@ export function computeInMemoryDoctorDiagnostics({
     }
   }
 
+  // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
+  items = applySkillOverridePins(items, pinnedSkillOverrides ?? loadSkillOverridePins());
   sortDoctorItems(items);
   const nativeDoctorTargets = getBatchNativeDoctorTargets(harnesses);
   const summary = summarizeDoctorItems(items, nativeDoctorTargets);

@@ -1187,10 +1187,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     pushWrapped(content, item.detail || 'Customized local skill override across harness locations.', innerW, theme.subtle);
     if (item.path) {
       actionRows.push(
-        `${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
+        `${theme.keyCap('f')} ${theme.accent2('resolve')}  ${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}`
       );
-    } else {
       actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+    } else {
+      actionRows.push(`${theme.keyCap('f')} ${theme.accent2('resolve')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';

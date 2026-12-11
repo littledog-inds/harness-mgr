@@ -1,6 +1,6 @@
 // TUI keypress controller: ecosystem-tab
 
-import { getEcosystemHarnesses } from '../ecosystem.js';
+import { getEcosystemHarnesses, resolveSkillDuplicateStatus } from '../ecosystem.js';
 import { resolveResolvablePathDir } from '../state.js';
 
 // Tab: Ecosystem (3-pane stack explorer)
@@ -81,6 +81,10 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
     } else {
       jumpToDiscoverForInstall('cli', item.config?.name || item.name);
     }
+    return true;
+  }
+  if (str === 'f' && item?.kind === 'skill' && item.skill && resolveSkillDuplicateStatus(item) === 'override') {
+    actions.openSkillDriftModal(item);
     return true;
   }
   if (str === 'd' && item?.kind === 'skill') {

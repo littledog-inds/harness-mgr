@@ -85,7 +85,7 @@ const EXPECTED_ACTION_KEYS = [
   'buildTextModalBundle',
   'openTroubleshootAgentPicker',
   'openDedupePicker',
-  'openHmShadowedPicker', 'openPathShadowModal', 'runPathShadowOption',
+  'openHmShadowedPicker', 'openPathShadowModal', 'runPathShadowOption', 'openSkillDriftModal', 'runSkillDriftOption',
   'openReleaseNotesModal',
   'openSessionsMenu',
   'showErrorDetails',

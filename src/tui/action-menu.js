@@ -173,6 +173,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     getMultiCopyEntries,
     buildInstalledEcoPreviewItem,
     openSkillInDoctor,
+    openSkillDriftModal,
     previewEcosystemItem,
     previewDoctorItem,
     askAgentForDoctorItem,
@@ -318,6 +319,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         onAddToPath: (dir, it) => confirmAddDirToPath(dir, it?.name || 'LSP'),
         onInstallInDiscover: ({ kind, query }) => jumpToDiscoverForInstall(kind, query),
         onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
+        onResolveSkillDrift: typeof openSkillDriftModal === 'function' ? (it) => openSkillDriftModal(it) : undefined,
       });
       if (menu && menu.actions.length > 0) {
         const ecoRefresh = buildRefreshAction(item, tabId);
@@ -705,6 +707,13 @@ export function createActionMenuController({ state, services, core, actions }) {
           hint: '[v] redacted',
           run: () => previewEcosystemItem(ecoPreviewItem),
         });
+        if (skDup === 'override' && ecoPreviewItem.skill && typeof openSkillDriftModal === 'function') {
+          actions.push({
+            label: 'Resolve skill drift (link, copy or keep)',
+            hint: 'confirm',
+            run: () => openSkillDriftModal(ecoPreviewItem),
+          });
+        }
         if (item.itemKind === 'skill' && hasSkillDoctorDiagnostic(state, item)) {
           actions.push({
             label: 'Inspect in Doctor',
@@ -1083,6 +1092,13 @@ export function createActionMenuController({ state, services, core, actions }) {
             run: () => previewEcosystemItem({ kind: 'rules', name: item.title, path: item.path }),
           });
         }
+      }
+      if (item.kind === 'skill-override' && item.skill && typeof openSkillDriftModal === 'function') {
+        actions.push({
+          label: 'Resolve skill drift (link, copy or keep)',
+          hint: '[f]',
+          run: () => openSkillDriftModal(item),
+        });
       }
       if (item.kind === 'skill-duplicate' && item.skill) {
         actions.push({

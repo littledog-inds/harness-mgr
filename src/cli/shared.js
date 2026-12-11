@@ -227,6 +227,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--source', metavar: '<path>', kind: 'path' }),
   Object.freeze({ flag: '--targets', metavar: '<list>', kind: 'string' }),
   Object.freeze({ flag: '--on-drift', metavar: '<keep-local|pull|overwrite>', kind: 'enum', values: Object.freeze(['keep-local', 'pull', 'overwrite']) }),
+  Object.freeze({ flag: '--strategy', metavar: '<link|copy>', kind: 'enum', values: Object.freeze(['link', 'copy']) }),
   Object.freeze({ flag: '--days', metavar: '<N>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--repo', metavar: '<dir>', kind: 'dir' }),
 ]);
@@ -265,7 +266,7 @@ export const FLAG_DESCRIPTIONS = {
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
   '--no-desktop': 'Skip companion AI desktop app detection',
-  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; on `hm refresh`, bypass all caches)',
+  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)',
   '--local': 'Refresh the local host inventory only on `hm refresh` (no network, safe offline)',
   '--versions': 'Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)',
   '--fix': 'Run automated Doctor fixes (Tier 1 safe-auto + confirmed Tier 2; optional <kind>, --safe-only, --dry-run, --yes)',
@@ -361,7 +362,8 @@ export const FLAG_DESCRIPTIONS = {
   '--modal': 'Wait until the remote TUI shows <modal> (or `none`)',
   '--text': 'Wait until the remote TUI screen contains <text>',
   '--on-drift': 'Drift resolution policy when a managed target has local edits (<keep-local|pull|overwrite>)',
-  '--source': 'Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)',
+  '--source': 'Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)',
+  '--strategy': 'How `hm skills sync` replaces a drifted copy: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)',
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
@@ -581,10 +583,19 @@ export const COMMAND_SPECS = [
     name: 'skills',
     aliases: [],
     group: 'Ecosystem',
-    summary: 'List installed agent skills or diff multi-copy overrides across scopes',
-    usage: 'hm skills [--diff <name>] [--plain|--json]',
-    allowedFlags: ['--diff', '--plain', '--json'],
-    examples: ['hm skills', 'hm skills --plain', 'hm skills --diff superpowers', 'hm skills --json'],
+    summary: 'List installed agent skills, diff multi-copy overrides across scopes, or sync drifted copies to one canonical copy',
+    usage: 'hm skills [sync <name>|sync --all] [--diff <name>] [--strategy <link|copy>] [--source <scope>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--diff', '--all', '--strategy', '--source', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync'],
+    examples: [
+      'hm skills',
+      'hm skills --plain',
+      'hm skills --diff superpowers',
+      'hm skills sync --all --dry-run',
+      'hm skills sync superpowers --yes',
+      'hm skills sync superpowers --source claude --strategy copy',
+      'hm skills --json',
+    ],
   },
   {
     name: 'lsp',
@@ -659,7 +670,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [
@@ -950,6 +961,7 @@ export function parseCliArgs(argv) {
   let cliWaitModal = null;
   let cliWaitText = null;
   let cliOnDrift = null;
+  let cliStrategy = null;
   let cliSource = null;
   let cliSourceDir = null;
   let cliTargets = null;
@@ -1292,6 +1304,7 @@ export function parseCliArgs(argv) {
       a === '--modal' ||
       a === '--text' ||
       a === '--on-drift' ||
+      a === '--strategy' ||
       a === '--source' ||
       a === '--targets' ||
       a === '--repo'
@@ -1332,13 +1345,14 @@ export function parseCliArgs(argv) {
       else if (a === '--modal') cliWaitModal = val;
       else if (a === '--text') cliWaitText = val;
       else if (a === '--on-drift') cliOnDrift = val;
+      else if (a === '--strategy') cliStrategy = val;
       else if (a === '--source') {
         cliSource = val;
         cliSourceDir = val;
       } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1371,6 +1385,7 @@ export function parseCliArgs(argv) {
       else if (keyName === '--modal') cliWaitModal = val;
       else if (keyName === '--text') cliWaitText = val;
       else if (keyName === '--on-drift') cliOnDrift = val;
+      else if (keyName === '--strategy') cliStrategy = val;
       else if (keyName === '--source') {
         cliSource = val;
         cliSourceDir = val;
@@ -1448,6 +1463,7 @@ export function parseCliArgs(argv) {
     cliWaitModal,
     cliWaitText,
     cliOnDrift,
+    cliStrategy,
     cliSource,
     cliSourceDir,
     cliTargets,
@@ -1555,6 +1571,17 @@ export function validateStartupOptions(parsed) {
           hint: 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.',
         }
       );
+    }
+  }
+  const rawStrategy = /** @type {any} */ (parsed).cliStrategy;
+  if (rawStrategy !== null && rawStrategy !== undefined) {
+    const normStrategy = String(rawStrategy).trim().toLowerCase();
+    if (normStrategy !== 'link' && normStrategy !== 'copy') {
+      return new CliError(`Invalid \`--strategy\` value "${cleanSingleLine(rawStrategy)}". Expected \`link\` or \`copy\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Example: `hm skills sync --all --strategy copy`.',
+      });
     }
   }
   return null;
@@ -1681,6 +1708,7 @@ export function createCliContext(
     cliWaitModal: /** @type {any} */ (parsed).cliWaitModal ?? null,
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
     cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
+    cliStrategy: /** @type {any} */ (parsed).cliStrategy ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
@@ -3597,7 +3625,7 @@ const HELP_COMMAND_SIGNATURES = {
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server [--allow-write]',
-  skills: 'hm skills [--diff <name>] [--plain|--json]',
+  skills: 'hm skills [sync <name>|--all] [--diff <name>] [--plain|--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
   hooks: 'hm hooks [--plain|--json]',
