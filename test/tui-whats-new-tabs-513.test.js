@@ -386,15 +386,20 @@ test('#590 numbered and + items in the IMPORTANT block keep their own lines', ()
   assert.equal(parseFullChangelog(md)[0].important, 'Steps:\n1. Back up.\n2) Upgrade.\n- Restart.');
 });
 
-test('#590 a wrapped IMPORTANT bullet hangs under its text', () => {
+test('#590 a wrapped source line starting with a number stays in its sentence', () => {
+  const md = '## [1.0.0]\n> [!IMPORTANT]\n> Removed in version\n> 3. Upgrade now.';
+  assert.equal(parseFullChangelog(md)[0].important, 'Removed in version 3. Upgrade now.');
+});
+
+for (const marker of ['- ', '12. ']) test(`#590 a wrapped IMPORTANT "${marker.trim()}" item hangs under its text`, () => {
   withDisplay({ icons: 'unicode' }, () => {
-    const releases = parseFullChangelog(`## [1.0.0]\n> [!IMPORTANT]\n> - ${'word '.repeat(30).trim()}`);
+    const releases = parseFullChangelog(`## [1.0.0]\n> [!IMPORTANT]\n> ${marker}${'word '.repeat(30).trim()}`);
     const wm = createWelcomeModalState({ mode: 'whats-new', whatsNew: { ...releases[0], releases } });
     const { text } = render(wm, 60, 30);
     const rows = text.split('\n').filter((l) => l.includes('│ ') && l.includes('word'))
       .map((l) => l.slice(l.indexOf('│ ', 1) + 2));
     assert.ok(rows.length > 1, text);
-    assert.match(rows[0], /^- word/, text);
-    for (const row of rows.slice(1)) assert.match(row, /^ {2}word/, text);
+    assert.ok(rows[0].startsWith(`${marker}word`), text);
+    for (const row of rows.slice(1)) assert.ok(row.startsWith(`${' '.repeat(marker.length)}word`), text);
   });
 });

@@ -376,10 +376,12 @@ function sectionHeader(title, colorFn, innerW, isAscii) {
 function calloutLines(important, innerW, isAscii) {
   if (!important) return [];
   const width = Math.max(12, innerW - 5);
-  // `wrapText` collapses newlines, so wrap each line alone; wrapped bullet rows hang under their text.
+  // `wrapText` collapses newlines, so wrap each line alone; wrapped list rows hang under their text.
   const parts = important.split('\n').flatMap((line) => {
-    if (!line.startsWith('- ')) return wrapNote(line, width, isAscii);
-    return wrapNote(line.slice(2), width - 2, isAscii).map((part, i) => `${i === 0 ? '- ' : '  '}${part}`);
+    const marker = line.match(/^(?:-|\d{1,2}[.)]) /)?.[0];
+    if (!marker) return wrapNote(line, width, isAscii);
+    return wrapNote(line.slice(marker.length), width - marker.length, isAscii)
+      .map((part, i) => `${i === 0 ? marker : ' '.repeat(marker.length)}${part}`);
   });
   return [
     sectionHeader('! IMPORTANT', theme.warn, innerW, isAscii),

@@ -36,7 +36,9 @@ function calloutText(quoted) {
   let open = false;
   for (const raw of quoted) {
     const line = raw.trim();
-    const bullet = line.match(/^(?:[-*+]|(\d{1,2}[.)]))\s+(.*)$/);
+    let bullet = line.match(/^(?:[-*+]|(\d{1,2}[.)]))\s+(.*)$/);
+    // As in CommonMark, only `1.` interrupts running text, so a wrapped "version\n3. Upgrade" stays whole.
+    if (open && bullet?.[1] && parseInt(bullet[1], 10) !== 1 && !/^\d/.test(blocks.at(-1).prefix)) bullet = null;
     if (bullet) blocks.push({ prefix: `${bullet[1] ?? '-'} `, text: bullet[2] });
     else if (line && open) blocks.at(-1).text += ` ${line}`;
     else if (line) blocks.push({ prefix: '', text: line });
