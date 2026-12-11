@@ -150,10 +150,10 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- | --- |
 | `runAutoBackup` | [src/auto-backup.js#L293](../src/auto-backup.js#L293) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
 | `isProtectedBackupAuthPath` | [src/backup.js#L320](../src/backup.js#L320) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `createBackupSnapshot` | [src/backup.js#L3306](../src/backup.js#L3306) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `restoreBackupSnapshot` | [src/backup.js#L4772](../src/backup.js#L4772) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
-| `deleteBackupSnapshot` | [src/backup.js#L5173](../src/backup.js#L5173) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | [src/backup.js#L5321](../src/backup.js#L5321) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `createBackupSnapshot` | [src/backup.js#L3307](../src/backup.js#L3307) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4773](../src/backup.js#L4773) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `deleteBackupSnapshot` | [src/backup.js#L5174](../src/backup.js#L5174) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5322](../src/backup.js#L5322) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
 | `cmdBackup` | [src/cli/backup.js#L115](../src/cli/backup.js#L115) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
@@ -167,7 +167,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L288](../src/activity-log.js#L288) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L355](../src/activity-log.js#L355) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L408](../src/activity-log.js#L408) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `restoreBackupSnapshot` | [src/backup.js#L4772](../src/backup.js#L4772) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `restoreBackupSnapshot` | [src/backup.js#L4773](../src/backup.js#L4773) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L122](../src/cli/config.js#L122) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L140](../src/cli/config.js#L140) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
@@ -203,8 +203,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `syncWslDotfiles` | [src/dotfiles.js#L5689](../src/dotfiles.js#L5689) | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
 | `acquireWriterLock` | [src/file-lock.js#L200](../src/file-lock.js#L200) | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
 | `writeFileAtomic` | [src/fs-safe.js#L67](../src/fs-safe.js#L67) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `tryCreateLockFile` | [src/fs-safe.js#L395](../src/fs-safe.js#L395) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
-| `releaseFileLock` | [src/fs-safe.js#L431](../src/fs-safe.js#L431) | Removes a PID lockfile only when its owner record matches this process and token. |
+| `tryCreateLockFile` | [src/fs-safe.js#L405](../src/fs-safe.js#L405) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `releaseFileLock` | [src/fs-safe.js#L441](../src/fs-safe.js#L441) | Removes a PID lockfile only when its owner record matches this process and token. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
