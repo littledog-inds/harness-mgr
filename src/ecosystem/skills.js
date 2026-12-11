@@ -623,7 +623,7 @@ export function scanSkills(params = {}) {
   const hermesHome =
     params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
   const cwd = params.cwd;
-  // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes)
+  // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes, codex, cursor, opencode)
   // and workspace (.agents/skills, .claude/skills) roots.
   // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)
   // + accurate symlink/junction & dangling-symlink metadata (#257).
@@ -634,6 +634,10 @@ export function scanSkills(params = {}) {
     { scope: 'Claude (~/.claude)', dir: path.join(home, '.claude', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false },
+    // #617: `hm install skill-*` links skills into these harness roots too, so `hm skills` must see them.
+    { scope: 'Codex (~/.codex)', dir: path.join(home, '.codex', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'Cursor (~/.cursor)', dir: path.join(home, '.cursor', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skills'), anchor: home, isWorkspace: false },
   ];
   if (typeof workDir === 'string' && workDir.trim() && normalizeFsPath(workDir) !== normalizeFsPath(home)) {
     rawSkillRoots.push(

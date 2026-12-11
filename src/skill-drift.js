@@ -25,6 +25,9 @@ const SCOPE_LABEL_IDS = Object.freeze({
   'claude (~/.claude)': 'claude',
   antigravity: 'antigravity',
   hermes: 'hermes',
+  'codex (~/.codex)': 'codex',
+  'cursor (~/.cursor)': 'cursor',
+  'opencode (~/.config/opencode)': 'opencode',
   'workspace (.agents)': 'workspace-agents',
   'workspace (.claude)': 'workspace-claude',
 });
@@ -919,4 +922,94 @@ export async function applySkillDriftPlans(plans, opts, io) {
 
   const ordered = plans.filter((p) => p?.status === 'planned').map((p) => results.get(p));
   return { ok: ordered.every((r) => r?.ok), backupId, ...(manifestPath ? { manifestPath } : {}), results: ordered };
+}
+
+/**
+ * Create a new link to (or a copy of) the canonical skill at `targetDir`, which must not exist (#617).
+ * `targetDir` must sit directly inside a trusted skill root; the root is created (0700) when missing.
+ * Never replaces anything: `symlink` and the staged-copy rename both fail when the name is taken.
+ *
+ * @param {string} canonicalDir
+ * @param {string} targetDir
+ * @param {{ strategy?: 'link'|'copy', platform?: string, homeDir?: string }} opts
+ * @param {any} io helpers from doctor-fixers.js
+ * @returns {{ ok: true, linkType: 'junction'|'symlink'|'copy' } | { ok: false, code: string, error: string }}
+ * @feature config-writes
+ * @boundary Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry.
+ */
+export function placeSkillLink(canonicalDir, targetDir, opts, io) {
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  const isWin = platform === 'win32';
+  const strategy = opts.strategy === 'copy' ? 'copy' : 'link';
+  const homeDir = path.resolve(opts.homeDir || os.homedir());
+  const fail = (code, error) => ({ ok: /** @type {false} */ (false), code, error: redactDoctorText(String(error), { homeDir }) });
+  const rootSpecs = io.getAllowedSkillRootSpecs(opts);
+  const canon = io.validateSkillDirInsideAllowedRoots(canonicalDir, rootSpecs, platform);
+  if (!canon.ok) return fail('CANONICAL_INVALID', canon.error);
+  const target = path.resolve(targetDir);
+  const root = path.dirname(target);
+  const spec = rootSpecs.find((s) => normalizeFsPath(path.resolve(s.rootPath)) === normalizeFsPath(root));
+  if (!spec) return fail('OUTSIDE_SKILL_ROOTS', `Refusing a skill link outside known skill roots (${target})`);
+  // Check the nearest existing ancestor first, so mkdir never creates a directory through a link.
+  let existing = root;
+  while (!lstatSafe(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+  // A missing anchor (a custom root, or `%LOCALAPPDATA%`) leaves nothing to check yet; the check
+  // after mkdir still covers the whole chain.
+  if (normalizeFsPath(existing) !== normalizeFsPath(path.resolve(spec.anchor)) && isPathInsideDir(existing, spec.anchor, platform)) {
+    const pre = io.verifyNoSymlinkedAncestors(spec.anchor, existing, 'skill root', platform);
+    if (!pre.ok) return fail('ROOT_UNSAFE', pre.error);
+  }
+  try {
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    return fail('ROOT_CREATE_FAILED', `Cannot create ${root}: ${err?.code || err?.message || err}`);
+  }
+  const anc = io.verifyNoSymlinkedAncestors(spec.anchor, root, 'skill root', platform);
+  if (!anc.ok) return fail('ROOT_UNSAFE', anc.error);
+  if (strategy === 'link') {
+    try {
+      // Windows: a directory junction needs no Developer Mode; POSIX: a plain directory symlink.
+      fs.symlinkSync(canon.dir, target, isWin ? 'junction' : 'dir');
+    } catch (err) {
+      return fail(err?.code === 'EEXIST' ? 'TARGET_EXISTS' : 'LINK_FAILED', `Cannot link ${target}: ${err?.code || err?.message || err}`);
+    }
+    const linked = realpathSafe(target);
+    if (!linked || normalizeFsPath(linked) !== normalizeFsPath(canon.realDir)) {
+      try {
+        fs.unlinkSync(target);
+      } catch {}
+      return fail('LINK_MISMATCH', `The new link at ${target} does not resolve to the canonical skill directory`);
+    }
+    return { ok: true, linkType: isWin ? 'junction' : 'symlink' };
+  }
+  const tree = readSkillTree(canon.dir, io, { platform, withContent: true });
+  if (!tree.ok) return fail('CANONICAL_INVALID', tree.error);
+  let mirror;
+  try {
+    mirror = buildMirror(tree, target);
+  } catch (err) {
+    return fail('COPY_FAILED', `Failed to stage a copy for ${target}: ${err?.message || err}`);
+  }
+  try {
+    // Claim the name first: mkdir fails on any existing entry, even an empty directory, which a
+    // directory rename on POSIX would silently replace. Then move the staged entries in.
+    fs.mkdirSync(target, { mode: 0o700 });
+  } catch (err) {
+    removeTreeQuiet(mirror);
+    return fail(err?.code === 'EEXIST' ? 'TARGET_EXISTS' : 'COPY_FAILED', `Cannot copy into ${target}: ${err?.code || err?.message || err}`);
+  }
+  try {
+    for (const name of fs.readdirSync(mirror)) fs.renameSync(path.join(mirror, name), path.join(target, name));
+    fs.rmdirSync(mirror);
+  } catch (err) {
+    removeTreeQuiet(mirror);
+    removeTreeQuiet(target);
+    return fail('COPY_FAILED', `Cannot copy into ${target}: ${err?.code || err?.message || err}`);
+  }
+  const written = readSkillTree(target, io, { platform });
+  if (!written.ok || written.treeHash !== tree.treeHash) {
+    removeTreeQuiet(target);
+    return fail('COPY_MISMATCH', `The copy at ${target} does not match the canonical skill directory`);
+  }
+  return { ok: true, linkType: 'copy' };
 }

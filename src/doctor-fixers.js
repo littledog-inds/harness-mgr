@@ -28,7 +28,7 @@ import {
   planDuplicateParagraphFix,
   applyDuplicateParagraphFix,
 } from './doctor-fix-dup-paragraph.js';
-import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles } from './skill-drift.js';
+import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles, placeSkillLink } from './skill-drift.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -7723,6 +7723,7 @@ const SKILL_DRIFT_IO = {
   readFileSingleFd,
   getAllowedSkillRootSpecs,
   validateSkillDirInsideAllowedRoots,
+  verifyNoSymlinkedAncestors,
   buildRedactedUnifiedDiff,
   invokeBackupStrict,
   mergeExtraAllowedRoots,
@@ -7756,6 +7757,19 @@ export function planSkillDriftResolution(item, opts = {}) {
  */
 export function applySkillDriftResolutions(plans, opts = {}) {
   return applySkillDriftPlans(Array.isArray(plans) ? plans : [], opts, SKILL_DRIFT_IO);
+}
+
+/**
+ * Create a link to (or a copy of) a canonical skill in a harness skill root where none exists (#617).
+ *
+ * @param {string} canonicalDir
+ * @param {string} targetDir
+ * @param {{ strategy?: 'link'|'copy', platform?: string, homeDir?: string }} [opts]
+ * @feature config-writes
+ * @boundary Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry.
+ */
+export function createSkillHarnessLink(canonicalDir, targetDir, opts = {}) {
+  return placeSkillLink(canonicalDir, targetDir, opts, SKILL_DRIFT_IO);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

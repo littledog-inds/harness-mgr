@@ -55,7 +55,7 @@ Runtime errors (exit `1`):
 |---|---|
 | `NOT_FOUND` | The id matches no known item |
 | `NOT_INSTALLED` / `HARNESS_NOT_INSTALLED` | The target is known and is not installed on this machine |
-| `HARNESS_NOT_DETECTED` | `hm install <id> --harnesses <list>` names an MCP-capable harness that is not detected on this machine |
+| `HARNESS_NOT_DETECTED` | `hm install <id> --harnesses <list>` names an MCP-capable or skill-capable harness that is not detected on this machine |
 | `AMBIGUOUS_ID` / `AMBIGUOUS_SKILL` | The id or query matches more than one item |
 | `UNSUPPORTED_PLATFORM` | The item is not available for this platform |
 | `MISSING_PREREQUISITE` / `PREREQUISITE_INSTALL_FAILED` | A required tool is absent or could not be installed |
@@ -159,7 +159,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
-| `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. An item that is already installed is skipped; `-f`/`--force` reinstalls it |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry |
+| `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure\|--no-link] [--strategy <link\|copy>]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. An item that is already installed is skipped; `-f`/`--force` reinstalls it |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry |
 
 ### Installing MCP servers into harnesses
 
@@ -174,7 +174,7 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `opencode` | `~/.config/opencode/opencode.json` |
 
 - On a terminal, `hm` lists the detected harnesses and asks which ones to configure (default: all). With `--yes`, `--json`, `--dry-run`, or no TTY, it configures every detected harness.
-- `--harnesses claude,codex` picks harnesses explicitly (it exits `1` with `HARNESS_NOT_DETECTED` for a harness that is not installed). `--all-harnesses` picks every detected harness. `--no-configure` installs the package only. The three flags cannot be combined, and they apply only to MCP items (otherwise `hm` exits `2`).
+- `--harnesses claude,codex` picks harnesses explicitly (it exits `1` with `HARNESS_NOT_DETECTED` for a harness that is not installed). `--all-harnesses` picks every detected harness. `--no-configure` installs the package only. The three flags cannot be combined, and they apply only to MCP and skill items (otherwise `hm` exits `2`).
 - `hm` takes one pre-mutation backup of the config files it will change, then writes each file atomically with mode `0600`. If the backup fails, `hm` changes no config file (`--force` does not skip this backup) and `--json` reports `mcp.code: "PRE_BACKUP_FAILED"`.
 - On native Windows, a harness starts a stdio server without a shell, so it cannot run an npm `.cmd` shim. `hm` configures only servers that have a `.exe` on `PATH` and reports the others as `unsupported` (see [the `.cmd` shim note](./mcp-server.md#windows-cmd-shim)).
 - An existing entry with the same name is never replaced silently. On a terminal, `hm` shows the existing and the new command and asks before it replaces the entry. Otherwise the entry is kept and reported as `conflict`; pass `--force` to replace it. A server already configured under another catalog name is reported as `present`.
@@ -182,6 +182,27 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 - After the writes, `hm` re-reads the configs. `--json` output has an `mcp` block with `serverName`, `backupId`, `envVars` (name, `required`, and whether it is `set`; never the value), and one `harnesses` entry per target with `status` (`added`, `replaced`, `unchanged`, `present`, `conflict`, `unsupported`, or `error`) and `configured`. `hm mcp --json` and `hm discover mcp --json` (field `configuredHarnesses`) show the server at once.
 
 In the TUI, press `i` on an MCP item in Discover. The confirm dialog lists the detected harnesses as checkboxes: press `1`-`9` to toggle one, `a` to toggle all.
+
+### Installing skills into harnesses
+
+`hm install <skill-id>` runs `skills add`, which puts each skill in the canonical store `~/.agents/skills/<name>`. Then `hm` links each installed skill into the skill directory of each skill-capable harness you pick:
+
+| Harness | Skill directory |
+|---|---|
+| `claude` | `~/.claude/skills` |
+| `codex` | `~/.codex/skills` |
+| `antigravity` | `~/.gemini/antigravity/skills` |
+| `cursor` | `~/.cursor/skills` |
+| `opencode` | `~/.config/opencode/skills` |
+| `hermes` | `~/.hermes/skills` (`%LOCALAPPDATA%\hermes\skills` on Windows) |
+
+- Harness selection works as for MCP servers: a prompt on a terminal, every detected harness with `--yes`, `--json`, `--dry-run`, or no TTY, `--harnesses <list>` or `--all-harnesses` to pick, and `--no-configure` (alias `--no-link`) to install the skills only.
+- `--strategy link` (the default) adds a directory junction on Windows or a symlink elsewhere, so every harness reads the canonical copy and the versions cannot drift. `--strategy copy` adds a full copy instead.
+- A harness entry that already resolves to the canonical copy is reported as `present`. A plain copy that is identical or has a strictly older version is replaced. `hm` takes one pre-mutation backup of every replaced copy first, and replaces nothing if the backup fails.
+- A copy with local edits, a newer or unversioned version, or a link to a different directory is never replaced silently. On a terminal, `hm` asks before it replaces it; otherwise it is kept and reported as `conflict`. `--force` replaces it (after the backup).
+- After the links, `hm` re-scans. `--json` output has a `skillLinks` block with `strategy`, `backupId`, and one `skills` entry per skill: `canonical` (path, version, lockfile version), `versionDrift`, and one `harnesses` entry per target with `status` (`linked`, `present`, `replaced`, `conflict`, `blocked`, or `error`), `configured`, and `linkType` (`junction`, `symlink`, `copy`, or `shared-root`). `hm skills --json` and `hm discover skills --json` (`configuredHarnesses`) show the same links.
+
+In the TUI, press `i` on a skill item in Discover. The confirm dialog lists the detected skill-capable harnesses as checkboxes, as for MCP items.
 
 ### Launching agents
 
