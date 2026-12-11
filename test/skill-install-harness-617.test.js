@@ -249,6 +249,15 @@ test('createSkillHarnessLink never replaces an existing entry and refuses paths 
     assert.equal(res.code, 'TARGET_EXISTS', strategy);
     assert.match(readMd(taken), /0\.1\.0/);
   }
+  const empty = path.join(home, ...ROOT.cursor, 'demo');
+  fs.mkdirSync(empty, { recursive: true });
+  assert.equal(createSkillHarnessLink(canon, empty, { homeDir: home, strategy: 'copy' }).code, 'TARGET_EXISTS', 'an empty directory is not replaced');
+  assert.deepEqual(fs.readdirSync(empty), []);
+  const outsideHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-617-out-')));
+  t.after(() => rmTemp(outsideHome));
+  fs.symlinkSync(outsideHome, path.join(home, '.codex'), IS_WIN ? 'junction' : 'dir');
+  assert.equal(createSkillHarnessLink(canon, dirOf(home, 'codex', 'demo'), { homeDir: home }).code, 'ROOT_UNSAFE');
+  assert.deepEqual(fs.readdirSync(outsideHome), [], 'mkdir never creates a directory through a linked ancestor');
   const outside = createSkillHarnessLink(canon, path.join(home, 'elsewhere', 'demo'), { homeDir: home });
   assert.equal(outside.code, 'OUTSIDE_SKILL_ROOTS');
   assert.ok(!outside.error.includes(home), 'errors never name the home directory');

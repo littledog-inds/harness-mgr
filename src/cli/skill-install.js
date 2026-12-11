@@ -152,7 +152,7 @@ export async function linkSkillsAfterInstall(ctx, target, selection, deps = {}) 
     const confirm =
       deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal }));
     for (const { s, r } of conflicts) {
-      console.log(`${c.bold(r.label)}: ${cleanSingleLine(r.path)} ${cleanSingleLine(r.reason)}.`);
+      console.error(`${cErr.bold(r.label)}: ${cleanSingleLine(r.path)} ${cleanSingleLine(r.reason)}.`);
       if (await confirm(`Replace it with a ${strategy === 'copy' ? 'copy of' : 'link to'} ${cleanSingleLine(s.canonical.path)}? A backup is taken first. [y/N] `)) {
         forceKeys.add(`${s.name}:${r.id}`);
       }

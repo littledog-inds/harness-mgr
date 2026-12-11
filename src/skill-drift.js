@@ -950,6 +950,13 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
   const root = path.dirname(target);
   const spec = rootSpecs.find((s) => normalizeFsPath(path.resolve(s.rootPath)) === normalizeFsPath(root));
   if (!spec) return fail('OUTSIDE_SKILL_ROOTS', `Refusing a skill link outside known skill roots (${target})`);
+  // Check the nearest existing ancestor first, so mkdir never creates a directory through a link.
+  let existing = root;
+  while (!lstatSafe(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+  if (normalizeFsPath(existing) !== normalizeFsPath(path.resolve(spec.anchor))) {
+    const pre = io.verifyNoSymlinkedAncestors(spec.anchor, existing, 'skill root', platform);
+    if (!pre.ok) return fail('ROOT_UNSAFE', pre.error);
+  }
   try {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   } catch (err) {
@@ -982,11 +989,20 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
     return fail('COPY_FAILED', `Failed to stage a copy for ${target}: ${err?.message || err}`);
   }
   try {
-    // POSIX rename replaces only an empty directory; a non-empty one fails with ENOTEMPTY.
-    fs.renameSync(mirror, target);
+    // Claim the name first: mkdir fails on any existing entry, even an empty directory, which a
+    // directory rename on POSIX would silently replace. Then move the staged entries in.
+    fs.mkdirSync(target, { mode: 0o700 });
   } catch (err) {
     removeTreeQuiet(mirror);
-    return fail(['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(err?.code) ? 'TARGET_EXISTS' : 'COPY_FAILED', `Cannot copy into ${target}: ${err?.code || err?.message || err}`);
+    return fail(err?.code === 'EEXIST' ? 'TARGET_EXISTS' : 'COPY_FAILED', `Cannot copy into ${target}: ${err?.code || err?.message || err}`);
+  }
+  try {
+    for (const name of fs.readdirSync(mirror)) fs.renameSync(path.join(mirror, name), path.join(target, name));
+    fs.rmdirSync(mirror);
+  } catch (err) {
+    removeTreeQuiet(mirror);
+    removeTreeQuiet(target);
+    return fail('COPY_FAILED', `Cannot copy into ${target}: ${err?.code || err?.message || err}`);
   }
   const written = readSkillTree(target, io, { platform });
   if (!written.ok || written.treeHash !== tree.treeHash) {
