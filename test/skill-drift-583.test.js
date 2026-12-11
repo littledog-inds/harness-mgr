@@ -878,3 +878,18 @@ test('#583 privacy: reasons for copies left alone carry no absolute home path', 
   assert.equal(bad.code, 'SOURCE_NOT_FOUND');
   assert.ok(!bad.error.includes(sb.home), bad.error);
 });
+
+test('#583 pins: a pin hides the finding whichever unpinned copy a ranking would pick', () => {
+  // No versions and no lock: the planner may pick claude (newer mtime), the record ranking agents.
+  const sk = {
+    name: 'demo',
+    copyHashes: [
+      { path: '/h/.agents/skills/demo/SKILL.md', scope: 'Universal (~/.agents)', hash: 'a' },
+      { path: '/h/.claude/skills/demo/SKILL.md', scope: 'Claude (~/.claude)', hash: 'b' },
+      { path: '/h/.gemini/antigravity/skills/demo/SKILL.md', scope: 'Antigravity', hash: 'c' },
+    ],
+  };
+  assert.equal(evaluateSkillOverridePin(sk, { demo: { scopes: ['claude', 'antigravity'], canonicalVersion: null } }).suppressed, true);
+  assert.equal(evaluateSkillOverridePin(sk, { demo: { scopes: ['agents', 'antigravity'], canonicalVersion: null } }).suppressed, true);
+  assert.equal(evaluateSkillOverridePin(sk, { demo: { scopes: ['antigravity'], canonicalVersion: null } }).reason, 'scope-not-pinned');
+});

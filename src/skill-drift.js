@@ -162,11 +162,16 @@ export function evaluateSkillOverridePin(sk, pins) {
   const pin = lookupPin(pins, sk?.name);
   if (!pin) return { pinned: false, suppressed: false };
   const ranked = rankSkillCopyRecords(sk);
-  const canonical = ranked[0] || null;
-  const drifting = ranked.slice(1).filter((c) => !canonical || c.hash !== canonical.hash);
   const pinScopes = Array.isArray(pin.scopes) ? pin.scopes : [];
-  if (pinScopes.length > 0 && !drifting.every((c) => pinScopes.includes(c.scopeId))) {
-    return { pinned: true, suppressed: false, reason: 'scope-not-pinned' };
+  let canonical = ranked[0] || null;
+  if (pinScopes.length > 0) {
+    // The copies outside the pinned scopes must all hold one content: that content is the
+    // canonical copy. This does not depend on which copy a ranking would pick as the winner.
+    const unpinned = ranked.filter((c) => !pinScopes.includes(c.scopeId));
+    if (new Set(unpinned.map((c) => c.hash || c.dir)).size > 1) {
+      return { pinned: true, suppressed: false, reason: 'scope-not-pinned' };
+    }
+    canonical = unpinned[0] || canonical;
   }
   const pinnedVersion = typeof pin.canonicalVersion === 'string' ? pin.canonicalVersion : null;
   const canonicalVersion = canonical?.semver || canonical?.version || null;

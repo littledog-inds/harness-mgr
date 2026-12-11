@@ -177,7 +177,7 @@ Refresh local scans and upstream versions (all, one <id>, \-\-local, \-\-version
 .br
 \fBAliases:\fR sync
 .br
-\fBOptions:\fR \-\-local (Refresh the local host inventory only on `hm refresh` (no network, safe offline)); \-\-versions (Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-fresh (Bypass local caches and fetch live data); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-local (Refresh the local host inventory only on `hm refresh` (no network, safe offline)); \-\-versions (Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-fresh (Bypass local caches and fetch live data); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -196,7 +196,7 @@ Update hm itself (no argument), one harness, or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -258,7 +258,7 @@ Repair broken harness environments and verify with doctor
 .br
 \fBAliases:\fR fix
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-ci (Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-ci (Run in non\-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -284,7 +284,7 @@ Remove duplicate installations of a harness
 .B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; on `hm refresh`, bypass all caches)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-purge (Remove all .old backups without retaining the newest copy); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -414,7 +414,7 @@ Show unified summary of MCP servers, skills, LSPs, configs/auth, rules, and hook
 .B hm mcp [sync] [\-\-grouped] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP definitions across JSON and TOML harnesses
 .br
-\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-grouped (Group MCP servers into a cross\-harness sync matrix); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -443,10 +443,10 @@ Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unle
 .br
 \ \ hm mcp\-server \-\-allow\-write
 .TP
-.B hm skills [\-\-diff <name>] [\-\-plain|\-\-json]
-List installed agent skills or diff multi\-copy overrides across scopes
+.B hm skills [sync <name>|sync \-\-all] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List installed agent skills, diff multi\-copy overrides across scopes, or sync drifted copies to one canonical copy
 .br
-\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-strategy (How `hm skills sync` replaces a drifted copy: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -455,6 +455,12 @@ List installed agent skills or diff multi\-copy overrides across scopes
 \ \ hm skills \-\-plain
 .br
 \ \ hm skills \-\-diff superpowers
+.br
+\ \ hm skills sync \-\-all \-\-dry\-run
+.br
+\ \ hm skills sync superpowers \-\-yes
+.br
+\ \ hm skills sync superpowers \-\-source claude \-\-strategy copy
 .br
 \ \ hm skills \-\-json
 .TP
@@ -476,7 +482,7 @@ List installed and harness\-configured Language Servers (LSPs)
 .B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
 .br
-\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-budget (Audit startup instruction context budget, token estimates, and duplicate paragraphs); \-\-effective (Show effective instruction/config file precedence (winning vs. shadowed) across Tier\-1 harnesses); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -562,7 +568,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force))
@@ -627,7 +633,7 @@ Inspect, export, link, and unlink portable secret\-safe agent dotfiles across OS
 .br
 \fBAliases:\fR dots
 .br
-\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, or the portable agent dotfiles repository directory for hm dotfiles (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-repo (Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)); \-\-wsl (Include WSL distros: dotfiles compare/sync with running distros (stopped ones need \-\-scan), or scan every distro on `hm refresh \-\-all` (can start stopped ones)); \-\-scan (Wake stopped WSL distros to perform a live scan); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

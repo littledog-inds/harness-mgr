@@ -98,7 +98,7 @@ async function sendPaste(stdin, text, waitMs = 30) {
 test('#261 canonical z-order: getTopActiveModal, dismissActiveModal, and buildFooter match visual precedence', () => {
   assert.equal(getTopActiveModal(null), null);
   assert.equal(getTopActiveModal(createInitialTuiState()), null);
-  assert.ok(Array.isArray(MODAL_PRECEDENCE) && MODAL_PRECEDENCE.length === 18);
+  assert.ok(Array.isArray(MODAL_PRECEDENCE) && MODAL_PRECEDENCE.length === 19);
 
   // actionMenu outranks diffModal, bugReportModal, textModal; modal outranks detailPopup
   const stacked = createInitialTuiState({

@@ -99,6 +99,10 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     render();
     return true;
   }
+  if (str === 'f' && item?.kind === 'skill-override' && item.skill) {
+    actions.openSkillDriftModal(item);
+    return true;
+  }
   if (str === 'f' && item?.kind === 'hm-shadowed') {
     await confirmApplyDoctorItemFix(item);
     return true;

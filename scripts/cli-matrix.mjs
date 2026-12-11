@@ -1049,7 +1049,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-    '--source', '--targets', '--on-drift', '--days', '--repo',
+    '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo',
   ]);
 
   let command = null;
@@ -2896,7 +2896,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'mcp', option: '--json', args: ['mcp', '--json'], expectExit: [0] },
     { command: 'mcp', option: '--grouped --json', args: ['mcp', '--grouped', '--json'], expectExit: [0] },
     { command: 'skills', option: '--json', args: ['skills', '--json'], expectExit: [0] },
-    { command: 'lsp', option: '--json', args: ['lsp', '--json'], expectExit: [0] },
+    { command: 'skills', option: 'sync --all --json --dry-run', args: ['skills', 'sync', '--all', '--json', '--dry-run'], expectExit: [0], noPlain: true },
+      { command: 'lsp', option: '--json', args: ['lsp', '--json'], expectExit: [0] },
     { command: 'rules', option: '--json', args: ['rules', '--json'], expectExit: [0] },
     { command: 'rules', option: '--budget --cwd --json', args: ['rules', '--budget', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
@@ -2951,7 +2952,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
   const plainCommands = new Set(meta.commandSpecs.filter((sp) => sp.allowedFlags.includes('--plain')).map((sp) => sp.name));
   if (meta.rootAllowedFlags.includes('--plain')) plainCommands.add('root');
   for (const jc of jsonCases) {
-    if (!plainCommands.has(jc.command) || !jc.args.includes('--json')) continue;
+    // `noPlain`: the subcommand rejects `--plain` (exit 2, like `hm rules sync`), so it has no plain twin.
+    if (!plainCommands.has(jc.command) || !jc.args.includes('--json') || jc.noPlain) continue;
     const option = jc.option.replace('--json', '--plain');
     add({
       id: `plain:${jc.command}:${option}`,
@@ -3164,6 +3166,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'discover', option: 'lsp', args: ['discover', 'lsp', '--limit', '3', '--no-desktop'], expectExit: [0] },
     { command: 'discover', option: '--fresh', args: ['discover', 'cli', '--fresh', '--limit', '3', '--no-desktop'], expectExit: [0] },
     { command: 'skills', option: '--diff', args: ['skills', '--diff', 'nonexistent-skill-xyz'], expectExit: [0, 1] },
+    // #583: skill drift sync previews. The applying run (`--yes`) is a host-mutating JSON case.
+    { command: 'skills', option: 'sync --dry-run --all', args: ['skills', 'sync', '--dry-run', '--all'], expectExit: [0] },
+    { command: 'skills', option: 'sync <name> --dry-run', args: ['skills', 'sync', 'nonexistent-skill-xyz', '--dry-run'], expectExit: [0, 1] },
+    { command: 'skills', option: 'sync --strategy copy -n --all', args: ['skills', 'sync', '--strategy', 'copy', '-n', '--all'], expectExit: [0] },
+    { command: 'skills', option: 'sync --source --dry-run --all', args: ['skills', 'sync', '--source', 'claude', '--dry-run', '--all'], expectExit: [0, 1] },
     { command: 'install', option: '--no-desktop (nonexistent)', args: ['install', 'nonexistent-item-xyz', '--no-desktop'], expectExit: [1] },
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
@@ -3225,6 +3232,10 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'root', option: 'unknown-subcommand', args: ['not-a-real-subcommand-xyz'] },
     { command: 'root', option: '--unknown-flag', args: ['--definitely-unknown-flag-xyz'] },
     { command: 'status', option: '--grouped (wrong cmd)', args: ['status', '--grouped'] },
+    { command: 'skills', option: 'sync (no name or --all)', args: ['skills', 'sync'] },
+    { command: 'skills', option: 'sync --strategy bogus', args: ['skills', 'sync', '--all', '--strategy', 'bogus'] },
+    { command: 'skills', option: '--all (sync only)', args: ['skills', '--all'] },
+    { command: 'skills', option: 'sync --plain', args: ['skills', 'sync', '--all', '--plain'] },
     { command: 'lsp', option: '--budget (wrong cmd)', args: ['lsp', '--budget'] },
     { command: 'completion', option: '--json (wrong cmd)', args: ['completion', 'pwsh', '--json'] },
     { command: 'completion', option: 'unsupported shell', args: ['completion', 'tcsh'] },

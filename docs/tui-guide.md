@@ -75,7 +75,8 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
 | `Doctor` | `B` / `c` / `K` | Run batch native doctors / copy redacted Markdown report / prune bloated cache |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
-| `Ecosystem` | `o` / `p` / `i` / `d` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill |
+| `Ecosystem` | `o` / `p` / `i` / `d` / `f` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill / resolve skill drift |
+| Resolve Skill Drift | `L` / `C` / `D` / `K` / `Esc` | Link the stale copy to the canonical skill (POSIX symlink or Windows directory junction) / copy the canonical files over it / view the diff / keep the copies separate (pins the override in `pinnedSkillOverrides`) / cancel. Opens with `f` on a `skill-override` finding in Doctor or a customized skill in Ecosystem |
 | Output modal | `x` / `Ctrl+C` / `G` / `c` / `a` | Cancel command / toggle log follow / copy redacted output / hand off to AI agent |
 | Processes modal (`M`) | `Tab` / `[` / `]` / `f` / `p` | Select next or previous live agent pane / jump to it / peek at its redacted output |
 

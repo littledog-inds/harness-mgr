@@ -1990,7 +1990,7 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       if (dupStatus === 'identical' && removableDupCopies.length > 0) {
         content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'd', label: 'rm dup', style: theme.warn }], innerW));
       } else if (dupStatus === 'override') {
-        content.push(fitActionHints([{ key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
+        content.push(fitActionHints([{ key: 'f', label: 'resolve', style: theme.accent2 }, { key: 'v', label: 'view diff', short: 'diff', style: theme.accent2 }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       } else {
         content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       }
@@ -2371,6 +2371,14 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         hint: '[v]',
         run: () => cb.onPreview?.(item),
       });
+      if (dupStatus === 'override' && typeof cb.onResolveSkillDrift === 'function') {
+        actions.push({
+          id: 'resolve-drift',
+          label: 'Resolve skill drift (link, copy or keep)',
+          hint: '[f]',
+          run: () => cb.onResolveSkillDrift(item),
+        });
+      }
       actions.push({
         id: 'open',
         label: 'Open SKILL.md',
