@@ -1,0 +1,7 @@
+{
+  "name": "hm-ci-codex",
+  "private": true,
+  "devDependencies": {
+    "@openai/codex": "0.177.1"
+  }
+}

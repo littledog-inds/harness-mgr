@@ -126,3 +126,28 @@ test('#497: docs/ci.md documents the three new workflows', () => {
     assert.ok(doc.includes(`[\`${name}\`](../.github/workflows/${name})`), name);
   }
 });
+
+test('#612: secrets.yml checks out the default ref and never the PR head', () => {
+  const steps = stepsUsing(workflow('secrets.yml'), 'actions/checkout');
+  assert.equal(steps.length, 1);
+  assert.doesNotMatch(steps[0], /^\s+(?:ref|repository):/m);
+});
+
+test('#612: workflow tool installs use npm ci with exact, hashed lockfiles', () => {
+  for (const [file, dir] of [
+    ['ci.yml', 'static-analysis'],
+    ['release.yml', 'static-analysis'],
+    ['refresh-registry.yml', 'codex'],
+  ]) {
+    assert.ok(workflow(file).includes(`.github/tools/${dir}/package-lock.json`), `${file} must copy the ${dir} lockfile`);
+    const manifest = JSON.parse(read('.github', 'tools', dir, 'package.json'));
+    const lock = JSON.parse(read('.github', 'tools', dir, 'package-lock.json'));
+    assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies);
+    for (const [name, version] of Object.entries(manifest.devDependencies)) {
+      assert.match(version, /^\d+\.\d+\.\d+$/, `${name} must be an exact version`);
+    }
+    for (const [key, entry] of Object.entries(lock.packages)) {
+      if (key) assert.match(entry.integrity ?? '', /^sha512-/, `${dir}: ${key} has no integrity hash`);
+    }
+  }
+});

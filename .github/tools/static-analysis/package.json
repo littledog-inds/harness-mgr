@@ -1,0 +1,8 @@
+{
+  "name": "hm-ci-static-analysis",
+  "private": true,
+  "devDependencies": {
+    "oxlint": "1.97.0",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,2 @@
+# CI tool lockfiles are committed so `npm ci` verifies integrity hashes.
+!*/package-lock.json

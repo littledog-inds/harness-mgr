@@ -1149,8 +1149,8 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   assert.ok(
     releaseWorkflow.includes('GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"')
   );
-  assert.ok(releaseWorkflow.includes('oxlint@1.97.0'));
-  assert.ok(releaseWorkflow.includes('typescript@7.0.2'));
+  assert.ok(releaseWorkflow.includes('.github/tools/static-analysis/package-lock.json'));
+  assert.ok(releaseWorkflow.includes('cd "${TOOLS_DIR}" && npm ci --ignore-scripts'));
   assert.ok(releaseWorkflow.includes('HM_REQUIRE_OXLINT'));
   assert.ok(releaseWorkflow.includes('HM_REQUIRE_TSC'));
   assert.ok(releaseWorkflow.includes('advisory-gate:'));

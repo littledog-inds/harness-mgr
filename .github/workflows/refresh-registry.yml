@@ -68,7 +68,7 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: | # zizmor: ignore[adhoc-packages] optional CLI pinned to an exact version
+        run: |
           set -euo pipefail
 
           if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
@@ -82,7 +82,11 @@ jobs:
           trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
 
           # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
-          npm install --no-audit --no-fund -g @openai/codex@0.177.1
+          CODEX_DIR="${RUNNER_TEMP}/hm-codex"
+          mkdir -p "$CODEX_DIR"
+          cp .github/tools/codex/package.json .github/tools/codex/package-lock.json "$CODEX_DIR/"
+          (cd "$CODEX_DIR" && npm ci --ignore-scripts --no-audit --no-fund)
+          export PATH="${CODEX_DIR}/node_modules/.bin:${PATH}"
           printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null
 
           # Stage changed catalog files so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK

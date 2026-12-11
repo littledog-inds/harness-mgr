@@ -103,7 +103,9 @@ test('#222: package.json remains zero-dependency and CI defines pinned static-an
 
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ciYml, /^\s*static-analysis:/m);
-  assert.match(ciYml, /oxlint@1\.97\.0/);
+  assert.match(ciYml, /\.github\/tools\/static-analysis\/package-lock\.json/);
+  const tools = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'tools', 'static-analysis', 'package.json'), 'utf8'));
+  assert.equal(tools.devDependencies.oxlint, '1.97.0');
   assert.match(ciYml, /RUNNER_TEMP/);
   assert.match(ciYml, /HM_REQUIRE_OXLINT:\s*'1'/);
   assert.match(ciYml, /npm run lint/);

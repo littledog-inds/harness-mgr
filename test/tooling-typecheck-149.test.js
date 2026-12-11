@@ -99,7 +99,9 @@ test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json
   assert.equal(pkg.scripts?.typecheck, 'node ./scripts/typecheck.mjs');
 
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
-  assert.match(ciYml, /typescript@7\.0\.2/);
+  assert.match(ciYml, /\.github\/tools\/static-analysis\/package-lock\.json/);
+  const tools = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, '.github', 'tools', 'static-analysis', 'package.json'), 'utf8'));
+  assert.equal(tools.devDependencies.typescript, '7.0.2');
   assert.match(ciYml, /HM_REQUIRE_TSC:\s*'1'/);
   assert.match(ciYml, /npm run typecheck/);
 });
