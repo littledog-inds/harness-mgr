@@ -421,7 +421,8 @@ test('#643 dotfiles link refuses to replace a live config whose secrets the reda
       assert.equal(res.errors[0].error, 'would-drop-live-secrets');
       assertNoOpaque(JSON.stringify(res), 'link result');
     }
-    assert.equal(fs.lstatSync(live).isSymbolicLink(), false);
+    const entry = fs.readdirSync(path.dirname(live), { withFileTypes: true }).find((e) => e.name === 'settings.json');
+    assert.equal(entry.isSymbolicLink(), false);
     assert.match(fs.readFileSync(live, 'utf8'), new RegExp(GH_TOKEN));
 
     // A live config without secrets links normally.
