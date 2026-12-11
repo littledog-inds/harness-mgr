@@ -1143,6 +1143,7 @@ export async function runTui(opts = {}) {
   let lastCols = stdout.columns || 110;
   let lastRows = stdout.rows || 30;
   let lastRenderedFrame = '';
+  let lastRenderedModal = null;
   let remoteServer = null;
   let remoteConfigWatch = null;
   let lastHitMap = {
@@ -1901,6 +1902,7 @@ export async function runTui(opts = {}) {
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
+    lastRenderedModal = getTopActiveModal(state);
     // QA tooling sees every paint, including ones the next paint replaces at once (#444).
     opts.onFrame?.(frame, cols, rows);
     lastHitMap = nextHitMap;
@@ -4532,6 +4534,7 @@ export async function runTui(opts = {}) {
         {
           state,
           getLastFrame: () => lastRenderedFrame,
+          getLastFrameModal: () => lastRenderedModal,
           getLastHitMap: () => lastHitMap,
           getDims: () => ({ cols: lastCols, rows: lastRows }),
           getFirstPaintMs: () => firstPaintMs,
