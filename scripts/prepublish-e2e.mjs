@@ -160,9 +160,11 @@ function checkHmExe({ work, env }) {
   const exe = path.join(extractDir, 'hm.exe');
   const ver = expectOk(run(exe, ['--version'], { env }), 'hm.exe --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
-  // Real command parity: the launcher must print what `node bin/hm.js` prints for the same command.
-  const viaExe = expectOk(run(exe, ['status', '--json'], { env }), 'hm.exe status --json');
-  JSON.parse(viaExe);
+  // Real command parity: the launcher must print exactly what `node bin/hm.js` prints for `--help`.
+  const viaExe = expectOk(run(exe, ['--help'], { env }), 'hm.exe --help');
+  const viaNode = expectOk(run(process.execPath, [path.join(extractDir, 'bin', 'hm.js'), '--help'], { env }), 'node hm.js --help');
+  assert.equal(viaExe, viaNode, 'hm.exe --help differs from node bin/hm.js --help');
+  JSON.parse(expectOk(run(exe, ['status', '--json'], { env }), 'hm.exe status --json'));
   assertForwardsMetacharArgs([exe], env, 'hm.exe');
   return `hm.exe forwards commands and ${METACHAR_ARGS.length} metacharacter arguments`;
 }
@@ -181,7 +183,7 @@ export function parseArgs(argv) {
     else if (arg === '--check' || arg.startsWith('--check=')) {
       const value = arg === '--check' ? argv[++i] : arg.slice('--check='.length);
       if (!value || !CHECKS.includes(value)) return { ...opts, error: `Unknown check "${value ?? ''}". Expected one of: ${CHECKS.join(', ')}.` };
-      opts.checks = opts.checks.length === CHECKS.length && !opts.explicit ? [value] : [...opts.checks, value];
+      opts.checks = opts.explicit ? [...new Set([...opts.checks, value])] : [value];
       opts.explicit = true;
     } else return { ...opts, error: `Unknown argument "${arg}".` };
   }
