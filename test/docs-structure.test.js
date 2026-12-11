@@ -15,8 +15,12 @@ const LINK_CHECK_EXCLUDED = new Set(['CHANGELOG.md']);
 
 function trackedMarkdown() {
   const res = spawnSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: REPO_ROOT, encoding: 'utf8', shell: false, windowsHide: true });
-  assert.equal(res.status, 0, `git ls-files failed: ${res.stderr}`);
-  return res.stdout.split('\0').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO_ROOT, f)));
+  if (res.status === 0 && !res.error) {
+    return res.stdout.split('\0').filter(Boolean).filter((f) => fs.existsSync(path.join(REPO_ROOT, f)));
+  }
+  // No git (for example an exported tarball): fall back to the root and docs/ Markdown files.
+  const list = (dir) => fs.readdirSync(path.join(REPO_ROOT, dir)).filter((f) => f.endsWith('.md')).map((f) => path.posix.join(dir, f));
+  return [...list('.'), ...list('docs')];
 }
 
 const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');

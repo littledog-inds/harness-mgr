@@ -34,6 +34,7 @@ const FALLBACK_DOCS = [
   'docs/ci.md',
   'docs/cli-reference.md',
   'docs/configuration.md',
+  'docs/install.md',
   'docs/mcp-server.md',
   'docs/trust-index.md',
   'docs/tui-guide.md',
