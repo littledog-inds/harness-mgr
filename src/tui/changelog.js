@@ -28,6 +28,24 @@ function stripInlineMarkdown(raw) {
 }
 
 /**
+ * Quoted callout lines as one string, `\n` between paragraphs and bullets. Other lines continue the
+ * one above; markdown is stripped after joining so a span can wrap across source lines.
+ */
+function calloutText(quoted) {
+  const blocks = [];
+  let open = false;
+  for (const raw of quoted) {
+    const line = raw.trim();
+    const bullet = line.match(/^(?:[-*+]|(\d{1,2}[.)]))\s+(.*)$/);
+    if (bullet) blocks.push({ prefix: `${bullet[1] ?? '-'} `, text: bullet[2] });
+    else if (line && open) blocks.at(-1).text += ` ${line}`;
+    else if (line) blocks.push({ prefix: '', text: line });
+    open = Boolean(line);
+  }
+  return blocks.map((b) => `${b.prefix}${stripInlineMarkdown(b.text)}`).join('\n') || null;
+}
+
+/**
  * Parse every `## [x]` section, newest first. Sections with no bullets and no callout are dropped.
  * @param {unknown} markdownText
  * @returns {Array<{ version: string, key: string, date: string | null, important: string | null, items: Array<{ category: string, text: string }> }>}
@@ -93,7 +111,7 @@ export function parseFullChangelog(markdownText) {
       version: s.version,
       key: s.key,
       date: s.date,
-      important: stripInlineMarkdown(s.important.join(' ')) || null,
+      important: calloutText(s.important),
       items: s.items
         .map((it) => ({ category: it.category, text: stripInlineMarkdown(it.text) }))
         .filter((it) => it.text.length > 0),

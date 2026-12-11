@@ -324,3 +324,77 @@ for (const icons of ['unicode', 'ascii']) {
     });
   }
 }
+
+const BULLETED_IMPORTANT = [
+  '## [3.0.0]',
+  '> [!IMPORTANT]',
+  '> Before you upgrade:',
+  '>',
+  '> - **Config moved:** run `hm config migrate` once',
+  '>   before the next launch.',
+  '> * Read the [upgrade',
+  '> notes](https://example.com/notes) and **restart',
+  '> every** open session.',
+  '> - Remove the old cache.',
+  '',
+  '### Fixed',
+  '- A fix.',
+].join('\n');
+
+test('#590 parser starts each IMPORTANT bullet on its own line and joins wrapped source lines', () => {
+  assert.equal(
+    parseFullChangelog(BULLETED_IMPORTANT)[0].important,
+    [
+      'Before you upgrade:',
+      '- Config moved: run hm config migrate once before the next launch.',
+      '- Read the upgrade notes and restart every open session.',
+      '- Remove the old cache.',
+    ].join('\n'),
+  );
+});
+
+test('#590 a blank quoted line ends the logical line in the IMPORTANT block', () => {
+  const md = '## [1.0.0]\n> [!IMPORTANT]\n>\n> First paragraph\n> wraps here.\n>\n>\n> Second paragraph.\n>';
+  assert.equal(parseFullChangelog(md)[0].important, 'First paragraph wraps here.\nSecond paragraph.');
+});
+
+for (const icons of ['unicode', 'ascii']) {
+  test(`#590 each IMPORTANT bullet starts its own callout row (${icons})`, () => {
+    withDisplay({ icons }, () => {
+      const releases = parseFullChangelog(BULLETED_IMPORTANT);
+      const wm = createWelcomeModalState({ mode: 'whats-new', whatsNew: { ...releases[0], releases } });
+      const { text } = render(wm, 110, 40);
+      const bar = icons === 'ascii' ? '|' : '│';
+      // Drop the box border, then keep what follows the callout bar.
+      const rows = text
+        .split('\n')
+        .map((l) => l.slice(1, -1).trim())
+        .filter((l) => l.startsWith(`${bar} `))
+        .map((l) => l.slice(2).trim());
+      assert.deepEqual(rows, [
+        'Before you upgrade:',
+        '- Config moved: run hm config migrate once before the next launch.',
+        '- Read the upgrade notes and restart every open session.',
+        '- Remove the old cache.',
+      ], text);
+    });
+  });
+}
+
+test('#590 numbered and + items in the IMPORTANT block keep their own lines', () => {
+  const md = '## [1.0.0]\n> [!IMPORTANT]\n> Steps:\n> 1. Back up.\n> 2) Upgrade.\n> + Restart.';
+  assert.equal(parseFullChangelog(md)[0].important, 'Steps:\n1. Back up.\n2) Upgrade.\n- Restart.');
+});
+
+test('#590 a wrapped IMPORTANT bullet hangs under its text', () => {
+  withDisplay({ icons: 'unicode' }, () => {
+    const releases = parseFullChangelog(`## [1.0.0]\n> [!IMPORTANT]\n> - ${'word '.repeat(30).trim()}`);
+    const wm = createWelcomeModalState({ mode: 'whats-new', whatsNew: { ...releases[0], releases } });
+    const { text } = render(wm, 60, 30);
+    const rows = text.split('\n').filter((l) => l.includes('│ ') && l.includes('word'))
+      .map((l) => l.slice(l.indexOf('│ ', 1) + 2));
+    assert.ok(rows.length > 1, text);
+    assert.match(rows[0], /^- word/, text);
+    for (const row of rows.slice(1)) assert.match(row, /^ {2}word/, text);
+  });
+});
