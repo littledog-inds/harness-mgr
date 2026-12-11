@@ -60,7 +60,7 @@ npm run test:coverage
 npm run test:e2e:mcp
 ```
 
-Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`.
+Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
