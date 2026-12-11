@@ -463,6 +463,7 @@ export function runDoctorDiagnostics({
 
   // 3. Ecosystem health (MCP, Windows MCP hygiene, LSP, Hooks & Skills)
   const ecosystemHealth = checkEcosystemHealth(ecosystem || {}, {
+    installedHarnessIds: (harnesses || []).filter((h) => h?.installed).map((h) => h.id),
     platform,
     homeDir: effectiveHomeDir,
     cwd: effectiveCwd,

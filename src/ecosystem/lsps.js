@@ -40,6 +40,7 @@ import {
   readJsonSafe,
   realpathSafe,
 } from './shared.js';
+import { claudeLspPaths, lspCommandBase, mergeOpenCodeLspBlocks, openCodeConfigPaths, readClaudeHmLspServers } from './lsp-wiring.js';
 
 function resolveConfiguredLspExecutable(cmdBin, dirs, homeDir = HOME, winExts = null) {
   const expanded = expandHomePath(cmdBin, homeDir);
@@ -318,7 +319,7 @@ function resolveLspProbeInvocation(activePath, { env = process.env, versionArgs 
  * @feature subprocess
  * @boundary Runs a detected language server binary with a version flag and a timeout.
  */
-function probeLspBinaryVersionSync(
+function probeLspBinarySync(
   activePath,
   {
     timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS,
@@ -330,7 +331,7 @@ function probeLspBinaryVersionSync(
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
   const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
   const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
-  if (!spec) return null;
+  if (!spec) return { version: null, failure: null };
   const res = captureSubprocessSync(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
     cwd: os.tmpdir(),
@@ -339,16 +340,44 @@ function probeLspBinaryVersionSync(
     env,
     spawnSync: spawnSyncFn,
   });
-  if (!res.ok) return null;
-  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractLspSemver(combined);
+  return classifyLspProbe(res);
+}
+
+const LSP_HEALTH_MAX_CHARS = 160;
+
+/**
+ * Turn a version-probe result into `{ version, failure }` (#631). `failure` is set only when the
+ * binary ran (or could not start) and exited non-zero without printing a version, which catches a
+ * `rustup` proxy whose component is not installed. A timeout is not a failure: some servers are slow.
+ */
+function classifyLspProbe(res) {
+  const combined = `${res?.stdout || ''}\n${res?.stderr || ''}`.trim();
+  const version = extractLspSemver(combined);
+  if (res?.ok) return { version, failure: null };
+  if (!res || res.timedOut || res.aborted || version) return { version, failure: null };
+  const firstLine = combined
+    .replace(LSP_ANSI_CSI_RE_G, '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[\x00-\x1f\x7f]/g, '').trim())
+    .find(Boolean);
+  const exit = typeof res.code === 'number' && res.code > 0 ? `exit code ${res.code}` : res.signal ? `signal ${res.signal}` : 'could not start';
+  const text = firstLine ? `${exit}: ${firstLine}` : exit;
+  return { version: null, failure: text.length > LSP_HEALTH_MAX_CHARS ? `${text.slice(0, LSP_HEALTH_MAX_CHARS - 1)}…` : text };
+}
+
+/** Mark a record whose binary failed its version probe as broken. Paths under home read as `~`. */
+function applyLspProbeHealth(rec, probe, homeDir) {
+  if (!probe?.failure) return;
+  rec.broken = true;
+  rec.status = 'broken';
+  rec.healthError = homeDir ? probe.failure.split(homeDir).join('~') : probe.failure;
 }
 
 /**
  * @feature subprocess
  * @boundary Asynchronously runs a detected language server binary with a version flag and a timeout.
  */
-async function probeLspBinaryVersionAsync(
+async function probeLspBinaryAsync(
   activePath,
   {
     timeoutMs = DEFAULT_LSP_VERSION_TIMEOUT_MS,
@@ -360,16 +389,16 @@ async function probeLspBinaryVersionAsync(
     nowFn = Date.now,
   } = {}
 ) {
-  if (signal?.aborted) return null;
+  if (signal?.aborted) return { version: null, failure: null };
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(Math.trunc(timeoutMs), 10_000) : DEFAULT_LSP_VERSION_TIMEOUT_MS;
   const safeVersionArgs = validateVersionArgs(versionArgs) || ['--version'];
   const spec = resolveLspProbeInvocation(activePath, { env, versionArgs: safeVersionArgs });
-  if (!spec) return null;
+  if (!spec) return { version: null, failure: null };
 
   let effectiveTimeout = safeTimeout;
   if (Number.isFinite(probeDeadlineMs) && probeDeadlineMs > 0) {
     const remainingBudgetMs = probeDeadlineMs - nowFn();
-    if (remainingBudgetMs <= 0) return null;
+    if (remainingBudgetMs <= 0) return { version: null, failure: null };
     effectiveTimeout = Math.max(1, Math.min(safeTimeout, remainingBudgetMs));
   }
 
@@ -383,9 +412,8 @@ async function probeLspBinaryVersionAsync(
     signal,
     spawn: spawnFn,
   });
-  if (!res.ok) return null;
-  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-  return extractLspSemver(combined);
+  if (signal?.aborted) return { version: null, failure: null };
+  return classifyLspProbe(res);
 }
 
 function findLspCheckoutRoot(startDir) {
@@ -664,11 +692,17 @@ export function scanLsps(opts = {}) {
     foundByRegistryPath.set(`${canonicalFilePath(hit.path)}\0${regCmdBase}`, rec);
   }
 
-  // Also inspect explicit LSP blocks in OpenCode (opencode.json `"lsp": {...}`)
-  const opencodeCfgPath = opts.opencodeConfigPath || path.join(home, '.config', 'opencode', 'opencode.json');
-  const opencodeObj = inScope(opencodeCfgPath) ? readJsonSafe(opencodeCfgPath) : null;
-  if (opencodeObj?.lsp && typeof opencodeObj.lsp === 'object') {
-    for (const [lang, cfg] of Object.entries(opencodeObj.lsp)) {
+  // Also inspect explicit LSP blocks in OpenCode configs (`"lsp": {...}`): the global opencode.json and
+  // opencode.jsonc, the OPENCODE_CONFIG file, and project configs, merged in OpenCode's order (#631).
+  const env = opts.env || process.env;
+  const opencodeCfgPaths = (
+    opts.opencodeConfigPath
+      ? [opts.opencodeConfigPath]
+      : openCodeConfigPaths({ homeDir: home, cwd: opts.cwd || process.cwd(), env, accept: inScope })
+  ).filter(inScope);
+  const { blocks: opencodeBlocks } = mergeOpenCodeLspBlocks(opencodeCfgPaths, readJsonSafe);
+  {
+    for (const [lang, { cfg, configPath: opencodeCfgPath }] of opencodeBlocks) {
       if (!cfg || typeof cfg !== 'object' || cfg.disabled === true) continue;
       const isArrayCmd = Array.isArray(cfg.command);
       const rawBin = isArrayCmd ? cfg.command[0] : cfg.command;
@@ -696,6 +730,7 @@ export function scanLsps(opts = {}) {
           path: null,
           configPath: opencodeCfgPath,
           configKey: lang,
+          configFormat: 'opencode',
           workspaceRelative: true,
           unparsedCommand: false,
           broken: false,
@@ -735,6 +770,7 @@ export function scanLsps(opts = {}) {
             regMatch.configPath = opencodeCfgPath;
           }
           regMatch.configKey = lang;
+          regMatch.configFormat = 'opencode';
           continue;
         }
         // Keep each OpenCode server block distinct by its own config key (preserving separate env/init/args configs).
@@ -748,6 +784,7 @@ export function scanLsps(opts = {}) {
           path: hit.path,
           configPath: opencodeCfgPath,
           configKey: lang,
+          configFormat: 'opencode',
           workspaceRelative: false,
           broken: false,
           status: 'ok',
@@ -767,6 +804,7 @@ export function scanLsps(opts = {}) {
           path: opencodeCfgPath,
           configPath: opencodeCfgPath,
           configKey: lang,
+          configFormat: 'opencode',
           workspaceRelative: false,
           unparsedCommand: unparsedStringCmd,
           broken: true,
@@ -775,6 +813,38 @@ export function scanLsps(opts = {}) {
         });
       }
     }
+  }
+
+  // Servers in hm's Claude Code LSP plugin (#631). A server that runs a catalog binary marks that
+  // record as wired; any other server gets its own record, broken when its command is missing.
+  const claudePlugin = inScope(claudeLspPaths(home).plugin) ? readClaudeHmLspServers(home, readJsonSafe) : null;
+  for (const [name, server] of claudePlugin?.servers || []) {
+    const base = lspCommandBase(server.command);
+    const expanded = expandHomePath(server.command, home);
+    const outOfScope = /[\\/]/.test(expanded) && !inScope(path.resolve(expanded));
+    const resolved = outOfScope || LSP_CTRL_CHAR_RE.test(server.command) ? null : resolveConfiguredLspExecutable(server.command, allDirs, home, winExts);
+    const hit = resolved && inScope(resolved.path) ? resolved : null;
+    const regMatch = hit ? foundByRegistryPath.get(`${canonicalFilePath(hit.path)}\0${base}`) : null;
+    if (regMatch) {
+      if (!regMatch.configuredIn.includes('Claude Code')) regMatch.configuredIn.push('Claude Code');
+      continue;
+    }
+    foundByKey.set(`cfg:claude:${name}`, {
+      id: `lsp-cfg-claude-${name}`,
+      name: `${name} LSP (${base})`,
+      command: server.command,
+      language: name,
+      source: hit ? 'Claude Code (hm-lsp plugin)' : 'Claude Code (missing bin)',
+      inPath: hit ? pathDirSet.has(normalizeFsPath(hit.dir)) : false,
+      path: hit ? hit.path : claudePlugin.configPath,
+      configPath: claudePlugin.configPath,
+      configKey: name,
+      configFormat: 'claude-plugin',
+      workspaceRelative: false,
+      broken: !hit,
+      status: hit ? 'ok' : 'broken',
+      configuredIn: ['Claude Code'],
+    });
   }
 
   const results = [...foundByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -825,24 +895,26 @@ export function scanLsps(opts = {}) {
       if (isLspRecordTrustedForProbe(rec, trustedCmds, allowUntrustedProbes, excludedRoots, trustedDirsSet)) {
         const versionArgs = resolveLspVersionArgs(rec);
         const dedupKey = `${canonicalFilePath(rec.path)}\0${IS_WIN ? path.basename(rec.path).toLowerCase() : path.basename(rec.path)}\0${versionArgs.join('\0')}`;
-        let ver;
+        let probe;
         if (probeMemo.has(dedupKey)) {
-          ver = probeMemo.get(dedupKey);
+          probe = probeMemo.get(dedupKey);
         } else {
           const remainingBudgetMs = probeDeadlineMs > 0 ? probeDeadlineMs - Date.now() : versionTimeoutMs;
           if (probeDeadlineMs > 0 && remainingBudgetMs <= 0) {
             if (rec.version === undefined) rec.version = null;
             continue;
           }
-          ver = probeLspBinaryVersionSync(rec.path, {
+          probe = probeLspBinarySync(rec.path, {
             timeoutMs: probeDeadlineMs > 0 ? Math.max(1, Math.min(versionTimeoutMs, remainingBudgetMs)) : versionTimeoutMs,
             env: safeProbeEnv,
             versionArgs,
             spawnSyncFn,
           });
-          probeMemo.set(dedupKey, ver);
+          probeMemo.set(dedupKey, probe);
         }
+        const ver = probe.version;
         rec.version = ver || null;
+        applyLspProbeHealth(rec, probe, home);
         if (ver && sig && useVersionCache && !opts.skipCacheWrite) {
           newBinaryCacheEntries.push({ ...sig, version: ver });
         }
@@ -979,7 +1051,7 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
         }
         continue;
       }
-      const ver = await probeLspBinaryVersionAsync(job.activePath, {
+      const probe = await probeLspBinaryAsync(job.activePath, {
         timeoutMs: versionTimeoutMs,
         env,
         versionArgs: job.versionArgs,
@@ -989,8 +1061,10 @@ export async function probeLspVersionsAsync(lsps, opts = {}) {
         nowFn,
       });
       if (signal?.aborted) return;
+      const ver = probe.version;
       for (const rec of job.records) {
         rec.version = ver || null;
+        applyLspProbeHealth(rec, probe, homeDir);
       }
       if (ver && job.sig && useVersionCache && !opts.skipCacheWrite) {
         newBinaryCacheEntries.push({ ...job.sig, version: ver });

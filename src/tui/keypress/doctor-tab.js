@@ -163,7 +163,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
       jumpToDiscoverForInstall('mcp', item.discoverQuery || item.mcp?.name || '');
       return true;
     }
-    if (item.kind === 'lsp-broken' || item.kind === 'lsp-off-path') {
+    if (item.kind === 'lsp-broken' || item.kind === 'lsp-off-path' || item.kind === 'lsp-unwired') {
       jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || '');
       return true;
     }

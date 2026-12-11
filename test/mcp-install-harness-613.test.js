@@ -381,7 +381,7 @@ test('CLI: install <mcp> --dry-run previews harness changes and validates select
 
   const nonMcp = hm(home, ['install', 'gemini', '--all-harnesses', '--dry-run']);
   assert.equal(nonMcp.status, 2);
-  assert.match(nonMcp.stderr, /applies only to MCP server and skill items[\s\S]*Code: INVALID_OPTION/);
+  assert.match(nonMcp.stderr, /applies only to MCP server, skill, and language server \(LSP\) items[\s\S]*Code: INVALID_OPTION/);
 
   const skip = hm(home, ['install', 'mcp-github', '--no-configure', '--dry-run', '--json']);
   assert.equal(skip.status, 0, skip.stderr);

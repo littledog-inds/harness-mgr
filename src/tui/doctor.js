@@ -315,6 +315,8 @@ function doctorKindBadge(item) {
       return theme.err(c.bold(`${icons.error} lsp`));
     case 'lsp-off-path':
       return theme.warn(`${icons.pathOff} lsp`);
+    case 'lsp-unwired':
+      return theme.warn(`${icons.warn} lsp`);
     case 'hook-broken':
       return theme.err(c.bold(`${icons.error} hook`));
     case 'hook-crlf':

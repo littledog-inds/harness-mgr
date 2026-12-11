@@ -201,6 +201,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'skill-override': 'confirm-with-diff',
   'state-bloat': 'confirm-with-diff',
   'lsp-broken': 'confirm-with-diff',
+  'lsp-unwired': 'confirm-with-diff',
   toolchain: 'confirm-with-diff',
   duplicate: 'confirm-with-diff',
   'hm-shadowed': 'confirm-with-diff',
@@ -426,6 +427,8 @@ export function isItemAutoFixable(item) {
     case 'lsp-broken':
     case 'toolchain':
       return true;
+    case 'lsp-unwired':
+      return Boolean(item.lsp?.id && Array.isArray(item.missingHarnesses) && item.missingHarnesses.length > 0);
     case 'duplicate':
       return Boolean(item.duplicate?.removeAction);
     case 'hm-shadowed': {
@@ -5227,6 +5230,255 @@ async function applyInstallFix(plan, opts = {}) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// Tier 2 Fixer 4b: lsp-unwired + lsp-broken repair (#631)
+// ═════════════════════════════════════════════════════════════════════════════
+
+const LSP_INSTALL_MOD_URL = new URL('./lsp-install.js', import.meta.url);
+const LSPS_MOD_URL = new URL('./ecosystem/lsps.js', import.meta.url);
+const LSP_WIRING_MOD_URL = new URL('./ecosystem/lsp-wiring.js', import.meta.url);
+
+/** A snapshot callback for `applyLspInstallPlan` that uses the Doctor's strict backup (#259). */
+function lspDoctorSnapshot(action, opts) {
+  return async (paths) => {
+    if (paths.length === 0) return null;
+    const backup = await invokeBackupStrict(action, paths, opts);
+    if (!backup.ok) throw new Error(`Aborted: ${backup.error}`);
+    return backup.backupId;
+  };
+}
+
+function lspUnwiredHarnessIds(item, lspInstall) {
+  return (Array.isArray(item?.missingHarnesses) ? item.missingHarnesses : []).filter((id) => lspInstall.LSP_INSTALL_HARNESS_IDS.includes(id));
+}
+
+async function planLspUnwiredFix(item, opts = {}) {
+  const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
+  const lsp = item?.lsp || {};
+  const base = {
+    kind: 'lsp-unwired',
+    key: item?.key || `lsp-unwired:${lsp.id}`,
+    title: item?.title || 'Wire LSP into harnesses',
+    fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
+    targetPath: null,
+    item,
+  };
+  const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
+  if (harnessIds.length === 0) return { ...base, ok: true, status: 'skipped', reason: 'No LSP-capable harness to wire' };
+  const plan = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
+  if (!plan.ok) return { ...base, ok: true, status: 'skipped', reason: plan.error };
+  const writes = plan.targets.filter((t) => t.status === 'add' || t.status === 'replace');
+  const lines = plan.targets.map((t) => `${t.label}: ${t.status} ${t.path} (${t.reason})`);
+  if (writes.length === 0) return { ...base, ok: true, status: 'skipped', reason: lines.join('; ') };
+  return {
+    ...base,
+    ok: true,
+    status: 'planned',
+    summary: `Wire ${lsp.name || plan.serverName} into ${writes.map((t) => t.label).join(', ')}`,
+    previewLines: [`Command: ${plan.command}`, ...lines, 'Note:    A backup of each changed file runs first'],
+  };
+}
+
+/**
+ * @feature config-writes
+ * @boundary Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry.
+ */
+async function applyLspUnwiredFix(plan, opts = {}) {
+  const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
+  const { getCatalogLspWiring } = await loadLazyMod('lspWiring', LSP_WIRING_MOD_URL);
+  const item = plan.item || {};
+  const lsp = item.lsp || {};
+  const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
+  // Plan again: the files may have changed since the preview.
+  const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
+  if (!fresh.ok) return { ...plan, ok: false, status: 'failed', error: fresh.error };
+  let applied;
+  try {
+    applied = await lspInstall.applyLspInstallPlan(fresh, { signal: opts.signal, snapshot: lspDoctorSnapshot('doctor-fix-lsp-unwired', opts) });
+  } catch (err) {
+    if (opts.signal?.aborted || err?.name === 'AbortError') throw err;
+    return { ...plan, ok: false, status: 'failed', error: String(err?.message || err) };
+  }
+  const failed = applied.targets.filter((t) => t.status === 'error' || t.status === 'conflict');
+  if (failed.length > 0) {
+    return { ...plan, ok: false, status: 'failed', backupId: applied.backupId, error: failed.map((t) => `${t.label}: ${t.reason}`).join('; ') };
+  }
+  const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env });
+  const labels = verified.map((id) => lspInstall.LSP_HARNESS_LABELS[id]).join(', ') || 'no harness';
+  return {
+    ...plan,
+    ok: verified.length > 0,
+    status: verified.length > 0 ? 'applied' : 'failed',
+    backupId: applied.backupId,
+    ...(verified.length > 0 ? { message: `Wired ${lsp.name} into ${labels}${applied.backupId ? ` (backup: ${applied.backupId})` : ''}` } : { error: 'Rescan found the server in no harness config' }),
+  };
+}
+
+/** The config edit for a configured LSP whose command does not resolve, or null. */
+function lspRewriteSpec(lsp, command) {
+  if (!lsp?.configPath || !lsp.configKey || lsp.unparsedCommand) return null;
+  if (lsp.configFormat !== 'opencode' && lsp.configFormat !== 'claude-plugin') return null;
+  return { configPath: lsp.configPath, format: lsp.configFormat, key: lsp.configKey, command };
+}
+
+async function findLspReplacementBinary(lsp, opts) {
+  const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
+  const { lspCommandBase } = await loadLazyMod('lspWiring', LSP_WIRING_MOD_URL);
+  const base = lspCommandBase(lsp?.command);
+  if (!base || base === '(unparsed command)') return null;
+  const hit = lspInstall.resolveLspBinary({ command: base }, { homeDir: path.resolve(opts.homeDir || os.homedir()), env: opts.env, platform: opts.platform });
+  return hit.ok ? hit : null;
+}
+
+async function planLspBrokenFix(item, opts = {}) {
+  const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
+  const lsp = item?.lsp || {};
+  const home = path.resolve(opts.homeDir || os.homedir());
+  // 1. A configured command that points at a missing file, while the binary exists elsewhere: rewrite it.
+  const configured = Boolean(lsp.configFormat && lsp.configPath && lsp.configKey) && !lsp.healthError;
+  const replacement = configured && !lsp.unparsedCommand ? await findLspReplacementBinary(lsp, opts) : null;
+  if (replacement && replacement.command !== lsp.command) {
+    const spec = lspRewriteSpec(lsp, replacement.command);
+    const rw = spec ? lspInstall.planLspCommandRewrite({ ...spec, homeDir: home }) : { ok: false, error: 'unsupported config format' };
+    const base = { kind: 'lsp-broken', key: item?.key, title: item?.title || 'Repair LSP command', fixTier: FIX_TIERS.CONFIRM_WITH_DIFF, targetPath: lsp.configPath, item };
+    if (!rw.ok) return { ...base, ok: true, status: 'skipped', reason: `Cannot rewrite the command: ${rw.error}` };
+    return {
+      ...base,
+      ok: true,
+      status: 'planned',
+      fixMode: 'rewrite',
+      rewriteSpec: spec,
+      installAction: null,
+      summary: `Point ${lsp.configKey} at ${rw.after}`,
+      previewLines: [`Config:  ${rw.path}`, `- command: ${rw.before}`, `+ command: ${rw.after}`, 'Note:    A backup of the config runs first'],
+    };
+  }
+  // 2. Reinstall from the catalog, installing a missing prerequisite (go, uv, npm, cargo) first.
+  const plan = /** @type {any} */ (await planInstallFix(item, opts));
+  if (plan.status !== 'planned') {
+    if (lsp.unparsedCommand) {
+      return { ...plan, reason: 'The LSP command could not be parsed; edit it in the config by hand', remediationSteps: [`Open ${lspInstall.tildePath(lsp.configPath || '', home)} and fix the command of "${lsp.configKey}".`] };
+    }
+    // A custom (non-catalog) server: say how to fix it instead of failing.
+    const where = lsp.configPath ? lspInstall.tildePath(lsp.configPath, home) : 'its config';
+    const rootKey = lsp.configFormat === 'claude-plugin' ? 'lspServers' : 'lsp';
+    return {
+      ...plan,
+      reason: `${lsp.command || lsp.name} is not in the hm catalog, so Doctor cannot install it`,
+      remediationSteps: [
+        `Install ${lsp.command || lsp.name} and make sure it is on PATH, then run Doctor again.`,
+        ...(lsp.configKey ? [`Or turn this server off: set "disabled": true on ${rootKey}.${lsp.configKey} in ${where}.`] : []),
+      ],
+    };
+  }
+  const act = plan.installAction;
+  const resolveInstaller =
+    typeof opts.resolveInstallerCommand === 'function'
+      ? opts.resolveInstallerCommand
+      : (await loadLazyMod('utilities', UTILITIES_MOD_URL)).resolveStandaloneInstallerCommand;
+  const installer = resolveInstaller(act.cmd, { platform: opts.platform, env: opts.env, homeDir: opts.homeDir, cwd: opts.cwd, processCwd: process.cwd() });
+  let prereqAction = null;
+  if (!installer.ok) {
+    const prereq = await resolveCatalogInstallForItem({ kind: 'toolchain', toolchain: { name: act.cmd } }, opts);
+    if (!prereq.installAction?.cmd) {
+      return { ...plan, status: 'skipped', reason: `${act.cmd} is needed to run \`${act.label || act.cmd}\`, but it is not installed and hm has no installer for it here` };
+    }
+    prereqAction = prereq.installAction;
+  }
+  const rewriteSpec = configured ? lspRewriteSpec(lsp, null) : null;
+  return {
+    ...plan,
+    fixMode: 'install',
+    prereqAction,
+    rewriteSpec,
+    ...(prereqAction
+      ? {
+          summary: `Install ${act.cmd} via \`${prereqAction.label || prereqAction.cmd}\`, then \`${act.label || act.cmd}\``,
+          previewLines: [`Prereq:  ${prereqAction.label || prereqAction.cmd} (${act.cmd} is missing)`, ...plan.previewLines],
+        }
+      : {}),
+  };
+}
+
+async function writeLspRewrite(spec, opts) {
+  const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
+  const home = path.resolve(opts.homeDir || os.homedir());
+  const rw = lspInstall.planLspCommandRewrite({ ...spec, homeDir: home });
+  if (!rw.ok) return { ok: false, error: rw.error };
+  const backup = await invokeBackupStrict('doctor-fix-lsp-broken', [rw.file.absPath], opts);
+  if (!backup.ok) return { ok: false, error: `Aborted: ${backup.error}` };
+  const root = isPathInsideDir(rw.file.absPath, home) ? home : path.dirname(rw.file.absPath);
+  const res = lspInstall.writeLspConfigFile(root, rw.file, opts.signal);
+  if (!res.ok) return { ok: false, error: res.code === 'CONCURRENT_MODIFICATION' ? `${rw.path} changed during the fix; run Doctor again` : String(res.error || res.code) };
+  return { ok: true, backupId: backup.backupId, after: rw.after, path: rw.path };
+}
+
+/** Scan LSPs again and report whether the repaired record is healthy now. */
+async function rescanLspAfterFix(lsp, opts) {
+  try {
+    const { scanLsps } = await loadLazyMod('lsps', LSPS_MOD_URL);
+    const recs = scanLsps({
+      homeDir: opts.homeDir,
+      ...(opts.env ? { env: opts.env, pathEnv: opts.env.PATH ?? opts.env.Path ?? '' } : {}),
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      useVersionCache: false,
+      skipCacheWrite: true,
+      probeVersions: Boolean(lsp.healthError),
+    });
+    try {
+      const { invalidateInventoryCache } = await import('./inventory-cache.js');
+      invalidateInventoryCache('ecosystem');
+    } catch {
+      // The TUI cache refreshes on its own.
+    }
+    const rec = recs.find((r) => r.id === lsp.id);
+    if (!rec) return { found: false, healthy: false };
+    return { found: true, healthy: !rec.broken, detail: rec.healthError || (rec.broken ? 'binary still not found' : null) };
+  } catch (err) {
+    return { found: false, healthy: false, detail: String(err?.message || err) };
+  }
+}
+
+/**
+ * @feature subprocess
+ * @boundary Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans.
+ */
+async function applyLspBrokenFix(plan, opts = {}) {
+  const lsp = plan.item?.lsp || {};
+  const messages = [];
+  let backupId = null;
+  if (plan.fixMode === 'rewrite') {
+    const res = await writeLspRewrite(plan.rewriteSpec, opts);
+    if (!res.ok) return { ...plan, ok: false, status: 'failed', error: res.error };
+    backupId = res.backupId;
+    messages.push(`Set ${plan.rewriteSpec.key} command to ${res.after} in ${res.path}`);
+  } else {
+    if (plan.prereqAction?.cmd) {
+      const pre = await applyInstallFix({ ...plan, installAction: plan.prereqAction }, opts);
+      if (!pre.ok) return { ...plan, ok: false, status: 'failed', error: `Prerequisite install failed: ${pre.error}` };
+      messages.push(pre.message);
+    }
+    const res = await applyInstallFix(plan, opts);
+    if (!res.ok || res.status !== 'applied') return res;
+    messages.push(res.message);
+    if (plan.rewriteSpec) {
+      const replacement = await findLspReplacementBinary(lsp, opts);
+      if (replacement && replacement.command !== lsp.command) {
+        const rw = await writeLspRewrite({ ...plan.rewriteSpec, command: replacement.command }, opts);
+        if (!rw.ok) return { ...plan, ok: false, status: 'failed', error: `Installed, but the config was not updated: ${rw.error}` };
+        backupId = rw.backupId;
+        messages.push(`Set ${plan.rewriteSpec.key} command to ${rw.after} in ${rw.path}`);
+      }
+    }
+  }
+  const rescan = await rescanLspAfterFix(lsp, opts);
+  if (rescan.found && !rescan.healthy) {
+    return { ...plan, ok: false, status: 'failed', backupId, rescan, error: `${messages.join('; ')}; the rescan still reports ${lsp.name || 'the LSP'} as broken (${rescan.detail})` };
+  }
+  const tail = rescan.found ? 'rescan: healthy' : 'rescan did not find it; open a new shell if the installer changed PATH';
+  return { ...plan, ok: true, status: 'applied', backupId, rescan, message: `${messages.join('; ')} (${tail})` };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // Tier 2 Fixer 5: duplicate (duplicate harness installation — reuses unattended dedupe safety checks)
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -7822,6 +8074,9 @@ export async function planDoctorFix(item, opts = {}) {
     case 'state-bloat':
       return planStateBloatFix(item, opts);
     case 'lsp-broken':
+      return planLspBrokenFix(item, opts);
+    case 'lsp-unwired':
+      return planLspUnwiredFix(item, opts);
     case 'toolchain':
       return planInstallFix(item, opts);
     case 'duplicate':
@@ -7948,6 +8203,9 @@ export async function applyDoctorFix(plan, opts = {}) {
     case 'state-bloat':
       return applyStateBloatFix(plan, opts);
     case 'lsp-broken':
+      return applyLspBrokenFix(plan, opts);
+    case 'lsp-unwired':
+      return applyLspUnwiredFix(plan, opts);
     case 'toolchain':
       return applyInstallFix(plan, opts);
     case 'duplicate':
