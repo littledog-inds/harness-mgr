@@ -3005,7 +3005,7 @@ export function resolveUserPathProfile(opts = {}) {
  *
  * @feature subprocess
  * @boundary Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks.
- * @param {{ signal?: AbortSignal | null, env?: Record<string, string | undefined> }} [opts]
+ * @param {{ signal?: AbortSignal | null, env?: Record<string, string | undefined>, timeoutMs?: number }} [opts]
  * @returns {Promise<string | null>}
  */
 export async function resolveNpmGlobalPrefix(opts = {}) {
