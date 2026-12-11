@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: LittleDogInds.HarnessManager
-PackageVersion: 2.12.0
+PackageVersion: 2.13.0
 PackageLocale: en-US
 Publisher: littledog-inds
 PublisherUrl: https://github.com/littledog-inds
@@ -30,7 +30,7 @@ Tags:
   - codex
   - opencode
   - nodejs
-ReleaseNotesUrl: https://github.com/littledog-inds/harness-mgr/releases/tag/v2.12.0
+ReleaseNotesUrl: https://github.com/littledog-inds/harness-mgr/releases/tag/v2.13.0
 Documentations:
   - DocumentLabel: README
     DocumentUrl: https://github.com/littledog-inds/harness-mgr#readme

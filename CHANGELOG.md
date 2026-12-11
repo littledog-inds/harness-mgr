@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-11
+This release wires catalog MCP servers and skills directly into detected harnesses during `hm install`, adds symmetric `hm uninstall`, resolves multi-copy skill version drift with `hm skills sync` and a Tier 2 Doctor fixer, verifies binaries and `PATH` after installs, isolates WSL `/mnt/<drive>` scans and honors `CODEX_HOME`, slims `README.md` with automated doc and command checks, and hardens Windows remote security, backups, and CI supply-chain gates.
+
+### Highlights
+- **End-to-end MCP and skill installs (`hm install`):** Installing a catalog MCP server registers it across detected Claude Code, Codex, Gemini CLI, Cursor, and OpenCode configs using atomic writers and pre-mutation backups, and installing a catalog skill links it into detected harnesses via symlinks or Windows junctions with zero version drift (#613, #617).
+- **Symmetric `hm uninstall` (alias `remove`):** Uninstall catalog MCP servers (deregistering harness configs and removing the package), skills (removing canonical dirs, links, and lockfile entries), utilities, and LSPs from the CLI or TUI (`X` and Action Menus) with pre-mutation backups (#614).
+- **Skill version-drift resolution (`hm skills sync`):** Detect drifted multi-copy skills, sync them to one canonical copy via `hm skills sync`, Tier 2 Doctor `skill-override`, or the TUI Resolve Skill Drift modal, pin intentional overrides, and surface post-update drift hints with opt-in `autoSyncSkills` and MCP `hm_doctor_fix` support (#583, #584).
+- **Post-install verification and sandbox real probes:** `hm install` checks that the installed executable runs on `PATH`, reports its version, and skips redundant reinstalls unless `--force` is passed; `HM_SANDBOX_PROBES=1` runs real probes confined inside `HM_SANDBOX_ROOT` for an offline install-verify-uninstall lifecycle E2E suite (#628, #627, #615).
+- **Tighter docs and automated command validation:** Reworked `README.md` into a 72-line landing page with a dedicated `docs/install.md`, enforced doc links and line budgets in CI, swept old repository slugs, and validated every documented `hm` and `npm` command against the real CLI (#626, #598, #597).
+- **Windows, WSL, and security hardening:** Verified Windows remote named-pipe server PIDs and ACL owner chains, filtered WSL `/mnt/<drive>` interop dirs on `PATH`, honored `CODEX_HOME` across MCP/hooks/Doctor, fixed clipped remote home-path redaction, renamed the WinGet `PackageIdentifier` to `LittleDogInds.HarnessManager`, and added OpenSSF Scorecard, `zizmor`, and `actionlint` checks (#526, #629, #588, #607, #497).
+
+### Added
+- Catalog `mcpConfig` entries and harness registration during `hm install <mcp-id>` (`--harnesses`, `--all-harnesses`, `--no-configure`, `--dry-run`, `--yes`, `--json`, and TUI harness picker) (#613).
+- Automatic harness linking during `hm install <skill-id>` (`--harnesses`, `--all-harnesses`, `--no-link`, `--strategy link|copy`, with Windows junctions and pre-mutation backups) (#617).
+- Symmetric `hm uninstall <id>` (alias `remove`) across MCP servers (`--harnesses`, `--keep-package`), skills, utilities, and LSPs, plus TUI confirmation modal, `X` shortcut, and Action Menu entry (#614, #690).
+- `hm skills sync <name|--all>` (`--strategy link|copy`, `--source <scope>`, `--dry-run`, `--yes`, `--json`), Tier 2 Doctor `skill-override` fixer, TUI Resolve Skill Drift modal, and `config.pinnedSkillOverrides` (#583).
+- Post-update skill drift hints, opt-in `hm config auto-sync-skills on|off`, and MCP `hm_doctor_fix` `skill-override` support (#584).
+- Post-install `checkCmd`, version, and `PATH` verification in `hm install` (structured `--json` verification fields) with skip-when-installed default and `--force` reinstall override (#628).
+- Opt-in `HM_SANDBOX_PROBES=1` sandbox-confined real probe mode under `HM_SANDBOX_ROOT` (#627).
+- Offline install-verify-uninstall lifecycle smoke suite (`npm run test:e2e:lifecycle`) with local npm registry fixtures, live MCP JSON-RPC handshakes, backup restore checks, and opt-in `--live-network` mode (#615).
+- `docs/install.md` covering every install method, upgrade path, and uninstall command, plus `test/docs-structure.test.js` (line-budget, link, and slug checks) and `test/docs-commands-validation.test.js` (live validation of every documented `hm` and `npm` command) (#626, #598).
+- Pre-mutation backup guard follow-ups for batch updates, cancellations, and TUI cleanup flows (#544).
+
+### Changed
+- Slimmed `README.md` to a concise landing page linking all tracked guides and swept remaining legacy repository slugs with a CI slug guard (#626, #597).
+- Renamed the WinGet `PackageIdentifier` to `LittleDogInds.HarnessManager` (#607).
+- Upgraded CI workflows to Node.js 26 (keeping Node 20/22 test coverage) and adopted the shared `littledog-inds/.github` Renovate preset (#567, #499, #602).
+
+### Fixed
+- Honored `CODEX_HOME` consistently across `mcp.js`, `hooks.js`, `doctor/syntax.js`, `backup.js`, and `rules.js`, and filtered WSL `/mnt/<drive>` interop directories in `parsePathEnvDirs` and `isCommandInstalled` (#629).
+- Used palette-matched drop shadows on light TUI themes and ANSI-16 fallback on `system` theme instead of a dark RGB bar (#592, #690).
+- Column-aligned `?` Help Overlay descriptions, kept What's New IMPORTANT banner bullets on separate lines, and built `ux:gallery` `mcpGroups` with `groupMcpServers` (#591, #590, #593).
+- Retried `saveConfig` atomic renames longer on Windows, raised the Windows `hm.exe` launcher compile timeout to 180s, and fixed Windows backup lockfile release races (#611, #556).
+- Fixed `hm skills sync` activity-log recording (`skills-sync`), `-q`/`--quiet` suppression, and `SIGINT`/`SIGTERM` handling; fixed `uninstall.js` and `skill-update-hints.js` stdout/stderr ANSI stream gating; rejected extra positional arguments on `hm install`; and synced root `hm --help` signatures for `uninstall` and `skills` (#688).
+- Fixed TUI post-update skill drift notice rendering, grapheme-safe ANSI sanitization in skill drift notices, Confirm modal `60x18` scroll cues and wrapped checkbox styling, Resolve Skill Drift border clipping, `--ascii` filename preservation, and Doctor stack cleanup (#690).
+- Hardened `smoke-remote` gallery capture/teardown on shared sessions, isolated `HM_CACHE_DIR` in `cli-matrix`, and fixed partial-record reads in the review admission log (#531, #569, #585).
+
+### Security
+- Verified Windows remote named-pipe server PIDs and parent-directory ACL owner chains in `src/remote/win-security.js` (#526).
+- Redacted home paths in `hm remote screen` even when a modal or viewport truncation clips the path mid-string (#588).
+- Added OpenSSF Scorecard, `zizmor`, and `actionlint` workflow checks, resolved Scorecard findings in `secrets.yml`, and verified live GitHub Code Quality Cobertura uploads (#497, #612, #606, #608).
+
+### Internal
+- Expanded live stdio MCP E2E coverage to test every tool `inputSchema` option and fail when a handler ignores an option (#554, #589).
+- Added atomic pre-launch admission for concurrent pre-commit reviews and weekly `lychee` link and catalog URL checks (#537, #498).
+- Documented GitHub Code Quality coverage upload prerequisites in `docs/ci.md` (#520).
+
 ## [2.12.0] - 2026-12-10
 This release transfers `harness-mgr` to the `littledog-inds` GitHub organization, adds an `--offline` kill-switch and `PRIVACY.md`, locks down remote control behind a hard disable switch and default mutation gate, introduces automatic change-detected and pre-mutation backups, redesigns What's New into three tabs, checks for shadowed `hm` installs on startup, moves self-updating to bare `hm update`, and tightens CLI flag conventions and multi-OS visual QA.
 
@@ -485,7 +532,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...HEAD
+[2.13.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.10.0...v2.11.0
 [2.10.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.9.1...v2.10.0
