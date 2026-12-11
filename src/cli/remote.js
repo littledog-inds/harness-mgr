@@ -21,6 +21,11 @@ import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
 import { CliError, cleanSingleLine, writePagedOutput } from './shared.js';
 import { isTraceNetEnabled, parseTimeoutDurationMs } from '../net.js';
 
+/** Escape DEL and C1 controls (U+007F-U+009F) in serialized JSON written to terminal stdout. */
+export function escapeTerminalJsonControls(serialized) {
+  return String(serialized ?? '').replace(/[\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 const REMOTE_SUBCOMMANDS = Object.freeze([
   'sessions',
   'spawn',
@@ -598,9 +603,7 @@ export async function cmdRemote(ctx) {
       const tape = await call('record');
       const serialized = `${JSON.stringify(tape, null, 2)}\n`;
       if (visual.outStdout) {
-        process.stdout.write(
-          serialized.replace(/[\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)
-        );
+        process.stdout.write(escapeTerminalJsonControls(serialized));
         return;
       }
       writeFileAtomic(visual.outPath, serialized, { mode: 0o600, tmpPrefix: '.hm-remote-tape' });

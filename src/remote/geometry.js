@@ -119,8 +119,24 @@ function findBoxes(grid) {
   const boxes = [];
   for (const c of corners) {
     const others = intact.filter((o) => o.c !== c).map((o) => o.box);
+    const hasBlankHaloRow = (b, row) => {
+      const line = grid[row];
+      if (!line) return false;
+      const start = Math.max(0, b.x);
+      const end = Math.min(line.length, b.x + b.w);
+      if (end <= start) return false;
+      for (let col = start; col < end; col++) {
+        if (line[col] !== ' ') return false;
+      }
+      return true;
+    };
     const within = (margin) => (x, y) =>
-      others.some((b) => x >= b.x - margin && x < b.x + b.w + margin && y >= b.y - margin && y < b.y + b.h + margin);
+      others.some((b) => {
+        if (x < b.x - margin || x >= b.x + b.w + margin) return false;
+        if (y >= b.y && y < b.y + b.h) return true;
+        if (margin > 0 && (y === b.y - 1 || y === b.y + b.h)) return hasBlankHaloRow(b, y);
+        return false;
+      });
     // `covered` tolerates the 1-cell NO_COLOR halo around an overlay; `hidden` means strictly underneath it.
     const box = traceBox(grid, c.x, c.y, c.spec, within(1), within(0));
     if (!box) continue;

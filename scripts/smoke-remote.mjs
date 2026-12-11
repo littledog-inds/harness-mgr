@@ -2838,11 +2838,26 @@ export async function runSmokeSuite(opts) {
               await sendKey('Enter');
               const st = await remoteJson(['state']);
               const opened = Boolean(st.ok && st.data?.activeModal === expectedModal);
+              let tabsOk = true;
+              let tabFailReason = '';
               if (opened) {
-                await captureAndAnalyze(frameLabel, vp.cols, vp.rows);
+                const firstCap = await captureAndAnalyze(frameLabel, vp.cols, vp.rows);
+                let prevText = firstCap?.text || '';
                 for (const extraLabel of extraTabs) {
-                  await sendKey('Tab');
-                  await captureAndAnalyze(extraLabel, vp.cols, vp.rows);
+                  const tabRes = await sendKey('Tab');
+                  if (!tabRes?.ok) {
+                    tabsOk = false;
+                    tabFailReason = `Tab key failed before ${extraLabel}`;
+                    break;
+                  }
+                  const nextCap = await captureAndAnalyze(extraLabel, vp.cols, vp.rows);
+                  const nextText = nextCap?.text || '';
+                  if (!nextText || nextText === prevText) {
+                    tabsOk = false;
+                    tabFailReason = `tab did not change screen for ${extraLabel}`;
+                    break;
+                  }
+                  prevText = nextText;
                 }
               }
               await sendKey('Escape');
@@ -2853,8 +2868,10 @@ export async function runSmokeSuite(opts) {
               recordCheck(
                 checks,
                 checkName,
-                opened,
-                opened ? `activeModal=${expectedModal}` : `expected ${expectedModal}, got ${st.data?.activeModal ?? 'none'}`
+                opened && tabsOk,
+                opened
+                  ? (tabsOk ? `activeModal=${expectedModal}` : tabFailReason)
+                  : `expected ${expectedModal}, got ${st.data?.activeModal ?? 'none'}`
               );
             };
 

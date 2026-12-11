@@ -14,8 +14,8 @@ import { promisify } from 'node:util';
 
 import { ACTIVITY_ACTIONS } from '../src/activity-log.js';
 import { visibleLength, setColorEnabled, getIconMode, setIconMode, truncateVisible } from '../src/ansi.js';
-import { DEFAULT_CONFIG, saveConfig, loadConfig } from '../src/config.js';
 import { VALUE_FLAGS } from '../src/cli/shared.js';
+import { escapeTerminalJsonControls } from '../src/cli/remote.js';
 import { analyzeScreenGeometry } from '../src/remote/geometry.js';
 import { CHANGELOG_URL } from '../src/tui/changelog.js';
 import { createWelcomeModalState, buildWelcomeModal, loadBundledWhatsNew } from '../src/tui/welcome.js';
@@ -182,26 +182,28 @@ test('#563 dim3: analyzeScreenGeometry recognizes intentional 1-cell NO_COLOR ve
 
 // ─── Dimension 4: Security & Privacy Boundaries ─────────────────────────────
 
-test('#563 dim4: C1/DEL escape sanitizer for hm remote record -o - produces valid ASCII-safe JSON', () => {
+test('#563 dim4: escapeTerminalJsonControls neutralizes C1/DEL in hm remote record -o - losslessly', () => {
   const hostile = { events: [{ text: 'hello\u009b2J\u009d0;pwn\u009c\u007fworld' }] };
   const serialized = `${JSON.stringify(hostile, null, 2)}\n`;
-  const escaped = serialized.replace(/[\x7f-\x9f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const escaped = escapeTerminalJsonControls(serialized);
   assert.doesNotMatch(escaped, /[\x7f-\x9f]/, 'C1/DEL chars must be escaped');
   assert.deepEqual(JSON.parse(escaped), hostile, 'escaped JSON must round-trip losslessly');
 });
 
-test('#563 dim4: config.json saved with 0600 permissions on POSIX and no secret leakage in bug-report --json', () => {
+test('#563 dim4: config.json saved with 0600 permissions on POSIX in isolated HM_CONFIG_DIR', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-qa-sec-'));
   try {
     const env = makeIsolatedEnv(tmp);
     const cfgPath = path.join(env.HM_CONFIG_DIR, 'config.json');
-    saveConfig({ ...DEFAULT_CONFIG, theme: 'nord' }, { configPath: cfgPath });
+    const setRes = runHm(['config', 'theme', 'nord', '--json'], env);
+    assert.equal(setRes.status, 0, `config theme nord failed: ${setRes.stderr}`);
+    assert.ok(fs.existsSync(cfgPath), `expected config.json at ${cfgPath}`);
     if (process.platform !== 'win32') {
       const mode = fs.statSync(cfgPath).mode & 0o777;
       assert.equal(mode, 0o600, `expected 0600 config.json, got ${mode.toString(8)}`);
     }
-    const loaded = loadConfig({ configPath: cfgPath });
-    assert.equal(loaded.theme, 'nord');
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(parsed.theme, 'nord');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
