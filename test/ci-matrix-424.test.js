@@ -71,7 +71,7 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
 });
 
 // `persist-credentials: false` must sit inside the checkout step's own `with` block.
-const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@v7\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
+const CHECKOUT_WITHOUT_CREDENTIALS = /uses: actions\/checkout@[0-9a-f]{40} # v7\.\d+\.\d+\n {8}with:\n(?: {10}\S.*\n)*? {10}persist-credentials: false\n/;
 
 const LIVE_SUITES = [
   'npm run test:cli:matrix',
@@ -112,8 +112,8 @@ test('#503: every workflow uses the Node 24 artifact actions', () => {
   const dir = path.join(REPO_ROOT, '.github', 'workflows');
   const seen = [];
   for (const name of fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
-    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(\S+)/g)) {
-      assert.equal(ref, action === 'upload' ? 'v7' : 'v8', `${name}: actions/${action}-artifact@${ref}`);
+    for (const [, action, ref] of readWorkflow(name).matchAll(/uses: actions\/(upload|download)-artifact@(.+)/g)) {
+      assert.match(ref, action === 'upload' ? /^[0-9a-f]{40} # v7\.\d+\.\d+$/ : /^[0-9a-f]{40} # v8\.\d+\.\d+$/, `${name}: actions/${action}-artifact@${ref}`);
       seen.push(`${name}:${action}`);
     }
   }

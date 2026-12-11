@@ -46,6 +46,9 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened by the owner, or an owner's `/triage` comment | Shared AI triage workflow using GitHub Models | None |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
+| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/dependabot.yml` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
+| [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
@@ -73,6 +76,14 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 - Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
 - A PR head that predates `--cobertura` publishes nothing.
 - `coverage/` is git-ignored.
+
+## Workflow security and lint
+- Pin every action to a full commit SHA with the version in a comment, for example `uses: actions/checkout@<40-hex SHA> # v7.0.1`. `test/ci-supply-chain-497.test.js` enforces this. Dependabot updates both parts after a 7-day cooldown; the cooldown does not apply to Renovate, which is also enabled.
+- Every `actions/checkout` step sets `persist-credentials: false`.
+- Fix a zizmor finding when you can. To accept one, add `# zizmor: ignore[rule] reason` on the line zizmor reports. For a finding inside a `run: |` script, put the comment on the `run: |` line.
+- actionlint ignores live in `.github/actionlint.yaml`. They cover only permission scopes that actionlint does not know yet.
+- Scorecard results stay in the repository's **Security** tab (`publish_results: false`), so there is no public score or badge.
+- zizmor and actionlint run only when their paths change, so do not make them required checks: a pull request that skips them would wait forever.
 
 ## Security alerts monitor
 `scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.
