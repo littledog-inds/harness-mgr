@@ -5,11 +5,9 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/**'
-      - '.github/dependabot.yml'
   pull_request:
     paths:
       - '.github/workflows/**'
-      - '.github/dependabot.yml'
 
 permissions:
   contents: read

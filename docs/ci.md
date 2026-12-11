@@ -40,14 +40,13 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
-| [`dependabot-auto-merge.yml`](../.github/workflows/dependabot-auto-merge.yml) | `pull_request_target` from Dependabot | Enables squash auto-merge for GitHub Actions updates | None |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone from a linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issue onto PRs without a milestone; never overwrites a manual milestone or checks out PR code | None |
 | [`security-alerts-monitor.yml`](../.github/workflows/security-alerts-monitor.yml) | Mondays 06:37 UTC, manual (`main` only) | Keeps one tracking issue while security alerts are open (see [Security alerts monitor](#security-alerts-monitor)) | None. Run it on GitHub with `gh workflow run security-alerts-monitor.yml --ref main`; a local run would create issues under your own account, which later runs ignore |
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened by the owner, or an owner's `/triage` comment | Shared AI triage workflow using GitHub Models | None |
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
-| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/dependabot.yml` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
+| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
@@ -79,12 +78,36 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 - `coverage/` is git-ignored.
 
 ## Workflow security and lint
-- Pin every action to a full commit SHA with the version in a comment, for example `uses: actions/checkout@<40-hex SHA> # v7.0.1`. `test/ci-supply-chain-497.test.js` enforces this. Dependabot updates both parts after a 7-day cooldown; the cooldown does not apply to Renovate, which is also enabled.
+- Pin every action to a full commit SHA with the version in a comment, for example `uses: actions/checkout@<40-hex SHA> # v7.0.1`. `test/ci-supply-chain-497.test.js` enforces this. Renovate updates both parts (see [Dependency updates](#dependency-updates)).
 - Every `actions/checkout` step sets `persist-credentials: false`.
 - Fix a zizmor finding when you can. To accept one, add `# zizmor: ignore[rule] reason` on the line zizmor reports. For a finding inside a `run: |` script, put the comment on the `run: |` line.
 - actionlint ignores live in `.github/actionlint.yaml`. They cover only permission scopes that actionlint does not know yet.
 - Scorecard results stay in the repository's **Security** tab (`publish_results: false`), so there is no public score or badge.
 - zizmor and actionlint run only when their paths change, so do not make them required checks: a pull request that skips them would wait forever.
+
+## Dependency updates
+[Mend Renovate](https://github.com/apps/renovate), installed on the `littledog-inds` organization, opens all version update pull requests. [`renovate.json`](../renovate.json) extends the shared preset in [`littledog-inds/.github`](https://github.com/littledog-inds/.github/blob/main/default.json), which sets the Monday schedule, pull request limits, grouping, SHA pinning, and the container image tags in `distro-pkg-matrix.yml`.
+
+This repository adds these rules:
+
+| Update | Handling |
+| --- | --- |
+| Minor or patch release of `actions/checkout`, `actions/setup-node`, or `actions/dependency-review-action` | Proposed 7 days after release; auto-merges |
+| Any other action release, including every major | Proposed 7 days after release; review and merge by hand |
+| New commit without a new version, including `littledog-inds/.github` reusable workflows | Separate pull request; review by hand |
+| zizmor version | No 7-day wait, because `ghcr.io` gives no release dates; review and merge by hand |
+| Node.js major | Opened only after you tick it in the Dependency Dashboard issue |
+| Container image tag | Review and merge by hand |
+
+Only the actions that the required checks run can auto-merge. The others run on releases, schedules, issue events, or non-required checks, so a green pull request does not test them.
+
+Auto-merge uses GitHub's own auto-merge, so each pull request passes the required checks and goes through the merge queue under the `Protect main` ruleset. Renovate rebases a pull request only when it conflicts.
+
+Dependabot no longer opens version updates. Dependabot security alerts and security update pull requests stay on in the repository settings, and `vulnerabilityAlerts` is off in `renovate.json` so that each fix gets one pull request. Merge those by hand. GitHub does not create alerts for SHA-pinned actions, so an action security fix normally arrives as a weekly Renovate update. Dependency Review still runs on every pull request.
+
+Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `debian:bookworm-slim` and `archlinux:latest` images, and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
+
+After you change `renovate.json`, check it with `npx --yes --package renovate renovate-config-validator --strict`. This needs a Node.js version that the current Renovate release supports.
 
 ## Link check
 
