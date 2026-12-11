@@ -140,6 +140,7 @@ test('#612: workflow tool installs use npm ci with exact, hashed lockfiles', () 
     ['refresh-registry.yml', 'codex'],
   ]) {
     assert.ok(workflow(file).includes(`.github/tools/${dir}/package-lock.json`), `${file} must copy the ${dir} lockfile`);
+    assert.match(workflow(file), /npm ci --ignore-scripts/, `${file} must install with npm ci`);
     const manifest = JSON.parse(read('.github', 'tools', dir, 'package.json'));
     const lock = JSON.parse(read('.github', 'tools', dir, 'package-lock.json'));
     assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies);
