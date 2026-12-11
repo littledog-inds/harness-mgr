@@ -94,7 +94,23 @@ const SERVER_FIELDS = ['transport', 'command', 'args', 'url', 'env', 'headers', 
 const sameServer = (a, b) => SERVER_FIELDS.every((k) => JSON.stringify(a?.[k] ?? null) === JSON.stringify(b?.[k] ?? null));
 
 /** Replace the home directory with `~` so messages and JSON never name the user. */
-const tildify = (text, home) => String(text ?? '').split(home).join('~');
+const tildify = (text, home) => {
+  const str = String(text ?? '');
+  if (!home) return str;
+  let out = '';
+  let from = 0;
+  for (let at = str.indexOf(home); at !== -1; at = str.indexOf(home, at + home.length)) {
+    const next = str[at + home.length];
+    // Only a whole path component: `/home/ann` must not turn `/home/anna` into `~a`.
+    if (next !== undefined && next !== '/' && next !== '\\' && /[\w.-]/.test(next)) continue;
+    out += `${str.slice(from, at)}~`;
+    from = at + home.length;
+  }
+  return out + str.slice(from);
+};
+
+// A long letters-and-digits token with no path or URL shape reads as a credential (`srv <token>`).
+const looksLikeBareToken = (arg) => arg.length >= 20 && /[A-Za-z]/.test(arg) && /\d/.test(arg) && /^[\w+=-]+$/.test(arg);
 
 /**
  * One-line description of a server for a conflict prompt. Env values are never shown (only names),
@@ -102,7 +118,8 @@ const tildify = (text, home) => String(text ?? '').split(home).join('~');
  */
 export function describeMcpServer(s, home = os.homedir()) {
   if (!s) return '(none)';
-  const main = s.transport === 'stdio' ? [s.command, ...(s.args || [])].filter(Boolean).join(' ') : `${s.transport} ${s.url || ''}`;
+  const args = (s.args || []).map((a) => (looksLikeBareToken(String(a)) ? '[REDACTED]' : a));
+  const main = s.transport === 'stdio' ? [s.command, ...args].filter(Boolean).join(' ') : `${s.transport} ${s.url || ''}`;
   const env = s.env ? Object.keys(s.env) : [];
   return tildify(redactSecretsText(`${main}${env.length ? ` (env: ${env.join(', ')})` : ''}${s.disabled ? ' [disabled]' : ''}`), home);
 }
@@ -152,6 +169,8 @@ function planTarget(t, resolved, opts) {
   if (alias) return { ...base, status: 'present', reason: `already configured as "${alias.name}"` };
   const desired = roundTripServerThroughTarget(def, server);
   if (!desired) return { ...base, status: 'unsupported', reason: `${t.label} cannot represent this server` };
+  const winProblem = windowsLaunchProblem(server, opts);
+  if (winProblem) return { ...base, status: 'unsupported', reason: winProblem };
   if (exact && sameServer(exact, desired)) return { ...base, status: 'unchanged', reason: 'already configured' };
   if (exact && !opts.force) {
     return {
@@ -184,18 +203,29 @@ function planTarget(t, resolved, opts) {
  * Plan registering `entry` into `harnessIds`. Reads files only; never writes.
  *
  * @param {any} entry Catalog/Discover MCP item.
- * @param {{ harnessIds: string[], homeDir?: string, force?: boolean, forceIds?: Iterable<string>, env?: Record<string, string | undefined> }} opts
+ * @param {{ harnessIds: string[], homeDir?: string, force?: boolean, forceIds?: Iterable<string>, env?: Record<string, string | undefined>, platform?: string }} opts
  *   `force` replaces a conflicting same-name entry in every target; `forceIds` only in the listed ones.
  */
 export function planMcpInstall(entry, opts) {
   const resolved = resolveCatalogMcpServer(entry, opts);
-  if (!resolved.ok) return { ok: false, code: resolved.code, error: resolved.error, serverName: null, envVars: [], targets: [] };
+  if (!resolved.ok) {
+    return { ok: false, code: resolved.code, error: resolved.error, serverName: null, envVars: [], targets: [], _resolved: null, _opts: {} };
+  }
   const forceIds = new Set(opts.forceIds || []);
   const targets = opts.harnessIds
     .map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id))
     .filter(Boolean)
     .map((t) => planTarget(t, resolved, { ...opts, force: Boolean(opts.force) || forceIds.has(t.id) }));
-  return { ok: true, code: null, error: null, serverName: resolved.server.name, envVars: resolved.envVars, targets, _resolved: resolved };
+  return {
+    ok: true,
+    code: null,
+    error: null,
+    serverName: resolved.server.name,
+    envVars: resolved.envVars,
+    targets,
+    _resolved: resolved,
+    _opts: { platform: opts.platform, env: opts.env },
+  };
 }
 
 /**
@@ -222,8 +252,16 @@ export async function applyMcpInstallPlan(plan, opts) {
     /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
     let res = writeTarget(home, cur, opts.signal);
     if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
+      // Another process changed the file after the plan: re-plan once with the same decision.
       const def = MCP_INSTALL_TARGETS.find((x) => x.id === t.id);
-      cur = planTarget(def, plan._resolved, { homeDir: home, force: t.status === 'replace' });
+      cur = planTarget(def, plan._resolved, { ...plan._opts, homeDir: home, force: t.status === 'replace' });
+      if (cur.status === 'replace' && cur.existing !== t.existing) {
+        // The entry the user agreed to replace is not the one on disk any more.
+        cur = { ...cur, status: 'conflict', reason: `"${plan.serverName}" changed while hm was writing; kept it` };
+      } else if (t.expectedHash === null && cur.expectedHash !== null && (cur.status === 'add' || cur.status === 'replace')) {
+        // The file did not exist when the backup ran: back it up before replacing it.
+        await opts.snapshot([cur.absPath]);
+      }
       res = cur.status === 'add' || cur.status === 'replace' ? writeTarget(home, cur, opts.signal) : { ok: true, code: null };
     }
     const wrote = cur.status === 'add' || cur.status === 'replace';
@@ -232,6 +270,20 @@ export async function applyMcpInstallPlan(plan, opts) {
       : { status: 'error', reason: tildify(String(res.error || res.code || 'write failed').replaceAll(t.absPath, t.path), home) });
   }
   return { ok: results.every((t) => t.status !== 'error'), backupId, targets: results.map(publicTarget) };
+}
+
+/**
+ * Native Windows harnesses start stdio servers without a shell, and a shell cannot be added safely
+ * (`cmd /c` resolves names in the working directory first). An npm `.cmd` shim therefore never starts;
+ * only a real `<command>.exe` on PATH does (e.g. `uv tool install` servers).
+ */
+function windowsLaunchProblem(server, opts) {
+  if ((opts.platform || process.platform) !== 'win32' || server.transport !== 'stdio') return null;
+  const env = opts.env || process.env;
+  const pathVar = env.PATH ?? env.Path ?? '';
+  const exe = `${server.command}.exe`;
+  if (String(pathVar).split(';').some((dir) => dir && path.isAbsolute(dir) && isPresent(path.join(dir, exe)))) return null;
+  return `${exe} is not on PATH; Windows harnesses cannot start an npm .cmd shim without a shell, so add this server by hand (see docs/mcp-server.md, "Windows .cmd shim")`;
 }
 
 function writeTarget(home, t, signal) {
@@ -282,6 +334,27 @@ export async function verifyMcpInstall(names, harnessIds, opts = {}) {
 }
 
 /**
+ * The #259 pre-mutation snapshot for harness MCP config writes. It throws when the backup fails, so no
+ * config changes; unlike other commands, `--force` does not skip it (`--force` means "replace" here).
+ *
+ * @param {AbortSignal | null | undefined} signal
+ * @returns {(paths: string[]) => Promise<string | null>}
+ */
+export function requiredMcpSnapshot(signal) {
+  return async (paths) => {
+    const { snapshotBeforeMutation } = await import('./auto-backup.js');
+    const res = await snapshotBeforeMutation('install', paths, signal ? { signal } : {});
+    signal?.throwIfAborted();
+    if (!res.ok) {
+      throw Object.assign(new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); no harness config was changed.`), {
+        code: 'PRE_BACKUP_FAILED',
+      });
+    }
+    return res.backupId;
+  };
+}
+
+/**
  * Plan, back up, write and verify in one call, streaming one line per harness (TUI install flow).
  * Conflicting same-name entries are kept unless `force`; a failed backup aborts before any write.
  *
@@ -299,19 +372,13 @@ export async function runMcpConfigure(entry, harnessIds, opts = {}) {
     onLine(plan.error || 'Invalid mcpConfig', true);
     return { ok: false, harnesses: [] };
   }
-  const snapshot =
-    opts.snapshot ||
-    (async (paths) => {
-      const { snapshotBeforeMutation } = await import('./auto-backup.js');
-      const res = await snapshotBeforeMutation('install', paths, { signal: opts.signal || undefined });
-      if (!res.ok) throw new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); no harness config was changed.`);
-      return res.backupId;
-    });
+  const snapshot = opts.snapshot || requiredMcpSnapshot(opts.signal);
   onLine(`\n=== Registering MCP server "${plan.serverName}" ===`, false);
   let applied;
   try {
     applied = await applyMcpInstallPlan(plan, { snapshot, signal: opts.signal || null, ...homeOpt });
   } catch (err) {
+    if (opts.signal?.aborted || err?.name === 'AbortError') throw err;
     onLine(String(err?.message || err), true);
     return { ok: false, harnesses: [] };
   }

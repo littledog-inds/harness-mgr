@@ -8,10 +8,10 @@ import {
   parseMcpHarnessList,
   planMcpInstall,
   publicPlan,
+  requiredMcpSnapshot,
   verifyMcpInstall,
 } from '../mcp-install.js';
 import { isQuietMode } from './plain.js';
-import { guardPreMutation } from './pre-mutation.js';
 import { canPromptInteractively, CliError, cleanSingleLine, promptConfirm, promptLine } from './shared.js';
 
 const SELECTION_FLAGS = ['--harnesses', '--all-harnesses', '--no-configure'];
@@ -159,12 +159,18 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     }
     if (forceIds.length > 0) plan = planMcpInstall(target, { harnessIds: selection.ids, forceIds, ...homeOpt });
   }
-  const guard = deps.guardPreMutation || guardPreMutation;
-  const applied = await applyMcpInstallPlan(plan, {
-    snapshot: (paths) => guard(ctx, 'install', paths, { destructive: true }),
-    signal: ctx.signal,
-    ...homeOpt,
-  });
+  // `deps.guardPreMutation(ctx, action, paths)` lets tests stub the backup.
+  const snapshot = deps.guardPreMutation ? (paths) => deps.guardPreMutation(ctx, 'install', paths) : requiredMcpSnapshot(ctx.signal);
+  let applied;
+  try {
+    applied = await applyMcpInstallPlan(plan, { snapshot, signal: ctx.signal, ...homeOpt });
+  } catch (err) {
+    // The package is installed already: report the failure inside the normal result, never instead of it.
+    if (ctx.signal?.aborted || err?.name === 'AbortError') throw err;
+    const error = cleanSingleLine(err?.message || String(err));
+    if (!json) console.error(cErr.red(error));
+    return { ok: false, value: { configure: true, serverName: plan.serverName, code: err?.code || 'MCP_CONFIGURE_FAILED', error, harnesses: [] } };
+  }
   const verified = await verifyMcpInstall(plan._resolved.names, selection.ids, homeOpt);
   const harnesses = applied.targets.map((t) => ({ ...t, configured: verified.includes(t.id) }));
   log(c.bold(`MCP server "${plan.serverName}":`));

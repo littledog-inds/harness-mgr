@@ -643,7 +643,10 @@ function mergeById(baseList, remoteList, regType) {
   const allowedSubCats = regType ? VALID_SUB_CATEGORIES[regType] : null;
   const byId = new Map();
   for (const it of baseList || []) byId.set(it.id, it);
-  for (const it of remoteList || []) {
+  for (const remoteIt of remoteList || []) {
+    // #613: `mcpConfig` becomes a command that every harness session runs, so it comes only from the
+    // bundled (reviewed, shipped) catalog. A remote entry never adds or changes one.
+    const it = regType === 'mcps' && remoteIt?.mcpConfig ? (({ mcpConfig: _drop, ...rest }) => rest)(remoteIt) : remoteIt;
     const prev = byId.get(it.id);
     if (prev) {
       let merged = it;
@@ -653,7 +656,7 @@ function mergeById(baseList, remoteList, regType) {
       if (Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !merged.worksWith) {
         merged = { ...merged, worksWith: prev.worksWith };
       }
-      // A remote registry published before #613 has no mcpConfig: keep the bundled one.
+      // The remote copy never carries mcpConfig (stripped above): keep the bundled one.
       if (prev.mcpConfig && !merged.mcpConfig) {
         merged = { ...merged, mcpConfig: prev.mcpConfig };
       }

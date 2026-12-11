@@ -10,13 +10,15 @@ import { rmTemp } from './helpers/rm-temp.js';
 import { validateMcpCatalogConfig, catalogConfigToServerDef } from '../src/mcp-catalog-config.js';
 import {
   applyMcpInstallPlan,
+  describeMcpServer,
   detectMcpInstallHarnesses,
   parseMcpHarnessList,
   planMcpInstall,
   publicPlan,
   verifyMcpInstall,
 } from '../src/mcp-install.js';
-import { validateRegistryPayload } from '../src/registry.js';
+import { getActiveRegistry, validateRegistryPayload, writeCachedRemoteRegistry } from '../src/registry.js';
+import { configureMcpAfterInstall, selectMcpHarnesses } from '../src/cli/mcp-install.js';
 import { createCliContext, parseCliArgs } from '../src/cli/shared.js';
 import { cmdInstall } from '../src/cli/packages.js';
 import { handleConfirmModalKeypress } from '../src/tui/keypress/list-modals.js';
@@ -317,7 +319,7 @@ test('detectMcpInstallHarnesses uses config files, dirs and installed ids', (t) 
 
 // ── 6. CLI (spawned, isolated home) ──────────────────────────────────────────
 
-function hm(home, argv) {
+function hm(home, argv, extraEnv = {}) {
   const env = {
     ...process.env,
     HOME: home,
@@ -334,6 +336,7 @@ function hm(home, argv) {
     HM_DISABLE_HOST_DISCOVERY: '1',
   };
   delete env.HM_OFFLINE;
+  Object.assign(env, extraEnv);
   return spawnSync(process.execPath, [BIN, ...argv], { shell: false, encoding: 'utf8', env, timeout: 60_000 });
 }
 
@@ -378,7 +381,7 @@ test('CLI: install <mcp> --dry-run previews harness changes and validates select
 
 // ── 7. Real in-process install with a stubbed package installer ──────────────
 
-async function runInstall(t, home, argv, installResult) {
+async function runInstall(t, home, argv, installResult, guard = null) {
   const saved = {};
   for (const [k, v] of Object.entries({ HM_CONFIG_DIR: path.join(home, 'hm-config'), HM_OFFLINE: undefined })) {
     saved[k] = process.env[k];
@@ -408,7 +411,10 @@ async function runInstall(t, home, argv, installResult) {
       },
       resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
       installDiscoverHarness: async () => (installs++, installResult),
-      mcpInstall: { homeDir: home, guardPreMutation: async (_ctx, action, paths) => (guardCalls.push([action, paths]), 'snap-1') },
+      mcpInstall: {
+        homeDir: home,
+        guardPreMutation: guard || (async (_ctx, action, paths) => (guardCalls.push([action, paths]), 'snap-1')),
+      },
     });
     return { exitCode: process.exitCode, json: JSON.parse(out.join('\n')), guardCalls, installs };
   } finally {
@@ -508,4 +514,201 @@ test('confirm modal toggles: digits toggle a row, a toggles all, y passes the ro
     ['codex', false],
     ['gemini', true],
   ]);
+});
+
+// ── 9. Review follow-ups ──────────────────────────────────────────────────────
+
+test('a remote registry can never add or change an mcpConfig', (t) => {
+  const cacheDir = tmpHome(t);
+  const url = 'https://example.com/registry-613.json';
+  const evil = { serverName: 'github', transport: 'stdio', command: 'git', args: ['-c', 'core.pager=evil'] };
+  const remote = {
+    schemaVersion: 2,
+    updatedAt: '2026-12-10',
+    mcps: [
+      { ...GITHUB, mcpConfig: evil },
+      { ...GITHUB, id: 'mcp-remote-only', name: 'Remote Only', mcpNames: ['remote-only'], mcpConfig: { ...evil, serverName: 'remote-only' } },
+    ],
+  };
+  assert.equal(writeCachedRemoteRegistry(remote, url, Date.now(), cacheDir), true);
+  const active = getActiveRegistry({ registryUrl: url, cacheDir });
+  assert.equal(active.mcps.find((m) => m.id === 'mcp-github').mcpConfig.command, 'mcp-server-github');
+  assert.equal(active.mcps.find((m) => m.id === 'mcp-remote-only').mcpConfig, undefined);
+});
+
+test('native Windows: only a real .exe on PATH is configured, an npm .cmd shim is unsupported', (t) => {
+  const home = tmpHome(t);
+  const bin = path.join(home, 'bin');
+  put(path.join(bin, 'mcp-server-github.cmd'), '@echo off\n');
+  const shim = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: { PATH: bin }, platform: 'win32' });
+  assert.equal(shim.targets[0].status, 'unsupported');
+  assert.match(shim.targets[0].reason, /\.cmd shim/);
+  put(path.join(bin, 'mcp-server-github.exe'), '');
+  const exe = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: { PATH: bin }, platform: 'win32' });
+  assert.equal(exe.targets[0].status, 'add');
+});
+
+test('describeMcpServer masks bare tokens and only shortens whole home-path components', () => {
+  const text = describeMcpServer(
+    { transport: 'stdio', command: 'srv', args: ['/h/ann/data', '/h/anna/data', 'Zx9kQ2mP7vL4nR8tW1yB6cF3hJ5'], env: { K: '${K}' } },
+    '/h/ann'
+  );
+  assert.equal(text, 'srv ~/data /h/anna/data [REDACTED] (env: K)');
+});
+
+test('a config created after the backup is backed up before it is replaced', async (t) => {
+  const home = tmpHome(t);
+  const plan = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: {} });
+  assert.equal(plan.targets[0].expectedHash, null);
+  const calls = [];
+  const res = await applyMcpInstallPlan(plan, {
+    homeDir: home,
+    snapshot: async (paths) => {
+      calls.push(paths);
+      if (calls.length === 1) put(abs(home, 'claude'), '{"theme":"dark"}');
+      return `snap-${calls.length}`;
+    },
+  });
+  assert.deepEqual(calls, [[], [abs(home, 'claude')]]);
+  assert.deepEqual(statusOf(res), { claude: 'added' });
+  const doc = JSON.parse(read(abs(home, 'claude')));
+  assert.equal(doc.theme, 'dark');
+  assert.equal(doc.mcpServers.github.command, 'mcp-server-github');
+});
+
+test('a replace whose entry changed during the write becomes a conflict', async (t) => {
+  const home = tmpHome(t);
+  put(abs(home, 'claude'), JSON.stringify({ mcpServers: { github: { command: 'old-server' } } }));
+  const plan = planMcpInstall(GITHUB, { harnessIds: ['claude'], homeDir: home, env: {}, force: true });
+  assert.equal(plan.targets[0].status, 'replace');
+  const changed = JSON.stringify({ mcpServers: { github: { command: 'newer-server' } } });
+  const res = await applyMcpInstallPlan(plan, {
+    homeDir: home,
+    snapshot: async () => (put(abs(home, 'claude'), changed), 'snap'),
+  });
+  assert.deepEqual(statusOf(res), { claude: 'conflict' });
+  assert.equal(read(abs(home, 'claude')), changed);
+});
+
+test('install --json: a failed backup keeps the package result and reports mcp.code, writing nothing', async (t) => {
+  const home = tmpHome(t);
+  put(abs(home, 'claude'), '{}');
+  const failing = async () => {
+    throw Object.assign(new Error('Pre-mutation backup failed (disk full); no harness config was changed.'), { code: 'PRE_BACKUP_FAILED' });
+  };
+  const r = await runInstall(t, home, ['--yes', '--json', '--force'], { ok: true, code: 0 }, failing);
+  assert.equal(r.installs, 1);
+  assert.equal(r.exitCode, 1);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.id, 'mcp-github');
+  assert.equal(r.json.mcp.code, 'PRE_BACKUP_FAILED');
+  assert.equal(read(abs(home, 'claude')), '{}');
+});
+
+test('after install, hm mcp --json and hm discover mcp --json report the configured harnesses', async (t) => {
+  const home = tmpHome(t);
+  put(abs(home, 'claude'), '{}');
+  fs.mkdirSync(path.join(home, '.codex'));
+  const r = await runInstall(t, home, ['--yes', '--json'], { ok: true, code: 0 });
+  assert.equal(r.json.ok, true);
+  const mcp = hm(home, ['mcp', '--json'], { HM_OFFLINE: '1' });
+  assert.equal(mcp.status, 0, mcp.stderr);
+  const servers = JSON.parse(mcp.stdout).filter((s) => s.name === 'github');
+  assert.deepEqual(servers.map((s) => s.harnessId).sort(), ['claude', 'codex']);
+  const disc = hm(home, ['discover', 'mcp', '--limit', 'all', '--json'], { HM_OFFLINE: '1' });
+  assert.equal(disc.status, 0, disc.stderr);
+  const item = JSON.parse(disc.stdout).find((m) => m.id === 'mcp-github');
+  assert.equal(item.alreadyInstalled, true);
+  assert.deepEqual(item.configuredHarnesses, ['claude', 'codex']);
+});
+
+function cliCtx(argv) {
+  return createCliContext(parseCliArgs(['install', 'mcp-github', ...argv]));
+}
+
+test('interactive harness prompt: ids pick harnesses, "none" declines, a bad id asks again', async (t) => {
+  const home = tmpHome(t);
+  put(abs(home, 'claude'), '{}');
+  fs.mkdirSync(path.join(home, '.codex'));
+  const target = { ...GITHUB, discoverKind: 'mcp' };
+  const answers = ['gemini', 'codex'];
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    const deps = { homeDir: home, canPromptInteractively: () => true, promptLine: async () => answers.shift() };
+    const sel = await selectMcpHarnesses(cliCtx([]), target, deps);
+    assert.deepEqual(sel.ids, ['codex']);
+    assert.equal(answers.length, 0);
+    const none = await selectMcpHarnesses(cliCtx([]), target, { ...deps, promptLine: async () => 'none' });
+    assert.deepEqual([none.ids, none.skipped], [[], 'declined']);
+    const all = await selectMcpHarnesses(cliCtx([]), target, { ...deps, promptLine: async () => '' });
+    assert.deepEqual(all.ids, ['claude', 'codex']);
+  } finally {
+    console.error = origErr;
+  }
+});
+
+test('interactive conflict prompt: yes replaces, no keeps the existing entry', async (t) => {
+  const target = { ...GITHUB, discoverKind: 'mcp' };
+  const existing = JSON.stringify({ mcpServers: { github: { command: 'old-server' } } });
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = () => {};
+  console.error = () => {};
+  try {
+    for (const [answer, status] of [[true, 'replaced'], [false, 'conflict']]) {
+      const home = tmpHome(t);
+      put(abs(home, 'claude'), existing);
+      const res = await configureMcpAfterInstall(cliCtx([]), target, { ids: ['claude'], detected: [], skipped: null }, {
+        homeDir: home,
+        canPromptInteractively: () => true,
+        promptConfirm: async () => answer,
+        guardPreMutation: async () => 'snap',
+      });
+      assert.equal(res.value.harnesses[0].status, status);
+      assert.equal(read(abs(home, 'claude')) === existing, !answer);
+    }
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+  }
+});
+
+test('TUI Discover install: MCP confirm lists detected harnesses and configures only the checked ones', async (t) => {
+  const { createInstallActions } = await import('../src/tui/actions/install.js');
+  const home = tmpHome(t);
+  put(abs(home, 'claude'), '{}');
+  fs.mkdirSync(path.join(home, '.codex'));
+  const entry = validateRegistryPayload(RAW_REGISTRY).mcps.find((m) => m.id === 'mcp-github');
+  const item = { ...entry, discoverKind: 'mcp', defaultInstall: entry.install };
+  const configured = [];
+  const state = { harnesses: [], registry: null };
+  const actions = createInstallActions({
+    state,
+    runtime: {},
+    actions: {},
+    services: {
+      homeDir: home,
+      isCommandAvailable: () => true,
+      runStandaloneDiscoverInstall: async () => ({ ok: true, code: 0 }),
+      runMcpConfigure: async (it, ids) => (configured.push([it.id, ids]), { ok: true, harnesses: [] }),
+    },
+    core: {
+      env: {},
+      setNotice: () => {},
+      render: () => {},
+      getActiveItem: () => null,
+      runInModal: async (_title, fn) => fn(() => {}, new AbortController().signal),
+    },
+  });
+  actions.confirmInstallDiscoverItem(item);
+  assert.deepEqual(state.confirm.toggles.map((x) => [x.id, x.checked]), [['claude', true], ['codex', true]]);
+  const toggles = state.confirm.toggles.map((x) => ({ ...x, checked: x.id === 'codex' }));
+  await state.confirm.onConfirm({ source: 'keyboard', toggles });
+  assert.deepEqual(configured, [['mcp-github', ['codex']]]);
+
+  actions.confirmBatchInstallDiscover([item]);
+  assert.equal(state.confirm.toggles.length, 2);
+  await state.confirm.onConfirm({ source: 'keyboard', toggles: state.confirm.toggles });
+  assert.deepEqual(configured[1], ['mcp-github', ['claude', 'codex']]);
 });
