@@ -13,6 +13,8 @@ import {
   statSafe,
 } from '../fs-safe.js';
 import { redactSecretsText, redactSensitiveOutput } from '../redaction.js';
+import { parseJsoncSafe, stripJsoncComments } from '../jsonc.js';
+import { advanceTomlMultilineState } from '../toml-scan.js';
 
 export {
   getWinPathExts,
@@ -22,6 +24,9 @@ export {
   statSafe,
   redactSecretsText,
   redactSensitiveOutput,
+  parseJsoncSafe,
+  stripJsoncComments,
+  advanceTomlMultilineState,
 };
 
 export function redactHookDisplayText(text) {
@@ -390,141 +395,6 @@ export function isProtectedAuthFile(filePath, explicitIsAuth = false) {
   return false;
 }
 
-/**
- * Strip BOM, line comments, block comments, and trailing commas from JSONC
- * while respecting quoted strings and preserving line numbers/offsets.
- */
-export function stripJsoncComments(text) {
-  const src = String(text ?? '').replace(/^\uFEFF/, '');
-  let out = '';
-  let i = 0;
-  let inString = false;
-  let escaped = false;
-  let line = 1;
-
-  while (i < src.length) {
-    const ch = src[i];
-    const next = src[i + 1];
-
-    if (inString) {
-      out += ch;
-      if (ch === '\n') line++;
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      i++;
-      continue;
-    }
-
-    if (ch === '"') {
-      inString = true;
-      out += ch;
-      i++;
-      continue;
-    }
-
-    // Line comment //
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') {
-        out += ' ';
-        i++;
-      }
-      continue;
-    }
-
-    // Block comment /* ... */
-    if (ch === '/' && next === '*') {
-      const startLine = line;
-      out += '  ';
-      i += 2;
-      let closed = false;
-      while (i < src.length) {
-        if (src[i] === '*' && src[i + 1] === '/') {
-          out += '  ';
-          i += 2;
-          closed = true;
-          break;
-        }
-        if (src[i] === '\n') {
-          line++;
-          out += '\n';
-        } else if (src[i] === '\r') {
-          out += '\r';
-        } else {
-          out += ' ';
-        }
-        i++;
-      }
-      if (!closed) {
-        return { ok: false, text: out, errorLine: startLine, errorMessage: 'Unterminated block comment' };
-      }
-      continue;
-    }
-
-    if (ch === '\n') line++;
-    out += ch;
-    i++;
-  }
-
-  // Strip trailing commas before } or ] outside strings, replacing with spaces so offsets/lines stay identical.
-  // Only strip when the preceding significant character is not [, {, ,, or : so [,] and {,} stay invalid JSON.
-  const chars = out.split('');
-  inString = false;
-  escaped = false;
-  let lastSignificant = '';
-  for (let j = 0; j < chars.length; j++) {
-    const ch = chars[j];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') {
-        inString = false;
-        lastSignificant = '"';
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      continue;
-    }
-    if (ch === ',') {
-      let k = j + 1;
-      while (k < chars.length && /\s/.test(chars[k])) k++;
-      if (
-        (chars[k] === '}' || chars[k] === ']') &&
-        lastSignificant &&
-        lastSignificant !== '[' &&
-        lastSignificant !== '{' &&
-        lastSignificant !== ',' &&
-        lastSignificant !== ':'
-      ) {
-        chars[j] = ' ';
-        continue;
-      }
-    }
-    if (!/\s/.test(ch)) {
-      lastSignificant = ch;
-    }
-  }
-
-  return { ok: true, text: chars.join(''), errorLine: null, errorMessage: null };
-}
-
-export function parseJsoncSafe(text) {
-  const stripped = stripJsoncComments(text);
-  if (!stripped.ok) return null;
-  try {
-    return JSON.parse(stripped.text);
-  } catch {
-    return null;
-  }
-}
-
 export function readJsonSafe(filePath) {
   try {
     if (!fs.existsSync(filePath)) return null;
@@ -812,59 +682,6 @@ export function parseTomlStringValue(rhs) {
   const rest = trimmed.slice(tok.nextIdx).trim();
   if (rest && !rest.startsWith('#')) return null;
   return tok.value;
-}
-
-/**
- * Advance TOML multiline-string state (`"""` / `'''`) across one physical line.
- * Returns the still-open delimiter after the line, or `null` when no multiline string is open.
- *
- * @param {string} line
- * @param {string | null} currentDelim
- * @returns {string | null}
- */
-export function advanceTomlMultilineState(line, currentDelim) {
-  let delim = currentDelim;
-  let i = 0;
-  let inSingleQuote = null;
-  while (i < line.length) {
-    if (delim) {
-      if (delim === '"""' && line[i] === '\\' && i + 1 < line.length) {
-        i += 2;
-        continue;
-      }
-      if (line.startsWith(delim, i)) {
-        delim = null;
-        i += 3;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (inSingleQuote) {
-      if (inSingleQuote === '"' && line[i] === '\\' && i + 1 < line.length) {
-        i += 2;
-        continue;
-      }
-      if (line[i] === inSingleQuote) {
-        inSingleQuote = null;
-      }
-      i++;
-      continue;
-    }
-    if (line[i] === '#') break;
-    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
-      delim = line.slice(i, i + 3);
-      i += 3;
-      continue;
-    }
-    if (line[i] === '"' || line[i] === "'") {
-      inSingleQuote = line[i];
-      i++;
-      continue;
-    }
-    i++;
-  }
-  return delim;
 }
 
 export function parseTomlStringArray(lines, startLineIdx, startCol) {

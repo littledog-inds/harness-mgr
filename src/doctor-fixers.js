@@ -13,6 +13,8 @@ import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { asciiVerbatim, stripAnsi } from './text.js';
 import { redactSecretsText } from './redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
+import { jsoncAstToPlain, parseJsoncWithSpans } from './jsonc.js';
+import { advanceTomlMultilineState } from './toml-scan.js';
 import {
   TIER3_STANDARDIZED_KINDS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -2643,11 +2645,13 @@ export function escapeUnescapedWindowsBackslashesInToml(rawText) {
 
     if (ch === "'") {
       if (src.startsWith("'''", i)) {
-        const end = src.indexOf("'''", i + 3);
+        let end = src.indexOf("'''", i + 3);
         if (end === -1) {
           out += src.slice(i);
           break;
         }
+        // Up to two quotes directly before the closing delimiter belong to the content.
+        for (let extra = 0; extra < 2 && src[end + 3] === "'"; extra++) end++;
         out += src.slice(i, end + 3);
         i = end + 3;
       } else {
@@ -2678,7 +2682,11 @@ export function escapeUnescapedWindowsBackslashesInToml(rawText) {
             j += 2;
             continue;
           }
-          if (src.startsWith('"""', j)) break;
+          if (src.startsWith('"""', j)) {
+            // Up to two quotes directly before the closing delimiter belong to the content.
+            for (let extra = 0; extra < 2 && src[j + 3] === '"'; extra++) j++;
+            break;
+          }
           j++;
         }
         if (j >= src.length) {
@@ -2740,151 +2748,6 @@ function hasUnsafeWinCmdArgs(args) {
     if (WIN_CMD_META_RE.test(a)) return true;
   }
   return false;
-}
-
-/**
- * Minimal token-aware JSON/JSONC AST parser recording exact source spans `{ start, end }`.
- * Handles `//` and `/* *\/` comments and trailing commas WITHOUT ever mutating quoted strings!
- *
- * @param {string} src
- */
-function parseJsoncWithSpans(src) {
-  const len = src.length;
-  let i = len > 0 && src.charCodeAt(0) === 0xfeff ? 1 : 0;
-
-  const skipWsAndComments = () => {
-    while (i < len) {
-      const ch = src[i];
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-        i++;
-        continue;
-      }
-      if (ch === '/' && src[i + 1] === '/') {
-        i += 2;
-        while (i < len && src[i] !== '\n') i++;
-        continue;
-      }
-      if (ch === '/' && src[i + 1] === '*') {
-        i += 2;
-        while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
-        if (i >= len) throw new Error('Unterminated block comment');
-        i += 2;
-        continue;
-      }
-      break;
-    }
-  };
-
-  const parseString = () => {
-    const start = i;
-    i++; // opening "
-    while (i < len) {
-      const ch = src[i];
-      if (ch === '\\') {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        const end = i + 1;
-        i = end;
-        return { type: 'string', value: JSON.parse(src.slice(start, end)), start, end };
-      }
-      i++;
-    }
-    throw new Error('Unterminated string literal');
-  };
-
-  const parseValue = () => {
-    skipWsAndComments();
-    if (i >= len) throw new Error('Unexpected end of JSON/JSONC');
-    const ch = src[i];
-    if (ch === '{') return parseObject();
-    if (ch === '[') return parseArray();
-    if (ch === '"') return parseString();
-    const start = i;
-    if (src.startsWith('true', i)) {
-      i += 4;
-      return { type: 'boolean', value: true, start, end: i };
-    }
-    if (src.startsWith('false', i)) {
-      i += 5;
-      return { type: 'boolean', value: false, start, end: i };
-    }
-    if (src.startsWith('null', i)) {
-      i += 4;
-      return { type: 'null', value: null, start, end: i };
-    }
-    const numMatch = src.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-    if (numMatch) {
-      i += numMatch[0].length;
-      return { type: 'number', value: Number(numMatch[0]), start, end: i };
-    }
-    throw new Error(`Unexpected token "${ch}" at offset ${i}`);
-  };
-
-  const parseArray = () => {
-    const start = i;
-    i++; // [
-    const items = [];
-    skipWsAndComments();
-    while (i < len && src[i] !== ']') {
-      items.push(parseValue());
-      skipWsAndComments();
-      if (src[i] === ',') {
-        i++;
-        skipWsAndComments();
-      } else {
-        break;
-      }
-    }
-    if (src[i] !== ']') throw new Error(`Expected ']' at offset ${i}`);
-    const end = i + 1;
-    i = end;
-    return { type: 'array', items, start, end };
-  };
-
-  const parseObject = () => {
-    const start = i;
-    i++; // {
-    const props = [];
-    skipWsAndComments();
-    while (i < len && src[i] !== '}') {
-      if (src[i] !== '"') throw new Error(`Expected string key at offset ${i}`);
-      const keyNode = parseString();
-      skipWsAndComments();
-      if (src[i] !== ':') throw new Error(`Expected ':' at offset ${i}`);
-      i++;
-      const valNode = parseValue();
-      props.push({ key: keyNode.value, keyNode, valNode });
-      skipWsAndComments();
-      if (src[i] === ',') {
-        i++;
-        skipWsAndComments();
-      } else {
-        break;
-      }
-    }
-    if (src[i] !== '}') throw new Error(`Expected '}' at offset ${i}`);
-    const end = i + 1;
-    i = end;
-    return { type: 'object', props, start, end };
-  };
-
-  const root = parseValue();
-  skipWsAndComments();
-  if (i < len) throw new Error(`Trailing token at offset ${i}`);
-  return root;
-}
-
-function astToPlain(node) {
-  if (!node) return undefined;
-  if (node.type === 'array') return node.items.map(astToPlain);
-  if (node.type === 'object') {
-    const o = {};
-    for (const p of node.props) o[p.key] = astToPlain(p.valNode);
-    return o;
-  }
-  return node.value;
 }
 
 function findProp(objNode, keyName) {
@@ -2956,7 +2819,7 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
       const first = cmdProp.valNode.items[0];
       if (first.type !== 'string' || !runnerRe.test(first.value.trim())) return;
       const runner = first.value.trim().toLowerCase();
-      const rest = cmdProp.valNode.items.slice(1).map(astToPlain);
+      const rest = cmdProp.valNode.items.slice(1).map(jsoncAstToPlain);
       if (hasUnsafeWinCmdArgs(rest)) {
         skippedUnsafeArgs.push(srvProp.key);
         return;
@@ -2974,7 +2837,7 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
     if (cmdProp.valNode.type === 'string' && runnerRe.test(cmdProp.valNode.value.trim())) {
       const runner = cmdProp.valNode.value.trim().toLowerCase();
       const argsProp = findProp(srvNode, 'args');
-      const prevArgs = argsProp?.valNode?.type === 'array' ? astToPlain(argsProp.valNode) : [];
+      const prevArgs = argsProp?.valNode?.type === 'array' ? jsoncAstToPlain(argsProp.valNode) : [];
       if (argsProp && argsProp.valNode.type !== 'array') return;
       if (hasUnsafeWinCmdArgs(prevArgs)) {
         skippedUnsafeArgs.push(srvProp.key);
@@ -3219,36 +3082,6 @@ function decodeTomlKeyToken(rawKey) {
     return t.slice(1, -1);
   }
   return t;
-}
-
-function advanceTomlMultilineState(ln, curDelim) {
-  let delim = curDelim;
-  let c = 0;
-  let inSingleLineStr = null;
-  while (c < ln.length) {
-    if (delim) {
-      if (delim === '"""' && ln[c] === '\\') { c += 2; continue; }
-      if (ln.startsWith(delim, c)) {
-        delim = null;
-        c += 3;
-        continue;
-      }
-      c++;
-      continue;
-    }
-    if (inSingleLineStr) {
-      if (inSingleLineStr === '"' && ln[c] === '\\') { c += 2; continue; }
-      if (ln[c] === inSingleLineStr) inSingleLineStr = null;
-      c++;
-      continue;
-    }
-    if (ln[c] === '#') break;
-    if (ln.startsWith('"""', c)) { delim = '"""'; c += 3; continue; }
-    if (ln.startsWith("'''", c)) { delim = "'''"; c += 3; continue; }
-    if (ln[c] === '"' || ln[c] === "'") { inSingleLineStr = ln[c]; c++; continue; }
-    c++;
-  }
-  return delim;
 }
 
 /**
