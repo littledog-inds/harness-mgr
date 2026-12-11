@@ -2345,6 +2345,25 @@ export function createIsolatedSandbox(options = {}) {
 }
 
 /**
+ * Run one matrix case. A case with `isolatedCache` gets its own seeded `HM_CACHE_DIR` inside the sandbox,
+ * removed with the sandbox. Concurrent cache writers that share a directory can exit 1: a run that finds a
+ * newer registry entry on disk, or cannot take the cache lock in time, reports its write as not persisted.
+ *
+ * @param {{ args: string[], envPatch?: Record<string, string | undefined>, isolatedCache?: boolean }} tc
+ * @param {ReturnType<typeof createIsolatedSandbox>} sandbox
+ * @param {Parameters<typeof runHmSubprocess>[2]} [opts]
+ */
+export function runMatrixCase(tc, sandbox, opts = {}) {
+  let envPatch = tc.envPatch;
+  if (tc.isolatedCache) {
+    const cacheDir = fs.mkdtempSync(path.join(sandbox.tmp, 'case-cache-'));
+    seedOfflineSandboxCaches(cacheDir, sandbox.pkgVersion);
+    envPatch = { ...envPatch, HM_CACHE_DIR: cacheDir };
+  }
+  return runHmSubprocess(tc.args, sandbox, { ...opts, envPatch });
+}
+
+/**
  * Run `bin/hm.js` inside the isolated sandbox with UTF-8 stream decoding and `shell: false`.
  * The offline fetch stub loads by default (`useFetchStub: false` opts out), and the child runs in its
  * own process group so a timeout or interruption stops the whole tree.
@@ -2768,6 +2787,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
+    // #569: `refresh` writes the version, registry and self-update caches (see `runMatrixCase`).
+    if (c.command === 'refresh' && c.category !== 'help' && c.category !== 'invalid') c.isolatedCache = true;
     cases.push(c);
   };
 
@@ -3380,11 +3401,10 @@ export async function runExecutionMatrix(options = {}) {
         };
       }
 
-      const res = await runHmSubprocess(tc.args, sandbox, {
+      const res = await runMatrixCase(tc, sandbox, {
         hmBin,
         timeoutMs,
         maxOutputBytes: options.maxOutputBytes,
-        envPatch: tc.envPatch,
       });
 
       if (tc.captureRootHelp && res.status === 0) {
