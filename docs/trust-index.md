@@ -66,8 +66,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `openBugReportInBrowser` | [src/bug-report.js#L1628](../src/bug-report.js#L1628) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `probeInstalledVersion` | [src/cli/install-verify.js#L149](../src/cli/install-verify.js#L149) | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L3065](../src/cli/shared.js#L3065) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L3097](../src/cli/shared.js#L3097) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L3066](../src/cli/shared.js#L3066) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L3098](../src/cli/shared.js#L3098) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -129,8 +129,8 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `redactActivityText` | [src/activity-log.js#L70](../src/activity-log.js#L70) | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
-| `sanitizeActivityEntry` | [src/activity-log.js#L113](../src/activity-log.js#L113) | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
+| `redactActivityText` | [src/activity-log.js#L71](../src/activity-log.js#L71) | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
+| `sanitizeActivityEntry` | [src/activity-log.js#L114](../src/activity-log.js#L114) | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
 | `isProtectedBackupAuthPath` | [src/backup.js#L320](../src/backup.js#L320) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 | `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L597](../src/doctor-fixers.js#L597) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
 | `sanitizeInventoryForCache` | [src/inventory-cache.js#L213](../src/inventory-cache.js#L213) | Projects inventory rows onto a fixed allowlist of primitive display fields, dropping command specs, env vars, nested config objects, and secret-looking strings before anything is persisted. |
@@ -169,16 +169,16 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `openActivityFd` | [src/activity-log.js#L200](../src/activity-log.js#L200) | Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race. |
-| `appendActivity` | [src/activity-log.js#L289](../src/activity-log.js#L289) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
-| `readActivityLog` | [src/activity-log.js#L356](../src/activity-log.js#L356) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
-| `clearActivityLog` | [src/activity-log.js#L409](../src/activity-log.js#L409) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
+| `openActivityFd` | [src/activity-log.js#L201](../src/activity-log.js#L201) | Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race. |
+| `appendActivity` | [src/activity-log.js#L290](../src/activity-log.js#L290) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
+| `readActivityLog` | [src/activity-log.js#L357](../src/activity-log.js#L357) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
+| `clearActivityLog` | [src/activity-log.js#L410](../src/activity-log.js#L410) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
 | `restoreBackupSnapshot` | [src/backup.js#L4773](../src/backup.js#L4773) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L122](../src/cli/config.js#L122) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L140](../src/cli/config.js#L140) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1760](../src/cli/shared.js#L1760) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1761](../src/cli/shared.js#L1761) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L922](../src/config.js#L922) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1354](../src/config.js#L1354) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1368](../src/config.js#L1368) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |

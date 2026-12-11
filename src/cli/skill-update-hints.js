@@ -47,14 +47,18 @@ export async function reportPostSkillUpdate(before, opts = {}) {
     return null;
   }
   if (!opts.isJson) {
-    const out = opts.quiet ? (/** @type {string} */ line) => console.error(line) : (/** @type {string} */ line) => console.log(line);
-    for (const s of report.autoSync?.synced || []) {
-      out(`${c.green('Auto-synced')} ${cleanSingleLine(s.name)} (autoSyncSkills${s.backupId ? `, backup: ${cleanSingleLine(s.backupId)}` : ''})`);
+    if (!opts.quiet) {
+      for (const s of report.autoSync?.synced || []) {
+        console.log(`${c.green('Auto-synced')} ${cleanSingleLine(s.name)} (autoSyncSkills${s.backupId ? `, backup: ${cleanSingleLine(s.backupId)}` : ''})`);
+      }
     }
     for (const f of report.autoSync?.failed || []) {
-      out(`${c.red('Auto-sync failed')} for ${cleanSingleLine(f.name)}: ${cleanSingleLine(f.error)}`);
+      console.error(`${cErr.red('Auto-sync failed')} for ${cleanSingleLine(f.name)}: ${cleanSingleLine(f.error)}`);
     }
-    for (const hint of report.hints) out(`${c.yellow('Hint:')} ${cleanSingleLine(hint)}`);
+    for (const hint of report.hints) {
+      if (opts.quiet) console.error(`${cErr.yellow('Hint:')} ${cleanSingleLine(hint)}`);
+      else console.log(`${c.yellow('Hint:')} ${cleanSingleLine(hint)}`);
+    }
   }
   return report;
 }

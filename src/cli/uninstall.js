@@ -191,7 +191,7 @@ async function runUninstallCommand(ctx, deps) {
   } else if (!quiet) {
     if (applied.backupId) console.log(c.dim(`Backup ${applied.backupId} (restore with \`hm backup restore ${applied.backupId}\`)`));
     if (result.package && result.package.status !== 'none') console.log(`Package: ${statusText(result.package.status)} ${c.dim(cleanSingleLine(result.package.reason || ''))}`);
-    if (note) console.log(cErr.yellow(`Note: ${cleanSingleLine(note)}`));
+    if (note) console.log(c.yellow(`Note: ${cleanSingleLine(note)}`));
     if (applied.ok) console.log(c.green(`Uninstalled ${cleanSingleLine(plan.name)}.`));
   }
   if (!applied.ok) {
