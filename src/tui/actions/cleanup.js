@@ -15,6 +15,15 @@ const EXPECTED_SKILL_SKIPS = new Set(['binary', 'ephemeral-cache', 'protected-au
 
 /** True when the snapshot lacks the skill file itself, or lost any asset it should have captured. */
 export function missedSkillCapture(snapshot, skillFile) {
+  return skillCaptureProblem(snapshot, skillFile) !== null;
+}
+
+/**
+ * What blocks the removal: the first skip that is not an expected exclusion, else the skill file
+ * itself when it was not captured (with its own skip reason when one exists). Null when complete.
+ * @returns {{ path: string, reason: string } | null}
+ */
+export function skillCaptureProblem(snapshot, skillFile) {
   const identity = (p) => {
     try {
       const st = fs.lstatSync(p, { bigint: true });
@@ -30,7 +39,16 @@ export function missedSkillCapture(snapshot, skillFile) {
   const captured = (snapshot?.entries || []).some(
     (e) => path.resolve(e.path) === target || (targetId !== null && identity(e.path) === targetId)
   );
-  return !captured || (snapshot.skipped || []).some((s) => !EXPECTED_SKILL_SKIPS.has(s.reason));
+  const skipped = Array.isArray(snapshot?.skipped) ? snapshot.skipped : [];
+  const unexpected = skipped.find((s) => !EXPECTED_SKILL_SKIPS.has(s.reason));
+  if (unexpected) return { path: unexpected.path, reason: unexpected.reason };
+  if (captured) return null;
+  // The skill file (or a directory holding it) was skipped as a whole: name that skip.
+  const own = skipped.find((s) => {
+    const rel = path.relative(path.resolve(s.path), target);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  });
+  return own ? { path: own.path, reason: own.reason } : { path: target, reason: 'not-captured' };
 }
 
 /**
@@ -255,7 +273,8 @@ export function createCleanupActions(ctx) {
             const key = skillCopyKey(recheck.skillDir, recheck.skillFile);
             const warnedAt = unbackedRemovals.get(key);
             unbackedRemovals.delete(key);
-            if (snapRes?.ok && snapRes.snapshot?.id && !missedSkillCapture(snapRes.snapshot, skillFilePath)) {
+            const problem = snapRes?.ok && snapRes.snapshot?.id ? skillCaptureProblem(snapRes.snapshot, skillFilePath) : null;
+            if (snapRes?.ok && snapRes.snapshot?.id && !problem) {
               snapId = snapRes.snapshot.id;
               skippedCount = Array.isArray(snapRes.snapshot.skipped) ? snapRes.snapshot.skipped.length : 0;
             } else if (warnedAt !== undefined && Date.now() - warnedAt <= OVERRIDE_TTL_MS) {
@@ -263,8 +282,14 @@ export function createCleanupActions(ctx) {
               skippedCount = snapRes?.snapshot?.skipped?.length || 0;
             } else {
               unbackedRemovals.set(key, Date.now());
-              const skip = snapRes?.snapshot?.skipped?.[0];
-              const why = snapRes?.error || (skip ? `${skip.reason}: ${path.basename(skip.path)}` : 'incomplete');
+              // Name the skip that caused the block, not just the first one listed.
+              const why =
+                snapRes?.error ||
+                (problem
+                  ? `${problem.reason}: ${path.basename(problem.path)}`
+                  : snapRes?.ok && !snapRes.snapshot?.id
+                    ? 'no snapshot was written'
+                    : 'incomplete');
               setNotice('warn', `Backup failed; skill copy kept. Remove it again to delete without a backup. (${why})`);
               render();
               return;

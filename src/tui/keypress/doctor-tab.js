@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { c, theme, getIconMode } from '../../ansi.js';
 import { formatBytes, runDedupeRemovalPlan } from '../../updater.js';
+import { runArtifactCleanupModal } from '../artifact-cleanup-modal.js';
 import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
   isFixableWinTomlBackslashItem,
@@ -32,11 +33,9 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     removeInstallAction,
     cleanLeftoverArtifacts,
   } = services;
-  const { setNotice, getActiveItem, render, refreshAll, runInModal } = core;
-  const refreshAfterMutation = core.refreshAfterMutation || (() => refreshAll(false));
+  const { setNotice, getActiveItem, render, runInModal } = core;
   const {
     openDedupePicker,
-    showErrorDetails,
     askAgentForDoctorItem,
     confirmFixArch,
     confirmAddDirToPath,
@@ -234,6 +233,8 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
             runDedupeRemovalPlan(removable, {
               onLine,
               signal,
+              // One pre-change snapshot for every copy removed here.
+              mutationBatch: { harnessIds: [target.id], result: null },
               removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId: target.id, keptPath: target.activePath }),
             })
           );
@@ -268,26 +269,14 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
         keepLatestOld ? theme.muted('Smart retention ON: keeps newest .old per binary for rollback (use [C] to purge all).') : '',
       ].filter(Boolean),
       onConfirm: async () => {
-        setNotice('info', 'Backing up before cleanup…');
-        render();
-        const res = await cleanLeftoverArtifacts(state.artifacts, { includeDirs, keepLatestOld });
-        if (res.errors?.length) {
-          showErrorDetails(
-            'Clean artifacts',
-            res.errors,
-            'Locked .old binaries (EBUSY/EPERM) cannot be deleted while an old process still holds them.'
-          );
-        } else if (res.removedCount === 0 && res.keptCount > 0) {
-          setNotice(
-            'warn',
-            `Kept ${res.keptCount} newest .old backup for rollback — press [C] or Enter→Delete to remove it.`
-          );
-        } else {
-          const keptNote = res.keptCount ? ` (kept ${res.keptCount} latest for rollback)` : '';
-          setNotice('ok', `Cleaned ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}${keptNote}`);
-        }
-        if (res.backupWarning) setNotice('warn', res.backupWarning);
-        await refreshAfterMutation();
+        // A progress modal: input is blocked while it runs and Esc cancels (#544).
+        await runArtifactCleanupModal(
+          runInModal,
+          cleanLeftoverArtifacts,
+          includeDirs ? 'Purging artifacts' : 'Cleaning .old backups',
+          state.artifacts,
+          { includeDirs, keepLatestOld }
+        );
       },
     };
     render();

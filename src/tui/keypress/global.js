@@ -39,7 +39,7 @@ export async function handleLifecycleKeypress(ctx, str, key) {
 
   // Small-terminal lock (<60x18): only allow Ctrl+C (above), q (quit), and x (cancel running log modal)
   if (isSmallTerminal()) {
-    if (state.modal?.running && (str === 'x' || str === 'X')) {
+    if (state.modal?.running && (str === 'x' || str === 'X' || (state.modal.escCancels && key?.name === 'escape'))) {
       state.modal.controller?.abort();
       render();
       return true;

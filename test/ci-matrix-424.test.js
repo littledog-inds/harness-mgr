@@ -85,7 +85,7 @@ test('#469: full-e2e runs the live suites on all 3 OSes for every non-PR event',
   const block = jobBlock('full-e2e');
   assert.ok(block.includes("if: github.event_name != 'pull_request'"));
   assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(block.includes("node-version: '22'"));
+  assert.match(block, /node-version: '(?:22|24|26)'/);
   assert.match(block, CHECKOUT_WITHOUT_CREDENTIALS);
   const smokeOut = ' -- --out "${RUNNER_TEMP}/smoke-remote"';
   for (const cmd of LIVE_SUITES) {

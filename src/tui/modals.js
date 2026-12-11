@@ -1682,11 +1682,12 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     const dash = isAscii ? '-' : '—';
     const quietNote = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s ${dash} still running)`) : '';
     const quietNoteShort = silentSec >= 5 ? theme.muted(` (no output for ${silentSec}s)`) : '';
+    const cancelKey = theme.keyCap(m.escCancels ? 'Esc' : 'x');
     content.push(
       pickFooter([
-        ` ${followBadge}  ${followHints}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNote}`,
-        ` ${followBadge}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}${quietNoteShort}`,
-        ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${theme.keyCap('x')} ${theme.err('cancel')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`,
+        ` ${followBadge}  ${followHints}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${cancelKey} ${theme.err('cancel')}${quietNote}`,
+        ` ${followBadge}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${cancelKey} ${theme.err('cancel')}${quietNoteShort}`,
+        ` ${followBadge}  ${theme.keyCap('c')} ${theme.subtle('copy')}  ${cancelKey} ${theme.err('cancel')}  ${theme.keyCap(scrollKeys)} ${theme.subtle('scroll')}`,
       ])
     );
   } else if (canModalApproveBlockedScripts(m)) {
