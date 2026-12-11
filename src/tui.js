@@ -400,15 +400,15 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   checkGhCliAvailability: (...args) => loadBugReportModule().then((m) => m.checkGhCliAvailabilityAsync(...args)),
   submitBugReportViaGh: (...args) => loadBugReportModule().then((m) => m.submitBugReportViaGh(...args)),
   updateHostHarness: (...args) => callGuarded('updateHostHarness', 2, args),
-  installDiscoverHarness: (...args) => loadUpdaterModule().then((m) => m.installDiscoverHarness(...args)),
+  installDiscoverHarness: (...args) => callGuarded('installDiscoverHarness', 2, args),
   updateWslHarness: (...args) => loadUpdaterModule().then((m) => m.updateWslHarness(...args)),
   repairHostHarness: (...args) => callGuarded('repairHostHarness', 2, args),
   runNativeDoctor: (...args) => loadUpdaterModule().then((m) => m.runNativeDoctor(...args)),
-  fixHarnessArch: (...args) => loadUpdaterModule().then((m) => m.fixHarnessArch(...args)),
+  fixHarnessArch: (...args) => callGuarded('fixHarnessArch', 2, args),
   removeInstallAction: (...args) => callGuarded('removeInstallAction', 2, args),
-  addDirToUserPath: (...args) => loadUpdaterModule().then((m) => m.addDirToUserPath(...args)),
+  addDirToUserPath: (...args) => callGuarded('addDirToUserPath', 2, args),
   cleanLeftoverArtifacts: (...args) => callGuarded('cleanLeftoverArtifacts', 1, args),
-  approveAndRebuildNpmScripts: (...args) => loadUpdaterModule().then((m) => m.approveAndRebuildNpmScripts(...args)),
+  approveAndRebuildNpmScripts: (...args) => callGuarded('approveAndRebuildNpmScripts', 0, args),
   runStreamingCommand: (...args) => loadUpdaterModule().then((m) => m.runStreamingCommand(...args)),
   runSelfUpdate: (...args) => callGuarded('runSelfUpdate', 1, args),
   launchDesktopApp,
@@ -1143,6 +1143,7 @@ export async function runTui(opts = {}) {
   let lastCols = stdout.columns || 110;
   let lastRows = stdout.rows || 30;
   let lastRenderedFrame = '';
+  let lastRenderedModal = null;
   let remoteServer = null;
   let remoteConfigWatch = null;
   let lastHitMap = {
@@ -1901,6 +1902,7 @@ export async function runTui(opts = {}) {
     const nextHitMap = {};
     const frame = renderFrame(state, cols, rows, nextHitMap);
     lastRenderedFrame = frame;
+    lastRenderedModal = getTopActiveModal(state);
     // QA tooling sees every paint, including ones the next paint replaces at once (#444).
     opts.onFrame?.(frame, cols, rows);
     lastHitMap = nextHitMap;
@@ -2856,6 +2858,8 @@ export async function runTui(opts = {}) {
       // What the command touched (#266): closing the modal re-probes only this, not every tool.
       refreshTarget: modalOpts.refreshTarget || modalOpts.versionTarget || null,
       onClose: typeof modalOpts.onClose === 'function' ? modalOpts.onClose : null,
+      // Esc cancels while running (x always does). Opt-in: an update must not stop on a stray Esc.
+      escCancels: Boolean(modalOpts.escCancels),
     };
     state.modal = modal;
     // Every command modal can change the host (install, update, repair, dedupe, clean, fix): invalidate the
@@ -4532,6 +4536,7 @@ export async function runTui(opts = {}) {
         {
           state,
           getLastFrame: () => lastRenderedFrame,
+          getLastFrameModal: () => lastRenderedModal,
           getLastHitMap: () => lastHitMap,
           getDims: () => ({ cols: lastCols, rows: lastRows }),
           getFirstPaintMs: () => firstPaintMs,
