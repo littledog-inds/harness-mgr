@@ -476,7 +476,7 @@ async function runDiscoverMatrix(server) {
     assert.ok(res.items.every((i) => kinds.includes(i.discoverKind)), `${kind}: ${res.items.map((i) => i.discoverKind)}`);
     split += res.totalCount;
   }
-  assert.equal(split, everything.totalCount, 'the item kinds split `all`');
+  assert.equal(split, everything.totalCount, 'the six item kinds split `all` (a new kind needs a case here)');
   for (const category of DISCOVER_CATEGORIES) {
     const res = await server.call('hm_discover', { category, limit: 3 });
     assert.equal(res.category, category);

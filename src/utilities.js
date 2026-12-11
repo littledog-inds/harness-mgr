@@ -2322,7 +2322,7 @@ function hostUtilityScanDisabledByEnv(opts = {}) {
 function scanSandboxUtilities(opts = {}) {
   const root = String(process.env.HM_SANDBOX_ROOT || '').trim();
   if (!root) return [];
-  const scanOpts = { ...opts, probeVersions: false, cacheOnly: true };
+  const scanOpts = { ...opts, probeVersions: false, cacheOnly: true, osPkgResolver: undefined };
   const ctx = buildUtilityScanContext(scanOpts);
   const inRoot = (dir) => typeof dir === 'string' && isPathInsideDir(dir, root);
   const pathDirs = ctx.pathDirs.filter(inRoot);
