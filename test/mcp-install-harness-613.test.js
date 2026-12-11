@@ -13,7 +13,7 @@ import {
   describeMcpServer,
   detectMcpInstallHarnesses,
   parseMcpHarnessList,
-  planMcpInstall,
+  planMcpInstall as planMcpInstallRaw,
   publicPlan,
   verifyMcpInstall,
 } from '../src/mcp-install.js';
@@ -29,6 +29,18 @@ const RAW_REGISTRY = JSON.parse(fs.readFileSync(new URL('../catalog/registry.jso
 const GITHUB = RAW_REGISTRY.mcps.find((m) => m.id === 'mcp-github');
 const FAKE_TOKEN = 'ghp_' + 'x'.repeat(36);
 const IS_WIN = process.platform === 'win32';
+// Native Windows harnesses need a real `<command>.exe` on PATH (windowsLaunchProblem). Tests that are not
+// about that rule plan as linux, and child `hm` processes see stub .exe files on PATH.
+const planMcpInstall = (entry, opts = {}) => planMcpInstallRaw(entry, { platform: 'linux', ...opts });
+if (IS_WIN) {
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-613-exe-'));
+  for (const m of RAW_REGISTRY.mcps) {
+    const cmd = m.mcpConfig?.command;
+    if (typeof cmd === 'string') fs.writeFileSync(path.join(stubDir, /\.exe$/i.test(cmd) ? cmd : `${cmd}.exe`), '');
+  }
+  process.env.PATH = `${stubDir}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ''}`;
+  process.once('exit', () => fs.rmSync(stubDir, { recursive: true, force: true }));
+}
 const ALL = ['claude', 'codex', 'gemini', 'cursor', 'opencode'];
 const REL = {
   claude: '.claude.json',
