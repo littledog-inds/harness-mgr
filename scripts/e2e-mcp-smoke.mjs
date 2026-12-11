@@ -154,20 +154,24 @@ function createSandbox() {
  */
 function assertNoHostIdentity(output) {
   const escaped = (value) => JSON.stringify(value).slice(1, -1).toLowerCase();
+  const literal = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let text = output.toLowerCase();
   const expected = [process.execPath, fs.realpathSync(process.execPath)].map((p) => path.dirname(p));
-  for (const dir of [...expected, path.resolve(HM_BIN, '..', '..')]) text = text.replaceAll(escaped(dir), '<expected>');
+  for (const dir of [...expected, path.resolve(HM_BIN, '..', '..')]) {
+    // Whole path segments only: a sibling such as `<checkout>-private` stays visible.
+    text = text.replace(new RegExp(`${literal(escaped(dir))}(?![\\w.-])`, 'g'), '<expected>');
+  }
   const home = os.homedir();
   if (path.parse(home).root !== home) {
     const prefix = escaped(home + path.sep);
-    const at = text.indexOf(prefix);
-    // Only the part below the home directory is printed, which does not name the user.
-    assert.equal(at, -1, `real home directory leaked: <home>/${text.slice(at + prefix.length).slice(0, 80)}`);
+    const masked = text.replaceAll(prefix, '<home>/');
+    const at = masked.indexOf('<home>/');
+    assert.equal(at, -1, `real home directory leaked: ${masked.slice(at, at + 80)}`);
   }
   // Short or generic hostnames also occur as ordinary catalog text.
   const hostname = os.hostname().toLowerCase();
   if (hostname.length >= 8 && !hostname.startsWith('localhost')) {
-    const pattern = new RegExp(`(?<![a-z0-9-])${hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9-])`);
+    const pattern = new RegExp(`(?<![a-z0-9-])${literal(hostname)}(?![a-z0-9-])`);
     assert.equal(pattern.test(text), false, 'real hostname leaked');
   }
 }
