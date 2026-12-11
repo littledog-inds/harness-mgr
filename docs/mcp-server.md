@@ -415,12 +415,12 @@ Prompt: *"Back up my agent configs before we edit them."*
 
 #### `hm_doctor_fix`
 
-Applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot.
+Applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot. With `kind: "skill-override"` it resolves skill version drift instead (see [Skill drift over MCP](#skill-drift-over-mcp)).
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
 | `dryRun` | boolean | `false` | Return the plan; change nothing and take no backup |
-| `kind` | string | all eligible kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat` |
+| `kind` | string | all eligible Tier 1 kinds | `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`, `skill-override` (runs only when named) |
 | `cwd` | string (1–1024 chars) | server's workspace | Existing local directory |
 
 Prompt: *"Show me which Doctor issues you can fix safely, then wait for my OK."*
@@ -443,13 +443,22 @@ Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. `
 `hm_doctor_fix` works in this order:
 
 1. It runs the same diagnostics as `hm_doctor` and plans fixes with the Tier 1 filter (`hm doctor --fix --safe-only`).
-2. It keeps only these kinds: `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`. It reports everything else as skipped, including every Tier 2 and Tier 3 finding.
+2. It keeps only these kinds: `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`. It reports everything else as skipped, including every Tier 2 and Tier 3 finding. `kind: "skill-override"` replaces this step with the skill drift plan.
 3. It creates a backup snapshot. If the snapshot fails, the call fails and no fix runs.
 4. It applies the fixes one at a time and returns `backupId`, `applied`, `skipped`, and `failed`.
 
 With `dryRun: true` the tool stops after step 2: it returns the plan, changes nothing, and takes no backup. When no fix is eligible it also takes no backup.
 
 `repair` is Tier 1 in the CLI but reinstalls a harness through a package manager, so the MCP server skips it. Run `hm doctor --fix` in a terminal for that.
+
+#### Skill drift over MCP
+`{ "kind": "skill-override" }` is the one Tier 2 fix the server runs, and only when the call names it. It plans the same resolution as `hm skills sync <skill>` with the `link` strategy:
+
+- It relinks a stale copy only when every copy it would replace is identical to, or a strictly older semver than, the canonical copy.
+- It reports a copy with an equal, unknown, or newer version as `skipped`, because that copy may hold local edits. Review it with `hm skills sync <skill> --dry-run` in a terminal.
+- Skills listed in `pinnedSkillOverrides` never appear, because Doctor drops them.
+
+Each `skill-override` record adds `skillName`, `canonical` and `targets` (scope id and version only, no paths) and `diffText`, a unified diff with the home directory shown as `~`, capped at 4,000 characters. On apply, the tool takes its mandatory snapshot, and the skill resolver takes its own backup of the replaced copies; the record's `backupId` names that second backup.
 
 Write tools run one at a time. Restore a snapshot with `hm backup restore <id>`; the server has no restore tool.
 
@@ -488,7 +497,7 @@ A tool that starts and then fails (for example, a `cwd` that does not exist) ret
 - **Bounded.** Incoming frame size, concurrency, batch size, and some results (records or diff lines) are [capped](#protocol-errors-and-limits).
 - **Strict input.** Each tool validates its arguments against a closed JSON Schema; an unknown argument is rejected with `-32602`.
 
-A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups and apply Tier 1 fixes.
+A client that can call a write tool can change files in your home directory. Leave `--allow-write` off unless you want an agent to create backups, apply Tier 1 fixes, and relink drifted skill copies.
 
 ## Troubleshooting
 

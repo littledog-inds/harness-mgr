@@ -174,9 +174,9 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `isSafePurgeDir` | [src/cli/config.js#L140](../src/cli/config.js#L140) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
 | `withCliActivity` | [src/cli/shared.js#L1738](../src/cli/shared.js#L1738) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
-| `loadConfig` | [src/config.js#L914](../src/config.js#L914) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
-| `saveConfigSafe` | [src/config.js#L1343](../src/config.js#L1343) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
-| `replaceConfigSafe` | [src/config.js#L1357](../src/config.js#L1357) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
+| `loadConfig` | [src/config.js#L918](../src/config.js#L918) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
+| `saveConfigSafe` | [src/config.js#L1347](../src/config.js#L1347) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
+| `replaceConfigSafe` | [src/config.js#L1361](../src/config.js#L1361) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
 | `applyDuplicateParagraphFix` | [src/doctor-fix-dup-paragraph.js#L453](../src/doctor-fix-dup-paragraph.js#L453) | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
 | `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L556](../src/doctor-fixers.js#L556) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
 | `applyHookCrlfFix` | [src/doctor-fixers.js#L1133](../src/doctor-fixers.js#L1133) | Atomically rewrites a hook script with LF line endings. |

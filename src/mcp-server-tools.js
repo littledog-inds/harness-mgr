@@ -40,7 +40,7 @@ const CWD_PROPERTY = Object.freeze({
  * CLI but reinstalls a harness through a package manager (network, installer scripts), so the MCP
  * server never runs it.
  */
-export const MCP_DOCTOR_FIX_KINDS = Object.freeze([
+const MCP_TIER1_FIX_KINDS = Object.freeze([
   'auth-perms',
   'hook-crlf',
   'path-hygiene',
@@ -51,7 +51,17 @@ export const MCP_DOCTOR_FIX_KINDS = Object.freeze([
   'lsp-off-path',
   'cache-bloat',
 ]);
+const MCP_TIER1_FIX_KIND_SET = new Set(MCP_TIER1_FIX_KINDS);
+/**
+ * The one Tier 2 kind `hm_doctor_fix` resolves (#584), and only when the caller names it with
+ * `kind`: `skill-override` relinks drifted skill copies that are identical to, or strictly older
+ * than, the canonical copy. Copies that may hold local edits stay untouched.
+ */
+const SKILL_OVERRIDE_KIND = 'skill-override';
+const CONFIRM_WITH_DIFF_TIER = 'confirm-with-diff';
+export const MCP_DOCTOR_FIX_KINDS = Object.freeze([...MCP_TIER1_FIX_KINDS, SKILL_OVERRIDE_KIND]);
 const MCP_DOCTOR_FIX_KIND_SET = new Set(MCP_DOCTOR_FIX_KINDS);
+const MAX_FIX_DIFF_CHARS = 4000;
 const SAFE_AUTO_TIER = 'safe-auto';
 
 /** Read-only tools added by Issue #405 (advertised with or without `--allow-write`). */
@@ -194,9 +204,9 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
   }),
   Object.freeze({
     name: 'hm_doctor_fix',
-    title: 'Harness Manager Doctor Fix (Tier 1)',
+    title: 'Harness Manager Doctor Fix (Tier 1, skill drift)',
     description:
-      'Apply Tier 1 `safe-auto` Doctor fixes only, after a mandatory backup snapshot; if the backup fails, no fix runs (write tool; needs `hm mcp-server --allow-write`). Tier 2 and Tier 3 findings are never changed.',
+      'Apply Tier 1 `safe-auto` Doctor fixes, after a mandatory backup snapshot; if the backup fails, no fix runs (write tool; needs `hm mcp-server --allow-write`). With `kind: "skill-override"` it instead resolves skill version drift: it relinks only copies that are identical to, or strictly older than, the canonical copy, and returns a redacted diff in dry-run mode. Other Tier 2 and all Tier 3 findings are never changed.',
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
@@ -207,7 +217,8 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
         kind: {
           type: 'string',
           enum: [...MCP_DOCTOR_FIX_KINDS],
-          description: 'Restrict the run to one Tier 1 diagnostic kind.',
+          description:
+            'Restrict the run to one diagnostic kind. `skill-override` (Tier 2) runs only when named here.',
         },
         cwd: CWD_PROPERTY,
       },
@@ -394,6 +405,76 @@ export function resolveTrustedWslExe(env = process.env) {
  */
 function projectFixRecord(rec, extra = {}) {
   return { ...pickScalars(rec, FIX_RECORD_SCALAR_KEYS), ...extra };
+}
+
+const SKILL_REVIEW_REASON =
+  'A copy that would be replaced is equal, unversioned or newer than the canonical copy and may hold local edits; review it with `hm skills sync <name> --dry-run` in a terminal.';
+
+/**
+ * Plan every `skill-override` finding (#584). Pinned skills never reach here: Doctor drops them.
+ *
+ * @param {any} fixersMod
+ * @param {any} diagnostics
+ * @param {string} cwd
+ */
+async function planSkillOverrideFixes(fixersMod, diagnostics, cwd) {
+  /** @type {any[]} */
+  const skill = [];
+  /** @type {any[]} */
+  const skipped = [];
+  /** @type {any[]} */
+  const failed = [];
+  for (const item of Array.isArray(diagnostics?.items) ? diagnostics.items : []) {
+    if (item?.kind !== SKILL_OVERRIDE_KIND) continue;
+    /** @type {any} */
+    let plan;
+    try {
+      plan = await fixersMod.planDoctorFix(item, { cwd, strategy: 'link' });
+    } catch (err) {
+      plan = { kind: item.kind, key: item.key, title: item.title, status: 'failed', error: err?.message || String(err) };
+    }
+    const rec = { kind: SKILL_OVERRIDE_KIND, key: item.key, title: item.title, fixTier: CONFIRM_WITH_DIFF_TIER, ...plan };
+    if (rec.status === 'failed') failed.push(rec);
+    else if (rec.status === 'planned' || rec.needsSource) skill.push(rec);
+    else skipped.push({ ...rec, status: 'skipped' });
+  }
+  return { skill, tier1: [], tier2: [], skipped, failed };
+}
+
+/**
+ * Unattended over MCP only when every replaced copy is identical or strictly older (#583 gate).
+ *
+ * @param {any} plan
+ */
+function isSafeSkillOverridePlan(plan) {
+  if (plan?.kind !== SKILL_OVERRIDE_KIND || plan.status !== 'planned' || plan.needsConfirmation) return false;
+  if (plan.fixTier !== CONFIRM_WITH_DIFF_TIER) return false;
+  const targets = Array.isArray(plan.targets) ? plan.targets : [];
+  return targets.length > 0 && targets.every((t) => t?.identical || (t?.olderVersion && !t?.newerVersion));
+}
+
+/**
+ * Structured extras for a `skill-override` record: scopes and versions, plus the redacted diff.
+ * Raw paths stay out; the diff already shows home as `~`.
+ *
+ * @param {any} rec
+ * @returns {Record<string, any>}
+ */
+function skillFixExtra(rec) {
+  if (rec?.kind !== SKILL_OVERRIDE_KIND) return {};
+  const scalar = (/** @type {any} */ v) => (typeof v === 'string' ? capText(v) : null);
+  const diff = typeof rec.diffText === 'string' ? rec.diffText : '';
+  return {
+    skillName: scalar(rec.skillName),
+    canonical: rec.canonical ? { scopeId: scalar(rec.canonical.scopeId), version: scalar(rec.canonical.version) } : null,
+    targets: (Array.isArray(rec.targets) ? rec.targets : []).slice(0, MAX_FIX_RECORDS).map((/** @type {any} */ t) => ({
+      scopeId: scalar(t?.scopeId),
+      version: scalar(t?.version),
+      identical: Boolean(t?.identical),
+      olderVersion: Boolean(t?.olderVersion),
+    })),
+    diffText: diff.length > MAX_FIX_DIFF_CHARS ? `${diff.slice(0, MAX_FIX_DIFF_CHARS)}…` : diff,
+  };
 }
 
 /**
@@ -606,24 +687,38 @@ export function createExtendedToolHandlers(ctx) {
         ]);
         const isTrustedStaleLockPath =
           typeof doctorMod?.isTrustedStaleLockPath === 'function' ? doctorMod.isTrustedStaleLockPath : undefined;
-        const bundle = await fixersMod.planDoctorFixes(diagnostics, {
-          safeOnly: true,
-          ...(kindFilter ? { kindFilter } : {}),
-          cwd: targetCwd,
-          dryRun,
-          isTrustedStaleLockPath,
-        });
+        const skillMode = kindFilter === SKILL_OVERRIDE_KIND;
+        const bundle = skillMode
+          ? await planSkillOverrideFixes(fixersMod, diagnostics, targetCwd)
+          : await fixersMod.planDoctorFixes(diagnostics, {
+              safeOnly: true,
+              ...(kindFilter ? { kindFilter } : {}),
+              cwd: targetCwd,
+              dryRun,
+              isTrustedStaleLockPath,
+            });
         throwIfCancelled(signal);
 
         /** @type {any[]} */
         const eligible = [];
         /** @type {Record<string, any>[]} */
-        const skipped = (Array.isArray(bundle?.skipped) ? bundle.skipped : []).map((p) => projectFixRecord(p));
+        const skipped = (Array.isArray(bundle?.skipped) ? bundle.skipped : []).map((p) =>
+          p?.kind === SKILL_OVERRIDE_KIND && !skillMode
+            ? projectFixRecord(p, { reason: 'Pass kind "skill-override" to resolve skill drift over MCP.' })
+            : projectFixRecord(p, skillFixExtra(p))
+        );
         /** @type {Record<string, any>[]} */
-        const failed = (Array.isArray(bundle?.failed) ? bundle.failed : []).map((p) => projectFixRecord(p));
+        const failed = (Array.isArray(bundle?.failed) ? bundle.failed : []).map((p) => projectFixRecord(p, skillFixExtra(p)));
         // Never trust the bucket alone: every plan is re-checked against the tier and the kind allowlist.
+        for (const plan of Array.isArray(bundle?.skill) ? bundle.skill : []) {
+          if (isSafeSkillOverridePlan(plan)) {
+            eligible.push(plan);
+          } else {
+            skipped.push(projectFixRecord(plan, { ...skillFixExtra(plan), status: 'skipped', reason: SKILL_REVIEW_REASON }));
+          }
+        }
         for (const plan of Array.isArray(bundle?.tier1) ? bundle.tier1 : []) {
-          if (plan?.status === 'planned' && plan.fixTier === SAFE_AUTO_TIER && MCP_DOCTOR_FIX_KIND_SET.has(plan.kind)) {
+          if (plan?.status === 'planned' && plan.fixTier === SAFE_AUTO_TIER && MCP_TIER1_FIX_KIND_SET.has(plan.kind)) {
             eligible.push(plan);
           } else {
             skipped.push(
@@ -659,7 +754,7 @@ export function createExtendedToolHandlers(ctx) {
           return finish({
             ok: failed.length === 0,
             backupId: null,
-            planned: eligible.slice(0, MAX_FIX_RECORDS).map((p) => projectFixRecord(p)),
+            planned: eligible.slice(0, MAX_FIX_RECORDS).map((p) => projectFixRecord(p, skillFixExtra(p))),
             applied: [],
           });
         }
@@ -699,7 +794,7 @@ export function createExtendedToolHandlers(ctx) {
           } catch (err) {
             res = { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
           }
-          const rec = projectFixRecord({ ...plan, ...res });
+          const rec = projectFixRecord({ ...plan, ...res }, skillFixExtra({ ...plan, ...res }));
           if (res?.status === 'applied') applied.push(rec);
           else if (res?.status === 'skipped' || res?.status === 'noop') skipped.push(rec);
           else failed.push({ ...rec, status: 'failed' });

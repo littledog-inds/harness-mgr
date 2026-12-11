@@ -2248,7 +2248,7 @@ export function createMcpServer(options = {}) {
           version: appVersion,
         },
         instructions: allowWrite
-          ? 'Secret-redacted local diagnostic MCP server for harness-mgr (hm). Write mode is on: hm_backup_create and hm_doctor_fix (Tier 1 safe-auto fixes after a mandatory backup) change local files; every other tool is read-only.'
+          ? 'Secret-redacted local diagnostic MCP server for harness-mgr (hm). Write mode is on: hm_backup_create and hm_doctor_fix (Tier 1 safe-auto fixes, or skill drift with kind "skill-override", after a mandatory backup) change local files; every other tool is read-only.'
           : 'Strictly read-only, secret-redacted local diagnostic MCP server for harness-mgr (hm).',
       });
     }

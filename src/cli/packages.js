@@ -40,6 +40,7 @@ import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { hmConfigTargets } from '../auto-backup.js';
 import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
+import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -1388,6 +1389,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       };
     }
   }
+  // #584: snapshot canonical skill versions so newly drifted harness copies can be reported.
+  const skillSnapshot = step2Refusal ? null : await captureSkillSnapshot(target, deps.skillDrift || {});
   const res = step2Refusal
     ? { ok: false, code: 1, error: step2Refusal }
     : await installFn(step2Target, onLine, { signal, ...step2RunOpts });
@@ -1414,6 +1417,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
     ok = false;
   }
+  const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
   if (isJson) {
     console.log(
       JSON.stringify(
@@ -1430,6 +1434,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
             ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
             : {}),
           ...(prereq ? { installedPrerequisite: prereq.catalogId } : {}),
+          ...(skillDrift ? { skillDrift } : {}),
           ...(ok ? {} : { error: res?.error || `Install failed (exit code ${res?.code ?? 1})` }),
         },
         null,
