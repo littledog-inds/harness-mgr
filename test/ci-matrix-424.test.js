@@ -123,12 +123,15 @@ test('#503: every workflow uses the Node 24 artifact actions', () => {
 
 test('#503: distro matrix covers each package manager on a non-EOL image', () => {
   const pairs = [...readWorkflow('distro-pkg-matrix.yml').matchAll(/- image: (\S+)\n\s+expect: (\S+)/g)].map(([, image, expect]) => `${image} ${expect}`);
-  assert.deepEqual(pairs, [
-    'debian:bookworm-slim apt',
-    'fedora:44 dnf',
-    'rockylinux:9 dnf',
-    'opensuse/leap:16.0 zypper',
-    'archlinux:latest pacman',
-    'alpine:3.23 apk',
-  ]);
+  // Renovate bumps the numbered tags (#499), so match their shape, not one version.
+  const expected = [
+    /^debian:bookworm-slim apt$/,
+    /^fedora:\d+ dnf$/,
+    /^rockylinux:\d+(\.\d+)? dnf$/,
+    /^opensuse\/leap:\d+\.\d+ zypper$/,
+    /^archlinux:latest pacman$/,
+    /^alpine:3\.\d+ apk$/,
+  ];
+  assert.equal(pairs.length, expected.length);
+  expected.forEach((pattern, i) => assert.match(pairs[i], pattern));
 });

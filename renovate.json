@@ -1,6 +1,39 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": [
-    "config:recommended"
+  "extends": ["github>littledog-inds/.github"],
+  "rebaseWhen": "conflicted",
+  "vulnerabilityAlerts": { "enabled": false },
+  "packageRules": [
+    {
+      "description": "Wait 7 days before proposing a new action release",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "7 days"
+    },
+    {
+      "description": "ghcr.io returns no release timestamps, so an age rule would hold zizmor forever",
+      "matchDepNames": ["ghcr.io/zizmorcore/zizmor"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Auto-merge only actions that the required checks run before the merge",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["actions/checkout", "actions/setup-node", "actions/dependency-review-action"],
+      "groupName": "github-actions (auto-merge)",
+      "automerge": true
+    },
+    {
+      "description": "A new commit without a new version needs a person to review it",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "github-actions digests (review)"
+    },
+    {
+      "description": "The tested Node majors are a deliberate support matrix",
+      "matchDepNames": ["node"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
   ]
 }
