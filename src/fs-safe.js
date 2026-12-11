@@ -310,12 +310,13 @@ export function isPidAlive(pid) {
  * the read was inconclusive (for example a Windows sharing violation).
  *
  * @param {string} filePath
- * @param {{ maxBytes?: number }} [opts]
+ * @param {{ maxBytes?: number, noFollow?: number }} [opts] `noFollow` is the platform's `O_NOFOLLOW`; `0`
+ *   (Windows) selects the canonical-path check instead
  * @returns {{ status: 'ok', st: { mtimeMs: number, size: number, ino: number, isFile: () => boolean }, raw: string, truncated: boolean } | { status: 'missing' | 'invalid' | 'error', st: null, raw: null }}
  */
-export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192 } = {}) {
+export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollow = fs.constants.O_NOFOLLOW } = {}) {
   const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const flags = fs.constants.O_RDONLY | (noFollow || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
   try {
     // Read-only (no O_CREAT), so the mode never applies. It is explicit because callers pass
@@ -323,12 +324,21 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192 } = {}) 
     fd = fs.openSync(filePath, flags, 0o600);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) return fail('invalid');
-    if (!fs.constants.O_NOFOLLOW) {
+    if (!noFollow) {
       // Windows has no O_NOFOLLOW. Reject a symlink first: a case-sensitive directory can hold a
       // target that differs from the link only by case. Then compare the canonical target.
       if (fs.lstatSync(filePath).isSymbolicLink()) return fail('invalid');
-      const expected = path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath));
-      if (fs.realpathSync.native(filePath).toLowerCase() !== expected.toLowerCase()) return fail('invalid');
+      const expected = path.join(fs.realpathSync.native(path.dirname(filePath)), path.basename(filePath)).toLowerCase();
+      const resolvesElsewhere = () => fs.realpathSync.native(filePath).toLowerCase() !== expected;
+      if (resolvesElsewhere()) {
+        // A file unlinked while open can resolve to `\$Extend\$Deleted\…` (#556). The mismatch
+        // proves a bad entry only while the path still names the file opened here. A vanished
+        // entry throws ENOENT (`missing`); a replaced one is inconclusive, so the caller retries.
+        const entry = fs.lstatSync(filePath, { bigint: true });
+        if (entry.isSymbolicLink() || !entry.isFile()) return fail('invalid');
+        if (entry.ino !== fs.fstatSync(fd, { bigint: true }).ino) return fail('error');
+        return fail(resolvesElsewhere() ? 'invalid' : 'error');
+      }
     }
     const len = Math.min(Math.max(Number(st.size) || 0, 0), maxBytes);
     const buf = Buffer.allocUnsafe(len);

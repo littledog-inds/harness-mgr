@@ -69,7 +69,7 @@ test('config defaults: auto backup on, 24h interval, invalid values fall back', 
   assert.equal(normalizeConfig({ autoBackupEnabled: false }).autoBackupEnabled, false);
 });
 
-test('first run snapshots; unchanged files cause zero writes and a fast signature check', async (t) => {
+test('first run snapshots; unchanged files cause zero writes and a stat-only signature check', async (t) => {
   const s = sandbox(t);
   const t0 = Date.now();
   const first = await runAutoBackup({ ...s.opts, nowMs: t0 });
@@ -79,14 +79,30 @@ test('first run snapshots; unchanged files cause zero writes and a fast signatur
     assert.equal(fs.statSync(path.join(s.store, 'auto-state.json')).mode & 0o777, 0o600);
   }
   const before = snapshotTree(s.store);
-  const timings = [];
-  for (let i = 0; i < 10; i++) {
-    const res = await runAutoBackup({ ...s.opts, nowMs: t0 + 25 * HOUR });
-    assert.equal(res.status, 'unchanged');
-    timings.push(res.signatureMs);
+  // The fast path is proven by its I/O, not by wall-clock time (#556): it opens only its own
+  // config and state files, read-only, and hashes no watched file.
+  const open = fs.openSync;
+  const opened = [];
+  const openSpy = t.mock.method(fs, 'openSync', function (file, flags, ...rest) {
+    opened.push([path.basename(String(file)), flags]);
+    return open(file, flags, ...rest);
+  });
+  const asyncOpenSpy = t.mock.method(fs.promises, 'open');
+  const res = await runAutoBackup({ ...s.opts, nowMs: t0 + 25 * HOUR });
+  openSpy.mock.restore();
+  asyncOpenSpy.mock.restore();
+
+  assert.equal(res.status, 'unchanged');
+  // Only the stat-signature return reports `signatureMs`; the hashing paths omit it.
+  assert.equal(typeof res.signatureMs, 'number');
+  assert.equal(asyncOpenSpy.mock.callCount(), 0);
+  assert.ok(opened.some(([name]) => name === 'auto-state.json'));
+  const writeBits = fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT;
+  for (const [name, flags] of opened) {
+    assert.ok(['config.json', 'auto-state.json'].includes(name), `fast path opened ${name}`);
+    assert.equal(flags & writeBits, 0, `fast path opened ${name} for writing`);
   }
   assert.deepEqual(snapshotTree(s.store), before);
-  assert.ok(Math.min(...timings) < 5, `signature check took ${Math.min(...timings)}ms`);
 });
 
 test('changed files snapshot after the cooldown only, deduplicating unchanged blobs', async (t) => {
