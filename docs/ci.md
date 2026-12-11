@@ -1,6 +1,10 @@
 # CI and release pipeline
 
+[README](../README.md) › CI and releases
+
 How pull requests, `main`, and release tags are checked, and how to reproduce those checks locally. The workflow files in [`.github/workflows/`](../.github/workflows/) are the source of truth.
+
+**Audience:** Contributors and maintainers who need to know why a check failed or how a release ships.
 
 ## Pipeline overview
 

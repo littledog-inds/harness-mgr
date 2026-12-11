@@ -1,6 +1,10 @@
 # CLI Reference
 
+[README](../README.md) › CLI reference
+
 Every `hm` command runs non-interactively in scripts and pipelines, uses exit codes consistently, and writes human output to `stdout` and diagnostics or prompts to `stderr`. On POSIX systems with the man page installed, run `man hm` for the offline manual generated from the same metadata (`man/hm.1`).
+
+**Audience:** Anyone running `hm` from a shell or a script.
 
 `hm --help` groups commands by workflow (Core, Maintenance, Ecosystem, Config & Tools). A mistyped command or flag exits `2` and suggests the closest match, for example ``Unknown command: staus. Did you mean `hm status`?``.
 

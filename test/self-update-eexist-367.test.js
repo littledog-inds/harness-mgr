@@ -26,7 +26,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const INSTALL_SH = path.join(REPO_ROOT, 'scripts', 'install.sh');
-const README_MD = path.join(REPO_ROOT, 'README.md');
+// Install, migration, and uninstall steps moved from README.md to docs/install.md (#626).
+const INSTALL_MD = path.join(REPO_ROOT, 'docs', 'install.md');
 const PACKAGES_JS = path.join(REPO_ROOT, 'src', 'cli', 'packages.js');
 const SHIPPED_MAN_PAGE = path.join(REPO_ROOT, 'man', 'hm.1');
 
@@ -1179,22 +1180,22 @@ test('scripts/install.sh & README.md: strict npm wrapper check, man page warning
   );
 
   // P2 #13 & R2 P2 #10: README has Unix one-liner, man-page check/removal, AND platform-independent npm install step
-  const readme = fs.readFileSync(README_MD, 'utf8');
+  const readme = fs.readFileSync(INSTALL_MD, 'utf8');
   assert.ok(
     readme.includes('rm -f ~/.local/bin/hm && npm install -g harness-mgr'),
-    'README.md must document the standalone-to-npm migration one-liner'
+    'docs/install.md must document the standalone-to-npm migration one-liner'
   );
   assert.ok(
     readme.includes('~/.local/share/man/man1/hm.1'),
-    'README.md must document verifying/removing ~/.local/share/man/man1/hm.1 under default ~/.local npm prefix'
+    'docs/install.md must document verifying/removing ~/.local/share/man/man1/hm.1 under default ~/.local npm prefix'
   );
   const migrateSectionStart = readme.indexOf('### Migrating from a release installer');
   const migrateSection = readme.slice(migrateSectionStart, readme.indexOf('### Uninstall', migrateSectionStart));
   const step3Idx = migrateSection.indexOf('3. Install from npm');
-  assert.ok(step3Idx > 0, 'README migration section must retain Step 3 Install from npm');
+  assert.ok(step3Idx > 0, 'docs/install.md migration section must retain Step 3 Install from npm');
   assert.ok(
     migrateSection.slice(step3Idx).includes('npm install -g harness-mgr'),
-    'README migration Step 3 must include platform-independent npm install -g harness-mgr for Windows and Unix users'
+    'docs/install.md migration Step 3 must include platform-independent npm install -g harness-mgr for Windows and Unix users'
   );
 });
 
@@ -1440,13 +1441,13 @@ test('buildNpmEexistRemediation (R4 P2 #7): special files and symlinks get metad
 });
 
 test('scripts/install.sh & README.md (R4 P2 #5, P2 #6, P3 #8): separate man-page block, man-only collision, and no npm probe without mktemp', (t) => {
-  const readme = fs.readFileSync(README_MD, 'utf8');
+  const readme = fs.readFileSync(INSTALL_MD, 'utf8');
   const blocks = [...readme.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]);
   const wrapperBlock = blocks.find((b) => b.includes('rm -f ~/.local/bin/hm && npm install -g harness-mgr'));
-  assert.ok(wrapperBlock, 'README must keep the wrapper one-liner');
+  assert.ok(wrapperBlock, 'docs/install.md must keep the wrapper one-liner');
   assert.equal(wrapperBlock.includes('hm.1'), false, 'The main copy-paste block must never remove hm.1');
   const manBlock = blocks.find((b) => b.includes('rm -f ~/.local/share/man/man1/hm.1'));
-  assert.ok(manBlock, 'README must keep the optional man-page removal in its own block');
+  assert.ok(manBlock, 'docs/install.md must keep the optional man-page removal in its own block');
   assert.ok(
     readme.indexOf('confirm you own it') > readme.indexOf(wrapperBlock) && readme.indexOf('confirm you own it') < readme.indexOf(manBlock),
     'Path/ownership verification instructions must sit between the two blocks'
@@ -1732,7 +1733,7 @@ test('buildNpmEexistRemediation (R2 P2 #7): no auto-remove and no removal comman
 });
 
 test('scripts/install.sh & README.md (R2 P1 #1, P2 #8): trusted absolute npm for the probe and dest-based man-page guidance', (t) => {
-  const readme = fs.readFileSync(README_MD, 'utf8');
+  const readme = fs.readFileSync(INSTALL_MD, 'utf8');
   assert.match(readme, /npm error dest …\/share\/man\/man1\/hm\.1/);
   assert.match(readme, /File exists: …\/share\/man\/man1\/hm\.1/);
   assert.equal(/Use the exact path npm printed \(`npm error path/.test(readme), false);

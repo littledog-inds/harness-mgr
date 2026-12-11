@@ -914,6 +914,8 @@ export function renderTrustIndexMarkdown(entries, opts = {}) {
   lines.push('');
   lines.push('# Trust & Security-Boundary Code Index');
   lines.push('');
+  lines.push('[README](../README.md) › Trust index');
+  lines.push('');
   lines.push(
     'This index maps every JSDoc-annotated security-boundary entrypoint across `bin/` and `src/` to its exact file and line number. ' +
       'CI verifies that this file stays synchronized with the codebase via `npm run trust:check`.'

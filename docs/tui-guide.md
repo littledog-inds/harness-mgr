@@ -1,6 +1,20 @@
 # TUI Guide
 
+[README](../README.md) › TUI guide
+
 Run `hm` with no arguments to open the interactive terminal UI. Startup renders cached versions on the first frame while background probes refresh online versions and ecosystem metadata.
+
+**Audience:** Anyone using the interactive terminal UI.
+
+## Screenshots
+
+![Harness Manager TUI: Installed view](./images/screenshot-installed.png)
+
+![Harness Manager TUI: Simple View Detail Popup](./images/screenshot-simple-popup.png)
+
+![Harness Manager TUI: 3-Pane Discover view](./images/screenshot-discover.png)
+
+![Harness Manager TUI: Live Theme Selector](./images/screenshot-themes.png)
 
 ## Simple View vs Full View
 

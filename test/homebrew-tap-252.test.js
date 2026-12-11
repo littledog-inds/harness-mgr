@@ -444,11 +444,13 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
   assert.equal(fixtureBlocks.length, 1);
   assert.ok(fixtureBlocks[0].includes('${{ github.event.inputs.unsafe }}'));
 
-  // README.md Homebrew install, upgrade, and uninstall documentation
+  // README.md shows the Homebrew one-liner; docs/install.md (#626) documents install, upgrade, and uninstall
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
   assert.ok(readme.includes('brew install littledog-inds/tap/harness-mgr'));
-  assert.ok(readme.includes('brew upgrade harness-mgr'));
-  assert.ok(readme.includes('brew uninstall harness-mgr'));
+  const installDoc = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'install.md'), 'utf8');
+  assert.ok(installDoc.includes('brew install littledog-inds/tap/harness-mgr'));
+  assert.ok(installDoc.includes('brew upgrade harness-mgr'));
+  assert.ok(installDoc.includes('brew uninstall harness-mgr'));
 });
 
 test('#252: detectInstallMode and runSelfUpdate classify Homebrew Cellar kegs as homebrew without breaking npm global installs', async () => {

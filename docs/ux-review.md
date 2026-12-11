@@ -1,6 +1,10 @@
 # Visual UX review
 
+[README](../README.md) › Visual UX review
+
 Plain-text checks cannot see low contrast, a Nerd Font glyph that spills over a border, or a selection that disappears without color. This workflow captures the TUI as pixels so a reviewer with vision (a person or an agent) can look at it.
+
+**Audience:** Contributors and reviewers who check TUI changes by eye.
 
 ## 1. Capture
 

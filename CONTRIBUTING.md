@@ -1,6 +1,10 @@
 # Contributing to Harness Manager (`hm`)
 
+[README](./README.md) › Contributing
+
 Thanks for helping improve Harness Manager. This repository follows a small set of engineering rules so `hm` stays fast, secure, and free of runtime dependencies across Windows, WSL2, Linux, and macOS.
+
+**Audience:** Anyone sending a pull request.
 
 ## Prerequisites
 
@@ -18,6 +22,10 @@ npm run lint             # syntax, relative ESM imports, Oxlint, package.json, c
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
+npm run man:check        # man/hm.1 matches the CLI metadata
+npm run api:check        # types and docs/api.md match the JSDoc
+npm run trust:check      # docs/trust-index.md matches the boundary annotations
+npm run release:check    # pre-release version, changelog, link, and pack audit
 ```
 
 The pre-commit review runs once at a time per worktree and HEAD, including across Windows and WSL on a shared checkout. A second `git commit` is blocked while it runs. A claim left by a killed hook clears itself on the next commit (after up to 15 seconds if its process cannot be checked). On Windows, force-killing the hook can leave subprocesses of the reviewer running; end them by hand. The round counter is still kept per user cache, so Windows and WSL count rounds separately.
