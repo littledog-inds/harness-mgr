@@ -178,7 +178,8 @@ export async function runInstallPlanPrerequisites(plan, opts) {
         code: 'PREREQUISITE_RESTART_REQUIRED',
         restartRequired: true,
         failedStep: step,
-        installed,
+        // The step's installer did run; only its executable is not visible yet.
+        installed: [...installed, step.id],
         message:
           (isLast && prepared?.message) ||
           `Installed prerequisite ${step.name}, but '${step.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${targetId}'.`,

@@ -1234,6 +1234,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       proceed = await promptConfirmFn('Install all in order? [Y/n] ');
     }
     if (!proceed) {
+      // Show the whole chain, not only the nearest prerequisite, when no prompt could run.
+      if (isNoInput || !isInteractiveFn()) for (const line of planLines) console.error(line);
       throw new CliError(missingMsg, { exitCode: 1, code: 'MISSING_PREREQUISITE', hint, details });
     }
     if (assumeYes && !isJson && !quiet) for (const line of planLines) console.log(line);

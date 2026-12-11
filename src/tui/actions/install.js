@@ -147,7 +147,7 @@ export function createInstallActions(ctx) {
         title: `Install plan · ${item.name}`,
         lines: [
           c.bold(theme.text(planHeader)),
-          ...planSteps.map((l) => (l.includes('[target]') ? theme.accent2(l) : theme.warn(l))),
+          ...planSteps.map((l, i) => (i === planSteps.length - 1 ? theme.accent2(l) : theme.warn(l))),
           '',
           theme.subtle('Install all in order? Enter/y installs every step; a failed step stops the rest.'),
           ...harnessLines,

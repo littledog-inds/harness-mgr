@@ -218,6 +218,7 @@ test('#681 runner: a step that exits 0 but leaves no executable stops with resta
     assert.equal(run.restartRequired, true);
     assert.equal(run.failedStep.id, 'util-rustup');
     assert.match(run.message, /'cargo' is not yet visible .* run 'hm install util-ruff'/);
+    assert.deepEqual(run.installed, ['util-rustup'], 'the step that ran is reported even though it is unverified');
     assert.deepEqual(calls, ['util-rustup']);
   } finally {
     rmTemp(dirs.root);
@@ -321,6 +322,23 @@ test('#681 cli: a failed prerequisite aborts cleanly and the target never runs',
       }
     );
     assert.deepEqual(calls.map((c) => c.id), ['util-rustup']);
+  } finally {
+    cap.restore();
+    rmTemp(dirs.root);
+  }
+});
+
+test('#681 cli: --no-input without --yes prints the whole plan and installs nothing', async () => {
+  const dirs = makeSandbox();
+  const cap = captureConsole();
+  const calls = [];
+  try {
+    await assert.rejects(
+      () => runInstallWithPrerequisiteCheck(TARGET, { flags: new Set(['--no-input']), jsonMode: false, noInput: true, signal: null }, cliDeps(dirs, calls)),
+      (err) => err.code === 'MISSING_PREREQUISITE' && err.hint === 'Install prerequisite first: hm install util-uv'
+    );
+    assert.match(cap.stderr.join('\n'), /Install plan \(3 steps\):[\s\S]*2\. \[prereq\] uv \(util-uv\)/);
+    assert.equal(calls.length, 0);
   } finally {
     cap.restore();
     rmTemp(dirs.root);
