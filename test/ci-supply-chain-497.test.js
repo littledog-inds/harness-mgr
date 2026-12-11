@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WORKFLOW_DIR = path.join(REPO_ROOT, '.github', 'workflows');
+const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
+const workflows = fs.readdirSync(WORKFLOW_DIR).filter((f) => /\.ya?ml$/.test(f));
+const workflow = (name) => read('.github', 'workflows', name);
+
+/** Return every `uses:` line that is not a local path or a full commit SHA with a version comment. */
+function unpinnedUses(yml) {
+  return yml
+    .split('\n')
+    .filter((line) => /^\s*(?:- )?uses:/.test(line))
+    .filter((line) => !/uses:\s+(?:\.\/\S+|[\w.-]+\/[\w./-]+@[0-9a-f]{40}\s+#\s*\S+)\s*$/.test(line));
+}
+
+/** Return the text of each `actions/checkout` or `actions/setup-node` step. */
+function stepsUsing(yml, action) {
+  return yml.split(/\n(?=\s*- (?:name|uses|id|if):)/).filter((step) => step.includes(`uses: ${action}@`));
+}
+
+/** Return the steps of `action` that do not set `input: false`. */
+function stepsMissingFalse(yml, action, input) {
+  return stepsUsing(yml, action).filter((step) => !new RegExp(`^\\s+${input}: false\\b`, 'm').test(step));
+}
+
+test('#497: the pin check rejects tags, short SHAs, and missing version comments', () => {
+  const sha = 'a'.repeat(40);
+  for (const bad of [
+    '        uses: actions/checkout@v7',
+    '      - uses: actions/checkout@main # main',
+    `        uses: actions/checkout@${sha.slice(0, 12)} # v7.0.1`,
+    `        uses: actions/checkout@${sha}`,
+  ]) {
+    assert.deepEqual(unpinnedUses(bad), [bad]);
+  }
+  assert.deepEqual(unpinnedUses(`        uses: actions/checkout@${sha} # v7.0.1\n    uses: ./.github/workflows/x.yml`), []);
+});
+
+test('#497: the input check flags a bare checkout even when a sibling step sets the input', () => {
+  for (const indent of ['  ', '      ']) {
+    const bare = `${indent}- uses: actions/checkout@x`;
+    const safe = `${indent}- name: Safe\n${indent}  uses: actions/checkout@x\n${indent}  with:\n${indent}    persist-credentials: false`;
+    assert.deepEqual(stepsMissingFalse(`steps:\n${bare}\n${safe}`, 'actions/checkout', 'persist-credentials'), [bare]);
+  }
+});
+
+test('#497: every action in every workflow is pinned to a full commit SHA', () => {
+  for (const name of workflows) assert.deepEqual(unpinnedUses(workflow(name)), [], name);
+});
+
+test('#497: no checkout persists credentials and release jobs restore no package cache', () => {
+  for (const name of workflows) {
+    assert.deepEqual(stepsMissingFalse(workflow(name), 'actions/checkout', 'persist-credentials'), [], name);
+  }
+  assert.ok(stepsUsing(workflow('release.yml'), 'actions/setup-node').length > 0);
+  assert.deepEqual(stepsMissingFalse(workflow('release.yml'), 'actions/setup-node', 'package-manager-cache'), []);
+});
+
+test('#497: scorecard.yml runs on main and weekly, and uploads SARIF without publishing', () => {
+  const yml = workflow('scorecard.yml');
+  assert.match(yml, /\n {2}push:\n {4}branches: \[main\]\n/);
+  assert.match(yml, /\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \d'\n/);
+  assert.doesNotMatch(yml, /pull_request/);
+  assert.match(yml, /\npermissions:\n {2}contents: read\n/);
+  assert.match(yml, /security-events: write/);
+  assert.match(yml, /uses: ossf\/scorecard-action@[0-9a-f]{40} /);
+  assert.match(yml, /results_format: sarif/);
+  assert.match(yml, /publish_results: false/);
+  assert.doesNotMatch(yml, /id-token: write/);
+  assert.match(yml, /uses: github\/codeql-action\/upload-sarif@[0-9a-f]{40} /);
+});
+
+for (const name of ['zizmor.yml', 'actionlint.yml']) {
+  test(`#497: ${name} runs on pull requests that touch workflows, without privileged triggers`, () => {
+    const yml = workflow(name);
+    assert.match(yml, /\n {2}pull_request:\n {4}paths:\n(?: {6}- .*\n)*? {6}- '\.github\/workflows\/\*\*'\n/);
+    assert.doesNotMatch(yml, /pull_request_target|continue-on-error/);
+    assert.match(yml, /\npermissions:\n {2}contents: read\n/);
+  });
+}
+
+test('#497: zizmor uploads SARIF and also fails the check on findings', () => {
+  const yml = workflow('zizmor.yml');
+  assert.match(yml, /security-events: write/);
+  const steps = stepsUsing(yml, 'zizmorcore/zizmor-action');
+  // SARIF mode exits 0 on findings, so a second plain-output step is the gate.
+  assert.equal(steps.length, 2);
+  assert.match(steps[0], /advanced-security: true/);
+  assert.match(steps[1], /advanced-security: false/);
+  assert.match(steps[1], /if: \$\{\{ !cancelled\(\) \}\}/);
+  for (const step of steps) assert.match(step, /version: \d+\.\d+\.\d+\n/);
+});
+
+test('#497: actionlint verifies the checksum before it runs the downloaded binary', () => {
+  const yml = workflow('actionlint.yml');
+  assert.match(yml, /ACTIONLINT_VERSION: \d+\.\d+\.\d+\n/);
+  assert.match(yml, /ACTIONLINT_SHA256: [0-9a-f]{64}\n/);
+  assert.match(yml, /set -euo pipefail/);
+  const check = yml.indexOf('sha256sum -c -');
+  assert.ok(check > 0 && check < yml.indexOf('tar -xzf'), 'checksum must be checked before extraction');
+});
+
+test('#497: actionlint ignores stay scoped to the two scopes it does not know', () => {
+  const config = read('.github', 'actionlint.yaml');
+  assert.match(config, /ci\.yml:\n {4}ignore:\n {6}- 'unknown permission scope "code-quality"'/);
+  assert.match(config, /security-alerts-monitor\.yml:\n {4}ignore:\n {6}- 'unknown permission scope "vulnerability-alerts"'/);
+  assert.doesNotMatch(config, /\.\*|\*\*/);
+});
+
+test('#497: every inline zizmor suppression states a reason', () => {
+  for (const name of workflows) {
+    for (const line of workflow(name).split('\n').filter((l) => l.includes('zizmor: ignore'))) {
+      assert.match(line, /# zizmor: ignore\[[a-z-]+\] \S.{10,}/, `${name}: ${line}`);
+    }
+  }
+});
+
+test('#497: docs/ci.md documents the three new workflows', () => {
+  const doc = read('docs', 'ci.md');
+  for (const name of ['scorecard.yml', 'zizmor.yml', 'actionlint.yml']) {
+    assert.ok(doc.includes(`[\`${name}\`](../.github/workflows/${name})`), name);
+  }
+});

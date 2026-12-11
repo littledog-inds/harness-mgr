@@ -1,7 +1,7 @@
 name: PR Milestone Sync
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] needs a write token; never checks out PR code
     types: [opened, edited, reopened]
 
 permissions:

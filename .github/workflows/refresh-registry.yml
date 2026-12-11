@@ -25,13 +25,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
 
@@ -68,9 +68,8 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           CODEX_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
+        run: | # zizmor: ignore[adhoc-packages] optional CLI pinned to an exact version
           set -euo pipefail
-          CANDIDATES_MD="${RUNNER_TEMP}/discover-candidates.md"
 
           if [ -z "$(git status --porcelain -- catalog/registry.json catalog/history.json)" ]; then
             echo "[codex-review] No catalog changes detected; skipping review."
@@ -83,7 +82,7 @@ jobs:
           trap 'git reset --quiet HEAD -- catalog/registry.json catalog/history.json 2>/dev/null || true; rm -rf "$CODEX_HOME"' EXIT
 
           # Install Codex CLI outside the workspace so scripts/adversarial-review.mjs resolves a trusted binary outside CWD.
-          npm install --no-audit --no-fund -g @openai/codex
+          npm install --no-audit --no-fund -g @openai/codex@0.177.1
           printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null
 
           # Stage changed catalog files so `--pre-commit` enforces VERDICT: PASS / VERDICT: BLOCK
@@ -199,12 +198,14 @@ jobs:
           COMMIT_SHA="$(git rev-parse HEAD)"
           git push --force origin "HEAD:refs/heads/$BRANCH"
 
+          # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           if [ "${AUTO_MERGE_ALLOWED}" = "true" ]; then
             MERGE_NOTE='- Server-side auto-merge (squash) enabled; GitHub merges automatically once all 10 strict required CI, CodeQL, and Dependency Review checks on `main` pass'
           else
             MERGE_NOTE='- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge'
           fi
 
+          # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           PR_BODY="$(printf '%s\n' \
             'Automated weekly Discover Radar refresh for `catalog/registry.json` and `catalog/history.json`.' \
             '' \

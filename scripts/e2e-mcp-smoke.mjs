@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 // Live stdio MCP E2E gate (#477): drives the real `hm mcp-server` over JSON-RPC 2.0 in a throwaway
 // sandbox HOME, first with `--allow-write`, then read-only. Exit 0 on pass, 1 on the first failure.
+// Coverage guard (#554): every tool, inputSchema property, enum value, boolean branch, and integer
+// bound reported by the live `tools/list` needs a successful call below, or a reason in
+// `COVERAGE_SKIPS`.
+// Everything that writes stays in the sandbox. `hm_ps`, `includeDesktop`, and `hm_wsl_status` read
+// host state, so the transcript is also checked for the real home directory and hostname.
 // Zero runtime dependencies; Node >=20 ESM; shell: false.
 
 import assert from 'node:assert/strict';
@@ -10,6 +15,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+
+import { evaluateMcpCoverage, invalidProbes } from './lib/mcp-e2e-coverage.mjs';
 
 const HM_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'hm.js');
 const REQUEST_TIMEOUT_MS = 90_000;
@@ -34,6 +41,25 @@ const READ_TOOLS = [
   'hm_wsl_status',
 ];
 const WRITE_TOOLS = ['hm_backup_create', 'hm_doctor_fix'];
+// `tool`, `tool.prop`, or `tool.prop=value` -> why it cannot run live. Nothing needs one today.
+const COVERAGE_SKIPS = {};
+// Listed by hand, not read from the schema, so a new value fails the coverage guard.
+const ECOSYSTEM_SECTIONS = ['all', 'mcp', 'skills', 'lsp', 'configs', 'rules', 'hooks'];
+const DISCOVER_KINDS = ['all', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp'];
+const DISCOVER_CATEGORIES = ['all', 'workflow', 'writing', 'frontend', 'backend', 'cloud', 'security', 'testing', 'ai'];
+const FIX_KINDS = [
+  'auth-perms',
+  'hook-crlf',
+  'path-hygiene',
+  'stale-lock',
+  'artifact',
+  'path',
+  'not-in-path',
+  'lsp-off-path',
+  'cache-bloat',
+];
+// Rejected by the shared `cwd` check before any file system or network access.
+const REMOTE_PATHS = ['\\\\fileserver\\share', '\\\\wsl.localhost\\Ubuntu\\home', '\\\\wsl$\\Ubuntu', '//fileserver/share'];
 
 function writeFile(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -46,6 +72,8 @@ function createSandbox() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-e2e-mcp-')));
   const home = path.join(root, 'Users', USER_MARKER);
   const work = path.join(home, 'work');
+  // A second workspace with its own fixtures, so a `cwd` that is ignored changes the result.
+  const project = path.join(home, 'project');
   const dirs = {
     APPDATA: path.join(home, 'AppData', 'Roaming'),
     LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
@@ -55,16 +83,27 @@ function createSandbox() {
   };
   for (const dir of [work, ...Object.values(dirs)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
+  writeFile(path.join(project, '.claude', 'skills', 'e2e-project', 'SKILL.md'), '---\nname: e2e-project\ndescription: E2E fixture\n---\n');
+  writeFile(
+    path.join(project, '.claude', 'settings.json'),
+    JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'true' }] }] } })
+  );
   const settings = path.join(home, '.claude', 'settings.json');
   const hookScript = path.join(home, '.claude', 'hooks', 'e2e.sh');
   writeFile(hookScript, '#!/bin/sh\r\nexit 0\r\n');
+  for (const skill of ['e2e-alpha', 'e2e-beta']) {
+    writeFile(path.join(home, '.claude', 'skills', skill, 'SKILL.md'), `---\nname: ${skill}\ndescription: E2E fixture\n---\n`);
+  }
   writeFile(
     settings,
     `${JSON.stringify(
       {
         theme: 'dark',
         env: { ANTHROPIC_API_KEY: SECRET },
-        hooks: { Stop: [{ hooks: [{ type: 'command', command: 'bash ~/.claude/hooks/e2e.sh', timeout: 5 }] }] },
+        hooks: {
+          Stop: [{ hooks: [{ type: 'command', command: 'bash ~/.claude/hooks/e2e.sh', timeout: 5 }] }],
+          SessionStart: [{ hooks: [{ type: 'command', command: 'true', timeout: 5 }] }],
+        },
       },
       null,
       2
@@ -100,11 +139,44 @@ function createSandbox() {
     HM_CONFIG_DIR: path.join(home, '.hm-config'),
     HM_BACKUP_DIR: path.join(home, '.hm-backups'),
     NO_COLOR: '1',
+    // No host binary scan, no outbound HTTP, and no fix that reaches outside the sandbox.
+    HM_DISABLE_HOST_DISCOVERY: '1',
+    HM_OFFLINE: '1',
+    HM_SANDBOX_ROOT: root,
   };
-  return { root, work, env, settings, hookScript };
+  return { root, work, project, env, settings, hookScript };
 }
 
-function startServer(sandbox, extraArgs) {
+/**
+ * The transcript must not name the real home directory or hostname. Messages never print either
+ * value. The Node install and this checkout are expected paths (the planted
+ * `node` MCP server resolves to the former) and often sit under the real home.
+ */
+function assertNoHostIdentity(output) {
+  const escaped = (value) => JSON.stringify(value).slice(1, -1).toLowerCase();
+  const literal = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let text = output.toLowerCase();
+  const expected = [process.execPath, fs.realpathSync(process.execPath)].map((p) => path.dirname(p));
+  for (const dir of [...expected, path.resolve(HM_BIN, '..', '..')]) {
+    // Whole path segments only: a sibling such as `<checkout>-private` stays visible.
+    text = text.replace(new RegExp(`${literal(escaped(dir))}(?![\\w.-])`, 'g'), '<expected>');
+  }
+  const home = os.homedir();
+  if (path.parse(home).root !== home) {
+    const prefix = escaped(home + path.sep);
+    const masked = text.replaceAll(prefix, '<home>/');
+    const at = masked.indexOf('<home>/');
+    assert.equal(at, -1, `real home directory leaked: ${masked.slice(at, at + 80)}`);
+  }
+  // Short or generic hostnames also occur as ordinary catalog text.
+  const hostname = os.hostname().toLowerCase();
+  if (hostname.length >= 8 && !hostname.startsWith('localhost')) {
+    const pattern = new RegExp(`(?<![a-z0-9-])${literal(hostname)}(?![a-z0-9-])`);
+    assert.equal(pattern.test(text), false, 'real hostname leaked');
+  }
+}
+
+function startServer(sandbox, calls, extraArgs) {
   const child = spawn(process.execPath, [HM_BIN, 'mcp-server', ...extraArgs], {
     cwd: sandbox.work,
     env: sandbox.env,
@@ -170,6 +242,7 @@ function startServer(sandbox, extraArgs) {
       assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent, `${name}: text matches structuredContent`);
       const bytes = (lastTextBytes = Buffer.byteLength(result.content[0].text));
       console.log(`  ok ${name} ${JSON.stringify(args).slice(0, 60)} (${Date.now() - started} ms, ${bytes} B)`);
+      calls.push({ name, args });
       return result.structuredContent;
     },
     /** Size of the text block returned by the latest `call`. */
@@ -184,8 +257,22 @@ function startServer(sandbox, extraArgs) {
       assert.ok(msg.result.capabilities.tools);
       send({ method: 'notifications/initialized' });
     },
-    async toolNames() {
-      return (await request('tools/list', {})).result.tools.map((t) => t.name).sort();
+    /** Live tool definitions, sorted by name. */
+    async tools() {
+      return (await request('tools/list', {})).result.tools.sort((a, b) => a.name.localeCompare(b.name));
+    },
+    /** Call a tool that must fail with a JSON-RPC error code. */
+    async rejects(name, args, code, label = JSON.stringify(args)) {
+      const msg = await request('tools/call', { name, arguments: args });
+      assert.equal(msg.error?.code, code, `${name} ${label}: ${JSON.stringify(msg).slice(0, 300)}`);
+    },
+    /** Call a tool whose handler must refuse the arguments with `isError: true`. */
+    async fails(name, args, pattern) {
+      const msg = await request('tools/call', { name, arguments: args });
+      const label = `${name} ${JSON.stringify(args).slice(0, 120)}`;
+      assert.equal(msg.result?.isError, true, `${label}: ${JSON.stringify(msg).slice(0, 300)}`);
+      assert.equal(msg.result.structuredContent, undefined, `${label}: no structuredContent on error`);
+      assert.match(msg.result.content[0].text, pattern, label);
     },
     /** Close stdin, then require a clean exit, an empty stderr, and a leak-free transcript. */
     async close() {
@@ -200,6 +287,7 @@ function startServer(sandbox, extraArgs) {
       assert.equal(output.includes(SECRET), false, 'planted secret leaked');
       const at = output.toLowerCase().indexOf(USER_MARKER);
       assert.equal(at, -1, `user name / home path leaked: …${output.slice(Math.max(0, at - 200), at + 60)}…`);
+      assertNoHostIdentity(output);
     },
     /** Kill and wait, so the sandbox is not removed under a live process. */
     async kill() {
@@ -209,13 +297,55 @@ function startServer(sandbox, extraArgs) {
   };
 }
 
+/**
+ * Valid arguments that an invalid probe breaks in one way. Probes that drop or break `dryRun` would
+ * apply fixes if validation regressed; `HM_SANDBOX_ROOT` and the sandbox HOME contain that case.
+ */
+function probeBase(name, snapshotId) {
+  if (name === 'hm_backup_diff') return { id: snapshotId };
+  if (name === 'hm_doctor_fix') return { dryRun: true, kind: 'hook-crlf' };
+  return {};
+}
+
+async function assertInvalidArguments(server, tools, snapshotId) {
+  let count = 0;
+  for (const tool of tools) {
+    for (const { label, args } of invalidProbes(tool, probeBase(tool.name, snapshotId))) {
+      await server.rejects(tool.name, args, -32602, label);
+      count++;
+    }
+  }
+  console.log(`  ok ${count} invalid argument sets rejected with -32602 (${tools.length} tools)`);
+}
+
+/** Every `cwd` option refuses remote, blank, missing, traversal-to-missing, and non-directory paths. */
+async function assertUnsafeCwd(server, tools, sandbox) {
+  const withCwd = tools.filter((t) => t.inputSchema.properties?.cwd);
+  assert.ok(withCwd.length > 0);
+  for (const { name } of withCwd) {
+    const base = probeBase(name);
+    for (const cwd of REMOTE_PATHS) await server.fails(name, { ...base, cwd }, /remote, UNC, or WSL/);
+    await server.fails(name, { ...base, cwd: '   ' }, /must be a non-empty local directory path/);
+    for (const cwd of ['missing-dir', '../../../hm-e2e-no-such-dir', sandbox.settings]) {
+      await server.fails(name, { ...base, cwd }, /must point to an existing local directory/);
+    }
+  }
+  console.log(`  ok unsafe cwd refused (${withCwd.length} tools)`);
+}
+
 async function runWriteSession(server, sandbox) {
   console.log('# mcp-server --allow-write');
   await server.initialize();
-  assert.deepEqual(await server.toolNames(), [...READ_TOOLS, ...WRITE_TOOLS].sort());
+  const tools = await server.tools();
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    [...READ_TOOLS, ...WRITE_TOOLS].sort()
+  );
 
+  await server.call('hm_backup_create');
   const backup = await server.call('hm_backup_create', { note: 'e2e' });
   assert.ok(backup.id && backup.entryCount > 0, JSON.stringify(backup));
+  assert.equal(backup.note, 'e2e');
 
   const edited = fs.readFileSync(sandbox.settings, 'utf8').replace('"dark"', '"e2e-edited-theme"');
   fs.writeFileSync(sandbox.settings, edited);
@@ -225,62 +355,186 @@ async function runWriteSession(server, sandbox) {
     'diff contains the edit'
   );
 
-  // `hook-crlf` only: its target is inside the sandbox on every OS (other kinds can reach host state).
-  const kind = 'hook-crlf';
-  const plan = await server.call('hm_doctor_fix', { dryRun: true, kind });
-  assert.equal(plan.mode, 'dry-run');
-  assert.equal(plan.summary.planned, 1, JSON.stringify(plan));
-  assert.ok(fs.readFileSync(sandbox.hookScript, 'utf8').includes('\r'), 'dry run changes nothing');
-  const applied = await server.call('hm_doctor_fix', { kind });
-  assert.equal(applied.summary.applied, 1, JSON.stringify(applied));
-  assert.ok(applied.backupId, 'a pre-mutation backup was taken');
-  assert.equal(fs.readFileSync(sandbox.hookScript, 'utf8').includes('\r'), false, 'the hook script now has LF endings');
-  return backup.id;
+  // Every `kind` as a dry run: planning never writes.
+  for (const kind of FIX_KINDS) {
+    const plan = await server.call('hm_doctor_fix', { dryRun: true, kind });
+    assert.equal(plan.mode, 'dry-run');
+    assert.equal(plan.backupId, null);
+    if (kind === 'hook-crlf') assert.equal(plan.summary.planned, 1, JSON.stringify(plan));
+  }
+  const scoped = await server.call('hm_doctor_fix', { dryRun: true, cwd: sandbox.project });
+  assert.equal(scoped.mode, 'dry-run');
+  assert.match(scoped.cwd, /project$/);
+
+  const hasCrlf = () => fs.readFileSync(sandbox.hookScript, 'utf8').includes('\r');
+  assert.ok(hasCrlf(), 'dry runs change nothing');
+  // Apply `hook-crlf` only: its target is inside the sandbox on every OS (other kinds can reach host state).
+  for (const args of [{ kind: 'hook-crlf' }, { kind: 'hook-crlf', dryRun: false }]) {
+    fs.writeFileSync(sandbox.hookScript, '#!/bin/sh\r\nexit 0\r\n');
+    const applied = await server.call('hm_doctor_fix', args);
+    assert.equal(applied.mode, 'apply');
+    assert.equal(applied.summary.applied, 1, JSON.stringify(applied));
+    assert.ok(applied.backupId, 'a pre-mutation backup was taken');
+    assert.equal(hasCrlf(), false, 'the hook script now has LF endings');
+  }
+
+  const writeTools = tools.filter((t) => WRITE_TOOLS.includes(t.name));
+  const before = (await server.call('hm_backups_list')).totalSnapshots;
+  assert.ok(before >= 2);
+  await assertInvalidArguments(server, writeTools, backup.id);
+  await assertUnsafeCwd(server, writeTools, sandbox);
+  assert.equal((await server.call('hm_backups_list')).totalSnapshots, before, 'rejected writes take no backup');
+  return { tools, snapshotId: backup.id };
 }
 
-async function runReadOnlySession(server, snapshotId) {
-  console.log('# mcp-server (read-only)');
-  await server.initialize();
-  assert.deepEqual(await server.toolNames(), READ_TOOLS);
-
-  // Harmless arguments: if the refusal ever regresses, the probe must not change host state.
-  const probes = { hm_backup_create: {}, hm_doctor_fix: { dryRun: true, kind: 'hook-crlf' } };
-  for (const name of WRITE_TOOLS) {
-    const msg = await server.request('tools/call', { name, arguments: probes[name] });
-    assert.equal(msg.error?.code, -32010, `${name} is refused`);
-  }
-  for (const args of [{ bogus: true }, { limit: 999 }]) {
-    const msg = await server.request('tools/call', { name: 'hm_discover', arguments: args });
-    assert.equal(msg.error?.code, -32602, `hm_discover ${JSON.stringify(args)}`);
-  }
-  for (const cwd of ['\\\\fileserver\\share', '\\\\wsl.localhost\\Ubuntu\\home']) {
-    const msg = await server.request('tools/call', { name: 'hm_doctor', arguments: { cwd } });
-    assert.equal(msg.result?.isError, true, `cwd ${cwd}`);
-    assert.match(msg.result.content[0].text, /remote, UNC, or WSL/);
-  }
-  console.log('  ok adversarial rejections');
-
-  const args = { hm_backup_diff: { id: snapshotId }, hm_discover: { limit: 10 } };
-  for (const name of READ_TOOLS) {
-    const payload = await server.call(name, args[name]);
-    if (name === 'hm_discover') assert.ok(payload.returnedCount > 0);
-    if (name === 'hm_mcp_list') assert.ok(payload.totalCount >= 2, 'the planted MCP servers are listed');
-  }
+async function runDiscoverMatrix(server) {
   // The size budget applies to the default request (20 items per category).
   await server.call('hm_discover');
   const bytes = server.lastTextBytes();
   assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
+
+  for (const kind of DISCOVER_KINDS) await server.call('hm_discover', { kind, limit: 3 });
+  for (const category of DISCOVER_CATEGORIES) {
+    const res = await server.call('hm_discover', { category, limit: 3 });
+    assert.equal(res.category, category);
+    assert.equal(res.filter, category === 'all' ? 'all' : 'skill');
+  }
+  await server.call('hm_discover', { kind: 'skills', category: 'testing' });
+  const everything = await server.call('hm_discover', { onlyNew: false, limit: 0 });
+  const fresh = await server.call('hm_discover', { onlyNew: true, limit: 0 });
+  assert.ok(fresh.totalCount < everything.totalCount, 'onlyNew filters');
+  // `isNew` expires with the catalog dates, so the result may be empty; what it returns must qualify.
+  assert.ok(
+    fresh.items.every((i) => (i.isNew || i.isTrending) && !i.archived),
+    'onlyNew returns only new or trending items'
+  );
+  const names = (res) => res.items.map((i) => i.name);
+  const plain = await server.call('hm_discover', { trending: false, limit: 0 });
+  const ranked = await server.call('hm_discover', { trending: true, limit: 0 });
+  assert.equal(ranked.totalCount, plain.totalCount);
+  assert.notDeepEqual(names(ranked), names(plain), 'trending reorders');
+  const one = await server.call('hm_discover', { kind: 'cli', limit: 1 });
+  assert.ok(one.returnedCount > 0 && one.returnedCount < one.totalCount, JSON.stringify(one).slice(0, 200));
+  const unlimited = await server.call('hm_discover', { kind: 'cli', limit: 0 });
+  assert.equal(unlimited.returnedCount, unlimited.totalCount, 'limit 0 is unlimited');
+  await server.call('hm_discover', { kind: 'cli', limit: 500 });
+  await server.fails('hm_discover', { kind: 'mcp', category: 'testing' }, /only applies when kind/);
+}
+
+async function runListMatrix(server, sandbox) {
+  for (const [name, key] of [
+    ['hm_skills', 'skills'],
+    ['hm_mcp_list', 'mcpServers'],
+    ['hm_lsp_list', 'lsps'],
+    ['hm_hooks', 'hooks'],
+  ]) {
+    const all = await server.call(name);
+    assert.ok(Array.isArray(all[key]), `${name}.${key}`);
+    const capped = await server.call(name, { limit: 1 });
+    assert.equal(capped.returnedCount, Math.min(1, all.totalCount), name);
+    assert.equal((await server.call(name, { limit: 500 })).returnedCount, all.totalCount, name);
+    const scoped = await server.call(name, { cwd: sandbox.project });
+    // The inventory reads MCP and LSP entries from user-level sources only; skills and hooks also come from `cwd`.
+    if (name === 'hm_skills' || name === 'hm_hooks') assert.ok(scoped.totalCount > all.totalCount, `${name}: cwd adds the project fixture`);
+  }
+  assert.equal((await server.call('hm_hooks', { limit: 1 })).truncated, true);
+  const found = await server.call('hm_skills', { query: 'E2E-ALPHA' });
+  assert.equal(found.totalCount, 1, 'query filters case-insensitively');
+  assert.equal((await server.call('hm_skills', { query: 'no-such-skill' })).totalCount, 0);
+  assert.ok((await server.call('hm_mcp_list')).totalCount >= 2, 'the planted MCP servers are listed');
+  assert.ok((await server.call('hm_mcp_list', { grouped: true })).mcpGroups.length >= 2);
+  assert.ok((await server.call('hm_mcp_list', { grouped: false })).mcpServers.length >= 2);
+}
+
+async function runBackupReadMatrix(server, snapshotId, sandbox) {
+  const all = await server.call('hm_backups_list');
+  assert.ok(all.totalSnapshots >= 2);
+  assert.equal((await server.call('hm_backups_list', { limit: 1 })).returnedSnapshots, 1);
+  assert.equal((await server.call('hm_backups_list', { limit: 500 })).returnedSnapshots, all.totalSnapshots);
+
+  const id = snapshotId;
+  const diff = await server.call('hm_backup_diff', { id });
+  assert.ok(diff.changedFiles > 0);
+  const one = await server.call('hm_backup_diff', { id, path: sandbox.settings });
+  assert.equal(one.totalFiles, 1, JSON.stringify(one).slice(0, 300));
+  const short = await server.call('hm_backup_diff', { id, maxLines: 1 });
+  assert.equal(short.truncated, true);
+  assert.ok(short.files.reduce((n, f) => n + f.lines.length, 0) <= 1);
+  await server.call('hm_backup_diff', { id, maxLines: 2000 });
+
+  for (const bad of ['../../../etc/passwd', '..\\..\\secrets', '/etc/passwd', ...REMOTE_PATHS]) {
+    await server.fails('hm_backup_diff', { id: bad }, /must be a snapshot id/);
+    await server.fails('hm_backup_diff', { id, path: bad }, /not found in snapshot/);
+  }
+  await server.fails('hm_backup_diff', { id, path: '   ' }, /must not be blank/);
+  await server.fails('hm_backup_diff', { id: '20000101T000000Z-000000' }, /Snapshot .* not found/);
+  console.log('  ok unsafe snapshot ids and paths refused');
+}
+
+async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
+  console.log('# mcp-server (read-only)');
+  await server.initialize();
+  const tools = await server.tools();
+  assert.deepEqual(
+    tools.map((t) => t.name),
+    READ_TOOLS
+  );
+
+  // Harmless arguments: if the refusal ever regresses, a probe must not change host state.
+  for (const tool of writeTools) {
+    const base = probeBase(tool.name, snapshotId);
+    // Refused before validation, so malformed arguments get the same code.
+    for (const args of [base, { ...base, notAnOption: true }]) await server.rejects(tool.name, args, -32010);
+  }
+  await server.rejects('hm_no_such_tool', {}, -32602);
+  console.log('  ok write tools refused with -32010');
+  await assertInvalidArguments(server, tools, snapshotId);
+  await assertUnsafeCwd(server, tools, sandbox);
+
+  for (const includeDesktop of [true, false]) {
+    const status = await server.call('hm_status', { includeDesktop });
+    if (!includeDesktop) assert.deepEqual(status.desktopApps, []);
+    assert.notEqual((await server.call('hm_doctor', { includeDesktop })).mode, 'project');
+  }
+  for (const flag of [true, false]) {
+    const status = await server.call('hm_status', { includeUtilities: flag, includeEcosystemSummary: flag });
+    assert.equal(status.ecosystemSummary !== null, flag);
+    if (!flag) assert.deepEqual(status.utilities, []);
+    const doctor = await server.call('hm_doctor', { project: flag, cwd: sandbox.project });
+    assert.equal(doctor.mode === 'project', flag);
+    if (flag) assert.match(doctor.cwd, /project$/);
+  }
+
+  for (const section of ECOSYSTEM_SECTIONS) {
+    assert.equal((await server.call('hm_ecosystem', { section })).section, section);
+  }
+  const here = await server.call('hm_ecosystem');
+  const there = await server.call('hm_ecosystem', { cwd: sandbox.project });
+  assert.ok(there.summary.skills > here.summary.skills, 'cwd adds the project skill');
+
+  await runDiscoverMatrix(server);
+  await runListMatrix(server, sandbox);
+  await runBackupReadMatrix(server, snapshotId, sandbox);
+  await server.call('hm_ps');
+  const wsl = await server.call('hm_wsl_status');
+  assert.ok(Array.isArray(wsl.distros));
+  if (process.platform !== 'win32') assert.equal(wsl.available, false);
 }
 
 const sandbox = createSandbox();
+const calls = [];
 let server;
 try {
-  server = startServer(sandbox, ['--allow-write']);
-  const snapshotId = await runWriteSession(server, sandbox);
+  server = startServer(sandbox, calls, ['--allow-write']);
+  const { tools, snapshotId } = await runWriteSession(server, sandbox);
   await server.close();
-  server = startServer(sandbox, []);
-  await runReadOnlySession(server, snapshotId);
+  server = startServer(sandbox, calls, []);
+  const writeTools = tools.filter((t) => WRITE_TOOLS.includes(t.name));
+  await runReadOnlySession(server, writeTools, snapshotId, sandbox);
   await server.close();
+  const gaps = evaluateMcpCoverage(tools, calls, COVERAGE_SKIPS);
+  assert.deepEqual(gaps, [], `MCP schema coverage gaps:\n  ${gaps.join('\n  ')}`);
+  console.log(`  ok schema coverage: ${tools.length} tools, ${calls.length} successful calls`);
   console.log('MCP E2E passed');
 } catch (err) {
   await server?.kill();

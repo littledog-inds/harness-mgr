@@ -40,12 +40,15 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
-| [`dependabot-auto-merge.yml`](../.github/workflows/dependabot-auto-merge.yml) | `pull_request_target` from Dependabot | Enables squash auto-merge for GitHub Actions updates | None |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone from a linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issue onto PRs without a milestone; never overwrites a manual milestone or checks out PR code | None |
 | [`security-alerts-monitor.yml`](../.github/workflows/security-alerts-monitor.yml) | Mondays 06:37 UTC, manual (`main` only) | Keeps one tracking issue while security alerts are open (see [Security alerts monitor](#security-alerts-monitor)) | None. Run it on GitHub with `gh workflow run security-alerts-monitor.yml --ref main`; a local run would create issues under your own account, which later runs ignore |
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened by the owner, or an owner's `/triage` comment | Shared AI triage workflow using GitHub Models | None |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
+| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
+| [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
+| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
@@ -60,7 +63,7 @@ npm run test:coverage
 npm run test:e2e:mcp
 ```
 
-Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`.
+Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
@@ -73,6 +76,49 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 - Publishing is best-effort: neither job is part of `CI Gate`, so it never blocks a merge. The `test` matrix enforces tests and coverage thresholds. A threshold failure still publishes the report.
 - A PR head that predates `--cobertura` publishes nothing.
 - `coverage/` is git-ignored.
+- Prerequisite: [GitHub Code Quality must be enabled](https://docs.github.com/en/code-security/how-tos/maintain-quality-code/enable-code-quality) in **Settings > Code quality** (under **Security**). It is a [paid product](https://docs.github.com/en/billing/concepts/product-billing/github-code-quality), billed per active committer, plus Actions minutes and AI credits. Until it is enabled, the upload gets HTTP 403 `Code quality is not enabled for this repository`.
+- A green `coverage-upload` job does not prove that the upload worked, because of `fail-on-error: false`. Check the job's annotations. `gh api repos/littledog-inds/harness-mgr/code-quality/setup --jq .state` prints `not-configured` while the feature is off.
+
+## Workflow security and lint
+- Pin every action to a full commit SHA with the version in a comment, for example `uses: actions/checkout@<40-hex SHA> # v7.0.1`. `test/ci-supply-chain-497.test.js` enforces this. Renovate updates both parts (see [Dependency updates](#dependency-updates)).
+- Every `actions/checkout` step sets `persist-credentials: false`.
+- Fix a zizmor finding when you can. To accept one, add `# zizmor: ignore[rule] reason` on the line zizmor reports. For a finding inside a `run: |` script, put the comment on the `run: |` line.
+- actionlint ignores live in `.github/actionlint.yaml`. They cover only permission scopes that actionlint does not know yet.
+- Scorecard results stay in the repository's **Security** tab (`publish_results: false`), so there is no public score or badge.
+- zizmor and actionlint run only when their paths change, so do not make them required checks: a pull request that skips them would wait forever.
+
+## Dependency updates
+[Mend Renovate](https://github.com/apps/renovate), installed on the `littledog-inds` organization, opens all version update pull requests. [`renovate.json`](../renovate.json) extends the shared preset in [`littledog-inds/.github`](https://github.com/littledog-inds/.github/blob/main/default.json), which sets the Monday schedule, pull request limits, grouping, SHA pinning, and the container image tags in `distro-pkg-matrix.yml`.
+
+This repository adds these rules:
+
+| Update | Handling |
+| --- | --- |
+| Minor or patch release of `actions/checkout`, `actions/setup-node`, or `actions/dependency-review-action` | Proposed 7 days after release; auto-merges |
+| Any other action release, including every major | Proposed 7 days after release; review and merge by hand |
+| New commit without a new version, including `littledog-inds/.github` reusable workflows | Separate pull request; review by hand |
+| zizmor version | No 7-day wait, because `ghcr.io` gives no release dates; review and merge by hand |
+| Node.js major | Opened only after you tick it in the Dependency Dashboard issue |
+| Container image tag | Review and merge by hand |
+
+Only the actions that the required checks run can auto-merge. The others run on releases, schedules, issue events, or non-required checks, so a green pull request does not test them.
+
+Auto-merge uses GitHub's own auto-merge, so each pull request passes the required checks and goes through the merge queue under the `Protect main` ruleset. Renovate rebases a pull request only when it conflicts.
+
+Dependabot no longer opens version updates. Dependabot security alerts and security update pull requests stay on in the repository settings, and `vulnerabilityAlerts` is off in `renovate.json` so that each fix gets one pull request. Merge those by hand. GitHub does not create alerts for SHA-pinned actions, so an action security fix normally arrives as a weekly Renovate update. Dependency Review still runs on every pull request.
+
+Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `debian:bookworm-slim` and `archlinux:latest` images, and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
+
+After you change `renovate.json`, check it with `npx --yes --package renovate renovate-config-validator --strict`. This needs a Node.js version that the current Renovate release supports.
+
+## Link check
+
+`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
+
+- A broken link fails the run. The run's job summary lists each one.
+- Fix or remove the link. For a false positive, add a regex to `exclude` in [`.lychee.toml`](../.lychee.toml) with a comment that gives the reason.
+- `.lychee.toml` also sets timeouts and retries, and accepts `429` so that rate limiting does not fail the run.
+- Run it before a release: `gh workflow run link-check.yml --ref main`.
 
 ## Security alerts monitor
 `scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.

@@ -7,6 +7,7 @@ changelog:
       - wontfix
     authors:
       - dependabot[bot]
+      - renovate[bot]
   categories:
     - title: Features & Enhancements
       labels:

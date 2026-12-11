@@ -217,6 +217,15 @@ test('#493: coverage-upload uses the SHA-pinned action with code-quality: write 
   assert.doesNotMatch(block, /run:/, 'no repository code runs with code-quality: write');
 });
 
+test('#520: a swallowed upload error and the Code Quality prerequisite are documented', () => {
+  assert.match(jobBlock('coverage-upload'), /\n {10}fail-on-error: false\n/);
+  const section = read('docs', 'ci.md').split('\n## Code coverage upload\n')[1].split('\n## ')[0];
+  assert.match(section, /Settings > Code quality/);
+  assert.match(section, /paid product/);
+  assert.match(section, /HTTP 403/);
+  assert.match(section, /green `coverage-upload` job does not prove/);
+});
+
 test('#493: coverage publishing is not part of the required CI gate', () => {
   assert.doesNotMatch(jobBlock('ci-gate'), /coverage-(upload|report)|COVERAGE_/);
 });
