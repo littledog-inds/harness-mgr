@@ -162,7 +162,7 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 2. **Windows launchers.** Builds `hm.exe` for x64 and arm64 and smoke-tests the x64 build.
 3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `npm run release:check -- --check-alerts` (with `security-events: read`), and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP and WinGet manifest check.
-5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `ookla-ariel-ride/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
+5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
 
 ### Release security-alerts gate
 

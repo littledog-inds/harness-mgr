@@ -777,7 +777,7 @@ test('TUI confirmSelfUpdate: opens in-place confirmation modal for release and n
     isGitCheckout: false,
     installMode: 'release',
     canSelfUpdate: true,
-    releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+    releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
   };
   actions.confirmSelfUpdate();
   assert.equal(openedUrls.length, 0);
@@ -797,7 +797,7 @@ test('TUI confirmSelfUpdate: opens in-place confirmation modal for release and n
     isGitCheckout: false,
     installMode: 'npm',
     canSelfUpdate: true,
-    releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+    releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
   };
   actions.confirmSelfUpdate();
   assert.equal(openedUrls.length, 0);
@@ -815,12 +815,12 @@ test('TUI confirmSelfUpdate: opens in-place confirmation modal for release and n
     isGitCheckout: false,
     installMode: 'manual',
     canSelfUpdate: false,
-    releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+    releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
   };
   actions.confirmSelfUpdate();
   assert.equal(state.confirm, null);
   assert.equal(openedUrls.length, 1);
-  assert.equal(openedUrls[0], 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0');
+  assert.equal(openedUrls[0], 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0');
 });
 
 test('runSelfUpdate: handles already-up-to-date short-circuit, force reinstall, missing script, command failures, and version mismatch', async (t) => {
@@ -1559,8 +1559,8 @@ test('round-3 #2: GitHub-tarball global npm install discovers updates from GitHu
     JSON.stringify({
       name: 'harness-mgr',
       version: '2.5.0',
-      _from: 'github:ookla-ariel-ride/harness-manager#v2.5.0',
-      _resolved: 'https://github.com/ookla-ariel-ride/harness-manager/archive/refs/tags/v2.5.0.tar.gz',
+      _from: 'github:littledog-inds/harness-mgr#v2.5.0',
+      _resolved: 'https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.5.0.tar.gz',
     })
   );
 
@@ -1674,7 +1674,7 @@ test('round-2 #8: TUI confirmSelfUpdate reconciles modal to succeeded when swap 
       isGitCheckout: false,
       installMode: 'release',
       canSelfUpdate: true,
-      releaseUrl: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v2.6.0',
+      releaseUrl: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v2.6.0',
     },
     confirm: null,
     modal: null,

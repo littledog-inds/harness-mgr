@@ -540,6 +540,20 @@ test('#207: self-update and repo constants align on littledog-inds/harness-mgr w
       { mode: detectInstallMode(npmOld).mode, npmSource: detectInstallMode(npmOld).npmSource },
       { mode: 'npm', npmSource: 'github-tarball' }
     );
+
+    // GitHub-tarball npm provenance: previous-owner https archive URLs (#597)
+    for (const repo of ['harness-manager', 'harness-mgr']) {
+      const dir = path.join(root, `global-https-${repo}`, 'node_modules', 'harness-mgr');
+      writeFileEnsure(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'harness-mgr',
+          version: '2.6.1',
+          _resolved: `https://github.com/ookla-ariel-ride/${repo}/archive/refs/tags/v2.6.1.tar.gz`,
+        })
+      );
+      assert.equal(detectInstallMode(dir).npmSource, 'github-tarball', repo);
+    }
   });
 });
 

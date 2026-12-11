@@ -760,7 +760,7 @@ test('http-mock self-update: handles 200 update + cache hit, URL sanitization, H
       res.end(
         JSON.stringify({
           tag_name: 'v99.1.0',
-          html_url: 'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v99.1.0',
+          html_url: 'https://github.com/littledog-inds/harness-mgr/releases/tag/v99.1.0',
           published_at: '2026-12-06T12:00:00Z',
         })
       );
@@ -806,7 +806,7 @@ test('http-mock self-update: handles 200 update + cache hit, URL sanitization, H
     assert.equal(fresh.publishedAt, '2026-12-06');
     assert.equal(
       fresh.releaseUrl,
-      'https://github.com/ookla-ariel-ride/harness-manager/releases/tag/v99.1.0'
+      'https://github.com/littledog-inds/harness-mgr/releases/tag/v99.1.0'
     );
 
     // Verify self-update cache was written strictly to the injected isolated temp cacheFile

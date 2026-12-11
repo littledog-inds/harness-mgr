@@ -411,7 +411,7 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
   assert.ok(jobBlock.includes('PKG_VERSION: ${{ needs.release.outputs.version }}'));
   assert.ok(jobBlock.includes('TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}'));
   assert.ok(jobBlock.includes('TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}'));
-  assert.ok(jobBlock.includes('TAP_REPO: ookla-ariel-ride/homebrew-tap'));
+  assert.ok(jobBlock.includes('TAP_REPO: littledog-inds/homebrew-tap'));
   assert.ok(jobBlock.includes('node scripts/generate-homebrew-formula.mjs'));
   assert.ok(jobBlock.includes('evaluateFormulaUpdate'));
   assert.ok(jobBlock.includes('gh auth setup-git --hostname github.com --force'));
@@ -446,7 +446,7 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
 
   // README.md Homebrew install, upgrade, and uninstall documentation
   const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
-  assert.ok(readme.includes('brew install ookla-ariel-ride/tap/harness-mgr'));
+  assert.ok(readme.includes('brew install littledog-inds/tap/harness-mgr'));
   assert.ok(readme.includes('brew upgrade harness-mgr'));
   assert.ok(readme.includes('brew uninstall harness-mgr'));
 });

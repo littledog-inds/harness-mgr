@@ -1086,7 +1086,7 @@ jobs:
           PKG_VERSION: ${{ needs.release.outputs.version }}
           TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}
           TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}
-          TAP_REPO: ookla-ariel-ride/homebrew-tap
+          TAP_REPO: littledog-inds/homebrew-tap
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then

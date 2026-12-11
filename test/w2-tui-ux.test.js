@@ -76,7 +76,7 @@ test('#76: redactSensitiveOutput strips ANSI, home paths, tokens, Bearer, and UR
     `Registry: https://alice:SuperSecretPass@registry.example.com/pkg.json?token=tok_secret_999&page=2`,
     `IPv6 URL: https://[::1]/?token=demo`,
     `JSON body: {"pass` + `word":"pw!","api_` + `key":"short99","safe":"visible"}`,
-    `Safe URL: https://github.com/ookla-ariel-ride/harness-manager/releases`,
+    `Safe URL: https://github.com/littledog-inds/harness-mgr/releases`,
   ].join('\n');
 
   const redactedWin = redactSensitiveOutput(raw, { homeDir: 'C:\\Users\\alice' });
@@ -111,7 +111,7 @@ test('#76: redactSensitiveOutput strips ANSI, home paths, tokens, Bearer, and UR
   const safeUrlLine = redacted.split('\n').find((l) => l.startsWith('Safe URL: '));
   assert.equal(
     safeUrlLine,
-    'Safe URL: https://github.com/ookla-ariel-ride/harness-manager/releases',
+    'Safe URL: https://github.com/littledog-inds/harness-mgr/releases',
     'Safe URL without credentials should remain unchanged'
   );
 });
