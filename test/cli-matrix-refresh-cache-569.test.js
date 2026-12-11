@@ -1,0 +1,92 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  buildExecutionMatrix,
+  createIsolatedSandbox,
+  extractCliMetadataFromSource,
+  runExecutionMatrix,
+  runMatrixCase,
+  DEFAULT_REPO_ROOT,
+} from '../scripts/cli-matrix.mjs';
+import { disableV8CoverageForChildren } from '../scripts/lib/v8-coverage-env.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
+
+const meta = extractCliMetadataFromSource(DEFAULT_REPO_ROOT);
+const REFRESH_ALL_ID = 'json:refresh:--all --json';
+const isExecuted = (c) => c.category !== 'help' && c.category !== 'invalid';
+
+function matrixCases(sandbox) {
+  return buildExecutionMatrix(meta, sandbox, { wslDryRunExit: [1], platform: 'linux' });
+}
+
+test('cli-matrix #569: every executed refresh case asks for its own cache dir, and no other case does', () => {
+  const cases = matrixCases({ work: '/w', outDir: '/o' });
+  const refresh = cases.filter((c) => c.command === 'refresh' && isExecuted(c));
+  for (const id of [REFRESH_ALL_ID, 'json:refresh:--fresh --json', 'json:refresh:--all --wsl --json', 'quiet:refresh:-q', 'ascii:refresh:--ascii']) {
+    assert.ok(refresh.some((c) => c.id === id), `matrix has ${id}`);
+  }
+  for (const c of refresh) assert.equal(c.isolatedCache, true, c.id);
+  for (const c of cases.filter((tc) => !refresh.includes(tc))) assert.ok(!c.isolatedCache, c.id);
+});
+
+test('cli-matrix #569: concurrent isolated cases never see each other\'s cache; shared cases do', async (t) => {
+  t.after(disableV8CoverageForChildren());
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-569-'));
+  const sandbox = createIsolatedSandbox();
+  t.after(() => {
+    sandbox.cleanup();
+    rmTemp(fixture);
+  });
+  // Exits 1 when another run already claimed this cache dir. The marker stays, so timing cannot hide sharing.
+  const hmBin = path.join(fixture, 'hm.mjs');
+  fs.writeFileSync(
+    hmBin,
+    `import fs from 'node:fs';
+import path from 'node:path';
+fs.writeFileSync(path.join(process.env.HM_CACHE_DIR, 'claimed'), '', { flag: 'wx' });
+`,
+    'utf8'
+  );
+  const run = async (tc) => {
+    const results = await Promise.all(Array.from({ length: 5 }, () => runMatrixCase(tc, sandbox, { hmBin })));
+    return results.map((r) => r.status).sort();
+  };
+
+  assert.deepEqual(await run({ args: [], isolatedCache: true }), [0, 0, 0, 0, 0]);
+  assert.deepEqual(await run({ args: [] }), [0, 1, 1, 1, 1]);
+});
+
+test('cli-matrix #569: 5 concurrent `refresh --all --json` matrix runs all exit 0', async (t) => {
+  t.after(disableV8CoverageForChildren());
+  const sandbox = createIsolatedSandbox();
+  t.after(() => sandbox.cleanup());
+  const tc = matrixCases(sandbox).find((c) => c.id === REFRESH_ALL_ID);
+
+  const results = await Promise.all(Array.from({ length: 5 }, () => runMatrixCase(tc, sandbox, { timeoutMs: 60_000 })));
+
+  for (const res of results) {
+    assert.equal(res.status, 0, `${res.stderr}\n${res.stdout.slice(0, 2000)}`);
+    const payload = JSON.parse(res.stdout);
+    assert.equal(payload.ok, true);
+  }
+});
+
+test('cli-matrix #569: the matrix runner gives a refresh case its own cache dir', async (t) => {
+  t.after(disableV8CoverageForChildren());
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-matrix-569-repo-'));
+  t.after(() => rmTemp(fixture));
+  fs.mkdirSync(path.join(fixture, 'bin'));
+  fs.writeFileSync(
+    path.join(fixture, 'bin', 'hm.js'),
+    `if (!/case-cache-[^\\\\/]+$/.test(process.env.HM_CACHE_DIR)) process.exit(1);\n`,
+    'utf8'
+  );
+
+  const res = await runExecutionMatrix({ repoRoot: fixture, meta, caseId: 'quiet:refresh:-q' });
+
+  assert.equal(res.checks[0].status, 'pass', res.checks[0].message);
+});
