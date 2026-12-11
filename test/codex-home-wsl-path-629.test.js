@@ -9,6 +9,9 @@ import { scanHarnessConfigsAndMcps } from '../src/ecosystem/mcp.js';
 import { scanHooksAndPlugins } from '../src/ecosystem/hooks.js';
 import { buildGlobalConfigTargets, validateConfigSyntax } from '../src/doctor/syntax.js';
 
+// JSON.stringify doubles backslashes on win32; escape the needle the same way.
+const inJson = (obj, needle) => JSON.stringify(obj).includes(JSON.stringify(needle).slice(1, -1));
+
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hm-629-'));
 
 test('#629 getCodexHome: env override, tilde expansion, fallback', () => {
@@ -29,17 +32,17 @@ test('#629 custom CODEX_HOME is read by MCP scan, hooks scan and doctor syntax',
   const mcp = scanHarnessConfigsAndMcps({ opts: { homeDir: home, env } });
   assert.ok(mcp.mcpServers.some((s) => s.name === 'alpha' && s.harnessId === 'codex'));
   const cfg = mcp.configs.find((c) => c.id === 'codex');
-  assert.ok(cfg.entries ? JSON.stringify(cfg.entries).includes(custom) : JSON.stringify(cfg).includes(custom), 'config entry points at CODEX_HOME');
+  assert.ok(inJson(cfg.entries ?? cfg, custom), 'config entry points at CODEX_HOME');
 
   const hooks = scanHooksAndPlugins({ homeDir: home, env, cwd: null });
-  assert.ok(JSON.stringify(hooks).includes(path.join(custom, 'config.toml')), 'hooks scan reads CODEX_HOME');
+  assert.ok(inJson(hooks, path.join(custom, 'config.toml')), 'hooks scan reads CODEX_HOME');
 
   const targets = buildGlobalConfigTargets(home, null, process.platform, null, custom);
   assert.ok(targets.some((t) => t.harness === 'codex' && t.filePath === path.join(custom, 'config.toml')));
 
   fs.writeFileSync(path.join(custom, 'config.toml'), 'not = [valid');
   const res = validateConfigSyntax({ homeDir: home, env, cwd: null });
-  assert.ok(JSON.stringify(res).includes(path.join(custom, 'config.toml')));
+  assert.ok(inJson(res, path.join(custom, 'config.toml')));
 });
 
 test('#629 explicit homeDir without env ignores ambient CODEX_HOME', () => {
@@ -48,7 +51,7 @@ test('#629 explicit homeDir without env ignores ambient CODEX_HOME', () => {
   process.env.CODEX_HOME = tmp();
   try {
     const res = validateConfigSyntax({ homeDir: home, cwd: null });
-    assert.ok(!JSON.stringify(res).includes(process.env.CODEX_HOME));
+    assert.ok(!inJson(res, process.env.CODEX_HOME));
     const targets = buildGlobalConfigTargets(home);
     assert.ok(targets.some((t) => t.filePath === path.join(home, '.codex', 'config.toml')));
   } finally {
