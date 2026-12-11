@@ -7850,11 +7850,13 @@ async function sandboxFixRefusal(plan, opts) {
   const disabled = 'Disabled in a sandbox session.';
   const guard = getSandboxProbeGuard();
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  if (!guard || !SANDBOX_CONFINED_FIX_KINDS.has(plan.kind) || platform === 'win32') return disabled;
+  // The write step checks the host, not `opts.platform`, so both must say POSIX.
+  if (!guard || !SANDBOX_CONFINED_FIX_KINDS.has(plan.kind) || IS_WIN || platform === 'win32') return disabled;
   const { resolveUserPathProfile } = await loadLazyMod('updater', UPDATER_MOD_URL);
-  const { getBackupStoreDir } = await loadLazyMod('backup', BACKUP_MOD_URL);
+  const { getBackupStoreDir, resolveBackupConfigDir } = await loadLazyMod('backup', BACKUP_MOD_URL);
   const profile = resolveUserPathProfile({ isWin: false });
-  const touched = [plan.addPathDir, os.homedir(), profile?.profilePath, getBackupStoreDir()];
+  // The guarded mutator also writes its snapshot state under the config directory.
+  const touched = [plan.addPathDir, os.homedir(), profile?.profilePath, getBackupStoreDir(), resolveBackupConfigDir()];
   if (profile?.legacyFishPath) touched.push(profile.legacyFishPath);
   return touched.every((p) => guard.contains(p)) ? null : `${disabled} A path it touches is outside the sandbox root.`;
 }

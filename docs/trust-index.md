@@ -191,7 +191,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `acquireHmCleanupLock` | [src/doctor-fixers.js#L7107](../src/doctor-fixers.js#L7107) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
 | `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7195](../src/doctor-fixers.js#L7195) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
 | `applySkillDriftResolutions` | [src/doctor-fixers.js#L7757](../src/doctor-fixers.js#L7757) | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L7887](../src/doctor-fixers.js#L7887) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L7889](../src/doctor-fixers.js#L7889) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `silencePathCheck` | [src/doctor/path-check.js#L50](../src/doctor/path-check.js#L50) | Atomically writes silenced install-set fingerprints to <configDir>/path-check.json (mode 0600). |
 | `withDotfilesLock` | [src/dotfiles.js#L744](../src/dotfiles.js#L744) | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
 | `saveDotfilesState` | [src/dotfiles.js#L976](../src/dotfiles.js#L976) | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |

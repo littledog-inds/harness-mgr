@@ -212,6 +212,16 @@ test('#627: a PATH fix is refused when HOME is outside the sandbox root', { skip
   assert.equal(fs.existsSync(path.join(hostHome, '.bashrc')), false);
 });
 
+test('#627: a PATH fix is refused when the config directory is outside the sandbox root', { skip: IS_WIN, timeout: 60_000 }, (t) => {
+  const { home, ruffBin, outside, env } = makeFixture(t);
+  const hostConfig = tempDir(t, 'hm-627-host-config-');
+  const out = runChild({ ...env, HM_CONFIG_DIR: hostConfig }, { ruffBin, offPathDir: path.join(home, '.local', 'bin'), outsideDir: outside });
+  assert.equal(out.fix.status, 'failed');
+  assert.match(out.fix.error, /outside the sandbox root/);
+  assert.equal(fs.existsSync(path.join(home, '.bashrc')), false);
+  assert.deepEqual(fs.readdirSync(hostConfig), []);
+});
+
 test('#627: getSandboxProbeGuard needs both variables and an absolute, existing root', (t) => {
   const root = tempDir(t, 'hm-627-guard-');
   assert.equal(getSandboxProbeGuard({ HM_SANDBOX_ROOT: root }), null);
