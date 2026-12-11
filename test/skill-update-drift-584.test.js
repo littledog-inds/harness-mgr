@@ -170,7 +170,8 @@ test('#584 formatSkillUpdateHint: exact text, version grouping, unversioned word
   });
   // eslint-disable-next-line no-control-regex
   assert.doesNotMatch(ctrl, /[\u0000-\u001f\u007f-\u009f]/);
-  assert.equal(ctrl, 'pd[31mf updated to v1.0.0 — claude still on v0.1.0; run hm skills sync <name>');
+  // #690: the whole escape sequence goes, not just its ESC byte.
+  assert.equal(ctrl, 'pdf updated to v1.0.0 — claude still on v0.1.0; run hm skills sync <name>');
   // Unicode line and paragraph separators would split the hint across lines.
   const sep = formatSkillUpdateHint({ name: 'p df ', canonical: { version: '1.0.0' }, stale: [{ scopeId: 'claude', version: '0.1.0' }] });
   assert.equal(sep, 'pdf updated to v1.0.0 — claude still on v0.1.0; run hm skills sync <name>');
@@ -582,7 +583,7 @@ test('#584 TUI watcher: failures, hints and syncs share one notice, the worst le
   assert.equal(level, 'error', 'a failure outranks hints and syncs');
   assert.equal(/[\u0000-\u001f]/.test(text), false, `no control characters: ${JSON.stringify(text)}`);
   // The failed result had no skillName: the plan's name is used instead.
-  assert.match(text, /^Skill auto-sync failed for x\[31mred: disk \[2Jfull; /);
+  assert.match(text, /^Skill auto-sync failed for xred: disk full; /);
   assert.match(text, /docx updated to /);
   assert.match(text, /Auto-synced pdf to the updated skill \(backup: bk-3\)$/);
 });

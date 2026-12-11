@@ -317,6 +317,8 @@ export function createPreviewActions(ctx) {
     state.textModal = null;
     state.actionMenu = null;
     state.detailPopup = null;
+    // The Diff Viewer `d` key can open from Resolve Skill Drift; leaving it set keeps it on top of Doctor (#690).
+    state.skillDriftModal = null;
     state.filter = '';
     state.filtering = false;
     state.inspectorScroll = 0;

@@ -281,8 +281,9 @@ test('#262 --ascii mode: zero non-ASCII leaks across all modals, swatches, and t
             item: {
               kind: 'skill-override',
               pinnedOverride: { pinnedVersion: '1.0.0', canonicalVersion: '2.0.0' },
+              // User names print verbatim under --ascii (#690, covered in tui-audit-690); this checks the chrome.
               skill: {
-                name: 'd\u00e9mo',
+                name: 'demo',
                 copyHashes: [
                   { path: '/home/user/.agents/skills/demo/SKILL.md', scope: 'Universal (~/.agents)', hash: 'a', version: '2.0.0', lockSource: 'org/demo' },
                   { path: '/home/user/.claude/skills/demo/SKILL.md', scope: 'Claude (~/.claude)', hash: 'b', isSymlink: true },

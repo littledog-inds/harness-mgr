@@ -7,6 +7,7 @@
 // and newer copies may hold local edits, so they stay untouched and get a hint instead.
 import { evaluateSkillOverridePin, rankSkillCopyRecords } from './skill-drift.js';
 import { isShellSafeSkillName } from './doctor-tier3.js';
+import { sanitizeText, stripAnsi, truncateVisible } from './text.js';
 
 const MAX_NAME_CHARS = 64;
 
@@ -15,16 +16,17 @@ function skillKey(name) {
 }
 
 /**
- * Printable, single-line text for hints and notices: control characters (terminal escapes
- * included) are removed and the result is capped.
+ * Printable, single-line text for hints and notices: terminal escapes are removed whole (payload
+ * included), remaining control characters are dropped, and the result is capped at `max` display
+ * cells on a grapheme boundary, so a cut never splits a surrogate pair or emoji cluster (#690).
  *
  * @param {unknown} text
  * @param {number} [max]
  */
 export function cleanSkillNoticeText(text, max = MAX_NAME_CHARS) {
   // eslint-disable-next-line no-control-regex
-  const clean = String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+  const clean = sanitizeText(text).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim();
+  return stripAnsi(truncateVisible(clean, max));
 }
 
 const displayName = (/** @type {unknown} */ name) => cleanSkillNoticeText(name);

@@ -125,12 +125,12 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
     {
       heading: `Installed ${g.sep} Discover ${g.sep} Doctor ${g.sep} Ecosystem`,
       entries: [
-        { keys: `${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')}`, desc: 'Update / Update ALL / Batch select / Outdated' },
+        { keys: `${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')} ${theme.keyCap('X')}`, desc: 'Update / Update ALL / Batch select / Outdated / Uninstall' },
         { keys: `${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
         { keys: `${theme.keyCap('w')} ${theme.keyCap('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
         { keys: `${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}`, desc: 'Install / Web / Batch / Hide / Limit (Discover)' },
         { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
-        { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')}`, desc: 'Group MCP / Hide uncfg / Tool pivot (Ecosystem)' },
+        { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')} ${theme.keyCap('f')}`, desc: 'Group MCP / Hide uncfg / Tool pivot / Skill drift (Ecosystem)' },
       ],
     },
   ];

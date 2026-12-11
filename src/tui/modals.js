@@ -285,23 +285,75 @@ function wrapLiteralByWidth(plainText, maxWidth) {
 }
 
 /**
- * Checkbox rows for a confirm modal that carries `toggles` (e.g. the MCP harness picker, #613).
- * Digits 1-9 toggle a row and `a` toggles all; the keypress handler passes the rows to `onConfirm`.
+ * Wrap styled text runs to `width` cells on grapheme boundaries; each run keeps its style on
+ * every line it spans.
  *
- * @param {{ toggles?: Array<{ label: string, note?: string, checked: boolean }>, togglesTitle?: string } | null | undefined} cf
+ * @param {Array<{ text: string, style?: ((s: string) => string) | null }>} runs
+ * @param {number} width
  * @returns {string[]}
  */
-export function buildConfirmToggleLines(cf) {
+function wrapStyledRuns(runs, width) {
+  const w = Math.max(4, Math.floor(width));
+  const lines = [];
+  let line = '';
+  let lineW = 0;
+  let buf = '';
+  /** @type {((s: string) => string) | null} */
+  let bufStyle = null;
+  const flushRun = () => {
+    if (buf) line += bufStyle ? bufStyle(buf) : buf;
+    buf = '';
+  };
+  for (const run of runs) {
+    flushRun();
+    bufStyle = run.style || null;
+    for (const grapheme of segmentGraphemes(sanitizeText(run.text))) {
+      const gw = visibleLength(grapheme);
+      if (lineW > 0 && lineW + gw > w) {
+        flushRun();
+        lines.push(line);
+        line = '';
+        lineW = 0;
+        if (grapheme === ' ') continue;
+      }
+      buf += grapheme;
+      lineW += gw;
+    }
+  }
+  flushRun();
+  if (line) lines.push(line);
+  return lines.length > 0 ? lines : [''];
+}
+
+/**
+ * Checkbox rows for a confirm modal that carries `toggles` (e.g. the MCP harness picker, #613).
+ * Digits 1-9 toggle a row and `a` toggles all; the keypress handler passes the rows to `onConfirm`.
+ * With `width`, a row wider than `width` wraps under its label with a hanging indent and keeps
+ * the styled `[x] [N]` prefix (#690).
+ *
+ * @param {{ toggles?: Array<{ label: string, note?: string, checked: boolean }>, togglesTitle?: string } | null | undefined} cf
+ * @param {number} [width]
+ * @returns {string[]}
+ */
+export function buildConfirmToggleLines(cf, width = Infinity) {
   const rows = Array.isArray(cf?.toggles) ? cf.toggles.slice(0, 9) : [];
   if (rows.length === 0) return [];
-  return [
-    '',
-    theme.subtle(cf?.togglesTitle || 'Options (1-9 toggle, a = all):'),
-    ...rows.map(
-      (t, i) =>
-        `${t.checked ? theme.ok('[x]') : theme.muted('[ ]')} ${theme.keyCap(String(i + 1))} ${sanitizeText(String(t.label || ''))}${t.note ? ` ${theme.muted(sanitizeText(String(t.note)))}` : ''}`
-    ),
-  ];
+  const out = ['', theme.subtle(cf?.togglesTitle || 'Options (1-9 toggle, a = all):')];
+  rows.forEach((t, i) => {
+    const prefix = `${t.checked ? theme.ok('[x]') : theme.muted('[ ]')} ${theme.keyCap(String(i + 1))} `;
+    const label = sanitizeText(String(t.label || ''));
+    const note = t.note ? sanitizeText(String(t.note)) : '';
+    const line = `${prefix}${label}${note ? ` ${theme.muted(note)}` : ''}`;
+    if (!Number.isFinite(width) || visibleLength(line) <= width) {
+      out.push(line);
+      return;
+    }
+    const prefixW = visibleLength(prefix);
+    const runs = [{ text: label }, ...(note ? [{ text: ` ${note}`, style: theme.muted }] : [])];
+    const hang = ' '.repeat(prefixW);
+    wrapStyledRuns(runs, width - prefixW).forEach((part, j) => out.push(`${j === 0 ? prefix : hang}${part}`));
+  });
+  return out;
 }
 
 export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
@@ -318,8 +370,8 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
       : isDestructive
         ? 1
         : 0; // 0 = Confirm & Run, 1 = Cancel
-  const rawLines = [...(Array.isArray(cf?.lines) ? cf.lines : []), ...buildConfirmToggleLines(cf)];
   const bodyWrapW = Math.max(12, innerW - 2);
+  const rawLines = [...(Array.isArray(cf?.lines) ? cf.lines : []), ...buildConfirmToggleLines(cf, bodyWrapW)];
   const allBodyLines = [];
   for (const raw of rawLines) {
     if (!raw) {
@@ -384,7 +436,9 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const wideGap = '   ';
   const tightGap = ' ';
   const fullLine = `${lead}${yesBtn}${wideGap}${noBtn}${wideGap}${theme.muted(navHint)}`;
-  const midLine = `${lead}${yesBtn}${tightGap}${noBtn}${tightGap}${theme.muted(navArrows)}`;
+  // Keep a compact scroll cue whenever the body scrolls (#690).
+  const midHint = maxScroll > 0 ? `${scrollArrows} ${navArrows}` : navArrows;
+  const midLine = `${lead}${yesBtn}${tightGap}${noBtn}${tightGap}${theme.muted(midHint)}`;
   const shortLine = `${lead}${yesBtn}${tightGap}${noBtn}${tightGap}${theme.muted('y/n')}`;
   const useWide = visibleLength(fullLine) <= innerW;
   const useMid = !useWide && visibleLength(midLine) <= innerW;
@@ -413,8 +467,11 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   }
 
   const titleColor = isDestructive ? theme.err : theme.warn;
+  // Top border: `─ title ─…─ rightTitle ─`; cap a long title so the scroll position never clips (#690).
+  const titleMaxW = rightTitle ? innerW - visibleLength(rightTitle) - 7 : innerW - 3;
+  const titleText = truncateVisible(`Confirm ${sepDot} ${normalizeAsciiChrome(cf?.title || '', isAscii)}`, Math.max(8, titleMaxW));
   return renderBox({
-    title: c.bold(titleColor(`Confirm ${sepDot} ${normalizeAsciiChrome(cf?.title || '', isAscii)}`)),
+    title: c.bold(titleColor(titleText)),
     rightTitle,
     width: boxW,
     height: content.length + 2,

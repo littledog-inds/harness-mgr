@@ -10,6 +10,7 @@ const MAX_NOTICE_ERROR_CHARS = 160;
  * @param {{
  *   state: any,
  *   setNotice: (level: string, text: string) => void,
+ *   render?: () => void,
  *   refreshAfterMutation?: (target?: any) => Promise<any>,
  *   deps?: any,
  * }} core
@@ -36,7 +37,11 @@ export function createSkillUpdateWatcher(core) {
         const backupId = cleanSkillNoticeText(report.autoSync?.backupId || '');
         parts.push(`Auto-synced ${nameList(synced)} to the updated skill${backupId ? ` (backup: ${backupId})` : ''}`);
       }
-      if (parts.length > 0) core.setNotice(failed.length > 0 ? 'error' : report.hints.length > 0 ? 'warn' : 'ok', parts.join('; '));
+      if (parts.length > 0) {
+        core.setNotice(failed.length > 0 ? 'error' : report.hints.length > 0 ? 'warn' : 'ok', parts.join('; '));
+        // The check finishes after the refresh frame was drawn; repaint so the notice shows now (#690).
+        core.render?.();
+      }
       if (synced.length > 0 && core.refreshAfterMutation) {
         await core.refreshAfterMutation({ kind: 'bucket', bucket: 'ecosystem', name: 'Ecosystem' });
       }
@@ -44,6 +49,7 @@ export function createSkillUpdateWatcher(core) {
     } catch (err) {
       const msg = cleanSkillNoticeText(err instanceof Error ? err.message : String(err), MAX_NOTICE_ERROR_CHARS);
       core.setNotice('warn', `Skill drift check skipped: ${msg}`);
+      core.render?.();
       return null;
     }
   }
