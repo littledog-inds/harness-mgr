@@ -71,7 +71,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
 | `parseInfoPlist` | [src/desktop.js#L2130](../src/desktop.js#L2130) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
 | `launchDesktopApp` | [src/desktop.js#L2984](../src/desktop.js#L2984) | Spawns a detected desktop app detached from the terminal with shell: false. |
-| `readWindowsRegistryPathDirs` | [src/discover.js#L663](../src/discover.js#L663) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
+| `readWindowsRegistryPathDirs` | [src/discover.js#L667](../src/discover.js#L667) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
 | `readWindowsUserPath` | [src/doctor-fixers.js#L1462](../src/doctor-fixers.js#L1462) | Runs PowerShell with shell: false to read the Windows user PATH. |
 | `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1484](../src/doctor-fixers.js#L1484) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
 | `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4573](../src/doctor-fixers.js#L4573) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |

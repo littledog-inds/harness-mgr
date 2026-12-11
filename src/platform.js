@@ -1639,3 +1639,19 @@ export function isHomebrewCellarPath(rawPath, isWin = IS_WIN) {
   const slash = rawPath.replace(/\\/g, '/');
   return HOMEBREW_KNOWN_CELLAR_RE.test(slash) || HOMEBREW_CUSTOM_CELLAR_LIBEXEC_RE.test(slash);
 }
+
+/**
+ * Effective Codex home: a non-empty `env.CODEX_HOME` (leading `~/` expands against `homeDir`),
+ * otherwise `<homeDir>/.codex`. Callers pass an empty `env` when an explicit home isolates the scan.
+ *
+ * @param {string | null | undefined} homeDir
+ * @param {Record<string, string | undefined> | null} [env]
+ * @returns {string}
+ */
+export function getCodexHome(homeDir, env = process.env) {
+  const raw = typeof env?.CODEX_HOME === 'string' ? env.CODEX_HOME.trim() : '';
+  if (raw) {
+    return path.resolve(homeDir && /^~[\\/]/.test(raw) ? path.join(homeDir, raw.slice(2)) : raw);
+  }
+  return path.join(homeDir || os.homedir(), '.codex');
+}

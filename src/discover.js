@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import {
   REGISTRY_SUB_CATEGORIES,
@@ -416,7 +417,10 @@ function isCommandInstalled(cmdName) {
         '/usr/local/bin',
       ];
   const dirs = [
-    ...pathEnv.split(sep).map((d) => d.trim().replace(/^"|"$/g, '')).filter(Boolean),
+    ...pathEnv
+      .split(sep)
+      .map((d) => d.trim().replace(/^"|"$/g, ''))
+      .filter((d) => d && !isWslInteropDir(d, { isWsl: IS_WSL })),
     ...extraDirs,
   ];
   const exts = IS_WIN ? ['.exe', '.cmd', '.bat', '.ps1', ''] : [''];

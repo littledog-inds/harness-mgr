@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { IS_WIN, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
+import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './text.js';
 import {
   isProtectedAuthFile,
@@ -1485,7 +1485,7 @@ export function localCodexHome(opts = {}) {
   const raw = (opts.codexHome || (opts.homeDir ? '' : process.env.CODEX_HOME || '')).trim();
   // Never even stat a UNC share: Windows would block while it tries to reach the server.
   if (!raw || isRemoteOrWslUncPath(raw)) return null;
-  const dir = path.resolve(raw);
+  const dir = getCodexHome(opts.homeDir, { CODEX_HOME: raw });
   return resolveLocalPathSafe(dir, { rejectProtectedAuth: false }).reason === 'remote-unc' ? null : dir;
 }
 

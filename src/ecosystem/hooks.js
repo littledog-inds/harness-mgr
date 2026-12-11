@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { IS_WIN, getCodexHome, normalizeFsPath } from '../platform.js';
 import { formatRedactedCommandForLog } from '../updater.js';
 import {
   HOME,
@@ -1174,7 +1174,7 @@ export function scanHooksAndPlugins(opts = {}) {
   }
 
   // 4. Codex: ~/.codex/config.toml profiles & hooks (read-only structural parse; NEVER exposes tokens/keys)
-  const codexTomlPath = path.join(home, '.codex', 'config.toml');
+  const codexTomlPath = path.join(getCodexHome(home, opts.homeDir ? opts.env || {} : opts.env || process.env), 'config.toml');
   const codexRead = readEcosystemFileBoundedSafe(codexTomlPath, MAX_ECO_READ_BYTES);
   if (codexRead.ok) {
     for (const entry of parseCodexTomlHooksAndProfiles(codexRead.text, codexTomlPath, home, workDir)) {
