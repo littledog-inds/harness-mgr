@@ -4,6 +4,7 @@ import { resolveEffectiveUi, DEFAULT_CONFIG } from '../../src/config.js';
 import { buildDiscoverCatalog } from '../../src/discover.js';
 import { loadBundledRegistry } from '../../src/registry.js';
 import { getAppVersion } from '../../src/self-update.js';
+import { groupMcpServers } from '../../src/ecosystem/mcp.js';
 
 /** The sample data describes a Windows machine, whatever host renders it. */
 export const SAMPLE_DISCOVER_OPTIONS = Object.freeze({ hostProbes: false, platform: 'win32', isWsl: false });
@@ -386,10 +387,6 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
       { name: 'context7', source: 'OpenAI Codex', harnessId: 'codex', transport: 'stdio', target: 'npx', configPath: '~/.codex/config.toml', broken: false, sharedCount: 2 },
       { name: 'playwright', source: 'OpenAI Codex', harnessId: 'codex', transport: 'stdio', target: 'npx', configPath: '~/.codex/config.toml', broken: false, sharedCount: 1 },
     ],
-    mcpGroups: [
-      { name: 'context7', transport: 'stdio', target: 'npx', harnesses: ['claude', 'codex'], sources: ['Claude Code', 'OpenAI Codex'], count: 2, broken: false },
-      { name: 'playwright', transport: 'stdio', target: 'npx', harnesses: ['codex'], sources: ['OpenAI Codex'], count: 1, broken: false },
-    ],
     skills: [
       { id: 'brainstorming', name: 'brainstorming', description: 'Explore design before implementation', path: '~/.agents/skills/brainstorming/SKILL.md', paths: ['~/.agents/skills/brainstorming/SKILL.md'], scopes: ['Universal'] },
       { id: 'test-driven-development', name: 'test-driven-development', description: 'Write failing tests first', path: '~/.agents/skills/tdd/SKILL.md', paths: ['~/.agents/skills/tdd/SKILL.md'], scopes: ['Universal'] },
@@ -404,6 +401,12 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
       { id: 'workspace-agents-md', name: 'AGENTS.md', scope: 'workspace', harness: 'Universal', path: './AGENTS.md', sizeBytes: 3120 },
     ],
   };
+
+  // Derived like the product scan, so the group shape cannot drift from the UI.
+  ecosystem.mcpGroups = groupMcpServers(
+    ecosystem.mcpServers,
+    ecosystem.configs.map((c) => c.id),
+  );
 
   const artifacts = [
     {
