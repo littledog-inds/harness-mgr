@@ -287,8 +287,8 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         title: `Skill ${sk.name} (customized override)`,
         subtitle: 'override (modified)',
         detail: isShellSafeSkillName(sk.name)
-          ? `Customized local override across ${locationSummary} — press [v] in Ecosystem or run \`hm skills --diff ${sk.name}\`.`
-          : `Customized local override across ${locationSummary} — press [v] in Ecosystem to compare the copies.`,
+          ? `Customized local override across ${locationSummary} — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
+          : `Customized local override across ${locationSummary} — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
         harness: null,
         path: primaryPath,
         sizeBytes: 0,

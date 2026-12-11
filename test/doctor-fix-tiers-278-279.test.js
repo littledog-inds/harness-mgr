@@ -81,6 +81,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
   const expectedTier2 = [
     'mcp-windows',
     'skill-duplicate',
+    'skill-override',
     'state-bloat',
     'lsp-broken',
     'toolchain',
@@ -105,7 +106,6 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
     'workspace-approval',
     'arch',
     'hm-cloud-git',
-    'skill-override',
     'auth',
     'auth-conflict',
     'auth-override',

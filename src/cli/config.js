@@ -310,6 +310,10 @@ export async function cmdConfig(ctx) {
     if (ignored.length > 0) {
       console.log(`  ignoredHarnesses:  ${c.yellow(ignored.join(', '))}`);
     }
+    const skillPins = Object.keys(cfg.pinnedSkillOverrides || {});
+    console.log(
+      `  pinnedSkillOverrides: ${skillPins.length > 0 ? c.cyan(skillPins.map((n) => cleanSingleLine(n)).join(', ')) : c.gray('(none)')}`
+    );
     const overrideCount = Object.keys(cfg.updateOverrides || {}).length;
     if (overrideCount > 0) {
       console.log(`  updateOverrides:   ${c.cyan(`${overrideCount} configured`)}`);
@@ -1221,6 +1225,75 @@ export async function cmdConfig(ctx) {
     return;
   }
 
+  if (key === 'pinned-skill-overrides' || key === 'skill-pins') {
+    const usage = 'hm config pinned-skill-overrides [clear|remove <skill>]';
+    const examples = ['hm config pinned-skill-overrides', 'hm config pinned-skill-overrides remove pdf', 'hm config skill-pins clear'];
+    const cfg = loadConfig();
+    const current = cfg.pinnedSkillOverrides || {};
+    if (!val) {
+      if (flags.has('--json')) {
+        console.log(JSON.stringify({ ok: true, key: 'pinnedSkillOverrides', pinnedSkillOverrides: current, path: getConfigPath() }, null, 2));
+        return;
+      }
+      const entries = Object.entries(current);
+      if (entries.length === 0) {
+        console.log(`No pinned skill overrides. ${c.gray('(Pin one from TUI Doctor > Resolve Skill Drift > [K] Keep separate.)')}`);
+        return;
+      }
+      for (const [name, pin] of entries) {
+        const scopes = pin.scopes.length > 0 ? pin.scopes.join(', ') : 'all scopes';
+        const ver = pin.canonicalVersion ? `canonical ${pin.canonicalVersion}` : 'canonical version unknown';
+        console.log(`  ${c.cyan(cleanSingleLine(name))}  ${cleanSingleLine(scopes)}  ${c.gray(cleanSingleLine(ver))}`);
+      }
+      return;
+    }
+    let next;
+    let skill = null;
+    if (val === 'clear') {
+      next = {};
+    } else if (val === 'remove') {
+      skill = cleanSingleLine(positional[2] || '').trim().toLowerCase();
+      if (!skill) {
+        throwMissingConfigArg(usage, examples, 'Missing required <skill> for `hm config pinned-skill-overrides remove`.');
+      }
+      if (!Object.hasOwn(current, skill)) {
+        throw new CliError(`No pinned skill override for "${skill}".`, {
+          exitCode: 1,
+          code: 'NOT_FOUND',
+          hint: "Run 'hm config pinned-skill-overrides' to list pins.",
+        });
+      }
+      next = Object.fromEntries(Object.entries(current).filter(([name]) => name !== skill));
+    } else {
+      reportConfigError(ctx, `Invalid pinned-skill-overrides action "${cleanSingleLine(val)}". Expected \`clear\` or \`remove <skill>\`.`, 2, {
+        usage,
+        examples,
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const saved = persistConfigOrFail(ctx, { pinnedSkillOverrides: next }, 'update pinnedSkillOverrides');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            key: 'pinnedSkillOverrides',
+            action: skill ? 'remove' : 'clear',
+            ...(skill ? { skill } : {}),
+            pinnedSkillOverrides: saved.config?.pinnedSkillOverrides ?? next,
+            path: saved.path || getConfigPath(),
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    logWrite(skill ? `Removed pinned skill override for ${c.cyan(skill)}.` : 'Cleared all pinned skill overrides.');
+    return;
+  }
+
   if (key === 'registry' || key === 'registryurl') {
     if (!val) {
       throwMissingConfigArg(
@@ -1917,7 +1990,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

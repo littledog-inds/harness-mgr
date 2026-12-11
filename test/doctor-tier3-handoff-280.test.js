@@ -159,7 +159,6 @@ test('#280: all 10 Tier 3 kinds and every manual-guided kind expose [manual] bad
       'workspace-approval',
       'instruction-shadowing',
       'instruction-size',
-      'skill-override',
       'hook-broken',
       'hook-hygiene',
     ];

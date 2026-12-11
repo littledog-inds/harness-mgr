@@ -26,6 +26,8 @@ export const DEFAULT_CONFIG = {
   autoBackupIntervalHours: 24, // minimum hours between automatic snapshots (1..8760)
   pinnedVersions: {}, // e.g. { "opencode": "2.4.5" }
   ignoredHarnesses: [], // e.g. ["copilot"]
+  // Skill drift pins (#583): Doctor hides `skill-override` for a skill until the canonical major rises.
+  pinnedSkillOverrides: {}, // e.g. { "pdf": { "scopes": ["claude"], "canonicalVersion": "1.2.0" } }
   updateOverrides: {}, // e.g. { "claude": "npm install -g @anthropic-ai/claude-code@latest" }
   customHarnesses: [], // array of catalog-shaped custom harness definitions
   viewMode: 'simple', // 'simple' | 'full'
@@ -197,6 +199,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
+  Object.freeze({ name: 'pinned-skill-overrides', aliases: Object.freeze(['skill-pins']), configPath: 'pinnedSkillOverrides', kind: 'action', values: Object.freeze(['clear', 'remove']) }),
   ...UI_CONFIG_KEY_SPECS.map((spec) =>
     Object.freeze({
       name: spec.cliName,
@@ -360,6 +363,78 @@ function normalizeIgnoredHarnesses(val) {
   return out;
 }
 
+const PINNED_SKILL_SCOPE_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const PINNED_SKILL_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const MAX_PINNED_SKILL_OVERRIDES = 500;
+const MAX_PINNED_SKILL_SCOPES = 16;
+
+function isPlainRecord(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function normalizePinnedSkillScopes(val) {
+  if (!Array.isArray(val)) return null;
+  const out = [];
+  for (const entry of val) {
+    if (typeof entry !== 'string') continue;
+    const scope = entry.trim().toLowerCase();
+    if (!PINNED_SKILL_SCOPE_RE.test(scope) || out.includes(scope)) continue;
+    out.push(scope);
+    if (out.length >= MAX_PINNED_SKILL_SCOPES) break;
+  }
+  return out;
+}
+
+/**
+ * Normalize `pinnedSkillOverrides` (#583): a map of lowercased skill name to
+ * `{ scopes, canonicalVersion, pinnedAt? }`. Invalid entries are dropped; never throws.
+ *
+ * @param {unknown} value
+ * @returns {Record<string, { scopes: string[], canonicalVersion: string | null, pinnedAt?: string }>}
+ */
+export function normalizePinnedSkillOverrides(value) {
+  /** @type {Map<string, { scopes: string[], canonicalVersion: string | null, pinnedAt?: string }>} */
+  const acc = new Map();
+  if (!isPlainRecord(value)) return {};
+  for (const rawKey of Object.keys(/** @type {object} */ (value))) {
+    if (acc.size >= MAX_PINNED_SKILL_OVERRIDES) break;
+    const name = rawKey.trim().toLowerCase();
+    if (
+      !name ||
+      name.length > 128 ||
+      CTRL_CHAR_RE.test(name) ||
+      /[\\/]/.test(name) ||
+      PINNED_SKILL_FORBIDDEN_KEYS.has(name) ||
+      acc.has(name)
+    ) {
+      continue;
+    }
+    const entry = /** @type {Record<string, unknown>} */ (value)[rawKey];
+    if (!isPlainRecord(entry)) continue;
+    const rec = /** @type {Record<string, unknown>} */ (entry);
+    const scopes = normalizePinnedSkillScopes(rec.scopes);
+    if (!scopes) continue;
+    let canonicalVersion = null;
+    if (typeof rec.canonicalVersion === 'string') {
+      const v = rec.canonicalVersion.trim();
+      if (!v || v.length > 64 || CTRL_CHAR_RE.test(v)) continue;
+      canonicalVersion = v;
+    } else if (rec.canonicalVersion !== null && rec.canonicalVersion !== undefined) {
+      continue;
+    }
+    /** @type {{ scopes: string[], canonicalVersion: string | null, pinnedAt?: string }} */
+    const normalized = { scopes, canonicalVersion };
+    if (typeof rec.pinnedAt === 'string') {
+      const at = rec.pinnedAt.trim();
+      if (at && at.length <= 40 && !CTRL_CHAR_RE.test(at) && Number.isFinite(Date.parse(at))) normalized.pinnedAt = at;
+    }
+    acc.set(name, normalized);
+  }
+  return Object.fromEntries(acc);
+}
+
 function normalizeCustomHarnesses(val) {
   if (!Array.isArray(val)) return [];
   return val.filter((item) => Boolean(item && typeof item === 'object' && !Array.isArray(item)));
@@ -435,6 +510,7 @@ function createDefaultConfig() {
     density: normalizeDensity(DEFAULT_CONFIG.density),
     pinnedVersions: {},
     ignoredHarnesses: [],
+    pinnedSkillOverrides: {},
     updateOverrides: {},
     customHarnesses: [],
     ui: normalizeUi(null),
@@ -518,6 +594,7 @@ export function normalizeConfig(raw) {
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),
     ignoredHarnesses: normalizeIgnoredHarnesses(cleaned.ignoredHarnesses),
+    pinnedSkillOverrides: normalizePinnedSkillOverrides(cleaned.pinnedSkillOverrides),
     updateOverrides: normalizeUpdateOverrides(cleaned.updateOverrides),
     customHarnesses: normalizeCustomHarnesses(cleaned.customHarnesses),
   };
