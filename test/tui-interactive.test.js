@@ -1591,6 +1591,11 @@ test('runTui: Doctor all-issue actions, Discover WSL install, Dedupe Picker keyb
     if (ctl.state.confirm) {
       await sendKey(tty.stdin, 'y', 50);
     }
+    // Cleanup runs in a progress modal that swallows keys (#544): close it before the next shortcut.
+    if (ctl.state.modal) {
+      await waitFor(() => !ctl.state.modal?.running);
+      await sendKey(tty.stdin, '\r', 60);
+    }
     await sendKey(tty.stdin, 'o'); // open path
     await sendKey(tty.stdin, 'f', 60); // repair broken harness
     if (ctl.state.confirm) await sendKey(tty.stdin, 'n');

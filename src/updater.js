@@ -2908,6 +2908,7 @@ export function removeDirFromEnvPath(binDir, env = process.env, opts = {}) {
  *   env?: Record<string, string | undefined>,
  *   isWin?: boolean,
  *   delimiter?: string,
+ *   mutationBatch?: any,
  * }} [opts]
  */
 export async function runDedupeRemovalPlan(items = [], opts = {}) {
@@ -2935,7 +2936,8 @@ export async function runDedupeRemovalPlan(items = [], opts = {}) {
       onLine(`\n=== Removing ${item.source} ===`, false);
     }
     const action = item?.removeAction ?? null;
-    const res = await removeFn(action, onLine, { signal });
+    // A shared `mutationBatch` lets a guarded remover take one snapshot for the whole plan.
+    const res = await removeFn(action, onLine, { signal, ...(opts.mutationBatch ? { mutationBatch: opts.mutationBatch } : {}) });
     results.push({ item, res });
     if (
       action?.type === 'local-npm-dir' &&
@@ -2979,6 +2981,58 @@ export async function runDedupeRemovalPlan(items = [], opts = {}) {
 }
 
 /**
+ * The shell profile `addDirToUserPath` appends to on POSIX, chosen from `$SHELL`. Null on Windows,
+ * where the user PATH lives in the registry.
+ * @param {{ env?: Record<string, string | undefined>, homeDir?: string, isWin?: boolean }} [opts]
+ * @returns {{ profilePath: string, legacyFishPath: string | null, shellName: string } | null}
+ */
+export function resolveUserPathProfile(opts = {}) {
+  if (opts.isWin ?? IS_WIN) return null;
+  const home = opts.homeDir || os.homedir();
+  const shellName = path.basename((opts.env || process.env).SHELL || 'bash').toLowerCase();
+  if (shellName === 'fish') {
+    return {
+      shellName,
+      profilePath: path.join(home, '.config', 'fish', 'conf.d', 'harness-mgr.fish'),
+      legacyFishPath: path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish'),
+    };
+  }
+  return { shellName, profilePath: path.join(home, shellName === 'zsh' ? '.zshrc' : '.bashrc'), legacyFishPath: null };
+}
+
+/**
+ * The global prefix of the `npm` that a prefixless `npm uninstall -g` runs, or null.
+ *
+ * @feature subprocess
+ * @boundary Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks.
+ * @param {{ signal?: AbortSignal | null, env?: Record<string, string | undefined> }} [opts]
+ * @returns {Promise<string | null>}
+ */
+export async function resolveNpmGlobalPrefix(opts = {}) {
+  const out = [];
+  // A hung npm must not hold the removal forever: no answer in time means no prefix (refused).
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), opts.timeoutMs ?? 15_000);
+  const onAbort = () => limit.abort();
+  opts.signal?.addEventListener('abort', onAbort, { once: true });
+  if (opts.signal?.aborted) limit.abort();
+  try {
+    const res = await runStreamingCommand('npm', ['prefix', '-g'], {
+      onLine: (line, isErr) => {
+        if (!isErr) out.push(String(line ?? '').trim());
+      },
+      signal: limit.signal,
+      ...(opts.env ? { env: opts.env } : {}),
+    });
+    const prefix = out.filter(Boolean).pop();
+    return res?.ok && prefix && path.isAbsolute(prefix) ? prefix : null;
+  } finally {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * Append a directory to Windows User PATH (idempotent) so an off-PATH harness works in terminals.
  *
  * @param {string} dir
@@ -2994,24 +3048,13 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
   const safeDir = checked.dir;
 
   if (!IS_WIN) {
-    const home = os.homedir();
-    const shellName = path.basename(process.env.SHELL || 'bash').toLowerCase();
     const posixSingleQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     const fishSingleQuote = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-    let profilePath;
-    let legacyFishPath = null;
-    let exportLine;
-    if (shellName === 'fish') {
-      profilePath = path.join(home, '.config', 'fish', 'conf.d', 'harness-mgr.fish');
-      legacyFishPath = path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish');
-      exportLine = `fish_add_path ${fishSingleQuote(safeDir)}`;
-    } else if (shellName === 'zsh') {
-      profilePath = path.join(home, '.zshrc');
-      exportLine = `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
-    } else {
-      profilePath = path.join(home, '.bashrc');
-      exportLine = `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
-    }
+    const { profilePath, legacyFishPath, shellName } = /** @type {NonNullable<ReturnType<typeof resolveUserPathProfile>>} */ (
+      resolveUserPathProfile({ isWin: false })
+    );
+    const exportLine =
+      shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
     if (legacyFishPath) {
       let legFd = null;
       try {

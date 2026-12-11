@@ -42,6 +42,7 @@ import {
   planDoctorFixes,
   planHmShadowedFix,
   applyDoctorFix,
+  createDoctorFixBatches,
   buildTier3RemediationSteps,
   redactDoctorText,
 } from '../doctor-fixers.js';
@@ -1864,6 +1865,7 @@ export async function runDoctorFixCli(
     ...(r.backupPath ? { backupPath: r.backupPath } : {}),
     ...(r.manifestPath ? { manifestPath: r.manifestPath } : {}),
     ...(Number.isFinite(r.freedBytes) && r.freedBytes > 0 ? { freedBytes: r.freedBytes } : {}),
+    ...(Number.isFinite(r.removedCount) ? { removedCount: r.removedCount } : {}),
     ...(r.warnings?.length ? { warnings: r.warnings } : {}),
     ...(r.error ? { error: r.error } : {}),
     ...(r.kind === 'hm-shadowed'
@@ -2180,63 +2182,103 @@ export async function runDoctorFixCli(
     }
   };
 
-  // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
-  for (const plan of planBundle.tier1) {
-    throwIfAborted(signal);
-    const res = await applyDoctorFix(plan, {
-      cwd: targetCwd,
-      signal,
-      onLine,
-      isTrustedStaleLockPath,
-    });
+  // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
+  const batches = createDoctorFixBatches([...planBundle.tier1, ...tier2Plans]);
+  let cancelled = false;
+  const record = (res) => {
     const rec = projectOutcomeRecord(res);
     if (res.backupId) backupIds.push(res.backupId);
     if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
     if (res.status === 'applied') applied.push(rec);
     else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
     else failed.push(rec);
-  }
+    // A cancelled fix still reports what it did; the remaining fixes do not run.
+    if (res.status === 'cancelled' || signal?.aborted) cancelled = true;
+  };
 
-  // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
-  for (let plan of tier2Plans) {
-    throwIfAborted(signal);
-
-    // Global + project duplicates: the project copy is kept unless the user picks otherwise (#459)
-    if (plan.kind === 'instruction-hygiene' && plan.stripChoice && !assumeYes && !isJson && isInteractive) {
-      const choice = await askLine('Duplicated in global and project instructions. Strip which copy? [G]lobal (default) / [p]roject: ');
+  try {
+    // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
+    for (const plan of planBundle.tier1) {
+      if (cancelled) break;
       throwIfAborted(signal);
-      if (/^p/i.test(String(choice || '').trim())) {
-        const replanned = await planDoctorFix(plan.item, { cwd: targetCwd, dupItems: plan.items, dupStrip: 'project' });
-        if (replanned.status !== 'planned') {
-          skipped.push(projectPlanRecord(replanned));
-          continue;
-        }
-        plan = replanned;
-      }
+      record(
+        await applyDoctorFix(plan, {
+          cwd: targetCwd,
+          signal,
+          onLine,
+          isTrustedStaleLockPath,
+          batches,
+        })
+      );
     }
 
-    // Special interactive chooser + strict safety gate for `hm-shadowed` (#362)
-    if (plan.kind === 'hm-shadowed') {
-      let effectivePlan = plan;
+    // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
+    for (let plan of tier2Plans) {
+      if (cancelled) break;
+      throwIfAborted(signal);
 
-      if (assumeYes) {
-        if (!plan.unambiguousAutoSafe) {
+      // Global + project duplicates: the project copy is kept unless the user picks otherwise (#459)
+      if (plan.kind === 'instruction-hygiene' && plan.stripChoice && !assumeYes && !isJson && isInteractive) {
+        const choice = await askLine('Duplicated in global and project instructions. Strip which copy? [G]lobal (default) / [p]roject: ');
+        throwIfAborted(signal);
+        if (/^p/i.test(String(choice || '').trim())) {
+          const replanned = await planDoctorFix(plan.item, { cwd: targetCwd, dupItems: plan.items, dupStrip: 'project' });
+          if (replanned.status !== 'planned') {
+            skipped.push(projectPlanRecord(replanned));
+            continue;
+          }
+          plan = replanned;
+        }
+      }
+
+      // Special interactive chooser + strict safety gate for `hm-shadowed` (#362)
+      if (plan.kind === 'hm-shadowed') {
+        let effectivePlan = plan;
+
+        if (assumeYes) {
+          if (!plan.unambiguousAutoSafe) {
+            if (kindFilter === 'hm-shadowed') {
+              throw new CliError(
+                plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal.',
+                {
+                  exitCode: 1,
+                  code: 'UNSAFE_HM_SHADOWED_FIX',
+                  hint:
+                    plan.manualGuidance ||
+                    'Re-run `hm doctor --fix hm-shadowed` interactively to choose which install to keep.',
+                  details: {
+                    kept: plan.kept ?? null,
+                    removed: [],
+                    skipped: Array.isArray(plan.skipped) ? plan.skipped : [],
+                    dryRun: false,
+                    configPreserved: true,
+                    ...(plan.manualGuidance ? { manualGuidance: plan.manualGuidance } : {}),
+                  },
+                }
+              );
+            }
+            skipped.push(
+              projectNonExecutedPlanRecord(plan, {
+                status: 'skipped',
+                reason: plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal',
+              })
+            );
+            continue;
+          }
+        } else if (isJson || !isInteractive) {
           if (kindFilter === 'hm-shadowed') {
             throw new CliError(
-              plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal.',
+              `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Confirmation required to remove shadowed hm installations.`,
               {
-                exitCode: 1,
-                code: 'UNSAFE_HM_SHADOWED_FIX',
-                hint:
-                  plan.manualGuidance ||
-                  'Re-run `hm doctor --fix hm-shadowed` interactively to choose which install to keep.',
+                exitCode: 2,
+                code: 'CONFIRMATION_REQUIRED',
+                hint: 'Re-run interactively to choose which hm install to keep, pass --yes (-y) to apply the recommended choice, or pass --dry-run (-n) to preview.',
                 details: {
                   kept: plan.kept ?? null,
                   removed: [],
                   skipped: Array.isArray(plan.skipped) ? plan.skipped : [],
                   dryRun: false,
                   configPreserved: true,
-                  ...(plan.manualGuidance ? { manualGuidance: plan.manualGuidance } : {}),
                 },
               }
             );
@@ -2244,221 +2286,198 @@ export async function runDoctorFixCli(
           skipped.push(
             projectNonExecutedPlanRecord(plan, {
               status: 'skipped',
-              reason: plan.autoYesUnsafeReason || 'Refusing unattended hm-shadowed removal',
+              reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
             })
           );
           continue;
-        }
-      } else if (isJson || !isInteractive) {
-        if (kindFilter === 'hm-shadowed') {
-          throw new CliError(
-            `${noInputFlag ? 'Interactive input disabled (`--no-input`).' : 'Non-interactive/CI terminal detected.'} Confirmation required to remove shadowed hm installations.`,
-            {
-              exitCode: 2,
-              code: 'CONFIRMATION_REQUIRED',
-              hint: 'Re-run interactively to choose which hm install to keep, pass --yes (-y) to apply the recommended choice, or pass --dry-run (-n) to preview.',
-              details: {
-                kept: plan.kept ?? null,
-                removed: [],
-                skipped: Array.isArray(plan.skipped) ? plan.skipped : [],
-                dryRun: false,
-                configPreserved: true,
-              },
-            }
-          );
-        }
-        skipped.push(
-          projectNonExecutedPlanRecord(plan, {
-            status: 'skipped',
-            reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
-          })
-        );
-        continue;
-      } else {
-        // Interactive TTY: show numbered installs table, choose KEEP target, preview removals, then confirm
-        const installs = Array.isArray(plan.installs) ? plan.installs : [];
-        const recIdx = plan.recommendedKeepIndex || 1;
-        console.log('');
-        console.log(`  ${c.cyan('[diff]')} ${c.bold('Resolve Multiple hm Installations on PATH')}`);
-        console.log('');
-        for (const inst of installs) {
-          const roleBadge = inst.isActive ? c.green('[ACTIVE]  ') : c.yellow('[SHADOWED]');
-          const verStr = inst.version ? `v${cleanSingleLine(inst.version)}` : 'v—';
-          const recTag = inst.index === recIdx ? c.green(' (recommended)') : '';
-          const manTag = inst.removable === false ? c.gray(' [manual only]') : '';
-          console.log(
-            `    ${c.bold(`[${inst.index}]`)} ${roleBadge} ${c.bold(cleanSingleLine(inst.installType))}  ${verStr}${recTag}${manTag}`
-          );
-          console.log(`        Path: ${c.gray(cleanSingleLine(inst.execPath || inst.installDir || '—'))}`);
-        }
-        console.log('');
-
-        const rawChoice = await askLine(
-          `Which hm install do you want to KEEP? [1-${installs.length}, Enter=${recIdx}, or q to cancel]: `
-        );
-        throwIfAborted(signal);
-        const choice = rawChoice === null ? '' : String(rawChoice).trim().toLowerCase();
-        if (choice === 'q' || choice === 'quit' || choice === 'cancel') {
-          skipped.push(
-            projectNonExecutedPlanRecord(plan, {
-              status: 'skipped',
-              reason: 'Cancelled by user',
-            })
-          );
-          continue;
-        }
-        const chosenIdx = choice === '' ? recIdx : Number(choice);
-        if (!Number.isInteger(chosenIdx) || chosenIdx < 1 || chosenIdx > installs.length) {
-          throw new CliError(`Invalid hm installation selection: "${cleanSingleLine(choice)}"`, {
-            exitCode: 1,
-            code: 'INVALID_SELECTION',
-            hint: `Enter a number from 1 to ${installs.length}, or press Enter to keep [${recIdx}].`,
-          });
-        }
-
-        effectivePlan = await planHmShadowedFix(plan.item, {
-          cwd: targetCwd,
-          keepIndex: chosenIdx,
-          ...(plan.platform ? { platform: plan.platform } : {}),
-        });
-        if (effectivePlan.status !== 'planned') {
-          console.log(c.yellow(`\n  ${cleanSingleLine(effectivePlan.reason || effectivePlan.error || 'Nothing can be automatically removed.')}`));
-          if (effectivePlan.manualGuidance) {
-            for (const gl of String(effectivePlan.manualGuidance).split('\n')) {
-              console.log(`    ${c.gray(cleanSingleLine(gl))}`);
-            }
+        } else {
+          // Interactive TTY: show numbered installs table, choose KEEP target, preview removals, then confirm
+          const installs = Array.isArray(plan.installs) ? plan.installs : [];
+          const recIdx = plan.recommendedKeepIndex || 1;
+          console.log('');
+          console.log(`  ${c.cyan('[diff]')} ${c.bold('Resolve Multiple hm Installations on PATH')}`);
+          console.log('');
+          for (const inst of installs) {
+            const roleBadge = inst.isActive ? c.green('[ACTIVE]  ') : c.yellow('[SHADOWED]');
+            const verStr = inst.version ? `v${cleanSingleLine(inst.version)}` : 'v—';
+            const recTag = inst.index === recIdx ? c.green(' (recommended)') : '';
+            const manTag = inst.removable === false ? c.gray(' [manual only]') : '';
+            console.log(
+              `    ${c.bold(`[${inst.index}]`)} ${roleBadge} ${c.bold(cleanSingleLine(inst.installType))}  ${verStr}${recTag}${manTag}`
+            );
+            console.log(`        Path: ${c.gray(cleanSingleLine(inst.execPath || inst.installDir || '—'))}`);
           }
-          if (effectivePlan.status === 'failed') {
-            failed.push(
-              projectNonExecutedPlanRecord(effectivePlan, {
-                status: 'failed',
-                ok: false,
-                error: effectivePlan.error || 'Selected hm installation cannot be kept safely',
+          console.log('');
+
+          const rawChoice = await askLine(
+            `Which hm install do you want to KEEP? [1-${installs.length}, Enter=${recIdx}, or q to cancel]: `
+          );
+          throwIfAborted(signal);
+          const choice = rawChoice === null ? '' : String(rawChoice).trim().toLowerCase();
+          if (choice === 'q' || choice === 'quit' || choice === 'cancel') {
+            skipped.push(
+              projectNonExecutedPlanRecord(plan, {
+                status: 'skipped',
+                reason: 'Cancelled by user',
               })
             );
-          } else {
+            continue;
+          }
+          const chosenIdx = choice === '' ? recIdx : Number(choice);
+          if (!Number.isInteger(chosenIdx) || chosenIdx < 1 || chosenIdx > installs.length) {
+            throw new CliError(`Invalid hm installation selection: "${cleanSingleLine(choice)}"`, {
+              exitCode: 1,
+              code: 'INVALID_SELECTION',
+              hint: `Enter a number from 1 to ${installs.length}, or press Enter to keep [${recIdx}].`,
+            });
+          }
+
+          effectivePlan = await planHmShadowedFix(plan.item, {
+            cwd: targetCwd,
+            keepIndex: chosenIdx,
+            ...(plan.platform ? { platform: plan.platform } : {}),
+          });
+          if (effectivePlan.status !== 'planned') {
+            console.log(c.yellow(`\n  ${cleanSingleLine(effectivePlan.reason || effectivePlan.error || 'Nothing can be automatically removed.')}`));
+            if (effectivePlan.manualGuidance) {
+              for (const gl of String(effectivePlan.manualGuidance).split('\n')) {
+                console.log(`    ${c.gray(cleanSingleLine(gl))}`);
+              }
+            }
+            if (effectivePlan.status === 'failed') {
+              failed.push(
+                projectNonExecutedPlanRecord(effectivePlan, {
+                  status: 'failed',
+                  ok: false,
+                  error: effectivePlan.error || 'Selected hm installation cannot be kept safely',
+                })
+              );
+            } else {
+              skipped.push(
+                projectNonExecutedPlanRecord(effectivePlan, {
+                  status: 'skipped',
+                  reason: effectivePlan.reason || effectivePlan.error || 'No removable hm installations selected',
+                })
+              );
+            }
+            continue;
+          }
+
+          console.log('');
+          for (const pl of effectivePlan.previewLines || []) {
+            const cleanPl = cleanSingleLine(pl);
+            const styled = cleanPl.startsWith('KEEP:')
+              ? c.green(cleanPl)
+              : cleanPl.startsWith('REMOVE:')
+                ? c.red(cleanPl)
+                : cleanPl.startsWith('Preserved:')
+                  ? c.cyan(cleanPl)
+                  : cleanPl.startsWith('Warning:')
+                    ? c.yellow(cleanPl)
+                    : c.gray(cleanPl);
+            console.log(`    ${styled}`);
+          }
+          console.log('');
+
+          const confirmed = await askConfirm(
+            `Proceed with removing ${effectivePlan.removed.length} shadowed hm install(s)? [y/N] `
+          );
+          throwIfAborted(signal);
+          if (!confirmed) {
             skipped.push(
               projectNonExecutedPlanRecord(effectivePlan, {
                 status: 'skipped',
-                reason: effectivePlan.reason || effectivePlan.error || 'No removable hm installations selected',
+                reason: 'Cancelled by user',
               })
             );
+            continue;
           }
-          continue;
         }
 
-        console.log('');
-        for (const pl of effectivePlan.previewLines || []) {
-          const cleanPl = cleanSingleLine(pl);
-          const styled = cleanPl.startsWith('KEEP:')
-            ? c.green(cleanPl)
-            : cleanPl.startsWith('REMOVE:')
-              ? c.red(cleanPl)
-              : cleanPl.startsWith('Preserved:')
-                ? c.cyan(cleanPl)
-                : cleanPl.startsWith('Warning:')
-                  ? c.yellow(cleanPl)
-                  : c.gray(cleanPl);
-          console.log(`    ${styled}`);
-        }
-        console.log('');
+        const res = await applyDoctorFix(effectivePlan, {
+          cwd: targetCwd,
+          signal,
+          onLine,
+          isTrustedStaleLockPath,
+          ...(typeof runCommand === 'function' ? { runCommand } : {}),
+          ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
+          ...(typeof removeDir === 'function' ? { removeDir } : {}),
+        });
+        const rec = projectOutcomeRecord(res);
+        if (res.status === 'applied') applied.push(rec);
+        else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
+        else failed.push(rec);
+        continue;
+      }
 
-        const confirmed = await askConfirm(
-          `Proceed with removing ${effectivePlan.removed.length} shadowed hm install(s)? [y/N] `
+      // Security: NEVER auto-approve npm-allow-scripts under blanket unscoped `hm doctor --fix --yes`
+      if (plan.kind === 'npm-allow-scripts' && assumeYes && kindFilter !== 'npm-allow-scripts') {
+        skipped.push(
+          projectNonExecutedPlanRecord(plan, {
+            status: 'skipped',
+            reason:
+              'Skipped in blanket --yes fix: npm-allow-scripts requires reviewing scripts interactively or scoping explicitly via `hm doctor --fix npm-allow-scripts`.',
+          })
         );
-        throwIfAborted(signal);
-        if (!confirmed) {
-          skipped.push(
-            projectNonExecutedPlanRecord(effectivePlan, {
-              status: 'skipped',
-              reason: 'Cancelled by user',
-            })
-          );
+        continue;
+      }
+
+      let confirmed = Boolean(assumeYes);
+      if (!confirmed) {
+        if (!isJson && isInteractive) {
+          console.log('');
+          console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
+          if (plan.summary) console.log(`  ${planTextVerbatim(plan.summary, plan)}`);
+          if (plan.diffText) {
+            for (const dl of String(plan.diffText).split('\n').slice(0, 30)) {
+              const vdl = asciiVerbatim(dl);
+              const styled = dl.startsWith('+') ? c.green(vdl) : dl.startsWith('-') ? c.red(vdl) : c.gray(vdl);
+              console.log(`    ${styled}`);
+            }
+          } else if (Array.isArray(plan.previewLines)) {
+            for (const pl of plan.previewLines.slice(0, 12)) {
+              console.log(`    ${c.gray(planTextVerbatim(pl, plan))}`);
+            }
+          }
+          confirmed = await askConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `);
+          throwIfAborted(signal);
+        } else {
+          skipped.push({
+            ...projectPlanRecord(plan),
+            status: 'skipped',
+            reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
+          });
           continue;
         }
       }
 
-      const res = await applyDoctorFix(effectivePlan, {
-        cwd: targetCwd,
-        signal,
-        onLine,
-        isTrustedStaleLockPath,
-        ...(typeof runCommand === 'function' ? { runCommand } : {}),
-        ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
-        ...(typeof removeDir === 'function' ? { removeDir } : {}),
-      });
-      const rec = projectOutcomeRecord(res);
-      if (res.status === 'applied') applied.push(rec);
-      else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
-      else failed.push(rec);
-      continue;
-    }
-
-    // Security: NEVER auto-approve npm-allow-scripts under blanket unscoped `hm doctor --fix --yes`
-    if (plan.kind === 'npm-allow-scripts' && assumeYes && kindFilter !== 'npm-allow-scripts') {
-      skipped.push(
-        projectNonExecutedPlanRecord(plan, {
-          status: 'skipped',
-          reason:
-            'Skipped in blanket --yes fix: npm-allow-scripts requires reviewing scripts interactively or scoping explicitly via `hm doctor --fix npm-allow-scripts`.',
-        })
-      );
-      continue;
-    }
-
-    let confirmed = Boolean(assumeYes);
-    if (!confirmed) {
-      if (!isJson && isInteractive) {
-        console.log('');
-        console.log(`  ${c.cyan('[diff]')} ${c.bold(cleanSingleLine(plan.title || plan.kind))}`);
-        if (plan.summary) console.log(`  ${planTextVerbatim(plan.summary, plan)}`);
-        if (plan.diffText) {
-          for (const dl of String(plan.diffText).split('\n').slice(0, 30)) {
-            const vdl = asciiVerbatim(dl);
-            const styled = dl.startsWith('+') ? c.green(vdl) : dl.startsWith('-') ? c.red(vdl) : c.gray(vdl);
-            console.log(`    ${styled}`);
-          }
-        } else if (Array.isArray(plan.previewLines)) {
-          for (const pl of plan.previewLines.slice(0, 12)) {
-            console.log(`    ${c.gray(planTextVerbatim(pl, plan))}`);
-          }
-        }
-        confirmed = await askConfirm(`Apply Tier 2 fix (${plan.kind})? [y/N] `);
-        throwIfAborted(signal);
-      } else {
+      if (!confirmed) {
         skipped.push({
           ...projectPlanRecord(plan),
           status: 'skipped',
-          reason: 'Confirmation required for Tier 2 fix (re-run interactively or pass --yes)',
+          reason: 'Cancelled by user',
         });
         continue;
       }
-    }
 
-    if (!confirmed) {
-      skipped.push({
-        ...projectPlanRecord(plan),
-        status: 'skipped',
-        reason: 'Cancelled by user',
-      });
-      continue;
+      record(
+        await applyDoctorFix(plan, {
+          cwd: targetCwd,
+          signal,
+          onLine,
+          isTrustedStaleLockPath,
+          batches,
+        })
+      );
     }
-
-    const res = await applyDoctorFix(plan, {
-      cwd: targetCwd,
-      signal,
-      onLine,
-      isTrustedStaleLockPath,
-    });
-    const rec = projectOutcomeRecord(res);
-    if (res.backupId) backupIds.push(res.backupId);
-    if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
-    if (res.status === 'applied') applied.push(rec);
-    else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
-    else failed.push(rec);
+  } catch (err) {
+    // Ctrl+C between fixes: report the fixes that already ran instead of dropping them.
+    // Any other error stays an error, even after Ctrl+C.
+    if (!isAbortError(err)) throw err;
+    cancelled = true;
   }
 
-  const ok = failed.length === 0;
+  const ok = failed.length === 0 && !cancelled;
   const hmTopFields = buildHmShadowedTopLevelFields([...applied, ...skipped, ...failed]);
   const payload = {
     schemaVersion: JSON_SCHEMA_VERSION,
@@ -2467,6 +2486,7 @@ export async function runDoctorFixCli(
     safeOnly: Boolean(safeOnly),
     kindFilter: kindFilter || null,
     ...hmTopFields,
+    ...(cancelled ? { cancelled: true } : {}),
     summary: {
       planned: planBundle.planned.length,
       applied: applied.length,
@@ -2479,10 +2499,12 @@ export async function runDoctorFixCli(
     skipped,
     failed,
   };
+  const exitCode = cancelled ? 130 : ok ? 0 : 1;
+  if (cancelled) ctx.activity?.set({ outcome: 'cancelled' });
 
   if (isJson) {
     console.log(JSON.stringify(payload, null, 2));
-    process.exitCode = ok ? 0 : 1;
+    process.exitCode = exitCode;
     return;
   }
 
@@ -2490,7 +2512,8 @@ export async function runDoctorFixCli(
     for (const r of failed) {
       console.error(cErr.red(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.error || r.title || 'Failed')}`));
     }
-    process.exitCode = ok ? 0 : 1;
+    if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
+    process.exitCode = exitCode;
     return;
   }
 
@@ -2540,6 +2563,15 @@ export async function runDoctorFixCli(
       })) {
         console.error(line);
       }
+      for (const w of Array.isArray(r.warnings) ? r.warnings : []) {
+        for (const line of wrapIndentedText(recordTextVerbatim(w, r), summaryCols, {
+          indent: 4,
+          continuationIndent: 6,
+          prefix: `${cErr.yellow('!')} `,
+        })) {
+          console.error(line);
+        }
+      }
     }
     const freedNote = totalFreedBytes > 0 ? `, freed ${formatBytes(totalFreedBytes)}` : '';
     const backupNote = backupIds.length > 0 ? `, ${backupIds.length} backup(s)` : '';
@@ -2552,8 +2584,9 @@ export async function runDoctorFixCli(
       console.log(line);
     }
   }
+  if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
   console.log('');
-  process.exitCode = ok ? 0 : 1;
+  process.exitCode = exitCode;
 }
 
 export async function cmdRepair(ctx, preScanned = null, fixAll = false, deps = null) {
@@ -2652,8 +2685,9 @@ async function runRepairCommand(ctx, preScanned, fixAll, deps) {
   ctx.activity?.set({ targets: targets.map((h) => h.id) });
   let allOk = true;
   const repaired = [];
+  // One snapshot for the whole batch, so `--all` spends one retention slot, not one per harness.
+  await (deps?.preMutation || guardHarnessMutation)(ctx, 'repair', targets.map((h) => h.id));
   for (const h of targets) {
-    await guardHarnessMutation(ctx, 'repair', [h.id]);
     const res = await repairHostHarness(h, onLine, { runDoctorAfter: true });
     if (!res.ok) allOk = false;
     repaired.push({
@@ -2981,7 +3015,7 @@ async function runDedupeCommand(ctx, deps = null) {
       await (deps?.preMutation || guardHarnessMutation)(ctx, 'dedupe', [target.id], { destructive: true });
       // The backup takes time: the copy being kept must still be the same file and survive the removal.
       const stale =
-        checkKept(toRemove.map((r) => r.removeAction)) ??
+        (await checkKept(toRemove.map((r) => r.removeAction), ctx.signal)) ??
         (autoYes ? getDedupeActiveCopyUnsafeReason(target, keep, toRemove) : null);
       if (stale) {
         throw new CliError(`Aborting deduplication for ${target.name}: ${stale}.`, { exitCode: 1, code: 'UNSAFE_DEDUPE' });
@@ -3278,19 +3312,28 @@ async function runCleanCommand(ctx, deps = null) {
     }
   }
   let checkedPlan = null;
+  let cancelled = false;
   if (!deps || deps.preMutation) {
     const cleanupPlan = planBackupCleanup(effectiveArtifacts, { includeDirs, keepLatestOld });
     const doomed = cleanupPlan.toRemove.map((item) => item.path);
     const { treeIdentity } = await import('../auto-backup.js');
     const beforeBackup = new Map();
     for (const p of doomed) beforeBackup.set(p, await treeIdentity(p));
-    await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true });
+    try {
+      await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true });
+    } catch (err) {
+      // Ctrl+C during the backup: nothing was removed, and the report below says so.
+      if (!ctx.signal?.aborted) throw err;
+      cancelled = true;
+    }
     // The backup takes time: revalidate again immediately before deletion.
     // A null identity (unreadable or too large) proves nothing, so those are kept too.
     checkedPlan = { items: cleanupPlan.toRemove, before: beforeBackup, kept: cleanupPlan.kept.length };
   }
   let res;
-  if (checkedPlan) {
+  if (cancelled) {
+    res = { removedCount: 0, freedBytes: 0, errors: [], keptCount: checkedPlan?.kept ?? 0 };
+  } else if (checkedPlan) {
     // The backup takes time: each item is rechecked immediately before its own deletion.
     const { removeCheckedArtifacts } = await import('../auto-backup.js');
     const { changed, ...removal } = await removeCheckedArtifacts(checkedPlan.items, checkedPlan.before, (list) =>
@@ -3302,18 +3345,17 @@ async function runCleanCommand(ctx, deps = null) {
   } else {
     res = cleanLeftoverArtifacts(effectiveArtifacts, { includeDirs, keepLatestOld });
   }
-  if (checkedPlan && ctx.signal?.aborted) {
-    ctx.activity?.set({ outcome: 'cancelled' });
-    console.error(cErr.yellow(`Cancelled after removing ${res.removedCount} artifact(s).`));
-    process.exitCode = 130;
-    return;
-  }
+  // A cancel still reports the partial counts and every failure, then exits 130.
+  if (checkedPlan && ctx.signal?.aborted) cancelled = true;
+  if (cancelled) ctx.activity?.set({ outcome: 'cancelled' });
   const hasProblems = res.errors.length > 0 || skippedChanged.length > 0;
+  const exitCode = cancelled ? 130 : hasProblems ? 1 : 0;
   if (isJson) {
     console.log(
       JSON.stringify(
         {
-          ok: !hasProblems,
+          ok: !hasProblems && !cancelled,
+          ...(cancelled ? { cancelled: true } : {}),
           dryRun: false,
           removedCount: res.removedCount,
           freedBytes: res.freedBytes,
@@ -3326,10 +3368,12 @@ async function runCleanCommand(ctx, deps = null) {
         2
       )
     );
-    if (hasProblems) process.exitCode = 1;
+    if (exitCode) process.exitCode = exitCode;
     return;
   }
-  if (!quiet) {
+  if (cancelled) {
+    console.error(cErr.yellow(`Cancelled after removing ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
+  } else if (!quiet) {
     console.log(c.green(`Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}.`));
     if (res.keptCount > 0) {
       console.log(c.gray(`Kept ${res.keptCount} newest .old binary for rollback (pass --purge or --all to delete everything).`));
@@ -3346,9 +3390,7 @@ async function runCleanCommand(ctx, deps = null) {
   for (const e of res.errors) {
     console.error(cErr.red(`Failed to remove ${asciiVerbatim(cleanSingleLine(e.path))}: ${asciiVerbatimData(cleanSingleLine(e.error), [cleanSingleLine(e.path)])}`));
   }
-  if (res.errors.length > 0 || skippedChanged.length > 0) {
-    process.exitCode = 1;
-  }
+  if (exitCode) process.exitCode = exitCode;
 }
 
 /**

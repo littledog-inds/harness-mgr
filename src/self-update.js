@@ -3053,6 +3053,8 @@ async function runReleaseSelfUpdate({
       return { ok: true, mode: 'release', updated: false, beforeVer, afterVer: beforeVer };
     }
   }
+  const stopRelease = await beforeSelfUpdateChange(opts, onLine, 'release', beforeVer);
+  if (stopRelease) return stopRelease;
 
   const scriptName = platform === 'win32' ? 'install.ps1' : 'install.sh';
   const sourceScript = path.join(installDir, 'scripts', scriptName);
@@ -3365,6 +3367,8 @@ async function runNpmSelfUpdate({
       return { ok: true, mode: 'npm', updated: false, beforeVer, afterVer: beforeVer };
     }
   }
+  const stopNpm = await beforeSelfUpdateChange(opts, onLine, 'npm', beforeVer);
+  if (stopNpm) return stopNpm;
 
   if (opts.signal?.aborted) {
     onLine('Self-update cancelled before start.', true);
@@ -3892,6 +3896,17 @@ async function runNpmSelfUpdate({
 }
 
 /**
+ * Calls `opts.beforeChange` (a pre-change backup) once the update is known to modify the install.
+ * Returns a cancelled result when the hook returns false or the run was aborted, else null.
+ */
+async function beforeSelfUpdateChange(opts, onLine, mode, beforeVer) {
+  if (typeof opts.beforeChange !== 'function') return null;
+  if ((await opts.beforeChange({ mode })) !== false && !opts.signal?.aborted) return null;
+  onLine('Self-update cancelled before start.', true);
+  return { ok: false, mode, cancelled: true, beforeVer, afterVer: beforeVer };
+}
+
+/**
  * Safely update `hm` in place for Git checkouts, installer-managed releases, and global npm installs.
  * Refuses to modify a dirty Git tree, unmanaged directories, non-global npm installs, or downgrades.
  *
@@ -4072,6 +4087,22 @@ export async function runSelfUpdate(onLine = () => {}, opts = {}) {
     signal: opts.signal,
   });
   if (!fetchRes.ok) return { ok: false, mode: 'git', cancelled: fetchRes.cancelled, beforeVer, afterVer: beforeVer };
+
+  // Nothing to pull means nothing changes; any doubt counts as a change.
+  if (typeof opts.beforeChange === 'function') {
+    const behind = await Promise.resolve(
+      execCap('git', ['rev-list', '--count', `HEAD..origin/${branch}`], {
+        cwd: installDir,
+        env: gitEnv,
+        timeoutMs: 5000,
+        signal: opts.signal,
+      })
+    ).catch(() => null);
+    if (!(behind?.code === 0 && String(behind.stdout ?? '').trim() === '0')) {
+      const stopGit = await beforeSelfUpdateChange(opts, onLine, 'git', beforeVer);
+      if (stopGit) return stopGit;
+    }
+  }
 
   onLine(`\n=== Pulling origin/${branch} (fast-forward only) ===`, false);
   const pullRes = await runCmd('git', ['pull', '--ff-only', 'origin', branch], {

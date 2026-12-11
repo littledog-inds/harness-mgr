@@ -423,7 +423,20 @@ const HARNESS_PATH_SEGMENTS = {
  * id list covers every harness, so nothing is silently left out.
  */
 export function harnessBackupTargets(harnessIds = [], opts = {}) {
-  const found = discoverBackupTargetsDetailed({ ...opts, skipSkills: true });
+  return selectHarnessTargets(discoverBackupTargetsDetailed({ ...opts, skipSkills: true }), harnessIds, opts);
+}
+
+/** `harnessBackupTargets` without blocking the event loop: the TUI stays responsive while it walks. */
+export async function harnessBackupTargetsAsync(harnessIds = [], opts = {}) {
+  const found = await discoverBackupTargetsDetailedAsync({ ...opts, skipSkills: true });
+  return selectHarnessTargets(found, harnessIds, opts);
+}
+
+/** True for an id `harnessBackupTargets` can narrow to; anything else falls back to every harness. */
+export const isKnownBackupHarness = (id) =>
+  Object.hasOwn(HARNESS_PATH_SEGMENTS, String(id || '').toLowerCase().split('-')[0]);
+
+function selectHarnessTargets(found, harnessIds, opts) {
   const all = found.targets.filter((t) => ['harness-config', 'rules', 'hooks'].includes(t.category)).map((t) => t.path);
   // An existing config outside the allowed roots stays excluded, but it is a missed capture.
   const failures = found.skipped.filter((s) => CAPTURE_FAILURES.has(s.reason) || s.reason === 'outside-root');
@@ -634,9 +647,9 @@ function toMutationResult(res, { allowSkipped = false, harnessTree = false } = {
   return { ok: false, backupId, error: `backup skipped ${missed.length} file(s)${first}` };
 }
 
-function mutationBackupOptions(opts, paths = []) {
+function mutationBackupOptions(opts, paths = [], fileTargets = null) {
   // Anything that is not a directory now must not be walked if it becomes one before capture.
-  const fileTargets = paths.filter((p) => {
+  fileTargets ??= paths.filter((p) => {
     try {
       return !fs.lstatSync(p).isDirectory();
     } catch {
@@ -655,6 +668,47 @@ function mutationBackupOptions(opts, paths = []) {
   };
 }
 
+/** Lets the event loop run between chunks of synchronous checks. */
+const yieldTick = () => new Promise((resolve) => setImmediate(resolve));
+const YIELD_EVERY = 32;
+
+async function existingPathsAsync(targets) {
+  const present = [];
+  for (const p of Array.isArray(targets) ? targets : []) {
+    try {
+      await fs.promises.lstat(p);
+      present.push(p);
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') present.push(p);
+    }
+  }
+  return present;
+}
+
+/** `withLinkTargets` in chunks: each link chain is checked synchronously, so a long list yields. */
+async function withLinkTargetsAsync(action, paths) {
+  const out = { paths: [], refused: [] };
+  for (let i = 0; i < paths.length; i += YIELD_EVERY) {
+    const part = withLinkTargets(action, paths.slice(i, i + YIELD_EVERY));
+    out.paths.push(...part.paths);
+    out.refused.push(...part.refused);
+    await yieldTick();
+  }
+  return out;
+}
+
+async function fileTargetsAsync(paths) {
+  const files = [];
+  for (const p of paths) {
+    try {
+      if (!(await fs.promises.lstat(p)).isDirectory()) files.push(p);
+    } catch {
+      files.push(p);
+    }
+  }
+  return files;
+}
+
 const inFlight = new Set();
 
 export const pendingMutationBackups = () => inFlight.size;
@@ -668,20 +722,27 @@ export async function settleMutationBackups() {
  * Snapshot whatever exists among `targets` before changing it. Nothing to back up is success.
  * @returns {Promise<{ ok: boolean, backupId: string | null, error?: string }>}
  */
-export async function snapshotBeforeMutation(action, targets, opts = {}) {
-  const present = existingPaths(targets);
+export function snapshotBeforeMutation(action, targets, opts = {}) {
+  // Tracked from the first call, so an exit waits for one still checking its targets.
+  const run = snapshotTargets(action, targets, opts);
+  inFlight.add(run);
+  const done = () => inFlight.delete(run);
+  run.then(done, done);
+  return run;
+}
+
+/** @returns {Promise<{ ok: boolean, backupId: string | null, error?: string }>} */
+async function snapshotTargets(action, targets, opts) {
+  // Every check before the snapshot is async or chunked, so the TUI keeps handling input.
+  const present = await existingPathsAsync(targets);
   if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
-  const { paths, refused } = withLinkTargets(action, present);
+  const { paths, refused } = await withLinkTargetsAsync(action, present);
+  const fileTargets = await fileTargetsAsync(paths);
   const run = createPreMutationBackupAsync(action, paths, mutationBackupOptions({
     ...opts,
     ...(action === 'clean' ? { maxSnapshotCompressedBytes: MAX_CLEAN_SNAPSHOT_BYTES } : {}),
-  }, paths));
-  inFlight.add(run);
-  try {
-    return withDiscoveryFailures(toMutationResult(await run, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
-  } finally {
-    inFlight.delete(run);
-  }
+  }, paths, fileTargets));
+  return withDiscoveryFailures(toMutationResult(await run, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
 }
 
 /** Lists built by `harnessBackupTargets` carry `missed`. */
@@ -704,23 +765,70 @@ export function snapshotBeforeMutationSync(action, targets, opts = {}) {
 }
 
 /**
+ * One pre-change snapshot for a bulk update, repair or dedupe. Pass it as `mutationBatch` in the
+ * mutator options: the first guarded call snapshots every listed harness and later calls reuse that
+ * result, so a batch spends one retention slot instead of pushing older snapshots out.
+ * @param {string[]} harnessIds
+ * @returns {{ harnessIds: string[], result: Promise<any> | null }}
+ */
+export function createMutationBatch(harnessIds = []) {
+  return { harnessIds: [...new Set(harnessIds.filter(Boolean))], result: null };
+}
+
+/**
+ * The batch's one snapshot, taken by its first caller; later callers get the same result.
+ * @returns {Promise<{ ok: boolean, backupId: string | null, error?: string }>}
+ */
+export async function snapshotForBatch(batch, action, opts = {}) {
+  return (await batchSnapshot(batch, action, opts)).res;
+}
+
+async function batchSnapshot(batch, action, opts, ownTargets = null) {
+  const first = !batch.result;
+  batch.result ??= (async () => {
+    try {
+      // A harness batch covers every listed harness; any other batch (PATH edits) shares the
+      // first caller's targets, which are the same file for every call.
+      const targets = Array.isArray(batch.harnessIds)
+        ? await harnessBackupTargetsAsync(batch.harnessIds, opts)
+        : ((await ownTargets?.()) ?? []);
+      return await snapshotBeforeMutation(action, targets, opts);
+    } catch (err) {
+      return { ok: false, backupId: null, error: err?.message || String(err) };
+    }
+  })();
+  return { res: await batch.result, first };
+}
+
+/**
  * Wrap a non-destructive mutator (update, repair): snapshot first, warn and continue on failure.
+ * A `mutationBatch` in the arguments shares one snapshot across the batch and warns once.
  * @param {string} action
- * @param {(...args: any[]) => string[]} getTargets
+ * @param {(...args: any[]) => string[] | Promise<string[]>} getTargets
  * @param {(...args: any[]) => any} mutate
- * @param {Record<string, any> & { onWarn?: (message: string, ...args: any[]) => void }} [opts]
+ * @param {Record<string, any> & { onWarn?: (message: string, ...args: any[]) => void, when?: (...args: any[]) => boolean }} [opts]
  */
 export function withPreMutationSnapshot(action, getTargets, mutate, opts = {}) {
   return async (/** @type {any[]} */ ...args) => {
+    // A call that cannot change anything (no command to run) must not spend a retention slot.
+    if (opts.when && !opts.when(...args)) return mutate(...args);
     const signal = args.find((a) => a?.signal)?.signal;
+    const batch = args.find((a) => a?.mutationBatch)?.mutationBatch;
     let res;
+    let warn = true;
     try {
-      res = await snapshotBeforeMutation(action, getTargets(...args), { ...opts, signal });
+      if (batch) {
+        const shared = await batchSnapshot(batch, action, { ...opts, signal }, () => getTargets(...args));
+        res = shared.res;
+        warn = shared.first;
+      } else {
+        res = await snapshotBeforeMutation(action, await getTargets(...args), { ...opts, signal });
+      }
     } catch (err) {
       res = { ok: false, error: err?.message || String(err) };
     }
     if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
-    if (!res.ok) opts.onWarn?.(`Pre-${action} backup failed: ${res.error}`, ...args);
+    if (!res.ok && warn) opts.onWarn?.(`Pre-${action} backup failed: ${res.error}`, ...args);
     return mutate(...args);
   };
 }
@@ -904,16 +1012,18 @@ function entryKey(p) {
 }
 
 /** Running the kept executable needs its path, every link on the way, and the real file. */
-function removalBreaks(keptPath, real, removeAction) {
+function removalBreaks(keptPath, real, removeAction, platform = process.platform) {
   const doomed = new Set(removalFootprint(removeAction, path.basename(keptPath)).map(entryKey).filter(Boolean));
   // `npm uninstall -g` without a prefix: the global root is unknown, so match its layout.
   const { type, prefix, pkg } = removeAction || {};
-  const root = process.platform === 'win32' ? 'npm' : 'lib';
-  const globalLayout = type === 'npm-global' && !prefix && pkg ? `/${root}/node_modules/${pkg}/` : null;
+  const win = platform === 'win32';
+  const root = win ? 'npm' : 'lib';
+  const fold = (p) => (win ? p.toLowerCase() : p);
+  const globalLayout = type === 'npm-global' && !prefix && pkg ? fold(`/${root}/node_modules/${pkg}/`) : null;
   const links = [];
   resolveLinkTarget(keptPath, links);
   return [path.resolve(keptPath), ...links, real].some((needed) => {
-    if (globalLayout && needed.split(path.sep).join('/').includes(globalLayout)) return true;
+    if (globalLayout && fold(needed.split(path.sep).join('/')).includes(globalLayout)) return true;
     for (let p = needed; ; p = path.dirname(p)) {
       const key = entryKey(p);
       if (key && doomed.has(key)) return true;
@@ -922,18 +1032,38 @@ function removalBreaks(keptPath, real, removeAction) {
   });
 }
 
+async function defaultNpmGlobalPrefix(signal) {
+  const { resolveNpmGlobalPrefix } = await import('./updater.js');
+  return resolveNpmGlobalPrefix({ signal });
+}
+
 /**
  * Record what the kept executable is now. The returned check answers, right before a removal,
  * why it must not run: the kept path resolves elsewhere, or the removal would delete part of it.
+ *
+ * On Windows a prefixless `npm uninstall -g` acts on npm's configured prefix, which can be any
+ * directory (`<prefix>\node_modules\<pkg>` with `<prefix>\<name>.cmd` shims), so the check asks
+ * npm for that prefix and compares the real footprint. If npm cannot say, the removal is refused.
  * @param {string} keptPath
- * @returns {(removeActions: any[]) => string | null}
+ * @param {{ platform?: string, resolveNpmPrefix?: (signal?: AbortSignal | null) => Promise<string | null> }} [opts]
+ * @returns {(removeActions: any[], signal?: AbortSignal | null) => Promise<string | null>}
  */
-export function watchKeptInstall(keptPath) {
+export function watchKeptInstall(keptPath, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const resolvePrefix = opts.resolveNpmPrefix || defaultNpmGlobalPrefix;
   const before = executableIdentity(keptPath);
-  return (removeActions) => {
+  let globalPrefix;
+  return async (removeActions, signal = null) => {
+    let actions = removeActions;
+    const prefixless = (a) => a?.type === 'npm-global' && !a.prefix && a.pkg;
+    if (platform === 'win32' && actions.some(prefixless)) {
+      globalPrefix ??= (await resolvePrefix(signal).catch(() => null)) || null;
+      if (!globalPrefix) return `could not resolve the global npm prefix that the removal would use (${keptPath})`;
+      actions = actions.map((a) => (prefixless(a) ? { ...a, prefix: globalPrefix } : a));
+    }
     const now = executableIdentity(keptPath);
     if (!now || now.id !== before?.id) return `the kept install is gone or now points elsewhere (${keptPath})`;
-    if (removeActions.some((a) => removalBreaks(keptPath, now.real, a))) {
+    if (actions.some((a) => removalBreaks(keptPath, now.real, a, platform))) {
       return `removal would delete the install chosen to keep (${keptPath})`;
     }
     return null;
@@ -942,23 +1072,93 @@ export function watchKeptInstall(keptPath) {
 
 const gateDedupe = createDestructiveGate();
 
+function pathProfileTargets(updater) {
+  const profile = updater.resolveUserPathProfile?.();
+  return profile ? [profile.profilePath, ...(profile.legacyFishPath ? [profile.legacyFishPath] : [])] : [];
+}
+
+const MAX_PROFILE_BYTES = 1024 * 1024;
+
+/** True when the shell profile (or the legacy fish file) already names `dir`. */
+function profileMentions(updater, dir) {
+  const profile = updater.resolveUserPathProfile?.();
+  if (!profile || typeof dir !== 'string' || !dir.trim()) return false;
+  return [profile.profilePath, profile.legacyFishPath].filter(Boolean).some((p) => {
+    try {
+      const st = fs.statSync(p);
+      return st.isFile() && st.size <= MAX_PROFILE_BYTES && fs.readFileSync(p, 'utf8').includes(dir.trim());
+    } catch {
+      return false;
+    }
+  });
+}
+
+function npmPolicyTargets(params) {
+  const dir = path.resolve(String(params?.prefixDir || '').trim());
+  return [path.join(dir, 'package.json'), path.join(dir, 'package-lock.json')];
+}
+
 /** Pre-mutation snapshots around the updater functions the TUI calls. */
 export function createGuardedMutators(updater, selfUpdate) {
   const warnToLog = (message, _target, onLine) => onLine?.(message, true);
-  const harnessTargets = (h) => harnessBackupTargets([h?.id]);
+  const harnessTargets = (h) => harnessBackupTargetsAsync([h?.id]);
   return {
-    updateHostHarness: withPreMutationSnapshot('update', harnessTargets, updater.updateHostHarness, { onWarn: warnToLog }),
-    repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, updater.repairHostHarness, { onWarn: warnToLog }),
-    runSelfUpdate: withPreMutationSnapshot('self-update', () => hmConfigTargets(), selfUpdate?.runSelfUpdate, {
-      onWarn: (message, onLine) => onLine?.(message, true),
+    updateHostHarness: withPreMutationSnapshot('update', harnessTargets, updater.updateHostHarness, {
+      onWarn: warnToLog,
+      when: (h) => Boolean(h?.updateAction?.cmd),
     }),
+    repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, updater.repairHostHarness, {
+      onWarn: warnToLog,
+      when: (h) => Boolean(h?.repairAction?.cmd),
+    }),
+    // A reinstall for the host architecture can rewrite the harness config, like an update.
+    fixHarnessArch: withPreMutationSnapshot('arch-fix', harnessTargets, updater.fixHarnessArch, {
+      onWarn: warnToLog,
+      when: (h) => Boolean(h?.fixArchAction?.cmd) && !h.fixArchAction.isCheckOnly,
+    }),
+    // Reinstalling a harness over an existing copy can migrate its config. A fresh install of
+    // anything else writes binaries and packages, which backups exclude by design.
+    installDiscoverHarness: withPreMutationSnapshot('install', harnessTargets, updater.installDiscoverHarness, {
+      onWarn: warnToLog,
+      when: (h, _onLine, opts) =>
+        Boolean(h?.defaultInstall?.cmd) && isKnownBackupHarness(h?.id) && Boolean(h?.alreadyInstalled || h?.installed || opts?.replacesInPlace),
+    }),
+    // Only the POSIX profile append is a file; the Windows user PATH lives in the registry.
+    addDirToUserPath: withPreMutationSnapshot('path', () => pathProfileTargets(updater), updater.addDirToUserPath, {
+      onWarn: warnToLog,
+      // A directory the profile already names is a no-op append.
+      when: (dir) => typeof updater.resolveUserPathProfile === 'function' && !profileMentions(updater, dir),
+    }),
+    // Approval rewrites the prefix's `package.json` policy (and may touch its lockfile).
+    approveAndRebuildNpmScripts: withPreMutationSnapshot('allow-scripts', npmPolicyTargets, updater.approveAndRebuildNpmScripts, {
+      onWarn: (message, params) => params?.onLine?.(message, true),
+      when: (params) => typeof params?.prefixDir === 'string' && params.prefixDir.trim() !== '',
+    }),
+    // The update decides whether anything changes; it calls `beforeChange` only when it will.
+    runSelfUpdate: (onLine, opts = {}) =>
+      selfUpdate?.runSelfUpdate(onLine, {
+        ...opts,
+        beforeChange: async () => {
+          const res = await snapshotBeforeMutation('self-update', hmConfigTargets(), { signal: opts.signal }).catch((err) => ({
+            ok: false,
+            error: err?.message || String(err),
+          }));
+          if (opts.signal?.aborted) return false;
+          if (!res.ok) onLine?.(`Pre-self-update backup failed: ${res.error}`, true);
+          return true;
+        },
+      }),
     removeInstallAction: async (removeAction, onLine, opts) => {
       const ids = opts?.harnessId ? [opts.harnessId] : [];
       const checkKept = opts?.keptPath ? watchKeptInstall(opts.keptPath) : null;
-      const backup = await snapshotBeforeMutation('dedupe', harnessBackupTargets(ids), { signal: opts?.signal });
+      const signal = opts?.signal;
+      // A bulk dedupe shares one snapshot (`mutationBatch`), so it spends one retention slot.
+      const backup = opts?.mutationBatch
+        ? (await batchSnapshot(opts.mutationBatch, 'dedupe', { signal })).res
+        : await snapshotBeforeMutation('dedupe', await harnessBackupTargetsAsync(ids), { signal });
       // `local-npm-dir` removal never looks at the signal, so check it here.
       if (opts?.signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
-      const unsafe = checkKept?.([removeAction]);
+      const unsafe = await checkKept?.([removeAction], opts?.signal);
       if (unsafe) {
         const error = `Nothing was removed: ${unsafe}.`;
         onLine?.(error, true);

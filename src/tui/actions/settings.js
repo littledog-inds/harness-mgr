@@ -668,11 +668,12 @@ export function createSettingsActions(ctx) {
           refreshAll(false).catch(() => {});
         };
 
+        // Async first: the sync variant prunes the whole store on the TUI thread.
         const backupFn =
-          typeof createPreMutationBackup === 'function'
-            ? createPreMutationBackup
-            : typeof createPreMutationBackupAsync === 'function'
-              ? createPreMutationBackupAsync
+          typeof createPreMutationBackupAsync === 'function'
+            ? createPreMutationBackupAsync
+            : typeof createPreMutationBackup === 'function'
+              ? createPreMutationBackup
               : null;
         let resetBackupId = null;
         if (backupFn) {

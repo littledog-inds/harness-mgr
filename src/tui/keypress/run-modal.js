@@ -192,7 +192,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
     openBugReportModal?.({ contextKind: 'log', modal: m });
     return true;
   }
-  if (m.running && (str === 'x' || str === 'X')) {
+  if (m.running && (str === 'x' || str === 'X' || (m.escCancels && key?.name === 'escape'))) {
     m.controller?.abort();
     render();
     return true;
