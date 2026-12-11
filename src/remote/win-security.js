@@ -4,7 +4,7 @@
 // variable, and fails closed when that root or the answer is unavailable.
 
 import path from 'node:path';
-import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
 import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
 
 /** @typedef {(command: string, args: string[], options: any) => any} SpawnSyncLike */
@@ -19,6 +19,8 @@ export const TRUSTED_WINDOWS_OWNER_SIDS = Object.freeze([
 const PIPE_ENDPOINT_RE = /^\\\\\.\\pipe\\(hm-remote-([1-9]\d{0,9})-[A-Za-z0-9]{1,16})$/;
 const SID_RE = /^S-1-\d+(?:-\d+)+$/;
 const PROBE_TIMEOUT_MS = 15_000;
+// The first probe of a helper includes the PowerShell start, which can be slow on a loaded machine.
+const HELPER_TIMEOUT_MS = 30_000;
 
 /**
  * Absolute path of a program under `<authoritative system root>\System32`. Throws when the root
@@ -42,6 +44,23 @@ function parseKeyValueLines(text) {
   return out;
 }
 
+const powerShellExe = (root) => path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const powerShellArgs = (script) => ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
+const powerShellEnv = (root) => ({
+  ...process.env,
+  SystemRoot: root,
+  windir: root,
+  PSModulePath: path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+});
+
+/** PowerShell 5.1 may wrap stderr in CLIXML; the scripts write a plain line, which this finds. */
+function firstPlainLine(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('#< CLIXML') && !l.startsWith('<'));
+}
+
 /**
  * Run a PowerShell script from the trusted system root and return its `key=value` stdout lines.
  * The script travels as `-EncodedCommand`; data travels in environment variables, never in script text.
@@ -54,25 +73,15 @@ function parseKeyValueLines(text) {
 export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSync, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}) {
   const root = resolveSystemRoot();
   if (!root) throw new Error('Cannot establish the Windows system root.');
-  const exe = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  const res = spawnSync(exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+  const res = spawnSync(powerShellExe(root), powerShellArgs(script), {
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
     timeout: PROBE_TIMEOUT_MS,
-    env: {
-      ...process.env,
-      SystemRoot: root,
-      windir: root,
-      PSModulePath: path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
-      ...env,
-    },
+    env: { ...powerShellEnv(root), ...env },
   });
   if (res.error || res.status !== 0) {
-    // PowerShell 5.1 may wrap stderr in CLIXML; the scripts' trap writes a plain line instead.
-    const lines = String(res.stderr || '').split(/\r?\n/).map((l) => l.trim());
-    const detail = lines.find((l) => l && !l.startsWith('#< CLIXML') && !l.startsWith('<')) || res.error?.message || `exit ${res.status}`;
+    const detail = firstPlainLine(res.stderr) || res.error?.message || `exit ${res.status}`;
     throw new Error(`Windows identity check failed: ${detail}`);
   }
   return parseKeyValueLines(res.stdout);
@@ -151,9 +160,8 @@ export function assertWindowsOwnerChain(target, opts = {}) {
   return { selfSid, checked };
 }
 
-const PIPE_SCRIPT = `$ErrorActionPreference = 'Stop'
+const PIPE_SETUP = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 $asm = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('HmPipeIdentity'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
 $tb = $asm.DefineDynamicModule('HmPipeIdentity').DefineType('HmPipeIdentity.Native', 'Public,Class,Sealed')
 function Def($dll, $name, $ret, [Type[]]$params) {
@@ -165,21 +173,40 @@ Def 'kernel32.dll' 'OpenProcess' ([IntPtr]) @([UInt32], [bool], [UInt32])
 Def 'advapi32.dll' 'OpenProcessToken' ([bool]) @([IntPtr], [UInt32], [IntPtr].MakeByRefType())
 Def 'kernel32.dll' 'CloseHandle' ([bool]) @([IntPtr])
 $native = $tb.CreateType()
-$client = [IO.Pipes.NamedPipeClientStream]::new('.', $env:HM_PIPE_NAME, [IO.Pipes.PipeDirection]::InOut)
-$serverPid = [UInt32]0
-try {
-  $client.Connect(5000)
-  if (-not $native::GetNamedPipeServerProcessId($client.SafePipeHandle.DangerousGetHandle(), [ref]$serverPid)) { throw 'server process id unavailable' }
-} finally { $client.Dispose() }
-$proc = $native::OpenProcess(0x1000, $false, $serverPid)
-if ($proc -eq [IntPtr]::Zero) { throw 'server process unavailable' }
-$token = [IntPtr]::Zero
-try { if (-not $native::OpenProcessToken($proc, 8, [ref]$token)) { throw 'server process token unavailable' } }
-finally { [void]$native::CloseHandle($proc) }
-try { $owner = [Security.Principal.WindowsIdentity]::new($token).User.Value }
-finally { [void]$native::CloseHandle($token) }
 $self = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-[Console]::Out.Write("pid=$serverPid\`nowner=$owner\`nself=$self\`n")
+function Probe($pipeName) {
+  $client = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, [IO.Pipes.PipeDirection]::InOut)
+  $serverPid = [UInt32]0
+  try {
+    $client.Connect(5000)
+    if (-not $native::GetNamedPipeServerProcessId($client.SafePipeHandle.DangerousGetHandle(), [ref]$serverPid)) { throw 'server process id unavailable' }
+  } finally { $client.Dispose() }
+  $proc = $native::OpenProcess(0x1000, $false, $serverPid)
+  if ($proc -eq [IntPtr]::Zero) { throw 'server process unavailable' }
+  $token = [IntPtr]::Zero
+  try { if (-not $native::OpenProcessToken($proc, 8, [ref]$token)) { throw 'server process token unavailable' } }
+  finally { [void]$native::CloseHandle($proc) }
+  try { $owner = [Security.Principal.WindowsIdentity]::new($token).User.Value }
+  finally { [void]$native::CloseHandle($token) }
+  return "$serverPid\`t$owner\`t$self"
+}
+`;
+
+/** One probe of the pipe named in HM_PIPE_NAME. */
+const PIPE_SCRIPT = `${PIPE_SETUP}trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+[Console]::Out.Write('probe=' + (Probe $env:HM_PIPE_NAME) + "\`n")
+`;
+
+/** Long-lived helper: one pipe name per stdin line, one `ok<TAB>pid<TAB>owner<TAB>self` or `err<TAB>reason` line back. */
+const PIPE_LOOP_SCRIPT = `${PIPE_SETUP}trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+while ($true) {
+  $name = [Console]::In.ReadLine()
+  if ($null -eq $name) { break }
+  try { $line = 'ok' + "\`t" + (Probe $name) }
+  catch { $line = 'err' + "\`t" + ($_.Exception.Message -replace '[\\r\\n\\t]', ' ') }
+  [Console]::Out.Write($line + "\`n")
+  [Console]::Out.Flush()
+}
 `;
 
 /** Session PID encoded in an `hm-remote-<pid>-<nonce>` pipe name, or null for any other endpoint. */
@@ -203,20 +230,136 @@ export function parseRemotePipeEndpoint(endpoint) {
  * @boundary Verifies a Windows named-pipe server's process ID and owning user SID against the session before the client sends its bearer token.
  */
 export function assertWindowsPipeServerIdentity(endpoint, expectedPid, opts = {}) {
+  const parsed = parsePipeForProbe(endpoint, expectedPid);
+  const out = runTrustedPowerShell(PIPE_SCRIPT, { ...opts, env: { HM_PIPE_NAME: parsed.name } });
+  return judgePipeProbe(parsed, out.get('probe') || '');
+}
+
+function parsePipeForProbe(endpoint, expectedPid) {
   const parsed = parseRemotePipeEndpoint(endpoint);
   if (!parsed) throw new Error('Remote session endpoint is not an hm named pipe.');
   if (expectedPid !== undefined && expectedPid !== null && expectedPid !== parsed.pid) {
     throw new Error('Remote session endpoint does not belong to the session process.');
   }
-  const out = runTrustedPowerShell(PIPE_SCRIPT, { ...opts, env: { HM_PIPE_NAME: parsed.name } });
-  const serverPid = Number(out.get('pid'));
-  const owner = out.get('owner') || '';
-  const self = out.get('self') || '';
-  if (!Number.isInteger(serverPid) || serverPid !== parsed.pid) {
+  return parsed;
+}
+
+/** `pid<TAB>owner<TAB>self` from a probe: the server must be the session PID and run as us. */
+function judgePipeProbe(parsed, answer) {
+  const [rawPid = '', owner = '', self = ''] = String(answer).split('\t');
+  const serverPid = /^\d+$/.test(rawPid) ? Number(rawPid) : NaN;
+  if (serverPid !== parsed.pid) {
     throw new Error('The named pipe is served by a different process than the remote session; refusing to send the token.');
   }
   if (!SID_RE.test(self) || owner !== self) {
     throw new Error('The named pipe server runs as another user; refusing to send the token.');
   }
   return { serverPid };
+}
+
+/**
+ * A PowerShell process kept for the life of this client and fed one pipe name per probe, so every
+ * connection is still checked without starting PowerShell each time. It never keeps Node alive
+ * while idle, and a timeout, error or exit fails every pending probe and starts a fresh helper next time.
+ *
+ * @param {{ spawn?: Function, resolveSystemRoot?: () => string | null, timeoutMs?: number }} [opts]
+ */
+export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot, timeoutMs = HELPER_TIMEOUT_MS } = {}) {
+  /** @type {any} */
+  let child = null;
+  let buf = '';
+  let errText = '';
+  /** @type {{ resolve: (line: string) => void, reject: (err: Error) => void, timer: any }[]} */
+  const queue = [];
+  const setRef = (on) => {
+    for (const h of [child, child?.stdin, child?.stdout, child?.stderr]) {
+      try {
+        if (on) h?.ref?.();
+        else h?.unref?.();
+      } catch {}
+    }
+  };
+  const reset = (reason) => {
+    const old = child;
+    child = null;
+    buf = '';
+    try {
+      old?.kill();
+    } catch {}
+    const err = new Error(`Windows identity check failed: ${reason}`);
+    for (const r of queue.splice(0)) {
+      clearTimeout(r.timer);
+      r.reject(err);
+    }
+  };
+  const start = () => {
+    const root = resolveSystemRoot();
+    if (!root) throw new Error('Cannot establish the Windows system root.');
+    errText = '';
+    const c = spawn(powerShellExe(root), powerShellArgs(PIPE_LOOP_SCRIPT), {
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: powerShellEnv(root),
+    });
+    c.stdout.setEncoding('utf8');
+    c.stderr.setEncoding('utf8');
+    c.stdout.on('data', (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).replace(/\r$/, '');
+        buf = buf.slice(nl + 1);
+        const r = queue.shift();
+        if (!r) continue;
+        clearTimeout(r.timer);
+        r.resolve(line);
+      }
+      if (queue.length === 0) setRef(false);
+    });
+    c.stderr.on('data', (chunk) => {
+      errText = (errText + chunk).slice(-4000);
+    });
+    c.stdin.on('error', () => {});
+    c.on('error', (err) => child === c && reset(err.message));
+    c.on('exit', () => child === c && reset(firstPlainLine(errText) || 'helper exited'));
+    child = c;
+  };
+  return {
+    /** Resolves with the helper's answer line for one pipe name. */
+    probe(pipeName) {
+      return new Promise((resolve, reject) => {
+        if (!child) start();
+        const r = { resolve, reject, timer: setTimeout(() => reset('timed out'), timeoutMs) };
+        queue.push(r);
+        setRef(true);
+        child.stdin.write(`${pipeName}\n`);
+      });
+    },
+    close() {
+      if (child) reset('closed');
+    },
+  };
+}
+
+let defaultHelper = null;
+
+/**
+ * Async form of `assertWindowsPipeServerIdentity` for the client: same rules, answered by the
+ * long-lived helper, so a run of many requests does not pay a PowerShell start for each one.
+ *
+ * @param {string} endpoint
+ * @param {number | null | undefined} expectedPid
+ * @param {{ helper?: { probe: (name: string) => Promise<string> } }} [opts]
+ * @feature remote-control
+ * @boundary Verifies, through a long-lived trusted-root PowerShell helper, that a Windows named pipe's server is the session process and runs as the current user before the client sends its bearer token.
+ */
+export async function verifyWindowsPipeServerIdentity(endpoint, expectedPid, opts = {}) {
+  const parsed = parsePipeForProbe(endpoint, expectedPid);
+  const helper = opts.helper || (defaultHelper ??= createPipeIdentityHelper());
+  const line = await helper.probe(parsed.name);
+  const tab = line.indexOf('\t');
+  const kind = tab >= 0 ? line.slice(0, tab) : line;
+  if (kind !== 'ok') throw new Error(`Windows identity check failed: ${line.slice(tab + 1) || 'no answer'}`);
+  return judgePipeProbe(parsed, line.slice(tab + 1));
 }

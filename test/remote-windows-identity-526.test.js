@@ -8,6 +8,8 @@ import path from 'node:path';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const IS_WIN = process.platform === 'win32';
@@ -44,7 +46,7 @@ function fakeSpawn({ ownerFor = () => SELF, pipe = null, status = 0, icaclsStatu
     if (status !== 0) return { status, stdout: '', stderr: 'probe failed\nsecond line' };
     if (options.env.HM_PIPE_NAME) {
       const p = pipe || { pid: 4242, owner: SELF, self: SELF };
-      return { status: 0, stdout: `pid=${p.pid}\r\nowner=${p.owner}\r\nself=${p.self}\r\n`, stderr: '' };
+      return { status: 0, stdout: `probe=${p.pid}\t${p.owner}\t${p.self}\r\n`, stderr: '' };
     }
     const paths = (options.env.HM_OWNER_CHECK_PATHS || '').split('\n').filter(Boolean);
     const lines = [`self=${SELF}`, ...paths.map((p, i) => `owner${i}=${ownerFor(p)}`)];
@@ -214,6 +216,113 @@ test('#526 the pipe server must be the session process, run by the current user'
   assert.equal(mismatch.calls.length, 0);
 });
 
+/** A fake long-lived PowerShell helper: `answer(name)` returns its reply line, or null to stay silent. */
+function fakeHelperSpawn(answer) {
+  const children = [];
+  const fn = (exe, args, options) => {
+    const child = Object.assign(new EventEmitter(), {
+      exe,
+      args,
+      options,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      refs: [],
+      killed: false,
+      kill() {
+        this.killed = true;
+      },
+      ref() {
+        this.refs.push('ref');
+      },
+      unref() {
+        this.refs.push('unref');
+      },
+    });
+    child.names = [];
+    child.stdin.setEncoding('utf8');
+    child.stdin.on('data', (d) => {
+      for (const name of String(d).split('\n').filter(Boolean)) {
+        child.names.push(name);
+        const line = answer(name, child);
+        if (line !== null) child.stdout.write(`${line}\r\n`);
+      }
+    });
+    children.push(child);
+    return child;
+  };
+  fn.children = children;
+  return fn;
+}
+
+test('#526 one long-lived helper answers every pipe probe in order', async () => {
+  const spawnFn = fakeHelperSpawn((name) => (name.includes('-4242-') ? `ok\t4242\t${SELF}\t${SELF}` : `ok\t777\t${OTHER}\t${SELF}`));
+  const helper = win.createPipeIdentityHelper({ spawn: spawnFn, resolveSystemRoot: () => ROOT_DIR });
+  const [a, b] = await Promise.allSettled([
+    win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper }),
+    win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-5555-b', 5555, { helper }),
+  ]);
+  assert.deepEqual(a, { status: 'fulfilled', value: { serverPid: 4242 } });
+  assert.match(b.reason.message, /different process/);
+  assert.deepEqual(await win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-c', 4242, { helper }), { serverPid: 4242 });
+  assert.equal(spawnFn.children.length, 1, 'PowerShell starts once');
+  const [child] = spawnFn.children;
+  assert.equal(child.exe, PS_EXE);
+  assert.equal(child.options.shell, false);
+  assert.equal(child.options.env.SystemRoot, ROOT_DIR);
+  assert.match(decodeScript(child.args), /ReadLine/);
+  assert.doesNotMatch(decodeScript(child.args), /New-Object/);
+  assert.deepEqual(child.names, ['hm-remote-4242-a', 'hm-remote-5555-b', 'hm-remote-4242-c'], 'only the validated pipe name is sent');
+  assert.equal(child.refs.at(-1), 'unref', 'an idle helper never keeps Node alive');
+  helper.close();
+  assert.equal(child.killed, true);
+});
+
+test('#526 helper failures fail closed and the next probe starts a fresh helper', async () => {
+  const wrongUser = fakeHelperSpawn(() => `ok\t4242\t${OTHER}\t${SELF}`);
+  const h1 = win.createPipeIdentityHelper({ spawn: wrongUser, resolveSystemRoot: () => ROOT_DIR });
+  await assert.rejects(
+    win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper: h1 }),
+    (err) => /another user/.test(err.message) && !err.message.includes(OTHER)
+  );
+  h1.close();
+
+  const errLine = fakeHelperSpawn(() => 'err\tserver process unavailable');
+  const h2 = win.createPipeIdentityHelper({ spawn: errLine, resolveSystemRoot: () => ROOT_DIR });
+  await assert.rejects(
+    win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper: h2 }),
+    /identity check failed: server process unavailable/
+  );
+  h2.close();
+
+  let calls = 0;
+  const silentOnce = fakeHelperSpawn(() => (calls++ === 0 ? null : `ok\t4242\t${SELF}\t${SELF}`));
+  const h3 = win.createPipeIdentityHelper({ spawn: silentOnce, resolveSystemRoot: () => ROOT_DIR, timeoutMs: 50 });
+  await assert.rejects(win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper: h3 }), /timed out/);
+  assert.equal(silentOnce.children[0].killed, true);
+  assert.deepEqual(await win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-b', 4242, { helper: h3 }), { serverPid: 4242 });
+  assert.equal(silentOnce.children.length, 2);
+  h3.close();
+
+  const dies = fakeHelperSpawn((name, child) => {
+    child.stderr.write('#< CLIXML\r\nDefinePInvokeMethod blocked\r\n');
+    setImmediate(() => child.emit('exit', 1));
+    return null;
+  });
+  const h4 = win.createPipeIdentityHelper({ spawn: dies, resolveSystemRoot: () => ROOT_DIR });
+  await assert.rejects(
+    win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper: h4 }),
+    /identity check failed: DefinePInvokeMethod blocked/
+  );
+
+  const never = fakeHelperSpawn(() => null);
+  const h5 = win.createPipeIdentityHelper({ spawn: never, resolveSystemRoot: () => null });
+  await assert.rejects(win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 4242, { helper: h5 }), /system root/);
+  await assert.rejects(win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\x', null, { helper: h5 }), /not an hm named pipe/);
+  await assert.rejects(win.verifyWindowsPipeServerIdentity('\\\\.\\pipe\\hm-remote-4242-a', 1, { helper: h5 }), /does not belong/);
+  assert.equal(never.children.length, 0);
+});
+
 test('#526 the client verifies the pipe server before it connects or sends the token', async () => {
   const endpoint = '\\\\.\\pipe\\hm-remote-4242-abc';
   const target = { transport: 'ipc', ipcEndpoint: endpoint, token: 'a'.repeat(43), session: { pid: 4242 } };
@@ -308,6 +417,7 @@ test('#526 real Windows: a squatted pipe never receives the token', { skip: !IS_
   const squatter = await startForeignPipeServer(endpoint);
   try {
     assert.throws(() => win.assertWindowsPipeServerIdentity(endpoint, process.pid), /different process/);
+    await assert.rejects(win.verifyWindowsPipeServerIdentity(endpoint, process.pid), /different process/);
     const token = crypto.randomBytes(32).toString('base64url');
     const target = { transport: 'ipc', ipcEndpoint: endpoint, token, session: { pid: process.pid } };
     await assert.rejects(callRemote(target, 'ping'), /different process/);
@@ -315,6 +425,24 @@ test('#526 real Windows: a squatted pipe never receives the token', { skip: !IS_
     assert.equal(await squatter.received(), '', 'the squatter saw only the empty identity probes');
   } finally {
     squatter.child.kill();
+  }
+});
+
+test('#526 real Windows: the long-lived helper checks many connections quickly', { skip: !IS_WIN }, async () => {
+  const endpoint = pipeName(process.pid, 'many');
+  const server = net.createServer((s) => s.destroy());
+  await new Promise((r) => server.listen(endpoint, r));
+  const helper = win.createPipeIdentityHelper();
+  try {
+    await win.verifyWindowsPipeServerIdentity(endpoint, process.pid, { helper });
+    const t0 = Date.now();
+    for (let i = 0; i < 20; i++) {
+      assert.deepEqual(await win.verifyWindowsPipeServerIdentity(endpoint, process.pid, { helper }), { serverPid: process.pid });
+    }
+    assert.ok(Date.now() - t0 < 10_000, `20 warm probes took ${Date.now() - t0} ms`);
+  } finally {
+    helper.close();
+    server.close();
   }
 });
 

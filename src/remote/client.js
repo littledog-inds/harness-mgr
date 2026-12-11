@@ -20,7 +20,7 @@ import {
   assertTrustedIpcEndpoint,
   isLoopbackHost,
 } from './protocol.js';
-import { assertWindowsPipeServerIdentity } from './win-security.js';
+import { verifyWindowsPipeServerIdentity } from './win-security.js';
 import { assertRemoteControlEnabled, getRemoteDisableReason, readRemoteControlConfig } from './policy.js';
 
 const MAX_REMOTE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB safety cap for screen/diagnostics RPCs
@@ -202,10 +202,10 @@ export function resolveRemoteTarget(opts = {}) {
  * Re-checked right before connecting, whichever way the target was chosen. On Windows the pipe's
  * server process and its user are verified too, so a squatted pipe never receives the token (#526).
  */
-function assertIpcPeer(target, opts = {}) {
+async function verifyIpcPeer(target, opts = {}) {
   const isWin = opts.isWin ?? IS_WIN;
   assertTrustedIpcEndpoint(target.ipcEndpoint, isWin);
-  if (isWin) (opts.verifyPipeServer || assertWindowsPipeServerIdentity)(target.ipcEndpoint, target.session?.pid);
+  if (isWin) await (opts.verifyPipeServer || verifyWindowsPipeServerIdentity)(target.ipcEndpoint, target.session?.pid);
 }
 
 function callIpc(target, method, params, opts = {}) {
@@ -215,9 +215,11 @@ function callIpc(target, method, params, opts = {}) {
   const signal = opts.signal || null;
   if (signal?.aborted) return Promise.reject(makeAbortError());
 
-  return new Promise((resolve, reject) => {
-    // A throw here rejects.
-    assertIpcPeer(target, opts);
+  return verifyIpcPeer(target, opts).then(() => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(makeAbortError());
+      return;
+    }
     let settled = false;
     let buf = '';
     const socket = net.createConnection(target.ipcEndpoint);
@@ -281,7 +283,7 @@ function callIpc(target, method, params, opts = {}) {
         finish(new Error('Remote hm IPC connection closed before response'));
       }
     });
-  });
+  }));
 }
 
 // Backoff between attempts when the endpoint refuses the connection (#366). A refused connect never
@@ -484,8 +486,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
   const signal = opts.signal || null;
 
   if (target.transport === 'ipc' && target.ipcEndpoint) {
-    return new Promise((resolve, reject) => {
-      assertIpcPeer(target, opts);
+    return verifyIpcPeer(target, opts).then(() => new Promise((resolve, reject) => {
       const socket = net.createConnection(target.ipcEndpoint);
       socket.setEncoding('utf8');
       let buf = '';
@@ -546,7 +547,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
         if (signal) signal.removeEventListener?.('abort', onAbort);
         resolve();
       });
-    });
+    }));
   }
 
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
