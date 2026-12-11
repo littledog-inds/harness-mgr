@@ -177,6 +177,7 @@ import {
 } from './tui/render.js';
 import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createActionMenuController } from './tui/action-menu.js';
+import { createSkillUpdateWatcher } from './tui/skill-update-drift.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
 
@@ -1632,6 +1633,13 @@ export async function runTui(opts = {}) {
   // View switching is navigation: from remote input it applies to this session and is never saved.
   const SESSION_ONLY_REMOTE_KEYS = new Set(['viewMode', 'density']);
 
+  // #584: hint (or auto-sync) stale harness skill copies after a skill update or lockfile refresh.
+  const skillUpdateWatcher = createSkillUpdateWatcher({
+    state,
+    setNotice: (level, text) => setNotice(level, text),
+    refreshAfterMutation: (target) => refreshAfterMutation(target),
+  });
+
   function persistConfig(patch) {
     const keys = Object.keys(patch || {});
     if (
@@ -2126,6 +2134,7 @@ export async function runTui(opts = {}) {
         .then((eco) => {
           if (!isStillValid() || !eco) return;
           state.ecosystem = eco;
+          skillUpdateWatcher.onEcosystemRefreshed(eco);
           if (inventoryGen === inventoryGeneration) inventoryLive.ecosystem = eco;
           markInventoryBucketStreamed(state, 'ecosystem');
           recomputeDoctorDiagnostics();
@@ -2667,6 +2676,7 @@ export async function runTui(opts = {}) {
         const eco = await runEcosystemScan({ signal });
         if (!stillCurrent() || !eco) return undefined;
         state.ecosystem = eco;
+        skillUpdateWatcher.onEcosystemRefreshed(eco);
         if (inventoryGen === inventoryGeneration) inventoryLive.ecosystem = eco;
         markInventoryBucketStreamed(state, 'ecosystem');
       } else {

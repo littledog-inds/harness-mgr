@@ -275,7 +275,7 @@ export const FLAG_DESCRIPTIONS = {
   '--report': 'Output a strictly redacted Markdown diagnostic report',
   '--live': 'Run opt-in live MCP server handshakes, context-token estimates, and read-only Tier-1 auth health probes',
   '--allow-workspace-mcp': 'Allow --live doctor probes to execute repository/workspace-scoped MCP servers',
-  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes after a mandatory backup)',
+  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift after a mandatory backup)',
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',
@@ -670,7 +670,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [

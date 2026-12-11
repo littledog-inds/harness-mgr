@@ -226,7 +226,7 @@ hm skills sync superpowers --source claude --strategy copy --yes
 
 `hm mcp-server` speaks JSON-RPC 2.0 over stdio (MCP protocol versions `2025-03-26` and `2024-11-05`) and has no runtime dependencies. Its 12 default tools are read-only and redact secrets from their results: `hm_status`, `hm_doctor`, `hm_ecosystem`, `hm_discover`, `hm_ps`, `hm_backups_list`, `hm_skills`, `hm_mcp_list`, `hm_lsp_list`, `hm_hooks`, `hm_backup_diff`, and `hm_wsl_status`. Messages are capped at 1 MiB.
 
-`hm mcp-server --allow-write` adds two write tools: `hm_backup_create`, and `hm_doctor_fix`, which applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot. Without the flag, a call to either tool returns JSON-RPC error `-32010`.
+`hm mcp-server --allow-write` adds two write tools: `hm_backup_create`, and `hm_doctor_fix`, which applies Tier 1 `safe-auto` Doctor fixes, or relinks strictly-older skill copies with `kind: "skill-override"`, after a mandatory backup snapshot. Without the flag, a call to either tool returns JSON-RPC error `-32010`.
 
 The [MCP server guide](./mcp-server.md) has configuration snippets for Claude Code, Codex, OpenCode, and Cursor, the tool reference, and the security model.
 
@@ -285,7 +285,7 @@ Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. 
 | Command | Aliases | Description |
 |---|---|---|
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
-| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `auto-sync-skills`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version after a pre-reset backup; if the backup fails the reset stops unless you pass `--force`) |

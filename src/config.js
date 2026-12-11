@@ -28,6 +28,8 @@ export const DEFAULT_CONFIG = {
   ignoredHarnesses: [], // e.g. ["copilot"]
   // Skill drift pins (#583): Doctor hides `skill-override` for a skill until the canonical major rises.
   pinnedSkillOverrides: {}, // e.g. { "pdf": { "scopes": ["claude"], "canonicalVersion": "1.2.0" } }
+  // Post-update skill auto-sync (#584): relink strictly-older unlinked harness copies after a skill update.
+  autoSyncSkills: false,
   updateOverrides: {}, // e.g. { "claude": "npm install -g @anthropic-ai/claude-code@latest" }
   customHarnesses: [], // array of catalog-shaped custom harness definitions
   viewMode: 'simple', // 'simple' | 'full'
@@ -187,6 +189,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'auto-backup', aliases: Object.freeze(['autobackup', 'autobackupenabled']), configPath: 'autoBackupEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'remote-control', aliases: Object.freeze(['remotecontrol', 'remotecontrolenabled']), configPath: 'remoteControlEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'auto-sync-skills', aliases: Object.freeze(['autosyncskills']), configPath: 'autoSyncSkills', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'system-info', aliases: Object.freeze(['systeminfo', 'share-system-info', 'sharesysteminfo']), configPath: 'shareSystemInfo', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -585,6 +588,7 @@ export function normalizeConfig(raw) {
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
     activityLogEnabled:
       typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
+    autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
     shareEnvironmentId:
       typeof cleaned.shareEnvironmentId === 'boolean' ? cleaned.shareEnvironmentId : defaults.shareEnvironmentId,

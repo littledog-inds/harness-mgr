@@ -288,12 +288,16 @@ test('#405: input schemas bound every new tool', () => {
   assert.equal(validateSchemaValue({ safeOnly: false }, schema('hm_doctor_fix')).ok, false, 'the tier cannot be widened');
 });
 
-test('#405: every MCP-eligible Doctor fix kind is Tier 1 safe-auto, and repair is excluded', () => {
-  for (const kind of MCP_DOCTOR_FIX_KINDS) assert.equal(FIX_TIER_BY_KIND[kind], 'safe-auto', kind);
+test('#405/#584: every MCP-eligible Doctor fix kind is Tier 1 safe-auto except skill-override, and repair is excluded', () => {
+  for (const kind of MCP_DOCTOR_FIX_KINDS) {
+    if (kind === 'skill-override') continue;
+    assert.equal(FIX_TIER_BY_KIND[kind], 'safe-auto', kind);
+  }
   assert.equal(MCP_DOCTOR_FIX_KINDS.includes('repair'), false);
   const tier2 = Object.entries(FIX_TIER_BY_KIND).filter(([, tier]) => tier !== 'safe-auto').map(([kind]) => kind);
-  assert.ok(tier2.length > 0);
-  for (const kind of tier2) assert.equal(MCP_DOCTOR_FIX_KINDS.includes(kind), false, kind);
+  assert.ok(tier2.length > 1);
+  // #584: skill-override is the one Tier 2 kind, gated to identical or strictly-older copies.
+  for (const kind of tier2) assert.equal(MCP_DOCTOR_FIX_KINDS.includes(kind), kind === 'skill-override', kind);
 });
 
 // ───────────────────────────── read-only tools ─────────────────────────────

@@ -57,6 +57,7 @@ const FIX_KINDS = [
   'not-in-path',
   'lsp-off-path',
   'cache-bloat',
+  'skill-override',
 ];
 // `hm_discover` `kind` -> the echoed `filter`.
 const DISCOVER_FILTERS = { all: 'all', new: 'new', cli: 'cli', apps: 'app', utils: 'utility', mcp: 'mcp', skills: 'skill', lsp: 'lsp' };
@@ -106,6 +107,51 @@ function plantDesktopApp(home, localAppData) {
   }
 }
 
+/**
+ * `hm_doctor_fix` `skill-override` (#584): the dry run shows a redacted diff for the strictly older
+ * copy and skips the equal-version edit; apply relinks only the older copy, behind a backup.
+ */
+async function assertSkillOverrideFix(server, sandbox) {
+  const read = (file) => fs.readFileSync(file, 'utf8');
+  const original = { drift: read(sandbox.skills.drift), edited: read(sandbox.skills.edited), pinned: read(sandbox.skills.pinned) };
+  const bySkill = (records, name) => records.find((r) => r.skillName === name);
+
+  const plan = await server.call('hm_doctor_fix', { dryRun: true, kind: 'skill-override' });
+  const drift = bySkill(plan.planned, 'e2e-drift');
+  assert.ok(drift, `e2e-drift is planned: ${JSON.stringify(plan).slice(0, 400)}`);
+  assert.equal(drift.fixTier, 'confirm-with-diff');
+  assert.deepEqual(drift.canonical, { scopeId: 'agents', version: '1.2.0' });
+  assert.deepEqual(drift.targets, [{ scopeId: 'claude', version: '1.0.0', identical: false, olderVersion: true }]);
+  assert.match(drift.diffText, /-old body/);
+  assert.match(drift.diffText, /\+updated body/);
+  assert.match(drift.diffText, /^=== claude \(1\.0\.0\) -> agents \(1\.2\.0\)/);
+  assert.match(drift.summary, /~[\\/]\.agents[\\/]skills[\\/]e2e-drift/, 'the summary shows home as ~');
+  const edited = bySkill(plan.skipped, 'e2e-edited');
+  assert.ok(edited, `e2e-edited is skipped: ${JSON.stringify(plan).slice(0, 400)}`);
+  assert.match(edited.reason, /local edits/);
+  assert.equal(bySkill([...plan.planned, ...plan.skipped, ...plan.failed], 'e2e-pinned'), undefined, 'a pinned skill is never planned');
+  assert.equal(plan.summary.planned, 1, JSON.stringify(plan.summary));
+  assert.deepEqual(
+    { drift: read(sandbox.skills.drift), edited: read(sandbox.skills.edited), pinned: read(sandbox.skills.pinned) },
+    original,
+    'a dry run changes no skill'
+  );
+
+  // Without `kind`, skill drift is reported as skipped and never applied.
+  const unfiltered = await server.call('hm_doctor_fix', { dryRun: true });
+  const unfilteredDrift = unfiltered.skipped.find((r) => r.key === 'skill-override:e2e-drift');
+  assert.match(unfilteredDrift?.reason || '', /kind "skill-override"/, JSON.stringify(unfiltered.skipped).slice(0, 400));
+
+  const applied = await server.call('hm_doctor_fix', { kind: 'skill-override' });
+  assert.equal(applied.mode, 'apply');
+  assert.equal(applied.summary.applied, 1, JSON.stringify(applied).slice(0, 400));
+  assert.ok(applied.backupId, 'the mandatory MCP snapshot was taken');
+  assert.ok(bySkill(applied.applied, 'e2e-drift')?.backupId, 'the skill resolver backed up the replaced copy');
+  assert.match(read(sandbox.skills.drift), /version: 1\.2\.0/, 'the older copy now follows the canonical skill');
+  assert.equal(read(sandbox.skills.edited), original.edited, 'the equal-version local edit is untouched');
+  assert.equal(read(sandbox.skills.pinned), original.pinned, 'the pinned copy is untouched');
+}
+
 function createSandbox() {
   // `.native` also expands Windows 8.3 names (`RUNNER~1`): HOME must be spelled the way the OS
   // reports paths under it, as a real profile directory is.
@@ -147,6 +193,22 @@ function createSandbox() {
   for (const skill of ['e2e-alpha', 'e2e-beta']) {
     writeFile(path.join(home, '.claude', 'skills', skill, 'SKILL.md'), `---\nname: ${skill}\ndescription: E2E fixture\n---\n`);
   }
+  // Skill drift (#584): `e2e-drift` has a strictly older Claude copy that `skill-override` relinks;
+  // `e2e-edited` has an equal-version local edit it must leave alone; `e2e-pinned` is kept separate
+  // by `pinnedSkillOverrides`, so Doctor never reports it.
+  const skillMd = (name, version, body) => `---\nname: ${name}\ndescription: E2E fixture\nversion: ${version}\n---\n${body}\n`;
+  const skillFile = (scope, name) => path.join(home, scope, 'skills', name, 'SKILL.md');
+  writeFile(skillFile('.agents', 'e2e-drift'), skillMd('e2e-drift', '1.2.0', 'updated body'));
+  writeFile(skillFile('.claude', 'e2e-drift'), skillMd('e2e-drift', '1.0.0', 'old body'));
+  writeFile(skillFile('.agents', 'e2e-edited'), skillMd('e2e-edited', '1.0.0', 'upstream body'));
+  writeFile(skillFile('.claude', 'e2e-edited'), skillMd('e2e-edited', '1.0.0', 'local edit'));
+  writeFile(skillFile('.agents', 'e2e-pinned'), skillMd('e2e-pinned', '1.2.0', 'updated body'));
+  writeFile(skillFile('.claude', 'e2e-pinned'), skillMd('e2e-pinned', '1.0.0', 'kept on purpose'));
+  writeFile(
+    path.join(home, '.hm-config', 'config.json'),
+    `${JSON.stringify({ pinnedSkillOverrides: { 'e2e-pinned': { scopes: [], canonicalVersion: '1.2.0' } } }, null, 2)}\n`,
+    0o600
+  );
   writeFile(
     settings,
     `${JSON.stringify(
@@ -197,7 +259,8 @@ function createSandbox() {
     HM_OFFLINE: '1',
     HM_SANDBOX_ROOT: root,
   };
-  return { root, work, project, env, settings, hookScript };
+  const skills = { drift: skillFile('.claude', 'e2e-drift'), edited: skillFile('.claude', 'e2e-edited'), pinned: skillFile('.claude', 'e2e-pinned') };
+  return { root, work, project, env, settings, hookScript, skills };
 }
 
 /**
@@ -439,6 +502,8 @@ async function runWriteSession(server, sandbox) {
     assert.ok(applied.backupId, 'a pre-mutation backup was taken');
     assert.equal(hasCrlf(), false, 'the hook script now has LF endings');
   }
+
+  await assertSkillOverrideFix(server, sandbox);
 
   const writeTools = tools.filter((t) => WRITE_TOOLS.includes(t.name));
   const before = (await server.call('hm_backups_list')).totalSnapshots;

@@ -514,6 +514,7 @@ export type HmConfig = {
     bugReportEnabled: boolean;
     remoteControlEnabled: boolean;
     activityLogEnabled: boolean;
+    autoSyncSkills: boolean;
     autoBackupEnabled: boolean;
     autoBackupIntervalHours: number;
     environmentId: string | null;
@@ -1188,6 +1189,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} bugReportEnabled
  * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
+ * @property {boolean} autoSyncSkills
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours
  * @property {string | null} environmentId

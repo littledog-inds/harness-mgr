@@ -435,7 +435,7 @@ List MCP servers, show cross\-harness sync matrix, or sync non\-secret MCP defin
 .B hm mcp\-server [\-\-allow\-write]
 Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unless \-\-allow\-write is passed
 .br
-\fBOptions:\fR \-\-allow\-write (Expose the `hm mcp\-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes after a mandatory backup))
+\fBOptions:\fR \-\-allow\-write (Expose the `hm mcp\-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift after a mandatory backup))
 .br
 \fBExamples:\fR
 .br
@@ -568,7 +568,7 @@ Preview latest release notes or changelog for a harness
 .br
 \ \ hm changelog codex \-\-fresh
 .TP
-.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
+.B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
 \fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force))

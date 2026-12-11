@@ -282,6 +282,7 @@ export async function cmdConfig(ctx) {
     console.log(`  autoBackupEnabled: ${(cfg.autoBackupEnabled ?? true) ? c.green('on') : c.yellow('off')} ${c.gray(`(Automatic backups, at most every ${cfg.autoBackupIntervalHours ?? 24}h)`)}`);
     console.log(`  remoteControlEnabled: ${(cfg.remoteControlEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
+    console.log(`  autoSyncSkills: ${cfg.autoSyncSkills ? c.green('on') : c.yellow('off')} ${c.gray('(Relink strictly-older skill copies after a skill update)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
     );
@@ -851,6 +852,36 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(`Remote control is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(configPathText())}).`);
+    return;
+  }
+
+  if (key === 'auto-sync-skills' || key === 'autosyncskills') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config auto-sync-skills <on|off>',
+        ['hm config auto-sync-skills on', 'hm config auto-sync-skills off'],
+        'Missing required value <on|off> for `hm config auto-sync-skills`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid auto-sync-skills setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config auto-sync-skills <on|off>',
+        examples: ['hm config auto-sync-skills on', 'hm config auto-sync-skills off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { autoSyncSkills: enabled }, 'save auto-sync-skills setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'autoSyncSkills', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Skill auto-sync after updates is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
     return;
   }
 
@@ -1990,7 +2021,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }
