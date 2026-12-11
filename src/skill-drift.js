@@ -953,7 +953,9 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
   // Check the nearest existing ancestor first, so mkdir never creates a directory through a link.
   let existing = root;
   while (!lstatSafe(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
-  if (normalizeFsPath(existing) !== normalizeFsPath(path.resolve(spec.anchor))) {
+  // A missing anchor (a custom root, or `%LOCALAPPDATA%`) leaves nothing to check yet; the check
+  // after mkdir still covers the whole chain.
+  if (normalizeFsPath(existing) !== normalizeFsPath(path.resolve(spec.anchor)) && isPathInsideDir(existing, spec.anchor, platform)) {
     const pre = io.verifyNoSymlinkedAncestors(spec.anchor, existing, 'skill root', platform);
     if (!pre.ok) return fail('ROOT_UNSAFE', pre.error);
   }

@@ -258,6 +258,9 @@ test('createSkillHarnessLink never replaces an existing entry and refuses paths 
   fs.symlinkSync(outsideHome, path.join(home, '.codex'), IS_WIN ? 'junction' : 'dir');
   assert.equal(createSkillHarnessLink(canon, dirOf(home, 'codex', 'demo'), { homeDir: home }).code, 'ROOT_UNSAFE');
   assert.deepEqual(fs.readdirSync(outsideHome), [], 'mkdir never creates a directory through a linked ancestor');
+  const custom = path.join(home, 'opt', 'x', 'skills');
+  const made = createSkillHarnessLink(canon, path.join(custom, 'demo'), { homeDir: home, allowedSkillRoots: [custom] });
+  assert.equal(made.ok, true, 'a custom root under a missing anchor is created');
   const outside = createSkillHarnessLink(canon, path.join(home, 'elsewhere', 'demo'), { homeDir: home });
   assert.equal(outside.code, 'OUTSIDE_SKILL_ROOTS');
   assert.ok(!outside.error.includes(home), 'errors never name the home directory');
