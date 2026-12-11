@@ -11,7 +11,7 @@ import {
   getBatchNativeDoctorTargets,
   isTrustedStaleLockPath,
 } from '../../doctor.js';
-import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes } from '../../doctor-fixers.js';
+import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
 
 function isTrustedPosixOwner(uid, myUid) {
@@ -298,7 +298,9 @@ export function createDoctorFixActions(ctx) {
       plan.kind === 'toolchain' ||
       plan.kind === 'repair' ||
       (plan.kind === 'hm-shadowed' && Boolean(plan.hasStreamingCommands)) ||
-      plan.kind === 'npm-allow-scripts';
+      plan.kind === 'npm-allow-scripts' ||
+      // Artifact cleanup runs in a progress modal that blocks input; Esc cancels it (#544).
+      plan.kind === 'artifact';
     state.confirm = {
       title: `${isTier2 ? 'Confirm Fix (Tier 2)' : deletesFiles ? 'Confirm Destructive Fix (Tier 1)' : 'Apply Safe Fix (Tier 1)'} · ${sanitizeText(item.kind || 'doctor')}`,
       destructive: isDestructive,
@@ -322,8 +324,13 @@ export function createDoctorFixActions(ctx) {
                 true
               );
             }
-            return { ok: Boolean(r.ok), error: r.error };
-          });
+            if (plan.kind === 'artifact') {
+              // The log keeps the outcome, partial counts included, and any backup warning.
+              onLine(r.ok ? r.message || 'Done' : r.error || 'Fix failed', !r.ok);
+              for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`Warning: ${w}`, true);
+            }
+            return { ok: Boolean(r.ok), error: r.error, cancelled: r.status === 'cancelled' };
+          }, plan.kind === 'artifact' ? { escCancels: true } : {});
           await refreshAfterMutation();
           return;
         }
@@ -332,12 +339,19 @@ export function createDoctorFixActions(ctx) {
           isTrustedStaleLockPath,
           ...opts,
         });
+        const warnings = Array.isArray(res.warnings) ? res.warnings : [];
         if (!res.ok) {
-          actions.showErrorDetails(`Doctor Fix · ${item.kind}`, [{ path: plan.targetPath || item.kind, error: res.error || 'Fix failed' }]);
+          actions.showErrorDetails(`Doctor Fix · ${item.kind}`, [
+            { path: plan.targetPath || item.kind, error: res.error || 'Fix failed' },
+            ...warnings.map((w) => ({ path: 'backup', error: w })),
+          ]);
         } else if (res.status === 'skipped' || res.status === 'noop') {
           setNotice('info', res.message || 'No changes needed');
         } else if (res.partial) {
           setNotice('warn', res.message || `Partially applied fix for ${item.kind}`);
+        } else if (warnings.length > 0) {
+          // The fix removed files, but the backup before it was incomplete: say both.
+          setNotice('warn', `${res.message || `Applied fix for ${item.kind}`}. ${warnings.join('; ')}`);
         } else {
           setNotice('ok', res.message || `Applied fix for ${item.kind}`);
         }
@@ -380,14 +394,21 @@ export function createDoctorFixActions(ctx) {
         await runInModal(`Applying ${bundle.tier1.length} safe-auto fix(es)`, async (onLine, signal) => {
           let allOk = true;
           let appliedCount = 0;
+          // One pre-change snapshot per bulk kind (repair, duplicate), not one per harness.
+          const batches = createDoctorFixBatches(bundle.tier1);
+          const cancelledAt = () => {
+            onLine(`\nCancelled after ${appliedCount}/${bundle.tier1.length} applied.`, true);
+            return { ok: false, cancelled: true };
+          };
           for (const plan of bundle.tier1) {
-            if (signal.aborted) return { ok: false, cancelled: true };
+            if (signal.aborted) return cancelledAt();
             onLine(`[${plan.kind}] ${plan.summary || plan.title}`, false);
             const r = await applyDoctorFix(plan, {
               cwd: process.cwd(),
               signal,
               onLine,
               isTrustedStaleLockPath,
+              batches,
             });
             if (r.ok && r.status === 'applied') {
               appliedCount++;
@@ -396,6 +417,9 @@ export function createDoctorFixActions(ctx) {
               allOk = false;
               onLine(`  ${errMark} ${r.error || 'Failed'}`, true);
             }
+            // A backup warning matters even when the fix removed something.
+            for (const w of Array.isArray(r.warnings) ? r.warnings : []) onLine(`  ! ${w}`, true);
+            if (r.status === 'cancelled') return cancelledAt();
           }
           onLine(`\nCompleted: ${appliedCount}/${bundle.tier1.length} applied.`, !allOk);
           return { ok: allOk };

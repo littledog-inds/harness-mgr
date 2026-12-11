@@ -2087,7 +2087,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
   if (IS_WIN) {
     skillRoots.push(path.join(localAppData, 'hermes', 'skills'));
   }
-  for (const root of skillRoots) {
+  for (const root of opts.skipSkills ? [] : skillRoots) {
     await addDirFilesAsync(root, 'skills', true);
     if (signal?.aborted) return { targets: discovered, skipped };
   }
