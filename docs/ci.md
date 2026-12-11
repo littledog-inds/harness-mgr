@@ -65,9 +65,19 @@ npm run man:check
 npm run trust:check
 npm run test:coverage
 npm run test:e2e:mcp
+npm run test:e2e:lifecycle
 ```
 
 Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
+
+The same events also run `npm run test:e2e:lifecycle` (`scripts/e2e-lifecycle-smoke.mjs`): `full-e2e` on ubuntu, macOS, and Windows, and the release `live-e2e` gate on ubuntu. It runs `hm install`, then `hm uninstall`, for the catalog entries `mcp-context7`, `skill-find-skills`, and `util-ccusage` in a throwaway sandbox (`HM_SANDBOX_ROOT` with `HM_SANDBOX_PROBES=1`, its own `HOME`, hm config, backup, npm prefix, and npm cache). A loopback npm registry serves fixture packages under those names, so the run is offline. The suite checks:
+
+- MCP server: the package is in the sandbox prefix, the Claude, Codex, and Gemini configs register the server (mode `0600`, seeded entries kept), and `hm mcp --json` and `hm discover mcp --json` report it. The suite starts the exact command and args from each config and needs a JSON-RPC `initialize` and `tools/list` reply. After `hm uninstall`, the entries and the package are gone, and `hm backup restore` of the pre-uninstall backup brings the configs back byte for byte. On Windows, `hm` must report each harness `unsupported` (npm `.cmd` shim) and leave the configs unchanged; the suite starts the installed server with Node instead.
+- Skill: the canonical `~/.agents/skills` copy, its `.skill-lock.json` entry, a symlink (a junction on Windows) in each Claude, Codex, and Antigravity skill root, and the version and lock provenance in `hm skills --json`. After `hm uninstall`, no copy, link, lock entry, or dangling link is left.
+- Utility: `hm install` verifies the executable and its version, the executable runs with `--version`, and `hm discover utils --json` reports it installed, then removed.
+- Every run: a backup was listed, npm fetched only the fixture packages, no host harness config, skill, or npm file changed, and no output names the real home directory, user name, hostname, or the planted secret.
+
+`npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 

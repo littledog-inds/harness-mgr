@@ -55,6 +55,7 @@
     "test:fuzz:remote": "node ./scripts/fuzz-remote.mjs --sandbox",
     "test:e2e:live": "node ./scripts/live-mutate-e2e.mjs",
     "test:e2e:mcp": "node ./scripts/e2e-mcp-smoke.mjs",
+    "test:e2e:lifecycle": "node ./scripts/e2e-lifecycle-smoke.mjs",
     "test:cli:matrix": "node ./scripts/cli-matrix.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
     "review": "node ./scripts/adversarial-review.mjs",

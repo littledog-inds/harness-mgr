@@ -146,6 +146,9 @@ jobs:
       - name: Run live stdio MCP E2E (sandbox)
         run: npm run test:e2e:mcp
 
+      - name: Run install/uninstall lifecycle E2E (sandbox)
+        run: npm run test:e2e:lifecycle
+
       - name: Run headless TUI remote smoke (sandbox)
         run: npm run test:smoke:remote
 
