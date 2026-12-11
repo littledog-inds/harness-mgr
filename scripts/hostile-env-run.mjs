@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// Hostile paths and locales CI leg (#652). Runs the unit tests, the CLI matrix, and the live MCP E2E
+// with a HOME that has spaces, Unicode and shell metacharacters, LANG=tr_TR.UTF-8,
+// TZ=Pacific/Chatham, and (with --long-path) a path past the Windows MAX_PATH limit.
+// Zero runtime dependencies; Node >=20 ESM; shell: false.
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createHostileHome, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
+
+// `hostileTmp: false` keeps the default temp directory. The unit tests build their own fixtures in
+// it and some assert 7-bit ASCII output, which no path with non-ASCII characters can satisfy. The
+// matrix and the MCP E2E sandbox themselves under the temp directory, so they run in the hostile one.
+export const SUITES = Object.freeze({
+  unit: { args: ['--test'], hostileTmp: false },
+  matrix: { args: ['scripts/cli-matrix.mjs'], hostileTmp: true },
+  mcp: { args: ['scripts/e2e-mcp-smoke.mjs'], hostileTmp: true },
+});
+
+const HELP = [
+  'Usage: node scripts/hostile-env-run.mjs [--suite unit|matrix|mcp|all] [--long-path]',
+  '',
+  '  --suite <name>  Suite to run (default: all)',
+  '  --long-path     Put the home path past the Windows MAX_PATH limit (Windows only)',
+  '  -h, --help      Show this help',
+].join('\n');
+
+/**
+ * @param {string[]} argv
+ * @returns {{ suites: string[], longPath: boolean, help: boolean, error?: string }}
+ */
+export function parseArgs(argv) {
+  const opts = { suites: Object.keys(SUITES), longPath: false, help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--long-path') opts.longPath = true;
+    else if (arg === '--suite' || arg.startsWith('--suite=')) {
+      const value = arg === '--suite' ? argv[++i] : arg.slice('--suite='.length);
+      if (value === 'all') opts.suites = Object.keys(SUITES);
+      else if (value && Object.hasOwn(SUITES, value)) opts.suites = [value];
+      else return { ...opts, error: `Unknown suite "${value ?? ''}". Expected unit, matrix, mcp, or all.` };
+    } else return { ...opts, error: `Unknown argument "${arg}".` };
+  }
+  return opts;
+}
+
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.error) {
+    process.stderr.write(`${opts.error}\n${HELP}\n`);
+    return 2;
+  }
+  if (opts.help) {
+    process.stdout.write(`${HELP}\n`);
+    return 0;
+  }
+  if (opts.longPath && process.platform !== 'win32') {
+    process.stderr.write('--long-path applies to Windows only.\n');
+    return 2;
+  }
+
+  // Canonical path: the macOS temp directory sits behind a symlink, and several checks compare real paths.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hostile-')));
+  let status = 0;
+  try {
+    for (const name of opts.suites) {
+      const suite = SUITES[name];
+      const { home, env } = createHostileHome(path.join(root, name), { longPath: opts.longPath, hostileTmp: suite.hostileTmp });
+      if (opts.longPath && home.length <= WINDOWS_MAX_PATH) {
+        process.stderr.write(`Long-path home is only ${home.length} characters.\n`);
+        return 1;
+      }
+      process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
+      const res = spawnSync(process.execPath, suite.args, {
+        cwd: REPO_ROOT,
+        env: { ...process.env, ...env },
+        stdio: 'inherit',
+        shell: false,
+        timeout: SUITE_TIMEOUT_MS,
+      });
+      if (res.error || res.status !== 0) {
+        process.stderr.write(`hostile suite "${name}" failed (${res.error?.message ?? `exit ${res.status}`}).\n`);
+        status = 1;
+        break;
+      }
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+  return status;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = main();
+}
