@@ -3053,12 +3053,55 @@ for (const [name, opener] of [['Theme picker', 't'], ['Command Palette', ':'], [
       });
       const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
       assert.deepEqual(keys.slice(keys.indexOf(opener) + 1).filter((k) => k !== 'Down' && k !== 'Up'), ['Escape']);
+      // One defect, not one per later probe that could not run.
+      const later = ['modal-preferences', 'modal-palette', 'modal-bug-report', 'modal-action-menu'];
+      const after = later.slice(['t', ':', '!'].indexOf(opener));
+      for (const check of res.bundle.checks.filter((c) => after.includes(c.name) && c.detail.startsWith('skipped'))) {
+        assert.equal(check.ok, true);
+      }
+      assert.deepEqual(res.bundle.checks.filter((c) => later.includes(c.name) && !c.ok), []);
       const restore = res.bundle.checks.find((c) => c.name === 'url-teardown-restore');
       assert.equal(restore?.ok, false);
       assert.match(restore.detail, /no restore keys sent/);
     } finally {
       if (saved === undefined) delete process.env.HM_TEST_MODAL_TOKEN;
       else process.env.HM_TEST_MODAL_TOKEN = saved;
+      await mock.close();
+      rmTemp(tmpBase);
+    }
+  });
+}
+
+for (const [name, opener, modal] of [['Theme picker', 't', 'theme'], ['Command Palette', ':', 'palette']]) {
+  test(`#531: a ${name} opened behind a failed screen read is still closed on --url`, async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-531-unread-'));
+    let blind = false;
+    const mock = await startMockRemoteServer({
+      onRequest: ({ req, method, params }) => {
+        if (method === 'key' && params.key === opener) blind = true;
+        if (method === 'key' && params.key === 'Escape') blind = false;
+        if (blind && method === 'screen') {
+          req.socket.destroy();
+          return true;
+        }
+        return false;
+      },
+    });
+    const saved = process.env.HM_TEST_UNREAD_TOKEN;
+    try {
+      process.env.HM_TEST_UNREAD_TOKEN = ['hm', 'smoke', 'url', 'mock', '0'.repeat(16)].join('-');
+      const res = await runSmokeSuite({
+        mode: 'url',
+        url: mock.baseUrl,
+        tokenEnv: 'HM_TEST_UNREAD_TOKEN',
+        outDir: path.join(tmpBase, 'out'),
+      });
+      const keys = mock.requestLog.filter((r) => r.method === 'key').map((r) => r.params.key);
+      assert.equal(keys[keys.indexOf(opener) + 1], 'Escape', `${modal} must be dismissed`);
+      assert.equal(res.bundle.checks.find((c) => c.name === 'url-teardown-restore')?.ok, true);
+    } finally {
+      if (saved === undefined) delete process.env.HM_TEST_UNREAD_TOKEN;
+      else process.env.HM_TEST_UNREAD_TOKEN = saved;
       await mock.close();
       rmTemp(tmpBase);
     }

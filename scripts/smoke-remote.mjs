@@ -1904,11 +1904,11 @@ export async function runSmokeSuite(opts) {
       outDir
     );
   saveManifest();
-  // Recorded after each write, so an interrupted run's files are still removed next time.
+  // Recorded before each write, so an interrupted run's files are still removed next time.
   const writeOutput = (filePath, content, parentDir) => {
-    writeFilePrivate(filePath, content, parentDir);
     ownedOutputs.add(path.relative(outDir, filePath).split(path.sep).join('/'));
     saveManifest();
+    writeFilePrivate(filePath, content, parentDir);
   };
 
   const abortController = new AbortController();
@@ -2223,6 +2223,13 @@ export async function runSmokeSuite(opts) {
       screenStateUnknown = !(st.ok && st.data?.activeModal === null);
     };
 
+    // The screen read may have failed after the key opened the modal: ask the target, then close it.
+    const dismissIfOpen = async (modal) => {
+      const st = await remoteJson(['state']);
+      if (st.data?.activeModal === modal) await sendKey('Escape');
+    };
+    const SKIPPED_STUCK = 'skipped: an earlier modal was not confirmed closed';
+
     const sendType = async (text) => {
       droveTarget = true;
       const r = await remoteJson(['type', text]);
@@ -2306,6 +2313,10 @@ export async function runSmokeSuite(opts) {
     };
 
     const probeModal = async ({ checkName, frameLabel, key, expectedModal, vp, dismiss = true, afterOpen = null }) => {
+      if (screenStateUnknown) {
+        recordCheck(checks, checkName, true, SKIPPED_STUCK);
+        return { opened: false, ok: false, cap: null };
+      }
       const keyRes = await sendKey(key);
       const screenRes = await remoteJson(['screen']);
       const hasScreenModalField = Boolean(
@@ -2330,6 +2341,7 @@ export async function runSmokeSuite(opts) {
         );
         if (dismiss) {
           if (observedModal) await sendKey('Escape');
+          else if (mode === 'url') await dismissIfOpen(expectedModal);
           await confirmModalClosed();
         }
         return { opened: false, ok: false, cap: null };
@@ -2719,6 +2731,8 @@ export async function runSmokeSuite(opts) {
               Object.prototype.hasOwnProperty.call(previewCap.data || {}, 'activeModal') &&
               previewCap.data.activeModal === 'theme';
             await sendKey('Escape');
+          } else if (mode === 'url') {
+            await dismissIfOpen('theme');
           }
           await confirmModalClosed();
 
@@ -2801,7 +2815,9 @@ export async function runSmokeSuite(opts) {
           // Action Menu (switch to installed via visibleTabs -> require idle, activeModal===null, non-filtering,
           // selectedItem present -> Enter -> verify actionMenu -> Escape)
           const stBeforeActionMenu = await remoteJson(['state']);
-          if (!stBeforeActionMenu.ok || !Array.isArray(stBeforeActionMenu.data?.visibleTabs)) {
+          if (screenStateUnknown) {
+            recordCheck(checks, 'modal-action-menu', true, SKIPPED_STUCK);
+          } else if (!stBeforeActionMenu.ok || !Array.isArray(stBeforeActionMenu.data?.visibleTabs)) {
             recordCheck(
               checks,
               'modal-action-menu',
