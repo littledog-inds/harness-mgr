@@ -12,14 +12,14 @@ You can verify both claims directly:
 
 ## Outbound Network Connections
 
-Metadata, version, release-note, Discover catalog, and self-update lookups flow through `fetchWithNetPolicy` in `src/net.js` and send a minimal `User-Agent: harness-mgr/<version>` header with no OS, CPU architecture, or Node.js fingerprint. Opt-in `hm doctor --live` HTTP/SSE MCP probes also flow through `fetchWithNetPolicy` (logging origin-only URLs under `--trace-net`), and opt-in `hm remote` HTTP(S) clients enforce the same `--offline` and origin-only `--trace-net` policies before opening sockets. Outbound package-manager and bug-report submission subprocesses (`hm update`, `hm install`, `hm self-update`, `hm bug-report --open/--gh`) are also refused when offline mode is active.
+Metadata, version, release-note, Discover catalog, and self-update lookups flow through `fetchWithNetPolicy` in `src/net.js` and send a minimal `User-Agent: harness-mgr/<version>` header with no OS, CPU architecture, or Node.js fingerprint. Opt-in `hm doctor --live` HTTP/SSE MCP probes also flow through `fetchWithNetPolicy` (logging origin-only URLs under `--trace-net`), and opt-in `hm remote` HTTP(S) clients enforce the same `--offline` and origin-only `--trace-net` policies before opening sockets. Outbound package-manager and bug-report submission subprocesses (`hm update`, `hm install`, `hm bug-report --open`, `hm bug-report --gh`) are also refused when offline mode is active.
 
 | Host | When contacted | Purpose |
 | --- | --- | --- |
-| `registry.npmjs.org` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, `hm self-update` (global npm installs), TUI refresh | Read latest package versions and npm release metadata |
+| `registry.npmjs.org` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, `hm update` (global npm installs), TUI refresh | Read latest package versions and npm release metadata |
 | `pypi.org` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, TUI refresh | Read latest PyPI versions and release summaries for Python harnesses |
-| `api.github.com` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, `hm self-update`, TUI refresh | Read latest GitHub releases, release notes, and repository star counts |
-| `github.com` | Fallback when `api.github.com` returns 403/429; or only on explicit user action (`hm bug-report --open` / `--gh`, `hm self-update --apply`) | Unauthenticated `HEAD`/`GET` redirect check on `/releases/latest`, or user-initiated issue/update actions |
+| `api.github.com` | `hm status`, `hm check`, `hm refresh`, `hm changelog`, `hm update`, TUI refresh | Read latest GitHub releases, release notes, and repository star counts |
+| `github.com` | Fallback when `api.github.com` returns 403/429; or only on explicit user action (`hm bug-report --open` / `--gh`, `hm update --apply`) | Unauthenticated `HEAD`/`GET` redirect check on `/releases/latest`, or user-initiated issue/update actions |
 | `raw.githubusercontent.com` | `hm registry update`, `hm refresh`, `hm discover --update`, TUI Discover refresh | Fetch the signed-off default Discover catalog (`catalog/registry.json`) |
 | Custom `registryUrl` (optional) | Only if you set `hm config registry <https://...>` | Fetch your custom Discover catalog JSON (HTTPS-only, 512 KiB cap) |
 | Configured HTTP/SSE MCP URLs (optional) | Only when you explicitly run `hm doctor --live` | Perform opt-in MCP `initialize` and `tools/list` health probes |
