@@ -196,7 +196,7 @@ Update hm itself (no argument), one harness, or all outdated harnesses
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; on `hm refresh`, bypass all caches)); \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed); \-f (Alias for \-\-force); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -271,7 +271,7 @@ Repair broken harness environments and verify with doctor
 .B hm dedupe [id] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json]
 Remove duplicate installations of a harness
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed); \-f (Alias for \-\-force); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -324,7 +324,7 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json] [\-\-desktop|\-\-no\-desktop]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed); \-f (Alias for \-\-force); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection)
 .br
 \fBExamples:\fR
 .br
@@ -573,7 +573,7 @@ Preview latest release notes or changelog for a harness
 .B hm config [show|view|density|theme|no\-color|color|osc\-progress|desktop|icons|mouse|reduced\-motion|whats\-new|bug\-report|auto\-backup|remote\-control|activity\-log|auto\-sync\-skills|env\-id|share\-env\-id|system\-info|keep\-backup|discover\-limit|discover\-categories|timeout|offline|github\-token|registry|pin|ignore|pinned\-skill\-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]
 View, edit, reset, or purge harness\-mgr configuration
 .br
-\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force))
+\fBOptions:\fR \-\-json (Output machine\-readable JSON to stdout); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed); \-f (Alias for \-\-force)
 .br
 \fBExamples:\fR
 .br
@@ -690,7 +690,7 @@ Deprecated alias for hm update: self\-update via git, release installer, or glob
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command)); \-f (Proceed even if a safety check fails (alias for \-\-force)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-check (Check for updates without modifying the local installation); \-\-apply (Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed); \-f (Alias for \-\-force); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br

@@ -150,7 +150,8 @@ export async function probeInstalledVersion(target, binaryPath, opts = {}) {
   const env = opts.env || process.env;
   const sandboxRoot = typeof env.HM_SANDBOX_ROOT === 'string' ? env.HM_SANDBOX_ROOT.trim() : '';
   // A sandbox session runs only fixtures inside its own root.
-  if (sandboxRoot && !isPathInsideDir(binaryPath, sandboxRoot)) return null;
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  if (sandboxRoot && !isPathInsideDir(binaryPath, sandboxRoot, isWin ? 'win32' : 'posix')) return null;
   const [{ resolveUtilityProbeInvocation }, { captureSubprocess }, { parseVersionString }] = await Promise.all([
     import('../utilities.js'),
     import('../subprocess.js'),
@@ -205,7 +206,7 @@ export async function verifyInstalledTarget(target, opts = {}) {
   }
   const probe =
     opts.probeVersion === false ? null : typeof opts.probeVersion === 'function' ? opts.probeVersion : probeInstalledVersion;
-  const version = probe ? await probe(target, hit.binaryPath, { env: opts.env, signal: opts.signal }) : null;
+  const version = probe ? await probe(target, hit.binaryPath, { env: opts.env, signal: opts.signal, isWin }) : null;
   return {
     verified: true,
     commands,

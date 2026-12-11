@@ -1422,8 +1422,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   let verifyError = null;
   if (ok && deps.verifyInstall !== false) {
     const { verifyInstalledTarget, isVerifiableInstallKind } = await import('./install-verify.js');
+    // No abort check here: the install already happened, so its result must still be reported.
     if (isVerifiableInstallKind(target)) {
-      throwIfAborted(signal);
       verification = await verifyInstalledTarget(target, {
         ...(deps.env !== undefined ? { env: deps.env } : {}),
         ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
