@@ -7,7 +7,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 200 across 61 source files and 8 active domains
+- **Annotated entrypoints:** 202 across 62 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -17,7 +17,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | [`subprocess`](#subprocess) | 59 | 29 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 17 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 7 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
-| [`config-writes`](#config-writes) | 70 | 27 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
+| [`config-writes`](#config-writes) | 72 | 28 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 10 | 4 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
 | [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
 | [`remote-control`](#remote-control) | 19 | 13 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
@@ -42,9 +42,9 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `resolveProxyUrl` | [src/net.js#L943](../src/net.js#L943) | Reads HTTP(S)_PROXY/ALL_PROXY/NO_PROXY environment variables and validates http(s) proxy URLs without leaking credentials. |
 | `redactProxyUrl` | [src/net.js#L957](../src/net.js#L957) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `fetchWithNetPolicy` | [src/net.js#L2167](../src/net.js#L2167) | Executes outbound HTTP(S) requests with --offline/HM_OFFLINE/offlineMode kill-switch enforcement, --trace-net/HM_DEBUG_NET redacted stderr tracing, timeout linking, proxy/NO_PROXY routing, redirect header stripping, response size caps, and error credential redaction. |
-| `validateInstallAction` | [src/registry.js#L424](../src/registry.js#L424) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
-| `validateRegistryPayload` | [src/registry.js#L615](../src/registry.js#L615) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
-| `refreshRemoteRegistry` | [src/registry.js#L1399](../src/registry.js#L1399) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
+| `validateInstallAction` | [src/registry.js#L425](../src/registry.js#L425) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `validateRegistryPayload` | [src/registry.js#L619](../src/registry.js#L619) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
+| `refreshRemoteRegistry` | [src/registry.js#L1412](../src/registry.js#L1412) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `startRemoteControlServer` | [src/remote/server.js#L309](../src/remote/server.js#L309) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L443](../src/self-update.js#L443) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
@@ -64,8 +64,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `openBugReportInBrowser` | [src/bug-report.js#L1628](../src/bug-report.js#L1628) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `probeInstalledVersion` | [src/cli/install-verify.js#L149](../src/cli/install-verify.js#L149) | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L3043](../src/cli/shared.js#L3043) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L3075](../src/cli/shared.js#L3075) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L3053](../src/cli/shared.js#L3053) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L3085](../src/cli/shared.js#L3085) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -90,7 +90,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `scanRunningProcesses` | [src/processes.js#L525](../src/processes.js#L525) | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 | `checkGitignoreLeaksAsync` | [src/project-audit.js#L1022](../src/project-audit.js#L1022) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
 | `checkGitignoreLeaksSync` | [src/project-audit.js#L1096](../src/project-audit.js#L1096) | Runs git, resolved outside the audited repository, with shell: false to list tracked and ignored local agent files. |
-| `validateInstallAction` | [src/registry.js#L424](../src/registry.js#L424) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
+| `validateInstallAction` | [src/registry.js#L425](../src/registry.js#L425) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `renderAnsiToPng` | [src/remote/ansi-render.js#L395](../src/remote/ansi-render.js#L395) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L168](../src/remote/headless.js#L168) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSandboxForeground` | [src/remote/sandbox.js#L317](../src/remote/sandbox.js#L317) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
@@ -160,7 +160,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `cmdBackup` | [src/cli/backup.js#L115](../src/cli/backup.js#L115) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
-## `config-writes` — Config & File Writes (70)
+## `config-writes` — Config & File Writes (72)
 
 Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
 
@@ -175,7 +175,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L122](../src/cli/config.js#L122) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L140](../src/cli/config.js#L140) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1738](../src/cli/shared.js#L1738) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1748](../src/cli/shared.js#L1748) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L922](../src/config.js#L922) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1354](../src/config.js#L1354) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1368](../src/config.js#L1368) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -213,13 +213,15 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
 | `clearLocalCachesAndActivityLog` | [src/local-data.js#L239](../src/local-data.js#L239) | Validates config, cache, and protected backup roots before deleting hm-owned local cache files and activity.jsonl without following symlinks while preserving config.json, themes, and backups. |
+| `applyMcpInstallPlan` | [src/mcp-install.js#L241](../src/mcp-install.js#L241) | Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references. |
+| `runMcpConfigure` | [src/mcp-install.js#L367](../src/mcp-install.js#L367) | Registers a catalog MCP server into the selected user-level harness configs after one #259 pre-mutation snapshot; never replaces an existing same-name entry without force and never writes env values. |
 | `ensureSafeTargetDir` | [src/platform.js#L119](../src/platform.js#L119) | Creates a 0700 migration target directory. |
 | `tryReclaimStaleBackupLockLocal` | [src/platform.js#L224](../src/platform.js#L224) | Writes a reclaim marker and deletes a stale backup migration lock. |
 | `acquireExclusiveBackupMigrationLock` | [src/platform.js#L312](../src/platform.js#L312) | Creates the exclusive backup migration lockfile. |
 | `copyFileSingleFdNoFollow` | [src/platform.js#L360](../src/platform.js#L360) | Copies one file into place without following symlinks. |
 | `copyDirNoFollowSafe` | [src/platform.js#L516](../src/platform.js#L516) | Recursively copies a directory without following symlinks. |
 | `migrateLegacyDirPair` | [src/platform.js#L589](../src/platform.js#L589) | Moves a legacy hm directory to its new location and removes the emptied source. |
-| `writeCachedRemoteRegistry` | [src/registry.js#L1142](../src/registry.js#L1142) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
+| `writeCachedRemoteRegistry` | [src/registry.js#L1155](../src/registry.js#L1155) | Atomically writes schema-validated remote registry snapshots to per-URL SHA-256 cache files with mode 0600 and bounded cache pruning. |
 | `writeSessionDescriptor` | [src/remote/protocol.js#L168](../src/remote/protocol.js#L168) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `pruneHarnessCache` | [src/sessions.js#L1042](../src/sessions.js#L1042) | Deletes entries only inside the designated cache subdirectories of a harness. |
 | `writeMacCommandLauncher` | [src/sessions.js#L1487](../src/sessions.js#L1487) | Writes a private, self-deleting launcher script to a temporary directory. |

@@ -1440,6 +1440,9 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
     }
   }
   const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
+  // #613: register an MCP server in harness configs only after its package installed.
+  const after = ok && typeof deps.afterInstall === 'function' ? await deps.afterInstall() : null;
+  if (after && !after.ok) ok = false;
   if (isJson) {
     console.log(
       JSON.stringify(
@@ -1468,7 +1471,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
               }
             : {}),
           ...(verifyError ? { code: 'INSTALL_VERIFICATION_FAILED' } : {}),
-          ...(ok ? {} : { error: verifyError || res?.error || `Install failed (exit code ${res?.code ?? 1})` }),
+          ...(after ? { mcp: after.value } : {}),
+          ...(ok ? {} : { error: verifyError || (after && !after.ok ? 'Package installed, but a harness MCP config was not updated' : res?.error || `Install failed (exit code ${res?.code ?? 1})`) }),
         },
         null,
         2
@@ -1629,6 +1633,10 @@ async function runInstallCommand(ctx, deps = null) {
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   const dryRun = isDryRun(ctx);
   const quiet = isQuietMode(ctx);
+  const mcpCli = deps?.mcpInstallCli || (await import('./mcp-install.js'));
+  mcpCli.checkMcpInstallFlags(ctx, target);
+  const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...deps?.mcpInstall };
+  const mcpSelection = mcpCli.isMcpInstallTarget(target) ? await mcpCli.selectMcpHarnesses(ctx, target, mcpDeps) : null;
   if (dryRun) {
     const prereq = detectMissingInstallPrerequisite(target.defaultInstall, {
       registry: activeRegistry,
@@ -1655,6 +1663,7 @@ async function runInstallCommand(ctx, deps = null) {
                   command: prereq.installAction?.label || null,
                 }
               : null,
+            ...(mcpSelection ? { mcp: mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
           },
           null,
           2
@@ -1675,6 +1684,7 @@ async function runInstallCommand(ctx, deps = null) {
       }
       console.log(`  Command: ${c.cyan(asciiVerbatim(commandLabel || 'No automated install command available'))}`);
     }
+    if (mcpSelection) mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps);
     return;
   }
   const force = flags.has('--force') || flags.has('-f');
@@ -1736,6 +1746,7 @@ async function runInstallCommand(ctx, deps = null) {
     resolveInstalledPrerequisiteTarget,
     installDiscoverHarness,
     ...deps,
+    ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
     registry: activeRegistry,
   });
 }

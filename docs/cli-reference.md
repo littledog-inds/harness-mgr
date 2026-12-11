@@ -55,6 +55,7 @@ Runtime errors (exit `1`):
 |---|---|
 | `NOT_FOUND` | The id matches no known item |
 | `NOT_INSTALLED` / `HARNESS_NOT_INSTALLED` | The target is known and is not installed on this machine |
+| `HARNESS_NOT_DETECTED` | `hm install <id> --harnesses <list>` names an MCP-capable harness that is not detected on this machine |
 | `AMBIGUOUS_ID` / `AMBIGUOUS_SKILL` | The id or query matches more than one item |
 | `UNSUPPORTED_PLATFORM` | The item is not available for this platform |
 | `MISSING_PREREQUISITE` / `PREREQUISITE_INSTALL_FAILED` | A required tool is absent or could not be installed |
@@ -158,7 +159,29 @@ Destructive commands (`hm dedupe`, `hm clean --purge`/`--all`, `hm wsl --shutdow
 | `hm hooks [--json]` | `plugins` | List configured hooks, plugins, custom commands, and broken-script diagnostics |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
-| `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. An item that is already installed is skipped; `-f`/`--force` reinstalls it |
+| `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. An item that is already installed is skipped; `-f`/`--force` reinstalls it |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry |
+
+### Installing MCP servers into harnesses
+
+`hm install <mcp-id>` installs the server package, then adds the server to the MCP config of each MCP-capable harness you pick:
+
+| Harness | Config file |
+|---|---|
+| `claude` | `~/.claude.json` |
+| `codex` | `~/.codex/config.toml` |
+| `gemini` | `~/.gemini/settings.json` |
+| `cursor` | `~/.cursor/mcp.json` |
+| `opencode` | `~/.config/opencode/opencode.json` |
+
+- On a terminal, `hm` lists the detected harnesses and asks which ones to configure (default: all). With `--yes`, `--json`, `--dry-run`, or no TTY, it configures every detected harness.
+- `--harnesses claude,codex` picks harnesses explicitly (it exits `1` with `HARNESS_NOT_DETECTED` for a harness that is not installed). `--all-harnesses` picks every detected harness. `--no-configure` installs the package only. The three flags cannot be combined, and they apply only to MCP items (otherwise `hm` exits `2`).
+- `hm` takes one pre-mutation backup of the config files it will change, then writes each file atomically with mode `0600`. If the backup fails, `hm` changes no config file (`--force` does not skip this backup) and `--json` reports `mcp.code: "PRE_BACKUP_FAILED"`.
+- On native Windows, a harness starts a stdio server without a shell, so it cannot run an npm `.cmd` shim. `hm` configures only servers that have a `.exe` on `PATH` and reports the others as `unsupported` (see [the `.cmd` shim note](./mcp-server.md#windows-cmd-shim)).
+- An existing entry with the same name is never replaced silently. On a terminal, `hm` shows the existing and the new command and asks before it replaces the entry. Otherwise the entry is kept and reported as `conflict`; pass `--force` to replace it. A server already configured under another catalog name is reported as `present`.
+- `hm` never writes a secret. A required variable such as `GITHUB_PERSONAL_ACCESS_TOKEN` is written as a reference (`${GITHUB_PERSONAL_ACCESS_TOKEN}`, or the harness's own syntax), and `hm` tells you to set it in your environment.
+- After the writes, `hm` re-reads the configs. `--json` output has an `mcp` block with `serverName`, `backupId`, `envVars` (name, `required`, and whether it is `set`; never the value), and one `harnesses` entry per target with `status` (`added`, `replaced`, `unchanged`, `present`, `conflict`, `unsupported`, or `error`) and `configured`. `hm mcp --json` and `hm discover mcp --json` (field `configuredHarnesses`) show the server at once.
+
+In the TUI, press `i` on an MCP item in Discover. The confirm dialog lists the detected harnesses as checkboxes: press `1`-`9` to toggle one, `a` to toggle all.
 
 ### Launching agents
 

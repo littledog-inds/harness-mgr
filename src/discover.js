@@ -1365,7 +1365,17 @@ export function buildDiscoverCatalog(state, opts = {}) {
     .filter((m) => isEntrySupported(m, 'mcp'))
     .map((m) => {
       const defaultInstall = resolveInstall(m, 'mcp');
+      const names = new Set((m.mcpNames || []).map((n) => n.toLowerCase()));
+      // #613: which harness configs register this server, so `hm discover mcp --json` shows the targets.
+      const configuredHarnesses = [
+        ...new Set(
+          (state.ecosystem?.mcpServers || [])
+            .filter((s) => names.has(String(s.name || '').toLowerCase()) && s.harnessId)
+            .map((s) => String(s.harnessId))
+        ),
+      ].sort();
       const present = Boolean(
+        configuredHarnesses.length > 0 ||
         (m.mcpNames || []).some((n) => installedMcps.has(n.toLowerCase())) ||
           (m.checkCmd && hasCommand(m.checkCmd)) ||
           (m.npmPkg && hasNpmPkg(m.npmPkg))
@@ -1376,6 +1386,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         ...buildMomentumFields(m),
         ...buildWorksWithFields(m, null, installedHarnesses),
         discoverKind: 'mcp',
+        configuredHarnesses,
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: m.addedAt || null,

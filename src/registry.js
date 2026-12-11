@@ -12,6 +12,7 @@ import {
   writeFileAtomic,
 } from './fs-safe.js';
 import { loadConfig, loadConfigReadOnly } from './config.js';
+import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
 import { createLinkedTimeoutController, fetchWithNetPolicy, getOfflineOverrideReason, isOfflineError, resolveNetworkTimeoutMs } from './net.js';
 import { getMinimalUserAgent } from './app-version.js';
 import { HM_GITHUB_REPO } from './app-version.js';
@@ -559,6 +560,9 @@ function validateEntry(raw, kind) {
     const installMac = validateInstallAction(raw.installMac);
     if (installMac) entry.installMac = installMac;
     entry.install = validateInstallAction(raw.install);
+    // #613: an invalid block is dropped (the item stays installable as a package only).
+    const mcpConfig = validateMcpCatalogConfig(raw.mcpConfig);
+    if (mcpConfig.ok) entry.mcpConfig = mcpConfig.value;
   } else if (kind === 'skill') {
     entry.skillIds = Array.isArray(raw.skillIds) ? raw.skillIds.map((s) => safeStr(s, 64)).filter(Boolean) : [];
     const parsedRepo = parseSafeSkillRepo(raw.skillRepo);
@@ -639,7 +643,10 @@ function mergeById(baseList, remoteList, regType) {
   const allowedSubCats = regType ? VALID_SUB_CATEGORIES[regType] : null;
   const byId = new Map();
   for (const it of baseList || []) byId.set(it.id, it);
-  for (const it of remoteList || []) {
+  for (const remoteIt of remoteList || []) {
+    // #613: `mcpConfig` becomes a command that every harness session runs, so it comes only from the
+    // bundled (reviewed, shipped) catalog. A remote entry never adds or changes one.
+    const it = regType === 'mcps' && remoteIt?.mcpConfig ? (({ mcpConfig: _drop, ...rest }) => rest)(remoteIt) : remoteIt;
     const prev = byId.get(it.id);
     if (prev) {
       let merged = it;
@@ -648,6 +655,10 @@ function mergeById(baseList, remoteList, regType) {
       }
       if (Array.isArray(prev.worksWith) && prev.worksWith.length > 0 && !merged.worksWith) {
         merged = { ...merged, worksWith: prev.worksWith };
+      }
+      // The remote copy never carries mcpConfig (stripped above): keep the bundled one.
+      if (prev.mcpConfig && !merged.mcpConfig) {
+        merged = { ...merged, mcpConfig: prev.mcpConfig };
       }
       if (regType === 'skills') {
         const hasRemoteSkillCat =
@@ -1075,6 +1086,8 @@ function buildCleanEntryRecord(entry, kind) {
     const installMac = buildCleanInstallRecord(entry.installMac);
     if (installMac) clean.installMac = installMac;
     clean.install = buildCleanInstallRecord(entry.install);
+    const mcpConfig = validateMcpCatalogConfig(entry.mcpConfig);
+    if (mcpConfig.ok) clean.mcpConfig = mcpConfig.value;
   } else if (kind === 'skill') {
     clean.skillIds = Array.isArray(entry.skillIds)
       ? entry.skillIds.map((s) => reconstructPrintableText(s, 64)).filter(Boolean)

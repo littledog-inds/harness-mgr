@@ -13,6 +13,7 @@ import {
   resetDiscoverSubCategory,
 } from '../state.js';
 import { getDiscoverWslInstallCmd, getSelectedBatchItems } from '../lists.js';
+import { detectMcpInstallHarnesses, runMcpConfigure } from '../../mcp-install.js';
 
 /**
  * Discover installs, batch selection, and batch update/install confirms.
@@ -69,6 +70,32 @@ export function createInstallActions(ctx) {
           ? { kind: 'harness', id: item.id, name: item.name }
           : null;
 
+    // #613: an MCP item with mcpConfig offers its detected harnesses as checkboxes (all checked).
+    const mcpToggles = discoverKind === 'mcp' && item.mcpConfig ? detectedMcpToggles() : null;
+    const mcpLines = mcpToggles
+      ? [
+          '',
+          mcpToggles.length > 0
+            ? theme.subtle(`Registers MCP server "${sanitizeText(item.mcpConfig.serverName)}" in the checked harnesses (backup first).`)
+            : theme.warn('No MCP-capable harness detected: installs the package only.'),
+        ]
+      : [];
+    const confirmExtras = mcpToggles?.length
+      ? { toggles: mcpToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' }
+      : {};
+    /** Run `install`, then register the MCP server in the checked harnesses when it succeeded. */
+    const withMcpConfigure = (install, toggles) => async (onLine, signal) => {
+      const res = await install(onLine, signal);
+      const ids = (toggles || []).filter((t) => t.checked).map((t) => t.id);
+      if (!res?.ok || res?.cancelled || signal?.aborted || ids.length === 0) return res;
+      const cfg = await (services.runMcpConfigure || runMcpConfigure)(item, ids, {
+        onLine,
+        signal,
+        ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+      });
+      return cfg.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
+    };
+
     const prereq = detectMissingInstallPrerequisite(item.defaultInstall, {
       registry: state.registry || undefined,
       targetId: item.id,
@@ -106,8 +133,10 @@ export function createInstallActions(ctx) {
           `Step 2:       ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
           '',
           theme.subtle(`Confirm to install ${prereq.name} first, then ${item.name}.`),
+          ...mcpLines,
         ],
-        onConfirm: async () => {
+        ...confirmExtras,
+        onConfirm: async ({ toggles = null } = {}) => {
           const prereqItem = {
             ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
             discoverKind: 'utility',
@@ -115,7 +144,7 @@ export function createInstallActions(ctx) {
           };
           await runInModal(
             `Installing ${prereq.name} → ${item.name}`,
-            async (onLine, signal) => {
+            withMcpConfigure(async (onLine, signal) => {
               onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
               const installPrereq =
                 typeof services.runStandaloneDiscoverInstall === 'function'
@@ -160,7 +189,7 @@ export function createInstallActions(ctx) {
                 signal,
                 ...(postResolve.env ? { env: postResolve.env } : {}),
               });
-            },
+            }, toggles),
             {
               actionLabel: `Installing ${prereq.name} & ${item.name}`,
               commandLabel: `${prereq.installAction.label} && ${item.defaultInstall.label}`,
@@ -179,15 +208,20 @@ export function createInstallActions(ctx) {
       lines: [
         `Item:    ${c.bold(theme.text(sanitizeText(item.name)))} (${sanitizeText(item.vendor || item.category || 'Tool')}${item.category && item.vendor ? ` · ${sanitizeText(item.category)}` : ''})`,
         `Command: ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
+        ...mcpLines,
       ],
-      onConfirm: async () => {
+      ...confirmExtras,
+      onConfirm: async ({ toggles = null } = {}) => {
         await runInModal(
           `Installing ${item.name}`,
           // Resolve the installer outside the active checkout even when no prerequisite is missing
-          (onLine, signal) =>
-            (typeof services.runStandaloneDiscoverInstall === 'function'
-              ? services.runStandaloneDiscoverInstall
-              : installDiscoverHarness)(item, onLine, { signal }),
+          withMcpConfigure(
+            (onLine, signal) =>
+              (typeof services.runStandaloneDiscoverInstall === 'function'
+                ? services.runStandaloneDiscoverInstall
+                : installDiscoverHarness)(item, onLine, { signal }),
+            toggles
+          ),
           {
             actionLabel: `Installing ${item.name}`,
             commandLabel: item.defaultInstall?.label || null,
@@ -419,8 +453,20 @@ export function createInstallActions(ctx) {
     render();
   }
 
+  /** Detected MCP-capable harnesses as checked confirm-modal toggles (#613). */
+  function detectedMcpToggles() {
+    return detectMcpInstallHarnesses({
+      installedHarnessIds: (state.harnesses || []).filter((h) => h?.installed).map((h) => h.id),
+      ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+    })
+      .filter((h) => h.detected)
+      .map((h) => ({ id: h.id, label: h.label, note: h.path, checked: true }));
+  }
+
   function confirmBatchInstallDiscover(targets) {
     const items = targets.slice();
+    const hasMcp = items.some((it) => it.discoverKind === 'mcp' && it.mcpConfig);
+    const batchToggles = hasMcp ? detectedMcpToggles() : [];
     state.confirm = {
       title: `Install Selected (${items.length})`,
       scrollOffset: 0,
@@ -431,8 +477,18 @@ export function createInstallActions(ctx) {
           (it, i) =>
             `${i + 1}. ${c.bold(theme.text(sanitizeText(it.name)))} → ${theme.accent2(sanitizeText(it.defaultInstall?.label || 'install'))}`
         ),
+        ...(hasMcp
+          ? [
+              '',
+              batchToggles.length > 0
+                ? theme.subtle('MCP servers are registered in the checked harnesses (backup first).')
+                : theme.warn('No MCP-capable harness detected: MCP items install the package only.'),
+            ]
+          : []),
       ],
-      onConfirm: async () => {
+      ...(batchToggles.length > 0 ? { toggles: batchToggles, togglesTitle: 'Harnesses (1-9 toggle, a = all):' } : {}),
+      onConfirm: async ({ toggles = null } = {}) => {
+        const mcpIds = (toggles || []).filter((t) => t.checked).map((t) => t.id);
         clearBatchSelection(state);
         await runInModal(`Install Selected (${items.length})`, async (onLine, signal) => {
           const total = items.length;
@@ -500,6 +556,14 @@ export function createInstallActions(ctx) {
               r = await (typeof services.runStandaloneDiscoverInstall === 'function'
                 ? services.runStandaloneDiscoverInstall
                 : installDiscoverHarness)(it, onLine, { signal });
+              if (r?.ok && !signal.aborted && it.discoverKind === 'mcp' && it.mcpConfig && mcpIds.length > 0) {
+                const cfg = await (services.runMcpConfigure || runMcpConfigure)(it, mcpIds, {
+                  onLine,
+                  signal,
+                  ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+                });
+                if (!cfg.ok) r = { ...r, ok: false, code: r.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
+              }
             }
             if (r?.cancelled || signal.aborted) {
               if (state.modal?.batch) {
