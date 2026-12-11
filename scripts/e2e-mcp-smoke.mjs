@@ -58,12 +58,52 @@ const FIX_KINDS = [
   'lsp-off-path',
   'cache-bloat',
 ];
+// `hm_discover` `kind` -> the echoed `filter`.
+const DISCOVER_FILTERS = { all: 'all', new: 'new', cli: 'cli', apps: 'app', utils: 'utility', mcp: 'mcp', skills: 'skill', lsp: 'lsp' };
+// `hm_ecosystem` `section` -> the payload keys it returns besides `section` and `summary`.
+const SECTION_KEYS = {
+  mcp: ['mcpServers', 'mcpGroups'],
+  skills: ['skills'],
+  lsp: ['lsps'],
+  configs: ['configs'],
+  rules: ['rules'],
+  hooks: ['hooks'],
+};
+SECTION_KEYS.all = Object.values(SECTION_KEYS).flat();
 // Rejected by the shared `cwd` check before any file system or network access.
 const REMOTE_PATHS = ['\\\\fileserver\\share', '\\\\wsl.localhost\\Ubuntu\\home', '\\\\wsl$\\Ubuntu', '//fileserver/share'];
 
-function writeFile(file, text) {
+function writeFile(file, text, mode = 0o600) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, text, { mode: 0o600 });
+  fs.writeFileSync(file, text, { mode });
+}
+
+/**
+ * The Jan desktop app with an x86 binary: every scan finds it, and no x64 or arm64 host runs it
+ * natively, so Doctor reports `arch-app:jan`. Each OS looks for it in a different place.
+ */
+function plantDesktopApp(home, localAppData) {
+  const bin = Buffer.alloc(128);
+  if (process.platform === 'win32') {
+    bin.write('MZ', 0, 'latin1');
+    bin.writeUInt32LE(64, 0x3c);
+    bin.write('PE\0\0', 64, 'latin1');
+    bin.writeUInt16LE(0x014c, 68); // IMAGE_FILE_MACHINE_I386
+    writeFile(path.join(localAppData, 'Programs', 'jan', 'Jan.exe'), bin);
+  } else if (process.platform === 'darwin') {
+    bin.writeUInt32BE(0xcefaedfe, 0); // thin 32-bit Mach-O, little-endian
+    bin.writeUInt32LE(7, 4); // CPU_TYPE_X86
+    const contents = path.join(home, 'Applications', 'Jan.app', 'Contents');
+    const keys = { CFBundleIdentifier: 'ai.jan.app', CFBundleExecutable: 'Jan', CFBundleShortVersionString: '0.0.1' };
+    const dict = Object.entries(keys).map(([k, v]) => `<key>${k}</key><string>${v}</string>`).join('');
+    writeFile(path.join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>${dict}</dict></plist>\n`);
+    writeFile(path.join(contents, 'MacOS', 'Jan'), bin);
+  } else {
+    bin.write('\x7fELF', 0, 'latin1');
+    bin.set([1, 1, 1], 4); // 32-bit, little-endian, version 1
+    bin.writeUInt16LE(3, 18); // EM_386
+    writeFile(path.join(home, 'Applications', 'Jan.AppImage'), bin);
+  }
 }
 
 function createSandbox() {
@@ -82,6 +122,19 @@ function createSandbox() {
     TMPDIR: path.join(root, 'tmp'),
   };
   for (const dir of [work, ...Object.values(dirs)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+
+  // Fixtures that make each read option observable (#589). The servers execute none of them.
+  plantDesktopApp(home, dirs.LOCALAPPDATA);
+  // ripgrep in a well-known user bin directory: the only utility a sandbox scan can find.
+  const rg = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  writeFile(path.join(home, '.local', 'bin', rg), '#!/bin/sh\nexit 0\n', 0o700);
+  // Two OpenCode language servers with workspace-relative commands: listed without a binary.
+  const lsp = { 'e2e-a': { command: ['./bin/e2e-a-lsp'] }, 'e2e-b': { command: ['./bin/e2e-b-lsp'] } };
+  writeFile(path.join(home, '.config', 'opencode', 'opencode.json'), JSON.stringify({ lsp }));
+  // A group-readable credentials file: the `auth-perms` fix plans a chmod on POSIX.
+  const credentials = path.join(home, '.claude', '.credentials.json');
+  writeFile(credentials, '{}\n');
+  fs.chmodSync(credentials, 0o644);
 
   writeFile(path.join(project, '.claude', 'skills', 'e2e-project', 'SKILL.md'), '---\nname: e2e-project\ndescription: E2E fixture\n---\n');
   writeFile(
@@ -355,16 +408,25 @@ async function runWriteSession(server, sandbox) {
     'diff contains the edit'
   );
 
-  // Every `kind` as a dry run: planning never writes.
+  const scoped = await server.call('hm_doctor_fix', { dryRun: true, cwd: sandbox.project });
+  assert.equal(scoped.mode, 'dry-run');
+  assert.match(scoped.cwd, /project$/);
+  // Without `kind`, the plan holds the `hook-crlf` fix (and `auth-perms` on POSIX): a kind filter must drop it.
+  assert.ok(scoped.planned.some((r) => r.kind === 'hook-crlf'), JSON.stringify(scoped).slice(0, 300));
+
+  // Every `kind` as a dry run: planning never writes, and returns only records of that kind.
+  const authPerms = process.platform === 'win32' ? 0 : 1;
   for (const kind of FIX_KINDS) {
     const plan = await server.call('hm_doctor_fix', { dryRun: true, kind });
     assert.equal(plan.mode, 'dry-run');
     assert.equal(plan.backupId, null);
+    const records = [...plan.planned, ...plan.skipped, ...plan.failed];
+    const ofKind = (r) => r.kind === kind || (kind === 'path' && r.kind === 'not-in-path');
+    assert.ok(records.every(ofKind), `${kind}: ${JSON.stringify(plan).slice(0, 300)}`);
+    assert.equal(plan.summary.planned, plan.planned.length, kind);
     if (kind === 'hook-crlf') assert.equal(plan.summary.planned, 1, JSON.stringify(plan));
+    if (kind === 'auth-perms') assert.equal(plan.summary.planned, authPerms, JSON.stringify(plan));
   }
-  const scoped = await server.call('hm_doctor_fix', { dryRun: true, cwd: sandbox.project });
-  assert.equal(scoped.mode, 'dry-run');
-  assert.match(scoped.cwd, /project$/);
 
   const hasCrlf = () => fs.readFileSync(sandbox.hookScript, 'utf8').includes('\r');
   assert.ok(hasCrlf(), 'dry runs change nothing');
@@ -393,14 +455,34 @@ async function runDiscoverMatrix(server) {
   const bytes = server.lastTextBytes();
   assert.ok(bytes < DISCOVER_MAX_BYTES, `hm_discover is ${bytes} B (budget ${DISCOVER_MAX_BYTES})`);
 
-  for (const kind of DISCOVER_KINDS) await server.call('hm_discover', { kind, limit: 3 });
+  const everything = await server.call('hm_discover', { onlyNew: false, limit: 0 });
+  // Each `kind` returns only its own items; the six item kinds split `all` exactly.
+  let split = 0;
+  for (const kind of DISCOVER_KINDS) {
+    const res = await server.call('hm_discover', { kind, limit: 3 });
+    const filter = DISCOVER_FILTERS[kind];
+    assert.equal(res.filter, filter);
+    if (kind === 'all') {
+      assert.equal(res.totalCount, everything.totalCount);
+      continue;
+    }
+    assert.ok(res.totalCount < everything.totalCount, `${kind} filters`);
+    if (kind === 'new') {
+      assert.equal(res.totalCount, everything.items.filter((i) => i.isNew).length, 'new counts the new items');
+      assert.ok(res.items.every((i) => i.isNew === true), 'new returns only new items');
+      continue;
+    }
+    const kinds = kind === 'cli' ? ['cli', 'tui'] : [filter];
+    assert.ok(res.items.every((i) => kinds.includes(i.discoverKind)), `${kind}: ${res.items.map((i) => i.discoverKind)}`);
+    split += res.totalCount;
+  }
+  assert.equal(split, everything.totalCount, 'the six item kinds split `all` (a new kind needs a case here)');
   for (const category of DISCOVER_CATEGORIES) {
     const res = await server.call('hm_discover', { category, limit: 3 });
     assert.equal(res.category, category);
     assert.equal(res.filter, category === 'all' ? 'all' : 'skill');
   }
   await server.call('hm_discover', { kind: 'skills', category: 'testing' });
-  const everything = await server.call('hm_discover', { onlyNew: false, limit: 0 });
   const fresh = await server.call('hm_discover', { onlyNew: true, limit: 0 });
   assert.ok(fresh.totalCount < everything.totalCount, 'onlyNew filters');
   // `isNew` expires with the catalog dates, so the result may be empty; what it returns must qualify.
@@ -417,7 +499,11 @@ async function runDiscoverMatrix(server) {
   assert.ok(one.returnedCount > 0 && one.returnedCount < one.totalCount, JSON.stringify(one).slice(0, 200));
   const unlimited = await server.call('hm_discover', { kind: 'cli', limit: 0 });
   assert.equal(unlimited.returnedCount, unlimited.totalCount, 'limit 0 is unlimited');
-  await server.call('hm_discover', { kind: 'cli', limit: 500 });
+  // `limit` is per category and defaults to 20; the bundled catalog has more skills than that.
+  const skills = await server.call('hm_discover', { kind: 'skills', limit: 500 });
+  assert.ok(skills.totalCount > 20, `precondition: ${skills.totalCount} catalog skills`);
+  assert.equal(skills.returnedCount, skills.totalCount, 'limit 500 returns every skill');
+  assert.equal((await server.call('hm_discover', { kind: 'skills' })).returnedCount, 20, 'the default limit is 20');
   await server.fails('hm_discover', { kind: 'mcp', category: 'testing' }, /only applies when kind/);
 }
 
@@ -433,11 +519,15 @@ async function runListMatrix(server, sandbox) {
     const capped = await server.call(name, { limit: 1 });
     assert.equal(capped.returnedCount, Math.min(1, all.totalCount), name);
     assert.equal((await server.call(name, { limit: 500 })).returnedCount, all.totalCount, name);
+    assert.ok(all.totalCount >= 2, `${name}: the planted fixtures are listed`);
+    assert.equal(capped.truncated, true, name);
     const scoped = await server.call(name, { cwd: sandbox.project });
-    // The inventory reads MCP and LSP entries from user-level sources only; skills and hooks also come from `cwd`.
+    // Skills and hooks also come from `cwd`. `cwd` cannot change the `hm_mcp_list` or `hm_lsp_list`
+    // result (#589): the inventory reads MCP servers and language servers from user-level sources
+    // only, including the `~/.claude.json` project entries whatever `cwd` is. Only its validation shows.
     if (name === 'hm_skills' || name === 'hm_hooks') assert.ok(scoped.totalCount > all.totalCount, `${name}: cwd adds the project fixture`);
+    else assert.equal(scoped.totalCount, all.totalCount, name);
   }
-  assert.equal((await server.call('hm_hooks', { limit: 1 })).truncated, true);
   const found = await server.call('hm_skills', { query: 'E2E-ALPHA' });
   assert.equal(found.totalCount, 1, 'query filters case-insensitively');
   assert.equal((await server.call('hm_skills', { query: 'no-such-skill' })).totalCount, 0);
@@ -452,15 +542,24 @@ async function runBackupReadMatrix(server, snapshotId, sandbox) {
   assert.equal((await server.call('hm_backups_list', { limit: 1 })).returnedSnapshots, 1);
   assert.equal((await server.call('hm_backups_list', { limit: 500 })).returnedSnapshots, all.totalSnapshots);
 
+  // More changed lines than the default `maxLines` (400) and fewer than the maximum (2000).
+  const settings = JSON.parse(fs.readFileSync(sandbox.settings, 'utf8'));
+  settings.e2eLines = Array.from({ length: 600 }, (_, i) => `line-${i}`);
+  writeFile(sandbox.settings, `${JSON.stringify(settings, null, 2)}\n`);
+  const shown = (res) => res.files.reduce((n, f) => n + f.lines.length, 0);
   const id = snapshotId;
   const diff = await server.call('hm_backup_diff', { id });
   assert.ok(diff.changedFiles > 0);
+  assert.equal(diff.truncated, true);
+  assert.equal(shown(diff), 400, 'the default maxLines is 400');
   const one = await server.call('hm_backup_diff', { id, path: sandbox.settings });
   assert.equal(one.totalFiles, 1, JSON.stringify(one).slice(0, 300));
   const short = await server.call('hm_backup_diff', { id, maxLines: 1 });
   assert.equal(short.truncated, true);
-  assert.ok(short.files.reduce((n, f) => n + f.lines.length, 0) <= 1);
-  await server.call('hm_backup_diff', { id, maxLines: 2000 });
+  assert.ok(shown(short) <= 1);
+  const long = await server.call('hm_backup_diff', { id, maxLines: 2000 });
+  assert.equal(long.truncated, false);
+  assert.ok(shown(long) > 600, `maxLines 2000 shows the whole diff (${shown(long)} lines)`);
 
   for (const bad of ['../../../etc/passwd', '..\\..\\secrets', '/etc/passwd', ...REMOTE_PATHS]) {
     await server.fails('hm_backup_diff', { id: bad }, /must be a snapshot id/);
@@ -491,22 +590,35 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
   await assertInvalidArguments(server, tools, snapshotId);
   await assertUnsafeCwd(server, tools, sandbox);
 
+  // The planted Jan app is found only with `includeDesktop`; its x86 binary gives a Doctor item.
   for (const includeDesktop of [true, false]) {
     const status = await server.call('hm_status', { includeDesktop });
-    if (!includeDesktop) assert.deepEqual(status.desktopApps, []);
-    assert.notEqual((await server.call('hm_doctor', { includeDesktop })).mode, 'project');
+    if (includeDesktop) assert.ok(status.desktopApps.some((a) => a.id === 'jan' && a.archMismatch), JSON.stringify(status.desktopApps));
+    else assert.deepEqual(status.desktopApps, []);
+    const doctor = await server.call('hm_doctor', { includeDesktop });
+    assert.notEqual(doctor.mode, 'project');
+    const archKeys = doctor.items.map((i) => i.key).filter((k) => k.startsWith('arch-app:'));
+    if (includeDesktop) assert.ok(archKeys.includes('arch-app:jan'), JSON.stringify(archKeys));
+    else assert.deepEqual(archKeys, []);
   }
   for (const flag of [true, false]) {
     const status = await server.call('hm_status', { includeUtilities: flag, includeEcosystemSummary: flag });
     assert.equal(status.ecosystemSummary !== null, flag);
-    if (!flag) assert.deepEqual(status.utilities, []);
+    if (flag) assert.ok(status.utilities.some((u) => u.id === 'util-ripgrep'), JSON.stringify(status.utilities));
+    else assert.deepEqual(status.utilities, []);
     const doctor = await server.call('hm_doctor', { project: flag, cwd: sandbox.project });
     assert.equal(doctor.mode === 'project', flag);
     if (flag) assert.match(doctor.cwd, /project$/);
   }
 
+  // Each section returns its own payload and no other; each list matches its `summary` count.
   for (const section of ECOSYSTEM_SECTIONS) {
-    assert.equal((await server.call('hm_ecosystem', { section })).section, section);
+    const res = await server.call('hm_ecosystem', { section });
+    assert.equal(res.section, section);
+    const keys = SECTION_KEYS[section];
+    assert.deepEqual(Object.keys(res).sort(), ['section', 'summary', ...keys].sort(), section);
+    for (const key of keys) assert.equal(res[key].length, res.summary[key], `${section}.${key}`);
+    for (const key of keys.filter((k) => k !== 'rules')) assert.ok(res[key].length > 0, `${section}.${key} has the fixtures`);
   }
   const here = await server.call('hm_ecosystem');
   const there = await server.call('hm_ecosystem', { cwd: sandbox.project });
@@ -515,7 +627,11 @@ async function runReadOnlySession(server, writeTools, snapshotId, sandbox) {
   await runDiscoverMatrix(server);
   await runListMatrix(server, sandbox);
   await runBackupReadMatrix(server, snapshotId, sandbox);
-  await server.call('hm_ps');
+  const ps = await server.call('hm_ps');
+  assert.equal(typeof ps.available, 'boolean');
+  const procs = ps.activeProcesses;
+  assert.equal(ps.totalAiRamBytes, procs.reduce((n, p) => n + p.ramBytes, 0), 'hm_ps total is the sum');
+  assert.ok(procs.every((p, i) => p.pidCount >= 1 && (i === 0 || procs[i - 1].ramBytes >= p.ramBytes)), 'hm_ps sorts by RAM');
   const wsl = await server.call('hm_wsl_status');
   assert.ok(Array.isArray(wsl.distros));
   if (process.platform !== 'win32') assert.equal(wsl.available, false);

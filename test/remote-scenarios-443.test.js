@@ -19,7 +19,7 @@ import {
 import { listLocalSessions } from '../src/remote/protocol.js';
 import { getVersionCachePath } from '../src/versions.js';
 import { loadBundledRegistry, resolveHomebrewExecutable } from '../src/registry.js';
-import { scanLsps } from '../src/ecosystem/lsps.js';
+import { probeLspVersionsAsync, scanLsps } from '../src/ecosystem/lsps.js';
 import { buildDiscoverCatalog } from '../src/discover.js';
 import { sandboxUtilities } from '../src/remote/sandbox-fixtures.js';
 import { applyDoctorFix } from '../src/doctor-fixers.js';
@@ -272,9 +272,79 @@ test('#443 E2E: corrupt-cache', { timeout: 60_000 }, (t) =>
   })
 );
 
-test('#443: no language-server discovery runs in a sandbox', () => {
-  const untouchable = new Proxy({}, { get: () => assert.fail('the scanner ran') });
-  assert.deepEqual(scanLsps({ env: { HM_SANDBOX_ROOT: '/x' }, registry: untouchable }), []);
+function plantLsp(dir) {
+  const file = path.join(dir, process.platform === 'win32' ? 'xls.cmd' : 'xls');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  return file;
+}
+
+function writeOpencodeConfig(file, extra = {}) {
+  const lsp = { 'e2e-a': { command: ['./bin/a'] }, ...extra };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ lsp }), { mode: 0o600 });
+}
+
+test('#443/#589: a sandbox scan lists only what is inside the root and runs nothing', (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t);
+  const home = path.join(root, 'home');
+  const insideBin = path.join(root, 'bin');
+  const insideLsp = plantLsp(insideBin);
+  const outsideLsp = plantLsp(path.join(outside, 'bin'));
+  // A config inside the root may still name a binary outside it: that binary is never resolved.
+  writeOpencodeConfig(path.join(home, '.config', 'opencode', 'opencode.json'), { 'e2e-out': { command: [outsideLsp] } });
+  const registry = { lsps: [{ id: 'lsp-x', name: 'X', checkCmd: 'xls', language: 'X' }] };
+  let spawns = 0;
+  const base = {
+    env: { HM_SANDBOX_ROOT: root },
+    homeDir: home,
+    // The outside directory comes first, so it would win if the scan searched it.
+    pathEnv: [path.join(outside, 'bin'), insideBin].join(path.delimiter),
+    pathExt: '.CMD;.EXE',
+    registry,
+    cacheDir: path.join(root, 'cache'),
+    probeVersions: true,
+    allowUntrustedProbes: true,
+    spawnSync: () => {
+      spawns += 1;
+      return { status: 0, stdout: '9.9.9\n', stderr: '', error: null, signal: null };
+    },
+  };
+
+  const lsps = scanLsps(base);
+  const x = lsps.find((l) => l.id === 'lsp-x');
+  assert.equal(x?.path, insideLsp);
+  assert.ok(lsps.every((l) => l.path !== outsideLsp), 'the binary outside the root was reported');
+  assert.ok(lsps.some((l) => l.id === 'lsp-cfg-opencode-e2e-a'), 'the OpenCode record inside the root is missing');
+  assert.equal(spawns, 0, 'a sandbox scan ran a binary');
+
+  const outsideCfg = path.join(outside, 'opencode.json');
+  writeOpencodeConfig(outsideCfg);
+  const ignored = scanLsps({ ...base, opencodeConfigPath: outsideCfg });
+  assert.ok(
+    ignored.every((l) => l.configPath !== outsideCfg),
+    'an OpenCode config outside the root was read'
+  );
+  assert.equal(spawns, 0, 'a sandbox scan ran a binary');
+});
+
+test('#589: a sandbox never probes language-server versions', async (t) => {
+  const root = tempDir(t);
+  const lsps = [{ id: 'lsp-x', name: 'X', command: 'xls', path: plantLsp(path.join(root, 'bin')), broken: false }];
+  let spawns = 0;
+  const out = await probeLspVersionsAsync(lsps, {
+    env: { HM_SANDBOX_ROOT: root },
+    pathEnv: path.join(root, 'bin'),
+    allowUntrustedProbes: true,
+    cacheDir: path.join(root, 'cache'),
+    spawn: () => {
+      spawns += 1;
+      throw new Error('a sandbox probe spawned a process');
+    },
+  });
+  assert.equal(out, lsps);
+  assert.equal(spawns, 0, 'a sandbox probe spawned a process');
 });
 
 test('#443: a relative TMPDIR still yields absolute sandbox paths', (t) => {

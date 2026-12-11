@@ -113,7 +113,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `updateWslHarness` | [src/updater.js#L2561](../src/updater.js#L2561) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
 | `removeInstallAction` | [src/updater.js#L2729](../src/updater.js#L2729) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
 | `resolveNpmGlobalPrefix` | [src/updater.js#L3011](../src/updater.js#L3011) | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
-| `createOsPackageOwnerResolver` | [src/utilities.js#L841](../src/utilities.js#L841) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
+| `createOsPackageOwnerResolver` | [src/utilities.js#L842](../src/utilities.js#L842) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
 | `scanWslDistro` | [src/wsl.js#L822](../src/wsl.js#L822) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `terminateWslDistro` | [src/wsl.js#L1034](../src/wsl.js#L1034) | Terminates a single running WSL distribution via wsl.exe --terminate. |
 | `shutdownWsl` | [src/wsl.js#L1055](../src/wsl.js#L1055) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |

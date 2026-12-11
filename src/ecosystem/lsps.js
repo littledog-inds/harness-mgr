@@ -13,7 +13,7 @@ import {
   resolveWindowsNpmNodeShim,
   resolveWindowsPowerShellExe,
 } from '../updater.js';
-import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock } from '../fs-safe.js';
+import { hasCacheWipeOccurred, isPathInsideDir, readCacheWipeMarker, withCacheWipeLock } from '../fs-safe.js';
 import {
   getBinaryVersionSignature,
   getCachedBinaryVersion,
@@ -560,14 +560,16 @@ function resolveLspProbeDeadlineMs(opts = {}) {
  * `opts.probeVersions === true`, probes cache-missed trusted binaries with `shell: false` and persists results.
  */
 export function scanLsps(opts = {}) {
-  // Language servers are searched in system directories too, so a sandbox session (#443) skips the scan.
-  if ((opts.env || process.env).HM_SANDBOX_ROOT) return [];
+  // Language servers are searched in system directories too, so a sandbox session (#443) searches
+  // only directories inside its root and executes nothing (#589).
+  const sandboxRoot = String((opts.env || process.env).HM_SANDBOX_ROOT || '').trim();
+  const inScope = (p) => !sandboxRoot || isPathInsideDir(p, sandboxRoot);
   const home = opts.homeDir || HOME;
   const registry = opts.registry || getActiveRegistry();
-  const pathDirs = parsePathEnvDirs(opts.pathEnv);
+  const pathDirs = parsePathEnvDirs(opts.pathEnv).filter(inScope);
   const pathDirSet = new Set(pathDirs.map((d) => normalizeFsPath(d)));
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
-  const probeVersions = Boolean(opts.probeVersions);
+  const probeVersions = Boolean(opts.probeVersions) && !sandboxRoot;
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
   const spawnSyncFn = typeof opts.spawnSync === 'function' ? opts.spawnSync : spawnSync;
   const versionTimeoutMs =
@@ -585,7 +587,7 @@ export function scanLsps(opts = {}) {
       : Boolean(opts.cacheDir) || typeof opts.spawnSync !== 'function';
   const versionCache = useVersionCache ? readVersionCache(cacheOpts) : null;
 
-  const extraDirs = getLspExtraBinDirs(home);
+  const extraDirs = getLspExtraBinDirs(home).filter(inScope);
 
   const allDirs = [...pathDirs, ...extraDirs];
   const foundByKey = new Map();
@@ -624,7 +626,7 @@ export function scanLsps(opts = {}) {
 
   // Also inspect explicit LSP blocks in OpenCode (opencode.json `"lsp": {...}`)
   const opencodeCfgPath = opts.opencodeConfigPath || path.join(home, '.config', 'opencode', 'opencode.json');
-  const opencodeObj = readJsonSafe(opencodeCfgPath);
+  const opencodeObj = inScope(opencodeCfgPath) ? readJsonSafe(opencodeCfgPath) : null;
   if (opencodeObj?.lsp && typeof opencodeObj.lsp === 'object') {
     for (const [lang, cfg] of Object.entries(opencodeObj.lsp)) {
       if (!cfg || typeof cfg !== 'object' || cfg.disabled === true) continue;
@@ -665,7 +667,11 @@ export function scanLsps(opts = {}) {
 
       // Resolve the configured executable first BEFORE merging by resolved path
       // so a broken explicit path (e.g. /bad/gopls) is never masked by another binary on PATH.
-      const hit = resolveConfiguredLspExecutable(cmdBin, allDirs, home, winExts);
+      // A sandbox never looks up a configured path outside its root, not even with a stat.
+      const expandedBin = expandHomePath(cmdBin, home);
+      const outOfScope = /[\\/]/.test(expandedBin) && !inScope(path.resolve(expandedBin));
+      const resolved = outOfScope ? null : resolveConfiguredLspExecutable(cmdBin, allDirs, home, winExts);
+      const hit = resolved && inScope(resolved.path) ? resolved : null;
       // Redact unresolved string-form commands with spaces or array element 0 containing inline flags
       // (both `--flag=value` and space-separated `--flag value`), while preserving valid paths with spaces.
       const unparsedStringCmd = !hit && unparsedCandidate;
@@ -829,6 +835,8 @@ export function scanLsps(opts = {}) {
  */
 export async function probeLspVersionsAsync(lsps, opts = {}) {
   if (!Array.isArray(lsps) || lsps.length === 0) return Array.isArray(lsps) ? lsps : [];
+  // A sandbox session (#589) lists the binaries inside its root but never runs them.
+  if (String((opts.env || process.env).HM_SANDBOX_ROOT || '').trim()) return lsps;
   const startWipeGen = getLocalCacheWipeGeneration();
   const signal = opts.signal || null;
   if (signal?.aborted) return lsps;

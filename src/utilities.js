@@ -8,6 +8,7 @@ import {
   getWinPathExts,
   hasCacheWipeOccurred,
   isExecutableFile as isStandardExecutableFile,
+  isPathInsideDir,
   readCacheWipeMarker,
   withCacheWipeLock,
 } from './fs-safe.js';
@@ -2314,6 +2315,33 @@ function hostUtilityScanDisabledByEnv(opts = {}) {
   return /^(?:1|true|yes)$/i.test(String(process.env.HM_DISABLE_HOST_DISCOVERY || '').trim());
 }
 
+/**
+ * The scan for a run with host discovery disabled. A sandbox session (`HM_SANDBOX_ROOT`, #589) still
+ * finds the fixtures inside its root: every directory outside the root is dropped, and nothing runs.
+ */
+function scanSandboxUtilities(opts = {}) {
+  const root = String(process.env.HM_SANDBOX_ROOT || '').trim();
+  if (!root) return [];
+  const scanOpts = { ...opts, probeVersions: false, cacheOnly: true, osPkgResolver: undefined };
+  const ctx = buildUtilityScanContext(scanOpts);
+  const inRoot = (dir) => typeof dir === 'string' && isPathInsideDir(dir, root);
+  const pathDirs = ctx.pathDirs.filter(inRoot);
+  const safeProbeDirs = ctx.safeProbeDirs.filter(inRoot);
+  const safeWellKnownDirs = ctx.safeWellKnownDirs.filter(inRoot);
+  const scanCtx = {
+    ...ctx,
+    pathDirs,
+    pathDirSet: new Set(pathDirs.map((d) => normalizeFsPath(d))),
+    safeProbeDirs,
+    wellKnownDirs: ctx.wellKnownDirs.filter(inRoot),
+    safeWellKnownDirs,
+    npmBinDir: inRoot(ctx.npmBinDir) ? ctx.npmBinDir : null,
+    rawLocalAppData: inRoot(ctx.rawLocalAppData) ? ctx.rawLocalAppData : null,
+    safeProbeEnv: buildSafeProbeEnv(ctx.envObj, [...safeProbeDirs, ...safeWellKnownDirs]),
+  };
+  return scanInstalledUtilitiesWithContext(scanOpts, scanCtx);
+}
+
 export function buildUtilityScanContext(opts = {}) {
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const homeDir =
@@ -2583,7 +2611,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
  * optionally probing `--version` safely with `shell: false`.
  */
 export function scanInstalledUtilities(opts = {}) {
-  if (hostUtilityScanDisabledByEnv(opts)) return [];
+  if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   return scanInstalledUtilitiesWithContext(opts, buildUtilityScanContext(opts));
 }
 
@@ -2682,7 +2710,7 @@ export function getInstalledUtilities(opts = {}) {
  * resolved executable path, bounded concurrency, and AbortSignal process-group cleanup).
  */
 export async function scanInstalledUtilitiesAsync(opts = {}) {
-  if (hostUtilityScanDisabledByEnv(opts)) return [];
+  if (hostUtilityScanDisabledByEnv(opts)) return scanSandboxUtilities(opts);
   const startWipeGen = getLocalCacheWipeGeneration();
   const probeVersions = opts.probeVersions !== false;
   const signal = opts.signal || null;
