@@ -2,7 +2,9 @@
 // skill versions before and after; a new or changed skill (a Discover install, or a
 // `.skill-lock.json` refresh that brought a newer canonical copy) that left stale harness copies
 // raises a warn notice, or is auto-synced when `config.autoSyncSkills` is on.
-import { findUpdatedSkillNames, runPostSkillUpdateCheck, snapshotSkillVersions } from '../skill-update-drift.js';
+import { cleanSkillNoticeText, findUpdatedSkillNames, runPostSkillUpdateCheck, snapshotSkillVersions } from '../skill-update-drift.js';
+
+const MAX_NOTICE_ERROR_CHARS = 160;
 
 /**
  * @param {{
@@ -23,18 +25,25 @@ export function createSkillUpdateWatcher(core) {
       const report = await runPostSkillUpdateCheck({ skills, names, config: core.state?.config, deps: core.deps, source: 'tui' });
       const synced = report.autoSync?.synced || [];
       const failed = report.autoSync?.failed || [];
-      for (const hint of report.hints) core.setNotice('warn', hint);
+      const nameList = (/** @type {any[]} */ list) => list.map((x) => cleanSkillNoticeText(x.name)).join(', ');
+      // One notice per check, so a later message never hides an earlier one; the worst level wins.
+      const parts = [];
       if (failed.length > 0) {
-        core.setNotice('error', `Skill auto-sync failed for ${failed.map((f) => f.name).join(', ')}: ${failed[0].error}`);
+        parts.push(`Skill auto-sync failed for ${nameList(failed)}: ${cleanSkillNoticeText(failed[0].error, MAX_NOTICE_ERROR_CHARS)}`);
       }
+      parts.push(...report.hints);
       if (synced.length > 0) {
-        const backup = report.autoSync?.backupId ? ` (backup: ${report.autoSync.backupId})` : '';
-        core.setNotice('ok', `Auto-synced ${synced.map((s) => s.name).join(', ')} to the updated skill${backup}`);
-        if (core.refreshAfterMutation) await core.refreshAfterMutation({ kind: 'bucket', bucket: 'ecosystem', name: 'Ecosystem' });
+        const backupId = cleanSkillNoticeText(report.autoSync?.backupId || '');
+        parts.push(`Auto-synced ${nameList(synced)} to the updated skill${backupId ? ` (backup: ${backupId})` : ''}`);
+      }
+      if (parts.length > 0) core.setNotice(failed.length > 0 ? 'error' : report.hints.length > 0 ? 'warn' : 'ok', parts.join('; '));
+      if (synced.length > 0 && core.refreshAfterMutation) {
+        await core.refreshAfterMutation({ kind: 'bucket', bucket: 'ecosystem', name: 'Ecosystem' });
       }
       return report;
     } catch (err) {
-      core.setNotice('warn', `Skill drift check skipped: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = cleanSkillNoticeText(err instanceof Error ? err.message : String(err), MAX_NOTICE_ERROR_CHARS);
+      core.setNotice('warn', `Skill drift check skipped: ${msg}`);
       return null;
     }
   }

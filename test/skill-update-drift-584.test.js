@@ -558,6 +558,35 @@ test('#584 TUI watcher: a scan that lands while a check runs is re-checked after
   assert.equal(notices.filter(([l]) => l === 'ok').length, 2);
 });
 
+test('#584 TUI watcher: failures, hints and syncs share one notice, the worst level wins, and text is cleaned', async () => {
+  const evil = 'x\u001b[31mred';
+  const deps = {
+    plan: (item) => (item.skill.name === 'docx' ? { status: 'skipped', needsSource: true } : safePlan(item.skill.name)),
+    apply: async (ps) => ({
+      backupId: 'bk-3',
+      results: ps.map((p) =>
+        p.skillName === 'pdf'
+          ? { skillName: 'pdf', status: 'applied', backupId: 'bk-3' }
+          : { status: 'failed', error: `disk \u001b[2Jfull` }
+      ),
+    }),
+    recordActivity: () => {},
+  };
+  const { core, notices } = watcherCore({ autoSyncSkills: true }, deps);
+  const w = createSkillUpdateWatcher(core);
+  w.onEcosystemRefreshed({ skills: [] });
+  const evilSkill = { ...PDF_AFTER, name: evil };
+  await w.onEcosystemRefreshed({ skills: [PDF_AFTER, DOCX_AFTER, evilSkill] });
+  assert.equal(notices.length, 1, JSON.stringify(notices));
+  const [level, text] = notices[0];
+  assert.equal(level, 'error', 'a failure outranks hints and syncs');
+  assert.equal(/[\u0000-\u001f]/.test(text), false, `no control characters: ${JSON.stringify(text)}`);
+  // The failed result had no skillName: the plan's name is used instead.
+  assert.match(text, /^Skill auto-sync failed for x\[31mred: disk \[2Jfull; /);
+  assert.match(text, /docx updated to /);
+  assert.match(text, /Auto-synced pdf to the updated skill \(backup: bk-3\)$/);
+});
+
 async function runSkillInstall({ json, scans, installOk = true, scanThrows = false }) {
   const target = {
     id: 'skill-demo',

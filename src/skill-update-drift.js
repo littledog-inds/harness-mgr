@@ -14,12 +14,20 @@ function skillKey(name) {
   return typeof name === 'string' ? name.trim().toLowerCase() : '';
 }
 
-/** Printable, single-line skill name for hint text. */
-function displayName(name) {
+/**
+ * Printable, single-line text for hints and notices: control characters (terminal escapes
+ * included) are removed and the result is capped.
+ *
+ * @param {unknown} text
+ * @param {number} [max]
+ */
+export function cleanSkillNoticeText(text, max = MAX_NAME_CHARS) {
   // eslint-disable-next-line no-control-regex
-  const clean = String(name ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim();
-  return clean.length > MAX_NAME_CHARS ? `${clean.slice(0, MAX_NAME_CHARS - 1)}…` : clean;
+  const clean = String(text ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, '').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
+
+const displayName = (/** @type {unknown} */ name) => cleanSkillNoticeText(name);
 
 function displayVersion(v) {
   return typeof v === 'string' && v.trim() ? `v${v.trim().replace(/^v/i, '')}` : null;
@@ -151,10 +159,13 @@ export async function autoSyncSkillDrift(entries, deps = {}) {
   if (plans.length === 0) return result;
   const applied = await apply(plans, { action: 'auto-sync-skills' });
   result.backupId = applied?.backupId || null;
-  for (const r of Array.isArray(applied?.results) ? applied.results : []) {
-    if (r?.status === 'applied') result.synced.push({ name: r.skillName, backupId: r.backupId || null });
-    else result.failed.push({ name: r?.skillName, error: r?.error || 'Sync failed' });
-  }
+  const results = Array.isArray(applied?.results) ? applied.results : [];
+  results.forEach((r, i) => {
+    // Results follow the order of `plans`; fall back to the plan when a result lacks the name.
+    const name = r?.skillName || plans[i]?.skillName || 'unknown skill';
+    if (r?.status === 'applied') result.synced.push({ name, backupId: r.backupId || null });
+    else result.failed.push({ name, error: r?.error || 'Sync failed' });
+  });
   return result;
 }
 
