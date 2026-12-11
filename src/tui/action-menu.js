@@ -15,6 +15,7 @@ import {
 } from '../doctor-fixers.js';
 import { formatDiskFootprint, hasPrunableHarnessCache } from '../sessions.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
+import { runArtifactCleanupModal } from './artifact-cleanup-modal.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
@@ -169,7 +170,6 @@ export function createActionMenuController({ state, services, core, actions }) {
     openDedupePicker,
     openReleaseNotesModal,
     openSessionsMenu,
-    showErrorDetails,
     getMultiCopyEntries,
     buildInstalledEcoPreviewItem,
     openSkillInDoctor,
@@ -663,7 +663,8 @@ export function createActionMenuController({ state, services, core, actions }) {
                           },
                         },
                         onLine,
-                        { signal, env: resolved.env, cwd: resolved.cwd }
+                        // Overwriting the active copy can migrate its config: the guard snapshots it.
+                        { signal, env: resolved.env, cwd: resolved.cwd, replacesInPlace }
                       );
                     },
                     {
@@ -1371,20 +1372,10 @@ export function createActionMenuController({ state, services, core, actions }) {
               selected: 1,
               lines: [`Path: ${theme.muted(art.path)}`, `Size: ${theme.warn(formatBytes(art.sizeBytes))}`],
               onConfirm: async () => {
-                setNotice('info', 'Backing up before cleanup…');
-                render();
-                const res = await cleanLeftoverArtifacts([art], { includeDirs: true });
-                if (res.errors?.length) {
-                  showErrorDetails(
-                    `Delete ${art.name}`,
-                    res.errors,
-                    'If this is an .old executable (EBUSY/EPERM), close any running process using it and try again.'
-                  );
-                } else {
-                  setNotice('ok', `Removed ${res.removedCount} artifact(s), freed ${formatBytes(res.freedBytes)}`);
-                }
-                if (res.backupWarning) setNotice('warn', res.backupWarning);
-                await refreshAll(false);
+                // A progress modal: input is blocked while it runs and Esc cancels (#544).
+                await runArtifactCleanupModal(runInModal, cleanLeftoverArtifacts, `Deleting ${art.name}`, [art], {
+                  includeDirs: true,
+                });
               },
             };
             render();
@@ -1514,6 +1505,8 @@ export function createActionMenuController({ state, services, core, actions }) {
           runDedupeRemovalPlan(toRemove, {
             onLine,
             signal,
+            // One pre-change snapshot for every copy removed here.
+            mutationBatch: { harnessIds: [harnessId], result: null },
             removeAction: (a, log, o) => removeInstallAction(a, log, { ...o, harnessId, keptPath: keep?.path }),
           })
         );

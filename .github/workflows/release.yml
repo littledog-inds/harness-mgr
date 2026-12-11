@@ -66,11 +66,11 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: '22'
+          node-version: '26'
 
       - name: Compile and verify native Windows PE launchers
         id: compile
@@ -134,11 +134,11 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: '22'
+          node-version: '26'
 
       - name: Run CLI command and flag matrix
         run: npm run test:cli:matrix
@@ -197,11 +197,11 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
 
-      - name: Setup Node.js 24 (with npm >= 11.5.1 for OIDC trusted publishing)
+      - name: Setup Node.js 26 (with npm >= 11.5.1 for OIDC trusted publishing)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: 24
+          node-version: 26
           registry-url: 'https://registry.npmjs.org'
 
       - name: Verify tag matches commit, package.json version, and repository URL
@@ -684,11 +684,11 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: '22'
+          node-version: '26'
 
       - name: Verify fresh install and upgrade (POSIX)
         if: runner.os != 'Windows'
@@ -973,12 +973,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         if: steps.guard.outputs.enabled == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: '22'
+          node-version: '26'
 
       - name: Render, validate, and submit WinGet manifests via wingetcreate
         if: steps.guard.outputs.enabled == 'true'
@@ -1071,12 +1071,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         if: steps.guard.outputs.enabled == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: '22'
+          node-version: '26'
 
       - name: Update and push Homebrew tap formula
         if: steps.guard.outputs.enabled == 'true'

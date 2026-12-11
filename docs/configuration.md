@@ -175,11 +175,21 @@ Several instruction files can apply to one CLI, and some replace others. `hm rul
 
 While the TUI runs, `hm` also takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours`. Restore is never automatic.
 
-`hm` also takes a snapshot before `hm update`, `hm repair`, `hm self-update`, `hm clean` and `hm dedupe`, and before the matching TUI actions.
+`hm` also takes a snapshot before `hm update`, `hm repair`, `hm self-update`, `hm clean` and `hm dedupe`, and before the matching TUI actions. A batch (`hm update --all`, `hm repair --all`, TUI Update All or Update Selected, or a bulk dedupe) takes one snapshot for the whole batch, and `hm doctor --fix` takes one for all its repairs and one for all its duplicate removals, so a batch does not push older snapshots out of retention. `hm self-update` and an update with no command to run take no snapshot when nothing would change.
+
+The same applies to these TUI and Doctor actions:
+
+- Architecture fix, and reinstalling a harness over an existing copy: that harness's configs, instructions and hooks. This covers the harnesses whose config locations `hm` knows (Claude Code, Codex, OpenCode, Gemini CLI, Antigravity, Hermes, Pi, Cursor and Grok).
+- Adding a directory to PATH on macOS and Linux: the shell profile that `hm` appends to (`~/.zshrc`, `~/.bashrc` or the fish `conf.d` file), unless the profile already names that directory. `hm doctor --fix` takes one snapshot for all its PATH fixes.
+- Approving npm install scripts: the prefix's `package.json` and `package-lock.json`.
+
+These take no snapshot, because backups cannot hold what they change: a WSL update (files inside the distribution), a fresh Discover install (binaries and packages), and adding a directory to PATH on Windows (the registry).
 
 If a backup fails before `hm config reset`, `hm config purge` or `hm dedupe`, the command stops; pass `--force` to continue. In the TUI, repeat a reset, dedupe or skill removal to continue without a backup (the Doctor duplicate fix needs `hm dedupe <id> --force`). Other changes warn and continue.
 
-`hm dedupe` removes nothing if the install you keep changes during the backup, or if the removal would delete part of it.
+`hm dedupe` removes nothing if the install you keep changes during the backup, or if the removal would delete part of it. On Windows, a global npm removal without a prefix asks `npm prefix -g` where it would delete, so a custom global prefix is checked too; if npm cannot answer, nothing is removed.
+
+Cancelling `hm clean` or `hm doctor --fix` (Ctrl+C) still reports what was removed, what failed and the space freed, then exits with code 130. In the TUI, artifact cleanup runs in a progress window that blocks other keys; press Esc (or `x`) to cancel it.
 
 Retention keeps the newest 20 pre-change snapshots, plus 14 daily and 8 weekly automatic ones, within 50 MiB. Manual and pinned snapshots are never pruned automatically; `hm backup prune --include-manual` also trims old manual ones. Pin a snapshot with `p` in the TUI Backups window.
 

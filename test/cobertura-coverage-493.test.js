@@ -188,7 +188,7 @@ test('#493: coverage-report writes Cobertura XML from the PR head commit', () =>
     'forks cannot upload, so they start no runner'
   );
   assert.ok(block.includes('runs-on: ubuntu-latest'));
-  assert.ok(block.includes("node-version: '22'"));
+  assert.match(block, /node-version: '(?:22|24|26)'/);
   assert.ok(block.includes('ref: ${{ github.event.pull_request.head.sha || github.sha }}'));
   assert.ok(block.includes('persist-credentials: false'));
   // A PR head that predates the flag publishes nothing.

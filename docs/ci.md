@@ -68,7 +68,7 @@ Pushes to `main`, manual CI runs, and the release pipeline (before publish) also
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
 ## Code coverage upload
-The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
+The `coverage-report` job (ubuntu, Node 26) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
 
 - Only `coverage-upload` has `code-quality: write`, and it runs no repository code.
 - On a pull request, `coverage-report` checks out the PR head commit, not the merge commit, because the action reports coverage against the head SHA and line numbers must match it. The `test` matrix still tests the merge commit.
@@ -150,7 +150,7 @@ Known gap: `refresh-registry.yml` still expects the six per-matrix check names b
 
 - Pull requests test Node 20, the minimum supported version, and Node 22. Node 20 runs on ubuntu only, which keeps PR runs short.
 - `main` adds Node 20 on macOS and Windows, and Node 24 and 26 LTS on ubuntu, macOS, and Windows (`test-node-lts`).
-- The release job publishes with Node 24, because npm Trusted Publishing needs npm 11.5.1 or newer.
+- The release job publishes with Node 26, because npm Trusted Publishing needs npm 11.5.1 or newer.
 
 harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
 

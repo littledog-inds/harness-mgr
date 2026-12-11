@@ -330,6 +330,8 @@ export function createInstallActions(ctx) {
           }
           render();
 
+          // One pre-change snapshot for the whole batch, not one per harness.
+          const mutationBatch = { harnessIds: items.map((it) => it.id), result: null };
           for (let i = 0; i < total; i++) {
             if (signal.aborted) {
               if (state.modal?.batch) {
@@ -357,8 +359,8 @@ export function createInstallActions(ctx) {
             render();
             onLine(`\n=== [${i + 1}/${total}] ${verb} ${h.name} ===`, false);
             const r = isRepair
-              ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal })
-              : await updateHostHarness(h, onLine, { signal });
+              ? await repairHostHarness(h, onLine, { runDoctorAfter: true, signal, mutationBatch })
+              : await updateHostHarness(h, onLine, { signal, mutationBatch });
             if (r?.cancelled || signal.aborted) {
               if (state.modal?.batch) {
                 state.modal.batch.completed = succeeded + failed;
