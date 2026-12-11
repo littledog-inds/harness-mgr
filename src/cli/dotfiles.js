@@ -7,6 +7,7 @@ import {
   syncWslDotfiles,
   collectProposedHostContents,
   loadDotfilesState,
+  protectDotfilesSource,
 } from '../dotfiles.js';
 import {
   canPromptInteractively,
@@ -19,7 +20,7 @@ import {
 } from './shared.js';
 
 const DOTFILES_USAGE_LINE =
-  'hm dotfiles <status|link|unlink|export> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--dry-run|-n] [--yes|-y] [--json]';
+  'hm dotfiles <status|link|unlink|export|protect> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--fail-on-secrets] [--hook] [--dry-run|-n] [--yes|-y] [--json]';
 const DOTFILES_DEFAULT_EXAMPLES = [
   'hm dotfiles status --source ~/src/agent-dotfiles',
   'hm dotfiles export --source ~/src/agent-dotfiles --dry-run',
@@ -70,6 +71,7 @@ function reportDotfilesError(result, fallbackCode = 1) {
  */
 function formatStatusBadge(status) {
   if (status === 'linked' || status === 'in-sync') return c.green(status);
+  if (status === 'secret-content') return c.red(status);
   if (status === 'drifted' || status === 'different' || status === 'conflict' || status === 'broken-link') {
     return c.yellow(status);
   }
@@ -128,7 +130,7 @@ async function confirmMutation(ctx, promptText, retryCmd) {
 }
 
 /**
- * CLI handler for `hm dotfiles <status|link|unlink|export>`.
+ * CLI handler for `hm dotfiles <status|link|unlink|export|protect>`.
  *
  * @param {any} ctx
  */
@@ -161,6 +163,12 @@ export async function cmdDotfiles(ctx) {
   if (autoYes && sub === 'status') {
     failUsage('Option `--yes`/`-y` is not supported for read-only `hm dotfiles status`.');
   }
+  if (flags.has('--fail-on-secrets') && sub !== 'status') {
+    failUsage('Option `--fail-on-secrets` is only supported for `hm dotfiles status`.');
+  }
+  if (flags.has('--hook') && sub !== 'protect') {
+    failUsage('Option `--hook` is only supported for `hm dotfiles protect`.');
+  }
 
   const explicitSource =
     typeof ctx.cliSourceDir === 'string' && ctx.cliSourceDir.trim()
@@ -182,6 +190,22 @@ export async function cmdDotfiles(ctx) {
       reportDotfilesError(res, 1);
       return;
     }
+    const secretCount = Array.isArray(res.secretContent) ? res.secretContent.length : 0;
+    if (secretCount > 0) {
+      // stderr in every mode: a pre-commit hook or a `--json` consumer still sees the warning.
+      console.error(
+        cErr.red(
+          `Warning: ${secretCount} file(s) in the dotfiles source hold plaintext secrets. Do not commit them: ` +
+            `${res.secretContent.slice(0, 5).map((f) => cleanSingleLine(f.relPath)).join(', ')}${secretCount > 5 ? ', ...' : ''}`
+        )
+      );
+      console.error(
+        cErr.yellow(
+          'Move each secret to an environment variable reference, or run `hm dotfiles protect --source <dir> --hook` to block such commits.'
+        )
+      );
+      if (flags.has('--fail-on-secrets')) process.exitCode = 1;
+    }
     if (jsonMode) {
       console.log(JSON.stringify(res, null, 2));
       return;
@@ -194,7 +218,8 @@ export async function cmdDotfiles(ctx) {
     }
     console.log(
       `  Summary:  ${res.summary.linked} linked, ${res.summary.drifted} drifted, ` +
-        `${res.summary.missingTarget} missing, ${res.summary.conflict} conflict, ${res.summary.excluded} excluded`
+        `${res.summary.missingTarget} missing, ${res.summary.conflict} conflict, ${res.summary.excluded} excluded` +
+        (res.summary.secretContent ? `, ${c.red(`${res.summary.secretContent} secret-content`)}` : '')
     );
     if (res.items.length > 0) {
       console.log('');
@@ -421,6 +446,45 @@ export async function cmdDotfiles(ctx) {
         }
         console.error(cErr.red(cleanSingleLine(combined.error)));
       }
+    }
+    return;
+  }
+
+  if (sub === 'protect') {
+    if (!sourceDir) {
+      throwMissingArgumentError(
+        {
+          name: 'dotfiles',
+          usage: 'hm dotfiles protect --source <dir> [--hook] [--dry-run|-n] [--yes|-y] [--json]',
+          examples: ['hm dotfiles protect --source ~/src/agent-dotfiles --dry-run', 'hm dotfiles protect --source ~/src/agent-dotfiles --hook --yes'],
+        },
+        'Missing required dotfiles source directory (`--source <dir>`) for `hm dotfiles protect`.'
+      );
+    }
+    const hook = flags.has('--hook');
+    if (!dryRun) {
+      const ok = await confirmMutation(
+        ctx,
+        `Write a protective .gitignore block${hook ? ' and a git pre-commit hook' : ''} into "${cleanSingleLine(sourceDir)}"? [y/N]: `,
+        `hm dotfiles protect --source ${cleanSingleLine(sourceDir)}${hook ? ' --hook' : ''}`
+      );
+      if (!ok) {
+        console.log(c.gray('Cancelled.'));
+        return;
+      }
+    }
+    const res = protectDotfilesSource(sourceDir, { dryRun, hook });
+    if (!res.ok) {
+      reportDotfilesError(res, 1);
+      return;
+    }
+    if (jsonMode) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(res.dryRun ? c.cyan('Dry run — would protect the dotfiles source:') : c.green('Protected the dotfiles source:'));
+    for (const a of res.actions) {
+      console.log(`  [${a.action}] ${cleanSingleLine(a.kind)} ${cleanSingleLine(a.path)}`);
     }
     return;
   }

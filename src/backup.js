@@ -30,6 +30,12 @@ import {
   releaseFileLock,
 } from './fs-safe.js';
 import { redactSecretsText } from './redaction.js';
+import {
+  inferStructuredFormat,
+  maskStructuredSecrets,
+  parseJsoncWithSpans,
+  redactStructuredConfigText,
+} from './structured-redaction.js';
 import { getAppVersion } from './app-version.js';
 
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -4026,8 +4032,16 @@ function matchSnapshotEntries(entries, targetPath, snapshotId, opts = {}, snapsh
   return { ok: false, code: 'ENOENT', error: `Target "${raw}" not found in snapshot ${snapshotId}` };
 }
 
-function redactForBackupDiff(text) {
-  return redactSecretsText(String(text ?? ''), { homeDir: '' });
+/**
+ * Diff text for one backup entry: structural `env`/`headers`/secret-key masking (JSON/JSONC, TOML, YAML) and
+ * then the regex secret scrub, so opaque MCP credentials never reach CLI, TUI or MCP diff output.
+ *
+ * @param {string} text
+ * @param {string} entryPath
+ * @returns {string}
+ */
+function redactForBackupDiff(text, entryPath) {
+  return redactStructuredConfigText(String(text ?? ''), { filePath: entryPath, homeDir: '' });
 }
 
 export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
@@ -4190,8 +4204,8 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
           continue;
         }
 
-        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'));
-        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'));
+        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'), effectivePath);
+        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'), effectivePath);
 
         const diff = computeLineDiff(backupText, liveText, {
           contextLines: opts.contextLines ?? 3,
@@ -4448,8 +4462,8 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
           continue;
         }
 
-        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'));
-        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'));
+        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'), effectivePath);
+        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'), effectivePath);
 
         const diff = computeLineDiff(backupText, liveText, {
           contextLines: opts.contextLines ?? 3,
@@ -5234,6 +5248,62 @@ export function deleteBackupSnapshot(id, opts = {}) {
   );
 }
 
+const EXPORT_FORMAT_VERSION = 1;
+const MAX_EXPORT_REDACT_CHARS = 256 * 1024;
+
+/**
+ * Replace a home-directory prefix with `~` so a shared manifest does not name the local user.
+ *
+ * @param {string} p
+ * @param {string} homeDir
+ * @returns {string}
+ */
+function tildeHomePath(p, homeDir) {
+  const value = String(p ?? '');
+  if (!homeDir) return value;
+  const home = homeDir.replace(/[\\/]+$/, '');
+  const cmp = IS_WIN ? (x) => x.toLowerCase().replace(/\\/g, '/') : (x) => x;
+  if (cmp(value) === cmp(home)) return '~';
+  const prefix = cmp(value.slice(0, home.length + 1));
+  if (prefix === cmp(`${home}/`) || prefix === cmp(`${home}\\`)) return `~/${value.slice(home.length + 1).replace(/\\/g, '/')}`;
+  return value;
+}
+
+/**
+ * Redact one exported file: structural env/header/secret-key masking, then the regex secret and home-path scrub.
+ * Content that cannot be redacted completely and validly is refused, never written.
+ *
+ * @param {Buffer} buf
+ * @param {string} entryPath
+ * @param {string} homeDir
+ * @returns {{ ok: true, buffer: Buffer, redacted: boolean } | { ok: false, reason: string }}
+ */
+function redactExportBuffer(buf, entryPath, homeDir) {
+  if (isBinaryBuffer(buf)) return { ok: false, reason: 'binary-not-redactable' };
+  const text = buf.toString('utf8');
+  // The regex scrub keeps only the tail of very large inputs: refuse rather than truncate.
+  if (text.length > MAX_EXPORT_REDACT_CHARS) return { ok: false, reason: 'too-large-to-redact' };
+  const format = inferStructuredFormat(entryPath, text);
+  const masked = maskStructuredSecrets(text, { format });
+  const out = redactSecretsText(masked.text, { homeDir });
+  if (format === 'json') {
+    let validBefore = true;
+    try {
+      parseJsoncWithSpans(text);
+    } catch {
+      validBefore = false;
+    }
+    if (validBefore) {
+      try {
+        parseJsoncWithSpans(out);
+      } catch {
+        return { ok: false, reason: 'redaction-invalid-json' };
+      }
+    }
+  }
+  return { ok: true, buffer: Buffer.from(out, 'utf8'), redacted: out !== text };
+}
+
 function encodeExportSegment(seg) {
   return seg.replace(/[%\\/:*?"<>|\x00-\x1f]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
 }
@@ -5323,6 +5393,7 @@ function validateAncestorsNoSymlinkEscape(targetDir, rootDir) {
  * @boundary Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations.
  */
 export function exportBackupSnapshot(id, destDir, opts = {}) {
+  const redact = Boolean(opts.redact);
   if (typeof destDir !== 'string' || !destDir.trim()) {
     return { ok: false, code: 'EINVAL', error: 'Export destination directory is required' };
   }
@@ -5409,6 +5480,8 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       const realDest = fs.realpathSync(absDest);
 
       const exported = [];
+      /** @type {Array<{ path: string, relPath: string, sha256: string }>} */
+      const exportFiles = [];
       for (const item of plan) {
         const outPath = path.resolve(realDest, item.relPath);
         const outParent = path.dirname(outPath);
@@ -5434,11 +5507,29 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
         if (!blob.ok) {
           return { ok: false, code: 'ECORRUPT', error: `Export aborted during write: ${blob.error}`, corruptedPath: item.originalPath };
         }
-        writeFileAtomicSecure(outPath, blob.buffer, item.mode);
+        let outBuf = blob.buffer;
+        let wasRedacted = false;
+        if (redact) {
+          const red = redactExportBuffer(blob.buffer, item.originalPath, homeDir);
+          if (red.ok === false) {
+            skipped.push({ path: item.originalPath, reason: red.reason });
+            continue;
+          }
+          outBuf = red.buffer;
+          wasRedacted = red.redacted;
+        }
+        // Owner-only permissions: an unredacted export holds the same secrets as the live configs.
+        writeFileAtomicSecure(outPath, outBuf, item.mode & 0o700 || 0o600);
         exported.push({
           originalPath: item.originalPath,
           exportedPath: outPath,
-          sizeBytes: blob.buffer.length,
+          sizeBytes: outBuf.length,
+          ...(redact ? { redacted: wasRedacted } : {}),
+        });
+        exportFiles.push({
+          path: redact ? tildeHomePath(item.originalPath, homeDir) : item.originalPath,
+          relPath: item.relPath.split(path.sep).join('/'),
+          sha256: crypto.createHash('sha256').update(outBuf).digest('hex'),
         });
       }
 
@@ -5451,19 +5542,257 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
       } catch (err) {
         if (err?.code !== 'ENOENT') throw err;
       }
-      writeFileAtomicSecure(manifestOut, JSON.stringify(snapshot, null, 2) + '\n', 0o600);
+      const exportInfo = { formatVersion: EXPORT_FORMAT_VERSION, redacted: redact, files: exportFiles };
+      const manifestPayload = redact
+        ? {
+            // A redacted export is for sharing: no home paths, notes or original hashes.
+            schema: snapshot.schema,
+            id: snapshot.id,
+            createdAt: snapshot.createdAt,
+            trigger: snapshot.trigger,
+            platform: snapshot.platform,
+            hmVersion: snapshot.hmVersion,
+            entries: (snapshot.entries || []).map((e) => ({ path: tildeHomePath(e.path, homeDir), kind: e.kind })),
+            export: exportInfo,
+          }
+        : { ...snapshot, export: exportInfo };
+      writeFileAtomicSecure(manifestOut, JSON.stringify(manifestPayload, null, 2) + '\n', 0o600);
 
       return {
         ok: true,
         snapshotId: id,
         destDir: realDest,
         manifestPath: manifestOut,
+        redacted: redact,
+        ...(redact
+          ? {}
+          : {
+              warning:
+                'Exported files are unredacted plaintext and can contain API keys, tokens and other secrets. Use --redact for a copy you can share.',
+            }),
         exported,
         skipped,
       };
     },
     {
       create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+    }
+  );
+}
+
+/**
+ * @param {unknown} rel
+ * @returns {boolean}
+ */
+function isSafeExportRelPath(rel) {
+  if (typeof rel !== 'string' || !rel || rel.includes('\0') || rel.length > 4096) return false;
+  if (rel.startsWith('/') || rel.startsWith('\\') || /^[A-Za-z]:/.test(rel)) return false;
+  const segs = rel.split(/[\\/]+/);
+  return segs.length > 1 && segs.every((seg) => seg && seg !== '.' && seg !== '..');
+}
+
+/**
+ * Ingest a directory written by `hm backup export` as a new manual snapshot in the local store.
+ * Nothing on the live system is written: restore it later with `hm backup restore <id>`.
+ * Refuses redacted exports (a restore would replace live secrets with `[REDACTED]`), files whose
+ * bytes do not match the manifest hash, symlinked or escaping paths, and protected auth paths.
+ *
+ * @param {string} srcDir
+ * @param {Record<string, any>} [opts]
+ * @feature backup-store
+ * @boundary Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock.
+ */
+export function importBackupSnapshot(srcDir, opts = {}) {
+  if (typeof srcDir !== 'string' || !srcDir.trim()) {
+    return { ok: false, code: 'EINVAL', error: 'Import source directory is required' };
+  }
+  if (isRemoteOrWslUncPath(srcDir)) {
+    return { ok: false, code: 'EACCES', error: 'Refused to import from remote/UNC path' };
+  }
+  const absSrc = path.resolve(srcDir.trim());
+  let realSrc;
+  try {
+    const lst = fs.lstatSync(absSrc);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return { ok: false, code: 'EACCES', error: 'Import source must be a non-symlink directory' };
+    }
+    realSrc = fs.realpathSync(absSrc);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: false, code: 'ENOENT', error: `Import source directory not found: ${absSrc}` };
+    return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
+  }
+
+  const read = readFileSingleFdForBackup(path.join(realSrc, 'manifest.json'), MAX_MANIFEST_BYTES);
+  if (read.status !== 'file') {
+    return {
+      ok: false,
+      code: read.reason === 'not-found' ? 'ENOENT' : 'EINVAL',
+      error: `Import source has no readable manifest.json (${read.status === 'symlink' ? 'symlink' : read.reason})`,
+    };
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(read.buffer.toString('utf8'));
+  } catch {
+    return { ok: false, code: 'ECORRUPT', error: 'Import manifest.json is not valid JSON' };
+  }
+  if (!manifest || typeof manifest !== 'object' || manifest.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(manifest.entries)) {
+    return { ok: false, code: 'ECORRUPT', error: 'Import manifest.json is not a supported backup export manifest' };
+  }
+  if (manifest.export?.redacted === true) {
+    return {
+      ok: false,
+      code: 'EREDACTED',
+      error: 'Refused to import a redacted export: restoring it would replace live secrets with [REDACTED] placeholders.',
+    };
+  }
+  const homeDir = path.resolve(opts.homeDir || os.homedir());
+  const configDir = resolveBackupConfigDir(opts);
+  /** @type {Map<string, string>} */
+  const relByPath = new Map();
+  if (Array.isArray(manifest.export?.files)) {
+    for (const f of manifest.export.files) {
+      if (!f || typeof f.path !== 'string') continue;
+      if (!isSafeExportRelPath(f.relPath)) {
+        return { ok: false, code: 'EACCES', error: `Import path traversal blocked for "${f.path}"` };
+      }
+      relByPath.set(f.path, f.relPath);
+    }
+  }
+
+  const plan = [];
+  const skipped = [];
+  const allowedRoots = getAllowedBackupRoots(opts);
+  const importStoreDir = getBackupStoreDir(opts);
+  for (let i = 0; i < manifest.entries.length; i++) {
+    const entry = manifest.entries[i];
+    if (!validateManifestEntry(entry)) {
+      return { ok: false, code: 'ECORRUPT', error: `Import manifest has a malformed entry at index ${i}` };
+    }
+    if (entry.kind !== 'file') {
+      skipped.push({ path: entry.path, reason: 'symlink-not-imported' });
+      continue;
+    }
+    if (isProtectedBackupAuthPath(entry.path)) {
+      skipped.push({ path: entry.path, reason: 'protected-auth' });
+      continue;
+    }
+    // The same root and exclusion rules as capture and restore: a crafted manifest cannot name any path.
+    const excl = classifyPathExclusion(entry.path, { allowedRoots, storeDir: importStoreDir });
+    if (excl) {
+      skipped.push({ path: entry.path, reason: excl });
+      continue;
+    }
+    const relPath =
+      relByPath.get(entry.path) ??
+      mapEntryToExportRelPath(entry.path, { homeDir, configDir, platform: manifest.platform || process.platform });
+    if (!isSafeExportRelPath(relPath)) {
+      return { ok: false, code: 'EACCES', error: `Import path traversal blocked for "${entry.path}"` };
+    }
+    const filePath = path.resolve(realSrc, ...relPath.split(/[\\/]+/));
+    if (!isPathInsideOrEqual(filePath, realSrc) || exactFsKey(filePath) === exactFsKey(realSrc)) {
+      return { ok: false, code: 'EACCES', error: `Import path traversal blocked for "${entry.path}"` };
+    }
+    const anc = validateAncestorsNoSymlinkEscape(path.dirname(filePath), realSrc);
+    if (!anc.ok) return { ok: false, code: 'EACCES', error: anc.error };
+    plan.push({ entry, filePath });
+  }
+  if (plan.length === 0) {
+    return {
+      ok: false,
+      code: 'ENOTHING',
+      error: 'Nothing to import: every entry is a symlink, a protected auth file, or outside the backup roots of this machine.',
+      skipped,
+    };
+  }
+
+  return withBackupStoreLock(
+    importStoreDir,
+    (dirs) => {
+      const maxStoreBytes =
+        Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
+          ? Math.floor(Number(opts.maxStoreBytes))
+          : MAX_STORE_BYTES;
+      let usedBytes = scanBlobSizes(dirs.blobsDir).totalBytes;
+      /** @type {string[]} */
+      const createdBlobs = [];
+      const abort = (result) => {
+        for (const blobPath of createdBlobs) {
+          try {
+            fs.unlinkSync(blobPath);
+          } catch {
+            // Best effort: an orphan blob is collected by the next prune.
+          }
+        }
+        return result;
+      };
+      const entries = [];
+      const imported = [];
+      for (const { entry, filePath } of plan) {
+        const file = readFileSingleFdForBackup(filePath, MAX_FILE_BYTES);
+        if (file.status !== 'file') {
+          return abort({
+            ok: false,
+            code: file.status === 'symlink' ? 'EACCES' : 'ENOENT',
+            error: `Import aborted: exported file for "${entry.path}" is ${file.status === 'symlink' ? 'a symlink' : `unreadable (${file.reason})`}`,
+          });
+        }
+        const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+        if (sha256 !== entry.sha256) {
+          return abort({
+            ok: false,
+            code: 'ECORRUPT',
+            error: `Import aborted: exported file for "${entry.path}" does not match its manifest hash`,
+          });
+        }
+        const blob = writeBlobAtomic(dirs.storeDir, dirs.blobsDir, file.buffer, {
+          remainingBudgetBytes: Math.max(0, maxStoreBytes - usedBytes),
+        });
+        if (!blob.ok) {
+          return abort({ ok: false, code: 'ESTORECAP', error: 'Import aborted: the backup store size cap would be exceeded' });
+        }
+        if (blob.createdNew) {
+          createdBlobs.push(blob.blobPath);
+          usedBytes += blob.compressedBytes;
+        }
+        entries.push({
+          path: entry.path,
+          kind: 'file',
+          sha256,
+          sizeBytes: file.buffer.length,
+          mode: (Number(entry.mode) & 0o777) || 0o600,
+          mtimeMs: Number.isFinite(Number(entry.mtimeMs)) ? Math.trunc(Number(entry.mtimeMs)) : 0,
+        });
+        imported.push({ path: entry.path, sizeBytes: file.buffer.length });
+      }
+
+      const sourceId = isValidSnapshotId(manifest.id) ? manifest.id : null;
+      const id = generateSnapshotId();
+      const snapshot = {
+        schema: BACKUP_SCHEMA_VERSION,
+        exactPaths: true,
+        id,
+        createdAt: new Date().toISOString(),
+        trigger: 'manual',
+        note: sourceId ? `Imported from snapshot ${sourceId}` : 'Imported from backup export',
+        platform: typeof manifest.platform === 'string' && /^[a-z0-9]{2,16}$/.test(manifest.platform) ? manifest.platform : process.platform,
+        hmVersion: getAppVersion(),
+        ...(sourceId ? { importedFrom: sourceId } : {}),
+        entries,
+        skipped: skipped.map((sk) => ({ path: sk.path, reason: sk.reason })),
+      };
+      const payload = JSON.stringify(snapshot, null, 2) + '\n';
+      if (Buffer.byteLength(payload, 'utf8') > MAX_MANIFEST_BYTES) {
+        return abort({ ok: false, code: 'EMANIFESTSIZE', error: 'Imported snapshot manifest exceeds the maximum size' });
+      }
+      writeFileAtomicSecure(path.join(dirs.snapshotsDir, `${id}.json`), payload, 0o600);
+      return { ok: true, snapshotId: id, importedFrom: sourceId, sourceDir: realSrc, imported, skipped };
+    },
+    {
+      create: true,
       hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
       lockTimeoutMs: opts.lockTimeoutMs,
       staleLockMs: opts.staleLockMs,

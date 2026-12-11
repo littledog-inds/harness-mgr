@@ -108,8 +108,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `delete`, `prune`, `export`).',
-    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'delete', 'prune', 'export']),
+    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `delete`, `prune`, `export`, `import`).',
+    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'delete', 'prune', 'export', 'import']),
   }),
   ps: Object.freeze({
     command: 'ps',
@@ -584,10 +584,18 @@ function validateBackupPayload(payload, errors) {
     return;
   }
 
+  // `backup import`
+  if (Array.isArray(payload.imported)) {
+    if (typeof payload.snapshotId !== 'string') errors.push('backup(import): "snapshotId" must be a string');
+    if (!Array.isArray(payload.skipped)) errors.push('backup(import): "skipped" must be an array');
+    return;
+  }
+
   // `backup export`
   if (Array.isArray(payload.exported)) {
     if (typeof payload.snapshotId !== 'string') errors.push('backup(export): "snapshotId" must be a string');
     if (typeof payload.destDir !== 'string') errors.push('backup(export): "destDir" must be a string');
+    if (typeof payload.redacted !== 'boolean') errors.push('backup(export): "redacted" must be a boolean');
     return;
   }
 

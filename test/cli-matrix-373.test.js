@@ -833,10 +833,17 @@ test('cli-matrix-373 review P2#8 / P2#12: failed backup setup is a check with sk
     const skipped = res.checks.filter((c) => c.status === 'skip');
     assert.deepEqual(
       skipped.map((c) => c.id).sort(),
-      ['json:backup:diff --json', 'json:backup:restore --dry-run --json', 'json:backup:show --json', 'opt:backup:export', 'opt:backup:restore -n']
+      [
+        'json:backup:diff --json',
+        'json:backup:export --redact --json',
+        'json:backup:restore --dry-run --json',
+        'json:backup:show --json',
+        'opt:backup:export',
+        'opt:backup:restore -n',
+      ]
     );
     for (const c of skipped) assert.match(c.message, /setup check setup:backup:create failed/);
-    assert.ok(formatHumanReport({ only: 'execution', summary: { total: res.checks.length, passed: 0, failed: 1, skipped: 5, durationMs: 1 }, checks: res.checks, findings: res.findings }).includes('SKIP [json] backup [show --json]'));
+    assert.ok(formatHumanReport({ only: 'execution', summary: { total: res.checks.length, passed: 0, failed: 1, skipped: 6, durationMs: 1 }, checks: res.checks, findings: res.findings }).includes('SKIP [json] backup [show --json]'));
 
     const jsonFail = res.checks.find((c) => c.id === 'json:backup:list --json');
     assert.equal(jsonFail.status, 'fail');
