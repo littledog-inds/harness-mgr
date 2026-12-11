@@ -410,6 +410,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   }
   // Plaintext LAN traffic can be sniffed, so a captured token must never grant control, or outlive its TTL.
   const readonly = Boolean(opts.readonly) || insecureLan;
+  const allowMutations = !readonly && opts.allowMutations === true;
   // The token TTL comes from the caller or the transport; `maxTtlMs` (headless sessions) only shortens it.
   const tokenTtlMs = Number(opts.ttlMs) > 0 ? Number(opts.ttlMs) : insecureLan ? DEFAULT_INSECURE_LAN_TTL_MS : null;
   const maxTtlMs = Number(opts.maxTtlMs) > 0 ? Number(opts.maxTtlMs) : null;
@@ -605,6 +606,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       uptimeMs: Math.max(0, Date.now() - startedMs),
       mode,
       readonly,
+      allowMutations,
       // A headless session has no keyboard of its own: every input arrives through this server.
       headless: Boolean(opts.headless),
       conditionalInput: true,
@@ -1006,7 +1008,12 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     inputsInFlight++;
     let result;
     try {
+      const denials = bridge.getDenialCount?.() ?? 0;
       result = await runRpc(method, params, textEntry, conn);
+      if ((bridge.getDenialCount?.() ?? 0) > denials) {
+        const { code, operation, error } = bridge.getLastDenial();
+        result = { ...result, blocked: { code, operation, error } };
+      }
     } finally {
       inputsInFlight--;
     }
@@ -1491,6 +1498,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     token,
     mode: buildInfoPayload().mode,
     readonly,
+    allowMutations,
     isLan: isLanExposed,
     ipcEndpoint,
     httpUrl,

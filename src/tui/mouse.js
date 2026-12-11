@@ -1,4 +1,5 @@
 import { scrollLogModal } from './modals.js';
+import { getInputSource } from '../remote/capability.js';
 import { getEcosystemHarnesses } from './ecosystem.js';
 import {
   getVisibleSettingsRows,
@@ -434,7 +435,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         if (col >= cb.yesStart && col <= cb.yesEnd) {
           const fn = state.confirm.onConfirm;
           state.confirm = null;
-          await fn();
+          await fn({ source: getInputSource() });
         } else if (col >= cb.noStart && col <= cb.noEnd) {
           state.confirm = null;
           state.statusMessage = 'Cancelled';

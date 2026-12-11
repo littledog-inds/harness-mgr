@@ -220,6 +220,7 @@ export function createCleanupActions(ctx) {
         'Effect: Permanently deletes this non-symlink skill copy folder.',
       ],
       onConfirm: async () => {
+        if (services.authorizeMutation?.('delete a skill copy') === false) return;
         const recheck = validateSafeSkillDirRemoval(skillFilePath, item);
         if (!recheck.ok) {
           setNotice('warn', recheck.error);
@@ -358,6 +359,7 @@ export function createCleanupActions(ctx) {
         'Note: Verified trusted non-symlink regular lockfile. Ensure the harness is not currently running.',
       ],
       onConfirm: async () => {
+        if (services.authorizeMutation?.('delete a lockfile') === false) return;
         const recheck = validateSafeStaleLockPath(lockPath, item?.harness);
         if (!recheck.ok) {
           setNotice('warn', recheck.error);
