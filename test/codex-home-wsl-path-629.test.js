@@ -23,7 +23,7 @@ test('#629 getCodexHome: env override, tilde expansion, fallback', () => {
 test('#629 custom CODEX_HOME is read by MCP scan, hooks scan and doctor syntax', () => {
   const home = tmp();
   const custom = tmp();
-  fs.writeFileSync(path.join(custom, 'config.toml'), '[mcp_servers.alpha]\ncommand = "node"\n');
+  fs.writeFileSync(path.join(custom, 'config.toml'), '[mcp_servers.alpha]\ncommand = "node"\n[profiles.zed]\nmodel = "x"\n');
   const env = { CODEX_HOME: custom };
 
   const mcp = scanHarnessConfigsAndMcps({ opts: { homeDir: home, env } });
@@ -32,7 +32,7 @@ test('#629 custom CODEX_HOME is read by MCP scan, hooks scan and doctor syntax',
   assert.ok(cfg.entries ? JSON.stringify(cfg.entries).includes(custom) : JSON.stringify(cfg).includes(custom), 'config entry points at CODEX_HOME');
 
   const hooks = scanHooksAndPlugins({ homeDir: home, env, cwd: null });
-  assert.ok(JSON.stringify(hooks).includes(custom) || !JSON.stringify(hooks).includes(path.join(home, '.codex')));
+  assert.ok(JSON.stringify(hooks).includes(path.join(custom, 'config.toml')), 'hooks scan reads CODEX_HOME');
 
   const targets = buildGlobalConfigTargets(home, null, process.platform, null, custom);
   assert.ok(targets.some((t) => t.harness === 'codex' && t.filePath === path.join(custom, 'config.toml')));
@@ -47,6 +47,8 @@ test('#629 explicit homeDir without env ignores ambient CODEX_HOME', () => {
   const prev = process.env.CODEX_HOME;
   process.env.CODEX_HOME = tmp();
   try {
+    const res = validateConfigSyntax({ homeDir: home, cwd: null });
+    assert.ok(!JSON.stringify(res).includes(process.env.CODEX_HOME));
     const targets = buildGlobalConfigTargets(home);
     assert.ok(targets.some((t) => t.filePath === path.join(home, '.codex', 'config.toml')));
   } finally {
