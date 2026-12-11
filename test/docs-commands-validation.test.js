@@ -56,6 +56,7 @@ const DEPRECATED_COMMANDS = [{ pattern: /^hm (?:self-update|selfupdate)\b/, cont
 const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm doctor hermes', 'NOT_INSTALLED'],
   ['hm install gemini --dry-run', 'OFFLINE_MODE'],
+  ['hm install mcp-github --all-harnesses --dry-run --json', 'OFFLINE_MODE'],
   ['hm launch gemini --new-session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
   ['hm launch gemini --session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
   ['hm skills --diff superpowers', 'NOT_FOUND'],

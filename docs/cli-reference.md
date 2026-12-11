@@ -55,7 +55,7 @@ Runtime errors (exit `1`):
 |---|---|
 | `NOT_FOUND` | The id matches no known item |
 | `NOT_INSTALLED` / `HARNESS_NOT_INSTALLED` | The target is known and is not installed on this machine |
-| `HARNESS_NOT_DETECTED` | `hm install --harnesses` names an MCP-capable harness that is not detected on this machine |
+| `HARNESS_NOT_DETECTED` | `hm install <id> --harnesses <list>` names an MCP-capable harness that is not detected on this machine |
 | `AMBIGUOUS_ID` / `AMBIGUOUS_SKILL` | The id or query matches more than one item |
 | `UNSUPPORTED_PLATFORM` | The item is not available for this platform |
 | `MISSING_PREREQUISITE` / `PREREQUISITE_INSTALL_FAILED` | A required tool is absent or could not be installed |
