@@ -13,7 +13,7 @@ exclude = [
   '^https?://(localhost|127\.0\.0\.1|\[::1\])([:/]|$)',
   # Placeholders: example domains and <host>-style template values
   '^https?://([\w-]+\.)*example\.(com|org|net)([:/]|$)',
-  '^https?://[^/]*(<|%3C)',
+  '^https?://[^/]*(<|%3[Cc])',
   # Bare API root cited in prose; answers 403
   '^https://api\.github\.com/?$',
   # npmjs.com blocks automated clients with 403

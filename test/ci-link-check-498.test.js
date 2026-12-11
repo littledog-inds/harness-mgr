@@ -36,7 +36,7 @@ test('#498: link check covers the three targets, loads the config, and fails int
   // lychee only auto-loads `lychee.toml`, so the dotfile must be named explicitly.
   assert.match(args, /--config \.lychee\.toml /);
   for (const target of ['README.md', "'docs/**/*.md'", 'catalog/registry.json']) {
-    assert.ok(args.split(' ').includes(target), `args must include ${target}`);
+    assert.ok(args.split(/\s+/).includes(target), `args must include ${target}`);
   }
   assert.match(workflow(), /^ {10}fail: true$/m);
   assert.match(workflow(), /^ {10}jobSummary: true$/m);
@@ -59,6 +59,7 @@ test('#498: lychee excludes local, placeholder, and bot-blocked URLs', () => {
     'https://example.com/path',
     'https://docs.example.org/',
     'https://%3Chost%3E:%3Cport%3E/',
+    'https://%3chost%3e/',
     'https://api.github.com/',
     'https://www.npmjs.com/package/harness-mgr',
   ]) {
