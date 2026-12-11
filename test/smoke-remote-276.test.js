@@ -3023,6 +3023,21 @@ test('#531: manifest cleanup never leaves the output directory or follows links'
       removeRecordedOutputs(outDir);
       assert.ok(fs.existsSync(path.join(outDir, 'index.html')), String(body));
     }
+
+    // Neither does a manifest that is a directory or a symlink.
+    const manifestPath = path.join(outDir, SMOKE_MANIFEST);
+    fs.rmSync(manifestPath, { force: true });
+    fs.mkdirSync(manifestPath);
+    removeRecordedOutputs(outDir);
+    assert.ok(fs.existsSync(path.join(outDir, 'index.html')), 'directory manifest');
+    if (process.platform !== 'win32') {
+      fs.rmdirSync(manifestPath);
+      const target = path.join(tmpBase, 'linked-manifest.json');
+      fs.writeFileSync(target, JSON.stringify({ files: ['index.html'] }));
+      fs.symlinkSync(target, manifestPath);
+      removeRecordedOutputs(outDir);
+      assert.ok(fs.existsSync(path.join(outDir, 'index.html')), 'symlinked manifest');
+    }
   } finally {
     rmTemp(tmpBase);
   }

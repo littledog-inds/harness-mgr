@@ -1827,12 +1827,20 @@ const OWNED_OUTPUT_RE = /^(?:index\.html|capture-bundle\.json|frames\/[a-z0-9_-]
 export function removeRecordedOutputs(outDir) {
   const manifestPath = path.join(outDir, SMOKE_MANIFEST);
   let files;
+  let fd = null;
   try {
-    if (!fs.lstatSync(manifestPath).isFile()) return;
-    files = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))?.files;
+    // Open first, then check and read the same descriptor. O_NONBLOCK keeps a FIFO from hanging the run.
+    const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = fs.constants;
+    fd = fs.openSync(manifestPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    // Windows has no O_NOFOLLOW, so a linked manifest is rejected here.
+    if (!fs.fstatSync(fd).isFile() || fs.lstatSync(manifestPath).isSymbolicLink()) return;
+    files = JSON.parse(fs.readFileSync(fd, 'utf8'))?.files;
   } catch (err) {
-    if (err?.code === 'ENOENT' || err instanceof SyntaxError) return;
+    // ELOOP: O_NOFOLLOW refused a symlink. EISDIR: Windows refused a directory.
+    if (['ENOENT', 'ELOOP', 'EISDIR'].includes(err?.code) || err instanceof SyntaxError) return;
     throw err;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
   if (!Array.isArray(files)) return;
   for (const name of files) {
