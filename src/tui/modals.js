@@ -284,6 +284,26 @@ function wrapLiteralByWidth(plainText, maxWidth) {
   return out.length > 0 ? out : [''];
 }
 
+/**
+ * Checkbox rows for a confirm modal that carries `toggles` (e.g. the MCP harness picker, #613).
+ * Digits 1-9 toggle a row and `a` toggles all; the keypress handler passes the rows to `onConfirm`.
+ *
+ * @param {{ toggles?: Array<{ label: string, note?: string, checked: boolean }>, togglesTitle?: string } | null | undefined} cf
+ * @returns {string[]}
+ */
+export function buildConfirmToggleLines(cf) {
+  const rows = Array.isArray(cf?.toggles) ? cf.toggles.slice(0, 9) : [];
+  if (rows.length === 0) return [];
+  return [
+    '',
+    theme.subtle(cf?.togglesTitle || 'Options (1-9 toggle, a = all):'),
+    ...rows.map(
+      (t, i) =>
+        `${t.checked ? theme.ok('[x]') : theme.muted('[ ]')} ${theme.keyCap(String(i + 1))} ${sanitizeText(String(t.label || ''))}${t.note ? ` ${theme.muted(sanitizeText(String(t.note)))}` : ''}`
+    ),
+  ];
+}
+
 export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
   const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
   const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 10), 78);
@@ -298,7 +318,7 @@ export function buildConfirmModal(cf, totalW, maxH = null, meta = null) {
       : isDestructive
         ? 1
         : 0; // 0 = Confirm & Run, 1 = Cancel
-  const rawLines = Array.isArray(cf?.lines) ? cf.lines : [];
+  const rawLines = [...(Array.isArray(cf?.lines) ? cf.lines : []), ...buildConfirmToggleLines(cf)];
   const bodyWrapW = Math.max(12, innerW - 2);
   const allBodyLines = [];
   for (const raw of rawLines) {

@@ -453,8 +453,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       if (isLeftClick && cb && row === cb.row) {
         if (col >= cb.yesStart && col <= cb.yesEnd) {
           const fn = state.confirm.onConfirm;
+          const toggles = Array.isArray(state.confirm.toggles) ? state.confirm.toggles.map((t) => ({ ...t })) : null;
           state.confirm = null;
-          await fn({ source: getInputSource() });
+          await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
         } else if (col >= cb.noStart && col <= cb.noEnd) {
           state.confirm = null;
           state.statusMessage = 'Cancelled';

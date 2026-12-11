@@ -1782,6 +1782,19 @@
           "@upstash/context7-mcp"
         ]
       },
+      "mcpConfig": {
+        "serverName": "context7",
+        "transport": "stdio",
+        "command": "context7-mcp",
+        "args": [],
+        "envVars": [
+          {
+            "name": "CONTEXT7_API_KEY",
+            "required": false,
+            "description": "Optional Context7 API key for higher rate limits."
+          }
+        ]
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -1818,6 +1831,12 @@
           "@playwright/mcp"
         ]
       },
+      "mcpConfig": {
+        "serverName": "playwright",
+        "transport": "stdio",
+        "command": "playwright-mcp",
+        "args": []
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -1852,6 +1871,19 @@
           "install",
           "-g",
           "@modelcontextprotocol/server-github"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "github",
+        "transport": "stdio",
+        "command": "mcp-server-github",
+        "args": [],
+        "envVars": [
+          {
+            "name": "GITHUB_PERSONAL_ACCESS_TOKEN",
+            "required": true,
+            "description": "GitHub personal access token."
+          }
         ]
       },
       "lastPushedAt": "2026-12-05"
@@ -1890,6 +1922,12 @@
           "@modelcontextprotocol/server-sequential-thinking"
         ]
       },
+      "mcpConfig": {
+        "serverName": "sequential-thinking",
+        "transport": "stdio",
+        "command": "mcp-server-sequential-thinking",
+        "args": []
+      },
       "lastPushedAt": "2026-12-05"
     },
     {
@@ -1923,6 +1961,14 @@
           "install",
           "-g",
           "@modelcontextprotocol/server-filesystem"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "filesystem",
+        "transport": "stdio",
+        "command": "mcp-server-filesystem",
+        "args": [
+          "."
         ]
       },
       "lastPushedAt": "2026-12-05"
@@ -1960,6 +2006,12 @@
           "@modelcontextprotocol/server-memory"
         ]
       },
+      "mcpConfig": {
+        "serverName": "memory",
+        "transport": "stdio",
+        "command": "mcp-server-memory",
+        "args": []
+      },
       "lastPushedAt": "2026-12-05"
     },
     {
@@ -1994,6 +2046,12 @@
           "install",
           "mcp-server-fetch"
         ]
+      },
+      "mcpConfig": {
+        "serverName": "fetch",
+        "transport": "stdio",
+        "command": "mcp-server-fetch",
+        "args": []
       },
       "lastPushedAt": "2026-12-05"
     },
@@ -2031,6 +2089,12 @@
           "chrome-devtools-mcp"
         ]
       },
+      "mcpConfig": {
+        "serverName": "chrome-devtools",
+        "transport": "stdio",
+        "command": "chrome-devtools-mcp",
+        "args": []
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -2067,6 +2131,14 @@
           "@modelcontextprotocol/server-postgres"
         ]
       },
+      "mcpConfig": {
+        "serverName": "postgres",
+        "transport": "stdio",
+        "command": "mcp-server-postgres",
+        "args": [
+          "postgresql://localhost/postgres"
+        ]
+      },
       "lastPushedAt": "2026-12-05"
     },
     {
@@ -2101,6 +2173,19 @@
           "install",
           "-g",
           "@modelcontextprotocol/server-brave-search"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "brave-search",
+        "transport": "stdio",
+        "command": "mcp-server-brave-search",
+        "args": [],
+        "envVars": [
+          {
+            "name": "BRAVE_API_KEY",
+            "required": true,
+            "description": "Brave Search API key."
+          }
         ]
       },
       "lastPushedAt": "2026-12-05"
@@ -2140,6 +2225,21 @@
           "@supabase/mcp-server-supabase"
         ]
       },
+      "mcpConfig": {
+        "serverName": "supabase",
+        "transport": "stdio",
+        "command": "mcp-server-supabase",
+        "args": [
+          "--read-only"
+        ],
+        "envVars": [
+          {
+            "name": "SUPABASE_ACCESS_TOKEN",
+            "required": true,
+            "description": "Supabase personal access token."
+          }
+        ]
+      },
       "lastPushedAt": "2026-12-06"
     },
     {
@@ -2175,6 +2275,26 @@
           "install",
           "-g",
           "@cloudflare/mcp-server-cloudflare"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "cloudflare",
+        "transport": "stdio",
+        "command": "mcp-server-cloudflare",
+        "args": [
+          "run"
+        ],
+        "envVars": [
+          {
+            "name": "CLOUDFLARE_ACCOUNT_ID",
+            "required": true,
+            "description": "Cloudflare account ID."
+          },
+          {
+            "name": "CLOUDFLARE_API_TOKEN",
+            "required": true,
+            "description": "Cloudflare API token."
+          }
         ]
       },
       "lastPushedAt": "2026-10-22"
@@ -2214,6 +2334,19 @@
           "@sentry/mcp-server"
         ]
       },
+      "mcpConfig": {
+        "serverName": "sentry",
+        "transport": "stdio",
+        "command": "sentry-mcp",
+        "args": [],
+        "envVars": [
+          {
+            "name": "SENTRY_ACCESS_TOKEN",
+            "required": true,
+            "description": "Sentry user auth token."
+          }
+        ]
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -2249,6 +2382,19 @@
           "install",
           "-g",
           "firecrawl-mcp"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "firecrawl",
+        "transport": "stdio",
+        "command": "firecrawl-mcp",
+        "args": [],
+        "envVars": [
+          {
+            "name": "FIRECRAWL_API_KEY",
+            "required": true,
+            "description": "Firecrawl API key."
+          }
         ]
       },
       "lastPushedAt": "2026-12-07"
@@ -2288,6 +2434,19 @@
           "tavily-mcp"
         ]
       },
+      "mcpConfig": {
+        "serverName": "tavily",
+        "transport": "stdio",
+        "command": "tavily-mcp",
+        "args": [],
+        "envVars": [
+          {
+            "name": "TAVILY_API_KEY",
+            "required": true,
+            "description": "Tavily API key."
+          }
+        ]
+      },
       "lastPushedAt": "2026-11-18"
     },
     {
@@ -2323,6 +2482,19 @@
           "install",
           "-g",
           "exa-mcp-server"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "exa",
+        "transport": "stdio",
+        "command": "exa-mcp-server",
+        "args": [],
+        "envVars": [
+          {
+            "name": "EXA_API_KEY",
+            "required": true,
+            "description": "Exa API key."
+          }
         ]
       },
       "lastPushedAt": "2026-12-02"
@@ -2362,6 +2534,12 @@
           "mcp-server-git"
         ]
       },
+      "mcpConfig": {
+        "serverName": "git",
+        "transport": "stdio",
+        "command": "mcp-server-git",
+        "args": []
+      },
       "lastPushedAt": "2026-12-05"
     },
     {
@@ -2398,6 +2576,12 @@
           "install",
           "mcp-server-sqlite"
         ]
+      },
+      "mcpConfig": {
+        "serverName": "sqlite",
+        "transport": "stdio",
+        "command": "mcp-server-sqlite",
+        "args": []
       },
       "lastPushedAt": "2026-12-05"
     },
@@ -2436,6 +2620,21 @@
           "figma-developer-mcp"
         ]
       },
+      "mcpConfig": {
+        "serverName": "figma",
+        "transport": "stdio",
+        "command": "figma-developer-mcp",
+        "args": [
+          "--stdio"
+        ],
+        "envVars": [
+          {
+            "name": "FIGMA_API_KEY",
+            "required": true,
+            "description": "Figma personal access token."
+          }
+        ]
+      },
       "lastPushedAt": "2026-11-15"
     },
     {
@@ -2471,6 +2670,24 @@
           "install",
           "-g",
           "@modelcontextprotocol/server-slack"
+        ]
+      },
+      "mcpConfig": {
+        "serverName": "slack",
+        "transport": "stdio",
+        "command": "mcp-server-slack",
+        "args": [],
+        "envVars": [
+          {
+            "name": "SLACK_BOT_TOKEN",
+            "required": true,
+            "description": "Slack bot token (xoxb-)."
+          },
+          {
+            "name": "SLACK_TEAM_ID",
+            "required": true,
+            "description": "Slack workspace (team) ID."
+          }
         ]
       },
       "lastPushedAt": "2026-12-05"

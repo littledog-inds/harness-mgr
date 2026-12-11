@@ -4,6 +4,9 @@
 
 It speaks JSON-RPC 2.0 over stdio ([protocol details](#protocol-errors-and-limits)), has no runtime dependencies, and opens no network port. Every tool is read-only unless you start the server with `--allow-write`.
 
+> [!TIP]
+> To add a catalog MCP server (for example `mcp-context7`) to these clients, run `hm install <mcp-id>`. It writes the same user-level config files this page describes and never stores secret values; see [Installing MCP servers into harnesses](./cli-reference.md#installing-mcp-servers-into-harnesses).
+
 ## Client configuration
 
 Each client starts the same command: `hm mcp-server`. Use the absolute path from `command -v hm` (`where hm` on Windows) if the client does not inherit your shell `PATH`. On Windows, see [the `.cmd` shim note](#windows-cmd-shim) if the server does not start.

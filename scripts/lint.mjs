@@ -10,6 +10,7 @@ import {
   VALID_SUB_CATEGORIES,
   validateRegistryPayload,
 } from '../src/registry.js';
+import { validateMcpCatalogConfig } from '../src/mcp-catalog-config.js';
 import {
   buildExternalEnv,
   extractWindowsNpmNodeShimScript,
@@ -962,6 +963,22 @@ function checkRegistryCatalog() {
             `catalog/registry.json: "${cat}" entry "${valItem.id}" has an invalid "hmCore" field (boolean allowed only on utilities)`
           );
         }
+      }
+      if (cat === 'mcps') {
+        // #613: every catalog MCP needs a valid mcpConfig whose serverName is one of its mcpNames, so
+        // `hm install <mcp-id>` can register it and Discover sees it as installed afterwards.
+        const checked = validateMcpCatalogConfig(rawItem.mcpConfig);
+        if (rawItem.mcpConfig === undefined) {
+          errors.push(`catalog/registry.json: "mcps" entry "${valItem.id}" is missing required "mcpConfig" metadata`);
+        } else if (!checked.ok) {
+          errors.push(`catalog/registry.json: "mcps" entry "${valItem.id}" has an invalid "mcpConfig": ${checked.errors.join('; ')}`);
+        } else if (!(valItem.mcpNames || []).includes(checked.value.serverName)) {
+          errors.push(
+            `catalog/registry.json: "mcps" entry "${valItem.id}" has mcpConfig.serverName ${JSON.stringify(checked.value.serverName)} that is not listed in "mcpNames"`
+          );
+        }
+      } else if (rawItem.mcpConfig !== undefined) {
+        errors.push(`catalog/registry.json: "${cat}" entry "${valItem.id}" has "mcpConfig", which is allowed only on mcps`);
       }
       if (cat === 'harnesses') {
         if (rawItem.tier !== undefined && rawItem.tier !== 1 && rawItem.tier !== 2) {

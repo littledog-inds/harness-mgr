@@ -2589,7 +2589,7 @@ function sanitizeMcpContentForDiff(targetDef, rawContent) {
  * @param {typeof MCP_SYNC_TARGETS[number]} targetDef
  * @param {string} localContent
  */
-function parseServersFromTarget(targetDef, localContent) {
+export function parseServersFromTarget(targetDef, localContent) {
   if (targetDef.format === 'codex-toml') {
     const detailed = parseCodexTomlMcpServersDetailed(localContent);
     return { ok: true, servers: detailed.servers, error: null, errors: detailed.errors, missingRootKey: null };
@@ -2634,7 +2634,7 @@ const MCP_SERVER_FIELDS = Object.freeze(['transport', 'command', 'args', 'url', 
  * @param {typeof MCP_SYNC_TARGETS[number]} targetDef
  * @param {NonNullable<ReturnType<typeof normalizeMcpServerDef>>} server
  */
-function roundTripServerThroughTarget(targetDef, server) {
+export function roundTripServerThroughTarget(targetDef, server) {
   const rendered = renderMcpTargetContent(targetDef, null, [server]);
   if (!rendered.ok || rendered.content === null) return null;
   const parsed = parseServersFromTarget(targetDef, rendered.content);

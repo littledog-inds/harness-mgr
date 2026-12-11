@@ -421,10 +421,26 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
     render();
     return true;
   }
+  if (Array.isArray(cf.toggles) && cf.toggles.length > 0) {
+    // #613: checkbox rows (MCP harness picker). 1-9 toggles one row, `a` toggles every row.
+    const idx = /^[1-9]$/.test(str || '') ? Number(str) - 1 : -1;
+    if (idx >= 0 && idx < Math.min(9, cf.toggles.length)) {
+      cf.toggles[idx].checked = !cf.toggles[idx].checked;
+      render();
+      return true;
+    }
+    if (str === 'a' || str === 'A') {
+      const next = !cf.toggles.every((t) => t.checked);
+      for (const t of cf.toggles) t.checked = next;
+      render();
+      return true;
+    }
+  }
   if (str === 'y' || str === 'Y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
     const fn = cf.onConfirm;
+    const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;
     state.confirm = null;
-    await fn({ source: getInputSource() });
+    await fn({ source: getInputSource(), ...(toggles ? { toggles } : {}) });
     return true;
   }
   if (

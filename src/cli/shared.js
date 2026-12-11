@@ -226,6 +226,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--text', metavar: '<text>', kind: 'string', preserveWhitespace: true, allowAnyValue: true }),
   Object.freeze({ flag: '--source', metavar: '<path>', kind: 'path' }),
   Object.freeze({ flag: '--targets', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--harnesses', metavar: '<list>', kind: 'string' }),
   Object.freeze({ flag: '--on-drift', metavar: '<keep-local|pull|overwrite>', kind: 'enum', values: Object.freeze(['keep-local', 'pull', 'overwrite']) }),
   Object.freeze({ flag: '--strategy', metavar: '<link|copy>', kind: 'enum', values: Object.freeze(['link', 'copy']) }),
   Object.freeze({ flag: '--days', metavar: '<N>', kind: 'string', signedNumber: true }),
@@ -302,7 +303,7 @@ export const FLAG_DESCRIPTIONS = {
   '-U': 'Root shorthand for hm update (updates hm itself)',
   '--check': 'Check for updates without modifying the local installation',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
-  '--force': 'Proceed even if a safety check fails (release check, or the backup before a destructive command); for install, reinstall an item that is already installed',
+  '--force': 'Proceed even if a safety check fails (release check, or the backup before a destructive command); on install, reinstall an item that is already installed and replace an existing MCP entry',
   '-f': 'Alias for --force',
   '--include-manual': 'Let `backup prune` remove old manual snapshots too (pinned ones are always kept)',
   '--scan': 'Wake stopped WSL distros to perform a live scan',
@@ -367,6 +368,9 @@ export const FLAG_DESCRIPTIONS = {
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>)',
+  '--harnesses': 'Comma-separated MCP-capable harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode)',
+  '--all-harnesses': 'Register an MCP server in every detected MCP-capable harness (default with --yes or without a TTY)',
+  '--no-configure': 'Install the MCP server package only; do not edit any harness MCP config',
 };
 
 export const COMMAND_SPECS = [
@@ -488,9 +492,9 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Core',
     summary: 'Install a harness, desktop app, utility, MCP server, skill pack, or LSP',
-    usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--force|-f] [--json] [--desktop|--no-desktop]',
-    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--force', '-f', '--json', '--desktop', '--no-desktop'],
-    examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install gemini --force', 'hm install util-tokenade', 'hm install skill-superpowers'],
+    usage: 'hm install <id> [--dry-run|-n] [--yes|-y] [--json] [--desktop|--no-desktop] [--harnesses <list>|--all-harnesses|--no-configure] [--force|-f]',
+    allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--desktop', '--no-desktop', '--harnesses', '--all-harnesses', '--no-configure', '--force', '-f'],
+    examples: ['hm install gemini', 'hm install gemini --dry-run', 'hm install gemini --force', 'hm install util-tokenade', 'hm install skill-superpowers', 'hm install mcp-context7 --harnesses claude,codex', 'hm install mcp-github --all-harnesses --dry-run --json'],
   },
   {
     name: 'desktop',
@@ -965,6 +969,7 @@ export function parseCliArgs(argv) {
   let cliSource = null;
   let cliSourceDir = null;
   let cliTargets = null;
+  let cliHarnesses = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -1307,6 +1312,7 @@ export function parseCliArgs(argv) {
       a === '--strategy' ||
       a === '--source' ||
       a === '--targets' ||
+      a === '--harnesses' ||
       a === '--repo'
     ) {
       flags.add(a);
@@ -1351,8 +1357,9 @@ export function parseCliArgs(argv) {
         cliSourceDir = val;
       } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
+      else if (a === '--harnesses') cliHarnesses = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1391,6 +1398,7 @@ export function parseCliArgs(argv) {
         cliSourceDir = val;
       } else if (keyName === '--repo') cliSourceDir = val;
       else if (keyName === '--targets') cliTargets = val;
+      else if (keyName === '--harnesses') cliHarnesses = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -1467,6 +1475,7 @@ export function parseCliArgs(argv) {
     cliSource,
     cliSourceDir,
     cliTargets,
+    cliHarnesses,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -1712,6 +1721,7 @@ export function createCliContext(
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
+    cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

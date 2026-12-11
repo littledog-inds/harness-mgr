@@ -1,0 +1,329 @@
+// Register a catalog MCP server into user-level harness MCP configs (#613).
+// Reuses the mcp-sync renderers (JSON + Codex TOML) and the hash-guarded atomic writer; the caller
+// supplies the #259 pre-mutation backup so the CLI and the TUI can apply their own failure policy.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { catalogConfigToServerDef, validateMcpCatalogConfig } from './mcp-catalog-config.js';
+import {
+  inspectMcpServerForSecrets,
+  MCP_SYNC_TARGETS,
+  parseServersFromTarget,
+  renderMcpTargetContent,
+  roundTripServerThroughTarget,
+} from './sync/mcp-sync.js';
+import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
+import { redactSecretsText } from './redaction.js';
+
+/**
+ * Harness MCP configs that `hm install <mcp-id>` can write, relative to the home directory. The paths
+ * match the ones `scanHarnessConfigsAndMcps` reads, so a rescan sees every write at once.
+ */
+export const MCP_INSTALL_TARGETS = Object.freeze([
+  Object.freeze({ id: 'claude', label: 'Claude Code', format: 'claude-json', rel: ['.claude.json'], detect: ['.claude'] }),
+  Object.freeze({ id: 'codex', label: 'Codex CLI', format: 'codex-toml', rel: ['.codex', 'config.toml'], detect: ['.codex'] }),
+  // `~/.gemini` alone also exists for Antigravity users, so Gemini needs its settings file or its CLI.
+  Object.freeze({ id: 'gemini', label: 'Gemini CLI', format: 'gemini-json', rel: ['.gemini', 'settings.json'], detect: null }),
+  Object.freeze({ id: 'cursor', label: 'Cursor', format: 'cursor-json', rel: ['.cursor', 'mcp.json'], detect: ['.cursor'] }),
+  Object.freeze({ id: 'opencode', label: 'OpenCode', format: 'opencode-json', rel: ['.config', 'opencode', 'opencode.json'], detect: ['.config', 'opencode'] }),
+]);
+
+export const MCP_INSTALL_HARNESS_IDS = Object.freeze(MCP_INSTALL_TARGETS.map((t) => t.id));
+
+const ALIASES = new Map();
+for (const t of MCP_SYNC_TARGETS) {
+  ALIASES.set(t.id, t.id);
+  for (const a of t.aliases) ALIASES.set(a, t.id);
+}
+
+const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
+
+/** @returns {any} an mcp-sync target definition for a home-level config. */
+function targetDefFor(t) {
+  // `relPath` only labels errors; `~/` keeps usernames out of messages and JSON.
+  return { id: t.id, label: t.label, format: t.format, relPath: `~/${t.rel.join('/')}`, aliases: [] };
+}
+
+function isPresent(p) {
+  try {
+    fs.statSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse a `--harnesses` list. Accepts ids and the mcp-sync aliases (`claude-code`, `codex-cli`, ...).
+ *
+ * @param {string | null | undefined} raw
+ * @returns {{ ids: string[], unknown: string[] }}
+ */
+export function parseMcpHarnessList(raw) {
+  const ids = [];
+  const unknown = [];
+  for (const part of String(raw || '').split(',')) {
+    const key = part.trim().toLowerCase();
+    if (!key) continue;
+    const id = ALIASES.get(key);
+    if (!id || !MCP_INSTALL_HARNESS_IDS.includes(id)) unknown.push(part.trim());
+    else if (!ids.includes(id)) ids.push(id);
+  }
+  return { ids, unknown };
+}
+
+/**
+ * MCP-capable harnesses hm can configure, each marked `detected` when its CLI is installed or its
+ * config file/directory exists. Paths are shown as `~/...`.
+ *
+ * @param {{ homeDir?: string, installedHarnessIds?: Iterable<string> }} [opts]
+ */
+export function detectMcpInstallHarnesses(opts = {}) {
+  const home = homeOf(opts);
+  const installed = new Set([...(opts.installedHarnessIds || [])].map((id) => String(id).toLowerCase()));
+  return MCP_INSTALL_TARGETS.map((t) => {
+    const abs = path.join(home, ...t.rel);
+    const detected =
+      installed.has(t.id) || isPresent(abs) || (t.detect !== null && isPresent(path.join(home, ...t.detect)));
+    return { id: t.id, label: t.label, path: `~/${t.rel.join('/')}`, detected };
+  });
+}
+
+const SERVER_FIELDS = ['transport', 'command', 'args', 'url', 'env', 'headers', 'cwd', 'disabled'];
+const sameServer = (a, b) => SERVER_FIELDS.every((k) => JSON.stringify(a?.[k] ?? null) === JSON.stringify(b?.[k] ?? null));
+
+/** Replace the home directory with `~` so messages and JSON never name the user. */
+const tildify = (text, home) => String(text ?? '').split(home).join('~');
+
+/**
+ * One-line description of a server for a conflict prompt. Env values are never shown (only names),
+ * secrets in args or URLs are redacted, and the home directory reads as `~`.
+ */
+export function describeMcpServer(s, home = os.homedir()) {
+  if (!s) return '(none)';
+  const main = s.transport === 'stdio' ? [s.command, ...(s.args || [])].filter(Boolean).join(' ') : `${s.transport} ${s.url || ''}`;
+  const env = s.env ? Object.keys(s.env) : [];
+  return tildify(redactSecretsText(`${main}${env.length ? ` (env: ${env.join(', ')})` : ''}${s.disabled ? ' [disabled]' : ''}`), home);
+}
+
+/**
+ * The server hm would write for a catalog MCP entry, or the reason it cannot.
+ *
+ * @param {any} entry Catalog/Discover MCP item.
+ * @param {{ env?: Record<string, string | undefined> }} [opts]
+ */
+export function resolveCatalogMcpServer(entry, opts = {}) {
+  const checked = validateMcpCatalogConfig(entry?.mcpConfig);
+  if (!checked.ok) {
+    return { ok: false, code: 'NO_MCP_CONFIG', error: `${entry?.name || entry?.id || 'Item'} has no valid mcpConfig: ${checked.errors[0]}` };
+  }
+  const cfg = checked.value;
+  // Only required variables become `${NAME}` references: some harnesses refuse a config that names an
+  // unset variable, so an optional one stays a hint.
+  const server = catalogConfigToServerDef({ ...cfg, envVars: cfg.envVars.filter((e) => e.required) });
+  const secrets = inspectMcpServerForSecrets(server.name, server);
+  if (!secrets.safe) {
+    return { ok: false, code: 'SECRET_REFUSED', error: `Refused mcpConfig for ${server.name}: plaintext secret in ${secrets.findings.map((f) => f.field).join(', ')}` };
+  }
+  const env = opts.env || process.env;
+  const envVars = cfg.envVars.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' }));
+  const names = new Set([server.name, ...(Array.isArray(entry?.mcpNames) ? entry.mcpNames : [])].map((n) => String(n).toLowerCase()));
+  return { ok: true, server, envVars, names };
+}
+
+/**
+ * Plan one harness target: read it once, classify the existing entry, render the new content.
+ * `status`: `add` | `replace` | `unchanged` | `present` (configured under an alias) | `conflict` | `unsupported` | `error`.
+ */
+function planTarget(t, resolved, opts) {
+  const home = homeOf(opts);
+  const abs = path.join(home, ...t.rel);
+  const def = targetDefFor(t);
+  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs };
+  const read = readFileUtf8Safe(abs, { allowSymlink: false });
+  if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
+  const content = read.exists ? read.content : null;
+  const parsed = content && content.trim() ? parseServersFromTarget(def, content) : { ok: true, servers: [] };
+  if (!parsed.ok) return { ...base, status: 'error', reason: tildify(parsed.error || 'unparseable config', home) };
+  const { server } = resolved;
+  const exact = parsed.servers.find((s) => s.name === server.name) || null;
+  const alias = exact ? null : parsed.servers.find((s) => resolved.names.has(s.name.toLowerCase()));
+  if (alias) return { ...base, status: 'present', reason: `already configured as "${alias.name}"` };
+  const desired = roundTripServerThroughTarget(def, server);
+  if (!desired) return { ...base, status: 'unsupported', reason: `${t.label} cannot represent this server` };
+  if (exact && sameServer(exact, desired)) return { ...base, status: 'unchanged', reason: 'already configured' };
+  if (exact && !opts.force) {
+    return {
+      ...base,
+      status: 'conflict',
+      reason: `a different "${server.name}" server already exists`,
+      existing: describeMcpServer(exact, home),
+      proposed: describeMcpServer(desired, home),
+    };
+  }
+  const rendered = renderMcpTargetContent(def, content, [server]);
+  if (rendered.code === 'JSONC_COMMENTS_PRESENT') {
+    // The sync renderer's hint names `hm mcp sync` flags; give the install-specific way out instead.
+    return { ...base, status: 'error', reason: `${def.relPath} has comments that a rewrite would drop; remove them or add "${server.name}" by hand` };
+  }
+  if (!rendered.ok || rendered.content === null || !rendered.written.includes(server.name)) {
+    return { ...base, status: 'error', reason: tildify(rendered.error || rendered.warnings[0] || 'render failed', home) };
+  }
+  return {
+    ...base,
+    status: exact ? 'replace' : 'add',
+    reason: exact ? 'replaces the existing entry' : 'adds a new entry',
+    ...(exact ? { existing: describeMcpServer(exact, home), proposed: describeMcpServer(desired, home) } : {}),
+    content: rendered.content,
+    expectedHash: read.exists ? read.sha256 : null,
+  };
+}
+
+/**
+ * Plan registering `entry` into `harnessIds`. Reads files only; never writes.
+ *
+ * @param {any} entry Catalog/Discover MCP item.
+ * @param {{ harnessIds: string[], homeDir?: string, force?: boolean, forceIds?: Iterable<string>, env?: Record<string, string | undefined> }} opts
+ *   `force` replaces a conflicting same-name entry in every target; `forceIds` only in the listed ones.
+ */
+export function planMcpInstall(entry, opts) {
+  const resolved = resolveCatalogMcpServer(entry, opts);
+  if (!resolved.ok) return { ok: false, code: resolved.code, error: resolved.error, serverName: null, envVars: [], targets: [] };
+  const forceIds = new Set(opts.forceIds || []);
+  const targets = opts.harnessIds
+    .map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id))
+    .filter(Boolean)
+    .map((t) => planTarget(t, resolved, { ...opts, force: Boolean(opts.force) || forceIds.has(t.id) }));
+  return { ok: true, code: null, error: null, serverName: resolved.server.name, envVars: resolved.envVars, targets, _resolved: resolved };
+}
+
+/**
+ * Write every `add`/`replace` target of `plan`. `snapshot(paths)` runs once, before the first write,
+ * with every existing file that will change (the #259 pre-mutation backup); it throws to abort.
+ * A target whose file changed since the plan is re-planned once with the same decision.
+ *
+ * @feature config-writes
+ * @boundary Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references.
+ * @param {ReturnType<typeof planMcpInstall>} plan
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, signal?: AbortSignal | null }} opts
+ */
+export async function applyMcpInstallPlan(plan, opts) {
+  const results = plan.targets.map((t) => ({ ...t }));
+  const writes = results.filter((t) => t.status === 'add' || t.status === 'replace');
+  if (!plan.ok || writes.length === 0) {
+    return { ok: plan.ok && results.every((t) => t.status !== 'error'), backupId: null, targets: results.map(publicTarget) };
+  }
+  const backupId = await opts.snapshot(writes.filter((t) => t.expectedHash !== null).map((t) => t.absPath));
+  const home = homeOf(opts);
+  for (const t of writes) {
+    opts.signal?.throwIfAborted();
+    let cur = t;
+    /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
+    let res = writeTarget(home, cur, opts.signal);
+    if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
+      const def = MCP_INSTALL_TARGETS.find((x) => x.id === t.id);
+      cur = planTarget(def, plan._resolved, { homeDir: home, force: t.status === 'replace' });
+      res = cur.status === 'add' || cur.status === 'replace' ? writeTarget(home, cur, opts.signal) : { ok: true, code: null };
+    }
+    const wrote = cur.status === 'add' || cur.status === 'replace';
+    Object.assign(t, cur, res.ok
+      ? { status: wrote ? (cur.status === 'add' ? 'added' : 'replaced') : cur.status }
+      : { status: 'error', reason: tildify(String(res.error || res.code || 'write failed').replaceAll(t.absPath, t.path), home) });
+  }
+  return { ok: results.every((t) => t.status !== 'error'), backupId, targets: results.map(publicTarget) };
+}
+
+function writeTarget(home, t, signal) {
+  return writeManagedFileAtomic(home, t.absPath, t.content, {
+    expectedHash: t.expectedHash,
+    mode: 0o600,
+    preserveMode: false,
+    tmpPrefix: '.hm-mcp-install',
+    signal,
+  });
+}
+
+/** Drop rendered content, hashes and absolute paths (which name the user) before output. */
+function publicTarget(t) {
+  const { content: _c, expectedHash: _h, absPath: _a, ...rest } = t;
+  return rest;
+}
+
+/** Plan targets without the private fields, for `--dry-run` output. */
+export function publicPlan(plan) {
+  return {
+    serverName: plan.serverName,
+    envVars: plan.envVars,
+    harnesses: plan.targets.map(publicTarget),
+  };
+}
+
+/**
+ * Re-scan harness MCP configs and report which of `harnessIds` now hold the server (or an alias).
+ *
+ * @param {Set<string>} names Lower-cased server name and catalog aliases.
+ * @param {string[]} harnessIds
+ * @param {{ homeDir?: string }} [opts]
+ */
+export async function verifyMcpInstall(names, harnessIds, opts = {}) {
+  const { scanHarnessConfigsAndMcps } = await import('./ecosystem/mcp.js');
+  const { mcpServers } = scanHarnessConfigsAndMcps(opts.homeDir ? { homeDir: opts.homeDir } : {});
+  const found = new Set(
+    mcpServers.filter((s) => names.has(String(s.name).toLowerCase())).map((s) => String(s.harnessId || '').toLowerCase())
+  );
+  try {
+    const { invalidateInventoryCache } = await import('./inventory-cache.js');
+    invalidateInventoryCache('ecosystem');
+  } catch {
+    // The TUI cache is an optimization; a stale entry refreshes on its own.
+  }
+  return harnessIds.filter((id) => found.has(id));
+}
+
+/**
+ * Plan, back up, write and verify in one call, streaming one line per harness (TUI install flow).
+ * Conflicting same-name entries are kept unless `force`; a failed backup aborts before any write.
+ *
+ * @feature config-writes
+ * @boundary Registers a catalog MCP server into the selected user-level harness configs after one #259 pre-mutation snapshot; never replaces an existing same-name entry without force and never writes env values.
+ * @param {any} entry
+ * @param {string[]} harnessIds
+ * @param {{ onLine?: (line: string, isErr?: boolean) => void, signal?: AbortSignal | null, force?: boolean, homeDir?: string, snapshot?: (paths: string[]) => Promise<string | null> }} [opts]
+ */
+export async function runMcpConfigure(entry, harnessIds, opts = {}) {
+  const onLine = opts.onLine || (() => {});
+  const homeOpt = opts.homeDir ? { homeDir: opts.homeDir } : {};
+  const plan = planMcpInstall(entry, { harnessIds, force: Boolean(opts.force), ...homeOpt });
+  if (!plan.ok) {
+    onLine(plan.error || 'Invalid mcpConfig', true);
+    return { ok: false, harnesses: [] };
+  }
+  const snapshot =
+    opts.snapshot ||
+    (async (paths) => {
+      const { snapshotBeforeMutation } = await import('./auto-backup.js');
+      const res = await snapshotBeforeMutation('install', paths, { signal: opts.signal || undefined });
+      if (!res.ok) throw new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); no harness config was changed.`);
+      return res.backupId;
+    });
+  onLine(`\n=== Registering MCP server "${plan.serverName}" ===`, false);
+  let applied;
+  try {
+    applied = await applyMcpInstallPlan(plan, { snapshot, signal: opts.signal || null, ...homeOpt });
+  } catch (err) {
+    onLine(String(err?.message || err), true);
+    return { ok: false, harnesses: [] };
+  }
+  const verified = await verifyMcpInstall(plan._resolved.names, harnessIds, homeOpt);
+  for (const t of applied.targets) {
+    onLine(`${t.label}: ${t.status} (${t.path}: ${t.reason})`, t.status === 'error');
+  }
+  if (applied.targets.some((t) => t.status === 'conflict')) {
+    onLine(`Kept existing entries marked "conflict". Run 'hm install ${entry.id} --force' to replace them.`, false);
+  }
+  for (const e of plan.envVars.filter((v) => !v.set)) {
+    onLine(`${e.required ? 'Set' : 'Optional:'} ${e.name}${e.description ? ` (${e.description})` : ''}`, false);
+  }
+  return { ok: applied.ok, harnesses: applied.targets.map((t) => ({ ...t, configured: verified.includes(t.id) })) };
+}
