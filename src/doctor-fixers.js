@@ -1913,41 +1913,56 @@ async function planArtifactFix(item, opts = {}) {
 }
 
 async function applyArtifactFix(plan, opts) {
-  const updater = await loadLazyMod('updater', UPDATER_MOD_URL);
-  const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+  let clean = opts.cleanLeftoverArtifacts; // injected by tests; real runs use the guarded cleanup
+  if (typeof clean !== 'function') {
+    const updater = await loadLazyMod('updater', UPDATER_MOD_URL);
+    const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+    clean = createGuardedMutators(updater, null).cleanLeftoverArtifacts;
+  }
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
-  const res = await createGuardedMutators(updater, null).cleanLeftoverArtifacts(list, {
+  const res = await clean(list, {
     includeDirs: Boolean(plan.includeDirs),
     keepLatestOld: false,
     signal: opts.signal,
   });
-  if (res.cancelled) return { ...plan, ok: false, status: 'failed', error: 'Cancelled' };
-  if (!res.errors.length && res.removedCount === 0 && res.backupWarning) {
+  const errors = Array.isArray(res.errors) ? res.errors : [];
+  // A failed backup or a skipped item is worth knowing even when other items were removed.
+  const warnings = res.backupWarning ? [res.backupWarning] : [];
+  const counts = { removedCount: Number(res.removedCount || 0), freedBytes: Number(res.freedBytes || 0) };
+  if (!errors.length && counts.removedCount === 0 && res.backupWarning && !res.cancelled) {
     return { ...plan, ok: false, status: 'failed', error: res.backupWarning };
   }
-  if (res.errors?.length) {
-    return {
-      ...plan,
-      ok: false,
-      status: 'failed',
-      removedCount: res.removedCount,
-      freedBytes: res.freedBytes,
-      error: res.errors.map((e) => {
+  const errorText = errors.map((e) => {
         const locked = e.code === 'EPERM' || e.code === 'EBUSY';
         if ((opts.platform || process.platform) === 'win32' && locked && e.type === 'old-binary') {
           const cause = e.error && !String(e.error).includes(e.code) ? `${e.code}: ${e.error}` : e.error || e.code;
           return `${e.path}: ${cause}. A running process may hold the file open; close the running harness and re-run hm doctor --fix`;
         }
         return e.error || e.path;
-      }).join('; '),
+      }).join('; ');
+  if (res.cancelled) {
+    // A cancel keeps what already happened: the partial counts and every failure so far.
+    const done = `removed ${counts.removedCount} leftover artifact(s), freed ${formatBytes(counts.freedBytes)}`;
+    return {
+      ...plan,
+      ...counts,
+      ok: false,
+      status: 'cancelled',
+      cancelled: true,
+      warnings,
+      error: `Cancelled after it ${done}${errorText ? `; failed: ${errorText}` : ''}`,
     };
+  }
+  if (errors.length) {
+    return { ...plan, ...counts, ok: false, status: 'failed', warnings, error: errorText };
   }
   return {
     ...plan,
+    ...counts,
     ok: true,
     status: 'applied',
-    freedBytes: Number(res.freedBytes || 0),
-    message: `Removed ${res.removedCount} leftover artifact(s), freed ${formatBytes(res.freedBytes || 0)}`,
+    warnings,
+    message: `Removed ${counts.removedCount} leftover artifact(s), freed ${formatBytes(counts.freedBytes)}`,
   };
 }
 
@@ -2093,7 +2108,9 @@ async function applyAddToPathFix(plan, opts = {}) {
   let fn = opts.addDirToUserPath;
   if (typeof fn !== 'function') {
     const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
-    fn = updaterMod.addDirToUserPath;
+    const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+    // Snapshots the shell profile before the PATH line is appended.
+    fn = createGuardedMutators(updaterMod, null).addDirToUserPath;
   }
   const lines = [];
   const res = await fn(
@@ -2102,7 +2119,8 @@ async function applyAddToPathFix(plan, opts = {}) {
       lines.push(line);
       if (typeof opts.onLine === 'function') opts.onLine(line, false);
     },
-    { signal: opts.signal }
+    // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
+    { signal: opts.signal, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
   );
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || lines.join(' ') || 'Failed to add directory to PATH' };
@@ -2509,14 +2527,15 @@ async function applyRepairFix(plan, opts = {}) {
   let repairFn = opts.repairHostHarness;
   if (typeof repairFn !== 'function') {
     const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
-    const { harnessBackupTargets, withPreMutationSnapshot } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
-    repairFn = withPreMutationSnapshot('repair', (h) => harnessBackupTargets([h?.id]), updaterMod.repairHostHarness, {
+    const { harnessBackupTargetsAsync, withPreMutationSnapshot } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+    repairFn = withPreMutationSnapshot('repair', (h) => harnessBackupTargetsAsync([h?.id]), updaterMod.repairHostHarness, {
       onWarn: (message) => opts.onLine?.(message, true),
     });
   }
   const res = await repairFn(plan.item.harness, opts.onLine || (() => {}), {
     runDoctorAfter: true,
     signal: opts.signal,
+    ...(opts.batches?.repair ? { mutationBatch: opts.batches.repair } : {}),
   });
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || `Repair exited with code ${res?.code ?? 1}` };
@@ -5304,7 +5323,9 @@ export async function applyDuplicateWithBackup(harness, opts, remove) {
     opts.preBackup ||
     (async () => {
       const auto = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
-      return auto.snapshotBeforeMutation('dedupe', auto.harnessBackupTargets([harness?.id]), { signal: opts.signal });
+      // A fix-all run shares one dedupe snapshot across its duplicate removals.
+      if (opts.batches?.duplicate) return auto.snapshotForBatch(opts.batches.duplicate, 'dedupe', { signal: opts.signal });
+      return auto.snapshotBeforeMutation('dedupe', await auto.harnessBackupTargetsAsync([harness?.id]), { signal: opts.signal });
     });
   const backup = await preBackup();
   if (opts.signal?.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
@@ -5336,7 +5357,7 @@ async function applyDuplicateHarnessFix(plan, opts = {}) {
   const checkKept = h?.activePath && fs.existsSync(h.activePath) ? watchKeptInstall(h.activePath) : null;
   const removeIfStillSafe = async () => {
     // The backup takes time: repeat the kept-copy and overlap checks right before removal.
-    const reason = (await checkDuplicateActiveCopySafety(h, dup)) ?? checkKept?.([dup?.removeAction]);
+    const reason = (await checkDuplicateActiveCopySafety(h, dup)) ?? (await checkKept?.([dup?.removeAction], opts.signal));
     return reason ? { ok: false, error: `Aborted duplicate removal: ${reason}` } : remove();
   };
   // An injected remover brings its own guard (tests, embedding callers).
@@ -7680,7 +7701,10 @@ async function planNpmAllowScriptsFix(item) {
  * @boundary Runs the planned npm configuration command to allow install scripts.
  */
 async function applyNpmAllowScriptsFix(plan, opts = {}) {
-  const { approveAndRebuildNpmScripts } = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const updaterMod = await loadLazyMod('updater', UPDATER_MOD_URL);
+  const { createGuardedMutators } = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+  // Snapshots the prefix's package.json policy before the approval rewrites it.
+  const { approveAndRebuildNpmScripts } = createGuardedMutators(updaterMod, null);
   const specs = Array.isArray(plan.specs) && plan.specs.length > 0
     ? plan.specs
     : plan.spec
@@ -7803,6 +7827,23 @@ const HOST_REACHING_FIX_KINDS = new Set([
   'path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate',
   'hm-shadowed', 'npm-allow-scripts',
 ]);
+
+/**
+ * Shared pre-change snapshots for a fix-all run: every repair shares one snapshot, every
+ * duplicate removal another, and every PATH edit a third, so a bulk run spends one retention
+ * slot per kind.
+ * Pass the result as `opts.batches` to each `applyDoctorFix` call.
+ * @param {any[]} plans
+ */
+export function createDoctorFixBatches(plans = []) {
+  const ids = (kind) => [...new Set(plans.filter((p) => p?.kind === kind).map((p) => p.item?.harness?.id).filter(Boolean))];
+  return {
+    repair: { harnessIds: ids('repair'), result: null },
+    duplicate: { harnessIds: ids('duplicate'), result: null },
+    // PATH fixes all append to one shell profile; the batch snapshots it once.
+    path: { result: null },
+  };
+}
 
 /**
  * Execute a previously planned Doctor fix.
