@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 import os from 'node:os';
-import { normalizeFsPath } from '../platform.js';
+import { getCodexHome, normalizeFsPath } from '../platform.js';
 import { stripJsoncComments } from '../ecosystem.js';
 import { resolveEnvOverrideDir, openAndReadNoFollowSingleFd, formatLimitBytes } from './helpers.js';
 import { MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
@@ -86,7 +86,7 @@ function validateJsonOrJsonc(text, isJsonc) {
   }
 }
 
-export function buildGlobalConfigTargets(home, localAppData, effectivePlatform = process.platform, xdgConfigHome = null) {
+export function buildGlobalConfigTargets(home, localAppData, effectivePlatform = process.platform, xdgConfigHome = null, codexHome = null) {
   if (!home) return [];
   const ocConfigDir = xdgConfigHome || path.join(home, '.config');
   const targets = [
@@ -96,7 +96,7 @@ export function buildGlobalConfigTargets(home, localAppData, effectivePlatform =
     { filePath: path.join(ocConfigDir, 'opencode', 'opencode.jsonc'), harness: 'opencode', format: 'jsonc', scope: 'global' },
     { filePath: path.join(home, '.cursor', 'mcp.json'), harness: 'cursor', format: 'json', scope: 'global' },
     { filePath: path.join(home, '.gemini', 'settings.json'), harness: 'gemini', format: 'json', scope: 'global' },
-    { filePath: path.join(home, '.codex', 'config.toml'), harness: 'codex', format: 'toml', scope: 'global' },
+    { filePath: path.join(codexHome || path.join(home, '.codex'), 'config.toml'), harness: 'codex', format: 'toml', scope: 'global' },
     { filePath: path.join(home, '.hermes', 'config.yaml'), harness: 'hermes', format: 'yaml', scope: 'global' },
   ];
   if (effectivePlatform === 'win32' && localAppData) {
@@ -147,6 +147,9 @@ export function validateConfigSyntax(opts = {}) {
     opts,
     home ? path.join(home, '.config') : null
   );
+  const codexHome = home
+    ? getCodexHome(home, { CODEX_HOME: resolveEnvOverrideDir(opts.codexHome, 'CODEX_HOME', opts, '') })
+    : null;
   const cwd =
     opts.cwd !== undefined
       ? typeof opts.cwd === 'string' && opts.cwd.trim()
@@ -161,7 +164,7 @@ export function validateConfigSyntax(opts = {}) {
       : MAX_CONFIG_VALIDATION_BYTES;
 
   const defaultTargets = [
-    ...buildGlobalConfigTargets(home, localAppData, effectivePlatform, xdgConfigHome),
+    ...buildGlobalConfigTargets(home, localAppData, effectivePlatform, xdgConfigHome, codexHome),
     ...buildProjectConfigTargets(cwd),
   ];
 

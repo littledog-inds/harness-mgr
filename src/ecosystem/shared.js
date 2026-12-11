@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { IS_WIN, IS_WSL, normalizeFsPath } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
   getWinPathExts,
@@ -540,7 +541,7 @@ export function parsePathEnvDirs(pathEnv) {
   const seen = new Set();
   for (const part of String(raw).split(sep)) {
     const cleaned = part.trim().replace(/^"|"$/g, '');
-    if (!cleaned) continue;
+    if (!cleaned || isWslInteropDir(cleaned, { isWsl: IS_WSL })) continue;
     const norm = normalizeFsPath(cleaned);
     if (!seen.has(norm)) {
       seen.add(norm);

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { IS_WIN, getCodexHome, normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, statSafe } from '../fs-safe.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
@@ -1525,9 +1525,7 @@ export function auditRulesBudget({
     if (cleanHome) {
       const hasCustomCodexHome =
         homeDir === undefined && typeof process.env.CODEX_HOME === 'string' && process.env.CODEX_HOME.trim().length > 0;
-      const codexHomeDir = hasCustomCodexHome
-        ? path.resolve(process.env.CODEX_HOME.trim())
-        : path.join(cleanHome, '.codex');
+      const codexHomeDir = getCodexHome(cleanHome, hasCustomCodexHome ? process.env : {});
       const codexGlobalRoots = [...allowedRoots];
       if (hasCustomCodexHome) {
         appendSafeRoot(codexGlobalRoots, codexHomeDir);

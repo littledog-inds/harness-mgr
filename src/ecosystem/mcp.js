@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { IS_WIN } from '../platform.js';
+import { IS_WIN, getCodexHome } from '../platform.js';
 import {
   APPDATA,
   HOME,
@@ -730,7 +730,9 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
   const opts = params.opts || {};
-  const home = params.home || params.homeDir || opts.homeDir || HOME;
+  const explicitHome = params.home || params.homeDir || opts.homeDir;
+  const home = explicitHome || HOME;
+  const codexHome = getCodexHome(home, explicitHome ? opts.env || {} : opts.env || process.env);
   const appData =
     params.appData ||
     params.appDataDir ||
@@ -761,8 +763,8 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       id: 'codex',
       name: 'OpenAI Codex',
       entries: [
-        { path: path.join(home, '.codex', 'config.toml'), label: 'Config (config.toml)', isAuth: false },
-        { path: path.join(home, '.codex', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
+        { path: path.join(codexHome, 'config.toml'), label: 'Config (config.toml)', isAuth: false },
+        { path: path.join(codexHome, 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
       ],
     },
     {
@@ -913,7 +915,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
   }
 
   // Codex TOML MCP servers
-  const codexToml = path.join(home, '.codex', 'config.toml');
+  const codexToml = path.join(codexHome, 'config.toml');
   try {
     if (fs.existsSync(codexToml)) {
       const parsed = parseTomlMcpServers(fs.readFileSync(codexToml, 'utf8'));
