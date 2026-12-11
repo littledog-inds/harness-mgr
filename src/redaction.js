@@ -3,7 +3,8 @@
 // URL userinfo/query/capability tokens, API keys, bearer/basic/cookie headers, CLI flags, and standalone JWTs.
 
 import os from 'node:os';
-import { stripAnsi } from './text.js';
+import { stripAnsi, visibleLength } from './text.js';
+import { sliceVisible } from './ansi.js';
 import { IS_WIN } from './platform.js';
 
 const ANSI_EXTRA_CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -564,6 +565,174 @@ export function redactCliArgCredentials(text, opts = {}) {
     .replace(CLI_FLAG_SECRET_RE, keepOrRedact);
 }
 
+/** Home directory spellings (both slash styles), longest first. */
+function homeCandidates(homeDir) {
+  const homes = new Set();
+  for (const candidate of [homeDir, os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
+    if (typeof candidate === 'string' && candidate.trim().length > 1) {
+      const clean = candidate.trim().replace(/[\\/]+$/, '');
+      if (clean.length > 1) {
+        homes.add(clean);
+        homes.add(clean.replace(/\\/g, '/'));
+        homes.add(clean.replace(/\//g, '\\'));
+      }
+    }
+  }
+  return [...homes].sort((a, b) => b.length - a.length);
+}
+
+const homeFlags = (home) => (IS_WIN || WIN_DRIVE_PREFIX_RE.test(home) ? 'gi' : 'g');
+
+/** Replace every intact home directory path with `~`. */
+function redactHomePaths(text, homeDir) {
+  let out = text;
+  for (const h of homeCandidates(homeDir)) {
+    // A box-drawing character or an ellipsis ends a path too: panels print them right after it.
+    const re = new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:\\u2026\\u2500-\\u257f]|\\.\\.\\.|$)', homeFlags(h));
+    out = out.replace(re, '~');
+  }
+  return out;
+}
+
+/**
+ * A TUI backdrop row with home paths shortened to `~` and its borders on their original columns.
+ * Rows without a home path are returned untouched, colors included.
+ *
+ * @param {string} row
+ * @returns {string}
+ */
+export function redactBackdropRow(row) {
+  const plain = stripAnsi(row);
+  const redacted = redactClippedHomePaths(redactHomePaths(plain));
+  return redacted === plain ? row : realignRedactedRows(plain, redacted);
+}
+
+// Fewer leftover characters than this cannot be told apart from ordinary text.
+const MIN_CLIPPED_NAME_CHARS = 3;
+
+/**
+ * Redact what is left of a home path in screen text that was already clipped: the tail of the path
+ * right after an overlay's edge (its start is covered), or its head right before an ellipsis or edge
+ * (truncation cut it inside the username). ASCII icon mode draws those as `.`, `+` and `#`.
+ *
+ * @param {string} text ANSI-free screen text
+ * @returns {string}
+ * @feature secret-redaction
+ * @boundary Screen captures only; matches fragments of the current home directory next to a clip edge.
+ */
+export function redactClippedHomePaths(text) {
+  let out = String(text ?? '');
+  for (const h of homeCandidates()) {
+    const nameStart = Math.max(h.lastIndexOf('/'), h.lastIndexOf('\\')) + 1;
+    // A tail holding a separator is unmistakably a path; a bare piece of the username may be an
+    // ordinary word, so it also needs a path separator or an ellipsis after it.
+    const paths = [];
+    const names = [];
+    for (let cut = 1; cut <= h.length - MIN_CLIPPED_NAME_CHARS; cut += 1) {
+      (cut < nameStart ? paths : names).push(escapeRegExp(h.slice(cut)));
+    }
+    const heads = [];
+    for (let end = h.length; end > nameStart; end -= 1) heads.push(escapeRegExp(h.slice(0, end)));
+    const flags = homeFlags(h);
+    // A `.` is an ASCII ellipsis only when no name continues after it (`j.doe` is not a clip).
+    const dot = '\\.(?![A-Za-z0-9_-])';
+    const left = '([│┃║|+#] *|…|\\.\\.\\.)';
+    if (paths.length) {
+      out = out.replace(new RegExp(`${left}(?:${paths.join('|')})(?=[\\\\/\\s…+#│┃║|]|${dot}|$)`, flags), '$1~');
+    }
+    if (names.length) {
+      out = out.replace(new RegExp(`${left}(?:${names.join('|')})(?=[\\\\/…]|${dot})`, flags), '$1~');
+    }
+    if (heads.length) {
+      out = out.replace(new RegExp(`(?:${heads.join('|')})(?=[…+#]|${dot}| *[│┃║|])`, flags), '~');
+    }
+  }
+  return out;
+}
+
+const BOX_VERTICAL_SPLIT_RE = /([│┃║|])/;
+
+// ASCII only, so a marker's string length is its display width. Chained redactors can emit `[REDACTED]]`.
+const REDACTION_MARKER_RE = /\[REDACTED[A-Z_ ]*\]+/g;
+
+/** Shorten redaction markers (last first) by up to `overflow` columns; each keeps at least one column. */
+function shrinkRedactionMarkers(text, overflow) {
+  const markers = [...text.matchAll(REDACTION_MARKER_RE)];
+  let out = text;
+  let left = overflow;
+  for (let i = markers.length - 1; i >= 0 && left > 0; i -= 1) {
+    const marker = markers[i][0];
+    const newLen = Math.max(1, marker.length - left);
+    const short = newLen >= 3 ? `[${marker.slice(1, newLen - 1)}]` : '*'.repeat(newLen);
+    out = out.slice(0, markers[i].index) + short + out.slice(markers[i].index + marker.length);
+    left -= marker.length - newLen;
+  }
+  return out;
+}
+
+/**
+ * Fit ANSI-free `text` to exactly `width` columns: pad with spaces, or drop trailing padding, then
+ * shorten the redaction markers, and only then cut text.
+ */
+function fitPlainCell(text, width) {
+  let out = text;
+  let w = visibleLength(out);
+  if (w < width) return out + ' '.repeat(width - w);
+  while (w > width && out.endsWith(' ')) {
+    out = out.slice(0, -1);
+    w -= 1;
+  }
+  if (w > width) {
+    out = shrinkRedactionMarkers(out, w - width);
+    w = visibleLength(out);
+  }
+  return w > width ? sliceVisible(out, 0, width, { plain: true }) : out;
+}
+
+/**
+ * Redaction runs after the TUI padded every row to `cols`, so shortening a home path (or widening a
+ * secret to `[REDACTED]`) shifts every box border to its right (#364). Restore each changed cell to
+ * its pre-redaction display width so borders stay on their original columns. Only spaces are added and
+ * only already-redacted text is shortened or truncated, so nothing redacted can reappear.
+ *
+ * @param {string} originalPlain ANSI-free frame before redaction
+ * @param {string} scrubbedPlain the same frame after redaction
+ * @returns {string}
+ */
+export function realignRedactedRows(originalPlain, scrubbedPlain) {
+  const scrubbed = String(scrubbedPlain ?? '');
+  const origLines = String(originalPlain ?? '').split('\n');
+  const outLines = scrubbed.split('\n');
+  // A multiline redaction (e.g. a PEM block) changed the row count: rows no longer correspond.
+  if (origLines.length !== outLines.length) return scrubbed;
+
+  for (let i = 0; i < outLines.length; i += 1) {
+    const orig = origLines[i];
+    if (outLines[i] === orig) continue;
+    const origCells = orig.split(BOX_VERTICAL_SPLIT_RE);
+    const cells = outLines[i].split(BOX_VERTICAL_SPLIT_RE);
+    if (cells.length === origCells.length) {
+      // Even indexes are cell contents; odd indexes are the border characters themselves.
+      for (let c = 0; c < cells.length; c += 2) {
+        cells[c] = fitPlainCell(cells[c], visibleLength(origCells[c]));
+      }
+      outLines[i] = cells.join('');
+      continue;
+    }
+    // Redaction consumed or introduced a border character: keep the final border on its column.
+    const targetW = visibleLength(orig);
+    const lastIsBorder = cells.length >= 3 && cells[cells.length - 1].trim() === '';
+    if (lastIsBorder) {
+      const tail = cells.slice(-2).join('');
+      const head = cells.slice(0, -2).join('');
+      outLines[i] = fitPlainCell(head, Math.max(0, targetW - visibleLength(tail))) + tail;
+    } else {
+      outLines[i] = fitPlainCell(outLines[i], targetW);
+    }
+  }
+  return outLines.join('\n');
+}
+
 /**
  * Single-pass redaction pipeline: strips ANSI escape sequences & control characters,
  * replaces home directory prefixes with `~`, and redacts PEM private keys, JSON/YAML
@@ -606,24 +775,7 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
     .replace(/\r\n?/g, '\n')
     .replace(C0_CONTROL_RE, '');
 
-  const homes = new Set();
-  for (const candidate of [homeDir, os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
-    if (typeof candidate === 'string' && candidate.trim().length > 1) {
-      const clean = candidate.trim().replace(/[\\/]+$/, '');
-      if (clean.length > 1) {
-        homes.add(clean);
-        homes.add(clean.replace(/\\/g, '/'));
-        homes.add(clean.replace(/\//g, '\\'));
-      }
-    }
-  }
-
-  const sortedHomes = [...homes].sort((a, b) => b.length - a.length);
-  for (const h of sortedHomes) {
-    const flags = IS_WIN || WIN_DRIVE_PREFIX_RE.test(h) ? 'gi' : 'g';
-    const re = new RegExp(escapeRegExp(h) + '(?=[\\\\/\\s"\'`)|,;:]|$)', flags);
-    out = out.replace(re, '~');
-  }
+  out = redactHomePaths(out, homeDir);
 
   out = redactPemBlocks(out);
   // Redact JSON sensitive fields (strings, scalars, arrays, objects, and incomplete values) BEFORE YAML pass

@@ -7,9 +7,14 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
-import { sliceVisible } from '../ansi.js';
-import { stripAnsi, visibleLength } from '../text.js';
-import { redactSensitiveOutput } from '../redaction.js';
+import { stripAnsi } from '../text.js';
+import {
+  redactSensitiveOutput,
+  redactClippedHomePaths,
+  realignRedactedRows,
+} from '../redaction.js';
+
+export { realignRedactedRows };
 import { redactSecretsText } from '../diff.js';
 import { buildTransparentEnvironmentMetadata } from '../diagnostics.js';
 import {
@@ -102,100 +107,17 @@ function scrubAnsiScreenFrame(rawFrame) {
   // Redact the COMPLETE plain frame first so multiline secrets (e.g. PEM private keys)
   // are caught across line boundaries; if redaction changes anything, fail closed to the safe frame.
   const fullPlain = stripAnsi(safeControl);
-  const scrubbedFull = scrubPayloadText(fullPlain);
+  const scrubbedFull = redactClippedHomePaths(scrubPayloadText(fullPlain));
   if (scrubbedFull !== fullPlain) {
     return realignRedactedRows(fullPlain, scrubbedFull);
   }
   return safeControl;
 }
 
-const BOX_VERTICAL_SPLIT_RE = /([│┃║|])/;
-
-// ASCII only, so a marker's string length is its display width. Chained redactors can emit `[REDACTED]]`.
-const REDACTION_MARKER_RE = /\[REDACTED[A-Z_ ]*\]+/g;
-
-/** Shorten redaction markers (last first) by up to `overflow` columns; each keeps at least one column. */
-function shrinkRedactionMarkers(text, overflow) {
-  const markers = [...text.matchAll(REDACTION_MARKER_RE)];
-  let out = text;
-  let left = overflow;
-  for (let i = markers.length - 1; i >= 0 && left > 0; i -= 1) {
-    const marker = markers[i][0];
-    const newLen = Math.max(1, marker.length - left);
-    const short = newLen >= 3 ? `[${marker.slice(1, newLen - 1)}]` : '*'.repeat(newLen);
-    out = out.slice(0, markers[i].index) + short + out.slice(markers[i].index + marker.length);
-    left -= marker.length - newLen;
-  }
-  return out;
-}
-
-/**
- * Fit ANSI-free `text` to exactly `width` columns: pad with spaces, or drop trailing padding, then
- * shorten the redaction markers, and only then cut text.
- */
-function fitPlainCell(text, width) {
-  let out = text;
-  let w = visibleLength(out);
-  if (w < width) return out + ' '.repeat(width - w);
-  while (w > width && out.endsWith(' ')) {
-    out = out.slice(0, -1);
-    w -= 1;
-  }
-  if (w > width) {
-    out = shrinkRedactionMarkers(out, w - width);
-    w = visibleLength(out);
-  }
-  return w > width ? sliceVisible(out, 0, width, { plain: true }) : out;
-}
-
-/**
- * Redaction runs after the TUI padded every row to `cols`, so shortening a home path (or widening a
- * secret to `[REDACTED]`) shifts every box border to its right (#364). Restore each changed cell to
- * its pre-redaction display width so borders stay on their original columns. Only spaces are added and
- * only already-redacted text is shortened or truncated, so nothing redacted can reappear.
- *
- * @param {string} originalPlain ANSI-free frame before redaction
- * @param {string} scrubbedPlain the same frame after redaction
- * @returns {string}
- */
-export function realignRedactedRows(originalPlain, scrubbedPlain) {
-  const scrubbed = String(scrubbedPlain ?? '');
-  const origLines = String(originalPlain ?? '').split('\n');
-  const outLines = scrubbed.split('\n');
-  // A multiline redaction (e.g. a PEM block) changed the row count: rows no longer correspond.
-  if (origLines.length !== outLines.length) return scrubbed;
-
-  for (let i = 0; i < outLines.length; i += 1) {
-    const orig = origLines[i];
-    if (outLines[i] === orig) continue;
-    const origCells = orig.split(BOX_VERTICAL_SPLIT_RE);
-    const cells = outLines[i].split(BOX_VERTICAL_SPLIT_RE);
-    if (cells.length === origCells.length) {
-      // Even indexes are cell contents; odd indexes are the border characters themselves.
-      for (let c = 0; c < cells.length; c += 2) {
-        cells[c] = fitPlainCell(cells[c], visibleLength(origCells[c]));
-      }
-      outLines[i] = cells.join('');
-      continue;
-    }
-    // Redaction consumed or introduced a border character: keep the final border on its column.
-    const targetW = visibleLength(orig);
-    const lastIsBorder = cells.length >= 3 && cells[cells.length - 1].trim() === '';
-    if (lastIsBorder) {
-      const tail = cells.slice(-2).join('');
-      const head = cells.slice(0, -2).join('');
-      outLines[i] = fitPlainCell(head, Math.max(0, targetW - visibleLength(tail))) + tail;
-    } else {
-      outLines[i] = fitPlainCell(outLines[i], targetW);
-    }
-  }
-  return outLines.join('\n');
-}
-
 /** Redacted, ANSI-free frame text with box borders kept on their original columns (#364). */
 export function scrubPlainScreenFrame(rawFrame) {
   const original = stripAnsi(stripUnsafeControlSequences(rawFrame)).replace(/\x1b/g, '');
-  return realignRedactedRows(original, stripAnsi(scrubPayloadText(original)));
+  return realignRedactedRows(original, redactClippedHomePaths(stripAnsi(scrubPayloadText(original))));
 }
 
 const RECORDED_METHODS = new Set(['key', 'keys', 'type', 'paste', 'mouse', 'action', 'resize']);

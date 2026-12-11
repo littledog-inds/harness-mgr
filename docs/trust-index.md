@@ -7,7 +7,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 198 across 60 source files and 8 active domains
+- **Annotated entrypoints:** 199 across 60 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -15,7 +15,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 15 | 8 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 58 | 28 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
-| [`secret-redaction`](#secret-redaction) | 16 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`secret-redaction`](#secret-redaction) | 17 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 7 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 70 | 27 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 10 | 4 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
@@ -45,7 +45,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `validateInstallAction` | [src/registry.js#L424](../src/registry.js#L424) | Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels. |
 | `validateRegistryPayload` | [src/registry.js#L615](../src/registry.js#L615) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
 | `refreshRemoteRegistry` | [src/registry.js#L1399](../src/registry.js#L1399) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
-| `startRemoteControlServer` | [src/remote/server.js#L387](../src/remote/server.js#L387) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
+| `startRemoteControlServer` | [src/remote/server.js#L309](../src/remote/server.js#L309) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
 | `checkSelfUpdate` | [src/self-update.js#L443](../src/self-update.js#L443) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
 | `resolveGithubLatestReleaseRedirect` | [src/versions.js#L990](../src/versions.js#L990) | Sends unauthenticated manual-redirect HEAD/GET probes to GitHub releases/latest and parses validated semver tags from the Location header. |
@@ -119,7 +119,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `shutdownWsl` | [src/wsl.js#L1055](../src/wsl.js#L1055) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction (16)
+## `secret-redaction` — Secret Redaction (17)
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -131,14 +131,15 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L596](../src/doctor-fixers.js#L596) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
 | `sanitizeInventoryForCache` | [src/inventory-cache.js#L213](../src/inventory-cache.js#L213) | Projects inventory rows onto a fixed allowlist of primitive display fields, dropping command specs, env vars, nested config objects, and secret-looking strings before anything is persisted. |
 | `redactProxyUrl` | [src/net.js#L957](../src/net.js#L957) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
-| `redactPemBlocks` | [src/redaction.js#L117](../src/redaction.js#L117) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
-| `redactJsonSecretValues` | [src/redaction.js#L172](../src/redaction.js#L172) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
-| `redactYamlSecretBlocks` | [src/redaction.js#L314](../src/redaction.js#L314) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
-| `redactUrlMatch` | [src/redaction.js#L380](../src/redaction.js#L380) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
-| `redactStandaloneJwts` | [src/redaction.js#L469](../src/redaction.js#L469) | Redacts standalone three-part base64url JWT tokens in linear time. |
-| `redactCliArgCredentials` | [src/redaction.js#L523](../src/redaction.js#L523) | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
-| `redactSensitiveOutput` | [src/redaction.js#L579](../src/redaction.js#L579) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
-| `redactSecretsText` | [src/redaction.js#L663](../src/redaction.js#L663) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `redactPemBlocks` | [src/redaction.js#L118](../src/redaction.js#L118) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
+| `redactJsonSecretValues` | [src/redaction.js#L173](../src/redaction.js#L173) | Redacts JSON secret field values (strings, scalars, arrays, objects) in linear time without regex backtracking. |
+| `redactYamlSecretBlocks` | [src/redaction.js#L315](../src/redaction.js#L315) | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
+| `redactUrlMatch` | [src/redaction.js#L381](../src/redaction.js#L381) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
+| `redactStandaloneJwts` | [src/redaction.js#L470](../src/redaction.js#L470) | Redacts standalone three-part base64url JWT tokens in linear time. |
+| `redactCliArgCredentials` | [src/redaction.js#L524](../src/redaction.js#L524) | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
+| `redactClippedHomePaths` | [src/redaction.js#L623](../src/redaction.js#L623) | Screen captures only; matches fragments of the current home directory next to a clip edge. |
+| `redactSensitiveOutput` | [src/redaction.js#L748](../src/redaction.js#L748) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
+| `redactSecretsText` | [src/redaction.js#L815](../src/redaction.js#L815) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `redactRecordedPayload` | [src/remote/recorder.js#L75](../src/remote/recorder.js#L75) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
 
@@ -285,7 +286,7 @@ Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headle
 | `readTrustedSessionDescriptor` | [src/remote/protocol.js#L291](../src/remote/protocol.js#L291) | Accepts an explicit session descriptor only as the current user's private regular file (POSIX O_NOFOLLOW + fstat) or from the remote session directory with a trusted owner chain (Windows). |
 | `redactRecordedPayload` | [src/remote/recorder.js#L75](../src/remote/recorder.js#L75) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
 | `createSandbox` | [src/remote/sandbox.js#L79](../src/remote/sandbox.js#L79) | Creates a private temporary root for a sandbox session and removes only a root carrying its own owner marker. |
-| `startRemoteControlServer` | [src/remote/server.js#L387](../src/remote/server.js#L387) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
+| `startRemoteControlServer` | [src/remote/server.js#L309](../src/remote/server.js#L309) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
 | `startIsolatedSession` | [src/remote/soak-session.js#L89](../src/remote/soak-session.js#L89) | Spawns a headless hm session with a temporary home/config/cache; the soak run and the UX gallery sweep send it navigation, modal, and resize requests only. |
 | `runTrustedPowerShell` | [src/remote/win-security.js#L73](../src/remote/win-security.js#L73) | Spawns `<kernel SystemRoot>\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` (shell: false, -NoProfile, timeout) to read Windows owner SIDs and named-pipe server identity. |
 | `assertWindowsPipeServerIdentity` | [src/remote/win-security.js#L232](../src/remote/win-security.js#L232) | Verifies a Windows named-pipe server's process ID and owning user SID against the session before the client sends its bearer token. |
