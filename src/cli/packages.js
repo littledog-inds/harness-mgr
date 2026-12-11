@@ -754,7 +754,9 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 
   let approveAndRebuild = opts.approveAndRebuildFn;
   if (typeof approveAndRebuild !== 'function') {
-    ({ approveAndRebuildNpmScripts: approveAndRebuild } = await import('../updater.js'));
+    // Guarded: snapshots the prefix's package.json policy before the approval rewrites it.
+    const [updater, { createGuardedMutators }] = await Promise.all([import('../updater.js'), import('../auto-backup.js')]);
+    ({ approveAndRebuildNpmScripts: approveAndRebuild } = createGuardedMutators(updater, null));
   }
   const onLine = (line, isErr, meta) => {
     const text = streamLineVerbatim(line, meta);
@@ -837,7 +839,7 @@ async function runUpdateCommand(ctx, deps = null) {
 
   // Under -q the blocked-install-scripts warning must stay visible without polluting stdout.
   const blockedLogOpts = quiet ? { log: (msg) => console.error(msg) } : {};
-  const runUpdateWithQuietErrors = async (harness) => {
+  const runUpdateWithQuietErrors = async (harness, { snapshotTaken = false } = {}) => {
     let sawErr = false;
     const onLine = (line, isErr, meta) => {
       if (isJson) return;
@@ -851,7 +853,7 @@ async function runUpdateCommand(ctx, deps = null) {
     };
     // Injected `deps` (tests) opt in with `deps.preMutation`; real runs always snapshot first.
     // No update command means nothing changes: don't spend a retention slot on it.
-    if (harness.updateAction?.cmd && (!deps || deps.preMutation)) {
+    if (!snapshotTaken && harness.updateAction?.cmd && (!deps || deps.preMutation)) {
       await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', [harness.id]);
     }
     const res = await updateHostHarness(harness, onLine, { signal });
@@ -886,6 +888,10 @@ async function runUpdateCommand(ctx, deps = null) {
     }
     let failed = 0;
     const jsonResults = [];
+    // One snapshot for the whole batch, so `--all` spends one retention slot, not one per harness.
+    if (targets.length > 0 && (!deps || deps.preMutation)) {
+      await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', targets.map((h) => h.id));
+    }
     for (const h of targets) {
       throwIfAborted(signal);
       if (!isJson && !quiet) {
@@ -894,7 +900,7 @@ async function runUpdateCommand(ctx, deps = null) {
           console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`));
         }
       }
-      const res = await runUpdateWithQuietErrors(h);
+      const res = await runUpdateWithQuietErrors(h, { snapshotTaken: true });
       let itemOk = Boolean(res.ok);
       const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, { targetName: h.name, ...blockedLogOpts });
       if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
@@ -1734,7 +1740,11 @@ async function runSelfUpdateCommand(ctx) {
   const ENTRY_OVERHEAD_BYTES = 32;
   const canPromptCleanup = !isJson && !flags.has('--no-input') && canPromptInteractively(ctx);
   const assumeYes = flags.has('--yes') || flags.has('-y');
-  await guardPreMutation(ctx, 'self-update', hmConfigTargets());
+  // Snapshot only once the update knows it will change something: "already up to date" takes none.
+  const beforeChange = async () => {
+    await guardPreMutation(ctx, 'self-update', hmConfigTargets());
+    return true;
+  };
   const res = await runSelfUpdate(
     (line, isErr, meta) => {
       if (isJson) {
@@ -1782,6 +1792,7 @@ async function runSelfUpdateCommand(ctx) {
             : null,
       force: forceFlag,
       signal,
+      beforeChange,
       confirmCleanup:
         canPromptCleanup || assumeYes
           ? async ({ path: collidingPath }) => {

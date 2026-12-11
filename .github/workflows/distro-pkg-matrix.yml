@@ -34,19 +34,19 @@ jobs:
           - image: debian:bookworm-slim
             expect: apt
             node: host
-            install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq
+            install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq libatomic1
           - image: fedora:44
             expect: dnf
             node: host
-            install: dnf install -y ripgrep jq
+            install: dnf install -y ripgrep jq libatomic
           - image: rockylinux:9
             expect: dnf
             node: host
-            install: dnf install -y epel-release && dnf install -y ripgrep jq
+            install: dnf install -y epel-release && dnf install -y ripgrep jq libatomic
           - image: opensuse/leap:16.0
             expect: zypper
             node: host
-            install: zypper --non-interactive install ripgrep jq
+            install: zypper --non-interactive install ripgrep jq libatomic1
           - image: archlinux:latest
             expect: pacman
             node: host
@@ -63,10 +63,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Install ripgrep and jq with the distro package manager, then verify
         shell: bash

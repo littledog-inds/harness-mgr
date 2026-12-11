@@ -791,7 +791,8 @@ function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backo
   const err = created.error;
   const acquireError = { ok: false, code: err?.code || 'ELOCKED', error: `Failed to acquire backup store lock: ${err?.message || err}` };
   if (created.opened) return acquireError;
-  const sharingDenied = IS_WIN && err?.code === 'EACCES';
+  // Windows reports a lockfile that is mid-delete or held open as any of these (#556).
+  const sharingDenied = IS_WIN && ['EACCES', 'EPERM', 'EBUSY'].includes(err?.code);
   if (err?.code !== 'EEXIST' && !sharingDenied) return acquireError;
 
   const reclaim = tryReclaimStaleLock(path.dirname(lockPath), lockPath, staleLockMs);
@@ -2086,7 +2087,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
   if (IS_WIN) {
     skillRoots.push(path.join(localAppData, 'hermes', 'skills'));
   }
-  for (const root of skillRoots) {
+  for (const root of opts.skipSkills ? [] : skillRoots) {
     await addDirFilesAsync(root, 'skills', true);
     if (signal?.aborted) return { targets: discovered, skipped };
   }
