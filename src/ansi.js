@@ -1173,11 +1173,34 @@ function styleDimBackdrop(plainSegment) {
   return `\x1b[0m\x1b[2m${fg}${plainSegment}\x1b[0m`;
 }
 
+const DARK_SHADOW_BG = [14, 16, 22];
+const DARK_SHADOW_FG = [58, 62, 74];
+const LIGHT_SHADOW_BG = [204, 208, 218];
+const LIGHT_SHADOW_FG = [140, 143, 161];
+
+function rgbLuma([r, g, b]) {
+  return (r * 299 + g * 587 + b * 114) / 1000;
+}
+
+function resolveShadowColors() {
+  if (currentThemeSpec?.mode !== 'light') {
+    return { bg: DARK_SHADOW_BG, fg: DARK_SHADOW_FG };
+  }
+  const p = currentThemeSpec.palette;
+  const bg = Array.isArray(p?.selBg) && rgbLuma(p.selBg) >= 160 ? p.selBg : LIGHT_SHADOW_BG;
+  const fg = Array.isArray(p?.muted) && rgbLuma(p.muted) < rgbLuma(bg) ? p.muted : LIGHT_SHADOW_FG;
+  return { bg, fg };
+}
+
 function styleShadowSegment(plainSegment) {
   if (!plainSegment) return '';
   if (!isColorEnabled()) return plainSegment;
   if (hasTruecolor()) {
-    return `\x1b[0m\x1b[2m\x1b[48;2;14;16;22m\x1b[38;2;58;62;74m${plainSegment}\x1b[0m`;
+    const {
+      bg: [br, bg, bb],
+      fg: [fr, fg, fb],
+    } = resolveShadowColors();
+    return `\x1b[0m\x1b[2m\x1b[48;2;${br};${bg};${bb}m\x1b[38;2;${fr};${fg};${fb}m${plainSegment}\x1b[0m`;
   }
   return `\x1b[0m\x1b[2m\x1b[90m${plainSegment}\x1b[0m`;
 }
