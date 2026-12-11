@@ -105,6 +105,7 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `HM_NO_PATH_CHECK=1` | Skip the `PATH` shadow check: the TUI prompt, the `stderr` warning, and the post-`hm update` prompt. The TUI prompt and warning are also skipped in CI and non-TTY runs, and can be silenced per install set from the prompt (stored in `<configDir>/path-check.json`) |
 | `HM_NO_DEPRECATION=1` | Suppress the Node.js < 24 deprecation notice on `stderr` (also suppressed by `--json`, `--plain`, `-q`/`--quiet`, `--format json\|github`, `mcp-server`, and `completion`) |
 | `HM_DISABLE_HOST_DISCOVERY=1` | Skip all host harness discovery (PATH, known install dirs, global npm roots) and the installed-utility scan; for sandboxed test runs. With `HM_SANDBOX_ROOT` also set, the utility scan still searches the directories inside that root and runs nothing |
+| `HM_SANDBOX_PROBES=1` | With `HM_SANDBOX_ROOT` set, run the real command, global npm package, and language-server probes, and the POSIX PATH fixes in `hm doctor`, but only on paths whose real location (after links) is inside that root. Without it, a sandbox session takes installed state from its fixtures and refuses fixes that reach the host. The Windows PATH fix edits the registry, so it stays refused |
 
 Color precedence (evaluated independently for `stdout` and `stderr`):
 
