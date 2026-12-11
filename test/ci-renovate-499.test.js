@@ -27,6 +27,7 @@ test('#499: Dependabot alone opens security PRs, and Dependency Review stays', (
 
 test('#499: action version updates wait 7 days, as the Dependabot cooldown did', () => {
   const rule = config().packageRules.find((r) => r.minimumReleaseAge);
+  assert.ok(rule, 'release age rule is missing');
   assert.equal(rule.minimumReleaseAge, '7 days');
   assert.deepEqual(rule.matchManagers, ['github-actions']);
   assert.deepEqual(rule.matchUpdateTypes, ['major', 'minor', 'patch']);
@@ -55,6 +56,7 @@ test('#499: every auto-merged action runs in a required check workflow', () => {
 
 test('#499: digest-only updates are grouped apart for review', () => {
   const rule = config().packageRules.find((r) => r.groupName === 'github-actions digests (review)');
+  assert.ok(rule, 'digest rule is missing');
   assert.deepEqual(rule.matchUpdateTypes, ['digest']);
   assert.equal(rule.matchPackageNames, undefined);
   assert.notEqual(rule.automerge, true);
@@ -63,12 +65,14 @@ test('#499: digest-only updates are grouped apart for review', () => {
 test('#499: zizmor is exempt from the release age because ghcr.io gives no timestamps', () => {
   const rules = config().packageRules;
   const index = rules.findIndex((r) => r.matchDepNames?.includes('ghcr.io/zizmorcore/zizmor'));
+  assert.ok(index >= 0, 'zizmor rule is missing');
   assert.equal(rules[index].minimumReleaseAge, null);
   assert.ok(index > rules.findIndex((r) => r.minimumReleaseAge === '7 days'), 'the override must come later');
 });
 
 test('#499: Node major bumps need dashboard approval', () => {
   const rule = config().packageRules.find((r) => r.matchDepNames?.includes('node'));
+  assert.ok(rule, 'Node rule is missing');
   assert.deepEqual(rule.matchUpdateTypes, ['major']);
   assert.equal(rule.dependencyDashboardApproval, true);
 });

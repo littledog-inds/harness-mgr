@@ -134,4 +134,11 @@ test('#503: distro matrix covers each package manager on a non-EOL image', () =>
   ];
   assert.equal(pairs.length, expected.length);
   expected.forEach((pattern, i) => assert.match(pairs[i], pattern));
+
+  // A bump may only move forward: never below the oldest versions known to be supported.
+  const floors = { fedora: '44', rockylinux: '9', 'opensuse/leap': '16.0', alpine: '3.23' };
+  for (const [name, floor] of Object.entries(floors)) {
+    const version = pairs.find((p) => p.startsWith(`${name}:`)).slice(name.length + 1).split(' ')[0];
+    assert.ok(version.localeCompare(floor, 'en', { numeric: true }) >= 0, `${name}:${version} is older than ${floor}`);
+  }
 });
