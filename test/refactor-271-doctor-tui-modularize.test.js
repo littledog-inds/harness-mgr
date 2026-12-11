@@ -112,6 +112,7 @@ const EXPECTED_ACTION_KEYS = [
   'runBatchNativeDoctors',
   'copyRedactedDoctorReport',
   'confirmInstallDiscoverItem',
+  'confirmUninstallItem',
   'confirmInstallDiscoverInWsl',
   'toggleDesktopDetection',
   'scanTargetWslDistro',

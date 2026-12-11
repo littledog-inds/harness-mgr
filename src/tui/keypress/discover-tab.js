@@ -101,6 +101,11 @@ export async function handleDiscoverTabKeypress(ctx, str, _key) {
     return true;
   }
   const item = getActiveItem('discover');
+  // #614: uninstall the highlighted MCP server, skill pack, utility or LSP (confirmation + backup).
+  if (str === 'X' && item && typeof actions.confirmUninstallItem === 'function') {
+    await actions.confirmUninstallItem(item);
+    return true;
+  }
   if (str === 'o' && item?.homepage) {
     if (openExternalTarget(item.homepage) !== false) {
       setNotice('info', `Opened ${item.homepage}`);

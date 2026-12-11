@@ -31,6 +31,7 @@ import {
   loadStatus,
   loadDoctor,
   loadPackages,
+  loadUninstall,
   loadLaunch,
   loadWorkspace,
   loadEcosystem,
@@ -107,7 +108,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'discover', 'registry',
-  'self-update', 'install', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
+  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles',
 ]);
 
 /**
@@ -395,6 +396,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
       break;
     }
     case 'install': await (await loadPackages()).cmdInstall(ctx); break;
+    case 'uninstall': await (await loadUninstall()).cmdUninstall(ctx); break;
     case 'desktop': await (await loadStatus()).cmdDesktop(ctx); break;
     case 'ps': await (await loadStatus()).cmdPs(ctx); break;
     case 'launch': await (await loadLaunch()).cmdLaunch(ctx); break;

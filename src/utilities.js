@@ -2248,6 +2248,67 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
   return null;
 }
 
+/**
+ * The command that uninstalls a catalog utility, LSP or MCP package through the package manager that
+ * owns its active binary (#614), or null when hm cannot do it safely (OS packages, `go install`,
+ * bundled copies, unknown owners). Package names come only from validated catalog install actions.
+ *
+ * @param {any} u Catalog/Discover item.
+ * @param {string | null} source `classifyUtilitySource` result for the active binary.
+ * @param {{ platform?: string, activePath?: string, realpathSync?: Function, readFileSync?: Function }} [opts]
+ * @returns {{ cmd: string, args: string[], label: string } | null}
+ */
+export function buildUtilityUninstallAction(u, source, opts = {}) {
+  const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
+  if (typeof source !== 'string' || source.startsWith('bundled (')) return null;
+  const pick = (cmd) => {
+    for (const cand of [u?.install, u?.installWin, u?.installMac, u?.installUnix, u?.installLinux, u?.defaultInstall]) {
+      const v = validateInstallAction(cand);
+      if (v && v.cmd === cmd) return v;
+    }
+    return null;
+  };
+  const make = (cmd, args) => ({ cmd, args, label: `${path.basename(cmd)} ${args.join(' ')}` });
+  if (source === 'npm') {
+    // `pkg@latest` -> `pkg`; a scoped name keeps its leading `@`.
+    const strip = (spec) => spec.replace(/(?!^)@[^/]*$/, '');
+    const pkgs =
+      typeof u?.npmPkg === 'string' && SAFE_NPM_PKG_RE.test(u.npmPkg.trim())
+        ? [u.npmPkg.trim()]
+        : (pick('npm')?.args.slice(2) || []).map(strip).filter((p) => SAFE_NPM_PKG_RE.test(p));
+    return pkgs.length ? make('npm', ['uninstall', '-g', ...pkgs]) : null;
+  }
+  if (source === 'uv') {
+    const pkg = pick('uv')?.args[2]?.split(/[[<>=!~;@ ]/)[0];
+    return pkg ? make('uv', ['tool', 'uninstall', pkg]) : null;
+  }
+  if (source === 'cargo') {
+    const comp = pick('rustup');
+    if (comp) return make('rustup', ['component', 'remove', comp.args[2]]);
+    const crate = pick('cargo')?.args[1];
+    return crate ? make('cargo', ['uninstall', crate]) : null;
+  }
+  if (source === 'winget') {
+    const id = isWin ? pick('winget')?.args[2] : null;
+    return id ? make('winget', ['uninstall', '--id', id, '-e']) : null;
+  }
+  if (source === 'brew' && !isWin && opts.activePath) {
+    const keg = resolveBrewKeg(opts.activePath, opts);
+    if (!keg || !TRUSTED_BREW_PREFIXES.has(keg.prefix)) return null;
+    // Only the formula the catalog installs (or one named after the command): a binary from a bigger
+    // keg such as `llvm` must never take the whole toolchain with it.
+    const brewInstall = pick('brew');
+    const owned = new Set([brewInstall?.args.length === 2 ? brewInstall.args[1] : null, u?.brewFormula, u?.checkCmd].filter(Boolean));
+    if (!owned.has(keg.formula)) return null;
+    return make(path.posix.join(keg.prefix, 'bin', 'brew'), ['uninstall', keg.formula]);
+  }
+  if (source === 'scoop' && isWin && opts.activePath && !isGlobalScoopPath(opts.activePath)) {
+    const app = resolveScoopApp(opts.activePath, opts);
+    return app ? make('scoop', ['uninstall', app]) : null;
+  }
+  return null;
+}
+
 function formatWorksWithSafe(item, installedHarnesses) {
   try {
     if (typeof formatWorksWith === 'function') {

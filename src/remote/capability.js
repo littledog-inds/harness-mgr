@@ -28,6 +28,7 @@ export const GUARDED_SERVICES = Object.freeze({
   installDiscoverHarness: ['install a package', refuseAsync],
   repairHostHarness: ['reinstall a harness', refuseAsync],
   removeInstallAction: ['uninstall a package', refuseAsync],
+  uninstallCatalogItem: ['uninstall an MCP server, skill, utility or LSP', refuseAsync],
   runStreamingCommand: ['run an install command', refuseAsync],
   runSelfUpdate: ['update hm', refuseAsync],
   runNativeDoctor: ['run a harness doctor command', refuseAsync],

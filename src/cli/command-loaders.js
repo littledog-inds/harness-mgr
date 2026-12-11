@@ -3,6 +3,7 @@
 export const loadStatus = () => import(/** @type {string} */ ('./status.js'));
 export const loadDoctor = () => import(/** @type {string} */ ('./doctor.js'));
 export const loadPackages = () => import(/** @type {string} */ ('./packages.js'));
+export const loadUninstall = () => import(/** @type {string} */ ('./uninstall.js'));
 export const loadLaunch = () => import(/** @type {string} */ ('./launch.js'));
 export const loadWorkspace = () => import(/** @type {string} */ ('./workspace.js'));
 export const loadEcosystem = () => import(/** @type {string} */ ('./ecosystem.js'));

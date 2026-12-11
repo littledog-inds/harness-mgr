@@ -82,6 +82,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `Installed` | `u` / `U` | Update (or repair) selected item or batch selection / update visible outdated items |
 | `Installed` | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native doctor |
 | `Installed` | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection |
+| `Installed` / `Discover` / `Ecosystem` | `X` | Uninstall the selected MCP server, skill, utility, or LSP (`hm uninstall`): a confirmation dialog with Cancel selected lists every config entry, skill link, and package command; MCP servers with several harnesses or a package get checkboxes; a backup is taken first |
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
 | `Discover` | `i` / `o` / `c` / `H` / `L` | Install selected or batched items / open homepage / cycle sub-category (`c`/`C`) / hide installed / cycle category cap (`10` -> `20` -> `All`) |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |

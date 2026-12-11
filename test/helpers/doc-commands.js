@@ -373,6 +373,7 @@ export const STATIC_ONLY_FLAG_REASONS = Object.freeze({
 export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   '': 'bare `hm` opens the interactive TUI',
   install: 'installs packages over the network',
+  uninstall: 'removes packages, skills and harness MCP entries',
   update: 'updates packages over the network',
   'self-update': 'deprecated self-update over the network',
   repair: 'reinstalls harnesses over the network',

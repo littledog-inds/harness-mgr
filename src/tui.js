@@ -407,6 +407,13 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   runNativeDoctor: (...args) => loadUpdaterModule().then((m) => m.runNativeDoctor(...args)),
   fixHarnessArch: (...args) => callGuarded('fixHarnessArch', 2, args),
   removeInstallAction: (...args) => callGuarded('removeInstallAction', 2, args),
+  uninstallCatalogItem: (item, onLine, opts = {}) => {
+    // Like callGuarded: quitting the TUI aborts a running uninstall.
+    const exit = mutationExit.signal;
+    const signal = opts.signal ? anySignal(opts.signal, exit) : exit;
+    if (signal.aborted) return Promise.resolve({ ok: false, cancelled: true, code: 130, error: 'Cancelled' });
+    return import('./uninstall.js').then((m) => m.runUninstall(item, onLine, { ...opts, signal }));
+  },
   addDirToUserPath: (...args) => callGuarded('addDirToUserPath', 2, args),
   cleanLeftoverArtifacts: (...args) => callGuarded('cleanLeftoverArtifacts', 1, args),
   approveAndRebuildNpmScripts: (...args) => callGuarded('approveAndRebuildNpmScripts', 0, args),
@@ -531,6 +538,7 @@ export async function runTui(opts = {}) {
     runNativeDoctor,
     fixHarnessArch,
     removeInstallAction,
+    uninstallCatalogItem,
     addDirToUserPath,
     cleanLeftoverArtifacts,
     approveAndRebuildNpmScripts,
@@ -3309,6 +3317,7 @@ export async function runTui(opts = {}) {
     runNativeDoctor,
     fixHarnessArch,
     removeInstallAction,
+    uninstallCatalogItem,
     addDirToUserPath,
     cleanLeftoverArtifacts,
     approveAndRebuildNpmScripts,

@@ -324,7 +324,7 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .B hm install <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-desktop|\-\-no\-desktop] [\-\-harnesses <list>|\-\-all\-harnesses|\-\-no\-configure|\-\-no\-link] [\-\-strategy <link|copy>] [\-\-force|\-f]
 Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 .br
-\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-harnesses (Comma\-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode) or to link a skill into (claude, codex, antigravity, cursor, opencode, hermes)); \-\-all\-harnesses (Register an MCP server, or link a skill, in every detected harness (default with \-\-yes or without a TTY)); \-\-no\-configure (Install the package only; do not edit any harness MCP config or skill directory); \-\-no\-link (Alias for \-\-no\-configure on a skill item: install the skills without linking them into harnesses); \-\-strategy (How `hm skills sync` replaces a drifted copy, and how `hm install <skill\-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); on install, reinstall an item that is already installed and replace an existing MCP entry or a conflicting skill copy (backup first)); \-f (Alias for \-\-force)
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-desktop (Include companion AI desktop app detection); \-\-no\-desktop (Skip companion AI desktop app detection); \-\-harnesses (Comma\-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode) or to link a skill into (claude, codex, antigravity, cursor, opencode, hermes); on uninstall, the harnesses to remove an MCP server from); \-\-all\-harnesses (Register an MCP server, or link a skill, in every detected harness (default with \-\-yes or without a TTY)); \-\-no\-configure (Install the package only; do not edit any harness MCP config or skill directory); \-\-no\-link (Alias for \-\-no\-configure on a skill item: install the skills without linking them into harnesses); \-\-strategy (How `hm skills sync` replaces a drifted copy, and how `hm install <skill\-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); on install, reinstall an item that is already installed and replace an existing MCP entry or a conflicting skill copy (backup first)); \-f (Alias for \-\-force)
 .br
 \fBExamples:\fR
 .br
@@ -343,6 +343,25 @@ Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 \ \ hm install mcp\-github \-\-all\-harnesses \-\-dry\-run \-\-json
 .br
 \ \ hm install skill\-humanizer \-\-harnesses claude,codex \-\-dry\-run
+.TP
+.B hm uninstall <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-harnesses <list>] [\-\-keep\-package] [\-\-force|\-f]
+Uninstall a catalog MCP server, skill pack or skill, utility, or LSP (backup first)
+.br
+\fBAliases:\fR remove
+.br
+\fBOptions:\fR \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-json (Output machine\-readable JSON to stdout); \-\-harnesses (Comma\-separated harnesses to register an MCP server in (<list>: claude, codex, gemini, cursor, opencode) or to link a skill into (claude, codex, antigravity, cursor, opencode, hermes); on uninstall, the harnesses to remove an MCP server from); \-\-keep\-package (Uninstall an MCP server from harness configs only; keep its npm/uv package installed); \-\-force (Proceed even if a safety check fails (release check, or the backup before a destructive command); on install, reinstall an item that is already installed and replace an existing MCP entry or a conflicting skill copy (backup first)); \-f (Alias for \-\-force)
+.br
+\fBExamples:\fR
+.br
+\ \ hm uninstall mcp\-context7 \-\-dry\-run
+.br
+\ \ hm uninstall mcp\-context7 \-\-harnesses codex \-\-keep\-package
+.br
+\ \ hm remove skill\-superpowers \-\-yes
+.br
+\ \ hm uninstall util\-tokenade \-\-json \-\-yes
+.br
+\ \ hm uninstall lsp\-typescript \-n
 .TP
 .B hm desktop [\-\-plain|\-\-json]
 Detect companion AI desktop apps and linked CLIs
@@ -662,7 +681,7 @@ Show or clear the persistent, secret\-redacted activity log of past hm mutations
 .br
 \fBAliases:\fR activity
 .br
-\fBOptions:\fR \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-action (Filter `hm log` entries by action type (<install|update|self\-update|repair|clean|dedupe|backup|restore|config|wsl|remote>)); \-\-json (Output machine\-readable JSON to stdout); \-\-clear (Delete the persisted activity log (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
+\fBOptions:\fR \-\-limit (Cap Discover results per category, or `hm log` entries shown (<N|all>)); \-\-action (Filter `hm log` entries by action type (<install|uninstall|update|self\-update|repair|clean|dedupe|backup|restore|config|wsl|remote>)); \-\-json (Output machine\-readable JSON to stdout); \-\-clear (Delete the persisted activity log (prompts unless \-\-yes)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting)
 .br
 \fBExamples:\fR
 .br
