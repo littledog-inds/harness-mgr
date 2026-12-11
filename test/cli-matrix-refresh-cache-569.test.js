@@ -66,7 +66,13 @@ test('cli-matrix #569: 5 concurrent `refresh --all --json` matrix runs all exit 
   t.after(() => sandbox.cleanup());
   const tc = matrixCases(sandbox).find((c) => c.id === REFRESH_ALL_ID);
 
+  // HM_CACHE_DIR outranks HM_CONFIG_DIR for `version-cache.json`, so no run may rewrite a shared copy.
+  const shared = [sandbox.cacheDir, sandbox.configDir].map((dir) => path.join(dir, 'version-cache.json'));
+  const readShared = () => shared.map((file) => fs.readFileSync(file, 'utf8'));
+  const seeded = readShared();
+
   const results = await Promise.all(Array.from({ length: 5 }, () => runMatrixCase(tc, sandbox, { timeoutMs: 60_000 })));
+  assert.deepEqual(readShared(), seeded);
 
   for (const res of results) {
     assert.equal(res.status, 0, `${res.stderr}\n${res.stdout.slice(0, 2000)}`);
