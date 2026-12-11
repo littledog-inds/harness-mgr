@@ -16,7 +16,7 @@ concurrency:
 jobs:
   hygiene:
     if: github.event.issue.pull_request == null
-    uses: littledog-inds/.github/.github/workflows/issue-hygiene-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # main
+    uses: littledog-inds/.github/.github/workflows/issue-hygiene-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # v1.0.0
     with:
       issue_number: ${{ format('{0}', github.event.issue.number) }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
