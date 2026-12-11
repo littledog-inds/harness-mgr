@@ -49,6 +49,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/dependabot.yml` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
+| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
@@ -84,6 +85,15 @@ The `coverage-report` job (ubuntu, Node 22) runs `npm run test:coverage -- --cob
 - actionlint ignores live in `.github/actionlint.yaml`. They cover only permission scopes that actionlint does not know yet.
 - Scorecard results stay in the repository's **Security** tab (`publish_results: false`), so there is no public score or badge.
 - zizmor and actionlint run only when their paths change, so do not make them required checks: a pull request that skips them would wait forever.
+
+## Link check
+
+`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
+
+- A broken link fails the run. The run's job summary lists each one.
+- Fix or remove the link. For a false positive, add a regex to `exclude` in [`.lychee.toml`](../.lychee.toml) with a comment that gives the reason.
+- `.lychee.toml` also sets timeouts and retries, and accepts `429` so that rate limiting does not fail the run.
+- Run it before a release: `gh workflow run link-check.yml --ref main`.
 
 ## Security alerts monitor
 `scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.
