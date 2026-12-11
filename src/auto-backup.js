@@ -1089,13 +1089,41 @@ function profileMentions(updater, dir) {
   const profile = updater.resolveUserPathProfile?.();
   if (!profile || typeof dir !== 'string' || !dir) return false;
   return [profile.profilePath, profile.legacyFishPath].filter(Boolean).some((p) => {
-    try {
-      const st = fs.lstatSync(p);
-      return st.isFile() && st.size <= MAX_PROFILE_BYTES && fs.readFileSync(p, 'utf8').includes(dir);
-    } catch {
-      return false;
-    }
+    const text = readProfileNoFollow(p);
+    return text !== null && text.includes(dir);
   });
+}
+
+/**
+ * Reads a small regular file through one descriptor, or answers null. Open first, check afterwards:
+ * no path check precedes the open (CodeQL js/file-system-race). O_NOFOLLOW makes a link fail the
+ * open; without it (Windows), a post-open lstat must name the same regular file as the descriptor.
+ */
+function readProfileNoFollow(p) {
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+  let fd = null;
+  try {
+    fd = fs.openSync(p, fs.constants.O_RDONLY | noFollow | nonBlock);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_PROFILE_BYTES) return null;
+    if (!noFollow) {
+      const lst = fs.lstatSync(p);
+      if (!lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) return null;
+    }
+    const buf = Buffer.alloc(MAX_PROFILE_BYTES + 1);
+    let len = 0;
+    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
+    return len > MAX_PROFILE_BYTES ? null : buf.toString('utf8', 0, len);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
 }
 
 function npmPolicyTargets(params) {

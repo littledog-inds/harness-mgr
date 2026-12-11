@@ -700,11 +700,19 @@ test('Doctor repair and PATH fixes hand their fix-all batch to the mutator', asy
     { batches, repairHostHarness: async (_h, _onLine, o) => (seen.push(o.mutationBatch), { ok: true }) }
   );
   assert.equal(repair.status, 'applied', repair.error);
-  const dir = path.join(s.homeDir, 'bin');
-  fs.mkdirSync(dir, { recursive: true });
+  // The PATH validator refuses shared temp roots such as /tmp (the sandbox on Linux), so it sees an
+  // injected POSIX tree instead, as in the v2.9.1 PATH-fix tests. The batch hand-off is what is tested.
+  const dirStat = { isSymbolicLink: () => false, isDirectory: () => true, uid: 501, mode: 0o755 };
+  const fsOps = { lstatSync: () => dirStat, realpathSync: (p) => p };
   const pathFix = await applyDoctorFix(
-    { kind: 'path', status: 'planned', ok: true, addPathDir: dir, item: { kind: 'path' } },
-    { batches, addDirToUserPath: async (_d, _onLine, o) => (seen.push(o.mutationBatch), { ok: true }) }
+    { kind: 'path', status: 'planned', ok: true, addPathDir: '/opt/hm-544/bin', item: { kind: 'path' } },
+    {
+      batches,
+      platform: 'darwin',
+      fsOps,
+      currentUid: 501,
+      addDirToUserPath: async (_d, _onLine, o) => (seen.push(o.mutationBatch), { ok: true }),
+    }
   );
   assert.equal(pathFix.status, 'applied', pathFix.error);
   assert.deepEqual(seen, [batches.repair, batches.path]);
