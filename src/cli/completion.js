@@ -1,8 +1,12 @@
 import {
   COMMAND_SPECS,
   GLOBAL_FLAGS,
+  GLOBAL_FLAG_SET,
+  ROOT_ALLOWED_FLAGS,
   ROOT_FLAG_DESCRIPTIONS,
   FLAG_DESCRIPTIONS,
+  VALUE_FLAGS,
+  VALUE_FLAG_MAP,
   cleanSingleLine,
   findCommandSpec,
   CliError,
@@ -14,6 +18,29 @@ import { BUILTIN_THEMES } from '../themes.js';
 
 const BUILTIN_THEME_IDS = Object.freeze(BUILTIN_THEMES.map((t) => t.id));
 const DISCOVER_CATEGORY_SLUGS = Object.freeze(['all', ...ALL_SUB_CATEGORIES.map((c) => c.slug)]);
+
+/**
+ * Value-taking flags derived directly from `VALUE_FLAGS` in `src/cli/shared.js`.
+ * Drives skip lists and argument completion across pwsh, bash, zsh, and fish.
+ */
+export const COMPLETION_VALUE_FLAGS = Object.freeze(VALUE_FLAGS.map((entry) => entry.flag));
+
+const ROOT_ONLY_FLAGS = Object.freeze([...ROOT_ALLOWED_FLAGS].filter((f) => !GLOBAL_FLAG_SET.has(f)));
+
+function resolveValueFlagChoices(meta) {
+  if (!meta) return null;
+  if (meta.enumKind === 'theme') return BUILTIN_THEME_IDS;
+  if (meta.enumKind === 'category') return DISCOVER_CATEGORY_SLUGS;
+  if (meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0) return meta.values;
+  return null;
+}
+
+function zshLabelForMeta(meta) {
+  if (meta?.flag === '--timeout') return 'duration';
+  if (meta?.flag === '--on-drift') return 'policy';
+  const name = String(meta?.flag || '').replace(/^-+/, '').trim();
+  return name || 'value';
+}
 
 function buildConfigKeyValueCompletionEntries() {
   const seen = new Set();
@@ -63,6 +90,27 @@ export function generatePwshCompletion() {
     .map(([k, v]) => `    '${esc(k)}' = '${esc(v)}'`)
     .join('\n');
   const globalArr = GLOBAL_FLAGS.map((f) => `'${esc(f)}'`).join(', ');
+  const rootOnlyArr = ROOT_ONLY_FLAGS.map((f) => `'${esc(f)}'`).join(', ');
+  const rootFlagDescEntries = Object.entries(ROOT_FLAG_DESCRIPTIONS)
+    .map(([k, v]) => `    '${esc(k)}' = '${esc(v)}'`)
+    .join('\n');
+  const pwshSkipExpr = COMPLETION_VALUE_FLAGS.map((f) => `$tok -eq '${esc(f)}'`).join(' -or ');
+  const pwshEnumChecks = VALUE_FLAGS.map((meta) => {
+    if (meta.enumKind === 'theme') {
+      return `  if ($prevToken -eq '--theme') {\n    foreach ($th in $themeIds) {\n      if ($th -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($th, $th, 'ParameterValue', "Theme ($th)")\n      }\n    }\n    return $results\n  }`;
+    }
+    if (meta.enumKind === 'category') {
+      return `  if ($prevToken -eq '--category') {\n    foreach ($cat in $categorySlugs) {\n      if ($cat -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")\n      }\n    }\n    return $results\n  }`;
+    }
+    if (meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0) {
+      const vals = meta.values.map((v) => `'${esc(v)}'`).join(', ');
+      const label = esc(meta.flag.replace(/^--/, ''));
+      return `  if ($prevToken -eq '${esc(meta.flag)}') {\n    foreach ($val in @(${vals})) {\n      if ($val -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($val, $val, 'ParameterValue', "${label} ($val)")\n      }\n    }\n    return $results\n  }`;
+    }
+    return null;
+  })
+    .filter(Boolean)
+    .join('\n');
 
   return `# PowerShell completion for harness-mgr (hm)
 # Opt-in install: add the line below to your PowerShell $PROFILE:
@@ -88,7 +136,11 @@ ${configValEntries}
   $flagDescriptions = @{
 ${flagDescEntries}
   }
+  $rootFlagDescriptions = @{
+${rootFlagDescEntries}
+  }
   $globalFlags = @(${globalArr})
+  $rootOnlyFlags = @(${rootOnlyArr})
 
   $tokens = @()
   foreach ($el in $commandAst.CommandElements | Select-Object -Skip 1) {
@@ -103,53 +155,14 @@ ${flagDescEntries}
     }
   }
   $prevToken = if ($elementsBeforeCursor.Count -gt 0) { $elementsBeforeCursor[$elementsBeforeCursor.Count - 1] } else { $null }
-  if ($prevToken -eq '--timeout') {
-    foreach ($dur in @('5s', '10s', '30s', '60s', '2m')) {
-      if ($dur -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new($dur, $dur, 'ParameterValue', "Network timeout ($dur)")
-      }
-    }
-    return $results
-  }
-  if ($prevToken -eq '--theme') {
-    foreach ($th in $themeIds) {
-      if ($th -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new($th, $th, 'ParameterValue', "Theme ($th)")
-      }
-    }
-    return $results
-  }
-  if ($prevToken -eq '--format') {
-    foreach ($fmt in @('text', 'json', 'github')) {
-      if ($fmt -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new($fmt, $fmt, 'ParameterValue', "Output format ($fmt)")
-      }
-    }
-    return $results
-  }
-  if ($prevToken -eq '--scope') {
-    foreach ($scope in @('focused', 'full')) {
-      if ($scope -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new($scope, $scope, 'ParameterValue', "Diagnostic scope ($scope)")
-      }
-    }
-    return $results
-  }
-  if ($prevToken -eq '--category') {
-    foreach ($cat in $categorySlugs) {
-      if ($cat -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new($cat, $cat, 'ParameterValue', "Discover category ($cat)")
-      }
-    }
-    return $results
-  }
+${pwshEnumChecks}
 
   $activeCmd = $null
   $positionalBeforeCursor = @()
   $skipNext = $false
   foreach ($tok in $elementsBeforeCursor) {
     if ($skipNext) { $skipNext = $false; continue }
-    if ($tok -eq '--theme' -or $tok -eq '--limit' -or $tok -eq '--timeout' -or $tok -eq '--diff' -or $tok -eq '--category' -or $tok -eq '--note' -or $tok -eq '--action' -or $tok -eq '--cwd' -or $tok -eq '--format' -or $tok -eq '--scope' -or $tok -eq '--title' -or $tok -eq '--description' -or $tok -eq '--save' -or $tok -eq '--url' -or $tok -eq '--token-file' -or $tok -eq '--ca' -or $tok -eq '--pid' -or $tok -eq '--session' -or $tok -eq '--cols' -or $tok -eq '--rows' -or $tok -eq '--out' -or $tok -eq '--actions' -or $tok -eq '--thresholds' -or $tok -eq '--scenario' -or $tok -eq '--remote-listen' -or $tok -eq '--remote-tls-cert' -or $tok -eq '--remote-tls-key' -or $tok -eq '--remote-ttl' -or $tok -eq '--tab' -or $tok -eq '--modal' -or $tok -eq '--text' -or $tok -eq '--source' -or $tok -eq '--targets' -or $tok -eq '--on-drift' -or $tok -eq '--days' -or $tok -eq '--repo') { $skipNext = $true; continue }
+    if (${pwshSkipExpr}) { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
       $activeCmd = $tok.ToLowerInvariant()
@@ -160,17 +173,11 @@ ${flagDescEntries}
 
   if (-not $activeCmd) {
     if ($wordToComplete.StartsWith('-')) {
-      foreach ($f in $globalFlags) {
+      foreach ($f in ($globalFlags + $rootOnlyFlags)) {
         if ($f -like "$wordToComplete*") {
-          $tip = if ($flagDescriptions.ContainsKey($f)) { $flagDescriptions[$f] } else { $f }
+          $tip = if ($rootFlagDescriptions.ContainsKey($f)) { $rootFlagDescriptions[$f] } elseif ($flagDescriptions.ContainsKey($f)) { $flagDescriptions[$f] } else { $f }
           $results += [System.Management.Automation.CompletionResult]::new($f, $f, 'ParameterName', $tip)
         }
-      }
-      if ('--update' -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new('--update', '--update', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}')
-      }
-      if ('-U' -like "$wordToComplete*") {
-        $results += [System.Management.Automation.CompletionResult]::new('-U', '-U', 'ParameterName', '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}')
       }
     } else {
       foreach ($kv in $subcommands.GetEnumerator()) {
@@ -220,8 +227,24 @@ ${flagDescEntries}
 export function generateBashCompletion() {
   const allCmdNames = COMMAND_SPECS.map((s) => s.name).join(' ');
   const globalStr = GLOBAL_FLAGS.join(' ');
+  const rootOnlyStr = ROOT_ONLY_FLAGS.join(' ');
   const themeStr = BUILTIN_THEME_IDS.join(' ');
   const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
+  const bashSkipCase = COMPLETION_VALUE_FLAGS.join('|');
+  const bashEnumChecks = VALUE_FLAGS.map((meta) => {
+    const wordExpr =
+      meta.enumKind === 'theme'
+        ? '"$theme_ids"'
+        : meta.enumKind === 'category'
+          ? '"$category_slugs"'
+          : meta.kind === 'enum' && Array.isArray(meta.values) && meta.values.length > 0
+            ? `"${meta.values.join(' ')}"`
+            : null;
+    if (!wordExpr) return null;
+    return `  if [[ "$prev" == "${meta.flag}" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "${meta.flag}" ]]; then\n    COMPREPLY=( $(compgen -W ${wordExpr} -- "$cur") )\n    return 0\n  fi`;
+  })
+    .filter(Boolean)
+    .join('\n\n');
   const flagCases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])].join(' ');
@@ -254,33 +277,11 @@ _hm_completions() {
 
   local commands="${allCmdNames}"
   local global_flags="${globalStr}"
+  local root_flags="${rootOnlyStr}"
   local theme_ids="${themeStr}"
   local category_slugs="${categoryStr}"
 
-  if [[ "$prev" == "--timeout" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--timeout" ]]; then
-    COMPREPLY=( $(compgen -W "5s 10s 30s 60s 2m" -- "$cur") )
-    return 0
-  fi
-
-  if [[ "$prev" == "--theme" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--theme" ]]; then
-    COMPREPLY=( $(compgen -W "$theme_ids" -- "$cur") )
-    return 0
-  fi
-
-  if [[ "$prev" == "--format" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--format" ]]; then
-    COMPREPLY=( $(compgen -W "text json github" -- "$cur") )
-    return 0
-  fi
-
-  if [[ "$prev" == "--scope" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--scope" ]]; then
-    COMPREPLY=( $(compgen -W "focused full" -- "$cur") )
-    return 0
-  fi
-
-  if [[ "$prev" == "--category" ]] || [[ "$prev" == "=" && "$COMP_CWORD" -ge 2 && "\${COMP_WORDS[COMP_CWORD-2]}" == "--category" ]]; then
-    COMPREPLY=( $(compgen -W "$category_slugs" -- "$cur") )
-    return 0
-  fi
+${bashEnumChecks}
 
   cmd=""
   config_key=""
@@ -292,7 +293,7 @@ _hm_completions() {
       continue
     fi
     case "\${COMP_WORDS[i]}" in
-      --theme|--limit|--timeout|--diff|--category|--note|--action|--cwd|--format|--scope|--title|--description|--save|--url|--token-file|--ca|--pid|--session|--cols|--rows|--out|--actions|--thresholds|--scenario|--remote-listen|--remote-tls-cert|--remote-tls-key|--remote-ttl|--tab|--modal|--text|--source|--targets|--on-drift|--days|--repo)
+      ${bashSkipCase})
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -316,7 +317,7 @@ _hm_completions() {
 
   if [[ -z "$cmd" ]]; then
     if [[ "$cur" == -* ]]; then
-      COMPREPLY=( $(compgen -W "$global_flags --update -U" -- "$cur") )
+      COMPREPLY=( $(compgen -W "$global_flags $root_flags" -- "$cur") )
     else
       COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
     fi
@@ -364,22 +365,23 @@ complete -F _hm_completions hm harness-mgr
 export function generateZshCompletion() {
   const escZsh = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "'\\''").replace(/:/g, '\\:');
   const cmdDescs = COMMAND_SPECS.map((s) => `    '${escZsh(s.name)}:${escZsh(s.summary)}'`).join('\n');
-  const themeStr = BUILTIN_THEME_IDS.join(' ');
-  const categoryStr = DISCOVER_CATEGORY_SLUGS.join(' ');
-  const formatZshFlagSpec = (f) => {
-    const base = `${escZsh(f)}[${escZsh(FLAG_DESCRIPTIONS[f] || f)}]`;
-    if (f === '--timeout') return `'${base}:duration:(5s 10s 30s 60s 2m)'`;
-    if (f === '--theme') return `'${base}:theme:(${themeStr})'`;
-    if (f === '--format') return `'${base}:format:(text json github)'`;
-    if (f === '--scope') return `'${base}:scope:(focused full)'`;
-    if (f === '--category') return `'${base}:category:(${categoryStr})'`;
-    if (f === '--cwd') return `'${base}:directory:_directories'`;
-    if (f === '--save' || f === '--out' || f === '--thresholds') return `'${base}:file:_files'`;
-    if (f === '--source') return `'${base}:file:_files'`;
-    if (f === '--on-drift') return `'${base}:policy:(keep-local pull overwrite)'`;
-    return `'${base}'`;
+  const formatZshFlagSpec = (f, cmdName = null, isRoot = false) => {
+    const desc = (isRoot && ROOT_FLAG_DESCRIPTIONS[f]) || FLAG_DESCRIPTIONS[f] || f;
+    const base = `${escZsh(f)}[${escZsh(desc)}]`;
+    const meta = VALUE_FLAG_MAP.get(f);
+    if (!meta || (cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))) {
+      return `'${base}'`;
+    }
+    const choices = resolveValueFlagChoices(meta);
+    if (choices && choices.length > 0) {
+      return `'${base}:${escZsh(zshLabelForMeta(meta))}:(${choices.join(' ')})'`;
+    }
+    if (meta.kind === 'dir') return `'${base}:directory:_directories'`;
+    if (meta.kind === 'path') return `'${base}:file:_files'`;
+    return `'${base}:${escZsh(zshLabelForMeta(meta))}: '`;
   };
-  const globalSpecs = GLOBAL_FLAGS.map(formatZshFlagSpec).join(' ');
+  const globalSpecs = GLOBAL_FLAGS.map((f) => formatZshFlagSpec(f, null, false)).join(' ');
+  const rootOnlySpecs = ROOT_ONLY_FLAGS.map((f) => formatZshFlagSpec(f, null, true)).join(' ');
   const zshConfigValCases = CONFIG_KEY_REGISTRY.map((spec) => {
     const vals = getConfigValueCompletions(spec.name, { themeIds: BUILTIN_THEME_IDS });
     if (vals.length === 0) return null;
@@ -391,7 +393,7 @@ export function generateZshCompletion() {
   const cases = COMMAND_SPECS.map((s) => {
     const names = [s.name, ...s.aliases].join('|');
     const fl = [...new Set([...s.allowedFlags, ...GLOBAL_FLAGS])]
-      .map(formatZshFlagSpec)
+      .map((f) => formatZshFlagSpec(f, s.name, false))
       .join(' ');
     const subvals =
       s.name === 'help'
@@ -419,8 +421,7 @@ ${cmdDescs}
 
   _arguments -C \\
     ${globalSpecs} \\
-    '--update[${escZsh(ROOT_FLAG_DESCRIPTIONS['--update'])}]' \\
-    '-U[${escZsh(ROOT_FLAG_DESCRIPTIONS['-U'])}]' \\
+    ${rootOnlySpecs} \\
     '1:command:->cmd' \\
     '*::arg:->args'
 
@@ -444,56 +445,35 @@ fi
 `;
 }
 
-/**
- * Value-taking flags, in the order of the pwsh and bash skip lists above (a unit test keeps the three equal).
- * Fish uses the list to skip flag values when it counts positionals and to mark flags that need an argument.
- */
-export const COMPLETION_VALUE_FLAGS = Object.freeze([
-  '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope', '--title',
-  '--description', '--save', '--url', '--token-file', '--ca', '--pid', '--session', '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario',
-  '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text', '--source',
-  '--targets', '--on-drift', '--days', '--repo',
-]);
-
-const FISH_PATH_VALUE_FLAGS = new Set([
-  '--cwd', '--save', '--source', '--token-file', '--ca', '--remote-tls-cert', '--remote-tls-key', '--repo', '--out', '--thresholds',
-]);
-
 export function generateFishCompletion() {
   const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-  const themeStr = BUILTIN_THEME_IDS.join(' ');
-  const fixedValues = {
-    '--timeout': '5s 10s 30s 60s 2m',
-    '--theme': themeStr,
-    '--format': 'text json github',
-    '--scope': 'focused full',
-    '--on-drift': 'keep-local pull overwrite',
-  };
-  // `--session` takes a value on `hm remote` and is a boolean launch target on `hm launch`.
-  const takesValue = (flag, cmdName) =>
-    COMPLETION_VALUE_FLAGS.includes(flag) && !(flag === '--session' && cmdName === 'launch');
-  const flagLine = (flag, condition, cmdName = null) => {
+  const flagLine = (flag, condition, cmdName = null, isRoot = false) => {
     const opt = flag.startsWith('--') ? `-l ${flag.slice(2)}` : `-s ${flag.slice(1)}`;
-    const cond = condition ? ` -n '${condition}'` : '';
+    const cond = condition ? (condition.includes(' ') ? ` -n '${condition}'` : ` -n ${condition}`) : '';
+    const meta = VALUE_FLAG_MAP.get(flag);
+    const takesValue = Boolean(
+      meta && !(cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))
+    );
     let value = '';
-    if (takesValue(flag, cmdName)) {
-      if (fixedValues[flag]) value = ` -x -a '${esc(fixedValues[flag])}'`;
-      else if (FISH_PATH_VALUE_FLAGS.has(flag)) value = ' -r -F';
+    if (takesValue) {
+      const choices = resolveValueFlagChoices(meta);
+      if (choices && choices.length > 0) value = ` -x -a '${esc(choices.join(' '))}'`;
+      else if (meta.kind === 'dir' || meta.kind === 'path') value = ' -r -F';
       else value = ' -x';
     }
-    const desc = FLAG_DESCRIPTIONS[flag] || ROOT_FLAG_DESCRIPTIONS[flag] || '';
+    const desc = (isRoot && ROOT_FLAG_DESCRIPTIONS[flag]) || FLAG_DESCRIPTIONS[flag] || ROOT_FLAG_DESCRIPTIONS[flag] || '';
     return `complete -c hm${cond} ${opt}${value}${desc ? ` -d '${esc(desc)}'` : ''}`;
   };
 
-  const globalSet = new Set(GLOBAL_FLAGS);
   const commandLines = COMMAND_SPECS.map(
     (s) => `complete -c hm -n __hm_no_command -a '${esc(s.name)}' -d '${esc(s.summary)}'`
   ).join('\n');
+  const rootFlagLines = ROOT_ONLY_FLAGS.map((f) => flagLine(f, '__hm_no_command', null, true)).join('\n');
   const globalLines = GLOBAL_FLAGS.map((f) => flagLine(f, '')).join('\n');
   const perCommandLines = COMMAND_SPECS.flatMap((s) => {
     const names = [s.name, ...s.aliases].join(' ');
     return [...new Set(s.allowedFlags)]
-      .filter((f) => !globalSet.has(f))
+      .filter((f) => !GLOBAL_FLAG_SET.has(f))
       .map((f) => flagLine(f, `__hm_using_command ${names}`, s.name));
   }).join('\n');
   const subactionLines = COMMAND_SPECS.filter((s) => Array.isArray(s.subactions) && s.subactions.length > 0)
@@ -554,8 +534,7 @@ complete -c harness-mgr -w hm
 
 # Subcommands
 ${commandLines}
-complete -c hm -n __hm_no_command -l update -d '${esc(ROOT_FLAG_DESCRIPTIONS['--update'])}'
-complete -c hm -n __hm_no_command -s U -d '${esc(ROOT_FLAG_DESCRIPTIONS['-U'])}'
+${rootFlagLines}
 
 # Global options
 ${globalLines}

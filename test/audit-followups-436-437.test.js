@@ -233,9 +233,9 @@ test('#436: `hm completion fish` prints Fish completions for every command, alia
   assert.ok(lines.some((l) => l.startsWith('complete -c hm -l theme -x -a ') && l.includes('copper-slate')));
   assert.ok(lines.some((l) => /__hm_using_command doctor' -l cwd -r -F /.test(l)), 'Path flags complete files');
   assert.ok(lines.some((l) => l.startsWith("complete -c hm -n '__hm_config_value_for theme' -a '")), 'Config values are offered');
-  // `--session` is a boolean on `hm launch` and takes a value on `hm remote`.
+  // `--session` is a boolean on `hm launch` and takes a file path on `hm remote`.
   assert.ok(lines.some((l) => /__hm_using_command launch' -l session -d /.test(l)));
-  assert.ok(lines.some((l) => /__hm_using_command remote[^']*' -l session -x -d /.test(l)));
+  assert.ok(lines.some((l) => /__hm_using_command remote[^']*' -l session -r -F -d /.test(l)));
 
   // Structure: every opener has an `end`, and every single-quoted string is closed.
   const openers = lines.filter((l) => /^\s*(function|for|if|switch)\b/.test(l)).length;
@@ -262,7 +262,7 @@ test('#436: fish, bash, and pwsh agree on the value-taking flags that completion
     .split('\n')
     .find((l) => l.includes("$tok -eq '--theme'") && l.includes('$skipNext = $true'));
   assert.ok(pwshLine, 'pwsh skip-list line not found');
-  const pwshFlags = [...pwshLine.matchAll(/'(--[a-z0-9-]+)'/g)].map((m) => m[1]);
+  const pwshFlags = [...pwshLine.matchAll(/'(--?[a-zA-Z0-9-]+)'/g)].map((m) => m[1]);
   assert.deepEqual([...completion.COMPLETION_VALUE_FLAGS], pwshFlags);
 
   const fishCase = completion
