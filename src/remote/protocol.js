@@ -5,42 +5,27 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { getCacheDir, resolveAuthoritativeWindowsSystemRoot, IS_WIN } from '../platform.js';
+import { getCacheDir, IS_WIN } from '../platform.js';
 import { writeFileAtomic, lstatSafe, isPathInsideDir, isPidAlive as isProcessAlive } from '../fs-safe.js';
+
+import { assertWindowsOwnerChain, resolveTrustedSystem32Exe } from './win-security.js';
 
 export { isProcessAlive };
 
-let cachedWinUserSid = null;
 const hardenedWinDirs = new Set();
 
-function resolveCurrentWinUserSid() {
-  if (cachedWinUserSid) return cachedWinUserSid;
-  const systemRoot = resolveAuthoritativeWindowsSystemRoot() || process.env.SystemRoot || 'C:\\Windows';
-  const whoamiExe = path.join(systemRoot, 'System32', 'whoami.exe');
-  const res = spawnSync(whoamiExe, ['/user', '/fo', 'csv', '/nh'], {
-    encoding: 'utf8',
-    shell: false,
-    windowsHide: true,
-    timeout: 5000,
-  });
-  if (res.status !== 0 || !res.stdout) return null;
-  const m = res.stdout.match(/"(S-1-[0-9-]+)"/);
-  if (!m) return null;
-  cachedWinUserSid = m[1];
-  return cachedWinUserSid;
-}
-
-function enforceWindowsPrivateDirAcl(dirPath) {
+/**
+ * Restrict a Windows session directory to the current user, after checking that no other user owns it
+ * or any directory above it (#526). Both programs come from the kernel-reported system root.
+ */
+function enforceWindowsPrivateDirAcl(dirPath, winOps = {}) {
   const resolved = path.resolve(dirPath);
-  if (hardenedWinDirs.has(resolved.toLowerCase())) return;
-  const sid = resolveCurrentWinUserSid();
-  if (!sid) {
-    throw new Error('Unable to determine current Windows user SID to restrict remote session directory ACL.');
-  }
-  const systemRoot = resolveAuthoritativeWindowsSystemRoot() || process.env.SystemRoot || 'C:\\Windows';
-  const icaclsExe = path.join(systemRoot, 'System32', 'icacls.exe');
+  if (!winOps.spawnSync && hardenedWinDirs.has(resolved.toLowerCase())) return;
+  const run = winOps.spawnSync || spawnSync;
+  const { selfSid } = assertWindowsOwnerChain(resolved, { realpath: fs.realpathSync.native, ...winOps });
+  const icaclsExe = resolveTrustedSystem32Exe('icacls.exe', winOps);
   // Clear any preexisting explicit ACEs first (/reset), then strip inheritance and grant full control ONLY to current user SID
-  const resetRes = spawnSync(icaclsExe, [resolved, '/reset'], {
+  const resetRes = run(icaclsExe, [resolved, '/reset'], {
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
@@ -51,7 +36,7 @@ function enforceWindowsPrivateDirAcl(dirPath) {
       `Failed to reset Windows ACL on remote session directory "${resolved}": ${(resetRes.stderr || resetRes.stdout || resetRes.error?.message || '').trim()}`
     );
   }
-  const res = spawnSync(icaclsExe, [resolved, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], {
+  const res = run(icaclsExe, [resolved, '/inheritance:r', '/grant:r', `*${selfSid}:(OI)(CI)F`], {
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
@@ -85,11 +70,15 @@ export function getRemoteSessionDir(opts = {}) {
   return path.join(baseCache, 'remote');
 }
 
-export function ensurePrivateDir(dirPath, fsOps = fs, isWin = IS_WIN) {
+/**
+ * Create a directory only the current user can use. On Windows `winOps` ({ spawnSync,
+ * resolveSystemRoot, realpath }) replaces the real ACL programs, so tests can run that branch anywhere.
+ */
+export function ensurePrivateDir(dirPath, fsOps = fs, isWin = IS_WIN, winOps = null) {
   fsOps.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   if (isWin) {
-    if (fsOps === fs) {
-      enforceWindowsPrivateDirAcl(dirPath);
+    if (fsOps === fs || winOps) {
+      enforceWindowsPrivateDirAcl(dirPath, winOps || {});
     }
     return;
   }
@@ -290,15 +279,16 @@ export function listLocalSessions(opts = {}) {
 /**
  * Read a user-supplied `--session` file, rejecting one that someone else could have planted.
  * POSIX: ownership and mode are checked with `fstat` on the very descriptor that is then read, so the
- * path cannot be swapped in between. Windows has no cheap owner check, so the file must sit in the
- * session directory, which hm restricts to the current user when it writes a descriptor there.
+ * path cannot be swapped in between. Windows: the file must sit in the session directory, which hm
+ * restricts to the current user, and the file and every directory above it must be owned by the
+ * current user or the system (#526).
  *
  * @param {string} filePath
- * @param {{ fsOps?: any, isWin?: boolean, sessionDir?: string }} [opts]
+ * @param {{ fsOps?: any, isWin?: boolean, sessionDir?: string, winOps?: object }} [opts]
  * @feature remote-control
- * @boundary Accepts an explicit session descriptor only as the current user's private regular file (POSIX O_NOFOLLOW + fstat) or from the remote session directory (Windows).
+ * @boundary Accepts an explicit session descriptor only as the current user's private regular file (POSIX O_NOFOLLOW + fstat) or from the remote session directory with a trusted owner chain (Windows).
  */
-export function readTrustedSessionDescriptor(filePath, { fsOps = fs, isWin = IS_WIN, sessionDir } = {}) {
+export function readTrustedSessionDescriptor(filePath, { fsOps = fs, isWin = IS_WIN, sessionDir, winOps } = {}) {
   const unreadable = () => new Error(`Could not read remote session file "${filePath}".`);
   const link = lstatSafe(filePath, fsOps);
   if (!link) throw unreadable();
@@ -310,6 +300,8 @@ export function readTrustedSessionDescriptor(filePath, { fsOps = fs, isWin = IS_
     if (!allowed.some((dir) => fold(path.resolve(dir)) === parent)) {
       throw new Error('Remote session file must be inside the remote session directory.');
     }
+    // `isWin` alone only exercises the location rule on other systems; the owner check needs Windows.
+    if (IS_WIN || winOps) assertWindowsOwnerChain(filePath, { realpath: fs.realpathSync.native, ...winOps });
   }
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;

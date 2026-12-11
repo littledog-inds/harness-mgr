@@ -20,6 +20,7 @@ import {
   assertTrustedIpcEndpoint,
   isLoopbackHost,
 } from './protocol.js';
+import { assertWindowsPipeServerIdentity } from './win-security.js';
 import { assertRemoteControlEnabled, getRemoteDisableReason, readRemoteControlConfig } from './policy.js';
 
 const MAX_REMOTE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB safety cap for screen/diagnostics RPCs
@@ -197,6 +198,16 @@ export function resolveRemoteTarget(opts = {}) {
   return sessionTarget(trustDiscovered(sessions[0]));
 }
 
+/**
+ * Re-checked right before connecting, whichever way the target was chosen. On Windows the pipe's
+ * server process and its user are verified too, so a squatted pipe never receives the token (#526).
+ */
+function assertIpcPeer(target, opts = {}) {
+  const isWin = opts.isWin ?? IS_WIN;
+  assertTrustedIpcEndpoint(target.ipcEndpoint, isWin);
+  if (isWin) (opts.verifyPipeServer || assertWindowsPipeServerIdentity)(target.ipcEndpoint, target.session?.pid);
+}
+
 function callIpc(target, method, params, opts = {}) {
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
   const id = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
@@ -205,8 +216,8 @@ function callIpc(target, method, params, opts = {}) {
   if (signal?.aborted) return Promise.reject(makeAbortError());
 
   return new Promise((resolve, reject) => {
-    // Re-checked right before connecting, whichever way the target was chosen. A throw here rejects.
-    assertTrustedIpcEndpoint(target.ipcEndpoint);
+    // A throw here rejects.
+    assertIpcPeer(target, opts);
     let settled = false;
     let buf = '';
     const socket = net.createConnection(target.ipcEndpoint);
@@ -474,7 +485,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
 
   if (target.transport === 'ipc' && target.ipcEndpoint) {
     return new Promise((resolve, reject) => {
-      assertTrustedIpcEndpoint(target.ipcEndpoint);
+      assertIpcPeer(target, opts);
       const socket = net.createConnection(target.ipcEndpoint);
       socket.setEncoding('utf8');
       let buf = '';
