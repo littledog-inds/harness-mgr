@@ -1,7 +1,7 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] needs a write token; never checks out PR code
 
 permissions:
   pull-requests: write
@@ -15,7 +15,7 @@ jobs:
   dependabot-auto-merge:
     name: Auto-merge github-actions Dependabot PRs
     runs-on: ubuntu-latest
-    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' # zizmor: ignore[bot-conditions] actor check only narrows the PR author check
 
     steps:
       # Security invariant: NEVER check out untrusted pull request code in a pull_request_target workflow.

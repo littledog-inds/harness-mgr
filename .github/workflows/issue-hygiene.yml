@@ -3,7 +3,7 @@ name: Issue Hygiene
 on:
   issues:
     types: [opened, edited, reopened]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers] SHA-pinned helper with issues: write only; no PR code runs
     types: [created, edited]
 
 permissions:
