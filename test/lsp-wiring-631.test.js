@@ -257,6 +257,22 @@ test('Doctor lsp-broken: rewrites a stale OpenCode command path and rescans', { 
   assert.equal(fs.statSync(ocPath(home)).mode & 0o777, 0o600);
 });
 
+test('Doctor lsp-broken: never writes an absolute machine path into a project opencode.json', { skip: posixOnly }, async (t) => {
+  const { home, env } = setup(t);
+  const goBin = path.join(home, 'go', 'bin');
+  fakeBin(goBin, 'gopls');
+  const proj = tmp(t);
+  fs.mkdirSync(path.join(proj, '.git'));
+  const cfg = path.join(proj, 'opencode.json');
+  put(cfg, JSON.stringify({ lsp: { go: { command: ['/gone/gopls'] } } }));
+  const rec = scanLsps({ homeDir: home, pathEnv: env.PATH, env, cwd: proj, useVersionCache: false }).find((r) => r.id === 'lsp-cfg-opencode-go');
+  assert.equal(rec.configPath, cfg);
+  const plan = await planDoctorFix({ key: 'lsp-broken:go', kind: 'lsp-broken', title: 'LSP go', lsp: rec }, { homeDir: home, env, cwd: proj });
+  assert.equal(plan.status, 'skipped');
+  assert.match(plan.reason, /project file/);
+  assert.match(fs.readFileSync(cfg, 'utf8'), /\/gone\/gopls/);
+});
+
 test('Doctor lsp-broken: installs a missing prerequisite first; custom LSPs get guidance', async (t) => {
   const home = tmp(t);
   const item = { key: 'lsp-broken:lsp-gopls', kind: 'lsp-broken', title: 'LSP gopls', lsp: { id: 'lsp-gopls', name: 'gopls', command: 'gopls' } };
@@ -272,13 +288,29 @@ test('Doctor lsp-broken: installs a missing prerequisite first; custom LSPs get 
   assert.ok(plan.prereqAction?.cmd, 'prerequisite installer planned');
   assert.match(plan.previewLines[0], /^Prereq: .*\(go is missing\)/);
   const ran = [];
-  const res = await applyDoctorFix(plan, { homeDir: home, runCommand: async (cmd, args) => (ran.push([cmd, ...args].join(' ')), { ok: true, code: 0 }) });
+  const res = await applyDoctorFix(plan, {
+    homeDir: home,
+    resolveInstallerCommand: () => ({ ok: true }),
+    runCommand: async (cmd, args) => (ran.push([cmd, ...args].join(' ')), { ok: true, code: 0 }),
+  });
   assert.equal(res.ok, true, res.error);
   assert.equal(ran.length, 2);
   assert.equal(ran[1], 'go install golang.org/x/tools/gopls@latest');
   assert.notEqual(ran[0], ran[1]);
 
   const failedPre = await applyDoctorFix(plan, { homeDir: home, runCommand: async () => ({ ok: false, code: 1, error: 'boom' }) });
+
+  // The prerequisite is installed but its bin directory is not on PATH yet: ask for a new shell.
+  const ran2 = [];
+  const rerun = await applyDoctorFix(plan, {
+    homeDir: home,
+    resolveInstallerCommand: () => ({ ok: false }),
+    runCommand: async (cmd, args) => (ran2.push([cmd, ...args].join(' ')), { ok: true, code: 0 }),
+  });
+  assert.equal(rerun.status, 'applied');
+  assert.equal(rerun.needsRerun, true);
+  assert.equal(ran2.length, 1, 'only the prerequisite ran');
+  assert.match(rerun.message, /open a new shell and run Doctor again/);
   assert.equal(failedPre.ok, false);
   assert.match(failedPre.error, /^Prerequisite install failed/);
 

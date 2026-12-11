@@ -5313,6 +5313,32 @@ async function applyLspUnwiredFix(plan, opts = {}) {
   };
 }
 
+/**
+ * A project OpenCode config (not the global one, not OPENCODE_CONFIG) may be committed, so Doctor never
+ * writes a machine-specific absolute path into it.
+ */
+function isProjectLspConfig(lsp, opts) {
+  if (lsp?.configFormat !== 'opencode' || !lsp.configPath) return false;
+  const home = path.resolve(opts.homeDir || os.homedir());
+  const cfg = path.resolve(lsp.configPath);
+  const custom = String((opts.env || process.env).OPENCODE_CONFIG || '').trim();
+  return path.dirname(cfg) !== path.join(home, '.config', 'opencode') && !(custom && path.resolve(custom) === cfg);
+}
+
+/** `env` with the usual toolchain bin directories appended to PATH (installers add them only for new shells). */
+async function envWithToolBinDirs(opts) {
+  const { getLspExtraBinDirs } = await loadLazyMod('lsps', LSPS_MOD_URL);
+  const base = { ...(opts.env || process.env) };
+  const key = Object.keys(base).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const isWin = (opts.platform || process.platform) === 'win32';
+  const extra = [
+    ...getLspExtraBinDirs(path.resolve(opts.homeDir || os.homedir())),
+    ...(isWin ? ['C:\\Program Files\\Go\\bin', 'C:\\Program Files\\nodejs'] : ['/usr/local/go/bin', '/opt/homebrew/bin', '/home/linuxbrew/.linuxbrew/bin']),
+  ];
+  base[key] = [String(base[key] || ''), ...extra].filter(Boolean).join(isWin ? ';' : ':');
+  return base;
+}
+
 /** The config edit for a configured LSP whose command does not resolve, or null. */
 function lspRewriteSpec(lsp, command) {
   if (!lsp?.configPath || !lsp.configKey || lsp.unparsedCommand) return null;
@@ -5337,6 +5363,23 @@ async function planLspBrokenFix(item, opts = {}) {
   const configured = Boolean(lsp.configFormat && lsp.configPath && lsp.configKey) && !lsp.healthError;
   const replacement = configured && !lsp.unparsedCommand ? await findLspReplacementBinary(lsp, opts) : null;
   if (replacement && replacement.command !== lsp.command) {
+    const projectCfg = isProjectLspConfig(lsp, opts);
+    if (projectCfg && path.isAbsolute(replacement.command)) {
+      return {
+        kind: 'lsp-broken',
+        key: item?.key,
+        title: item?.title || 'Repair LSP command',
+        fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
+        targetPath: lsp.configPath,
+        item,
+        ok: true,
+        status: 'skipped',
+        reason: `${lspInstall.tildePath(lsp.configPath, home)} is a project file that may be committed; Doctor does not write a path from this machine into it`,
+        remediationSteps: [
+          `Put ${path.basename(replacement.path)} on PATH and set the command of lsp.${lsp.configKey} to its bare name, or set the path by hand.`,
+        ],
+      };
+    }
     const spec = lspRewriteSpec(lsp, replacement.command);
     const rw = spec ? lspInstall.planLspCommandRewrite({ ...spec, homeDir: home }) : { ok: false, error: 'unsupported config format' };
     const base = { kind: 'lsp-broken', key: item?.key, title: item?.title || 'Repair LSP command', fixTier: FIX_TIERS.CONFIRM_WITH_DIFF, targetPath: lsp.configPath, item };
@@ -5349,7 +5392,12 @@ async function planLspBrokenFix(item, opts = {}) {
       rewriteSpec: spec,
       installAction: null,
       summary: `Point ${lsp.configKey} at ${rw.after}`,
-      previewLines: [`Config:  ${rw.path}`, `- command: ${rw.before}`, `+ command: ${rw.after}`, 'Note:    A backup of the config runs first'],
+      previewLines: [
+        `Config:  ${rw.path}${projectCfg ? ' (project file)' : ''}`,
+        `- command: ${rw.before}`,
+        `+ command: ${rw.after}`,
+        'Note:    A backup of the config runs first',
+      ],
     };
   }
   // 2. Reinstall from the catalog, installing a missing prerequisite (go, uv, npm, cargo) first.
@@ -5452,17 +5500,37 @@ async function applyLspBrokenFix(plan, opts = {}) {
     backupId = res.backupId;
     messages.push(`Set ${plan.rewriteSpec.key} command to ${res.after} in ${res.path}`);
   } else {
+    let installOpts = opts;
     if (plan.prereqAction?.cmd) {
       const pre = await applyInstallFix({ ...plan, installAction: plan.prereqAction }, opts);
       if (!pre.ok) return { ...plan, ok: false, status: 'failed', error: `Prerequisite install failed: ${pre.error}` };
       messages.push(pre.message);
+      // The new tool may be in a directory that only new shells have on PATH.
+      const env = await envWithToolBinDirs(opts);
+      const resolveInstaller =
+        typeof opts.resolveInstallerCommand === 'function'
+          ? opts.resolveInstallerCommand
+          : (await loadLazyMod('utilities', UTILITIES_MOD_URL)).resolveStandaloneInstallerCommand;
+      const act = plan.installAction;
+      if (!resolveInstaller(act.cmd, { platform: opts.platform, env, homeDir: opts.homeDir, cwd: opts.cwd, processCwd: process.cwd() })?.ok) {
+        return {
+          ...plan,
+          ok: true,
+          status: 'applied',
+          needsRerun: true,
+          message: `${pre.message}; ${act.cmd} is not on PATH yet, so open a new shell and run Doctor again to install ${lsp.name || 'the LSP'}`,
+        };
+      }
+      installOpts = { ...opts, env };
     }
-    const res = await applyInstallFix(plan, opts);
+    const res = await applyInstallFix(plan, installOpts);
     if (!res.ok || res.status !== 'applied') return res;
     messages.push(res.message);
     if (plan.rewriteSpec) {
       const replacement = await findLspReplacementBinary(lsp, opts);
-      if (replacement && replacement.command !== lsp.command) {
+      if (replacement && replacement.command !== lsp.command && isProjectLspConfig(lsp, opts) && path.isAbsolute(replacement.command)) {
+        messages.push(`left the project file ${plan.rewriteSpec.key} command unchanged; set it to ${path.basename(replacement.path)} with that binary on PATH`);
+      } else if (replacement && replacement.command !== lsp.command) {
         const rw = await writeLspRewrite({ ...plan.rewriteSpec, command: replacement.command }, opts);
         if (!rw.ok) return { ...plan, ok: false, status: 'failed', error: `Installed, but the config was not updated: ${rw.error}` };
         backupId = rw.backupId;
