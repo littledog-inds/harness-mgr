@@ -1417,6 +1417,28 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
     ok = false;
   }
+  // Exit 0 is not proof: check that the executable exists, probe its version, and check PATH (#628).
+  let verification = null;
+  let verifyError = null;
+  if (ok && deps.verifyInstall !== false) {
+    const { verifyInstalledTarget, isVerifiableInstallKind } = await import('./install-verify.js');
+    // No abort check here: the install already happened, so its result must still be reported.
+    if (isVerifiableInstallKind(target)) {
+      verification = await verifyInstalledTarget(target, {
+        ...(deps.env !== undefined ? { env: deps.env } : {}),
+        ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+        ...(deps.fs ? { fs: deps.fs } : {}),
+        ...(Array.isArray(deps.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
+        ...(deps.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
+        signal,
+      });
+      reportInstallVerification(target, verification, { isJson, quiet });
+      if (verification.verified === false) {
+        ok = false;
+        verifyError = `Installer exited 0, but no '${verification.commands.join("' / '")}' executable was found on PATH or in known install directories.`;
+      }
+    }
+  }
   const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
   if (isJson) {
     console.log(
@@ -1435,7 +1457,18 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
             : {}),
           ...(prereq ? { installedPrerequisite: prereq.catalogId } : {}),
           ...(skillDrift ? { skillDrift } : {}),
-          ...(ok ? {} : { error: res?.error || `Install failed (exit code ${res?.code ?? 1})` }),
+          ...(verification
+            ? {
+                verified: verification.verified,
+                binaryPath: verification.binaryPath,
+                binDir: verification.binDir,
+                version: verification.version,
+                onPath: verification.onPath,
+                ...(verification.pathRemediation ? { pathRemediation: verification.pathRemediation } : {}),
+              }
+            : {}),
+          ...(verifyError ? { code: 'INSTALL_VERIFICATION_FAILED' } : {}),
+          ...(ok ? {} : { error: verifyError || res?.error || `Install failed (exit code ${res?.code ?? 1})` }),
         },
         null,
         2
@@ -1443,7 +1476,29 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
     );
   }
   process.exitCode = ok ? 0 : 1;
-  return res;
+  return verification || verifyError ? { ...res, ok, verification } : res;
+}
+
+function reportInstallVerification(target, v, { isJson, quiet }) {
+  if (isJson || v.verified === null) return;
+  const name = cleanSingleLine(target.name || target.id);
+  if (v.verified === false) {
+    console.error(
+      cErr.red(
+        `${name}: install reported success, but no '${v.commands.map(cleanSingleLine).join("' / '")}' executable was found on PATH or in known install directories.`
+      )
+    );
+    console.error(cErr.yellow(`Check the installer output above, then run 'hm install ${cleanSingleLine(target.id)} --force' to retry.`));
+    return;
+  }
+  const where = cleanSingleLine(v.binaryPath);
+  const ver = v.version ? ` (v${cleanSingleLine(v.version)})` : '';
+  if (!v.onPath) {
+    console.error(cErr.yellow(`${name} installed to ${cleanSingleLine(v.binDir)}, which is not on PATH.`));
+    console.error(cErr.yellow(cleanSingleLine(v.pathRemediation)));
+    return;
+  }
+  if (!quiet) console.log(c.green(`Verified ${name}: ${where}${ver}`));
 }
 
 export async function cmdInstall(ctx, deps = null) {
@@ -1590,7 +1645,7 @@ async function runInstallCommand(ctx, deps = null) {
             id: target.id,
             name: target.name,
             kind: target.discoverKind || target._kind || 'harness',
-            alreadyInstalled: Boolean(target.alreadyInstalled),
+            alreadyInstalled: Boolean(target.alreadyInstalled || (target.installed === true && !target.shimOnly)),
             command: commandLabel,
             missingPrerequisite: prereq
               ? {
@@ -1610,7 +1665,7 @@ async function runInstallCommand(ctx, deps = null) {
     if (!quiet) {
       console.log(c.bold('Dry-run preview (no changes will be made):'));
       console.log(`  Item:    ${c.cyan(target.name)} (${target.id})`);
-      if (target.alreadyInstalled) {
+      if (target.alreadyInstalled || (target.installed === true && !target.shimOnly)) {
         console.log(`  Status:  ${c.green('Already installed')}`);
       }
       if (prereq) {
@@ -1622,8 +1677,26 @@ async function runInstallCommand(ctx, deps = null) {
     }
     return;
   }
-  if (target.alreadyInstalled && target.discoverKind === 'app') {
+  const force = flags.has('--force') || flags.has('-f');
+  const { isVerifiableInstallKind, verifyInstalledTarget } = await import('./install-verify.js');
+  const skipKind = target.discoverKind === 'app' || isVerifiableInstallKind(target);
+  // Scanned harness candidates carry `installed`; Discover items carry `alreadyInstalled` (#628).
+  if (!force && skipKind && (target.alreadyInstalled || (target.installed === true && !target.shimOnly))) {
     ctx.activity?.skip();
+    // Report what is already there: the scan's own path/version, else a fresh lookup + version probe.
+    const found =
+      target.discoverKind === 'app'
+        ? null
+        : target.activePath
+          ? { binaryPath: target.activePath, version: target.installedVersion || null, onPath: target.inPath !== false }
+          : await verifyInstalledTarget(target, {
+              ...(deps?.env !== undefined ? { env: deps.env } : {}),
+              ...(Array.isArray(deps?.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
+              ...(deps?.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
+              signal,
+            });
+    const manager = target.packageManager || target.source || null;
+    const version = found?.version && found.version !== 'unknown' ? found.version : null;
     if (isJson) {
       console.log(
         JSON.stringify(
@@ -1632,6 +1705,10 @@ async function runInstallCommand(ctx, deps = null) {
             id: target.id,
             name: target.name,
             alreadyInstalled: true,
+            skipped: true,
+            ...(found ? { binaryPath: found.binaryPath || null, version, onPath: found.onPath ?? null } : {}),
+            ...(manager ? { manager } : {}),
+            hint: 'Pass --force to reinstall.',
             hasBlockedInstallScripts: false,
             blockedInstallScripts: [],
             remediationCommands: [],
@@ -1642,8 +1719,15 @@ async function runInstallCommand(ctx, deps = null) {
       );
       return;
     }
-    if (!isQuietMode(ctx)) {
-      console.log(c.green(`${target.name} is already installed on this machine.`));
+    if (!quiet) {
+      const details = [found?.binaryPath, manager, version ? `v${version}` : null]
+        .filter(Boolean)
+        .map((s) => cleanSingleLine(String(s)))
+        .join(', ');
+      console.log(
+        c.green(`${cleanSingleLine(target.name || target.id)} is already installed${details ? ` (${details})` : ''}.`)
+      );
+      console.log(`Skipped. Run ${c.bold(`hm install ${cleanSingleLine(target.id)} --force`)} to reinstall.`);
     }
     return;
   }
