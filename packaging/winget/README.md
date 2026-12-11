@@ -1,7 +1,7 @@
 # WinGet packaging (`OoklaArielRide.HarnessManager`)
 
 > [!NOTE]
-> The tracked manifests are templates: they carry the current version (`2.11.0`) and `<SHA256_PLACEHOLDER>` digests, because the real SHA-256 values exist only after a release is published. Starting with `v2.10.0`, each tagged release builds both Windows portable `.zip` assets, renders manifests with the published digests via `scripts/update-winget-manifests.mjs`, and checks them with `winget validate`. `v2.9.1` and earlier shipped no Windows `.zip` assets.
+> The tracked manifests are templates: they carry the current version (`2.12.0`) and `<SHA256_PLACEHOLDER>` digests, because the real SHA-256 values exist only after a release is published. Starting with `v2.10.0`, each tagged release builds both Windows portable `.zip` assets, renders manifests with the published digests via `scripts/update-winget-manifests.mjs`, and checks them with `winget validate`. `v2.9.1` and earlier shipped no Windows `.zip` assets.
 
 This directory contains WinGet 1.6 multi-file manifests and the thin native Windows launcher source for publishing Harness Manager (`hm`) to [`microsoft/winget-pkgs`](https://github.com/microsoft/winget-pkgs):
 
@@ -27,11 +27,11 @@ Tagged releases in [`.github/workflows/release.yml`](../../.github/workflows/rel
 Always compute `microsoft/winget-pkgs` manifest digests from the **published GitHub Release's `SHA256SUMS.txt`** (never from a local rebuild, so hashes match the exact uploaded release assets):
 
 ```powershell
-# 1. Download SHA256SUMS.txt from the published GitHub Release (replace v2.11.0)
-gh release download v2.11.0 --repo littledog-inds/harness-mgr --pattern SHA256SUMS.txt --output dist\SHA256SUMS.txt --clobber
+# 1. Download SHA256SUMS.txt from the published GitHub Release (replace v2.12.0)
+gh release download v2.12.0 --repo littledog-inds/harness-mgr --pattern SHA256SUMS.txt --output dist\SHA256SUMS.txt --clobber
 
 # 2. Render zero-placeholder WinGet manifests from the published release checksums
-node scripts/update-winget-manifests.mjs --version 2.11.0 --checksums dist\SHA256SUMS.txt --out-dir dist\winget-manifests
+node scripts/update-winget-manifests.mjs --version 2.12.0 --checksums dist\SHA256SUMS.txt --out-dir dist\winget-manifests
 
 # 3. Validate with winget on Windows 10/11
 winget validate --manifest dist\winget-manifests

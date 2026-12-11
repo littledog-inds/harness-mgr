@@ -1,10 +1,10 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 
 PackageIdentifier: OoklaArielRide.HarnessManager
-PackageVersion: 2.11.0
+PackageVersion: 2.12.0
 PackageLocale: en-US
-Publisher: ookla-ariel-ride
-PublisherUrl: https://github.com/ookla-ariel-ride
+Publisher: littledog-inds
+PublisherUrl: https://github.com/littledog-inds
 PublisherSupportUrl: https://github.com/littledog-inds/harness-mgr/issues
 PackageName: Harness Manager
 PackageUrl: https://github.com/littledog-inds/harness-mgr
@@ -30,7 +30,7 @@ Tags:
   - codex
   - opencode
   - nodejs
-ReleaseNotesUrl: https://github.com/littledog-inds/harness-mgr/releases/tag/v2.11.0
+ReleaseNotesUrl: https://github.com/littledog-inds/harness-mgr/releases/tag/v2.12.0
 Documentations:
   - DocumentLabel: README
     DocumentUrl: https://github.com/littledog-inds/harness-mgr#readme
