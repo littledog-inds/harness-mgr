@@ -7,6 +7,7 @@ import {
   selectActivityEntries,
 } from '../activity-log.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
+import { isQuietMode } from './plain.js';
 
 const DEFAULT_LOG_LIMIT = 20;
 
@@ -76,7 +77,7 @@ export async function cmdLog(ctx) {
         signal: ctx?.signal || null,
       });
       if (!confirmed) {
-        console.log(c.gray('Cancelled.'));
+        if (!isQuietMode(ctx)) console.log(c.gray('Cancelled.'));
         return;
       }
     }
@@ -92,7 +93,9 @@ export async function cmdLog(ctx) {
       console.log(JSON.stringify({ ok: true, cleared: res.removed, path: res.path }, null, 2));
       return;
     }
-    console.log(res.removed ? c.green('Activity log cleared.') : c.gray('Activity log is already empty.'));
+    if (!isQuietMode(ctx)) {
+      console.log(res.removed ? c.green('Activity log cleared.') : c.gray('Activity log is already empty.'));
+    }
     return;
   }
 

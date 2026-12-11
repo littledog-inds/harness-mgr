@@ -24,6 +24,7 @@ import {
   formatAgeMs,
   sanitizeRegistryStatusForOutput,
   findCommandSpec,
+  isDryRun,
   CliError,
   throwMissingArgumentError,
   writePagedOutput,
@@ -1560,6 +1561,56 @@ async function runInstallCommand(ctx, deps = null) {
     });
   }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
+  const dryRun = isDryRun(ctx);
+  const quiet = isQuietMode(ctx);
+  if (dryRun) {
+    const prereq = detectMissingInstallPrerequisite(target.defaultInstall, {
+      registry: activeRegistry,
+      targetId: target.id,
+      ...deps?.prereqOpts,
+    });
+    const commandLabel = target.defaultInstall?.label || null;
+    if (isJson) {
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            dryRun: true,
+            id: target.id,
+            name: target.name,
+            kind: target.discoverKind || target._kind || 'harness',
+            alreadyInstalled: Boolean(target.alreadyInstalled),
+            command: commandLabel,
+            missingPrerequisite: prereq
+              ? {
+                  id: prereq.catalogId,
+                  name: prereq.name,
+                  tool: prereq.tool,
+                  command: prereq.installAction?.label || null,
+                }
+              : null,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+    if (!quiet) {
+      console.log(c.bold('Dry-run preview (no changes will be made):'));
+      console.log(`  Item:    ${c.cyan(target.name)} (${target.id})`);
+      if (target.alreadyInstalled) {
+        console.log(`  Status:  ${c.green('Already installed')}`);
+      }
+      if (prereq) {
+        console.log(
+          `  Prereq:  ${c.yellow(`${prereq.name} (${prereq.catalogId})`)} -> ${c.cyan(asciiVerbatim(prereq.installAction?.label || 'Manual install'))}`
+        );
+      }
+      console.log(`  Command: ${c.cyan(asciiVerbatim(commandLabel || 'No automated install command available'))}`);
+    }
+    return;
+  }
   if (target.alreadyInstalled && target.discoverKind === 'app') {
     ctx.activity?.skip();
     if (isJson) {
@@ -1649,11 +1700,12 @@ async function runSelfUpdateCommand(ctx) {
     });
   }
 
-  if (check.error && !flags.has('--force')) {
+  const forceFlag = flags.has('--force') || flags.has('-f');
+  if (check.error && !forceFlag) {
     throw new CliError(`Could not verify latest release (${check.error}).`, {
       exitCode: 1,
       code: 'SELF_UPDATE_CHECK_FAILED',
-      hint: 'Pass --force to attempt self-update anyway.',
+      hint: 'Pass --force (-f) to attempt self-update anyway.',
       details: { check },
     });
   }
@@ -1728,7 +1780,7 @@ async function runSelfUpdateCommand(ctx) {
           : check.installMode !== 'git' && !check.isGitCheckout
             ? check.latestVersion
             : null,
-      force: flags.has('--force'),
+      force: forceFlag,
       signal,
       confirmCleanup:
         canPromptCleanup || assumeYes

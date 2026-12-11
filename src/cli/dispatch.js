@@ -159,6 +159,7 @@ export function analyzeStartup(parsed) {
     !isMetaHelpOrVersion &&
     !dumbTerminal &&
     !flags.has('--no-input') &&
+    !flags.has('--ci') &&
     !flags.has('--json') &&
     !flags.has('--plain') &&
     !flags.has('-q') &&
@@ -211,7 +212,7 @@ export function runHelpOrVersion(ctx, cmd) {
   if (cmd === 'help') {
     if (!hasHelpFlag(flags)) {
       assertVersionFlagIsRootOnly(cmd, flags);
-      validateFlagsForSpec(findCommandSpec('help'), flags);
+      validateFlagsForSpec(findCommandSpec('help'), flags, positional);
     }
     const topic = positional[0];
     if (topic) {

@@ -593,7 +593,7 @@ test('#299 CLI: invalid usage arguments exit 2 with guidance', (t) => {
 test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and the man page', (t) => {
   const usageSpec = COMMAND_SPECS.find((s) => s.name === 'usage');
   assert.ok(usageSpec);
-  assert.deepEqual(usageSpec.allowedFlags, ['--days', '--json']);
+  assert.deepEqual(usageSpec.allowedFlags, ['--days', '--plain', '--json']);
   const sessionsSpec = COMMAND_SPECS.find((s) => s.name === 'sessions');
   assert.ok(sessionsSpec.allowedFlags.includes('--usage') && sessionsSpec.allowedFlags.includes('--days'));
 
@@ -602,7 +602,7 @@ test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and th
   assert.match(dispatch, /case 'usage':.*loadEcosystem\(\)\)\.cmdUsage\(ctx\)/);
 
   const man = fs.readFileSync(path.join(REPO_ROOT, 'man', 'hm.1'), 'utf8');
-  assert.match(man, /hm usage \[id\] \[\\-\\-days <N>\] \[\\-\\-json\]/);
+  assert.match(man, /hm usage \[id\] \[\\-\\-days <N>\] \[\\-\\-plain\|\\-\\-json\]/);
   assert.match(man, /hm sessions \[id\] \[\\-\\-usage/);
 
   const typecheck = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'jsconfig.typecheck.json'), 'utf8'));
@@ -612,6 +612,6 @@ test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and th
   t.after(() => rmTemp(home));
   const help = runHm(['help', 'usage'], home, { NO_COLOR: '1' });
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /hm usage \[id\] \[--days <N>\] \[--json\]/);
+  assert.match(help.stdout, /hm usage \[id\] \[--days <N>\] \[--plain\|--json\]/);
   assert.match(runHm(['--help'], home, { NO_COLOR: '1' }).stdout, /hm usage \[id\]/);
 });

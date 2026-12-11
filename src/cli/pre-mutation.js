@@ -21,7 +21,7 @@ export async function guardPreMutation(ctx, action, targets, { destructive = fal
   const res = await snapshotBeforeMutation(action, targets, { allowSkipped, signal: ctx.signal });
   ctx.signal?.throwIfAborted(); // Ctrl+C during the backup must not reach the mutator.
   if (res.ok) return res.backupId;
-  if (destructive && !ctx.flags.has('--force')) throw preBackupBlockedError(action, res.error);
+  if (destructive && !(ctx.flags.has('--force') || ctx.flags.has('-f'))) throw preBackupBlockedError(action, res.error);
   console.error(cErr.yellow(`Warning: pre-${action} backup failed: ${cleanSingleLine(res.error)}`));
   return null;
 }
