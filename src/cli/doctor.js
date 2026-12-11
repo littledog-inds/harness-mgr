@@ -2403,10 +2403,7 @@ export async function runDoctorFixCli(
           ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
           ...(typeof removeDir === 'function' ? { removeDir } : {}),
         });
-        const rec = projectOutcomeRecord(res);
-        if (res.status === 'applied') applied.push(rec);
-        else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
-        else failed.push(rec);
+        record(res);
         continue;
       }
 

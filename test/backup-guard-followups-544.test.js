@@ -721,3 +721,42 @@ test('the cleanup modal repeats the [C] hint when only the rollback copy was kep
   );
   assert.ok(lines.some((l) => /press \[C\]/.test(l)), lines.join('\n'));
 });
+
+test('Ctrl+C during the npm prefix lookup is a cancel, not an unsafe removal', async (t) => {
+  const s = sandbox(t);
+  const shim = s.write('tools/tool.cmd', '@echo off');
+  const controller = new AbortController();
+  const resolveNpmPrefix = async () => (controller.abort(), null);
+  const check = watchKeptInstall(shim, { platform: 'win32', resolveNpmPrefix });
+  await assert.rejects(check([{ type: 'npm-global', pkg: 'tool' }], controller.signal), { name: 'AbortError' });
+});
+
+test('an already-cancelled self-update never calls beforeChange', async (t) => {
+  const dir = gitCheckout(t);
+  const controller = new AbortController();
+  let hooks = 0;
+  const res = await runSelfUpdate(() => {}, {
+    installDir: dir,
+    signal: controller.signal,
+    execCapture: gitExec(dir, '2'),
+    runCommand: async (_cmd, args) => {
+      if (args[0] === 'fetch') controller.abort();
+      return { ok: true, code: 0 };
+    },
+    beforeChange: async () => (hooks++, true),
+  });
+  assert.equal(hooks, 0);
+  assert.equal(res.cancelled, true);
+});
+
+test('a symlinked shell profile never counts as already naming the directory', async (t) => {
+  if (process.platform === 'win32') return t.skip('needs symlinks');
+  const s = sandbox(t);
+  if (!sandboxEnv(t, s, { SHELL: '/bin/zsh' })) return t.skip('os.homedir() ignores HOME on this platform');
+  const updater = await import('../src/updater.js');
+  const real = s.write('dotfiles/zshrc', `export PATH='${path.join(s.homeDir, 'known')}':"$PATH"\n`);
+  fs.symlinkSync(real, path.join(s.homeDir, '.zshrc'));
+  const guarded = createGuardedMutators({ ...updater, addDirToUserPath: async () => ({ ok: true }) }, null);
+  await guarded.addDirToUserPath(path.join(s.homeDir, 'known'), () => {});
+  assert.equal(count(s), 1, 'any doubt takes the snapshot');
+});

@@ -94,7 +94,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L168](../src/remote/headless.js#L168) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSandboxForeground` | [src/remote/sandbox.js#L317](../src/remote/sandbox.js#L317) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 | `execCapture` | [src/scanner.js#L387](../src/scanner.js#L387) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
-| `runSelfUpdate` | [src/self-update.js#L3919](../src/self-update.js#L3919) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3920](../src/self-update.js#L3920) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `openSessionInTerminal` | [src/sessions.js#L1525](../src/sessions.js#L1525) | Spawns a terminal emulator with shell: false to resume a session in a new window or tab. |
 | `terminateChildProcess` | [src/subprocess.js#L58](../src/subprocess.js#L58) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `killSurvivingProcessGroup` | [src/subprocess.js#L277](../src/subprocess.js#L277) | Sends SIGKILL to the surviving members of a detached POSIX process group. |
@@ -260,7 +260,7 @@ Install-mode classification, release version checks, and verified in-place upgra
 | --- | --- | --- |
 | `detectInstallMode` | [src/self-update.js#L288](../src/self-update.js#L288) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
 | `checkSelfUpdate` | [src/self-update.js#L443](../src/self-update.js#L443) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `runSelfUpdate` | [src/self-update.js#L3919](../src/self-update.js#L3919) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L3920](../src/self-update.js#L3920) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
 ## `remote-control` — Remote Control (16)

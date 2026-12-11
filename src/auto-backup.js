@@ -1058,6 +1058,8 @@ export function watchKeptInstall(keptPath, opts = {}) {
     const prefixless = (a) => a?.type === 'npm-global' && !a.prefix && a.pkg;
     if (platform === 'win32' && actions.some(prefixless)) {
       globalPrefix ??= (await resolvePrefix(signal).catch(() => null)) || null;
+      // Ctrl+C during the lookup is a cancel, not an unsafe removal.
+      signal?.throwIfAborted();
       if (!globalPrefix) return `could not resolve the global npm prefix that the removal would use (${keptPath})`;
       actions = actions.map((a) => (prefixless(a) ? { ...a, prefix: globalPrefix } : a));
     }
@@ -1079,14 +1081,17 @@ function pathProfileTargets(updater) {
 
 const MAX_PROFILE_BYTES = 1024 * 1024;
 
-/** True when the shell profile (or the legacy fish file) already names `dir`. */
+/**
+ * True when the shell profile (or the legacy fish file) already names `dir` exactly. Any doubt
+ * (a link, an unreadable or large file) answers false, so the snapshot is taken.
+ */
 function profileMentions(updater, dir) {
   const profile = updater.resolveUserPathProfile?.();
-  if (!profile || typeof dir !== 'string' || !dir.trim()) return false;
+  if (!profile || typeof dir !== 'string' || !dir) return false;
   return [profile.profilePath, profile.legacyFishPath].filter(Boolean).some((p) => {
     try {
-      const st = fs.statSync(p);
-      return st.isFile() && st.size <= MAX_PROFILE_BYTES && fs.readFileSync(p, 'utf8').includes(dir.trim());
+      const st = fs.lstatSync(p);
+      return st.isFile() && st.size <= MAX_PROFILE_BYTES && fs.readFileSync(p, 'utf8').includes(dir);
     } catch {
       return false;
     }
@@ -1158,7 +1163,13 @@ export function createGuardedMutators(updater, selfUpdate) {
         : await snapshotBeforeMutation('dedupe', await harnessBackupTargetsAsync(ids), { signal });
       // `local-npm-dir` removal never looks at the signal, so check it here.
       if (opts?.signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
-      const unsafe = await checkKept?.([removeAction], opts?.signal);
+      let unsafe;
+      try {
+        unsafe = await checkKept?.([removeAction], signal);
+      } catch (err) {
+        if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
+        throw err;
+      }
       if (unsafe) {
         const error = `Nothing was removed: ${unsafe}.`;
         onLine?.(error, true);

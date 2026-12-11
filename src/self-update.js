@@ -3901,7 +3901,8 @@ async function runNpmSelfUpdate({
  */
 async function beforeSelfUpdateChange(opts, onLine, mode, beforeVer) {
   if (typeof opts.beforeChange !== 'function') return null;
-  if ((await opts.beforeChange({ mode })) !== false && !opts.signal?.aborted) return null;
+  // Already cancelled: no backup, nothing changes.
+  if (!opts.signal?.aborted && (await opts.beforeChange({ mode })) !== false && !opts.signal?.aborted) return null;
   onLine('Self-update cancelled before start.', true);
   return { ok: false, mode, cancelled: true, beforeVer, afterVer: beforeVer };
 }
