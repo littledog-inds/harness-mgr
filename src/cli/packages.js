@@ -1110,6 +1110,24 @@ export function resolveInstallCandidate(
   return { target: null, exact: false, unsupported: null, ambiguous: null };
 }
 
+// Package-index refresh commands (dnf refreshes stale metadata itself; pacman needs a full -Syu, never a bare -Sy).
+const NATIVE_REFRESH_COMMANDS = Object.freeze({
+  apt: '`sudo apt-get update`',
+  pacman: '`sudo pacman -Syu` (this upgrades the whole system)',
+  apk: '`sudo apk update`',
+});
+
+/**
+ * Hint for a failed native Linux package-manager install (#639). hm runs `sudo -n` with stdin closed, so a
+ * sudo password prompt fails instead of waiting; the user can run the interactive command themselves.
+ */
+export function nativeInstallFailureHint(action) {
+  if (typeof action?.nativePackageManager !== 'string' || typeof action.manualHint !== 'string') return null;
+  const refreshCmd = NATIVE_REFRESH_COMMANDS[action.nativePackageManager];
+  const refresh = refreshCmd ? ` If the package is not found, run ${refreshCmd} first.` : '';
+  return `Run \`${cleanSingleLine(action.manualHint)}\` in a terminal, then run hm again.${refresh}`;
+}
+
 export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const { flags = new Set(), signal = null } = ctx || {};
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
@@ -1161,6 +1179,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
     platform: deps.platform,
     brewCmd: deps.brewCmd,
     hasBrew: deps.hasBrew,
+    nativePackageManager: deps.nativePackageManager,
     isCommandAvailable: deps.isCommandAvailable,
     ...(deps.env !== undefined ? { env: deps.env } : {}),
     ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
@@ -1239,6 +1258,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       platform: deps.platform,
       brewCmd: deps.brewCmd,
       hasBrew: deps.hasBrew,
+      nativePackageManager: deps.nativePackageManager,
       isCommandAvailable: deps.isCommandAvailable,
       ...(deps.env !== undefined ? { env: deps.env } : {}),
       ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
@@ -1308,7 +1328,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
         {
           exitCode: 1,
           code: 'PREREQUISITE_INSTALL_FAILED',
-          hint,
+          hint: nativeInstallFailureHint(prereq.installAction) || hint,
           details: { missingPrerequisite },
         }
       );
@@ -1408,6 +1428,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: install failed (exit ${exitCode})`));
     }
   }
+  const nativeHint = res?.ok || res?.skipped ? null : nativeInstallFailureHint(target.defaultInstall);
+  if (nativeHint && !isJson) console.error(cErr.yellow(nativeHint));
   let ok = Boolean(res?.ok);
   const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, {
     targetName: target.name,
@@ -1481,6 +1503,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                   (after && !after.ok
                     ? after.error || 'Package installed, but a harness MCP config was not updated'
                     : res?.error || `Install failed (exit code ${res?.code ?? 1})`),
+                ...(nativeHint ? { hint: nativeHint } : {}),
               }),
         },
         null,

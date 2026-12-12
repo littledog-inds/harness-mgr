@@ -1050,6 +1050,12 @@
           "ripgrep"
         ]
       },
+      "linuxPackages": {
+        "apt": "ripgrep",
+        "dnf": "ripgrep",
+        "pacman": "ripgrep",
+        "apk": "ripgrep"
+      },
       "lastPushedAt": "2026-11-24"
     },
     {
@@ -1098,6 +1104,11 @@
           "install",
           "fd-find"
         ]
+      },
+      "linuxPackages": {
+        "dnf": "fd-find",
+        "pacman": "fd",
+        "apk": "fd"
       },
       "lastPushedAt": "2026-12-06"
     },
@@ -1148,6 +1159,12 @@
           "github.com/junegunn/fzf@latest"
         ]
       },
+      "linuxPackages": {
+        "apt": "fzf",
+        "dnf": "fzf",
+        "pacman": "fzf",
+        "apk": "fzf"
+      },
       "lastPushedAt": "2026-12-01"
     },
     {
@@ -1189,6 +1206,12 @@
           "install",
           "jq"
         ]
+      },
+      "linuxPackages": {
+        "apt": "jq",
+        "dnf": "jq",
+        "pacman": "jq",
+        "apk": "jq"
       },
       "lastPushedAt": "2026-12-07"
     },
@@ -1338,6 +1361,12 @@
           "git-delta"
         ]
       },
+      "linuxPackages": {
+        "apt": "git-delta",
+        "dnf": "git-delta",
+        "pacman": "git-delta",
+        "apk": "delta"
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -1395,6 +1424,12 @@
           "install",
           "github.com/cli/cli/v2/cmd/gh@latest"
         ]
+      },
+      "linuxPackages": {
+        "apt": "gh",
+        "dnf": "gh",
+        "pacman": "github-cli",
+        "apk": "github-cli"
       },
       "lastPushedAt": "2026-12-07"
     },
@@ -1455,6 +1490,11 @@
           "--locked"
         ]
       },
+      "linuxPackages": {
+        "dnf": "uv",
+        "pacman": "uv",
+        "apk": "uv"
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -1495,6 +1535,11 @@
           "install",
           "gitleaks"
         ]
+      },
+      "linuxPackages": {
+        "apt": "gitleaks",
+        "dnf": "gitleaks",
+        "pacman": "gitleaks"
       },
       "lastPushedAt": "2026-11-25"
     },
@@ -1594,6 +1639,12 @@
           "install",
           "git"
         ]
+      },
+      "linuxPackages": {
+        "apt": "git",
+        "dnf": "git",
+        "pacman": "git",
+        "apk": "git"
       }
     },
     {
@@ -1643,6 +1694,12 @@
           "install",
           "go"
         ]
+      },
+      "linuxPackages": {
+        "apt": "golang-go",
+        "dnf": "golang",
+        "pacman": "go",
+        "apk": "go"
       }
     },
     {
@@ -1743,6 +1800,24 @@
         "args": [
           "install",
           "node"
+        ]
+      },
+      "linuxPackages": {
+        "apt": [
+          "nodejs",
+          "npm"
+        ],
+        "dnf": [
+          "nodejs",
+          "npm"
+        ],
+        "pacman": [
+          "nodejs",
+          "npm"
+        ],
+        "apk": [
+          "nodejs",
+          "npm"
         ]
       }
     }

@@ -182,14 +182,22 @@ export const HARNESS_CATALOG = [
     homepage: 'https://antigravity.google',
     description: 'Google Antigravity agentic coding CLI with workflows, skills, and subagents.',
     latestSource: { type: 'none' },
+    // Official channels (antigravity.google/docs/getting-started, tab "cli"): WinGet on Windows, the
+    // `antigravity-cli` Homebrew cask on macOS, and the checksum-verifying install.sh on Linux/WSL.
+    // `agy update` self-updates every channel, so agy stays out of the upgrade smoke targets.
     defaultInstall: {
-      label: 'Installed via Antigravity installer',
-      cmd: null,
-      args: [],
+      label: 'winget install --id Google.AntigravityCLI -e',
+      cmd: 'winget',
+      args: ['install', '--id', 'Google.AntigravityCLI', '-e'],
+    },
+    installMac: {
+      label: 'brew install --cask antigravity-cli',
+      cmd: 'brew',
+      args: ['install', '--cask', 'antigravity-cli'],
     },
     popularRank: 4,
-    wslInstall: null,
-    platforms: ['win32', 'darwin', 'linux'],
+    wslInstall: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    platforms: ['win32', 'darwin', 'linux', 'wsl'],
   },
   {
     id: 'gemini',
