@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { readRegularFileNoFollowSafe } from '../../src/fs-safe.js';
 import { tokenizeJs } from './js-tokenizer.mjs';
 
 /**
@@ -142,9 +143,10 @@ export function collectMetrics(root, dirs = SCOPE_DIRS) {
   const metrics = new Map();
   for (const abs of files) {
     const rel = path.relative(root, abs).split(path.sep).join('/');
-    const st = fs.lstatSync(abs);
-    if (!st.isFile() || st.size > MAX_SOURCE_BYTES) continue;
-    metrics.set(rel, measureSource(fs.readFileSync(abs, 'utf8')));
+    const source = readRegularFileNoFollowSafe(abs, { maxBytes: MAX_SOURCE_BYTES });
+    if (source.status === 'invalid') continue;
+    if (source.status !== 'ok') throw new Error(`size-ratchet: cannot read ${rel} (${source.status})`);
+    if (!source.truncated) metrics.set(rel, measureSource(source.raw));
   }
   return new Map([...metrics].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
 }
