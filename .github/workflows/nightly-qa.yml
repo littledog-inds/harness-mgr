@@ -1,0 +1,119 @@
+name: Nightly QA
+
+# Runs the QA scripts that no other workflow covers (#658), so they cannot bitrot unnoticed:
+# the UX gallery, the fleet contact sheet, the remote soak, Windows coverage with the per-module
+# floors, and a 5x repeat-run flake detector. Any failing job turns the run red.
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qa-scripts:
+    name: QA scripts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      # The fleet script refuses an --out outside the user profile on Windows, and RUNNER_TEMP can sit on another drive.
+      - name: Choose QA output directory under the home directory
+        shell: bash
+        run: node -e 'const os=require("os"),path=require("path");require("fs").appendFileSync(process.env.GITHUB_ENV,"QA_DIR="+path.join(os.homedir(),"hm-qa")+"\n")'
+
+      - name: Run UX gallery sweep
+        shell: bash
+        run: npm run ux:gallery -- --out "${QA_DIR}/ux-gallery" --no-png
+
+      - name: Run fleet contact sheet
+        shell: bash
+        run: npm run qa:fleet -- --local --out "${QA_DIR}/fleet"
+
+      - name: Run remote soak
+        shell: bash
+        run: npm run test:soak:remote -- --out "${QA_DIR}/soak.json"
+
+      - name: Upload QA reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-qa-${{ matrix.os }}
+          path: ${{ env.QA_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  windows-coverage:
+    name: Windows coverage and module floors
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Run test suite with coverage thresholds and module floors
+        run: npm run test:coverage -- --cobertura "$env:RUNNER_TEMP\cobertura-windows.xml"
+
+      - name: Upload Windows Cobertura report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura-coverage-windows
+          path: ${{ runner.temp }}\cobertura-windows.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  flake-detector:
+    name: Flake detector (5 runs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Run the suite 5 times and report flaky tests
+        run: npm run test:flake -- --runs 5 --out "${RUNNER_TEMP}/flake-report.md"
+
+      - name: Upload flake report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-report
+          path: ${{ runner.temp }}/flake-report.md
+          if-no-files-found: ignore
+          retention-days: 14

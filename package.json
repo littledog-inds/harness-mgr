@@ -58,6 +58,7 @@
     "test:e2e:lifecycle": "node ./scripts/e2e-lifecycle-smoke.mjs",
     "test:cli:matrix": "node ./scripts/cli-matrix.mjs",
     "test:coverage": "node ./scripts/check-coverage.mjs",
+    "test:flake": "node ./scripts/flake-detector.mjs",
     "review": "node ./scripts/adversarial-review.mjs",
     "setup:hooks": "git config core.hooksPath .githooks"
   },

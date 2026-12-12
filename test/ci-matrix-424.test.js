@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
 
+/** Collapses all whitespace so that indentation and line-wrap changes do not break an assertion. */
+const flat = (text) => text.replace(/\s+/g, ' ');
+
 /** Returns the YAML block of one top-level job in a workflow (default ci.yml). */
 function jobBlock(id, yml = ciYml) {
   const start = yml.indexOf(`\n  ${id}:\n`);
@@ -18,9 +21,10 @@ function jobBlock(id, yml = ciYml) {
 test('#424: PR matrix keeps the ubuntu coverage gate and macOS Node 22', () => {
   const block = jobBlock('test');
   assert.doesNotMatch(block, /\n {4}if:/, 'test must run on every event');
-  assert.match(block, /os: ubuntu-latest\n\s+node-version: '20'/);
-  assert.match(block, /os: ubuntu-latest\n\s+node-version: '22'/);
-  assert.match(block, /os: macos-latest\n\s+node-version: '22'/);
+  const legs = flat(block);
+  for (const leg of ["os: ubuntu-latest node-version: '20'", "os: ubuntu-latest node-version: '22'", "os: macos-latest node-version: '22'"]) {
+    assert.ok(legs.includes(leg), `test matrix must keep ${leg}`);
+  }
   assert.ok(block.includes('run: npm run test:coverage'));
   assert.ok(jobBlock('static-analysis').includes('runs-on: ubuntu-slim'));
 });
@@ -30,7 +34,7 @@ test('#424: Windows Node 22 runs in 2 shards with WinGet validation on shard 1',
   assert.ok(block.includes('runs-on: windows-latest'));
   assert.ok(block.includes('shard: [1, 2]'));
   assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/2'));
-  assert.match(block, /- name: Validate WinGet manifests \(Windows\)\n\s+if: matrix\.shard == 1\n/);
+  assert.ok(flat(block).includes('- name: Validate WinGet manifests (Windows) if: matrix.shard == 1 '));
 });
 
 test('#424: main keeps Node 20 on macOS and Windows', () => {
@@ -99,11 +103,11 @@ test('#469: release depends on a credential-free job that runs the live suites',
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const gate = jobBlock('live-e2e', releaseYml);
   for (const cmd of LIVE_SUITES) assert.ok(gate.includes(`run: ${cmd}\n`), `live-e2e must run ${cmd}`);
-  assert.match(gate, /\n {4}permissions:\n {6}contents: read\n {4}steps:/);
+  assert.ok(flat(gate).includes('permissions: contents: read steps:'));
   assert.match(gate, CHECKOUT_WITHOUT_CREDENTIALS);
   assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const release = jobBlock('release', releaseYml);
-  assert.match(release, /\n {4}needs: \[[^\]]*\blive-e2e\b[^\]]*\]\n/);
+  assert.match(flat(release), /needs: \[[^\]]*\blive-e2e\b[^\]]*\]/);
   assert.doesNotMatch(release, /\n {4}if:/, 'release must not override a failed dependency');
 });
 
