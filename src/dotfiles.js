@@ -3204,8 +3204,14 @@ function copyDirectorySafe(srcDir, dstDir, env) {
  * @boundary Deletes an existing file, symlink, junction, or directory at a link target before re-linking.
  */
 function removeExistingTarget(targetPath, env) {
-  const lst = lstatSafe(targetPath, env.fsOps);
-  if (!lst) return;
+  let lst;
+  try {
+    lst = env.fsOps.lstatSync(targetPath);
+  } catch (err) {
+    // #557: only a missing path means "nothing to remove"; EIO/EACCES must reach the caller.
+    rethrowUnlessMissing(err);
+    return;
+  }
   if (lst.isSymbolicLink() || lst.isFile()) {
     env.fsOps.unlinkSync(targetPath);
   } else if (lst.isDirectory()) {

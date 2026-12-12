@@ -2731,7 +2731,7 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
   }
 
   let records = loaded.records.slice();
-  const { sizes: blobSizes } = scanBlobSizes(blobsDir);
+  const { sizes: blobSizes, errors: blobScanErrors } = scanBlobSizes(blobsDir);
 
   const calcReferencedBytes = (list) => {
     const seen = new Set();
@@ -2786,7 +2786,8 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
 
   const gc = gcUnreferencedBlobs(blobsDir, records);
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
-  const gcErrors = [...sweepErrors, ...gc.errors];
+  // A blob the size scan could not read also skews retention, so it is reported with GC failures.
+  const gcErrors = [...blobScanErrors, ...sweepErrors, ...gc.errors];
   const warning = joinGcWarning(
     gc.remainingBytes > budget
       ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
@@ -2927,6 +2928,7 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
 
   let records = loaded.records.slice();
   const blobSizes = blobScan.sizes;
+  const blobScanErrors = blobScan.errors;
 
   const calcReferencedBytes = (list) => {
     const seen = new Set();
@@ -2982,7 +2984,8 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
 
   const gc = await gcUnreferencedBlobsAsync(blobsDir, records);
   const budget = Number(opts.maxStoreBytes) > 0 ? Number(opts.maxStoreBytes) : MAX_STORE_BYTES;
-  const gcErrors = [...sweepErrors, ...gc.errors];
+  // A blob the size scan could not read also skews retention, so it is reported with GC failures.
+  const gcErrors = [...blobScanErrors, ...sweepErrors, ...gc.errors];
   const warning = joinGcWarning(
     gc.remainingBytes > budget
       ? `Backup store (${gc.remainingBytes} bytes) exceeds ${budget} bytes; only protected snapshots remain`
@@ -3857,6 +3860,7 @@ export async function listBackupSnapshotsAsync(opts = {}) {
     totalBlobBytes: blobScan.totalBytes,
     blobCount: blobScan.sizes.size,
     scanErrors: loaded.scanErrors,
+    blobScanErrors: blobScan.errors,
   };
 }
 
@@ -3938,7 +3942,7 @@ export function listBackupSnapshots(opts = {}) {
   }
 
   const loaded = loadAllSnapshotsDetailed(dirs.snapshotsDir);
-  const { sizes, totalBytes } = scanBlobSizes(dirs.blobsDir);
+  const { sizes, totalBytes, errors: blobScanErrors } = scanBlobSizes(dirs.blobsDir);
 
   const snapshots = loaded.records.map(({ snapshot: s }) => {
     const entries = Array.isArray(s.entries) ? s.entries : [];
@@ -3965,6 +3969,7 @@ export function listBackupSnapshots(opts = {}) {
     totalBlobBytes: totalBytes,
     blobCount: sizes.size,
     scanErrors: loaded.scanErrors,
+    blobScanErrors,
   };
 }
 
