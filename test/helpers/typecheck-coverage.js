@@ -33,6 +33,31 @@ export function listFilesRecursive(repoRoot, relDir) {
 }
 
 /**
+ * @param {string} pattern
+ * @returns {{ norm: string, deep: RegExpExecArray | null }}
+ */
+function parseTsconfigPattern(pattern) {
+  const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  const deep = /^([^*?]+)\/\*\*\/\*(\.[A-Za-z0-9.]+)$/.exec(norm);
+  if (!deep && /[*?]/.test(norm)) throw new Error(`Unsupported tsconfig pattern in typecheck coverage helper: ${pattern}`);
+  return { norm, deep };
+}
+
+/**
+ * True when repo-relative `rel` matches a pattern, without touching the filesystem.
+ * A literal path matches itself and, as a directory, everything under it.
+ *
+ * @param {string} rel
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function matchesTsconfigPattern(rel, pattern) {
+  const { norm, deep } = parseTsconfigPattern(pattern);
+  if (deep) return rel.startsWith(`${deep[1]}/`) && rel.endsWith(deep[2]);
+  return rel === norm || rel.startsWith(`${norm}/`);
+}
+
+/**
  * Expand one tsconfig `include`/`exclude` entry. Supports the two forms this repository uses:
  * a literal file path and `<dir>/**\/*<ext>` (every `<ext>` file under `<dir>`, at any depth).
  * A bare directory name matches everything under it, as tsc does for `exclude`.
@@ -43,13 +68,11 @@ export function listFilesRecursive(repoRoot, relDir) {
  * @returns {string[]}
  */
 export function expandTsconfigPattern(repoRoot, pattern) {
-  const norm = pattern.replace(/\\/g, '/').replace(/^\.\//, '');
-  const deep = /^([^*?]+)\/\*\*\/\*(\.[A-Za-z0-9.]+)$/.exec(norm);
+  const { norm, deep } = parseTsconfigPattern(pattern);
   if (deep) {
     const [, dir, ext] = deep;
     return listFilesRecursive(repoRoot, dir).filter((rel) => rel.endsWith(ext));
   }
-  if (/[*?]/.test(norm)) throw new Error(`Unsupported tsconfig pattern in typecheck coverage helper: ${pattern}`);
   const abs = path.join(repoRoot, norm);
   if (!fs.existsSync(abs)) return [];
   return fs.statSync(abs).isDirectory() ? listFilesRecursive(repoRoot, norm) : [norm];
@@ -63,8 +86,13 @@ export function expandTsconfigPattern(repoRoot, pattern) {
  * @returns {Set<string>}
  */
 export function typecheckedFiles(repoRoot, config = readTypecheckConfig(repoRoot)) {
-  const excluded = new Set((config.exclude || []).flatMap((p) => expandTsconfigPattern(repoRoot, p)));
-  return new Set(config.include.flatMap((p) => expandTsconfigPattern(repoRoot, p)).filter((rel) => !excluded.has(rel)));
+  // Excludes are matched by path, so an excluded tree such as node_modules is never walked.
+  const exclude = config.exclude || [];
+  return new Set(
+    config.include
+      .flatMap((p) => expandTsconfigPattern(repoRoot, p))
+      .filter((rel) => !exclude.some((p) => matchesTsconfigPattern(rel, p)))
+  );
 }
 
 /**

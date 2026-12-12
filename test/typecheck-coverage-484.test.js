@@ -11,6 +11,7 @@ import {
   countLines,
   expandTsconfigPattern,
   listFilesRecursive,
+  matchesTsconfigPattern,
   readTypecheckConfig,
   srcTypecheckCoverage,
   typecheckedFiles,
@@ -67,7 +68,10 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
   }
   assert.ok(config.include.includes('src/**/*.js'), 'new src/ modules are type-checked without a manual entry');
   assert.ok(config.include.includes('types/node-runtime.d.ts'));
-  assert.ok(config.include.includes('scripts/typecheck.mjs'));
+  assert.deepEqual(
+    config.include.filter((p) => p.startsWith('scripts/')),
+    ['scripts/external-tool.mjs', 'scripts/typecheck.mjs']
+  );
   assert.deepEqual(config.exclude, ['node_modules']);
 });
 
@@ -91,6 +95,33 @@ test('#484 helper: expandTsconfigPattern handles literals, deep globs, directori
 
   const checked = typecheckedFiles(root, { include: ['src/**/*.js', 'other/f.js'], exclude: ['src/sub/deeper'] });
   assert.deepEqual([...checked].sort(), ['other/f.js', 'src/a.js', 'src/sub/c.js']);
+  const globExcluded = typecheckedFiles(root, { include: ['src/**/*.js'], exclude: ['src/sub/**/*.js'] });
+  assert.deepEqual([...globExcluded].sort(), ['src/a.js']);
+
+  // Excludes are matched by path: an unreadable excluded tree is never walked.
+  const walled = path.join(root, 'node_modules');
+  fs.mkdirSync(path.join(walled, 'pkg'), { recursive: true });
+  const realReaddir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (dir, ...rest) => {
+    if (String(dir).startsWith(walled)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return realReaddir(dir, ...rest);
+  });
+  const skipped = typecheckedFiles(root, { include: ['src/a.js'], exclude: ['node_modules'] });
+  assert.deepEqual([...skipped], ['src/a.js']);
+  t.mock.restoreAll();
+});
+
+test('#484 helper: matchesTsconfigPattern matches by path without touching the filesystem', () => {
+  assert.equal(matchesTsconfigPattern('src/a.js', 'src/**/*.js'), true);
+  assert.equal(matchesTsconfigPattern('src/x/y/z.js', 'src/**/*.js'), true);
+  assert.equal(matchesTsconfigPattern('src/a.mjs', 'src/**/*.js'), false);
+  assert.equal(matchesTsconfigPattern('srcx/a.js', 'src/**/*.js'), false);
+  assert.equal(matchesTsconfigPattern('node_modules/p/i.js', 'node_modules'), true);
+  assert.equal(matchesTsconfigPattern('node_modules/p/i.js', './node_modules/'), true);
+  assert.equal(matchesTsconfigPattern('node_modulesx/i.js', 'node_modules'), false);
+  assert.equal(matchesTsconfigPattern('src/sub/c.js', 'src\\sub'), true);
+  assert.equal(matchesTsconfigPattern('src/a.js', 'src/a.js'), true);
+  assert.throws(() => matchesTsconfigPattern('src/a.js', 'src/*.js'), /Unsupported tsconfig pattern/);
 });
 
 test('#484 helper: srcTypecheckCoverage weights by lines and lists unchecked modules', (t) => {

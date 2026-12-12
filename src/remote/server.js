@@ -327,7 +327,7 @@ export function acceptHttpConnection(sock, { insecureLan = false, perIp, activeS
  * @property {(idx: number) => void} selectItem
  * @property {(tabId: string) => void} resetSelection
  * @property {(name: string) => boolean} openModal
- * @property {(tabId: string) => boolean} selectTab
+ * @property {(target: string | number) => boolean} selectTab - Tab id or 1-based tab number.
  * @property {(code?: number) => void} exit
  */
 
@@ -987,7 +987,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       const denials = bridge.getDenialCount?.() ?? 0;
       result = await runRpc(method, params, textEntry, conn);
       if ((bridge.getDenialCount?.() ?? 0) > denials) {
-        const { code, operation, error } = bridge.getLastDenial();
+        // A bridge that counts denials without exposing details still reports the block.
+        const { code, operation, error } = bridge.getLastDenial?.() ?? {};
         result = { ...result, blocked: { code, operation, error } };
       }
     } finally {
