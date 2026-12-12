@@ -651,3 +651,11 @@ test('#667 CLI: hm ecosystem --json includes statuslines', (t) => {
   assert.ok(Array.isArray(eco.statuslines));
   assert.ok(eco.statuslines.some((s) => s.harness === 'gemini'));
 });
+
+test('#667 discovery: skipPathCheck lists script paths without probing PATH for bare commands', (t) => {
+  const sb = sandbox(t);
+  sb.write(sb.locs.claude.path, JSON.stringify({ statusLine: { command: 'not-installed-statusline-667 --x' } }));
+  assert.equal(scanStatuslines({ homeDir: sb.homeDir, pathEnv: '' })[0].broken, true);
+  assert.equal(scanStatuslines({ homeDir: sb.homeDir, pathEnv: '', skipPathCheck: true })[0].broken, false);
+  assert.deepEqual(listStatuslineScriptPaths({ homeDir: sb.homeDir }), []);
+});

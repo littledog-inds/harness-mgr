@@ -96,7 +96,7 @@ function firstCommandToken(cmd) {
  * directly); a bare command must resolve on PATH. Never runs the command.
  *
  * @param {string} rawCmd
- * @param {{ homeDir: string, baseDir: string, workDir: string | null, scope: string, pathEnv?: string, pathExt?: string }} ctx
+ * @param {{ homeDir: string, baseDir: string, workDir: string | null, scope: string, pathEnv?: string, pathExt?: string, skipPathCheck?: boolean }} ctx
  * @returns {{ broken: boolean, issue: string | null, scriptPath: string | null }}
  */
 export function checkStatuslineCommand(rawCmd, ctx) {
@@ -110,6 +110,7 @@ export function checkStatuslineCommand(rawCmd, ctx) {
   if (script.broken || script.scriptPath) {
     return { broken: Boolean(script.broken), issue: script.issue || null, scriptPath: script.scriptPath || null };
   }
+  if (ctx.skipPathCheck) return { broken: false, issue: null, scriptPath: null };
   const first = firstCommandToken(rawCmd);
   if (!first || /[\\/$%`|&;<>()]/.test(first) || first.startsWith('~')) return { broken: false, issue: null, scriptPath: null };
   const base = first.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
@@ -166,7 +167,7 @@ function scanClaude(loc, parsed, ctx, out) {
     const rec = baseRecord(loc, key);
     const enabled = !disableAll && (typeof cfg === 'object' ? cfg.enabled !== false && cfg.disabled !== true : true);
     const check = enabled
-      ? checkStatuslineCommand(rawCmd, { homeDir: ctx.home, baseDir: path.dirname(loc.rootDir), workDir: ctx.cwd, scope: loc.scope, pathEnv: ctx.pathEnv, pathExt: ctx.pathExt })
+      ? checkStatuslineCommand(rawCmd, { homeDir: ctx.home, baseDir: path.dirname(loc.rootDir), workDir: ctx.cwd, scope: loc.scope, pathEnv: ctx.pathEnv, pathExt: ctx.pathExt, skipPathCheck: ctx.skipPathCheck })
       : { broken: false, issue: null, scriptPath: null };
     const managed = /^hm(?:\.cmd|\.exe)?\s+statusline\s+render\b/.test(rawCmd.trim());
     const segMatch = managed ? /--segments(?:=|\s+)([A-Za-z,-]+)/.exec(rawCmd) : null;
@@ -277,13 +278,13 @@ function scanHermes(loc, text, out) {
  * Global locations are listed when the harness config directory exists; workspace locations only
  * when they configure a statusline.
  *
- * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, pathEnv?: string, pathExt?: string, codexHome?: string, hermesHome?: string, xdgConfigHome?: string }} [opts]
+ * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, pathEnv?: string, pathExt?: string, codexHome?: string, hermesHome?: string, xdgConfigHome?: string, skipPathCheck?: boolean }} [opts]
  * @returns {any[]}
  */
 export function scanStatuslines(opts = {}) {
   const home = opts.homeDir ? path.resolve(opts.homeDir) : HOME;
   const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? path.resolve(opts.cwd) : null;
-  const ctx = { home, cwd, pathEnv: opts.pathEnv, pathExt: opts.pathExt };
+  const ctx = { home, cwd, pathEnv: opts.pathEnv, pathExt: opts.pathExt, skipPathCheck: Boolean(opts.skipPathCheck) };
   /** @type {any[]} */
   const out = [];
   for (const loc of resolveStatuslineLocations(opts)) {
@@ -345,7 +346,8 @@ export function listStatuslineScriptPaths(opts = {}) {
   const paths = [];
   let records = [];
   try {
-    records = scanStatuslines(opts);
+    // Only resolved script paths matter here, so skip the PATH lookups for bare commands.
+    records = scanStatuslines({ ...opts, skipPathCheck: true });
   } catch {
     return paths;
   }
