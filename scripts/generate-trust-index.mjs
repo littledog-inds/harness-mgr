@@ -61,7 +61,7 @@ export const TRUST_DOMAINS = Object.freeze([
   Object.freeze({
     id: 'telemetry',
     title: 'Telemetry',
-    description: 'Reserved domain for future opt-in telemetry boundaries (zero runtime entrypoints in the current codebase).',
+    description: 'Opt-in telemetry boundaries.',
   }),
 ]);
 
@@ -867,7 +867,9 @@ function escapeMarkdownCell(text) {
 function toRelativeMarkdownHref(outputPath, repoRoot, relFilePosix) {
   const absOutDir = path.dirname(path.resolve(outputPath));
   const absTarget = path.resolve(repoRoot, ...relFilePosix.split('/'));
-  const rel = path.relative(absOutDir, absTarget).split(path.sep).join('/');
+  const rel = path.relative(absOutDir, absTarget).split(path.sep)
+    .map((part) => encodeURIComponent(part).replace(/\(/g, '%28').replace(/\)/g, '%29'))
+    .join('/');
   return rel.startsWith('.') ? rel : `./${rel}`;
 }
 
@@ -882,104 +884,37 @@ export function renderTrustIndexMarkdown(entries, opts = {}) {
   const repoRoot = path.resolve(opts.repoRoot || REPO_ROOT);
   const outputPath = path.resolve(opts.outputPath || path.join(repoRoot, 'docs', 'trust-index.md'));
 
-  /** @type {Map<string, Array<{ domain: string, boundary: string, symbol: string, kind: string, exported: boolean, file: string, line: number }>>} */
-  const byDomain = new Map();
+  const lines = [
+    '<!-- Generated deterministically by scripts/generate-trust-index.mjs — do not edit manually. -->',
+    '<!-- Regenerate: npm run trust:generate | Verify: npm run trust:check -->',
+    '',
+    '# Trust & Security-Boundary Code Index',
+    '',
+    '[README](../README.md) › Trust index',
+    '',
+    'Open a source file and search for the named symbol to read its boundary.',
+    'Add `@feature <domain>` and `@boundary <description>` to the declaration when a boundary changes.',
+    'Run `npm run trust:generate` to update this index. CI checks it with `npm run trust:check`.',
+    '',
+    TRUST_DOMAINS.map(({ id }) => `[\`${id}\`](#${id})`).join(' · '),
+  ];
+
   for (const domain of TRUST_DOMAINS) {
-    byDomain.set(domain.id, []);
-  }
-
-  for (const entry of entries) {
-    const bucket = byDomain.get(entry.domain);
-    if (bucket) {
-      bucket.push(entry);
-    }
-  }
-
-  for (const list of byDomain.values()) {
-    list.sort(
-      (a, b) =>
-        compareCodePoint(a.file, b.file) ||
-        a.line - b.line ||
-        compareCodePoint(a.symbol, b.symbol) ||
-        compareCodePoint(a.boundary, b.boundary)
+    lines.push('', `<a id="${domain.id}"></a>`, `## \`${domain.id}\` — ${domain.title}`, '', domain.description);
+    const domainEntries = entries.filter((entry) => entry.domain === domain.id).sort(
+      (a, b) => compareCodePoint(a.file, b.file) || compareCodePoint(a.symbol, b.symbol) || compareCodePoint(a.boundary, b.boundary)
     );
-  }
+    if (domainEntries.length === 0) lines.push('', 'No annotated entrypoints.');
 
-  const uniqueFiles = new Set(entries.map((e) => e.file));
-  const activeDomainCount = TRUST_DOMAINS.filter((d) => (byDomain.get(d.id)?.length || 0) > 0).length;
-
-  const lines = [];
-  lines.push('<!-- Generated deterministically by scripts/generate-trust-index.mjs — do not edit manually. -->');
-  lines.push('<!-- Regenerate: npm run trust:generate | Verify: npm run trust:check -->');
-  lines.push('');
-  lines.push('# Trust & Security-Boundary Code Index');
-  lines.push('');
-  lines.push('[README](../README.md) › Trust index');
-  lines.push('');
-  lines.push(
-    'This index maps every JSDoc-annotated security-boundary entrypoint across `bin/` and `src/` to its exact file and line number. ' +
-      'CI verifies that this file stays synchronized with the codebase via `npm run trust:check`.'
-  );
-  lines.push('');
-  lines.push('## Summary');
-  lines.push('');
-  lines.push(
-    `- **Annotated entrypoints:** ${entries.length} across ${uniqueFiles.size} source file${uniqueFiles.size === 1 ? '' : 's'} and ${activeDomainCount} active domain${activeDomainCount === 1 ? '' : 's'}`
-  );
-  lines.push(`- **Schema domains:** ${TRUST_DOMAINS.length} (${TRUST_DOMAINS.map((d) => `\`${d.id}\``).join(', ')})`);
-  lines.push('- **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)');
-  lines.push('');
-  lines.push('| Domain | Entrypoints | Files | Scope |');
-  lines.push('| --- | ---: | ---: | --- |');
-
-  for (const domain of TRUST_DOMAINS) {
-    const domainEntries = byDomain.get(domain.id) || [];
-    const domainFiles = new Set(domainEntries.map((e) => e.file));
-    const anchor = `#${domain.id}`;
-    const label = domainEntries.length > 0 ? `[\`${domain.id}\`](${anchor})` : `\`${domain.id}\``;
-    lines.push(
-      `| ${label} | ${domainEntries.length} | ${domainFiles.size} | ${escapeMarkdownCell(domain.description)} |`
-    );
-  }
-
-  lines.push('');
-  lines.push('## How to Audit');
-  lines.push('');
-  lines.push('1. Run `npm run trust:check` to confirm every symbol and line number below matches the current source tree.');
-  lines.push('2. Follow the relative links (`../src/...#L<line>`) to inspect each security-boundary entrypoint directly.');
-  lines.push(
-    '3. When adding or modifying code that touches outbound networking, subprocesses, secret redaction, backups, config/file writes, WSL probing, self-update, remote control, or telemetry, annotate the entrypoint with JSDoc `@feature <domain>` and `@boundary <what it reads, writes, executes, or sends>` tags and run `npm run trust:generate`.'
-  );
-
-  for (const domain of TRUST_DOMAINS) {
-    const domainEntries = byDomain.get(domain.id) || [];
-    if (domainEntries.length === 0) continue;
-
-    lines.push('');
-    lines.push(`<a id="${domain.id}"></a>`);
-    lines.push(`## \`${domain.id}\` — ${domain.title} (${domainEntries.length})`);
-    lines.push('');
-    lines.push(domain.description);
-    lines.push('');
-    lines.push('| Symbol | Location | Boundary |');
-    lines.push('| --- | --- | --- |');
-
+    let currentFile;
     for (const entry of domainEntries) {
-      const href = toRelativeMarkdownHref(outputPath, repoRoot, entry.file);
-      const locLabel = `${entry.file}#L${entry.line}`;
-      lines.push(
-        `| \`${escapeMarkdownCell(entry.symbol)}\` | [${locLabel}](${href}#L${entry.line}) | ${escapeMarkdownCell(entry.boundary)} |`
-      );
-    }
-  }
-
-  const emptyDomains = TRUST_DOMAINS.filter((d) => (byDomain.get(d.id)?.length || 0) === 0);
-  if (emptyDomains.length > 0) {
-    lines.push('');
-    lines.push('## Reserved / Zero-Entrypoint Domains');
-    lines.push('');
-    for (const domain of emptyDomains) {
-      lines.push(`- \`${domain.id}\`: 0 annotated entrypoints. ${domain.description}`);
+      if (entry.file !== currentFile) {
+        currentFile = entry.file;
+        const href = toRelativeMarkdownHref(outputPath, repoRoot, currentFile);
+        const label = currentFile.replace(/[`\x00-\x1f\x7f]/g, encodeURIComponent);
+        lines.push('', `### [\`${label}\`](${href})`, '', '| Symbol | Boundary |', '| --- | --- |');
+      }
+      lines.push(`| \`${escapeMarkdownCell(entry.symbol)}\` | ${escapeMarkdownCell(entry.boundary)} |`);
     }
   }
 

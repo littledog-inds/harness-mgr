@@ -256,8 +256,8 @@ test('#306: generator is deterministic (byte-identical, LF-only, POSIX paths) an
     assert.ok(!content1.includes('\r'), 'Generated docs/trust-index.md must use LF-only line endings');
     assert.ok(!content1.includes('\\bin\\'), 'Generated links must use POSIX slashes');
     assert.ok(!content1.includes('\\src\\'), 'Generated links must use POSIX slashes');
-    assert.ok(content1.includes('[bin/app.js#L6](../bin/app.js#L6)'));
-    assert.ok(content1.includes('[src/sub/net-helper.js#L5](../src/sub/net-helper.js#L5)'));
+    assert.ok(content1.includes('[`bin/app.js`](../bin/app.js)'));
+    assert.ok(content1.includes('[`src/sub/net-helper.js`](../src/sub/net-helper.js)'));
     assert.ok(content1.includes('Calls HTTPS endpoint \\| redacts creds.'));
 
     const gen2 = runGenerateTrustIndexCli([], { repoRoot: tmpRoot, outputPath: outPath });
@@ -277,21 +277,27 @@ test('#306: generator is deterministic (byte-identical, LF-only, POSIX paths) an
     assert.match(crlfCheck.stderr, /CRLF/);
     assert.match(crlfCheck.stderr, /Run npm run trust:generate/);
 
-    // Restore fresh index, then shift a source line number to simulate drift
+    // Moving the declaration or changing source line endings leaves the index untouched.
     fs.writeFileSync(outPath, content1, 'utf8');
     writeTempFile(
       tmpRoot,
       'src/sub/net-helper.js',
       [
-        '// Inserted line shifting line number from 5 to 6',
+        '// Moved down one line.',
         '/**',
         ' * @feature network',
         ' * @boundary Calls HTTPS endpoint | redacts creds.',
         ' */',
         'export async function fetchApi() {}',
-      ].join('\n')
+      ].join('\r\n')
     );
 
+    const shifted = runGenerateTrustIndexCli(['--check'], { repoRoot: tmpRoot, outputPath: outPath });
+    assert.equal(shifted.exitCode, 0, shifted.stderr);
+    assert.doesNotMatch(content1, /#L\d+|Annotated entrypoints:|Schema domains:/);
+
+    const source = path.join(tmpRoot, 'src', 'sub', 'net-helper.js');
+    fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace('fetchApi', 'fetchRemoteApi'));
     const driftedCheck = runGenerateTrustIndexCli(['--check'], { repoRoot: tmpRoot, outputPath: outPath });
     assert.equal(driftedCheck.exitCode, 1);
     assert.match(driftedCheck.stderr, /out of date/);
@@ -308,6 +314,20 @@ test('#306: generator is deterministic (byte-identical, LF-only, POSIX paths) an
   } finally {
     rmTemp(tmpRoot);
   }
+});
+
+test('#788 sorts symbols independently of declaration order and links to paths with URL punctuation', () => {
+  const file = 'src/a #1(x).js';
+  const declaration = (name) => `/**\n * @feature network\n * @boundary Reads ${name}.\n */\nfunction ${name}() {}`;
+  function render(names) {
+    const parsed = parseTrustAnnotationsFromSource(names.map(declaration).join('\r\n'), file);
+    assert.deepEqual(parsed.errors, []);
+    return renderTrustIndexMarkdown(parsed.entries);
+  }
+  const page = render(['zeta', 'alpha']);
+  assert.equal(page, render(['alpha', 'zeta']));
+  assert.ok(page.includes('### [`src/a #1(x).js`](../src/a%20%231%28x%29.js)'));
+  assert.ok(page.indexOf('| `alpha` |') < page.indexOf('| `zeta` |'));
 });
 
 test('#306: real repository docs/trust-index.md matches codebase, covers all required domains, and has accurate links', () => {
@@ -355,26 +375,21 @@ test('#306: real repository docs/trust-index.md matches codebase, covers all req
   assert.equal(cliRes.status, 0, cliRes.stderr || cliRes.stdout);
   assert.match(cliRes.stdout, /docs\/trust-index\.md is up to date/);
 
-  // Verify every emitted table link resolves to the exact file and line declaring that symbol
-  const rowRe = /^\|\s*`([^`]+)`\s*\|\s*\[([^\]]+)#L(\d+)\]\(\.\.\/([^)#]+)#L(\d+)\)\s*\|/gm;
-  let match;
-  let verifiedRows = 0;
-  while ((match = rowRe.exec(onDisk)) !== null) {
-    const [, symbol, labelFile, labelLineStr, hrefFile, hrefLineStr] = match;
-    assert.equal(labelFile, hrefFile);
-    assert.equal(labelLineStr, hrefLineStr);
-    const lineNum = Number.parseInt(labelLineStr, 10);
-    const absFile = path.join(REPO_ROOT, ...labelFile.split('/'));
-    assert.ok(fs.existsSync(absFile), `Linked file does not exist: ${labelFile}`);
-    const fileLines = fs.readFileSync(absFile, 'utf8').replace(/\r\n/g, '\n').split('\n');
-    const targetLine = fileLines[lineNum - 1] || '';
-    assert.ok(
-      targetLine.includes(symbol),
-      `Expected ${labelFile}#L${lineNum} to contain symbol "${symbol}", got: ${targetLine}`
-    );
-    verifiedRows++;
+  // Compare every emitted domain/file/symbol with the scanner, including repeated symbols.
+  const rows = [];
+  let domain, file;
+  for (const line of onDisk.split('\n')) {
+    const heading = /^<a id="([^"]+)"><\/a>$/.exec(line);
+    const link = /^### \[`([^`]+)`\]\(\.\.\/(.+)\)$/.exec(line);
+    const row = /^\| `([^`]+)` \|/.exec(line);
+    if (heading) domain = heading[1];
+    if (link) {
+      file = link[1];
+      assert.equal(decodeURIComponent(link[2]), file);
+    }
+    if (row) rows.push([domain, file, row[1]]);
   }
-  assert.equal(verifiedRows, scan.entries.length, 'Every extracted entry must appear in docs/trust-index.md');
+  assert.deepEqual(rows.sort(), scan.entries.map((e) => [e.domain, e.file, e.symbol]).sort());
 
   // Verify wiring in package.json, SECURITY.md, README.md, check-release.mjs, and ci.yml
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));

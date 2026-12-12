@@ -74,6 +74,10 @@ Run **Verify release and QA secrets** in Actions to check the configured credent
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
+CI checks both generated documents on each pull request. The trust index groups annotated symbols by domain and file. Moving a declaration within its file leaves the index unchanged. After a boundary changes, run `npm run trust:generate`.
+
+The manual lists commands alphabetically. Each command lists its flags. The option sections define each flag once per distinct meaning. After CLI metadata changes, run `npm run man:generate`. Commit each changed document with its source.
+
 Before you push, run:
 
 ```sh
