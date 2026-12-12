@@ -69,7 +69,7 @@ test('#688 hm skills sync without -q still prints a report', (t) => {
 });
 
 test('#688 shouldInterceptSignals covers skills sync', () => {
-  assert.match(SRC('cli/dispatch.js'), /resolvedCmdName === 'skills'\)\s*&&/);
+  assert.match(SRC('cli/dispatch.js'), /resolvedCmdName === 'skills'(?: \|\| resolvedCmdName === 'statusline')?\)\s*&&/);
 });
 
 test('#688 hm install rejects extra positionals', () => {

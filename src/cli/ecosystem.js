@@ -96,7 +96,9 @@ export async function cmdEcosystem(ctx) {
   const lsps = eco.lsps || [];
   const configs = eco.configs || [];
   const rules = eco.rules || [];
-  const hooks = eco.hooks || [];
+  // Statuslines have their own section (#667); the hooks scan still reports Claude's for `hm hooks`.
+  const hooks = (eco.hooks || []).filter((h) => h.kind !== 'statusline');
+  const statuslines = eco.statuslines || [];
 
   if (isPlainMode(ctx)) {
     const records = [];
@@ -160,6 +162,15 @@ export async function cmdEcosystem(ctx) {
         h.path || h.event || null,
       ]);
     }
+    for (const sl of statuslines) {
+      records.push([
+        'statusline',
+        sl.key,
+        sl.harness,
+        sl.broken ? 'broken' : sl.configured ? (sl.enabled === false ? 'disabled' : 'ok') : 'default',
+        sl.path || null,
+      ]);
+    }
     writePlainRecords(records);
     return;
   }
@@ -173,6 +184,7 @@ export async function cmdEcosystem(ctx) {
   const offPathLsps = lsps.filter((l) => !l.broken && !l.inPath && !l.workspaceRelative && l.path).length;
   const onPathLsps = lsps.filter((l) => !l.broken && l.inPath).length;
   const brokenHooks = hooks.filter((h) => h.broken).length;
+  const brokenStatuslines = statuslines.filter((sl) => sl.broken).length;
   const installedSkills = skills.filter((sk) => {
     const loc = classifySkillLocations(sk);
     return loc.validLocations.length > 0 || (loc.copyHashes.length === 0 && !sk.hasDanglingSymlink);
@@ -185,8 +197,10 @@ export async function cmdEcosystem(ctx) {
   const authHarnesses = configs.filter((cfg) => cfg.hasAuth);
   const globalRules = rules.filter((r) => r.scope === 'global');
   const workspaceRules = rules.filter((r) => r.scope === 'workspace');
-  const hasDoctorIssues = brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0 || danglingSymlinkCount > 0;
-  const issuesCount = brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks + danglingSymlinkCount;
+  const hasDoctorIssues =
+    brokenMcps > 0 || brokenLsps > 0 || offPathLsps > 0 || brokenHooks > 0 || brokenStatuslines > 0 || danglingSymlinkCount > 0;
+  const issuesCount =
+    brokenMcps + mismatchGroups + brokenLsps + offPathLsps + brokenHooks + brokenStatuslines + danglingSymlinkCount;
 
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan('Ecosystem Summary'))}`);
@@ -440,6 +454,25 @@ export async function cmdEcosystem(ctx) {
   }
   console.log('');
 
+  // 7. Statuslines (#667)
+  const configuredSl = statuslines.filter((sl) => sl.configured);
+  const slStats = [
+    `${configuredSl.length} configured of ${statuslines.length}`,
+    ...(brokenStatuslines > 0 ? [c.red(`${brokenStatuslines} broken`)] : []),
+  ].join(' · ');
+  console.log(`  ${c.bold('Statuslines')} ${c.gray(`(${slStats})`)}`);
+  if (statuslines.length === 0) {
+    console.log(`    ${c.gray('No harness statusline settings detected.')}`);
+  } else {
+    for (const sl of statuslines) {
+      const st = sl.broken ? c.red('[broken]') : !sl.configured ? c.gray('[default]') : sl.enabled === false ? c.gray('[hidden]') : c.green('[ok]');
+      const label = cleanSingleLine(`${sl.harnessLabel}${sl.scope === 'Workspace' ? ' (workspace)' : ''}`);
+      console.log(`    ${st} ${c.cyan(label)} ${c.gray(cleanSingleLine(sl.broken ? sl.issue || sl.detail : sl.detail))}`);
+    }
+    console.log(`    ${c.gray('Run `hm statusline sync --dry-run` to standardize them.')}`);
+  }
+  console.log('');
+
   // Issues count footer
   if (issuesCount > 0) {
     const parts = [];
@@ -448,6 +481,7 @@ export async function cmdEcosystem(ctx) {
     if (brokenLsps > 0) parts.push(`${brokenLsps} broken LSP`);
     if (offPathLsps > 0) parts.push(`${offPathLsps} off-PATH LSP`);
     if (brokenHooks > 0) parts.push(`${brokenHooks} broken hook`);
+    if (brokenStatuslines > 0) parts.push(`${brokenStatuslines} broken statusline`);
     if (danglingSymlinkCount > 0) {
       parts.push(`${danglingSymlinkCount} broken skill symlink${danglingSymlinkCount === 1 ? '' : 's'}`);
     }

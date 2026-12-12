@@ -13,6 +13,7 @@ import * as hooks from '../src/ecosystem/hooks.js';
 import * as skills from '../src/ecosystem/skills.js';
 import * as lsps from '../src/ecosystem/lsps.js';
 import * as preview from '../src/ecosystem/preview.js';
+import * as statuslineScan from '../src/statusline/scan.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -34,7 +35,7 @@ function writeFileEnsure(filePath, content) {
   fs.writeFileSync(filePath, content, 'utf8');
 }
 
-test('#148: src/ecosystem.js barrel preserves all 23 public exports with identical submodule references', () => {
+test('#148: src/ecosystem.js barrel preserves all 24 public exports with identical submodule references', () => {
   const expectedMapping = {
     // shared.js
     isProtectedAuthFile: shared.isProtectedAuthFile,
@@ -54,6 +55,8 @@ test('#148: src/ecosystem.js barrel preserves all 23 public exports with identic
     scanRulesFiles: rules.scanRulesFiles,
     // hooks.js
     scanHooksAndPlugins: hooks.scanHooksAndPlugins,
+    // statusline/scan.js (#667)
+    scanStatuslines: statuslineScan.scanStatuslines,
     // skills.js
     parseSkillFrontmatter: skills.parseSkillFrontmatter,
     resolveSkillByQuery: skills.resolveSkillByQuery,

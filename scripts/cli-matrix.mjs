@@ -1049,7 +1049,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-    '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show',
+'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments',
   ]);
 
   let command = null;
@@ -2902,6 +2902,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--budget --cwd --json', args: ['rules', '--budget', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'rules', option: '--effective --cwd --json', args: ['rules', '--effective', '--cwd', sandbox.work, '--json'], expectExit: [0] },
     { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
+    { command: 'statusline', option: '--json', args: ['statusline', '--json'], expectExit: [0] },
+    { command: 'statusline', option: 'sync --dry-run --json', args: ['statusline', 'sync', '--dry-run', '--json'], expectExit: [0, 1], noPlain: true },
     { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
     { command: 'usage', option: '--json', args: ['usage', '--json'], expectExit: [0] },
     // #668: shell profile viewer is read-only; the sandbox home holds no profiles, so `--show` exits 1 (no such profile).
@@ -3033,6 +3035,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--budget --ascii', args: ['rules', '--budget', '--cwd', sandbox.work, '--ascii'] },
     { command: 'rules', option: '--effective --ascii', args: ['rules', '--effective', '--cwd', sandbox.work, '--ascii'] },
     { command: 'hooks', option: '--ascii', args: ['hooks', '--ascii'] },
+    { command: 'statusline', option: '--ascii', args: ['statusline', '--ascii'] },
     { command: 'sessions', option: '--ascii', args: ['sessions', '--ascii'] },
     { command: 'log', option: '--ascii', args: ['log', '--ascii'] },
     { command: 'changelog', option: 'claude --ascii', args: ['changelog', 'claude', '--ascii'], expectExit: [0, 1] },
@@ -3137,6 +3140,10 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --all --prune', args: ['rules', 'sync', '--dry-run', '--all', '--prune', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'statusline', option: 'sync --dry-run --preset --targets --on-drift', args: ['statusline', 'sync', '--dry-run', '--preset', 'full', '--targets', 'claude,codex', '--on-drift', 'keep-local'], expectExit: [0, 1] },
+    { command: 'statusline', option: 'sync --dry-run --segments --source', args: ['statusline', 'sync', '--dry-run', '--segments', 'model,cwd', '--source', 'statusline.json'], expectExit: [0, 1] },
+    { command: 'statusline', option: 'render --segments', args: ['statusline', 'render', '--segments', 'model,cwd'], expectExit: [0] },
+    { command: 'statusline', option: '--cwd', args: ['statusline', '--cwd', sandbox.work], expectExit: [0] },
     // #299: the usage summary reads only local session logs under the sandbox home.
     { command: 'usage', option: '--days --json', args: ['usage', '--days', '7', '--json'], expectExit: [0] },
     { command: 'usage', option: '--plain', args: ['usage', '--plain'], expectExit: [0] },

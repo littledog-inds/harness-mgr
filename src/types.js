@@ -30,6 +30,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'LspRecord',
   'RuleRecord',
   'HookRecord',
+  'StatuslineRecord',
   'EcosystemResult',
   'DoctorSeverity',
   'DoctorDiagnostic',
@@ -440,6 +441,30 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * Secret-redacted statusline setting for one harness config file (#667).
+ * @typedef {Object} StatuslineRecord
+ * @property {string} id
+ * @property {'statusline'} kind
+ * @property {'claude' | 'codex' | 'gemini' | 'opencode' | 'hermes'} harness
+ * @property {string} harnessLabel
+ * @property {'Global' | 'Workspace'} scope
+ * @property {string} path
+ * @property {string} key Native setting, e.g. `statusLine`, `tui.status_line`, `ui.footer.items`.
+ * @property {'command' | 'items' | 'toggle'} format
+ * @property {boolean} configured
+ * @property {string | null} command Redacted command (Claude Code only).
+ * @property {string[] | null} items Native item ids.
+ * @property {string[]} segments Canonical segments the setting shows.
+ * @property {boolean} enabled
+ * @property {boolean} managed True when the command is `hm statusline render`.
+ * @property {boolean} broken
+ * @property {string | null} issue
+ * @property {string | null} scriptPath Resolved local script referenced by the command.
+ * @property {{ value: string | null, server: string | null, tool: string | null } | null} provider Codex MCP status line provider.
+ * @property {string} detail
+ */
+
+/**
  * Unified result returned by `scanEcosystem()` and `scanEcosystemAsync()`.
  * @typedef {Object} EcosystemResult
  * @property {HarnessConfigSummary[]} configs
@@ -449,6 +474,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {LspRecord[]} lsps
  * @property {RuleRecord[]} rules
  * @property {HookRecord[]} hooks
+ * @property {StatuslineRecord[]} [statuslines]
  */
 
 /**

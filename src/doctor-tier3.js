@@ -41,6 +41,7 @@ export const TIER3_FILE_BACKED_PREVIEW_KINDS = Object.freeze(
     'instruction-size',
     'skill-override',
     'hook-broken',
+    'statusline-broken',
     'hook-hygiene',
     'hook-duplicate',
     'instruction-hygiene',
@@ -463,6 +464,17 @@ export function buildTier3RemediationSteps(item, opts = {}) {
         `Open ${pathLabel} ([o]) or preview it ([v]) to inspect the broken ${hookLabel} configuration for ${harnessName}.`,
         'Check that the referenced hook command or script path exists on disk, then read its source before anything executes it. Treat a script from a repository you did not write as untrusted.',
         'Only if the user explicitly trusts the script: restore execute permission (`chmod +x <script>` on POSIX). Do not run an untrusted hook to test it; it runs with the full permissions of the user.',
+        'Re-run `hm doctor` to check that the finding cleared.',
+      ];
+      break;
+    }
+
+    case 'statusline-broken': {
+      const keyLabel = formatCleanSingleLine(item?.statusline?.key || 'statusLine', opts);
+      steps = [
+        `Open ${pathLabel} ([o]) or preview it ([v]) to inspect the ${keyLabel} statusline setting for ${harnessName}.`,
+        'Check that the referenced statusline script or command exists on disk or on PATH, and read a script before anything runs it. Treat a script you did not write as untrusted.',
+        'Only if the user trusts the script: restore execute permission (`chmod +x <script>` on POSIX), or install the missing command. Or run `hm statusline sync --dry-run` to preview a statusline that hm renders itself.',
         'Re-run `hm doctor` to check that the finding cleared.',
       ];
       break;
