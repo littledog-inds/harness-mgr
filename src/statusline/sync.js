@@ -257,7 +257,9 @@ export async function syncStatuslines(opts = {}) {
     let rootOk = false;
     try {
       rootOk = fs.statSync(loc.rootDir).isDirectory();
-    } catch {}
+    } catch {
+      // Missing or inaccessible harness root directory; skip target during sync.
+    }
     if (!rootOk) {
       if (tgt.targets) {
         op.status = 'skipped';

@@ -41,7 +41,9 @@ export function readGitBranch(dir) {
     let lst = null;
     try {
       lst = fs.lstatSync(dotGit);
-    } catch {}
+    } catch {
+      // Missing or inaccessible .git at this ancestor; continue walking up.
+    }
     if (lst) {
       let gitDir = null;
       if (lst.isDirectory()) {
@@ -141,7 +143,9 @@ export function readStatuslineStdin(stdin = process.stdin, timeoutMs = 1500) {
       stdin.removeListener('error', finish);
       try {
         stdin.pause?.();
-      } catch {}
+      } catch {
+        // Best-effort stream teardown when stdin is already closed or destroyed.
+      }
       resolve(size > MAX_STDIN_BYTES ? '' : Buffer.concat(chunks).toString('utf8'));
     };
     const onData = (chunk) => {

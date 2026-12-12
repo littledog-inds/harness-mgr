@@ -293,7 +293,9 @@ export function scanStatuslines(opts = {}) {
     try {
       const lst = fs.lstatSync(loc.path);
       exists = lst.isFile() || lst.isSymbolicLink();
-    } catch {}
+    } catch {
+      // Treat missing or inaccessible statusline target as absent during discovery scan.
+    }
     if (!exists) {
       if (loc.primary && loc.scope === 'Global') out.push(baseRecord(loc, defaultKey(loc.format)));
       continue;

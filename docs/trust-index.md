@@ -273,7 +273,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `placeSkillLink` | [src/skill-drift.js#L940](../src/skill-drift.js#L940) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
 | `applySkillHarnessLinks` | [src/skill-install.js#L297](../src/skill-install.js#L297) | Links catalog skills into harness skill roots; replaced copies are backed up first. |
 | `applySkillUninstallPlan` | [src/skill-uninstall.js#L256](../src/skill-uninstall.js#L256) | Deletes ~/.agents/skills/<name> trees and the harness skill links that point at them, and rewrites ~/.agents/.skill-lock.json atomically with mode 0600, after one pre-mutation backup; separate copies and foreign links are kept. |
-| `saveCanonicalStatusline` | [src/statusline/model.js#L301](../src/statusline/model.js#L301) | Atomically writes the canonical statusline.json in the hm config directory with mode 0600. |
+| `saveCanonicalStatusline` | [src/statusline/model.js#L303](../src/statusline/model.js#L303) | Atomically writes the canonical statusline.json in the hm config directory with mode 0600. |
 | `saveState` | [src/statusline/sync.js#L94](../src/statusline/sync.js#L94) | Atomically writes statusline-sync-state.json (fragment hashes only) with mode 0600. |
 | `syncStatuslines` | [src/statusline/sync.js#L210](../src/statusline/sync.js#L210) | Rewrites only the statusline key of harness configs after a pre-mutation backup, hash-guarded and atomic with mode 0600; refuses symlinked targets. |
 | `recoverStaleBaselinesLock` | [src/sync/drift-store.js#L526](../src/sync/drift-store.js#L526) | Removes a stale sync baseline lock while holding an exclusive recovery marker. |

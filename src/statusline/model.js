@@ -227,7 +227,9 @@ export function readCanonicalStatuslineFile(filePath) {
     let exists = false;
     try {
       exists = Boolean(fs.lstatSync(filePath, { throwIfNoEntry: false }));
-    } catch {}
+    } catch {
+      // Best-effort existence check for error reporting; fall back to false on EACCES/ENOTDIR.
+    }
     return { ok: false, exists, error: `Cannot read ${name}: ${err?.code || 'error'}` };
   }
   let obj;
