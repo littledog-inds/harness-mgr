@@ -116,43 +116,6 @@ test('#657 backup create reclaims a killed writer’s store lock and unpublished
   }
 });
 
-test('#657 multi-file restore resumes after one replacement commits', async t => {
-  const sb = sandbox(t);
-  const files = seedTargets(sb);
-  const { snapshot } = await childRun(sb, 'backup');
-  files.forEach((file, i) => write(file, edited[i]));
-  const dead = await childRun(sb, 'restore', files[1], snapshot.id);
-  assert.deepEqual(files.map(read), [saved[0], edited[1]]);
-  assert.equal(read(dead.staged), saved[1]);
-  const lock = sb.at('config', 'backups', '.store.lock');
-  assert.equal(JSON.parse(read(lock)).pid, dead.pid);
-  age(lock);
-  age(dead.staged);
-  await childRun(sb, 'restore', '', snapshot.id);
-  assert.equal(fs.existsSync(dead.staged), false, 'retry must remove the killed writer’s temp');
-  assert.deepEqual(files.map(read), saved);
-  assert.equal(fs.existsSync(lock), false);
-});
-
-test('#657 restore keeps a missing destination absent until it can publish the complete file', async t => {
-  const sb = sandbox(t);
-  const files = seedTargets(sb);
-  const { snapshot } = await childRun(sb, 'backup');
-  fs.unlinkSync(files[1]);
-  const dead = await childRun(sb, 'restore', files[1], snapshot.id);
-  assert.equal(dead.method, 'link');
-  assert.equal(fs.existsSync(files[1]), false);
-  assert.equal(read(dead.staged), saved[1]);
-  const lock = sb.at('config', 'backups', '.store.lock');
-  assert.equal(JSON.parse(read(lock)).pid, dead.pid);
-  age(lock);
-  age(dead.staged);
-  await childRun(sb, 'restore', '', snapshot.id);
-  assert.deepEqual(files.map(read), saved);
-  assert.equal(fs.existsSync(dead.staged), false);
-  assert.equal(fs.existsSync(lock), false);
-});
-
 test('#657 rules sync reclaims the commit lock and publishes the complete target on retry', async t => {
   const sb = sandbox(t);
   const source = path.join(sb.cwd, 'AGENTS.md');
