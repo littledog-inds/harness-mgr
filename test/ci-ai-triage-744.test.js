@@ -17,12 +17,13 @@ test('AI triage gates webhooks on the triggering author and excludes PRs and unr
   const maintainer = codeowners.match(/^\* @([\w-]+)$/m)[1];
   const author = (resource) => {
     const subject = `github.event.${resource}`;
-    return `(${subject}.author_association == 'OWNER' || ${subject}.author_association == 'MEMBER' || ${subject}.user.login == '${maintainer}')`;
+    const trusted = `(${subject}.user.login == '${maintainer}' && ${subject}.user.id == 42082417)`;
+    return `(${subject}.author_association == 'OWNER' || ${subject}.author_association == 'MEMBER' || ${trusted})`;
   };
   const opened = `(github.event_name == 'issues' && ${author('issue')})`;
   const command = "(github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage '))";
   const comment = `(github.event_name == 'issue_comment' && ${author('comment')} && ${command})`;
-  const dispatch = "(github.event_name == 'workflow_dispatch' && inputs.issue_number > 0)";
+  const dispatch = "(github.event_name == 'workflow_dispatch' && inputs.issue_number >= 1 && !contains(inputs.issue_number, '.'))";
   const condition = workflow.split('\n    if: >-\n')[1].split('\n    uses:')[0].trim().replace(/\s+/g, ' ');
   assert.equal(condition, `${dispatch} || (github.event.issue.pull_request == null && (${opened} || ${comment}))`);
 });

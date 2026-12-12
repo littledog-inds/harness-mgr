@@ -23,15 +23,16 @@ concurrency:
 
 jobs:
   triage:
+    # Match the pinned helper's trusted login and its stable GitHub account ID.
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.issue_number > 0) ||
+      (github.event_name == 'workflow_dispatch' && inputs.issue_number >= 1 && !contains(inputs.issue_number, '.')) ||
       (github.event.issue.pull_request == null &&
        ((github.event_name == 'issues' &&
          (github.event.issue.author_association == 'OWNER' || github.event.issue.author_association == 'MEMBER' ||
-          github.event.issue.user.login == 'ookla-ariel-ride')) ||
+          (github.event.issue.user.login == 'ookla-ariel-ride' && github.event.issue.user.id == 42082417))) ||
         (github.event_name == 'issue_comment' &&
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
-          github.event.comment.user.login == 'ookla-ariel-ride') &&
+          (github.event.comment.user.login == 'ookla-ariel-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
     uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # v1.0.0
     with:
