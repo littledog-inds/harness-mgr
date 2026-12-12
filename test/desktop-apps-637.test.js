@@ -297,6 +297,27 @@ test('scanDesktopApps detects a registry-only app (Linux) and checks CLI compani
   assert.equal(vscIns.cliCompanions[0].command, 'code-insiders');
   assert.equal(vscIns.cliCompanions[0].status, 'unwired');
 
+  // A stable Flatpak launcher wins over an Insiders binary: Insiders is only the fallback.
+  const flatDir = '/home/u/.local/share/flatpak/exports/share/applications';
+  const flatEntry = `${flatDir}/com.visualstudio.code.desktop`;
+  const both = await scanDesktopApps({
+    platform: 'linux',
+    home: '/home/u',
+    desktopDirs: [flatDir],
+    registryApps: [],
+    fs: fakeFs({
+      dirs: [flatDir],
+      files: { [flatEntry]: 0o644, '/usr/bin/code-insiders': 0o755 },
+      texts: { [flatEntry]: '[Desktop Entry]\nName=Visual Studio Code\nExec=/usr/bin/flatpak run com.visualstudio.code\n' },
+    }),
+    readElfArch: () => null,
+    pathEnv: '',
+    resolveCommand: () => null,
+  });
+  const vscBoth = both.installed.find((a) => a.id === 'vscode');
+  assert.equal(vscBoth?.source, 'Flatpak');
+  assert.doesNotMatch(String(vscBoth.installPath), /insiders/);
+
   const none = await scanDesktopApps({ platform: 'linux', home: '/nonexistent-home-637', desktopDirs: [], registryApps: [], fs: fakeFs(), pathEnv: '', resolveCommand: () => null });
   assert.equal(none.installed.length, 0);
   assert.equal(none.apps.length, DESKTOP_CATALOG.length);

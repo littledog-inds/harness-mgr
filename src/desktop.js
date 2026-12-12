@@ -975,16 +975,13 @@ const LINUX_DESKTOP_SPECS = {
   'cursor-ide': { bins: ['/usr/bin/cursor', '/opt/cursor/cursor', path.join(HOME, 'Applications', 'cursor.AppImage')], desktopRe: /cursor/i },
   'windsurf-ide': { bins: ['/usr/bin/windsurf', '/opt/Windsurf/windsurf'], desktopRe: /windsurf/i },
   vscode: {
-    // Stable first, then Insiders (#637): an Insiders-only install is still VS Code.
-    bins: [
-      '/usr/bin/code',
-      '/usr/share/code/code',
-      '/snap/bin/code',
-      '/usr/bin/code-insiders',
-      '/usr/share/code-insiders/code-insiders',
-      '/snap/bin/code-insiders',
-    ],
-    desktopRe: /^code(-insiders)?\.desktop$|visual-studio-code|^com\.visualstudio\.code(\.insiders)?\.desktop$/i,
+    bins: ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'],
+    desktopRe: /^code\.desktop$|visual-studio-code|^com\.visualstudio\.code\.desktop$/i,
+    // Checked only when no stable binary or launcher is found (#637): an Insiders-only install is still VS Code.
+    edition: {
+      bins: ['/usr/bin/code-insiders', '/usr/share/code-insiders/code-insiders', '/snap/bin/code-insiders'],
+      desktopRe: /^code-insiders\.desktop$|^com\.visualstudio\.code\.insiders\.desktop$/i,
+    },
   },
   'warp-terminal': { bins: ['/usr/bin/warp-terminal', '/opt/warpdotdev/warp-terminal/warp'], desktopRe: /warp/i },
   'goose-desktop': { bins: ['/usr/bin/goose-desktop', '/opt/Goose/goose'], desktopRe: /goose/i },
@@ -1632,8 +1629,10 @@ async function scanLinuxDesktopApps(opts = {}) {
     let needsDesktopLauncher = false;
     let source = null;
 
-    if (spec) {
-      for (const b of spec.bins || []) {
+    // The spec, then its edition fallback (VS Code Insiders) when the stable app is not found.
+    for (const layer of spec ? [spec, spec.edition].filter(Boolean) : []) {
+      if (foundBin) break;
+      for (const b of layer.bins || []) {
         if (signal?.aborted) return createAbortedDesktopResult();
         try {
           if (fsOps.existsSync(b) && fsOps.statSync(b).isFile()) {
@@ -1658,8 +1657,8 @@ async function scanLinuxDesktopApps(opts = {}) {
           }
         } catch {}
       }
-      if (!foundBin && spec.desktopRe) {
-        const selected = selectLinuxDesktopEntry(entry.id, spec, desktopEntries, {
+      if (!foundBin && layer.desktopRe) {
+        const selected = selectLinuxDesktopEntry(entry.id, layer, desktopEntries, {
           fs: fsOps,
           spawnSync: opts.spawnSync,
           noExec: opts.noExec,
