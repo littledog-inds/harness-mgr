@@ -435,7 +435,16 @@ export function createHookCheckContext({ homeDir, workDir = null, env = null }) 
     const pathEnv = pathOverride ?? lookupEnv(effEnv, 'PATH');
     if (typeof pathEnv !== 'string' || !pathEnv.trim()) return null;
     const { native, interop, unknown } = parseHookPathDirs(pathEnv, runDir);
-    const hit = [...native, ...interop].some((dir) => statSafe(path.join(dir, name))?.isFile());
+    const hit = [...native, ...interop].some((dir) => {
+      const cand = path.join(dir, name);
+      if (!statSafe(cand)?.isFile()) return false;
+      try {
+        fs.accessSync(cand, fs.constants.R_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     return hit ? true : unknown ? null : false;
   };
   return { homeDir, workDir, env: effEnv, vars, commandExists, fileOnPath };
@@ -503,7 +512,7 @@ const BASH_SET_O_NAMES = new Set([
   'nounset', 'onecmd', 'physical', 'pipefail', 'posix', 'privileged', 'verbose', 'vi', 'xtrace',
 ]);
 /**
- * @typedef {{ inline: boolean, script: string | null, invalidOption?: string }} ScriptArgResult
+ * @typedef {{ inline: boolean, script: string | null, invalidOption?: string, zshPathScript?: boolean }} ScriptArgResult
  * `inline: true` means the runner gets code inline or from stdin, so there is no script file to check.
  */
 /** @type {ScriptArgResult} */
@@ -553,9 +562,13 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
   const isZsh = shellBase === 'zsh';
   let stdin = false;
   let unknown = false;
+  let pathScript = false;
   const applyNamedOption = (name, on) => {
     if (!isZsh) return;
     const norm = name.toLowerCase().replaceAll('_', '');
+    // PATH_SCRIPT makes zsh search PATH for a slashless script; `no` forms are unknown.
+    if (norm === 'pathscript') pathScript = on;
+    else if (norm === 'nopathscript') unknown = true;
     if (on && ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = true;
     else if (norm.includes('stdin')) unknown = true;
   };
@@ -564,7 +577,7 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
     const word = words[j];
     // An empty operand fails in sh/bash/zsh (`sh ""` exits 127), so check it as a missing script.
     if (value === '') return { inline: false, script: word.text };
-    if (isPathLike(value) || SCRIPT_FILE_EXT_RE.test(value)) return { inline: false, script: word.text };
+    if (isPathLike(value) || SCRIPT_FILE_EXT_RE.test(value)) return { inline: false, script: word.text, zshPathScript: pathScript };
     // `sh "$HOOK_SCRIPT"` names a script through a variable. An unquoted lone `$VAR` may
     // expand to nothing or to flags, so it cannot be classified.
     if (word.quoted && HAS_VAR_RE.test(word.text)) return { inline: false, script: word.text };
@@ -582,7 +595,7 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
       while (k < words.length && resolveShellWord(words[k], expand) === VANISHED) k++;
       if (k >= words.length) return NO_SCRIPT;
       if (resolveShellWord(words[k], expand) === undefined) return UNKNOWN;
-      return { inline: false, script: words[k].text };
+      return { inline: false, script: words[k].text, zshPathScript: pathScript };
     }
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
     if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
@@ -774,6 +787,7 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   const firstBase = path.basename(first).toLowerCase();
   let candidateScript = null;
   let invokedDirectly = false;
+  let zshPathScript = false;
   if (HOOK_SCRIPT_RUNNERS.has(firstBase)) {
     if (firstIsPath && isAbsolutePathAnyPlatform(first) && !isRemoteOrWslUncPath(first) && !statSafe(first)) {
       return { broken: true, issue: `Missing hook command: ${redactHookDisplayText(restoreLiterals(firstRaw))}` };
@@ -787,6 +801,7 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
       };
     }
     candidateScript = found.script;
+    zshPathScript = Boolean(found.zshPathScript);
   } else if (firstIsPath) {
     candidateScript = firstRaw;
     invokedDirectly = true;
@@ -805,7 +820,10 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   // bash and sh also search PATH for a script operand without a slash (zsh only with PATH_SCRIPT,
   // which is off by default).
   const shellSearchesPath =
-    !invokedDirectly && getRunnerFamily(firstBase) === 'shell' && !/^zsh(?:\.exe)?$/.test(firstBase) && !isPathLike(expanded);
+    !invokedDirectly &&
+    getRunnerFamily(firstBase) === 'shell' &&
+    (zshPathScript || !/^zsh(?:\.exe)?$/.test(firstBase)) &&
+    !isPathLike(expanded);
   const missingScript = (issue) =>
     shellSearchesPath && expanded && check.fileOnPath(expanded, lookupVars, runDir) !== false ? OK : { broken: true, issue };
   let resolved;

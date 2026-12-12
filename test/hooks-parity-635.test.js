@@ -974,3 +974,22 @@ test('#635 review 10: zsh does not search PATH for scripts; vanished words are s
     rmTemp(root);
   }
 });
+
+test('#635 review 11: zsh -o PATH_SCRIPT searches PATH; unreadable PATH files do not count', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['bash', 'zsh']);
+    writeFileEnsure(path.join(binDir, 'hook.sh'), 'echo hi\n');
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.deepEqual(check('zsh -o PATH_SCRIPT -- hook.sh'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh -opathscript hook.sh'), { broken: false, issue: null });
+    assert.equal(check('zsh hook.sh').broken, true);
+    if (!IS_WIN && process.getuid?.() !== 0) {
+      fs.chmodSync(path.join(binDir, 'hook.sh'), 0o000);
+      assert.equal(check('bash -- hook.sh').broken, true, 'bash cannot read a mode-000 file');
+    }
+  } finally {
+    rmTemp(root);
+  }
+});
