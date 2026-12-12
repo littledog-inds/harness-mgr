@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { checkModuleFloors, DEFAULT_MODULE_FLOORS, parseLcovReport } from '../scripts/check-coverage.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
 
 const mutators = ['backup', 'auto-backup', 'updater', 'self-update', 'dotfiles', 'config', 'fs-safe'];
 
@@ -42,7 +43,7 @@ test('missing modules and missing metrics fail only their configured checks', ()
 
 test('LCOV distinguishes absent metrics from explicit zero totals and detailed hit records', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-floor-558-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmTemp(root));
   const file = 'src/backup.js';
   fs.mkdirSync(path.join(root, 'src'));
   fs.writeFileSync(path.join(root, file), 'export const x = 1;\n');
@@ -57,5 +58,13 @@ test('LCOV distinguishes absent metrics from explicit zero totals and detailed h
     const lcov = [`SF:${file}`, ...records, 'end_of_record'].join('\n');
     const { files } = parseLcovReport(lcov, root);
     assert.deepEqual(checkModuleFloors(files, floors).failures, expected);
+  }
+  const functionFloor = { [file]: { functions: 75 } };
+  for (const [records, expected] of [
+    [[], [`${file} missing functions coverage`]],
+    [['FNF:0', 'FNH:0'], []],
+  ]) {
+    const lcov = [`SF:${file}`, 'DA:1,1', ...records, 'end_of_record'].join('\n');
+    assert.deepEqual(checkModuleFloors(parseLcovReport(lcov, root).files, functionFloor).failures, expected);
   }
 });

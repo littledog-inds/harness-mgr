@@ -511,7 +511,7 @@ export function parseLcovReport(lcovText, repoRoot = REPO_ROOT) {
       branchesPct: acc.brf !== null || acc.branchHits.size > 0 ? calcPct(branchesHit, branchesFound) : null,
       functionsFound,
       functionsHit,
-      functionsPct: calcPct(functionsHit, functionsFound),
+      functionsPct: acc.fnf !== null || acc.funcHits.size > 0 ? calcPct(functionsHit, functionsFound) : null,
       lineHits: [...acc.lineHits].sort((a, b) => a[0] - b[0]),
     });
   }
