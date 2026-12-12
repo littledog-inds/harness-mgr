@@ -62,7 +62,8 @@ jobs:
           start="${INPUT_START:-}"
           if [ -z "${start}" ]; then
             # A new window of seeds every day, wrapping well inside the 32-bit seed space.
-            start=$(( ( $(date -u +%s) / 86400 * count ) % 4000000000 ))
+            utc_day=$(( $(date -u +%s) / 86400 ))
+            start=$(( utc_day * count % 4000000000 ))
           fi
           case "${start}" in (*[!0-9]*) echo "::error::start must be a number"; exit 2 ;; esac
           end=$(( start + count - 1 ))
