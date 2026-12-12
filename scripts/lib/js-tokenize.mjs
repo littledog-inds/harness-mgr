@@ -1,7 +1,7 @@
 // Shared zero-dependency JS tokenizer for scripts/lint.mjs and its static checks.
 
 /**
- * @typedef {{ type: 'string' | 'template' | 'punct' | 'regex' | 'ident' | 'number', value: string, line: number, body?: string, flags?: string }} JsToken
+ * @typedef {{ type: 'string' | 'template' | 'punct' | 'regex' | 'ident' | 'number' | 'comment', value: string, line: number, body?: string, flags?: string }} JsToken
  */
 
 const REGEX_PREV_KEYWORDS = new Set([
@@ -44,6 +44,7 @@ const REGEX_PREV_PUNCT = new Set([
   '/',
 ]);
 
+
 function isIdentStart(ch) {
   return (
     (ch >= 'a' && ch <= 'z') ||
@@ -57,22 +58,40 @@ function isIdentPart(ch) {
   return isIdentStart(ch) || (ch >= '0' && ch <= '9');
 }
 
+const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
 function canStartRegex(prevToken) {
   if (!prevToken) return true;
+  // `if (x) /re/.test(s)`: a slash after a control-statement condition starts a regex.
+  if (prevToken.type === 'punct' && prevToken.value === ')') return prevToken.control === true;
   if (prevToken.type === 'ident') return REGEX_PREV_KEYWORDS.has(prevToken.value);
   if (prevToken.type === 'punct') return REGEX_PREV_PUNCT.has(prevToken.value);
   return false;
 }
 
 /**
- * Lightweight JS tokenizer that strips comments and template literal text.
- * Regex tokens keep `body` and `flags`; string tokens keep the unescaped `value`.
+ * Lightweight JS tokenizer that strips regexes and template literal text so static/dynamic
+ * ESM import/export specifiers and catch bodies can be read accurately. Comments are dropped
+ * unless `keepComments` is set; comment tokens never affect the regex-vs-division heuristic.
  *
  * @param {string} src
+ * @param {{ keepComments?: boolean }} [options]
+ * Regex tokens retain their body and flags.
  * @returns {JsToken[]}
  */
-export function tokenizeJs(src) {
+export function tokenizeJs(src, { keepComments = false } = {}) {
   const tokens = [];
+  let lastCode = null;
+  let prevCode = null;
+  // One entry per open `(`: true when it opens an if/while/for/with condition.
+  const parenStack = [];
+  const push = (tok) => {
+    tokens.push(tok);
+    if (tok.type !== 'comment') {
+      prevCode = lastCode;
+      lastCode = tok;
+    }
+  };
   const len = src.length;
   let i = 0;
   let line = 1;
@@ -95,12 +114,12 @@ export function tokenizeJs(src) {
       }
       if (ch === '`') {
         i++;
-        tokens.push({ type: 'template', value: '`', line: chunkLine });
+        push({ type: 'template', value: '`', line: chunkLine });
         return chunkLine;
       }
       if (ch === '$' && src[i + 1] === '{') {
         i += 2;
-        tokens.push({ type: 'punct', value: '${', line: chunkLine });
+        push({ type: 'punct', value: '${', line: chunkLine });
         templateBraceDepths.push(0);
         return chunkLine;
       }
@@ -126,17 +145,22 @@ export function tokenizeJs(src) {
 
     // Comments
     if (ch === '/' && src[i + 1] === '/') {
+      const start = i;
       i += 2;
       while (i < len && src[i] !== '\n') i++;
+      if (keepComments) push({ type: 'comment', value: src.slice(start, i), line });
       continue;
     }
     if (ch === '/' && src[i + 1] === '*') {
+      const start = i;
+      const startLine = line;
       i += 2;
       while (i < len && !(src[i] === '*' && src[i + 1] === '/')) {
         if (src[i] === '\n') line++;
         i++;
       }
       i += 2;
+      if (keepComments) push({ type: 'comment', value: src.slice(start, Math.min(i, len)), line: startLine });
       continue;
     }
 
@@ -161,7 +185,7 @@ export function tokenizeJs(src) {
         i++;
       }
       if (i < len && src[i] === quote) i++;
-      tokens.push({ type: 'string', value, line: startLine });
+      push({ type: 'string', value, line: startLine });
       continue;
     }
 
@@ -176,28 +200,27 @@ export function tokenizeJs(src) {
     // Track braces inside template interpolations
     if (ch === '{' && templateBraceDepths.length > 0) {
       templateBraceDepths[templateBraceDepths.length - 1]++;
-      tokens.push({ type: 'punct', value: '{', line });
+      push({ type: 'punct', value: '{', line });
       i++;
       continue;
     }
     if (ch === '}' && templateBraceDepths.length > 0) {
       if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
         templateBraceDepths.pop();
-        tokens.push({ type: 'punct', value: '}', line });
+        push({ type: 'punct', value: '}', line });
         i++;
         line = scanTemplateChunk(line);
         continue;
       }
       templateBraceDepths[templateBraceDepths.length - 1]--;
-      tokens.push({ type: 'punct', value: '}', line });
+      push({ type: 'punct', value: '}', line });
       i++;
       continue;
     }
 
     // Regex literal vs division operator
     if (ch === '/') {
-      const prev = tokens[tokens.length - 1];
-      if (canStartRegex(prev)) {
+      if (canStartRegex(lastCode)) {
         const startLine = line;
         const regexStart = i;
         i++;
@@ -232,7 +255,7 @@ export function tokenizeJs(src) {
         }
         const raw = src.slice(regexStart, i);
         const closeAt = raw.lastIndexOf('/');
-        tokens.push({
+        push({
           type: 'regex',
           value: '//',
           line: startLine,
@@ -241,7 +264,7 @@ export function tokenizeJs(src) {
         });
         continue;
       }
-      tokens.push({ type: 'punct', value: '/', line });
+      push({ type: 'punct', value: '/', line });
       i++;
       continue;
     }
@@ -251,7 +274,7 @@ export function tokenizeJs(src) {
       const start = i;
       i++;
       while (i < len && isIdentPart(src[i])) i++;
-      tokens.push({ type: 'ident', value: src.slice(start, i), line });
+      push({ type: 'ident', value: src.slice(start, i), line });
       continue;
     }
 
@@ -260,19 +283,26 @@ export function tokenizeJs(src) {
       const start = i;
       i++;
       while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
-      tokens.push({ type: 'number', value: src.slice(start, i), line });
+      push({ type: 'number', value: src.slice(start, i), line });
       continue;
     }
 
     // Multi-char punctuators relevant to regex heuristic
     const two = src.slice(i, i + 2);
     if (two === '=>' || two === '++' || two === '--') {
-      tokens.push({ type: 'punct', value: two, line });
+      push({ type: 'punct', value: two, line });
       i += 2;
       continue;
     }
 
-    tokens.push({ type: 'punct', value: ch, line });
+    if (ch === '(') {
+      // `obj.if(x)` / `obj?.for(x)` are method calls, not control statements.
+      const isMember = prevCode?.type === 'punct' && prevCode.value === '.';
+      parenStack.push(!isMember && lastCode?.type === 'ident' && CONTROL_KEYWORDS.has(lastCode.value));
+    }
+    const tok = { type: 'punct', value: ch, line };
+    if (ch === ')' && parenStack.pop()) tok.control = true;
+    push(tok);
     i++;
   }
 

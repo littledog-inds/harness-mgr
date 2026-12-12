@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 const IS_WIN = process.platform === 'win32';
 const RETRYABLE_WIN_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const IGNORABLE_FSYNC_CODES = new Set(['EINVAL', 'EROFS', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EBADF']);
+export const BACKUP_FSYNC_FALLBACK_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
+if (IS_WIN) BACKUP_FSYNC_FALLBACK_CODES.add('EPERM');
 const WIN_RETRY_DELAYS_MS = [10, 25, 50];
 
 /**
@@ -58,6 +60,7 @@ function sanitizeTmpPrefix(rawPrefix) {
  *   publishExclusive?: (staged: string, dest: string) => void,
  *   beforePublish?: () => void,
  *   fsync?: boolean,
+ *   ignorableFsyncCodes?: ReadonlySet<string>,
  *   tmpPrefix?: string,
  *   retries?: number,
  *   retryDelaysMs?: number[],
@@ -99,6 +102,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
   let fd = null;
   let createdTmp = false;
   let renamed = false;
+  let failure = null;
   let cleanupError = null;
 
   try {
@@ -130,7 +134,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       try {
         fsOps.fsyncSync(fd);
       } catch (fsyncErr) {
-        if (!IGNORABLE_FSYNC_CODES.has(fsyncErr?.code || '')) {
+        if (!(opts.ignorableFsyncCodes ?? IGNORABLE_FSYNC_CODES).has(fsyncErr?.code || '')) {
           throw fsyncErr;
         }
       }
@@ -161,6 +165,8 @@ export function writeFileAtomic(destPath, data, opts = {}) {
         throw renameErr;
       }
     }
+  } catch (err) {
+    failure = { error: err };
   } finally {
     if (fd !== null) {
       try {
@@ -184,7 +190,39 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       }
     }
   }
+  if (failure) {
+    const err = failure.error;
+    if (cleanupError && opts.publishExclusive) {
+      const detail = `could not remove staging file ${path.resolve(tmpPath)} (${cleanupError.code || cleanupError.message})`;
+      throw Object.assign(new Error(`${err?.message || String(err)}; ${detail}`, { cause: err }), { code: err?.code || 'EIO' });
+    }
+    throw err;
+  }
   if (cleanupError) throw cleanupError;
+}
+
+/** Error codes that mean "nothing is at this path" (#557 catch policy). */
+export const MISSING_PATH_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * True when `err` says the path is absent (`ENOENT`, `ENOTDIR`). Use it to filter a benign
+ * catch instead of swallowing every error: `EACCES`, `EPERM`, `EIO` and `ELOOP` are real failures.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isMissingPathError(err) {
+  return MISSING_PATH_CODES.has(/** @type {any} */ (err)?.code);
+}
+
+/**
+ * Rethrow `err` unless it says the path is absent. For an optional probe or cleanup.
+ *
+ * @param {unknown} err
+ * @returns {void}
+ */
+export function rethrowUnlessMissing(err) {
+  if (!isMissingPathError(err)) throw err;
 }
 
 /**

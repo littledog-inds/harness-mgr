@@ -126,7 +126,9 @@ export function homebrewFormulaForBinary(binPath, fsOps = fs) {
   let real = String(binPath || '');
   try {
     if (typeof fsOps.realpathSync === 'function') real = fsOps.realpathSync(real);
-  } catch {}
+  } catch {
+    // If realpath fails, the supplied path can still name a formula under a known Cellar.
+  }
   real = real.replace(/\\/g, '/');
   for (const root of HOMEBREW_ROOTS) {
     const head = `${root}/Cellar/`;

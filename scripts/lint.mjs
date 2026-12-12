@@ -22,6 +22,7 @@ import {
 import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { CODEQL_PATTERN_RULES, checkCodeqlPatterns } from './lib/codeql-patterns.mjs';
 import { checkWorkflowLint, formatWorkflowToolStatus } from './lib/workflow-lint.mjs';
+import { checkEmptyCatches } from './lib/empty-catch.mjs';
 
 export { buildExternalEnv, extractWindowsNpmNodeShimScript, resolveExternalNodeTool };
 
@@ -1040,6 +1041,7 @@ function main() {
   const files = collectJsFiles(SOURCE_DIRS);
   const syntaxRes = checkSyntax(files);
   const importRes = checkRelativeImports(files);
+  const catchRes = checkEmptyCatches({ repoRoot: REPO_ROOT, files });
   const oxlintRes = checkOxlint({
     requireOxlint: cli.requireOxlint,
     skipOxlint: cli.skipOxlint,
@@ -1057,6 +1059,7 @@ function main() {
   const allErrors = [
     ...syntaxRes.errors,
     ...importRes.errors,
+    ...catchRes.errors,
     ...oxlintRes.errors,
     ...pkgRes.errors,
     ...regRes.errors,
@@ -1067,6 +1070,9 @@ function main() {
 
   console.log(`[lint] syntax:   ${syntaxRes.ok ? 'OK' : 'FAIL'} (${syntaxRes.count} JS/MJS files)`);
   console.log(`[lint] imports:  ${importRes.ok ? 'OK' : 'FAIL'} (${importRes.count} relative ESM specifiers)`);
+  console.log(
+    `[lint] catches:  ${catchRes.ok ? 'OK' : 'FAIL'} (${catchRes.count} bin/src files; ${catchRes.unexplained} baselined unexplained empty catch blocks)`
+  );
   if (oxlintRes.skipped) {
     if (oxlintRes.skipReason === 'disabled') {
       console.log('[lint] oxlint:   SKIP (disabled via --skip-oxlint / SKIP_OXLINT=1)');

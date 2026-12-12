@@ -8,7 +8,14 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { acquireWriterLock } from './file-lock.js';
-import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir, isPidAlive } from './fs-safe.js';
+import {
+  writeFileAtomic,
+  lstatSafe,
+  realpathSafe,
+  isPathInsideDir,
+  isPidAlive,
+  isMissingPathError,
+} from './fs-safe.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { asciiVerbatim, stripAnsi } from './text.js';
@@ -541,7 +548,9 @@ function readFileSingleFd(targetPath, maxBytes = MAX_FIX_TEXT_BYTES, fsOps = fs)
     if (fd !== undefined) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort close; the read result is already decided.
+      }
     }
   }
 }
@@ -861,7 +870,9 @@ function planAuthPermsFix(item, opts = {}) {
     if (fd !== undefined) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort close; the read result is already decided.
+      }
     }
   }
 }
@@ -914,7 +925,9 @@ function applyAuthPermsFix(plan, opts = {}) {
     if (fd !== undefined) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort close; the read result is already decided.
+      }
     }
   }
 }
@@ -4244,8 +4257,11 @@ async function planStateBloatFix(item, opts = {}) {
  * (never touching pre-existing empty directories elsewhere in the state tree).
  * @feature config-writes
  * @boundary Removes only parent directories that a prune left empty.
+ * @returns {string[]} warnings for directories that could not be removed (missing or refilled ones are skipped)
  */
-function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = process.platform) {
+export function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = process.platform) {
+  /** @type {string[]} */
+  const warnings = [];
   const realRoot = realpathSafe(rootDir) || path.resolve(rootDir);
   const normRoot = normalizeFsPath(realRoot);
   const candidateDirs = new Set();
@@ -4266,13 +4282,20 @@ function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = process.p
   // Deepest directories first so newly emptied children allow emptying their parent
   const sorted = [...candidateDirs].sort((a, b) => b.length - a.length);
   for (const d of sorted) {
-    const lst = lstatSafe(d);
-    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue;
     try {
+      const lst = fs.lstatSync(d);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
       const rem = fs.readdirSync(d);
       if (rem.length === 0) fs.rmdirSync(d);
-    } catch {}
+    } catch (err) {
+      // #557: a directory that vanished or refilled meanwhile is fine; any other failure is reported.
+      const code = err?.code;
+      if (!isMissingPathError(err) && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
+        warnings.push(`Could not remove emptied directory ${d}: ${err?.message || String(err)}`);
+      }
+    }
   }
+  return warnings;
 }
 
 /**
@@ -4316,7 +4339,9 @@ async function runGitUpdateRefBatchDelete(gitExePath, gitRoot, gitDir, refEntrie
     const onAbort = () => {
       try {
         child.kill();
-      } catch {}
+      } catch {
+        // Best-effort: the child may have exited already; the abort result stands either way.
+      }
       finish({ ok: false, aborted: true, error: 'Aborted by signal' });
     };
     if (opts.signal) {
@@ -4330,7 +4355,9 @@ async function runGitUpdateRefBatchDelete(gitExePath, gitRoot, gitDir, refEntrie
     timer = setTimeout(() => {
       try {
         child.kill();
-      } catch {}
+      } catch {
+        // Best-effort: the child may have exited already; the timeout result stands either way.
+      }
       finish({ ok: false, error: 'git update-ref timed out' });
     }, 30000);
 
@@ -4639,7 +4666,7 @@ async function applyStateBloatFix(plan, opts = {}) {
       }
     }
     if (deletedFiles.length > 0) {
-      removeEmptiedParentDirs(check.realDir, deletedFiles, platform);
+      warnings.push(...removeEmptiedParentDirs(check.realDir, deletedFiles, platform));
     }
   }
 
@@ -5775,7 +5802,7 @@ function detectReleaseIdentityDrift(target, absReleaseDir, doctorMod, isWin) {
  * Re-verify, immediately before `brew uninstall`, that the live Homebrew keg is still the previewed
  * installation (same keg path and version, and not a git checkout). Returns a refusal message, or `null` when unchanged.
  */
-function detectBrewUninstallIdentityDrift(target, doctorMod, isWin, brewBin) {
+export function detectBrewUninstallIdentityDrift(target, doctorMod, isWin, brewBin) {
   const describe = (mode, version) => `${mode || 'unknown'}${version ? ` v${version}` : ''}`;
   const previewed = describe('homebrew', target?.version || null);
   const rawDir = typeof target?.installDir === 'string' ? target.installDir.trim() : '';
@@ -5798,7 +5825,12 @@ function detectBrewUninstallIdentityDrift(target, doctorMod, isWin, brewBin) {
     let siblings = [];
     try {
       siblings = fs.readdirSync(path.dirname(kegRoot)).filter((name) => !name.startsWith('.') && name !== kegName);
-    } catch {}
+    } catch (err) {
+      // #557: an unlistable Cellar (EACCES, EIO) cannot prove there is no other keg, so refuse.
+      if (!isMissingPathError(err)) {
+        return `Refusing brew uninstall: cannot list ${path.dirname(kegRoot)} to check for other harness-mgr kegs (${err?.code || err?.message || err}). Re-run \`hm doctor\` to refresh.`;
+      }
+    }
     if (siblings.length > 0) {
       return `Refusing brew uninstall: Homebrew now has other harness-mgr keg(s) (${siblings.join(', ')}) beside the previewed ${kegName}. Re-run \`hm doctor\` to refresh.`;
     }
@@ -7118,7 +7150,9 @@ function defaultHmCleanupLockPath() {
   let home = '';
   try {
     home = os.userInfo().homedir || '';
-  } catch {}
+  } catch {
+    // No account database entry (some containers): fall back to os.homedir() below.
+  }
   if (!home) home = os.homedir();
   const dir = IS_WIN ? path.join(home, 'AppData', 'Local', 'harness-mgr') : path.join(home, '.config', 'harness-mgr');
   return path.join(dir, 'hm-shadowed-cleanup.lock');
@@ -7169,7 +7203,10 @@ async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
         release: () => {
           try {
             if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
-          } catch {}
+          } catch {
+            // Best-effort release in a finally: a lock left behind is reclaimed once this process exits
+            // (owner pid check below), and throwing here would mask the cleanup result.
+          }
         },
       };
     } catch (err) {

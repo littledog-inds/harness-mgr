@@ -6,7 +6,11 @@ const worker = fileURLToPath(new URL('./backup-restore-io.js', import.meta.url))
 function finish(stdout, stderr, err) {
   if (!err && stdout === 'ok') return;
   let detail;
-  try { detail = JSON.parse(stderr); } catch {}
+  try {
+    detail = JSON.parse(stderr);
+  } catch {
+    // A worker can exit without a JSON error. Report the process failure below.
+  }
   throw Object.assign(new Error(detail?.error || 'Restore worker failed'), { code: detail?.code || err?.code || 'EIO' });
 }
 
