@@ -143,7 +143,7 @@ export function collectMetrics(root, dirs = SCOPE_DIRS) {
   const metrics = new Map();
   for (const abs of files) {
     const rel = path.relative(root, abs).split(path.sep).join('/');
-    const source = readRegularFileNoFollowSafe(abs, { maxBytes: MAX_SOURCE_BYTES });
+    const source = readRegularFileNoFollowSafe(abs, { maxBytes: MAX_SOURCE_BYTES, skipTruncated: true });
     if (source.status === 'invalid') continue;
     if (source.status !== 'ok') throw new Error(`size-ratchet: cannot read ${rel} (${source.status})`);
     if (!source.truncated) metrics.set(rel, measureSource(source.raw));

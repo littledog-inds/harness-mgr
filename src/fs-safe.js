@@ -312,11 +312,12 @@ export function isPidAlive(pid) {
  * the read was inconclusive (for example a Windows sharing violation).
  *
  * @param {string} filePath
- * @param {{ maxBytes?: number, noFollow?: number }} [opts] `noFollow` is the platform's `O_NOFOLLOW`; `0`
- *   (Windows) selects the canonical-path check instead
+ * @param {{ maxBytes?: number, noFollow?: number, skipTruncated?: boolean }} [opts] `noFollow` is the platform's
+ *   `O_NOFOLLOW`; `0` (Windows) selects the canonical-path check instead. With `skipTruncated`, an oversized
+ *   file returns an empty string and `truncated: true` without reading its contents.
  * @returns {{ status: 'ok', st: { mtimeMs: number, size: number, ino: number, isFile: () => boolean }, raw: string, truncated: boolean } | { status: 'missing' | 'invalid' | 'error', st: null, raw: null }}
  */
-export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollow = fs.constants.O_NOFOLLOW } = {}) {
+export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollow = fs.constants.O_NOFOLLOW, skipTruncated = false } = {}) {
   const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
   const flags = fs.constants.O_RDONLY | (noFollow || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
@@ -350,6 +351,7 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
         return fail(resolvesElsewhere() ? 'invalid' : 'error');
       }
     }
+    if (skipTruncated && st.size > maxBytes) return { status: 'ok', st, raw: '', truncated: true };
     const len = Math.min(Math.max(Number(st.size) || 0, 0), maxBytes);
     const buf = Buffer.allocUnsafe(len);
     let offset = 0;
