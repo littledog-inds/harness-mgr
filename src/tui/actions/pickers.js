@@ -23,7 +23,44 @@ export function formatSafeAgentName(agent) {
  */
 export function createPickerActions(ctx) {
   const { state, runtime, core } = ctx;
-  const { setNotice, copyTextToClipboard, getActiveItem, render, launchTroubleshootingAgent } = core;
+  const { setNotice, copyTextToClipboard, getActiveItem, render, launchTroubleshootingAgent, persistConfig } = core;
+
+  /**
+   * Show an agent menu with a trailing "Set as default Ask Agent" toggle (#752). Selecting an agent
+   * with the toggle ON saves it as `askAgent` before launching; a failed save never blocks the launch.
+   */
+  function openAgentMenu({ title, subtitle, agents, hintFor, launchFor, extra = [] }) {
+    let setDefault = false;
+    const build = (selected = 0) => {
+      const toggleLabel = `Set chosen agent as default Ask Agent: ${setDefault ? 'ON' : 'OFF'}`;
+      state.actionMenu = {
+        title,
+        subtitle,
+        selected,
+        actions: [
+          ...agents.map((agent) => ({
+            label: formatSafeAgentName(agent),
+            hint: hintFor(agent),
+            run: () => {
+              if (setDefault && typeof persistConfig === 'function') persistConfig({ askAgent: agent.id });
+              return launchFor(agent);
+            },
+          })),
+          {
+            label: toggleLabel,
+            hint: 'change later in Settings › Ask Agent Default',
+            run: () => {
+              setDefault = !setDefault;
+              build(agents.length);
+            },
+          },
+          ...extra,
+        ],
+      };
+      render();
+    };
+    build();
+  }
 
   function openTroubleshootAgentPicker(bundle, promptOpts = {}) {
     const agents = listTroubleshootingAgents(state.harnesses);
@@ -36,7 +73,7 @@ export function createPickerActions(ctx) {
     // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
     // copy so a picker for a finding the user already navigated away from is discarded.
     const sourceTab = state.tab;
-    const { sourceItemKey, ...shortPromptOpts } = promptOpts || {};
+    const { sourceItemKey, forcePicker = false, ...shortPromptOpts } = promptOpts || {};
     const hasSourceItemKey = sourceItemKey !== undefined;
     const isSourceStillActive = () => {
       if (state.tab !== sourceTab) return false;
@@ -76,6 +113,26 @@ export function createPickerActions(ctx) {
           return;
         }
 
+        // Configured default Ask Agent (#752): launch directly, or fall back to the picker with a notice.
+        const configuredId = typeof state.config?.askAgent === 'string' ? state.config.askAgent : null;
+        if (!forcePicker) {
+          if (configuredId) {
+            const preferred = agents.find((a) => a.id === configuredId);
+            if (preferred && (copied || !preferred.usesClipboardOnly)) {
+              launchTroubleshootingAgent(preferred, bundle, shortPrompt, { copied });
+              return;
+            }
+            if (!preferred) {
+              setNotice(
+                'warn',
+                `Default Ask Agent "${sanitizeText(configuredId)}" is not installed — pick another agent or change it in Settings`
+              );
+            }
+          } else {
+            setNotice('info', 'Tip: turn on "Set chosen agent as default Ask Agent" to skip this picker next time');
+          }
+        }
+
         if (!copied) {
           const promptAgents = agents.filter((a) => !a.usesClipboardOnly);
           if (promptAgents.length === 0) {
@@ -83,42 +140,27 @@ export function createPickerActions(ctx) {
             setNotice('warn', 'Clipboard unavailable for paste-only agents — showing redacted bundle instead');
             return;
           }
-          state.actionMenu = {
+          openAgentMenu({
             title: 'Troubleshoot with Agent',
             subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
-            selected: 0,
-            actions: [
-              ...promptAgents.map((agent) => ({
-                label: formatSafeAgentName(agent),
-                hint: 'interactive · short prompt (no clipboard)',
-                run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
-              })),
-              {
-                label: 'View redacted bundle',
-                hint: 'copy manually from modal',
-                run: openRedactedBundleModal,
-              },
-            ],
-          };
-          render();
+            agents: promptAgents,
+            hintFor: () => 'interactive · short prompt (no clipboard)',
+            launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+            extra: [{ label: 'View redacted bundle', hint: 'copy manually from modal', run: openRedactedBundleModal }],
+          });
           return;
         }
 
-        state.actionMenu = {
+        openAgentMenu({
           title: 'Troubleshoot with Agent',
           subtitle: isPosixTerminal
             ? `Pick an agent, then review & paste (${pastePickerKeys}) in it`
             : `Pick an agent, then review & press ${pasteKey} inside it to paste`,
-          selected: 0,
-          actions: agents.map((agent) => ({
-            label: formatSafeAgentName(agent),
-            hint: agent.usesClipboardOnly
-              ? `interactive · ${pastePickerKeys} paste`
-              : `prompt + ${pastePickerKeys} paste`,
-            run: () => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
-          })),
-        };
-        render();
+          agents,
+          hintFor: (agent) =>
+            agent.usesClipboardOnly ? `interactive · ${pastePickerKeys} paste` : `prompt + ${pastePickerKeys} paste`,
+          launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+        });
       },
     });
   }
