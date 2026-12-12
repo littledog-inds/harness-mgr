@@ -138,8 +138,9 @@ test('planBackupCleanup ranks a vanished (ENOENT) old binary oldest, as before',
 // ---- doctor-fixers.js: removeEmptiedParentDirs -----------------------------------------------------
 
 function prunedTree(t) {
-  // Real path, as the prune fixer passes its verified realDir (macOS tmpdir is a /var -> /private/var link)
-  const root = fs.realpathSync(makeTempDir(t));
+  // Native real path, as the prune fixer passes its verified realDir (macOS tmpdir is a /var ->
+  // /private/var link; Windows runners hand out 8.3 short names that only .native expands)
+  const root = fs.realpathSync.native(makeTempDir(t));
   const sub = path.join(root, 'a', 'b');
   fs.mkdirSync(sub, { recursive: true });
   const file = path.join(sub, 'old.jsonl');
@@ -163,6 +164,7 @@ for (const code of ['EACCES', 'EIO']) {
       return realRmdir(p, ...rest);
     });
     const warnings = removeEmptiedParentDirs(root, [file]);
+    fs.rmdirSync = realRmdir;
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], new RegExp(`Could not remove emptied directory .*${code}`));
     assert.equal(fs.existsSync(sub), true);
@@ -179,7 +181,10 @@ test('removeEmptiedParentDirs stays quiet for ENOENT and ENOTEMPTY races', (t) =
     if (path.resolve(String(p)) === path.resolve(path.join(root, 'a'))) throw fsError('ENOTEMPTY', p);
     return realRmdir(p, ...rest);
   });
-  assert.deepEqual(removeEmptiedParentDirs(root, [file]), []);
+  const warnings = removeEmptiedParentDirs(root, [file]);
+  // Restore before teardown: the temp-dir cleanup hook runs first and also uses rmdirSync.
+  fs.rmdirSync = realRmdir;
+  assert.deepEqual(warnings, []);
   assert.ok(calls >= 1);
 });
 
