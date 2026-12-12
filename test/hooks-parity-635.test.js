@@ -846,11 +846,11 @@ test('#635 review 4: empty quoted script operands are checked; folding keeps bre
     makeStubs(binDir, ['sh', 'python3', 'node', 'perl']);
     const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY_SCRIPT: '' }) });
     const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
-    for (const runner of ['sh', 'python3']) {
+    for (const runner of ['sh']) {
       assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: true, issue: 'Missing hook script: $EMPTY_SCRIPT' }, runner);
     }
-    // node and perl read the program from stdin when the operand is empty.
-    for (const runner of ['node', 'perl']) {
+    // node and perl read the program from stdin, and python3 may run __main__.py from the cwd.
+    for (const runner of ['node', 'perl', 'python3']) {
       assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: false, issue: null }, runner);
     }
   } finally {
@@ -858,4 +858,21 @@ test('#635 review 4: empty quoted script operands are checked; folding keeps bre
   }
   const [h] = parseHermesHooksYaml('hooks:\n  stop:\n    - command: >\n        a\n          b\n\n        c\n        d\n\n\n        e\n');
   assert.equal(h.command, 'a\n  b\n\nc d\n\ne');
+});
+
+test('#635 review 5: sh -s reads commands from stdin, so its operands are not scripts', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['sh', 'bash']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY: '' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    for (const cmd of ['sh -s "$EMPTY"', 'sh -s ./not-a-script.sh', 'bash -es ./x.sh', 'sh -xs arg']) {
+      assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+    }
+    // Single-dash long options that contain an "s" are not -s.
+    assert.equal(check('bash -posix ./missing.sh').broken, true);
+    assert.equal(check('sh -e ./missing.sh').broken, true);
+  } finally {
+    rmTemp(root);
+  }
 });
