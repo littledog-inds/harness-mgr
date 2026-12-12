@@ -65,13 +65,15 @@ export function hostileRootParent(platform = process.platform, { homedir = os.ho
 export function createHostileHome(root, { platform = process.platform, longPath = false, hostileTmp = true } = {}) {
   const home = path.join(root, hostileDirName(platform));
   // The home itself stays short: `os.homedir()` throws ENOBUFS on Windows when the profile path is long.
-  // The long segments sit below it, where the config, data, cache, and temp directories live.
+  // The long segments sit below it, where the config, data, and cache directories live. The temp
+  // directory stays under the home: Node's `fs.mkdtemp` does not add the `\\?\` long-path prefix on
+  // Windows, and a real Windows TEMP sits under the short profile path.
   const base = longPath ? path.join(home, ...longPathSegments(home)) : home;
   const dirs = {
     config: path.join(base, '.config'),
     data: path.join(base, '.local', 'share'),
     cache: path.join(base, '.cache'),
-    tmp: path.join(base, 'tmp'),
+    tmp: path.join(home, 'tmp'),
     appData: path.join(base, 'AppData', 'Roaming'),
     localAppData: path.join(base, 'AppData', 'Local'),
   };

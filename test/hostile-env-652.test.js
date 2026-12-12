@@ -69,7 +69,7 @@ test('#652: createHostileHome sets the locale and timezone and keeps every direc
   });
 });
 
-test('#652: the long-path variant pushes the config and temp directories past the Windows MAX_PATH limit', () => {
+test('#652: the long-path variant pushes the config and data directories past the Windows MAX_PATH limit', () => {
   const segments = longPathSegments('C:\\r');
   assert.ok(segments.join('/').length + 4 > WINDOWS_MAX_PATH);
   withTemp((root) => {
@@ -77,7 +77,9 @@ test('#652: the long-path variant pushes the config and temp directories past th
     const { home, base, env } = createHostileHome(root, { longPath: true, platform: 'win32' });
     assert.ok(base.length > WINDOWS_MAX_PATH, String(base.length));
     assert.ok(home.length < WINDOWS_MAX_PATH, 'the home stays short so os.homedir() works on Windows');
-    for (const key of ['APPDATA', 'LOCALAPPDATA', 'TEMP']) assert.ok(env[key].startsWith(base + path.sep), key);
+    for (const key of ['APPDATA', 'LOCALAPPDATA']) assert.ok(env[key].startsWith(base + path.sep), key);
+    // Node's fs.mkdtemp does not add the \\?\\ long-path prefix, and a real Windows TEMP sits under the short profile.
+    for (const key of ['TEMP', 'TMP']) assert.equal(env[key], path.join(home, 'tmp'), key);
   });
 });
 

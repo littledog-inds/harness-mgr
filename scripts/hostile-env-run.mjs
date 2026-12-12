@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Hostile paths and locales CI leg (#652). Runs the unit tests, the CLI matrix, and the live MCP E2E
 // with a HOME that has spaces, Unicode and shell metacharacters, LANG=tr_TR.UTF-8,
-// TZ=Pacific/Chatham, and (with --long-path) a path past the Windows MAX_PATH limit.
+// TZ=Pacific/Chatham, and (with --long-path) APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit.
 // Zero runtime dependencies; Node >=20 ESM; shell: false.
 
 import { spawn } from 'node:child_process';
@@ -27,7 +27,7 @@ const HELP = [
   'Usage: node scripts/hostile-env-run.mjs [--suite unit|matrix|mcp|all] [--long-path]',
   '',
   '  --suite <name>  Suite to run (default: all)',
-  '  --long-path     Put the home path past the Windows MAX_PATH limit (Windows only)',
+  '  --long-path     Put APPDATA and LOCALAPPDATA past the Windows MAX_PATH limit (Windows only)',
   '  -h, --help      Show this help',
 ].join('\n');
 
