@@ -79,7 +79,7 @@ test('#482: package links are derived from package.json', () => {
   assert.equal(links.repo, PKG.repository.url.replace(/^git\+/, '').replace(/\.git$/, ''));
   assert.deepEqual(
     getPackageLinks({ homepage: 'https://x.test/h', bugs: { url: 'https://x.test/i' }, repository: { url: 'git+https://x.test/r.git' } }),
-    { repo: 'https://x.test/r', homepage: 'https://x.test/h', issues: 'https://x.test/i' }
+    { repo: 'https://x.test/r', homepage: 'https://x.test/h', issues: 'https://x.test/i', org: '' }
   );
 });
 

@@ -180,6 +180,7 @@ import { createActionMenuController } from './tui/action-menu.js';
 import { createSkillUpdateWatcher } from './tui/skill-update-drift.js';
 import { createMouseHandler } from './tui/mouse.js';
 import { createKeypressHandler } from './tui/keypress.js';
+import { createAboutAnimator } from './tui/about-animation.js';
 
 let cachedAutoBackupModule = null;
 let autoBackupModulePromise = null;
@@ -856,6 +857,12 @@ export async function runTui(opts = {}) {
   let toastTimer = null;
   // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
   const streamRepaint = createRenderCoalescer({ render: () => render({ reuseDerived: true }) });
+  // About logo animation (#733): runs only while the last paint showed an animated portrait.
+  const aboutAnimator = createAboutAnimator({
+    state,
+    repaint: () => render({ reuseDerived: true }),
+    schedule: (start) => runWithInputSource('local', start),
+  });
   let keyStream = null;
   let routedKeyStream = null;
   let remoteInput = null;
@@ -1248,6 +1255,7 @@ export async function runTui(opts = {}) {
     tuiSuspended = true;
     clearToastTimer();
     streamRepaint.cancel();
+    aboutAnimator.stop();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1388,6 +1396,7 @@ export async function runTui(opts = {}) {
     }
     clearToastTimer();
     streamRepaint.cancel();
+    aboutAnimator.stop();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
@@ -1939,6 +1948,7 @@ export async function runTui(opts = {}) {
     // QA tooling sees every paint, including ones the next paint replaces at once (#444).
     opts.onFrame?.(frame, cols, rows);
     lastHitMap = nextHitMap;
+    aboutAnimator.sync(Boolean(nextHitMap.aboutAnimated));
     const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
     const diffRes = buildFrameDiffPayload(prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
     prevFrameState = diffRes.nextState;
@@ -3135,6 +3145,7 @@ export async function runTui(opts = {}) {
     tuiSuspended = true;
     clearToastTimer();
     streamRepaint.cancel();
+    aboutAnimator.stop();
     if (spinTimer) {
       clearInterval(spinTimer);
       spinTimer = null;
