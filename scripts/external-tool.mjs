@@ -261,6 +261,58 @@ export function unwrapWindowsNpmCmdShim(batchPath, repoRoot, options = {}) {
 }
 
 /**
+ * Safely resolve a native executable on PATH outside the repository root.
+ * Relative PATH entries, repo-local directories, and symlinks that resolve into the
+ * repository are skipped. The approved candidate path (not its realpath) is returned
+ * so multicall symlinks keep their argv[0].
+ *
+ * @param {string} toolName
+ * @param {string} repoRoot
+ * @param {{ platform?: string, env?: Record<string, string | undefined> }} [options]
+ * @returns {{ found: boolean, path: string | null }}
+ */
+export function resolveExternalTool(toolName, repoRoot, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const isInsideRepo = makeInsideRepoChecker(repoRoot, platform);
+
+  const pathEnv = getPathEnvValue(env, platform);
+  if (!pathEnv) return { found: false, path: null };
+
+  const candidateNames = getToolCandidateNames(toolName, platform, env);
+  for (const rawDir of pathEnv.split(path.delimiter)) {
+    let dir = rawDir.trim();
+    if (platform === 'win32' && dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
+      dir = dir.slice(1, -1).trim();
+    }
+    if (!dir || !path.isAbsolute(dir)) continue;
+
+    const absDir = path.resolve(dir);
+    if (isInsideRepo(absDir)) continue;
+    try {
+      if (isInsideRepo(fs.realpathSync.native(absDir))) continue;
+    } catch {
+      continue;
+    }
+
+    for (const name of candidateNames) {
+      const candidate = path.join(absDir, name);
+      if (isInsideRepo(candidate)) continue;
+      try {
+        const realCandidate = fs.realpathSync.native(candidate);
+        if (isInsideRepo(realCandidate) || !fs.statSync(realCandidate).isFile()) continue;
+        fs.accessSync(candidate, fs.constants.X_OK);
+      } catch {
+        continue;
+      }
+      return { found: true, path: candidate };
+    }
+  }
+
+  return { found: false, path: null };
+}
+
+/**
  * Safely resolve an external Node/native CLI executable on PATH outside the repository root.
  *
  * @param {string} toolName

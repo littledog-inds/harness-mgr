@@ -116,6 +116,8 @@ test('#222: parseLintArgs handles flags, env vars, precedence, and conflicts', (
     help: false,
     requireOxlint: false,
     skipOxlint: false,
+    requireWorkflowLint: false,
+    skipWorkflowLint: false,
     error: null,
   });
 
@@ -124,6 +126,8 @@ test('#222: parseLintArgs handles flags, env vars, precedence, and conflicts', (
     help: false,
     requireOxlint: false,
     skipOxlint: false,
+    requireWorkflowLint: false,
+    skipWorkflowLint: false,
     error: null,
   });
 

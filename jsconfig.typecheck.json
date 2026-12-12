@@ -10,6 +10,10 @@
     "types/node-runtime.d.ts",
     "src/**/*.js",
     "scripts/external-tool.mjs",
+    "scripts/lib/codeql-patterns.mjs",
+    "scripts/lib/js-tokenize.mjs",
+    "scripts/lib/regex-analysis.mjs",
+    "scripts/lib/workflow-lint.mjs",
     "scripts/typecheck.mjs"
   ],
   "exclude": [

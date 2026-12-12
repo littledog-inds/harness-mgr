@@ -70,7 +70,14 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
   assert.ok(config.include.includes('types/node-runtime.d.ts'));
   assert.deepEqual(
     config.include.filter((p) => p.startsWith('scripts/')),
-    ['scripts/external-tool.mjs', 'scripts/typecheck.mjs']
+    [
+      'scripts/external-tool.mjs',
+      'scripts/lib/codeql-patterns.mjs',
+      'scripts/lib/js-tokenize.mjs',
+      'scripts/lib/regex-analysis.mjs',
+      'scripts/lib/workflow-lint.mjs',
+      'scripts/typecheck.mjs',
+    ]
   );
   assert.deepEqual(config.exclude, ['node_modules']);
 });

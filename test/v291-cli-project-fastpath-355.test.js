@@ -175,7 +175,7 @@ function assertZeroConfigAndHomeReads(hits, sb, label) {
 }
 
 function runWithSpy(nodeArgs, sb, extraEnv = {}) {
-  if (fs.existsSync(sb.spyLogPath)) fs.rmSync(sb.spyLogPath, { force: true });
+  fs.rmSync(sb.spyLogPath, { force: true });
   const env = buildIsolatedEnv(sb, {
     HM_TEST_SPY_LOG: sb.spyLogPath,
     HM_TEST_WATCH_ROOTS: [sb.configDir, sb.homeDir].join(path.delimiter),
