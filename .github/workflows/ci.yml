@@ -447,7 +447,7 @@ jobs:
   # Seeded chaos lifecycle QA (#630): 3 pinned seeds gate the merge; one rotating seed (the PR number,
   # else the run number) explores a new walk on every PR and reports without blocking.
   chaos-lifecycle:
-    name: Chaos lifecycle QA (seeded)
+    name: QAos Monkey lifecycle (seeded)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

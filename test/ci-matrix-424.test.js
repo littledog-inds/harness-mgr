@@ -205,3 +205,20 @@ test('#503: distro matrix covers each package manager on a non-EOL image', () =>
     assert.ok(version.localeCompare(floor, 'en', { numeric: true }) >= 0, `${name}:${version} is older than ${floor}`);
   }
 });
+
+test('#790: QAos Monkey display names brand the workflows while filenames and IDs stay plain', () => {
+  const wf = (f) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', f), 'utf8').replace(/\r\n/g, '\n');
+  const nightly = wf('chaos-nightly.yml');
+  const downlevel = wf('chaos-downlevel.yml');
+  assert.match(nightly, /^name: QAos Monkey Nightly$/m);
+  assert.match(jobBlock('chaos', nightly), /\n {4}name: QAos Monkey lifecycle \(\$\{\{ matrix\.os \}\}\)\n/);
+  assert.match(downlevel, /^name: QAos Monkey Downlevel$/m);
+  assert.match(jobBlock('chaos', downlevel), /\n {4}name: QAos Monkey downlevel \(\$\{\{ matrix\.label \}\}\)\n/);
+  assert.match(jobBlock('chaos-container', downlevel), /\n {4}name: QAos Monkey downlevel \(linux container, no brew\)\n/);
+  assert.match(jobBlock('chaos-lifecycle', ciYml), /\n {4}name: QAos Monkey lifecycle \(seeded\)\n/);
+  assert.match(jobBlock('ci-gate', ciYml), /\n {4}name: CI Gate\n/);
+  for (const text of [nightly, downlevel]) assert.doesNotMatch(text, /^\s*name: (?:Downlevel )?Chaos /im);
+  const docs = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci.md'), 'utf8');
+  assert.match(docs, /^## QAos Monkey lifecycle QA$/m);
+  assert.match(docs, /^## QAos Monkey downlevel QA$/m);
+});

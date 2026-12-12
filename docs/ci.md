@@ -63,8 +63,8 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
-| [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the chaos lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Chaos lifecycle QA](#chaos-lifecycle-qa)) | `npm run test:chaos:lifecycle -- --seed-range 0:199` |
-| [`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) | Every 6 hours (:41), manual | Fresh random downlevel chaos rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Downlevel chaos QA](#downlevel-chaos-qa)) | `npm run test:chaos:downlevel -- --rounds 6 --steps 14` |
+| [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the QAos Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [QAos Monkey lifecycle QA](#qaos-monkey-lifecycle-qa)) | `npm run test:chaos:lifecycle -- --seed-range 0:199` |
+| [`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) | Every 6 hours (:41), manual | Fresh random QAos Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [QAos Monkey downlevel QA](#qaos-monkey-downlevel-qa)) | `npm run test:chaos:downlevel -- --rounds 6 --steps 14` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 Run **Verify release and QA secrets** in Actions to check the configured credentials. This workflow requires both `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN`. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
@@ -100,7 +100,7 @@ Pull requests, pushes to `main`, manual runs, and nightly QA run `npm run test:h
 
 The release pipeline runs `npm run test:prepublish` on all three OSes before publish. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
 
-## Chaos lifecycle QA
+## QAos Monkey lifecycle QA
 
 `npm run test:chaos:lifecycle` (`scripts/chaos-lifecycle-qa.mjs`) runs a seeded random walk of `hm install`, `hm mcp sync`, verify, fault injection, `hm doctor`, `hm doctor --fix`, `hm update`, `hm skills sync`, `hm uninstall`, `hm backup create`, and `hm backup restore` in a throwaway sandbox. It never changes the host and never uses the network.
 
@@ -130,15 +130,15 @@ npm run test:chaos:lifecycle -- --replay /tmp/chaos/seed-7/tape.json
 npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
 ```
 
-## Downlevel chaos QA
+## QAos Monkey downlevel QA
 
-`npm run test:chaos:downlevel` (`scripts/chaos-downlevel-qa.mjs`) builds on the chaos lifecycle sandbox and shims. Each round takes a fresh seed and builds a new sandbox from scratch:
+`npm run test:chaos:downlevel` (`scripts/chaos-downlevel-qa.mjs`) builds on the QAos Monkey lifecycle sandbox and shims. Each round takes a fresh seed and builds a new sandbox from scratch:
 
 - **Downlevel seed**: 2 to 6 harnesses (mostly `claude`, `codex`, `opencode`, `hermes`, `gemini`, `cursor`, and `pi`) plus up to 2 utilities, MCP servers, and LSPs, each installed at a random version below the target (`9.8.7`) through the same install command hm would run. hm's version cache says the target is the latest version. Up to 2 skills get 2 or 3 copies at different versions across `~/.agents`, `~/.claude`, `~/.codex`, and `~/.gemini/antigravity`. User rules, a hook, a user skill, and a `keep-me` MCP server in each harness config are planted too.
 - **Package-manager profile**: `apt-only` (Linux, no `brew`), `linuxbrew`, `brew` (macOS), `winget-only` and `winget-dev` (Windows), `npm-only`, or `polyglot`. Package managers outside the profile disappear after seeding. When the host still has one in a directory the sandbox `PATH` needs (Node's own directory, `/usr/bin`, `System32`), a stub that exits 127 takes its place, so the round models a present but broken manager and never runs the host copy. hm turns off `apt`, `dnf`, `pacman`, `apk`, and Homebrew (on `PATH` or not) in a sandbox, so a missing manager must lead to a fallback or an honest failure. The `brew` and `linuxbrew` profiles therefore do not exercise real Homebrew installs; they differ from `apt-only` only in which other managers exist.
 - **Walk**: batch updates (`hm update --all`), one-at-a-time updates (`hm update <id>` for each seeded harness in a shuffled order), or both, mixed with `hm status`, `hm discover`, `hm doctor`, `hm doctor --fix`, `hm skills sync --all`, `hm install`, `hm install --force` (the update path for utilities, MCP servers, and LSPs), `hm uninstall`, `hm backup create`, and undo (`hm backup restore` of the latest snapshot; hm has no `undo` command).
 
-After every step the runner checks the chaos lifecycle invariants (exit codes, valid JSON, no stack traces, no leaks, host unchanged), plus:
+After every step the runner checks the QAos Monkey lifecycle invariants (exit codes, valid JSON, no stack traces, no leaks, host unchanged), plus:
 
 - An update hm reports as successful moved the harness from its seeded version to the target, not a no-op, a wrong version, or a lost install. The harness stays on `PATH` with no new shadowed copy. `hm update --all` skips no outdated harness. A reported failure did not secretly succeed.
 - A reinstalled or installed command is on `PATH` once and answers `--version` with the target.
