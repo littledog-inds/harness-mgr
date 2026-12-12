@@ -483,7 +483,8 @@ function unsetVarIssue(name) {
 }
 
 function checkBareCommand(name, displayToken, { ctx, lookupVars, runDir, literalArgv }) {
-  if (!BARE_COMMAND_RE.test(name)) return null;
+  // A shell string may hold syntax the simple tokenizer cannot parse; an argv name is exact.
+  if (!literalArgv && !BARE_COMMAND_RE.test(name)) return null;
   // An argv array is exec'd directly: shell builtins do not exist there.
   if (!literalArgv && (isShellBuiltin(name) || (IS_WIN && WIN_CMDLET_RE.test(name)))) return null;
   if (ctx.commandExists(name, lookupVars, runDir) !== false) return null;
@@ -507,10 +508,17 @@ function uniqueDirs(dirs) {
 /**
  * @param {Array<{ text: string, quoted: boolean }>} words
  */
-function findRunnerScriptArg(words, startIdx, runnerFamily) {
+function findRunnerScriptArg(words, startIdx, runnerFamily, expand) {
   const valueFlags = runnerFamily ? RUNNER_VALUE_FLAGS[runnerFamily] : null;
   for (let j = startIdx; j < words.length; j++) {
-    const arg = words[j].text;
+    const raw = words[j].text;
+    // Classify a quoted variable by its value (`sh "$MODE" 'echo ok'` with MODE=-c runs inline code),
+    // but return the token as written so diagnostics never show the expanded value.
+    let arg = raw;
+    if (words[j].quoted && HAS_VAR_RE.test(raw)) {
+      const exp = expand(raw);
+      if (!exp.unset.length && !exp.dynamic) arg = exp.value;
+    }
     if (!arg) continue;
     const lowerArg = arg.toLowerCase();
     if (isRunnerInlineCodeFlag(runnerFamily, arg)) {
@@ -548,10 +556,10 @@ function findRunnerScriptArg(words, startIdx, runnerFamily) {
       }
       continue;
     }
-    if (isPathLike(arg) || SCRIPT_FILE_EXT_RE.test(arg)) return { inline: false, script: arg };
+    if (isPathLike(arg) || SCRIPT_FILE_EXT_RE.test(arg)) return { inline: false, script: raw };
     // `sh "$HOOK_SCRIPT"` names a script through a variable. An unquoted lone `$VAR` may
     // expand to nothing or to flags, so it cannot be classified.
-    if (HAS_VAR_RE.test(arg) && words[j].quoted) return { inline: false, script: arg };
+    if (HAS_VAR_RE.test(raw) && words[j].quoted) return { inline: false, script: raw };
     return { inline: false, script: null };
   }
   return { inline: false, script: null };
@@ -619,7 +627,7 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
     if (firstIsPath && isAbsolutePathAnyPlatform(first) && !isRemoteOrWslUncPath(first) && !statSafe(first)) {
       return { broken: true, issue: `Missing hook command: ${redactHookDisplayText(restoreLiterals(firstRaw))}` };
     }
-    const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase));
+    const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase), expand);
     if (found.inline) return OK;
     candidateScript = found.script;
   } else if (firstIsPath) {

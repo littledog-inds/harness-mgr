@@ -822,3 +822,20 @@ test('#635 review 2: HERMES_HOME selects the Hermes config for hm hooks and scan
     rmTemp(root);
   }
 });
+
+// ── 10. Pre-commit review follow-ups, round 3 ──
+
+test('#635 review 3: quoted variable runner args are classified by value; argv names are exact; folding keeps paragraphs', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['sh']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { MODE: '-c' }) });
+    const opts = { homeDir, baseDir: cwd, workDir: cwd, ctx };
+    assert.deepEqual(detectBrokenHookScript(`sh "$MODE" 'echo ok'`, opts), { broken: false, issue: null });
+    assert.equal(detectBrokenHookScript(['$TOOL'], opts).issue, 'Hook command not found on PATH: $TOOL');
+  } finally {
+    rmTemp(root);
+  }
+  const [folded] = parseHermesHooksYaml('hooks:\n  stop:\n    - command: >-\n        echo ready\n\n        ./check.sh\n          --more\n        tail\n');
+  assert.equal(folded.command, 'echo ready\n./check.sh\n  --more\ntail');
+});
