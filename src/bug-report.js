@@ -1314,7 +1314,17 @@ export function launchBrowserUrlAsync(url, opts = {}) {
   });
 }
 
-function runCommandAsync(cmd, args, opts = {}) {
+/**
+ * Run one command (in practice `gh`) with `shell: false`, a scrubbed environment, a timeout, and optional stdin.
+ *
+ * @param {string} cmd
+ * @param {string[]} args
+ * @param {{ spawn?: Function, env?: Record<string, string | undefined>, signal?: AbortSignal | null, timeoutMs?: number, input?: string, useGithubToken?: boolean }} [opts]
+ * @returns {Promise<{ ok: boolean, code: number | null, stdout: string, stderr: string, aborted?: boolean, timedOut?: boolean, error: Error | null }>}
+ * @feature subprocess
+ * @boundary Spawns the resolved gh executable with shell: false, a scrubbed handoff environment (GitHub tokens dropped unless allowed), a timeout, and an abort signal.
+ */
+export function runCommandAsync(cmd, args, opts = {}) {
   const spawnFn = typeof opts.spawn === 'function' ? opts.spawn : spawn;
   const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : GH_CHECK_TIMEOUT_MS;
   const signal = opts.signal || null;

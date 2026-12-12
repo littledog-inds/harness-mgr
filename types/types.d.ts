@@ -499,6 +499,41 @@ export type ActivityEntry = {
      */
     command?: string;
 };
+export type ErrorJournalEntry = {
+    /**
+     * - First 8 hex characters of the fingerprint.
+     */
+    id: string;
+    /**
+     * - 16 hex characters: code + normalized message + top frames + subcommand.
+     */
+    fingerprint: string;
+    kind: 'exception' | 'rejection' | 'cli-failure' | 'tui-toast' | 'worker-crash' | 'installer' | 'remote-rpc';
+    source: 'cli' | 'tui' | 'worker' | 'remote';
+    code: string;
+    /**
+     * - Redacted single-line message.
+     */
+    message: string;
+    subcommand: string | null;
+    /**
+     * - Redacted top stack frames with repo-relative paths.
+     */
+    stack: string[];
+    count: number;
+    firstSeen: string;
+    lastSeen: string;
+    appVersion: string | null;
+    platform: string;
+    state: 'new' | 'uploaded' | 'dismissed';
+    issueNumber: number | null;
+    issueUrl: string | null;
+    issueState: 'open' | 'closed' | null;
+    issueStateReason: string | null;
+    issueLabels: string[];
+    issueMilestone: string | null;
+    lastCheckedAt: string | null;
+};
 export type ActivityTracker = {
     /**
      * - Merge fields into the pending record.
@@ -512,6 +547,10 @@ export type ActivityTracker = {
      * - Explicit outcome set so far, if any.
      */
     outcome: string | null;
+    /**
+     * - Read one pending field (for example `error`).
+     */
+    get: (key: string) => unknown;
     finish: (defaults?: Record<string, unknown>) => {
         ok: boolean;
         written: boolean;
@@ -560,6 +599,7 @@ export type HmConfig = {
     bugReportEnabled: boolean;
     remoteControlEnabled: boolean;
     activityLogEnabled: boolean;
+    errorJournalEnabled: boolean;
     autoSyncSkills: boolean;
     autoBackupEnabled: boolean;
     autoBackupIntervalHours: number;
@@ -1214,11 +1254,37 @@ export type CliJsonValidationResult = {
  * @property {string} [command] - Redacted command line, when one is known.
  */
 /**
+ * One persisted, secret-redacted error-journal record (`<configDir>/errors.jsonl`, #675).
+ * @typedef {Object} ErrorJournalEntry
+ * @property {string} id - First 8 hex characters of the fingerprint.
+ * @property {string} fingerprint - 16 hex characters: code + normalized message + top frames + subcommand.
+ * @property {'exception' | 'rejection' | 'cli-failure' | 'tui-toast' | 'worker-crash' | 'installer' | 'remote-rpc'} kind
+ * @property {'cli' | 'tui' | 'worker' | 'remote'} source
+ * @property {string} code
+ * @property {string} message - Redacted single-line message.
+ * @property {string | null} subcommand
+ * @property {string[]} stack - Redacted top stack frames with repo-relative paths.
+ * @property {number} count
+ * @property {string} firstSeen
+ * @property {string} lastSeen
+ * @property {string | null} appVersion
+ * @property {string} platform
+ * @property {'new' | 'uploaded' | 'dismissed'} state
+ * @property {number | null} issueNumber
+ * @property {string | null} issueUrl
+ * @property {'open' | 'closed' | null} issueState
+ * @property {string | null} issueStateReason
+ * @property {string[]} issueLabels
+ * @property {string | null} issueMilestone
+ * @property {string | null} lastCheckedAt
+ */
+/**
  * Start-to-finish recorder that appends exactly one activity-log record.
  * @typedef {Object} ActivityTracker
  * @property {(patch: Record<string, unknown>) => ActivityTracker} set - Merge fields into the pending record.
  * @property {() => ActivityTracker} skip - Mark the action as read-only so nothing is recorded.
  * @property {string | null} outcome - Explicit outcome set so far, if any.
+ * @property {(key: string) => unknown} get - Read one pending field (for example `error`).
  * @property {(defaults?: Record<string, unknown>) => { ok: boolean, written: boolean, reason?: string }} finish
  */
 /**
@@ -1259,6 +1325,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} bugReportEnabled
  * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
+ * @property {boolean} errorJournalEnabled
  * @property {boolean} autoSyncSkills
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours

@@ -899,6 +899,12 @@ export async function runDoctorDiagnosticsAsync(opts = {}) {
         worker?.off?.('message', onMessage);
         worker?.off?.('messageerror', onMessageError);
         worker?.off?.('exit', onExit);
+        // A crashed scan worker goes to the local error journal (#675); loaded lazily, never in the worker itself.
+        if (status === 'worker-error' && payload) {
+          import('./error-journal.js')
+            .then((m) => m.recordError(payload, { kind: 'worker-crash', source: 'worker', subcommand: 'doctor' }))
+            .catch(() => {});
+        }
         resolve({ status, payload });
       };
 

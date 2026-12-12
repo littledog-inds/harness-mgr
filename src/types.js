@@ -519,11 +519,38 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * One persisted, secret-redacted error-journal record (`<configDir>/errors.jsonl`, #675).
+ * @typedef {Object} ErrorJournalEntry
+ * @property {string} id - First 8 hex characters of the fingerprint.
+ * @property {string} fingerprint - 16 hex characters: code + normalized message + top frames + subcommand.
+ * @property {'exception' | 'rejection' | 'cli-failure' | 'tui-toast' | 'worker-crash' | 'installer' | 'remote-rpc'} kind
+ * @property {'cli' | 'tui' | 'worker' | 'remote'} source
+ * @property {string} code
+ * @property {string} message - Redacted single-line message.
+ * @property {string | null} subcommand
+ * @property {string[]} stack - Redacted top stack frames with repo-relative paths.
+ * @property {number} count
+ * @property {string} firstSeen
+ * @property {string} lastSeen
+ * @property {string | null} appVersion
+ * @property {string} platform
+ * @property {'new' | 'uploaded' | 'dismissed'} state
+ * @property {number | null} issueNumber
+ * @property {string | null} issueUrl
+ * @property {'open' | 'closed' | null} issueState
+ * @property {string | null} issueStateReason
+ * @property {string[]} issueLabels
+ * @property {string | null} issueMilestone
+ * @property {string | null} lastCheckedAt
+ */
+
+/**
  * Start-to-finish recorder that appends exactly one activity-log record.
  * @typedef {Object} ActivityTracker
  * @property {(patch: Record<string, unknown>) => ActivityTracker} set - Merge fields into the pending record.
  * @property {() => ActivityTracker} skip - Mark the action as read-only so nothing is recorded.
  * @property {string | null} outcome - Explicit outcome set so far, if any.
+ * @property {(key: string) => unknown} get - Read one pending field (for example `error`).
  * @property {(defaults?: Record<string, unknown>) => { ok: boolean, written: boolean, reason?: string }} finish
  */
 
@@ -566,6 +593,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} bugReportEnabled
  * @property {boolean} remoteControlEnabled
  * @property {boolean} activityLogEnabled
+ * @property {boolean} errorJournalEnabled
  * @property {boolean} autoSyncSkills
  * @property {boolean} autoBackupEnabled
  * @property {number} autoBackupIntervalHours

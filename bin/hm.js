@@ -29,6 +29,7 @@ import {
   isAbortError,
   applyCliAsciiTextMode,
   isExplicitAsciiRequest,
+  recordCliFailure,
 } from '../src/cli/shared.js';
 import { getNodeDeprecationNotice } from '../src/cli/node-deprecation.js';
 import { parseStartupArgs, analyzeStartup, runHelpOrVersion, dispatchCommand } from '../src/cli/dispatch.js';
@@ -245,10 +246,14 @@ main()
       process.exitCode = cancelExitCode ?? errExitCode ?? 130;
       return;
     }
+    // Usage errors (exit 2) and read-only fast paths leave no record; every other failure goes to `hm errors` (#675).
+    const mayRecord = !isReadOnlyInvocation && !isProjectDoctorFastPath && !isPureVersionFastPath && !isMcpServerReadOnly;
     if (err instanceof CliError) {
+      if (mayRecord && err.exitCode !== 2 && err.exitCode !== 130) recordCliFailure(err, resolvedCmdName, ctx);
       process.exitCode = renderCliError(err, ctx);
       return;
     }
+    if (mayRecord) recordCliFailure(err, resolvedCmdName, ctx, 'exception');
     const ver = ctx.appVersion;
     const safeMsg = sanitizeCliErrorText(err?.message || String(err));
     console.error(cErr.red(`hm v${ver} — Fatal error: ${safeMsg}`));

@@ -59,6 +59,7 @@ import {
   rateLimitKey,
 } from './policy.js';
 import { analyzeScreenGeometry } from './geometry.js';
+import { recordError } from '../error-journal.js';
 import {
   TAPE_SCHEMA_VERSION,
   createFlightRecorder,
@@ -66,6 +67,21 @@ import {
   computeStateHash,
   sha256Short,
 } from './recorder.js';
+
+/**
+ * Record a server-side remote RPC failure in the local error journal (#675). Only an explicit 5xx counts:
+ * an error without a status (a malformed body, bad params) is the client's, exactly as the HTTP handler
+ * answers it with 400, so a remote client can never fill the journal with text it chooses.
+ *
+ * @param {any} err
+ */
+function recordServerRpcError(err) {
+  const status = Number.isInteger(err?.statusCode) ? err.statusCode : null;
+  if (status === null || status < 500) return;
+  try {
+    recordError(err, { kind: 'remote-rpc', source: 'remote', subcommand: 'remote' });
+  } catch {}
+}
 
 // A foreground or background color SGR (16, bright, 256, or truecolor).
 const COLOR_SGR_RE = /\x1b\[(?:[0-9;]*;)?(?:3[0-8]|4[0-8]|9[0-7]|10[0-7])(?:;[0-9;]*)?m/;
@@ -1223,6 +1239,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           socket.write(JSON.stringify({ id, ok: true, result }) + '\n');
         }
       } catch (err) {
+        recordServerRpcError(err);
         if (!socket.destroyed) {
           socket.write(
             JSON.stringify({
@@ -1365,6 +1382,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         }
         sendJson(res, 404, { ok: false, error: 'Not found' });
       } catch (err) {
+        recordServerRpcError(err);
         const status = Number.isInteger(err?.statusCode) ? err.statusCode : 400;
         sendJson(res, status, {
           ok: false,

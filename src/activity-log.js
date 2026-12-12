@@ -473,6 +473,9 @@ export function createActivityTracker(base = {}, opts = {}) {
     get outcome() {
       return typeof fields.outcome === 'string' ? fields.outcome : null;
     },
+    get(key) {
+      return fields[key];
+    },
     finish(defaults = {}) {
       if (finished) return { ok: true, written: false, reason: 'already-finished' };
       finished = true;

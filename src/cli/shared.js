@@ -36,6 +36,8 @@ import {
   setNetworkDebugLogger,
 } from '../net.js';
 import { createActivityTracker } from '../activity-log.js';
+import { recordError } from '../error-journal.js';
+import { stripAnsi } from '../text.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { redactJsonSecretValues, redactPemBlocks } from '../redaction.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
@@ -268,7 +270,7 @@ export const FLAG_DESCRIPTIONS = {
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
   '--no-desktop': 'Skip companion AI desktop app detection',
-  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches)',
+  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches; on `hm errors`, include dismissed errors)',
   '--local': 'Refresh the local host inventory only on `hm refresh` (no network, safe offline)',
   '--versions': 'Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)',
   '--fix': 'Run automated Doctor fixes (Tier 1 safe-auto + confirmed Tier 2; optional <kind>, --safe-only, --dry-run, --yes)',
@@ -300,6 +302,9 @@ export const FLAG_DESCRIPTIONS = {
   '--limit': 'Cap Discover results per category, or `hm log` entries shown (<N|all>)',
   '--action': 'Filter `hm log` entries by action type (<install|uninstall|update|self-update|repair|clean|dedupe|backup|restore|config|wsl|remote|skills-sync>)',
   '--clear': 'Delete the persisted activity log (prompts unless --yes)',
+  '--refresh': 'Fetch live GitHub issue status for `hm errors` now, ignoring the 15-minute cache',
+  '--select': 'Ask before filing each error on `hm errors upload` (interactive only)',
+  '--dismiss-offline': 'Dismiss network and offline-mode errors on `hm errors upload` instead of filing them',
   '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '-U': 'Root shorthand for hm update (updates hm itself)',
@@ -695,7 +700,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|error-journal|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [
@@ -778,6 +783,23 @@ export const COMMAND_SPECS = [
     usage: 'hm log [--limit <N|all>] [--action <type>] [--json] [--clear] [--yes|-y]',
     allowedFlags: ['--limit', '--action', '--json', '--clear', '--yes', '-y'],
     examples: ['hm log', 'hm log --limit 50', 'hm log --action update', 'hm log --limit all --json', 'hm log --clear --yes'],
+  },
+  {
+    name: 'errors',
+    aliases: ['error'],
+    group: 'Maintenance',
+    summary: 'List redacted errors that hm recorded, with live GitHub issue status; file new ones as issues in one batch, or dismiss them',
+    usage: 'hm errors [list|upload [<id>...]|dismiss <id>...|clear] [--all] [--refresh] [--dry-run|-n] [--select] [--dismiss-offline] [--yes|-y] [--json]',
+    allowedFlags: ['--all', '--refresh', '--dry-run', '-n', '--select', '--dismiss-offline', '--yes', '-y', '--json'],
+    subactions: ['list', 'upload', 'dismiss', 'clear'],
+    examples: [
+      'hm errors',
+      'hm errors --refresh --json',
+      'hm errors upload --dry-run',
+      'hm errors upload --yes',
+      'hm errors dismiss 1a2b3c4d',
+      'hm errors clear --yes',
+    ],
   },
   {
     name: 'registry',
@@ -1779,6 +1801,85 @@ export function createCliContext(
   });
 }
 
+const ERROR_KIND_BY_ACTION = new Set(['install', 'update', 'self-update', 'uninstall', 'repair', 'dedupe', 'clean']);
+// Failures that describe the user's input or environment, not an hm defect; filing them would only add noise.
+const NON_DEFECT_ERROR_CODES = new Set([
+  'NOT_FOUND',
+  'OFFLINE',
+  'ERR_HM_OFFLINE',
+  'BUG_REPORT_DISABLED',
+  'GH_UNAVAILABLE',
+  'INTERACTION_DISABLED',
+  'CONFIRMATION_REQUIRED',
+  'MISSING_PREREQUISITE',
+]);
+
+/**
+ * Record a failed CLI command in the local error journal (#675). Never throws.
+ *
+ * @param {unknown} err
+ * @param {string | null} subcommand
+ * @param {any} [ctx]
+ * @param {string | null} [kind] Overrides the kind derived from the subcommand.
+ */
+export function recordCliFailure(err, subcommand, ctx = null, kind = null) {
+  try {
+    const code = /** @type {any} */ (err)?.code;
+    if (typeof code === 'string' && NON_DEFECT_ERROR_CODES.has(code)) return;
+    recordError(err, {
+      kind: kind || (subcommand && ERROR_KIND_BY_ACTION.has(subcommand) ? 'installer' : 'cli-failure'),
+      source: 'cli',
+      subcommand,
+      appVersion: typeof ctx?.appVersion === 'string' ? ctx.appVersion : null,
+    });
+  } catch {}
+}
+
+/**
+ * @param {unknown} res
+ * @returns {string | null}
+ */
+function failureTextFromResult(res) {
+  if (!res || typeof res !== 'object' || /** @type {any} */ (res).ok !== false) return null;
+  const r = /** @type {any} */ (res);
+  for (const v of [r.error, r.message, r.reason]) {
+    if (typeof v === 'string' && v.trim()) return v;
+    if (v && typeof v === 'object' && typeof v.message === 'string' && v.message.trim()) return v.message;
+  }
+  return null;
+}
+
+/**
+ * Watch `process.stderr` while a command runs and remember its last non-empty line. Output is passed through unchanged.
+ *
+ * @returns {{ lastLine: () => string | null, restore: () => void }}
+ */
+function tapStderrTail() {
+  const stream = process.stderr;
+  const original = stream.write;
+  let tail = '';
+  const patched = function (chunk, ...rest) {
+    try {
+      const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : '';
+      if (text) tail = (tail + text).slice(-4096);
+    } catch {}
+    return original.call(this, chunk, ...rest);
+  };
+  stream.write = /** @type {any} */ (patched);
+  return {
+    lastLine() {
+      const lines = stripAnsi(tail)
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      return lines.length ? lines[lines.length - 1] : null;
+    },
+    restore() {
+      if (stream.write === patched) stream.write = original;
+    },
+  };
+}
+
 /**
  * Run one mutating CLI command and append exactly one redacted activity-log record for it (#255).
  * The handler may refine the record through `ctx.activity` (`set({ outcome, summary, targets })`)
@@ -1812,26 +1913,42 @@ export async function withCliActivity(ctx, meta, fn) {
       tracker.finish(defaults);
     } catch {}
   };
+  // A handler that fails by setting `process.exitCode` usually explains why on stderr; keep that line (#675).
+  const stderrTail = preview ? null : tapStderrTail();
   try {
     const res = await fn(tracker);
     const code = process.exitCode;
     const failed = typeof code === 'number' && code !== 0;
     const outcome =
       ctx?.signal?.aborted || code === 130 ? 'cancelled' : failed ? 'failed' : 'ok';
-    finish({ outcome });
+    let error = null;
+    if (outcome === 'failed' && !preview) {
+      // Exit 2 is a usage error: it gets an activity error text but is never recorded as a defect.
+      const recorded = tracker.get?.('error');
+      error =
+        (typeof recorded === 'string' && recorded.trim() ? recorded : null) ||
+        failureTextFromResult(res) ||
+        stderrTail?.lastLine() ||
+        `hm ${meta.action} failed (exit code ${code})`;
+      if (code !== 2) recordCliFailure({ message: error, code: `EXIT_${code}` }, meta.action, ctx);
+    }
+    finish(error ? { outcome, error } : { outcome });
     return res;
   } catch (err) {
     if (err instanceof CliError && err.exitCode === 2) {
       tracker.skip();
     } else {
+      const cancelled = isAbortError(err) || ctx?.signal?.aborted;
       tracker.set({
-        outcome: isAbortError(err) || ctx?.signal?.aborted ? 'cancelled' : 'failed',
+        outcome: cancelled ? 'cancelled' : 'failed',
         error: err?.message || String(err),
       });
+      if (!cancelled && !preview) recordCliFailure(err, meta.action, ctx);
     }
     finish({});
     throw err;
   } finally {
+    stderrTail?.restore();
     if (ctx && typeof ctx === 'object') {
       if (hadActivity) ctx.activity = prevActivity;
       else delete ctx.activity;

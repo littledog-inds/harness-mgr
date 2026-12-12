@@ -43,6 +43,7 @@ export const DEFAULT_CONFIG = {
   bugReportEnabled: true, // allow in-app bug report submission (browser / gh CLI)
   remoteControlEnabled: true, // false hard-disables every remote-control server and client entry point (HM_NO_REMOTE=1 always wins)
   activityLogEnabled: true, // persist the secret-redacted activity log (<configDir>/activity.jsonl; `hm log`)
+  errorJournalEnabled: true, // record redacted errors locally (<configDir>/errors.jsonl; `hm errors`)
   environmentId: null, // random UUIDv4 uniquely identifying this hm environment (opt-outable, resettable)
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
   shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
@@ -193,6 +194,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'auto-backup', aliases: Object.freeze(['autobackup', 'autobackupenabled']), configPath: 'autoBackupEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'remote-control', aliases: Object.freeze(['remotecontrol', 'remotecontrolenabled']), configPath: 'remoteControlEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'activity-log', aliases: Object.freeze(['activitylog', 'activitylogenabled']), configPath: 'activityLogEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
+  Object.freeze({ name: 'error-journal', aliases: Object.freeze(['errorjournal', 'errorjournalenabled']), configPath: 'errorJournalEnabled', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'auto-sync-skills', aliases: Object.freeze(['autosyncskills']), configPath: 'autoSyncSkills', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'env-id', aliases: Object.freeze(['envid', 'environment-id', 'environmentid']), configPath: 'environmentId', kind: 'action', values: Object.freeze(['regenerate', 'clear']) }),
   Object.freeze({ name: 'share-env-id', aliases: Object.freeze(['shareenvid', 'share-environment-id', 'shareenvironmentid']), configPath: 'shareEnvironmentId', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
@@ -596,6 +598,8 @@ export function normalizeConfig(raw) {
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
     activityLogEnabled:
       typeof cleaned.activityLogEnabled === 'boolean' ? cleaned.activityLogEnabled : defaults.activityLogEnabled,
+    errorJournalEnabled:
+      typeof cleaned.errorJournalEnabled === 'boolean' ? cleaned.errorJournalEnabled : defaults.errorJournalEnabled,
     autoSyncSkills: typeof cleaned.autoSyncSkills === 'boolean' ? cleaned.autoSyncSkills : defaults.autoSyncSkills,
     environmentId: normalizeEnvironmentId(cleaned.environmentId),
     shareEnvironmentId:

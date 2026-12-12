@@ -1,6 +1,7 @@
 // TUI keypress controller: bug-report-modal
 
 import { isEnterKey, isUpKey, isDownKey } from '../input.js';
+import { handleErrorInboxKeypress } from './error-inbox.js';
 import { sanitizeText, segmentGraphemes } from '../../ansi.js';
 import {
   MAX_BUG_DESCRIPTION_CHARS,
@@ -29,6 +30,12 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
     installGhFromBugReport,
   } = actions;
   const bm = state.bugReportModal;
+  // `Tab` switches between the report preview and the Recorded Errors tab (#675).
+  if (bm.view === 'errors') return handleErrorInboxKeypress(ctx, str, key);
+  if (!bm.editingDescription && !bm.submitting && (key?.name === 'tab' || str === '\t')) {
+    if (typeof actions.openRecordedErrors === 'function') actions.openRecordedErrors(bm);
+    return true;
+  }
   if (bm.editingDescription) {
     if (key?.name === 'escape') {
       bm.editingDescription = false;
