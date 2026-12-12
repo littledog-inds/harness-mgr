@@ -462,7 +462,11 @@ export const HARNESS_CATALOG = [
     githubRepo: null,
     homepage: 'https://factory.ai',
     description: 'Factory autonomous software engineering agent CLI.',
-    latestSource: { type: 'none' },
+    // Factory publishes each droid release to npm as the scoped `@factory/cli` package, at the same
+    // version its installer downloads (#632). The unscoped `droid` package dates from 2013 under another owner.
+    latestSource: { type: 'npm', pkg: '@factory/cli' },
+    // The official installer replaces its own native binary in place, so it is also the updater.
+    reinstallUpdates: true,
     defaultInstall: {
       label: 'irm https://app.factory.ai/cli/windows | iex',
       cmd: 'pwsh',

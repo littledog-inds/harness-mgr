@@ -2528,6 +2528,8 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
   }
   const res = await runStreamingCommand(action.cmd, action.args, {
     cwd: action.cwd,
+    // A checkout-filtered environment from the caller (#632) keeps the child off project-local shims.
+    ...(opts.env && typeof opts.env === 'object' ? { env: opts.env } : {}),
     onLine,
     signal: opts.signal,
   });

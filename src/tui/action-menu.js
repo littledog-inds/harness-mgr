@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import {
@@ -19,10 +20,13 @@ import { runArtifactCleanupModal } from './artifact-cleanup-modal.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
+  resolveInstallItemOutsideCheckout,
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
 import { getTabId, resolveRefreshTarget } from './state.js';
+import { buildAppUpdateTarget, buildLspUpdateTarget, findRegistryAppEntry, resolveUpdateTargetOutsideCheckout } from '../update-targets.js';
+import { getActiveRegistry } from '../registry.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import {
   hasSkillDoctorDiagnostic,
@@ -158,6 +162,16 @@ export function createActionMenuController({ state, services, core, actions }) {
     cleanLeftoverArtifacts,
     launchDesktopApp,
   } = services;
+  // Language-server and app updates (#632) run the owning manager found outside the project checkout.
+  const runOwnedUpdate = async (target, onLine, signal) => {
+    const resolver = services.resolveStandaloneInstallerCommand || resolveStandaloneInstallerCommand;
+    const safe = resolveUpdateTargetOutsideCheckout(target, (item) => resolveInstallItemOutsideCheckout(item, { resolver }));
+    if (safe.ok === false) {
+      onLine(safe.error, true);
+      return { ok: false, code: null, error: safe.error };
+    }
+    return updateHostHarness(safe.target, onLine, { signal, ...(safe.env ? { env: safe.env } : {}) });
+  };
   const {
     setNotice,
     copyTextToClipboard,
@@ -395,7 +409,12 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed' && item.kind === 'wsl-harness') {
       title = `${item.harness.name} (${item.distro.name})`;
       subtitle = `v${item.harness.installedVersion || '—'} · ${item.harness.activePath || '—'}`;
-      actions.push({
+      if (!item.harness.updateLabel) {
+        // No owning-manager command (#632): show why instead of an action that can only fail.
+        const note = item.harness.updateNote || 'No update command is known for this install.';
+        actions.push({ label: 'Update manually', hint: note, run: () => setNotice('info', note) });
+      }
+      if (item.harness.updateLabel) actions.push({
         label: 'Update harness in WSL',
         hint: item.harness.updateLabel,
         run: () =>
@@ -467,6 +486,22 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed' && item.itemKind === 'app') {
       title = item.name;
       subtitle = `Desktop App · ${item.vendor} · v${item.version || '?'}`;
+      // Owning-manager update (#632): Homebrew cask, WinGet, or a user Flatpak; self-updating apps get none.
+      const appTarget = buildAppUpdateTarget(item, findRegistryAppEntry(getActiveRegistry(), item.id), { home: os.homedir() });
+      if (appTarget?.updateAction?.cmd) {
+        actions.push({
+          label: 'Update app',
+          hint: appTarget.updateAction.label,
+          run: () =>
+            runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(appTarget, onLine, signal), {
+              actionLabel: `Updating ${item.name}`,
+              commandLabel: appTarget.updateAction.label,
+              beforeVersion: item.version || null,
+              refreshTarget: { kind: 'bucket', bucket: 'desktopApps', name: 'desktop apps' },
+              invalidates: { bucket: 'desktopApps' },
+            }),
+        });
+      }
       if (item.launchAction) {
         actions.push({
           label: `Launch ${item.name}`,
@@ -518,6 +553,22 @@ export function createActionMenuController({ state, services, core, actions }) {
           ? ` · Bundled with ${item.bundledByHarnessName}`
           : '';
       subtitle = `${item.itemKind.toUpperCase()}${itemVerSuffix}${bundledSuffix}`;
+      const lspTarget = item.itemKind === 'lsp' && item.lsp ? buildLspUpdateTarget(item.lsp) : null;
+      if (lspTarget?.updateAction?.cmd) {
+        // Owning-manager update for a language server (#632): npm, pnpm, Bun, Volta, Homebrew, Scoop, pipx, uv.
+        actions.push({
+          label: 'Update language server',
+          hint: lspTarget.updateAction.label,
+          run: () =>
+            runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(lspTarget, onLine, signal), {
+              actionLabel: `Updating ${item.name}`,
+              commandLabel: lspTarget.updateAction.label,
+              beforeVersion: item.installedVersion || null,
+              refreshTarget: { kind: 'bucket', bucket: 'ecosystem', name: 'ecosystem' },
+              invalidates: { bucket: 'ecosystem' },
+            }),
+        });
+      }
       if (item.itemKind === 'utility' && item.updateAction?.cmd) {
         actions.push({
           label: 'Update utility',

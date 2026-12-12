@@ -812,9 +812,11 @@ async function runUpdateCommand(ctx, deps = null) {
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
-  const targetId = positional[0]?.toLowerCase();
+  const { parseUpdateTargetId } = await import('../update-target-id.js');
+  const parsedTarget = parseUpdateTargetId(positional[0]);
+  const targetId = parsedTarget.id;
   if (!flags.has('--all') && !targetId) {
-    throwMissingArgumentError(findCommandSpec('update'), 'Missing required harness <id> (or pass --all).');
+    throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
   if (isOfflineMode()) {
     throw new CliError('Cannot run `hm update` while offline mode is active.', {
@@ -854,10 +856,28 @@ async function runUpdateCommand(ctx, deps = null) {
     };
     // Injected `deps` (tests) opt in with `deps.preMutation`; real runs always snapshot first.
     // No update command means nothing changes: don't spend a retention slot on it.
-    if (!snapshotTaken && harness.updateAction?.cmd && (!deps || deps.preMutation)) {
+    if (!snapshotTaken && (harness.kind || 'harness') === 'harness' && harness.updateAction?.cmd && (!deps || deps.preMutation)) {
       await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', [harness.id]);
     }
-    const res = await updateHostHarness(harness, onLine, { signal });
+    let runTarget = harness;
+    let runEnv = null;
+    if ((harness.kind || 'harness') !== 'harness' && harness.updateAction?.cmd) {
+      // Utilities, servers and apps (#632): run the manager found outside the current project checkout.
+      const [{ resolveUpdateTargetOutsideCheckout }, resolveOutside] = await Promise.all([
+        import('../update-targets.js'),
+        deps?.resolveOutsideCheckout
+          ? Promise.resolve(deps.resolveOutsideCheckout)
+          : import('../utilities.js').then((m) => m.resolveInstallItemOutsideCheckout),
+      ]);
+      const safe = resolveUpdateTargetOutsideCheckout(harness, resolveOutside);
+      if (safe.ok === false) {
+        if (!isJson) console.error(cErr.red(`${cleanSingleLine(harness.name || harness.id)}: ${sanitizeCliErrorText(safe.error)}`));
+        return { ok: false, code: null, error: safe.error };
+      }
+      runTarget = safe.target;
+      runEnv = safe.env || null;
+    }
+    const res = await updateHostHarness(runTarget, onLine, { signal, ...(runEnv ? { env: runEnv } : {}) });
     if (signal?.aborted || res?.cancelled) {
       throw createAbortError('Update aborted');
     }
@@ -875,28 +895,55 @@ async function runUpdateCommand(ctx, deps = null) {
     return res;
   };
 
+  // Utilities, language servers, and desktop apps (#632). Injected test deps opt in with `deps.extraTargets`.
+  const extraMod = await import('../update-target-scan.js');
+  const loadExtraTargets = async (kinds, checkLatest = true) =>
+    extraMod.normalizeExtraScan(
+      await (deps
+        ? Promise.resolve(typeof deps.extraTargets === 'function' ? deps.extraTargets({ kinds, signal, checkLatest }) : [])
+        : extraMod.scanExtraUpdateTargets({ kinds, signal, checkLatest }))
+    );
+
   if (flags.has('--all')) {
-    const targets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
-    const manualTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd);
+    const scanRes = await raceWithAbort(loadExtraTargets(), signal);
+    throwIfAborted(signal);
+    const extras = scanRes.targets;
+    // Kinds whose scan or version check failed were not checked: report them, never "all up to date".
+    const failedKinds = [...new Set([...scanRes.failedKinds, ...scanRes.uncheckedKinds])];
+    if (failedKinds.length > 0 && !isJson) {
+      console.error(cErr.yellow(`Warning: could not check ${failedKinds.join(', ')} updates; those were skipped.`));
+    }
+    const harnessTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
+    const targets = [...harnessTargets, ...extras.filter(extraMod.isAutoUpdatable)];
+    const manualTargets = [
+      ...installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd),
+      ...extras.filter(extraMod.isManualUpdate),
+    ];
+    // A kind whose scan failed was not checked: the batch is incomplete, so it never reports success.
+    const scanFields = failedKinds.length > 0 ? { incomplete: true, failedKinds } : {};
     if (targets.length === 0 && manualTargets.length === 0) {
       ctx.activity?.skip();
       if (isJson) {
-        console.log(JSON.stringify({ ok: true, results: [], manualTargets: [] }, null, 2));
-      } else if (!quiet) {
-        console.log(c.green('All updatable harnesses are already up to date!'));
+        console.log(JSON.stringify({ ok: failedKinds.length === 0, results: [], manualTargets: [], ...scanFields }, null, 2));
+      } else if (!quiet && failedKinds.length === 0) {
+        console.log(c.green('Everything hm can update is already up to date!'));
       }
+      if (failedKinds.length > 0) process.exitCode = 1;
       return;
     }
     let failed = 0;
     const jsonResults = [];
     // One snapshot for the whole batch, so `--all` spends one retention slot, not one per harness.
-    if (targets.length > 0 && (!deps || deps.preMutation)) {
-      await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', targets.map((h) => h.id));
+    // Utilities, servers, and apps change no harness config, so only harness ids take a snapshot.
+    if (harnessTargets.length > 0 && (!deps || deps.preMutation)) {
+      await (deps?.preMutation || guardHarnessMutation)(ctx, 'update', harnessTargets.map((h) => h.id));
     }
     for (const h of targets) {
       throwIfAborted(signal);
       if (!isJson && !quiet) {
-        console.log(c.bold(c.cyan(`\n=== Updating ${h.name} (${h.installedVersion} -> ${h.latestVersion}) ===`)));
+        console.log(
+          c.bold(c.cyan(`\n=== Updating ${cleanSingleLine(String(h.name || h.id))} (${cleanSingleLine(String(h.installedVersion ?? '—'))} -> ${cleanSingleLine(String(h.latestVersion ?? '—'))}) ===`))
+        );
         if (h.updateAction?.note) {
           console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`));
         }
@@ -910,6 +957,7 @@ async function runUpdateCommand(ctx, deps = null) {
       if (!itemOk) failed++;
       jsonResults.push({
         id: h.id,
+        kind: h.kind || 'harness',
         name: h.name,
         ok: itemOk,
         code: res.code ?? null,
@@ -925,10 +973,12 @@ async function runUpdateCommand(ctx, deps = null) {
       console.log(
         JSON.stringify(
           {
-            ok: failed === 0,
+            ok: failed === 0 && failedKinds.length === 0,
+            ...scanFields,
             results: jsonResults,
             manualTargets: manualTargets.map((h) => ({
               id: h.id,
+              kind: h.kind || 'harness',
               name: h.name,
               installedVersion: h.installedVersion ?? null,
               latestVersion: h.latestVersion ?? null,
@@ -939,7 +989,7 @@ async function runUpdateCommand(ctx, deps = null) {
           2
         )
       );
-      if (failed > 0) process.exitCode = 1;
+      if (failed > 0 || failedKinds.length > 0) process.exitCode = 1;
       return;
     }
     if (!quiet && manualTargets.length > 0) {
@@ -953,22 +1003,46 @@ async function runUpdateCommand(ctx, deps = null) {
         }
       }
     }
-    if (failed > 0) process.exitCode = 1;
+    if (failed > 0 || failedKinds.length > 0) process.exitCode = 1;
     return;
   }
 
-  const target = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
+  let target =
+    parsedTarget.kind && parsedTarget.kind !== 'harness'
+      ? null
+      : installed.find((h) => h.id === targetId || h.commands.includes(targetId));
+  if (!target && parsedTarget.kind !== 'harness') {
+    const kinds = parsedTarget.kind ? [parsedTarget.kind] : undefined;
+    const scan = await raceWithAbort(loadExtraTargets(kinds, false), signal);
+    throwIfAborted(signal);
+    const matches = extraMod.matchExtraUpdateTargets(scan.targets, parsedTarget);
+    if (matches.length === 0 && scan.failedKinds.length > 0) {
+      throw new CliError(`Could not check "${cleanSingleLine(targetId)}": the ${scan.failedKinds.join(', ')} scan failed.`, {
+        exitCode: 1,
+        code: 'SCAN_FAILED',
+        hint: 'Retry the command; run `hm doctor` if the scan keeps failing.',
+      });
+    }
+    if (matches.length > 1) {
+      throw new CliError(`"${cleanSingleLine(targetId)}" matches more than one installed item.`, {
+        exitCode: 2,
+        code: 'AMBIGUOUS_TARGET',
+        hint: `Name the kind: ${matches.map((m) => `hm update ${m.kind}:${cleanSingleLine(m.id)}`).join(', ')}`,
+      });
+    }
+    target = matches[0] || null;
+  }
   if (!target) {
-    throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
+    throw new CliError(`No harness, utility, language server, or app named "${cleanSingleLine(targetId)}": it is not installed on ${getPlatformLabel()}.`, {
       exitCode: 1,
       code: 'NOT_INSTALLED',
-      hint: "Run 'hm status' to see installed harnesses.",
+      hint: "Run 'hm status' to see installed harnesses, or 'hm ecosystem' for language servers.",
     });
   }
 
   throwIfAborted(signal);
   if (!isJson && !quiet) {
-    console.log(c.bold(c.cyan(`Updating ${target.name}…`)));
+    console.log(c.bold(c.cyan(`Updating ${cleanSingleLine(String(target.name || target.id))}…`)));
     if (target.updateAction?.note) {
       console.log(c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(target.updateAction.note))}`));
     }
@@ -985,6 +1059,7 @@ async function runUpdateCommand(ctx, deps = null) {
         {
           ok,
           id: target.id,
+          kind: target.kind || 'harness',
           name: target.name,
           code: res.code ?? null,
           hasBlockedInstallScripts: Boolean(res.hasBlockedInstallScripts),

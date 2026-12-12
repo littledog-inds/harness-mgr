@@ -22,6 +22,8 @@ import {
   hydrateHarnessesFromVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
+import { detectPythonToolOwner, detectPythonToolOwnerFromPath, sanitizePythonPkgName } from './python-tool-owner.js';
+import { resolveHarnessInstallSpec } from './install-spec.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -342,34 +344,13 @@ export function getKnownInstallDirs(harness = null, opts = {}) {
 export function resolveInstallAction(harness, opts = {}) {
   if (!harness) return null;
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const isWin = platform === 'win32';
-  const isMac = platform === 'darwin';
-  if (isWin) return harness.defaultInstall || null;
-
-  if (isMac && harness.installMac) {
-    return harness.installMac;
-  }
-  if (harness.wslInstall) {
-    return {
-      label: harness.wslInstall,
-      cmd: 'bash',
-      args: ['-lc', harness.wslInstall],
-    };
-  }
-  if (harness.npmPackages?.[0]) {
-    const pkg = harness.npmPackages[0];
-    return {
-      label: `npm install -g ${pkg}@latest`,
-      cmd: 'npm',
-      args: ['install', '-g', `${pkg}@latest`],
-    };
-  }
-  if (harness.defaultInstall?.cmd && harness.defaultInstall.cmd !== 'pwsh' && harness.defaultInstall.cmd !== 'winget') {
-    return harness.defaultInstall;
-  }
+  if (platform === 'win32') return harness.defaultInstall || null;
+  // Shared with Discover (#632) so both honor `installMac` the same way.
+  const spec = resolveHarnessInstallSpec(harness, opts);
+  if (spec) return spec;
   const platformLabel =
     typeof opts.platform === 'string'
-      ? isMac
+      ? platform === 'darwin'
         ? 'macOS'
         : platform === 'linux'
           ? 'Linux'
@@ -565,7 +546,7 @@ const SAFE_BREW_PKG_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9._-]{1,31})?$/i;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const MAX_SHIM_INSPECT_BYTES = 64 * 1024;
 
-function sanitizeNpmPkgName(raw) {
+export function sanitizeNpmPkgName(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
@@ -579,14 +560,14 @@ function sanitizeScoopPkgName(raw) {
   return SAFE_SCOOP_PKG_RE.test(trimmed) ? trimmed : null;
 }
 
-function sanitizeWingetPackageId(raw) {
+export function sanitizeWingetPackageId(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
   return SAFE_WINGET_ID_RE.test(trimmed) ? trimmed : null;
 }
 
-function sanitizeBrewPkgName(raw) {
+export function sanitizeBrewPkgName(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (
@@ -1694,16 +1675,20 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
     };
   }
 
-  // 12. Check uv tool
-  if (lower.includes('/uv/tools/') || (lower.includes('/.local/bin/') && harness?.pypiPackage)) {
-    return {
-      source: 'uv tool',
-      packageManager: 'uv',
-      packageName: harness?.pypiPackage || null,
-      npmPackage: null,
-      packageDir: null,
-      localVersion: null,
-    };
+  // 12. Python tool managers (#632): pipx and `uv tool` both link into ~/.local/bin, so the owner comes
+  // from the resolved venv path or the manager's receipt, never from the bin directory alone.
+  const pyFromPath = detectPythonToolOwnerFromPath(realSlash) || detectPythonToolOwnerFromPath(slash);
+  if (pyFromPath || (lower.includes('/.local/bin/') && harness?.pypiPackage)) {
+    /** @type {{ manager: 'pipx'|'uv'|null, packageName: string, ambiguous?: boolean } | null} */
+    const owner =
+      pyFromPath ||
+      detectPythonToolOwner({ realPath: realSlash, pypiPackage: harness?.pypiPackage, platform, env, home, fs: fsOps });
+    const base = { npmPackage: null, packageDir: null, localVersion: null };
+    if (owner?.manager === 'pipx') return { ...base, source: 'pipx', packageManager: 'pipx', packageName: owner.packageName };
+    if (owner?.manager === 'uv') return { ...base, source: 'uv tool', packageManager: 'uv', packageName: owner.packageName };
+    if (owner?.ambiguous) {
+      return { ...base, source: 'python tool (pipx and uv)', packageManager: null, packageName: owner.packageName, pythonToolAmbiguous: true };
+    }
   }
 
   // 13. Check cargo / homebrew (non-node_modules bin under brew prefix) / native standalone installers
@@ -1742,6 +1727,10 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
   }
   if (lower.includes('/.local/bin/')) {
     return { source: 'native (~/.local/bin)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
+  }
+  // Factory's Windows installer writes droid to %USERPROFILE%\bin (#632).
+  if (isWin && home && toForwardSlash(hitDir).toLowerCase().replace(/\/+$/, '') === `${toForwardSlash(home).toLowerCase().replace(/\/+$/, '')}/bin`) {
+    return { source: 'native (~/bin)', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
   }
   if (isWin && (lower.includes('/appdata/local/programs/') || lower.includes('/program files/'))) {
     return { source: 'native installer', packageManager: 'native', packageName: null, npmPackage: null, packageDir: null, localVersion: null };
@@ -2067,6 +2056,30 @@ export function resolveUpdateAction(item) {
     }
   }
 
+  // Python tool managers (#632): upgrade through the manager that owns the venv.
+  if (pm === 'pipx' || pm === 'uv') {
+    const pkg = sanitizePythonPkgName(item?.packageName || item?.pypiPackage);
+    if (!pkg) {
+      return {
+        label: pm === 'pipx' ? 'Run `pipx upgrade` manually' : 'Run `uv tool upgrade` manually',
+        cmd: null,
+        args: [],
+        note: 'The Python package name could not be verified safely.',
+      };
+    }
+    return pm === 'pipx'
+      ? { label: `pipx upgrade ${pkg}`, cmd: 'pipx', args: ['upgrade', pkg] }
+      : { label: `uv tool upgrade ${pkg}`, cmd: 'uv', args: ['tool', 'upgrade', pkg] };
+  }
+  if (item?.pythonToolAmbiguous) {
+    return {
+      label: 'Manual update required',
+      cmd: null,
+      args: [],
+      note: 'Both pipx and `uv tool` have a copy of this package; upgrade the one you use, then remove the other.',
+    };
+  }
+
   if (src.startsWith('npm')) {
     const fallbackNpmById = {
       claude: '@anthropic-ai/claude-code',
@@ -2166,7 +2179,13 @@ export function resolveUpdateAction(item) {
   }
 
   if (id === 'aider') {
-    return { label: 'uv tool upgrade aider-chat', cmd: 'uv', args: ['tool', 'upgrade', 'aider-chat'] };
+    // No pipx/uv receipt found (#632): `uv tool upgrade` would fail on a pip or system install.
+    return {
+      label: 'Manual update required',
+      cmd: null,
+      args: [],
+      note: 'Aider was not installed by pipx or `uv tool`; update aider-chat with the tool that installed it.',
+    };
   }
 
   if (id === 'herdr') {
@@ -2177,12 +2196,56 @@ export function resolveUpdateAction(item) {
     return { label: 'grok update', cmd: 'grok', args: ['update'] };
   }
 
+  // Harnesses whose official installer is also their updater (#632): re-run it for its own native install.
+  if (item?.reinstallUpdates && pm === 'native' && item?.defaultInstall?.cmd) {
+    const inst = item.defaultInstall;
+    return { label: inst.label, cmd: inst.cmd, args: Array.isArray(inst.args) ? [...inst.args] : [] };
+  }
+
   const safeFallbackNpm = sanitizeNpmPkgName(npmPackage);
   if (safeFallbackNpm) {
     return { label: `npm install -g ${safeFallbackNpm}@latest`, cmd: 'npm', args: ['install', '-g', `${safeFallbackNpm}@latest`] };
   }
 
   return { label: 'Manual update required', cmd: null, args: [] };
+}
+
+/**
+ * Resolve the owning package manager and its update command for one installed binary (#632).
+ * Reuses the harness classifier, so a language server or other tool installed by npm, pnpm, Bun,
+ * Volta, Homebrew, Scoop, pipx, or `uv tool` updates through that manager. The caller's descriptor
+ * supplies identity hints (`id`, `npmPackages`, `pypiPackage`); harness-specific self-updaters
+ * never apply to it.
+ *
+ * @param {string} binPath Absolute path of the installed command.
+ * @param {{ id: string, npmPackages?: string[], pypiPackage?: string|null, installedVersion?: string|null }} descriptor
+ * @param {Record<string, any>} [opts] Forwarded to the classifier and discovery roots (tests inject roots).
+ * @returns {{ meta: Record<string, any>, updateAction: { label: string, cmd: string|null, args: string[], cwd?: string, note?: string } } | null}
+ */
+export function resolveBinaryOwnerUpdate(binPath, descriptor, opts = {}) {
+  if (typeof binPath !== 'string' || !binPath.trim() || !descriptor?.id) return null;
+  const isWin = (typeof opts.platform === 'string' ? opts.platform : process.platform) === 'win32';
+  const pathMod = isWin ? path.win32 : path.posix;
+  const p = binPath.trim();
+  const hit = { path: p, dir: pathMod.dirname(p), command: pathMod.basename(p).replace(/\.(?:exe|cmd|bat|ps1)$/i, '') };
+  const discovery = resolveDiscoveryRoots(opts);
+  const globalNpm = opts.globalNpm instanceof Map ? opts.globalNpm : readGlobalNpmPackages(discovery.npmRoots);
+  const harnessLike = {
+    id: `owner:${descriptor.id}`,
+    commands: [hit.command],
+    npmPackages: Array.isArray(descriptor.npmPackages) ? descriptor.npmPackages.filter((x) => typeof x === 'string' && x) : [],
+    pypiPackage: descriptor.pypiPackage || null,
+  };
+  const meta = classifyInstall(hit, harnessLike, globalNpm, discovery.npmBinDirs, opts);
+  const updateAction = resolveUpdateAction({
+    ...harnessLike,
+    ...meta,
+    ...(meta.pythonToolAmbiguous ? { pythonToolAmbiguous: true } : {}),
+    activePath: p,
+    activeCommand: hit.command,
+    installedVersion: descriptor.installedVersion || null,
+  });
+  return { meta, updateAction };
 }
 
 const HERMES_REPAIR_RE = /pm repair|retry limit reached|completing source-update dependencies/i;
@@ -3547,6 +3610,7 @@ export async function scanHostHarnesses(opts = {}) {
         voltaRootMismatch: Boolean(meta.voltaRootMismatch),
         managerRootMismatch: Boolean(meta.managerRootMismatch),
         managedByApp: meta.managedByApp || null,
+        ...(meta.pythonToolAmbiguous ? { pythonToolAmbiguous: true } : {}),
         npmPackage: meta.npmPackage,
         npmPrefix: meta.npmPrefix || null,
         packageDir: meta.packageDir,
