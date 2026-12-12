@@ -88,7 +88,11 @@ async function collectBudgetInputs({ cwd, repoOnly }) {
 export async function cmdSkillsBudget(ctx, targetCwd) {
   const { flags } = ctx;
   const cwd = targetCwd || process.cwd();
-  const { copies, budget } = await collectBudgetInputs({ cwd, repoOnly: false });
+  const { copies, budget, scanTruncatedAt } = await collectBudgetInputs({ cwd, repoOnly: false });
+  const truncationNote =
+    typeof scanTruncatedAt === 'number'
+      ? `Only the first ${scanTruncatedAt} repository skills were measured; totals are lower bounds.`
+      : null;
   const show = makeDisplayPath(cwd);
   // One record per real SKILL.md; a skill linked into several roots lists every harness that loads it.
   /** @type {Map<string, any>} */
@@ -112,9 +116,16 @@ export async function cmdSkillsBudget(ctx, targetCwd) {
         onDemand: h.topOffenders.onDemand.map((o) => ({ ...o, path: o.path ? show(o.path) : null })),
       },
     }));
-    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...budget, harnesses, skills }, null, 2));
+    console.log(
+      JSON.stringify(
+        { schemaVersion: JSON_SCHEMA_VERSION, ...budget, truncated: truncationNote !== null, harnesses, skills },
+        null,
+        2
+      )
+    );
     return;
   }
+  if (truncationNote) console.error(`warning: ${truncationNote}`);
   if (isPlainMode(ctx)) {
     writePlainRecords(
       budget.harnesses.map((h) => [

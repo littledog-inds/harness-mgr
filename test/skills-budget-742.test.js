@@ -277,14 +277,18 @@ test('#742 findDanglingTier3Links flags links that resolve through a symlink out
     t.skip('symlinks are not available on this host');
     return;
   }
-  const body = '[a](references/real.md)\n[b](scripts/file-link.sh)\n[c](scripts/inside.sh)';
-  assert.deepEqual(
-    findDanglingTier3Links(body, dir).map((r) => [r.link, r.reason]),
-    [
-      ['references/real.md', 'outside-skill'],
-      ['scripts/file-link.sh', 'outside-skill'],
-    ]
-  );
+  write(path.join(outside, 'sub', 'x'), 'x');
+  write(path.join(dir, 'scripts', 'real.md'), 'decoy inside the skill');
+  const subLinked = trySymlink(path.join(outside, 'sub'), path.join(dir, 'scripts', 'linked'), 'junction');
+  const body = '[a](references/real.md)\n[b](scripts/file-link.sh)\n[c](scripts/inside.sh)\n[d](scripts/linked/../real.md)';
+  const expected = [
+    ['references/real.md', 'outside-skill'],
+    ['scripts/file-link.sh', 'outside-skill'],
+  ];
+  const got = findDanglingTier3Links(body, dir).map((r) => [r.link, r.reason]);
+  assert.deepEqual(got.slice(0, 2), expected);
+  // POSIX resolves `linked/..` through the link, to outside/real.md. Windows may collapse `..` lexically.
+  if (subLinked && process.platform !== 'win32') assert.deepEqual(got[2], ['scripts/linked/../real.md', 'outside-skill']);
 });
 
 // ── Budget ────────────────────────────────────────────────────────────────

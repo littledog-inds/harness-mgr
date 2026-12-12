@@ -243,13 +243,14 @@ export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
     } catch {
       decoded = link;
     }
-    const target = path.resolve(skillRealDir, ...decoded.split('/').filter(Boolean));
-    if (!isPathInsideDir(target, skillRealDir)) {
+    const segments = decoded.split('/').filter(Boolean);
+    if (!isPathInsideDir(path.resolve(skillRealDir, ...segments), skillRealDir)) {
       out.push({ link, line, reason: 'outside-skill' });
       continue;
     }
-    // Resolve every component: a linked `references/` directory or file must still land inside the skill.
-    const res = resolveLocalPathSafe(target, { rejectProtectedAuth: false });
+    // Resolve every component physically, `..` included (`path.resolve` would collapse `linked/..`
+    // before a linked directory is followed): the result must still land inside the skill.
+    const res = resolveLocalPathSafe(`${skillRealDir}${path.sep}${segments.join(path.sep)}`, { rejectProtectedAuth: false });
     if (!res.ok || !res.path) {
       out.push({ link, line, reason: 'missing' });
     } else if (!isPathInsideDir(res.path, skillRealDir)) {
@@ -426,15 +427,18 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
     for (const ent of dirents) {
       if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
       const skillFile = path.join(dir, ent.name, 'SKILL.md');
-      const measured = measureSkillFile(skillFile, { fallbackName: ent.name, containmentRoots: roots });
-      if (!measured) continue;
-      const realKey = normalizeFsPath(measured.realPath);
-      const existing = byReal.get(realKey);
+      // Identify the skill before measuring it, so an alias of a measured skill is merged, not re-read.
+      const identity = resolveLocalPathSafe(skillFile, { rejectProtectedAuth: true });
+      if (!identity.ok || !identity.isFile || !identity.path) continue;
+      const existing = byReal.get(normalizeFsPath(identity.path));
       if (existing) {
         for (const id of root.harnessIds) if (!existing.harnessIds.includes(id)) existing.harnessIds.push(id);
         continue;
       }
       if (out.length >= MAX_WORKSPACE_SKILLS) return done(true);
+      const measured = measureSkillFile(skillFile, { fallbackName: ent.name, containmentRoots: roots });
+      if (!measured) continue;
+      const realKey = normalizeFsPath(measured.realPath);
       const copy = {
         name: measured.name,
         scope: root.label,
