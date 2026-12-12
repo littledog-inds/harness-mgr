@@ -22,6 +22,7 @@ import {
   resolveGithubLatestReleaseRedirect,
 } from './versions.js';
 import {
+  isMissingPathError,
   isPathInsideDir,
   hasCacheWipeOccurred,
   readCacheWipeMarker,
@@ -147,7 +148,10 @@ export function readAppVersionFresh(installDir = REPO_ROOT) {
     const pkgPath = path.join(installDir, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     return sanitizeSemver(pkg?.version, '0.0.0');
-  } catch {}
+  } catch {
+    // A missing, unreadable or invalid package.json reads as the unknown version 0.0.0. This value only
+    // labels versions in update checks and reports; no file write depends on it.
+  }
   return '0.0.0';
 }
 
@@ -180,7 +184,9 @@ function readRegularJsonNoFollow(filePath, maxBytes) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort close of a read-only descriptor; the parse result is already decided.
+      }
     }
   }
 }
@@ -382,7 +388,10 @@ function resolveNpmRegistryLatestUrl(npmRegistryBaseUrl = null, env = process.en
       if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
         baseHref = parsed.href.replace(/\/+$/, '');
       }
-    } catch {}
+    } catch (err) {
+      // An invalid npm_config_registry URL keeps the default registry.
+      if (err?.code !== 'ERR_INVALID_URL') throw err;
+    }
   }
   return `${baseHref}/${HM_NPM_PACKAGE}/latest`;
 }
@@ -963,7 +972,9 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
         ) {
           return candidate;
         }
-      } catch {}
+      } catch {
+        // A missing or unusable npm next to node falls back to the PATH lookup below; nothing is written here.
+      }
     }
   }
 
@@ -1261,7 +1272,9 @@ function readBoundedRegularTextNoFollow(filePath, maxBytes, fsOps = fs) {
     if (fd !== null) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch {
+        // Best-effort close of a read-only descriptor; the read result is already decided.
+      }
     }
   }
 }
@@ -1937,7 +1950,10 @@ export function inspectCollidingHmLauncher(filePath, opts = {}) {
     let rawTarget = null;
     try {
       rawTarget = fsOps.readlinkSync(filePath);
-    } catch {}
+    } catch {
+      // An unreadable link target stays null: the UNC guard below treats null as unverified, and
+      // ownership checks use the realpath, not this value.
+    }
     const linkBaseDir = originalDir || pathMod.dirname(filePath);
     if (
       pathMod === path.win32 &&
@@ -1976,7 +1992,9 @@ export function inspectCollidingHmLauncher(filePath, opts = {}) {
     let targetIsFile = false;
     try {
       targetIsFile = fsOps.statSync(resolvedTarget).isFile();
-    } catch {}
+    } catch {
+      // Fail closed: a target that cannot be stat'ed is never verified as a Harness Manager entry.
+    }
     if (targetIsFile && /(?:^|\/)bin\/hm\.js$/i.test(normResolved)) {
       const pkgRoot = path.resolve(path.dirname(resolvedTarget), '..');
       if (verifyPackageRootIsHm(pkgRoot, fsOps)) {
@@ -2151,12 +2169,18 @@ function sameDirStrict(a, b, pathMod, isWinCompare, fsOps = fs) {
   const eq = (x, y) => (isWinCompare ? x.toLowerCase() === y.toLowerCase() : x === y);
   let ra = null;
   let rb = null;
+  // An unresolvable side fails closed below: one resolved side means "not the same"; neither gives a
+  // lexical match with no physical directory, and callers then refuse cleanup.
   try {
     ra = fsOps.realpathSync(a);
-  } catch {}
+  } catch {
+    // Handled by the ra/rb checks below.
+  }
   try {
     rb = fsOps.realpathSync(b);
-  } catch {}
+  } catch {
+    // Handled by the ra/rb checks below.
+  }
   if (ra && rb) {
     const ta = trimSep(ra);
     const tb = trimSep(rb);
@@ -2522,8 +2546,24 @@ export function buildNpmEexistRemediation(collision, inspection, opts = {}) {
 function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = null) {
   // With `stageDir`, a successful restore also removes the staging directory; whatever stays on disk
   // (EBUSY/EPERM, for example a Windows file lock) comes back as `retainedBackupPath`, never silently.
-  const restoredResult = () => {
-    if (!stageDir) return { restored: true, skippedExisting: false };
+  const describeCleanupErr = (err) => (err?.code ? `${err.code}: ${err.message}` : err?.message || 'cleanup failed');
+  // After a restore, the staged copy is removed. A missing copy is fine; any other failure is reported
+  // as a retained backup instead of being swallowed (#557).
+  const dropStaged = () => {
+    try {
+      fsOps.unlinkSync(stagedPath);
+      return null;
+    } catch (err) {
+      return isMissingPathError(err) ? null : err;
+    }
+  };
+  const restoredResult = (unlinkErr = null) => {
+    if (!stageDir) {
+      return unlinkErr
+        ? { restored: true, skippedExisting: false, retainedBackupPath: stagedPath, cleanupError: describeCleanupErr(unlinkErr) }
+        : { restored: true, skippedExisting: false };
+    }
+    // With a stage dir, cleanupStageDir retries the unlink and reports what stays on disk.
     const cleanup = cleanupStageDir(stageDir, stagedPath, fsOps, { unlinkStaged: true });
     return cleanup.ok
       ? { restored: true, skippedExisting: false }
@@ -2541,7 +2581,9 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
     if (srcFd === null) return;
     try {
       fsOps.closeSync(srcFd);
-    } catch {}
+    } catch {
+      // Best-effort close of the read-only source descriptor; the restore outcome does not depend on it.
+    }
     srcFd = null;
   };
   try {
@@ -2593,10 +2635,7 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
     }
     try {
       fsOps.symlinkSync(linkTarget, originalPath);
-      try {
-        fsOps.unlinkSync(stagedPath);
-      } catch {}
-      return restoredResult();
+      return restoredResult(dropStaged());
     } catch (err) {
       return {
         restored: false,
@@ -2613,10 +2652,7 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       try {
         fsOps.linkSync(stagedPath, originalPath);
         closeSrc();
-        try {
-          fsOps.unlinkSync(stagedPath);
-        } catch {}
-        return restoredResult();
+        return restoredResult(dropStaged());
       } catch (err) {
         if (err?.code === 'EEXIST') {
           closeSrc();
@@ -2650,16 +2686,15 @@ function restoreStagedEntry(stagedPath, originalPath, fsOps = fs, stageDir = nul
       }
       fsOps.closeSync(dstFd);
       dstFd = null;
-      try {
-        fsOps.unlinkSync(stagedPath);
-      } catch {}
-      return restoredResult();
+      return restoredResult(dropStaged());
     } catch (err) {
       closeSrc();
       if (dstFd !== null) {
         try {
           fsOps.closeSync(dstFd);
-        } catch {}
+        } catch {
+          // Best-effort close on the error path; the failure below is what gets reported.
+        }
       }
       // Never unlink originalPath on error (avoid racing with or removing a concurrent replacement);
       // preserve the staged backup intact and report the incomplete restore.
@@ -2794,7 +2829,10 @@ function stageVerifiedCollidingLauncher(filePath, opts = {}) {
     if (process.platform !== 'win32' && typeof fsOps.chmodSync === 'function') {
       try {
         fsOps.chmodSync(stageDir, 0o700);
-      } catch {}
+      } catch {
+        // mkdtemp already creates the directory with mode 0o700 (umask can only remove bits); this chmod
+        // is a second guard, so its failure leaves the directory private.
+      }
     }
   } catch (err) {
     return {
@@ -2897,12 +2935,17 @@ export function removeVerifiedCollidingLauncher(filePath, opts = {}) {
       ...(cleanup.ok ? {} : { retainedPath: cleanup.retainedPath, cleanupError: cleanup.error }),
     };
   } catch (err) {
-    restoreStagedEntry(staged.stagedPath, filePath, fsOps);
-    cleanupStageDir(staged.stageDir, null, fsOps);
+    // Put the launcher back and report what stays on disk; the restore result is never dropped (#557).
+    const restoreRes = restoreStagedEntry(staged.stagedPath, filePath, fsOps, staged.stageDir);
     return {
       ok: false,
       removed: false,
       refused: false,
+      restored: restoreRes.restored,
+      ...(!restoreRes.restored ? { backupPath: staged.stagedPath, restoreError: restoreRes.error } : {}),
+      ...(restoreRes.retainedBackupPath
+        ? { retainedPath: restoreRes.retainedBackupPath, cleanupError: restoreRes.cleanupError }
+        : {}),
       path: filePath,
       inspection: staged.inspection,
       error: err?.message || `Failed to remove ${filePath}`,
@@ -2944,24 +2987,31 @@ function verifyRecreatedNpmDestination(destPath, { expectedPackageRoot, platform
   if (inspection.resolvedTarget && expectedPackageRoot) {
     const targetPkgRoot = path.resolve(path.dirname(inspection.resolvedTarget), '..');
     let targetIsFile = false;
+    let targetStatErr = null;
     try {
       targetIsFile = fsOps.statSync(inspection.resolvedTarget).isFile();
-    } catch {}
+    } catch (err) {
+      targetStatErr = err; // Fails closed below; the error code is reported.
+    }
     if (!targetIsFile || !strictSameRealPath(targetPkgRoot, expectedPackageRoot, typeof fsOps.realpathSync === 'function' ? fsOps : fs)) {
+      const statNote = targetStatErr ? ` (package entry stat failed: ${targetStatErr.code || targetStatErr.message})` : '';
       return {
         ok: false,
         exists: true,
-        reason: `Recreated destination at ${destPath} points to ${targetPkgRoot}, not the updated npm package at ${expectedPackageRoot}.`,
+        reason: `Recreated destination at ${destPath} points to ${targetPkgRoot}, not the updated npm package at ${expectedPackageRoot}${statNote}.`,
       };
     }
     // The lexical parent above says nothing about `bin` or `bin/hm.js` being symlinks: resolve the whole entry.
     const realFs = typeof fsOps.realpathSync === 'function' ? fsOps : fs;
     let realEntry = null;
     let realRoot = null;
+    let realpathErr = null;
     try {
       realEntry = realFs.realpathSync(inspection.resolvedTarget);
       realRoot = realFs.realpathSync(expectedPackageRoot);
-    } catch {}
+    } catch (err) {
+      realpathErr = err; // Fails closed below; the error code is reported.
+    }
     const rootWithSep = realRoot ? (realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`) : null;
     let entryInsideRoot = Boolean(realEntry && rootWithSep && realEntry.startsWith(rootWithSep));
     if (
@@ -2979,7 +3029,7 @@ function verifyRecreatedNpmDestination(destPath, { expectedPackageRoot, platform
       return {
         ok: false,
         exists: true,
-        reason: `Recreated destination at ${destPath} has a package entry that resolves to ${realEntry || 'an unresolvable path'}, outside the updated npm package at ${expectedPackageRoot}.`,
+        reason: `Recreated destination at ${destPath} has a package entry that resolves to ${realEntry || 'an unresolvable path'}, outside the updated npm package at ${expectedPackageRoot}${realpathErr ? ` (realpath failed: ${realpathErr.code || realpathErr.message})` : ''}.`,
       };
     }
   }
@@ -2987,9 +3037,12 @@ function verifyRecreatedNpmDestination(destPath, { expectedPackageRoot, platform
   if (isLauncher && effectivePlatform !== 'win32' && process.platform !== 'win32') {
     // POSIX bin destinations must be runnable (follows a symlink to the package entry's own mode).
     let mode = 0;
+    let modeErr = null;
     try {
       mode = fsOps.statSync(destPath).mode;
-    } catch {}
+    } catch (err) {
+      modeErr = err; // Mode 0 fails closed below; the error code is reported.
+    }
     let canExecute = (mode & 0o111) !== 0;
     if (canExecute) {
       // Mode 0641 has an execute bit that its owner cannot use: ask the kernel about this process.
@@ -3003,7 +3056,7 @@ function verifyRecreatedNpmDestination(destPath, { expectedPackageRoot, platform
       return {
         ok: false,
         exists: true,
-        reason: `Recreated destination at ${destPath} is not executable.`,
+        reason: `Recreated destination at ${destPath} is not executable${modeErr ? ` (stat failed: ${modeErr.code || modeErr.message})` : ''}.`,
       };
     }
   }
@@ -3125,9 +3178,8 @@ async function runReleaseSelfUpdate({
       tempScript = path.join(tempDir, scriptName);
       copyFileFn(sourceScript, tempScript);
       if (platform !== 'win32') {
-        try {
-          fs.chmodSync(tempScript, 0o700);
-        } catch {}
+        // A chmod failure on our own fresh copy is a real fault: it fails staging below (#557).
+        fs.chmodSync(tempScript, 0o700);
       }
     } catch (err) {
       const errMsg = err?.message || 'Failed to stage release installer';
@@ -3204,7 +3256,10 @@ async function runReleaseSelfUpdate({
     if (tempDir) {
       try {
         fs.rmSync(tempDir, { recursive: true, force: true });
-      } catch {}
+      } catch (err) {
+        // `force` already ignores a missing dir; anything else leaves files behind, so say where.
+        onLine(`! Could not remove temporary directory ${tempDir} (${err?.code || err?.message}); delete it manually.`, true);
+      }
     }
   }
 
@@ -3755,7 +3810,10 @@ async function runNpmSelfUpdate({
     if (tempDir) {
       try {
         fs.rmSync(tempDir, { recursive: true, force: true });
-      } catch {}
+      } catch (err) {
+        // `force` already ignores a missing dir; anything else leaves files behind, so say where.
+        onLine(`! Could not remove temporary directory ${tempDir} (${err?.code || err?.message}); delete it manually.`, true);
+      }
     }
   }
 

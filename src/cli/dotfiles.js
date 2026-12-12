@@ -421,6 +421,7 @@ export async function cmdDotfiles(ctx) {
         for (const item of hostRes.linked) {
           const fb = item.fallbackReason ? c.yellow(` (fallback: ${item.fallbackReason})`) : '';
           console.log(`  [${item.method}] ${cleanSingleLine(item.repoKey)} -> ${cleanSingleLine(item.targetPath)}${fb}`);
+          if (item.warning) console.error(cErr.yellow(`  Warning: ${cleanSingleLine(item.warning)}`));
         }
         if (hostRes.backupSnapshotId) {
           console.log(`  Pre-mutation backup: ${c.cyan(hostRes.backupSnapshotId)}`);

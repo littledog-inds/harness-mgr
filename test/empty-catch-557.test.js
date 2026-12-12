@@ -1,0 +1,323 @@
+// #557: the empty-catch lint ratchet, and backup mutation paths that must not swallow
+// non-ENOENT errors.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  EMPTY_CATCH_AUDITED_FILES,
+  EMPTY_CATCH_BASELINE_FILE,
+  checkEmptyCatches,
+  findUnexplainedEmptyCatches,
+  loadEmptyCatchBaseline,
+} from '../scripts/lib/empty-catch.mjs';
+import { tokenizeJs } from '../scripts/lib/js-tokenize.mjs';
+import {
+  createBackupSnapshot,
+  deleteBackupSnapshot,
+  getBackupStoreDir,
+  pruneBackupStore,
+  restoreBackupSnapshot,
+} from '../src/backup.js';
+import { isMissingPathError, rethrowUnlessMissing } from '../src/fs-safe.js';
+import { rmTemp } from './helpers/rm-temp.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const IS_WIN = process.platform === 'win32';
+
+const lines = (src) => findUnexplainedEmptyCatches(src).map((h) => h.line);
+const errnoError = (code) => Object.assign(new Error(`${code}: injected`), { code });
+
+test('#557 scanner: flags unexplained empty catch blocks', () => {
+  assert.deepEqual(lines('try { a(); } catch {}'), [1]);
+  assert.deepEqual(lines('try { a(); } catch (err) {}'), [1]);
+  assert.deepEqual(lines('try { a(); } catch ({ code }) {\n\n}'), [1]);
+  assert.deepEqual(lines('try {\n  a();\n} catch (e) {\n}\n'), [3]);
+  // A comment on the next line belongs to the next statement, not to the catch.
+  assert.deepEqual(lines('try { a(); } catch {}\n// later\n'), [1]);
+  // A regex literal holding `}` and `catch` text must not confuse the scanner.
+  assert.deepEqual(lines('const r = /}\\s*catch\\s*{}/;\ntry { a(); } catch {}'), [2]);
+});
+
+test('#557 scanner: accepts explained, non-empty, and non-block catches', () => {
+  assert.deepEqual(lines('try { a(); } catch {\n  // missing is fine\n}'), []);
+  assert.deepEqual(lines('try { a(); } catch { /* best-effort */ }'), []);
+  assert.deepEqual(lines('try { a(); } catch {} // best-effort close'), []);
+  assert.deepEqual(lines('try { a(); } catch (err) { if (err.code !== "ENOENT") throw err; }'), []);
+  assert.deepEqual(lines('p.catch(() => {});'), []);
+  assert.deepEqual(lines('const s = "try {} catch {}"; const t = `x ${"} catch {}"} y`;'), []);
+  assert.deepEqual(lines('// try {} catch {}\n/* } catch {} */'), []);
+  assert.deepEqual(lines('const o = { catch: {} };'), []);
+});
+
+test('#557 tokenizer: comments kept on request never change the regex heuristic', () => {
+  const src = 'const x = a /* note */ / b; const r = /* c */ /re/g;';
+  const plain = tokenizeJs(src);
+  const withComments = tokenizeJs(src, { keepComments: true });
+  assert.deepEqual(
+    withComments.filter((t) => t.type !== 'comment'),
+    plain
+  );
+  assert.equal(withComments.filter((t) => t.type === 'comment').length, 2);
+  assert.equal(plain.filter((t) => t.type === 'regex').length, 1);
+});
+
+function makeLintRepo(files, baseline) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-557-lint-'));
+  const abs = [];
+  for (const [rel, src] of Object.entries(files)) {
+    const p = path.join(root, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, src);
+    abs.push(p);
+  }
+  if (baseline !== undefined) {
+    const p = path.join(root, ...EMPTY_CATCH_BASELINE_FILE.split('/'));
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, typeof baseline === 'string' ? baseline : JSON.stringify({ files: baseline }));
+  }
+  return { root, abs };
+}
+
+test('#557 ratchet: a new empty catch fails; explained ones and non-bin/src files pass', () => {
+  const repo = makeLintRepo({
+    'src/a.js': 'try { x(); } catch {}\n',
+    'bin/b.js': 'try { x(); } catch { /* reason */ }\n',
+    'test/c.test.js': 'try { x(); } catch {}\n',
+  });
+  try {
+    const res = checkEmptyCatches({ repoRoot: repo.root, files: repo.abs });
+    assert.equal(res.ok, false);
+    assert.equal(res.count, 2, 'only bin/ and src/ files are checked');
+    assert.equal(res.errors.length, 1);
+    assert.match(res.errors[0], /^src\/a\.js: 1 unexplained empty catch block\(s\) at line\(s\) 1; /);
+    assert.match(res.errors[0], /isMissingPathError/);
+  } finally {
+    rmTemp(repo.root);
+  }
+});
+
+test('#557 ratchet: baseline allows legacy counts, rejects growth, stale counts, and audited files', () => {
+  const two = 'try { x(); } catch {}\ntry { y(); } catch {}\n';
+  const ok = makeLintRepo({ 'src/legacy.js': two }, { 'src/legacy.js': 2 });
+  const grew = makeLintRepo({ 'src/legacy.js': two }, { 'src/legacy.js': 1 });
+  const stale = makeLintRepo({ 'src/legacy.js': two }, { 'src/legacy.js': 3, 'src/gone.js': 1 });
+  const audited = makeLintRepo({ 'src/backup.js': '' }, { 'src/backup.js': 1, 'src/zero.js': 0 });
+  const broken = makeLintRepo({ 'src/a.js': '' }, '{not json');
+  try {
+    assert.equal(checkEmptyCatches({ repoRoot: ok.root, files: ok.abs }).ok, true);
+
+    const g = checkEmptyCatches({ repoRoot: grew.root, files: grew.abs });
+    assert.equal(g.ok, false);
+    assert.match(g.errors[0], /baseline allows 1; a new one was added\) at line\(s\) 1, 2/);
+
+    const s = checkEmptyCatches({ repoRoot: stale.root, files: stale.abs });
+    assert.equal(s.ok, false);
+    assert.ok(s.errors.some((e) => /"src\/legacy\.js" allows 3 but 2 remain; lower the entry to 2/.test(e)));
+    assert.ok(s.errors.some((e) => /"src\/gone\.js" is not a checked bin\/ or src\/ file/.test(e)));
+
+    const a = loadEmptyCatchBaseline(audited.root);
+    assert.ok(a.errors.some((e) => /"src\/backup\.js" is an audited mutation module/.test(e)));
+    assert.ok(a.errors.some((e) => /"src\/zero\.js" must be a positive integer/.test(e)));
+    assert.equal(a.files.size, 0);
+
+    const b = checkEmptyCatches({ repoRoot: broken.root, files: broken.abs });
+    assert.equal(b.ok, false);
+    assert.match(b.errors[0], /empty-catch-baseline\.json: unreadable/);
+  } finally {
+    for (const r of [ok, grew, stale, audited, broken]) rmTemp(r.root);
+  }
+});
+
+test('#557 repo: audited mutation modules have no unexplained empty catch and the baseline is current', () => {
+  for (const rel of EMPTY_CATCH_AUDITED_FILES) {
+    const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+    assert.deepEqual(findUnexplainedEmptyCatches(src), [], rel);
+  }
+  const files = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(p);
+      else if (/\.m?js$/.test(ent.name)) files.push(p);
+    }
+  };
+  walk(path.join(REPO_ROOT, 'bin'));
+  walk(path.join(REPO_ROOT, 'src'));
+  const res = checkEmptyCatches({ repoRoot: REPO_ROOT, files });
+  assert.deepEqual(res.errors, []);
+});
+
+test('#557 fs-safe: only ENOENT and ENOTDIR count as a missing path', () => {
+  for (const code of ['ENOENT', 'ENOTDIR']) {
+    assert.equal(isMissingPathError(errnoError(code)), true);
+    assert.doesNotThrow(() => rethrowUnlessMissing(errnoError(code)));
+  }
+  for (const code of ['EACCES', 'EPERM', 'EIO', 'ELOOP', undefined]) {
+    assert.equal(isMissingPathError(errnoError(code)), false);
+    assert.throws(() => rethrowUnlessMissing(errnoError(code)), { code });
+  }
+  assert.equal(isMissingPathError(null), false);
+});
+
+function createSandbox() {
+  const raw = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-557-backup-'));
+  const root = fs.realpathSync.native(raw);
+  const homeDir = path.join(root, 'home');
+  const configDir = path.join(root, 'config', 'harness-mgr');
+  const appData = path.join(homeDir, 'AppData', 'Roaming');
+  const localAppData = path.join(homeDir, 'AppData', 'Local');
+  for (const d of [homeDir, configDir, appData, localAppData]) fs.mkdirSync(d, { recursive: true });
+  return { root, configDir, opts: { homeDir, configDir, appData, localAppData } };
+}
+
+function snapshotTwice(sb) {
+  const target = path.join(sb.configDir, 'config.json');
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    fs.writeFileSync(target, JSON.stringify({ idx: i }));
+    const r = createBackupSnapshot({
+      ...sb.opts,
+      trigger: 'auto:config-reset',
+      targets: [target],
+      skipPrune: true,
+      nowMs: 1_700_000_000_000 + i * 1000,
+    });
+    assert.equal(r.ok, true, r.error);
+    ids.push(r.snapshot.id);
+  }
+  return { target, ids, blobsDir: path.join(getBackupStoreDir(sb.opts), 'blobs') };
+}
+
+/** Make `fs.unlinkSync` fail with `code` for blob files only; the store's own manifests still unlink. */
+function failBlobUnlinks(t, blobsDir, code) {
+  const realUnlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (p, ...rest) => {
+    if (path.dirname(String(p)) === blobsDir && String(p).endsWith('.gz')) throw errnoError(code);
+    return realUnlink.call(fs, p, ...rest);
+  });
+}
+
+const blobCount = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.gz')).length;
+
+test('#557 backup prune: EACCES on blob GC is reported, not swallowed', (t) => {
+  const sb = createSandbox();
+  try {
+    const { blobsDir } = snapshotTwice(sb);
+    failBlobUnlinks(t, blobsDir, 'EACCES');
+    const res = pruneBackupStore({ ...sb.opts, maxSnapshots: 1 });
+    assert.equal(res.ok, true, 'snapshot pruning itself succeeded');
+    assert.equal(res.prunedSnapshots.length, 1);
+    assert.equal(res.removedBlobs, 0);
+    assert.equal(res.gcErrors.length, 1);
+    assert.equal(res.gcErrors[0].code, 'EACCES');
+    assert.equal(path.dirname(res.gcErrors[0].path), blobsDir);
+    assert.match(res.warning, /Could not read or delete 1 backup store file\(s\) during cleanup \(first: EACCES /);
+    assert.equal(blobCount(blobsDir), 2, 'the blob that could not be deleted is still there');
+  } finally {
+    rmTemp(sb.root);
+  }
+});
+
+test('#557 backup prune: a blob that vanished (ENOENT) stays benign', (t) => {
+  const sb = createSandbox();
+  try {
+    const { blobsDir } = snapshotTwice(sb);
+    failBlobUnlinks(t, blobsDir, 'ENOENT');
+    const res = pruneBackupStore({ ...sb.opts, maxSnapshots: 1 });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.gcErrors, []);
+    assert.equal(res.warning, undefined);
+  } finally {
+    rmTemp(sb.root);
+  }
+});
+
+test('#557 backup delete: EIO on blob GC is reported with a warning', (t) => {
+  const sb = createSandbox();
+  try {
+    const { ids, blobsDir } = snapshotTwice(sb);
+    failBlobUnlinks(t, blobsDir, 'EIO');
+    const res = deleteBackupSnapshot(ids[0], sb.opts);
+    assert.equal(res.ok, true);
+    assert.equal(res.removedBlobs, 0);
+    assert.equal(res.gcErrors.length, 1);
+    assert.equal(res.gcErrors[0].code, 'EIO');
+    assert.match(res.warning, /first: EIO /);
+  } finally {
+    rmTemp(sb.root);
+  }
+});
+
+/** Fail `fs.fsyncSync` with `code` only for descriptors opened on `targetPath`. */
+function failFsyncFor(t, targetPath, code) {
+  const realOpen = fs.openSync;
+  const realFsync = fs.fsyncSync;
+  const fds = new Set();
+  t.mock.method(fs, 'openSync', (p, ...rest) => {
+    const fd = realOpen.call(fs, p, ...rest);
+    if (String(p) === targetPath) fds.add(fd);
+    return fd;
+  });
+  t.mock.method(fs, 'fsyncSync', (fd) => {
+    if (fds.has(fd)) throw errnoError(code);
+    return realFsync.call(fs, fd);
+  });
+}
+
+test('#557 backup restore: EIO from fsync on a recreated file fails the restore and removes the partial file', (t) => {
+  const sb = createSandbox();
+  try {
+    const { target, ids } = snapshotTwice(sb);
+    fs.unlinkSync(target);
+    failFsyncFor(t, target, 'EIO');
+    const res = restoreBackupSnapshot(ids[1], sb.opts);
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'EIO');
+    assert.match(res.error, /Failed to restore new file/);
+    assert.equal(fs.existsSync(target), false, 'no unsynced partial file is left behind');
+  } finally {
+    rmTemp(sb.root);
+  }
+});
+
+test('#557 backup restore: fsync unsupported by the filesystem (ENOTSUP) still restores', (t) => {
+  const sb = createSandbox();
+  try {
+    const { target, ids } = snapshotTwice(sb);
+    fs.unlinkSync(target);
+    failFsyncFor(t, target, 'ENOTSUP');
+    const res = restoreBackupSnapshot(ids[1], sb.opts);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(fs.readFileSync(target, 'utf8'), JSON.stringify({ idx: 1 }));
+  } finally {
+    rmTemp(sb.root);
+  }
+});
+
+test('#557 backup prune: an unreadable stale temp file is reported (POSIX permissions)', { skip: IS_WIN || process.getuid?.() === 0 }, () => {
+  const sb = createSandbox();
+  const storeDir = getBackupStoreDir(sb.opts);
+  try {
+    snapshotTwice(sb);
+    const snapshotsDir = path.join(storeDir, 'snapshots');
+    fs.chmodSync(snapshotsDir, 0o300); // writable and searchable, but not listable: readdir fails EACCES
+    const res = pruneBackupStore({ ...sb.opts, maxSnapshots: 5 });
+    fs.chmodSync(snapshotsDir, 0o700);
+    // The manifest scan reports first; either way the EACCES must surface, never read as "empty".
+    assert.ok(
+      res.ok === false || res.gcErrors?.some((e) => e.code === 'EACCES'),
+      JSON.stringify({ ok: res.ok, code: res.code, gcErrors: res.gcErrors })
+    );
+  } finally {
+    try {
+      fs.chmodSync(path.join(storeDir, 'snapshots'), 0o700);
+    } catch {
+      // the store may not exist if the snapshot step failed; cleanup below handles the rest
+    }
+    rmTemp(sb.root);
+  }
+});
