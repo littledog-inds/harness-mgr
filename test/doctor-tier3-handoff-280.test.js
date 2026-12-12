@@ -835,6 +835,7 @@ async function startDoctorTui(tty, items, services = {}) {
 test('#280 CLI: --fix --dry-run redacts manual finding titles/steps and --safe-only reports skipped Tier 2 fixes separately', async () => {
   const fakeKey = ['sk', 'proj', 'CliTitleCanary0123456789abcd'].join('-');
   const items = [
+    { kind: 'path-pending-restart', key: 'path:pending', severity: 'info', detail: 'Open a new terminal.' },
     {
       key: 'mcp-broken:claude:srv',
       kind: 'mcp-broken',
@@ -875,6 +876,8 @@ test('#280 CLI: --fix --dry-run redacts manual finding titles/steps and --safe-o
     process.exitCode = origExit;
   }
   const text = stripAnsi(out.join('\n'));
+  assert.match(text, /\[info\]\s+Open a new terminal\./);
+  assert.doesNotMatch(text, /\[manual\][^\n]*path-pending-restart/);
   assert.ok(text.includes('[manual]'), `manual group must be printed:\n${text}`);
   assert.ok(text.includes('mcp-broken'), `manual finding kind must be printed:\n${text}`);
   assert.equal(text.includes(fakeKey), false, `manual finding title must not leak a credential:\n${text}`);

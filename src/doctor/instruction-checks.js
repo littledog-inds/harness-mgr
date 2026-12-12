@@ -1,5 +1,6 @@
 // Doctor: workspace, Codex, and Claude instruction-file checks.
 
+import { fixableInstructionLink } from './dangling-links.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -98,6 +99,7 @@ export function checkWorkspaceInstructionFiles(c) {
             : `${cand.filePath} exists alongside ${wsAgentsPath} without importing it. Claude Code silently skips AGENTS.md when CLAUDE.md is present, while Codex, OpenCode, and Cursor read AGENTS.md. Fix: add ${importHint} inside ${cand.label} (or symlink them), or enable \`claude-md-and-agents-md\` / project instructions in ~/.claude/settings.json or .claude/settings.json.`,
           harness: 'claude',
           path: cand.filePath,
+          ...(!cand.isAncestor && !cand.isSymlink ? { missingAgentsImport: true } : {}),
           sizeBytes: readRes?.sizeBytes || 0,
           actions: ['preview', 'open-config'],
         });
@@ -565,6 +567,7 @@ export function checkClaudeSubdirAndRuleFiles(c) {
         detail: `${ds.filePath} is a dangling symlink whose target no longer exists. Remove or relink it.`,
         harness: 'claude',
         path: ds.filePath,
+        danglingInstructionLink: ds.reason !== 'loop' && fixableInstructionLink(ds.filePath, { cwd, homeDir }),
         sizeBytes: 0,
         actions: ['open-config'],
       });

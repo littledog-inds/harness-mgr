@@ -38,6 +38,10 @@ import {
   planDuplicateParagraphFix,
   applyDuplicateParagraphFix,
 } from './doctor-fix-dup-paragraph.js';
+import { planText, applyText, isTextPlan, combineTextPlans } from './doctor/fix-text.js';
+import { configFixTier, planConfigFinding } from './doctor/fix-config-findings.js';
+import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './doctor/fix-instruction-findings.js';
+import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
 import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles, placeSkillLink } from './skill-drift.js';
 
 export {
@@ -253,9 +257,12 @@ export const FIX_TIER_BY_KIND = Object.freeze({
 export const KNOWN_DOCTOR_KINDS = Object.freeze(new Set(Object.keys(FIX_TIER_BY_KIND)));
 
 export const FIXABLE_DOCTOR_KINDS = Object.freeze(
-  Object.entries(FIX_TIER_BY_KIND)
-    .filter(([, tier]) => tier === 'safe-auto' || tier === 'confirm-with-diff')
-    .map(([kind]) => kind)
+  [...new Set([
+    ...Object.entries(FIX_TIER_BY_KIND).filter(([, tier]) => tier !== 'manual-guided').map(([kind]) => kind),
+    'arch', 'arch-mismatch', 'config-syntax', 'gitignore-leak', 'hook-duplicate', 'hook-hygiene',
+    'instruction-hygiene', 'instruction-shadowing', 'project-harness-missing', 'project-instruction-missing',
+    'project-mcp-missing',
+  ])]
 );
 
 /**
@@ -294,6 +301,8 @@ export function getItemFixTier(item) {
   if (!item || typeof item !== 'object') return FIX_TIERS.MANUAL_GUIDED;
   if (isFixableWinTomlBackslashItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
   if (isDuplicateParagraphItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
+  const tier = promotedTier(item);
+  if (tier === FIX_TIERS.SAFE_AUTO || tier === FIX_TIERS.CONFIRM_WITH_DIFF) return tier;
   if (item.kind === 'path-hygiene' && item.hygieneKind === 'skipped-wsl') {
     return FIX_TIERS.MANUAL_GUIDED;
   }
@@ -400,7 +409,7 @@ export function summarizeFixTiers(items) {
  */
 export function isItemAutoFixable(item) {
   if (!item || typeof item !== 'object') return false;
-  if (isFixableWinTomlBackslashItem(item)) return true;
+  if (isFixableWinTomlBackslashItem(item) || promotedTier(item)) return true;
   if (getItemFixTier(item) === FIX_TIERS.MANUAL_GUIDED) return false;
   switch (item.kind) {
     case 'auth-perms':
@@ -686,6 +695,8 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
       ? { maxSnapshotCompressedBytes: Math.floor(Number(opts.maxSnapshotCompressedBytes)) }
       : {}),
     ...(stopAtStoreCap ? { stopAtStoreCap: true } : {}),
+    ...(opts.fileTargets ? { fileTargets: opts.fileTargets, requireComplete: opts.requireComplete === true } : {}),
+    ...(opts.expectedCreation ? { expectedCreation: opts.expectedCreation } : {}),
   };
   try {
     const res = await Promise.resolve(fn(actionName, targetPaths, backupCallOpts));
@@ -7784,6 +7795,16 @@ const DUP_PARAGRAPH_IO = {
   maxBytes: MAX_FIX_TEXT_BYTES,
 };
 
+export function promotedTier(item) {
+  return configFixTier(item) || instructionFixTier(item) || installFindingTier(item);
+}
+
+const FINDING_IO = {
+  ...DUP_PARAGRAPH_IO,
+  parseJsoncWithSpans,
+  planText: (item, opts, spec) => planText(item, opts, spec, DUP_PARAGRAPH_IO),
+};
+
 const SKILL_DRIFT_IO = {
   fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
   readFileSingleFd,
@@ -7857,6 +7878,9 @@ export async function planDoctorFix(item, opts = {}) {
   if (isFixableWinTomlBackslashItem(item)) {
     return planMcpWindowsFix(item, opts);
   }
+  if (configFixTier(item)) return planConfigFinding(item, opts, FINDING_IO);
+  if (instructionFixTier(item)) return planInstructionFinding(item, opts, FINDING_IO);
+  if (installFindingTier(item)) return planInstallFinding(item, opts, FINDING_IO);
   if (isDuplicateParagraphItem(item)) {
     return planDuplicateParagraphFix(opts.dupItems || item, opts, DUP_PARAGRAPH_IO);
   }
@@ -7916,7 +7940,7 @@ export async function planDoctorFix(item, opts = {}) {
 // Fixes that run an installer or edit the user PATH (the registry on Windows).
 const HOST_REACHING_FIX_KINDS = new Set([
   'path', 'not-in-path', 'lsp-off-path', 'path-hygiene', 'toolchain', 'lsp-broken', 'repair', 'duplicate',
-  'hm-shadowed', 'npm-allow-scripts',
+  'hm-shadowed', 'npm-allow-scripts', 'arch', 'arch-mismatch', 'project-harness-missing',
 ]);
 
 // With confined real probes (#627) these may run: on POSIX a PATH fix only appends to the shell
@@ -7985,6 +8009,9 @@ export async function applyDoctorFix(plan, opts = {}) {
     const refusal = await sandboxFixRefusal(plan, opts);
     if (refusal) return { ...plan, ok: false, status: 'failed', error: refusal };
   }
+  if (isTextPlan(plan)) return applyText(plan, opts, FINDING_IO);
+  if (plan.operation === 'unlink-dangling-instruction') return applyDanglingFix(plan, opts, FINDING_IO);
+  if (plan.installFinding) return applyInstallFinding(plan, opts);
   switch (plan.kind) {
     case 'auth-perms':
       return applyAuthPermsFix(plan, opts);
@@ -8053,6 +8080,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
   const failed = [];
   let plannedPathHygieneOnce = false;
   const seenHookCrlfPaths = new Set();
+  let plannedShadowImport = false;
   /** @type {Map<string, any>} */
   const plannedInstallByCmdKey = new Map();
   const artifactItems = [];
@@ -8070,7 +8098,8 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
       const matchesKind =
         effectiveKind === kindFilter ||
         item.kind === kindFilter ||
-        (kindFilter === 'path' && item.kind === 'not-in-path');
+        (kindFilter === 'path' && item.kind === 'not-in-path') ||
+        (['arch', 'arch-mismatch'].includes(kindFilter) && ['arch', 'arch-mismatch'].includes(item.kind));
       if (!matchesKind) continue;
     }
 
@@ -8083,7 +8112,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         title: item.title,
         fixTier: effectiveTier,
         reason: item.kind === 'path-pending-restart' ? item.detail : 'Manual-guided diagnostic',
-        remediationSteps: buildTier3RemediationSteps(item, opts),
+        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: buildTier3RemediationSteps(item, opts) }),
       });
       continue;
     }
@@ -8131,7 +8160,9 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     }
 
     /** @type {any} */
+    if (plannedShadowImport && item.missingAgentsImport) continue;
     const plan = await planDoctorFix(item, opts);
+    if (plan.status === 'planned' && item.missingAgentsImport) plannedShadowImport = true;
     if (plan.status === 'planned') {
       if (
         (plan.kind === 'toolchain' || plan.kind === 'lsp-broken') &&
@@ -8224,10 +8255,16 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     else failed.push(plan);
   }
 
+  const groupedTier2 = [];
+  for (const plan of combineTextPlans(tier2, opts, FINDING_IO)) {
+    if (plan.status === 'planned') groupedTier2.push(plan);
+    else if (plan.ok) skipped.push(plan);
+    else failed.push(plan);
+  }
   return {
     tier1,
-    tier2,
-    planned: [...tier1, ...tier2],
+    tier2: groupedTier2,
+    planned: [...tier1, ...groupedTier2],
     skipped,
     failed,
   };

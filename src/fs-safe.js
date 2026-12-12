@@ -104,6 +104,7 @@ function hashFileSnapshot(filePath, entry, fsOps) {
  *   fsync?: boolean,
  *   ignorableFsyncCodes?: ReadonlySet<string>,
  *   tmpPrefix?: string,
+ *   publishStaged?: (tempPath: string) => void,
  *   retries?: number,
  *   retryDelaysMs?: number[],
  *   fsOps?: typeof fs,
@@ -160,7 +161,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     fd = fsOps.openSync(tmpPath, writeFlags, safeMode);
     createdTmp = true;
     const createOnly = opts.expectedHash === null ||
-      (opts.expectedHash === undefined && alias === 'missing' && !stageHasPosixNames(fd, dir));
+      (opts.expectedHash === undefined && !opts.publishExclusive && !opts.publishStaged && alias === 'missing' && !stageHasPosixNames(fd, dir));
 
     let offset = 0;
     while (offset < buf.length) {
@@ -204,6 +205,11 @@ export function writeFileAtomic(destPath, data, opts = {}) {
           // Publish the complete file only if the destination is still absent.
           // The finally block removes the staging name.
           opts.publishExclusive(tmpPath, destPath);
+          break;
+        }
+        if (opts.publishStaged) {
+          if (alias === 'exists') checkAtomicAlias(destPath);
+          opts.publishStaged(tmpPath);
           break;
         }
         if (createOnly) {

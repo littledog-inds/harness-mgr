@@ -1,6 +1,7 @@
 // Doctor: `hm rules sync` managed-file drift and dangling top-level instruction symlinks (#634).
 
 import path from 'node:path';
+import { fixableInstructionLink } from './dangling-links.js';
 import { getCodexHome, normalizeFsPath } from '../platform.js';
 import { lstatSafe, realpathSafe } from '../fs-safe.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
@@ -99,6 +100,7 @@ export function checkDanglingTopLevelInstructionSymlinks(c) {
       detail: `${cand.filePath} is a dangling symlink whose target no longer exists, so the harness loads no instructions from it. ${danglingRepair(cand, name)}`,
       harness: cand.harness,
       path: cand.filePath,
+      danglingInstructionLink: cand.workspace && fixableInstructionLink(cand.filePath, { cwd, homeDir }),
       sizeBytes: 0,
       actions: ['open-config'],
     });

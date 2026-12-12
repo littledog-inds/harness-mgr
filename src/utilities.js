@@ -4,6 +4,7 @@ import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isConfiguredWindowsNpmShim } from './windows-npm-owner.js';
+import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import {
   getWinPathExts,
@@ -128,15 +129,6 @@ function findCheckoutRoot(startDir) {
   return null;
 }
 
-function isInsideOrEqualDir(candidate, rootDir) {
-  const normCand = normalizeFsPath(candidate);
-  const normRoot = normalizeFsPath(rootDir);
-  if (!normCand || !normRoot) return false;
-  if (normCand === normRoot) return true;
-  const sep = normRoot.endsWith(path.sep) ? '' : path.sep;
-  return normCand.startsWith(normRoot + sep);
-}
-
 function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, allowCwdPath = false } = {}) {
   const excludedRoots = [];
   if (allowCwdPath || typeof cwd !== 'string' || !cwd.trim()) return excludedRoots;
@@ -174,36 +166,20 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
 
 function isExecutableInsideExcludedRoots(activePath, excludedRoots) {
   if (!activePath || !Array.isArray(excludedRoots) || excludedRoots.length === 0) return false;
-  const targets = [path.resolve(activePath)];
-  try {
-    const real = fs.realpathSync(activePath);
-    if (real) targets.push(real);
-  } catch {}
+  const excluded = (candidate) => isPathInsideExcludedCheckout(candidate, excludedRoots, fs, IS_WIN);
+  if (excluded(activePath)) return true;
   if (IS_WIN && /\.(?:cmd|bat)$/i.test(activePath)) {
     const shimTarget = resolveWindowsNpmNodeShim(activePath);
-    if (shimTarget) {
-      targets.push(path.resolve(shimTarget));
-      try {
-        const realShim = fs.realpathSync(shimTarget);
-        if (realShim) targets.push(realShim);
-      } catch {}
-    }
+    return Boolean(shimTarget && excluded(shimTarget));
   }
-  return targets.some((t) => excludedRoots.some((root) => isInsideOrEqualDir(t, root)));
+  return false;
 }
 
 function isDirSafeForProbe(dir, excludedRoots) {
-  if (typeof dir !== 'string') return false;
-  const cleaned = dir.trim();
-  if (!cleaned || isUncPath(cleaned) || isWindowsMountInWsl(cleaned) || !path.isAbsolute(cleaned)) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir) || isUncPath(dir) || isWindowsMountInWsl(dir)) {
     return false;
   }
-  const absDir = path.resolve(cleaned);
-  let realDir = absDir;
-  try {
-    realDir = fs.realpathSync(absDir);
-  } catch {}
-  return !excludedRoots.some((root) => isInsideOrEqualDir(absDir, root) || isInsideOrEqualDir(realDir, root));
+  return !isPathInsideExcludedCheckout(dir, excludedRoots, fs, IS_WIN);
 }
 
 function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allowCwdPath = false, isWin = IS_WIN } = {}) {
@@ -213,7 +189,7 @@ function parseSafePathDirs(pathEnv, { cwd = process.cwd(), homeDir = HOME, allow
   const safeProbeDirs = [];
   const excludedRoots = computeExcludedCheckoutRoots({ cwd, homeDir, allowCwdPath });
   for (const part of String(pathEnv || '').split(sep)) {
-    const cleaned = part.trim().replace(/^"|"$/g, '').trim();
+    const cleaned = isWin ? part.trim().replace(/^"|"$/g, '').trim() : part;
     if (!cleaned || isUncPath(cleaned) || isWindowsMountInWsl(cleaned)) continue;
     // Reject relative PATH entries (e.g. ".", "./bin", "node_modules/.bin") so CWD cannot hijack probes
     if (!path.isAbsolute(cleaned)) continue;
@@ -1718,7 +1694,7 @@ function chooseTrustedNonCheckoutCwd(homeDir, excludedRoots, { tmpDir = os.tmpdi
   for (const cand of [homeDir, tmpDir]) {
     if (typeof cand !== 'string' || !cand.trim()) continue;
     try {
-      const abs = path.resolve(cand.trim());
+      const abs = path.resolve(cand);
       if (!fsOps.statSync(abs).isDirectory()) continue;
       if (isDirSafeForProbe(abs, excludedRoots)) return abs;
     } catch {}
@@ -1735,21 +1711,16 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
   if (typeof cmd !== 'string' || !cmd.trim() || CTRL_CHAR_RE.test(cmd)) {
     return { ok: false, blockedCheckout: false, error: 'Invalid standalone installer command.' };
   }
-  const trimmedCmd = cmd.trim();
+  const installerCmd = path.isAbsolute(cmd) ? cmd : cmd.trim();
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
   const fsOps = opts.fs && typeof opts.fs === 'object' ? opts.fs : fs;
   const envObj = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   const hasExplicitHome = typeof opts.homeDir === 'string' && Boolean(opts.homeDir.trim());
   const homeDir = hasExplicitHome
-    ? opts.homeDir.trim()
+    ? opts.homeDir
     : String(getEnvCaseInsensitive(envObj, 'HOME') || getEnvCaseInsensitive(envObj, 'USERPROFILE') || HOME);
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : process.cwd();
-  const excludedRoots = computeExcludedCheckoutRoots({ cwd, homeDir, allowCwdPath: false });
-  if (typeof opts.processCwd === 'string' && opts.processCwd.trim() && opts.processCwd.trim() !== cwd) {
-    for (const extraRoot of computeExcludedCheckoutRoots({ cwd: opts.processCwd.trim(), homeDir, allowCwdPath: false })) {
-      excludedRoots.push(extraRoot);
-    }
-  }
+  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : process.cwd();
+  const excludedRoots = collectExcludedCheckoutDirs({ ...opts, cwd }, fs, IS_WIN);
   const rawPathEnv =
     opts.pathEnv !== undefined
       ? String(opts.pathEnv || '')
@@ -1760,7 +1731,7 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
     allowCwdPath: false,
     isWin,
   });
-  const tmpDir = typeof opts.tmpDir === 'string' && opts.tmpDir.trim() ? opts.tmpDir.trim() : os.tmpdir();
+  const tmpDir = typeof opts.tmpDir === 'string' && opts.tmpDir.trim() ? opts.tmpDir : os.tmpdir();
   const safeCwd = chooseTrustedNonCheckoutCwd(homeDir, excludedRoots, { tmpDir, fsOps });
   if (!safeCwd) {
     return {
@@ -1782,26 +1753,26 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
     return buildSafeProbeEnv(envObj, dirs, isWin);
   };
 
-  const isExplicitPath = trimmedCmd.includes('/') || trimmedCmd.includes('\\');
+  const isExplicitPath = installerCmd.includes('/') || installerCmd.includes('\\');
   if (isExplicitPath) {
-    if (isUncPath(trimmedCmd) || isWindowsMountInWsl(trimmedCmd) || !path.isAbsolute(trimmedCmd)) {
-      return { ok: false, blockedCheckout: false, error: `Refused to launch unsafe installer path: ${trimmedCmd}` };
+    if (isUncPath(installerCmd) || isWindowsMountInWsl(installerCmd) || !path.isAbsolute(installerCmd)) {
+      return { ok: false, blockedCheckout: false, error: `Refused to launch unsafe installer path: ${installerCmd}` };
     }
-    if (isExecutableInsideExcludedRoots(trimmedCmd, excludedRoots)) {
+    if (isExecutableInsideExcludedRoots(installerCmd, excludedRoots)) {
       return {
         ok: false,
         blockedCheckout: true,
-        error: `Refused to run "${trimmedCmd}" from inside the current project checkout.`,
+        error: `Refused to run "${installerCmd}" from inside the current project checkout.`,
       };
     }
-    if (!isExecutableFile(trimmedCmd, fsOps, isWin)) {
-      return { ok: false, blockedCheckout: false, error: `Installer executable not found: ${trimmedCmd}` };
+    if (!isExecutableFile(installerCmd, fsOps, isWin)) {
+      return { ok: false, blockedCheckout: false, error: `Installer executable not found: ${installerCmd}` };
     }
-    return { ok: true, path: trimmedCmd, env: buildExecEnv(trimmedCmd), cwd: safeCwd };
+    return { ok: true, path: installerCmd, env: buildExecEnv(installerCmd), cwd: safeCwd };
   }
 
-  if (!isSafeCmdName(trimmedCmd)) {
-    return { ok: false, blockedCheckout: false, error: `Unsafe installer command name: ${trimmedCmd}` };
+  if (!isSafeCmdName(installerCmd)) {
+    return { ok: false, blockedCheckout: false, error: `Unsafe installer command name: ${installerCmd}` };
   }
 
   const rawPathExt =
@@ -1857,7 +1828,7 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
   const excludedPathDirs = allPathDirs.filter((d) => !isDirSafeForProbe(d, excludedRoots));
   for (const dir of [...excludedPathDirs, cwd]) {
     if (!dir || isUncPath(dir)) continue;
-    const hitInCheckout = findCommandInDirs([trimmedCmd], [dir], winExts, { fsOps, isWin });
+    const hitInCheckout = findCommandInDirs([installerCmd], [dir], winExts, { fsOps, isWin });
     if (hitInCheckout && isExecutableInsideExcludedRoots(hitInCheckout.path, excludedRoots)) {
       blockedCheckout = true;
       break;
@@ -1865,7 +1836,7 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
   }
 
   for (const dir of candidateSafeDirs) {
-    const hit = findCommandInDirs([trimmedCmd], [dir], winExts, { fsOps, isWin });
+    const hit = findCommandInDirs([installerCmd], [dir], winExts, { fsOps, isWin });
     if (!hit) continue;
     if (isExecutableInsideExcludedRoots(hit.path, excludedRoots)) {
       blockedCheckout = true;
@@ -1878,8 +1849,8 @@ export function resolveStandaloneInstallerCommand(cmd, opts = {}) {
     ok: false,
     blockedCheckout,
     error: blockedCheckout
-      ? `Refused to run "${trimmedCmd}" from inside the current project checkout; no safe "${trimmedCmd}" binary was found outside it on PATH.`
-      : `Could not locate "${trimmedCmd}" outside the current project checkout on PATH.`,
+      ? `Refused to run "${installerCmd}" from inside the current project checkout; no safe "${installerCmd}" binary was found outside it on PATH.`
+      : `Could not locate "${installerCmd}" outside the current project checkout on PATH.`,
   };
 }
 
@@ -1896,9 +1867,9 @@ export function resolveInstallItemOutsideCheckout(item, opts = {}) {
   const cmd = item?.defaultInstall?.cmd;
   if (typeof cmd !== 'string' || !cmd.trim()) return { ok: true, item };
   const resolver = typeof opts.resolver === 'function' ? opts.resolver : resolveStandaloneInstallerCommand;
-  const activeCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+  const activeCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd : process.cwd();
   const resolved = resolver(cmd, {
-    cwd: typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : activeCwd,
+    cwd: typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : activeCwd,
     processCwd: activeCwd,
     ...(opts.env && typeof opts.env === 'object' ? { env: opts.env } : {}),
     ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
@@ -1915,7 +1886,7 @@ export function resolveInstallItemOutsideCheckout(item, opts = {}) {
   // substituting the resolver's safe cwd would make a local install write to a different project. A
   // configured directory that is relative or inside the active checkout is refused, never replaced.
   const configuredCwd =
-    typeof item.defaultInstall.cwd === 'string' && item.defaultInstall.cwd.trim() ? item.defaultInstall.cwd.trim() : null;
+    typeof item.defaultInstall.cwd === 'string' && item.defaultInstall.cwd.trim() ? item.defaultInstall.cwd : null;
   if (configuredCwd) {
     const excludedRoots = computeExcludedCheckoutRoots({
       cwd: activeCwd,
@@ -2722,20 +2693,22 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
   return null;
 }
 
-async function probeUtilityVersionAsync(
+export async function probeUtilityVersionAsync(
   activePath,
   {
     timeoutMs = DEFAULT_VERSION_TIMEOUT_MS,
     env = process.env,
     versionArgs = ['--version'],
     npmPkg = null,
+    skipPackageVersion = false,
+    cwd = os.tmpdir(),
     signal = null,
     spawnFn = spawn,
   } = {}
 ) {
   if (!activePath || typeof activePath !== 'string' || CTRL_CHAR_RE.test(activePath)) return null;
   if (signal?.aborted) return null;
-  const fastPkgVer = readNpmShimPackageVersion(activePath, npmPkg);
+  const fastPkgVer = skipPackageVersion ? null : readNpmShimPackageVersion(activePath, npmPkg);
   if (fastPkgVer) return fastPkgVer;
   const safeTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, 10_000) : DEFAULT_VERSION_TIMEOUT_MS;
   const probeEnv = buildOfflineSafeProbeEnv(env);
@@ -2747,7 +2720,7 @@ async function probeUtilityVersionAsync(
 
   const res = await captureSubprocess(spec.runCmd, spec.runArgs, {
     timeoutMs: safeTimeout,
-    cwd: os.tmpdir(),
+    cwd,
     windowsVerbatimArguments: spec.windowsVerbatimArguments,
     maxCombinedBytes: MAX_PROBE_BUFFER_BYTES,
     unrefTimer: true,
