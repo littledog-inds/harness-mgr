@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { IS_WSL } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
 
 let cachedMacHostArch = null;
 
@@ -462,6 +464,7 @@ function getRuntimePathDirs(opts = {}, platform = process.platform) {
     if (typeof raw !== 'string') continue;
     const cleaned = raw.replace(/^"|"$/g, '').trim();
     if (!cleaned || !isAbsolutePathForPlatform(cleaned, platform)) continue;
+    if (platform !== 'win32' && isWslInteropDir(cleaned, { isWsl: typeof opts?.isWsl === 'boolean' ? opts.isWsl : IS_WSL })) continue;
     dirs.push(cleaned);
   }
   return dirs;
@@ -748,8 +751,9 @@ function resolveRuntimeExecutableArch(runtimeName, opts = {}) {
       : [runtimeName];
 
   for (const dir of dirs) {
+    const pathMod = platform !== 'win32' && dir.startsWith('/') ? path.posix : path;
     for (const name of candidates) {
-      const candidatePath = path.join(dir, name);
+      const candidatePath = pathMod.join(dir, name);
       const probed = inspectRuntimeBinaryAtPath(candidatePath, platform, opts);
       if (probed.found) {
         // Stop at the first executable match on PATH (matching /usr/bin/env resolution semantics)

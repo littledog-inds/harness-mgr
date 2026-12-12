@@ -1459,6 +1459,19 @@ export async function cmdDoctor(rawCtx) {
     }
   }
 
+  // WSL running the Windows-hosted hm (#683)
+  for (const it of (diagnostics.items || []).filter((i) => i.kind === 'hm-wsl-interop')) {
+    issueCount++;
+    logWrapped(cleanSingleLine(it.title), {
+      indent: 2,
+      continuationIndent: detailIndent,
+      prefix: `${c.bold(c.yellow('[HM PATH]'))} `,
+    });
+    logWrapped(detailVerbatim(it), { prefix: 'Detail: ' });
+    logPath('Path:', it.path);
+    console.log('');
+  }
+
   const hmCloudGitItems = (diagnostics.items || []).filter((it) => it.kind === 'hm-cloud-git');
   if (hmCloudGitItems.length > 0) {
     issueCount += hmCloudGitItems.length;

@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { IS_WSL } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
@@ -2940,7 +2942,7 @@ function isExecutableFileOutsideRoots(candidatePath, blocked, platform) {
   return true;
 }
 
-function resolveSafePagerExecutable(rawCmd, env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth }) {
+function resolveSafePagerExecutable(rawCmd, env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl = IS_WSL }) {
   if (!rawCmd || typeof rawCmd !== 'string' || CTRL_CHAR_RE.test(rawCmd)) return null;
   if (
     rawCmd === '.' ||
@@ -2983,7 +2985,7 @@ function resolveSafePagerExecutable(rawCmd, env, { platform, cwd, repoRoot, reso
   const dirs = pathEnv
     .split(pathDelim)
     .map((d) => d.trim().replace(/^"(.*)"$/, '$1'))
-    .filter(Boolean);
+    .filter((d) => d && !(platform !== 'win32' && isWslInteropDir(d, { isWsl })));
 
   const candidateNames =
     platform === 'win32'

@@ -2237,8 +2237,8 @@ test('#144: inspectShebangRuntime opens runtime candidates with O_RDONLY | O_NON
   const fifoDir = '/fifo-bin';
   const realDir = '/real-bin';
   const scriptPath = '/scripts/tool';
-  const fifoNode = path.join(fifoDir, 'node');
-  const realNode = path.join(realDir, 'node');
+  const fifoNode = path.posix.join(fifoDir, 'node');
+  const realNode = path.posix.join(realDir, 'node');
   const scriptBuf = Buffer.from('#!/usr/bin/env node\nconsole.log(1);\n', 'utf8');
   const arm64Elf = makeElfHeader(0x00b7);
 

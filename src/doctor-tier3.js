@@ -588,6 +588,15 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     }
 
+    case 'hm-wsl-interop': {
+      steps = [
+        'Open a WSL shell and run `command -v npm`. If the path starts with `/mnt/`, install Node.js inside WSL first.',
+        'Run `npm i -g harness-mgr` in that shell to install a native Linux copy.',
+        'Open a new WSL shell and run `command -v hm` to check that the path no longer starts with `/mnt/`.',
+      ];
+      break;
+    }
+
     case 'shim': {
       steps = [
         `Install the standalone CLI for ${harnessName} if you want to invoke it outside the IDE shim${safePath ? ` (${safePath})` : ''}.`,
