@@ -38,6 +38,8 @@
     "api:generate": "node ./scripts/generate-api-types.mjs && node ./scripts/generate-api-docs.mjs",
     "doctor": "node ./bin/hm.js doctor",
     "lint": "node ./scripts/lint.mjs",
+    "lint:size:init": "node ./scripts/size-ratchet.mjs --init",
+    "lint:size:update": "node ./scripts/size-ratchet.mjs --update",
     "typecheck": "node ./scripts/typecheck.mjs",
     "man:generate": "node ./scripts/generate-man.mjs",
     "man:check": "node ./scripts/generate-man.mjs --check",
