@@ -356,6 +356,10 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const close = () => {
           state.actionMenu = null;
         };
+        const onHeader = (runtime.lastHitMap.actionMenuHeaderRows || []).some(
+          (h) => row === h.row && col >= h.startCol && col <= h.endCol
+        );
+        if (!hit && onHeader) return;
         // Clicking `More options ▸` opens the submenu; any other row runs; outside the rows closes.
         if (!hit || !(await activateActionMenuEntry(menu, hit.idx, { close, render }))) {
           close();

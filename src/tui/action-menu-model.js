@@ -114,9 +114,8 @@ export function assembleActionMenu(spec) {
     .map(({ a }) => a);
   const overflow = primary.slice(maxPrimary);
   primary = primary.slice(0, maxPrimary);
-  const inMore = new Set(overflow);
-  for (const a of all) if (a.tier === 'more') inMore.add(a);
-  const moreOrdered = all.filter((a) => inMore.has(a));
+  // Overflowed primaries keep their rank order and come before the explicitly secondary actions.
+  const moreOrdered = [...overflow, ...all.filter((a) => a.tier === 'more')];
   const moreItem = moreOrdered.filter((a) => a.scope === 'item' && !a.destructive);
   const moreDestructive = moreOrdered.filter((a) => a.scope === 'item' && a.destructive);
   const moreTab = moreOrdered.filter((a) => a.scope === 'tab');

@@ -1332,7 +1332,7 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
-    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]) };
+    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]), headerOffsets: /** @type {number[]} */ ([]) };
     const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
@@ -1348,6 +1348,12 @@ function buildFrame(state, cols, rows, hitMap) {
           endCol: placement.leftPad + placement.modalW - 1,
         });
       }
+      // Header rows are inside the modal: a click there must not count as an outside click.
+      hitMap.actionMenuHeaderRows = menuMeta.headerOffsets.map((off) => ({
+        row: firstActionRow + off,
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+      }));
     }
   } else if (topModal === 'diff') {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };

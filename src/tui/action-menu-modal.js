@@ -58,7 +58,8 @@ function buildFooterCandidates(assembled, inMore, withMore, numRange, g) {
 /**
  * Renders the Enter action menu (#751): a compact primary view, or the sectioned `More options`
  * submenu with `Item` / `Tab` headers. Plain picker menus (no `assembled` flag) render flat.
- * `meta.items` maps each visible selectable entry to its row offset below `meta.rowTop`.
+ * `meta.items` maps each visible selectable entry to its row offset below `meta.rowTop`;
+ * `meta.headerOffsets` lists the offsets of the visible section headers.
  * @param {any} menu
  * @param {number} totalW
  * @param {number | null} [totalH]
@@ -91,7 +92,10 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   let visibleStart =
     rows.length > maxVisible ? Math.max(0, Math.min(selRow - Math.floor(maxVisible / 2), rows.length - maxVisible)) : 0;
   // Keep a section header attached to its first action when the window would cut it off.
-  if (visibleStart > 0 && visibleStart === selRow && rows[selRow - 1]?.kind === 'header') visibleStart -= 1;
+  // With a single visible row the header would push the selected action out of view, so skip it then.
+  if (maxVisible > 1 && visibleStart > 0 && visibleStart === selRow && rows[selRow - 1]?.kind === 'header') {
+    visibleStart -= 1;
+  }
   const visibleRows = rows.slice(visibleStart, visibleStart + maxVisible);
 
   const content = [''];
@@ -103,8 +107,11 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
   const moreGlyph = g.isAscii ? '>' : '▸';
   /** @type {Array<{ idx: number, rowOffset: number }>} */
   const items = [];
+  /** @type {number[]} */
+  const headerOffsets = [];
   visibleRows.forEach((row, i) => {
     if (row.kind === 'header') {
+      headerOffsets.push(i);
       const label = c.bold(theme.subtle(row.label));
       const ruleW = Math.max(0, innerW - 4 - visibleLength(row.label) - 1);
       content.push(truncateVisible(`  ${label} ${theme.border(BOX.h.repeat(ruleW))}`, innerW));
@@ -138,6 +145,7 @@ export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
     meta.visibleCount = items.length;
     meta.rowTop = rowTop;
     meta.items = items;
+    meta.headerOffsets = headerOffsets;
   }
 
   const boxH = safeH !== null ? Math.min(safeH, content.length + 2) : content.length + 2;

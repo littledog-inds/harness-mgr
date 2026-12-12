@@ -644,3 +644,52 @@ test('#751: every assembled tab action keeps its run handler (direct hotkey twin
   }
   assert.deepEqual(calls, [['f', 'a'], ['a', 'a'], ['c']]);
 });
+
+// 6. Review follow-ups ------------------------------------------------------------------------------
+
+test('#751: overflowed primaries keep rank order ahead of explicit More actions', () => {
+  const menu = assembleActionMenu({
+    actions: [
+      act('Fix'),
+      act('Alt (rank 2)', { rank: 2 }),
+      act('Copy', { tier: 'more' }),
+      act('Preview'),
+      act('Ask'),
+      act('Discover'),
+    ],
+  });
+  assert.deepEqual(labels(getActionMenuEntries(menu)), ['Fix', 'Preview', 'Ask', 'More options']);
+  openMoreOptions(menu);
+  assert.deepEqual(labels(getActionMenuEntries(menu)), ['Discover', 'Alt (rank 2)', 'Copy']);
+});
+
+test('#751: a one-row window never hides the selected action behind its header', async () => {
+  await withUi({ color: false, icons: 'unicode' }, () => {
+    const menu = sampleMenu();
+    openMoreOptions(menu);
+    const entries = getActionMenuEntries(menu);
+    const firstTab = entries.findIndex((a) => a.scope === 'tab');
+    menu.selected = firstTab;
+    const meta = {};
+    // totalH 7 leaves room for one list row.
+    const text = stripAnsi(buildActionMenuModal(menu, 80, 7, meta).join('\n'));
+    assert.deepEqual(meta.items.map((it) => it.idx), [firstTab]);
+    assert.ok(text.includes(entries[firstTab].label), text);
+  });
+});
+
+test('#751: clicking a section header keeps the More options menu open', async () => {
+  const log = [];
+  const h = frameHarness(sampleMenu(log));
+  openMoreOptions(h.state.actionMenu);
+  h.render();
+  const headers = h.runtime.lastHitMap.actionMenuHeaderRows;
+  assert.equal(headers.length, 2);
+  const lines = h.frame().split('\n');
+  assert.match(stripAnsi(lines[headers[0].row - 1]), /Item/);
+  assert.match(stripAnsi(lines[headers[1].row - 1]), /Tab/);
+  await h.handleMouse({ btn: 0, col: headers[0].startCol + 3, row: headers[0].row, release: false });
+  assert.ok(h.state.actionMenu, 'header click must not close the menu');
+  assert.equal(h.state.actionMenu.view, 'more');
+  assert.deepEqual(log, []);
+});
