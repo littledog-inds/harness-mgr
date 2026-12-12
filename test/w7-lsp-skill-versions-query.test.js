@@ -384,7 +384,7 @@ test('#113 LSP versionArgs: gopls uses ["version"], default uses ["--version"], 
       `Expected ruff to be probed with "--version", got args: ${JSON.stringify(ruffCall.args)}`
     );
 
-    // Warm scanLsps hydrates cached versions with 0 spawns
+    // A read-only scan still uses cached versions.
     let warmSpawns = 0;
     const warm = scanLsps({
       registry: reg,
@@ -392,6 +392,7 @@ test('#113 LSP versionArgs: gopls uses ["version"], default uses ["--version"], 
       homeDir,
       opencodeConfigPath: path.join(homeDir, 'missing.json'),
       cacheDir,
+      skipCacheWrite: true,
       probeVersions: true,
       allowUntrustedProbes: true,
       spawnSync: () => {

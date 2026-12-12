@@ -250,6 +250,67 @@ test('#522 dry-run previews and usage errors never migrate or write activity', (
   }
 });
 
+test('#715 doctor fix previews probe a trusted LSP without creating config or cache directories', () => {
+  // LSP discovery also checks system bin dirs. Limit this CLI installation to the fixture LSP.
+  const install = path.join(ROOT, 'install');
+  const repo = path.dirname(path.dirname(BIN));
+  for (const name of ['package.json', 'bin', 'src', 'catalog']) {
+    fs.cpSync(path.join(repo, name), path.join(install, name), { recursive: true });
+  }
+  const catalogPath = path.join(install, 'catalog', 'registry.json');
+  const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
+  catalog.lsps = catalog.lsps.filter((entry) => entry.checkCmd === 'gopls');
+  fs.writeFileSync(catalogPath, JSON.stringify(catalog));
+
+  for (const [flag, legacy] of [['-n', true], ['--dry-run', false]]) {
+    const sb = sandbox({ legacy });
+    const bin = path.join(sb.home, 'bin');
+    fs.mkdirSync(bin);
+    const windows = process.platform === 'win32';
+    const probe = windows
+      ? '@echo off\r\nif not "%~1"=="version" exit /b 1\r\necho probed>"%USERPROFILE%\\probe.log"\r\necho gopls v1.2.3\r\n'
+      : '#!/bin/sh\n[ "$1" = version ] || exit 1\necho probed > "$HOME/probe.log"\necho gopls v1.2.3\n';
+    fs.writeFileSync(path.join(bin, windows ? 'gopls.cmd' : 'gopls'), probe, { mode: 0o700 });
+    // Use only the fixture on PATH, including on Windows where PATH keys ignore case.
+    for (const k of Object.keys(sb.env)) {
+      if (k.toLowerCase() === 'path') delete sb.env[k];
+    }
+    sb.env.PATH = bin;
+    sb.env.HM_OFFLINE = '0';
+    delete sb.env.HM_CACHE_DIR;
+    delete sb.env.HM_SANDBOX_ROOT;
+    const res = spawnSync(process.execPath, [path.join(install, 'bin', 'hm.js'), 'doctor', '--fix', flag, '--json'], {
+      cwd: install, env: sb.env, encoding: 'utf8', timeout: 60_000,
+    });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(JSON.parse(res.stdout).dryRun, true);
+    assert.equal(fs.readFileSync(path.join(sb.home, 'probe.log'), 'utf8').trim(), 'probed');
+    assert.equal(fs.existsSync(sb.currentDir), false);
+    assert.equal(fs.existsSync(path.join(sb.env.XDG_CACHE_HOME, 'harness-mgr')), false);
+    if (legacy) {
+      assert.deepEqual(fs.readdirSync(sb.legacyDir), ['config.json']);
+      assert.equal(fs.readFileSync(path.join(sb.legacyDir, 'config.json'), 'utf8'), '{"density":"compact"}\n');
+    } else {
+      assert.equal(fs.existsSync(sb.legacyDir), false);
+    }
+  }
+});
+
+test('#715 registry fallback leaves legacy config in place during LSP scans and fix planning', () => {
+  for (const script of [
+    "const { scanLsps } = await import('./src/ecosystem/lsps.js'); scanLsps({ skipCacheWrite: true, pathEnv: '' });",
+    "const { planDoctorFix } = await import('./src/doctor-fixers.js'); await planDoctorFix({ kind: 'toolchain', toolchain: { name: 'go' } });",
+  ]) {
+    const sb = sandbox({ legacy: true });
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: path.dirname(path.dirname(BIN)), env: sb.env, encoding: 'utf8', timeout: 30_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.existsSync(path.join(sb.legacyDir, 'config.json')), true);
+    assert.equal(fs.existsSync(sb.currentDir), false);
+  }
+});
+
 test('#522 clean -n with leftovers appends nothing to activity.jsonl', () => {
   const sb = sandbox();
   sb.env.HM_CONFIG_DIR = sb.currentDir;
