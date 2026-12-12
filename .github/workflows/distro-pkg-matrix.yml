@@ -43,7 +43,7 @@ jobs:
             expect: dnf
             node: host
             install: dnf install -y epel-release && dnf install -y ripgrep jq libatomic
-          - image: opensuse/leap:42.3
+          - image: opensuse/leap:16.0
             expect: zypper
             node: host
             install: zypper --non-interactive install ripgrep jq libatomic1

@@ -2193,7 +2193,7 @@ test('#362 pre-commit HIGH: cleanup holds a shared lock; a second session is ref
 
   // A lock whose owner exited is reclaimed: cleanup proceeds and releases its own lock afterwards
   fs.writeFileSync(lockPath, '2147483646:0:dead');
-  const res = await executeHmShadowedFix(plan, { platform: 'linux', lockPath, lockWaitMs: 100 });
+  const res = await executeHmShadowedFix(plan, { platform: 'linux', lockPath });
   assert.equal(res.ok, true, res.error);
   assert.equal(fs.existsSync(wrapperPath), false);
   assert.equal(fs.existsSync(lockPath), false, 'the lock is released when cleanup ends');
