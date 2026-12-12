@@ -9,7 +9,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 213 across 66 source files and 8 active domains
+- **Annotated entrypoints:** 216 across 67 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -17,9 +17,9 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 15 | 8 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 62 | 30 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
-| [`secret-redaction`](#secret-redaction) | 17 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
-| [`backup-store`](#backup-store) | 7 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
-| [`config-writes`](#config-writes) | 80 | 32 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
+| [`secret-redaction`](#secret-redaction) | 18 | 8 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
+| [`backup-store`](#backup-store) | 8 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
+| [`config-writes`](#config-writes) | 81 | 32 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 10 | 4 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
 | [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
 | [`remote-control`](#remote-control) | 19 | 13 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
@@ -66,22 +66,22 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `openBugReportInBrowser` | [src/bug-report.js#L1628](../src/bug-report.js#L1628) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `probeInstalledVersion` | [src/cli/install-verify.js#L149](../src/cli/install-verify.js#L149) | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L3069](../src/cli/shared.js#L3069) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L3101](../src/cli/shared.js#L3101) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L3076](../src/cli/shared.js#L3076) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L3108](../src/cli/shared.js#L3108) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L796](../src/desktop.js#L796) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1396](../src/desktop.js#L1396) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
 | `parseInfoPlist` | [src/desktop.js#L2130](../src/desktop.js#L2130) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
 | `launchDesktopApp` | [src/desktop.js#L2984](../src/desktop.js#L2984) | Spawns a detected desktop app detached from the terminal with shell: false. |
 | `readWindowsRegistryPathDirs` | [src/discover.js#L717](../src/discover.js#L717) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
-| `readWindowsUserPath` | [src/doctor-fixers.js#L1468](../src/doctor-fixers.js#L1468) | Runs PowerShell with shell: false to read the Windows user PATH. |
-| `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1490](../src/doctor-fixers.js#L1490) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
-| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4410](../src/doctor-fixers.js#L4410) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
-| `applyInstallFix` | [src/doctor-fixers.js#L5017](../src/doctor-fixers.js#L5017) | Runs the planned install or repair commands through the injected command runner. |
-| `applyLspBrokenFix` | [src/doctor-fixers.js#L5326](../src/doctor-fixers.js#L5326) | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
-| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7348](../src/doctor-fixers.js#L7348) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7822](../src/doctor-fixers.js#L7822) | Runs the planned npm configuration command to allow install scripts. |
-| `execWithStdin` | [src/dotfiles.js#L5111](../src/dotfiles.js#L5111) | Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits. |
+| `readWindowsUserPath` | [src/doctor-fixers.js#L1341](../src/doctor-fixers.js#L1341) | Runs PowerShell with shell: false to read the Windows user PATH. |
+| `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1363](../src/doctor-fixers.js#L1363) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
+| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4283](../src/doctor-fixers.js#L4283) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
+| `applyInstallFix` | [src/doctor-fixers.js#L4890](../src/doctor-fixers.js#L4890) | Runs the planned install or repair commands through the injected command runner. |
+| `applyLspBrokenFix` | [src/doctor-fixers.js#L5199](../src/doctor-fixers.js#L5199) | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
+| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7221](../src/doctor-fixers.js#L7221) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+| `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7695](../src/doctor-fixers.js#L7695) | Runs the planned npm configuration command to allow install scripts. |
+| `execWithStdin` | [src/dotfiles.js#L5168](../src/dotfiles.js#L5168) | Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits. |
 | `probeLspBinarySync` | [src/ecosystem/lsps.js#L322](../src/ecosystem/lsps.js#L322) | Runs a detected language server binary with a version flag and a timeout. |
 | `probeLspBinaryAsync` | [src/ecosystem/lsps.js#L380](../src/ecosystem/lsps.js#L380) | Asynchronously runs a detected language server binary with a version flag and a timeout. |
 | `probeStdioMcpServer` | [src/live-probes.js#L2494](../src/live-probes.js#L2494) | Spawns opt-in local stdio MCP servers with sanitized child environment, shell: false, bounded JSON-RPC framing, and workspace trust checks. |
@@ -125,7 +125,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `shutdownWsl` | [src/wsl.js#L1055](../src/wsl.js#L1055) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
-## `secret-redaction` — Secret Redaction (17)
+## `secret-redaction` — Secret Redaction (18)
 
 Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets.
 
@@ -133,8 +133,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- | --- |
 | `redactActivityText` | [src/activity-log.js#L71](../src/activity-log.js#L71) | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
 | `sanitizeActivityEntry` | [src/activity-log.js#L114](../src/activity-log.js#L114) | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
-| `isProtectedBackupAuthPath` | [src/backup.js#L325](../src/backup.js#L325) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `redactStructuredConfigForDiff` | [src/doctor-fixers.js#L602](../src/doctor-fixers.js#L602) | Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews. |
+| `isProtectedBackupAuthPath` | [src/backup.js#L331](../src/backup.js#L331) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 | `sanitizeInventoryForCache` | [src/inventory-cache.js#L213](../src/inventory-cache.js#L213) | Projects inventory rows onto a fixed allowlist of primitive display fields, dropping command specs, env vars, nested config objects, and secret-looking strings before anything is persisted. |
 | `redactProxyUrl` | [src/net.js#L957](../src/net.js#L957) | Strips embedded username/password credentials from proxy URLs fail-closed before logging or error reporting. |
 | `redactPemBlocks` | [src/redaction.js#L118](../src/redaction.js#L118) | Redacts PEM and OpenPGP private key blocks fail-closed, including truncated streams missing a BEGIN marker. |
@@ -147,25 +146,28 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactSensitiveOutput` | [src/redaction.js#L748](../src/redaction.js#L748) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
 | `redactSecretsText` | [src/redaction.js#L815](../src/redaction.js#L815) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `redactRecordedPayload` | [src/remote/recorder.js#L76](../src/remote/recorder.js#L76) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
+| `maskStructuredSecrets` | [src/structured-redaction.js#L302](../src/structured-redaction.js#L302) | Masks env, header and secret-key values in JSON/JSONC/TOML/YAML config text by structure. |
+| `redactStructuredConfigText` | [src/structured-redaction.js#L320](../src/structured-redaction.js#L320) | Returns config text safe to render: structural env/header masking plus regex secret redaction. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
-## `backup-store` — Backup Store (7)
+## `backup-store` — Backup Store (8)
 
 Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `runAutoBackup` | [src/auto-backup.js#L293](../src/auto-backup.js#L293) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
-| `isProtectedBackupAuthPath` | [src/backup.js#L325](../src/backup.js#L325) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `createBackupSnapshot` | [src/backup.js#L3310](../src/backup.js#L3310) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `restoreBackupSnapshot` | [src/backup.js#L4776](../src/backup.js#L4776) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
-| `deleteBackupSnapshot` | [src/backup.js#L5177](../src/backup.js#L5177) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | [src/backup.js#L5325](../src/backup.js#L5325) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `cmdBackup` | [src/cli/backup.js#L115](../src/cli/backup.js#L115) | Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards. |
+| `isProtectedBackupAuthPath` | [src/backup.js#L331](../src/backup.js#L331) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `createBackupSnapshot` | [src/backup.js#L3316](../src/backup.js#L3316) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4790](../src/backup.js#L4790) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `deleteBackupSnapshot` | [src/backup.js#L5191](../src/backup.js#L5191) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5395](../src/backup.js#L5395) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `importBackupSnapshot` | [src/backup.js#L5608](../src/backup.js#L5608) | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
+| `cmdBackup` | [src/cli/backup.js#L116](../src/cli/backup.js#L116) | Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
-## `config-writes` — Config & File Writes (80)
+## `config-writes` — Config & File Writes (81)
 
 Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
 
@@ -175,43 +177,44 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L290](../src/activity-log.js#L290) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L363](../src/activity-log.js#L363) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L416](../src/activity-log.js#L416) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `restoreBackupSnapshot` | [src/backup.js#L4776](../src/backup.js#L4776) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `restoreBackupSnapshot` | [src/backup.js#L4790](../src/backup.js#L4790) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L122](../src/cli/config.js#L122) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L140](../src/cli/config.js#L140) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1761](../src/cli/shared.js#L1761) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1768](../src/cli/shared.js#L1768) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L926](../src/config.js#L926) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1358](../src/config.js#L1358) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1372](../src/config.js#L1372) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
 | `applyDuplicateParagraphFix` | [src/doctor-fix-dup-paragraph.js#L453](../src/doctor-fix-dup-paragraph.js#L453) | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
-| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L562](../src/doctor-fixers.js#L562) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-| `applyHookCrlfFix` | [src/doctor-fixers.js#L1139](../src/doctor-fixers.js#L1139) | Atomically rewrites a hook script with LF line endings. |
-| `applyPathHygieneFix` | [src/doctor-fixers.js#L1626](../src/doctor-fixers.js#L1626) | Writes a 0600 backup of the user PATH before replacing it. |
-| `applyStaleLockFix` | [src/doctor-fixers.js#L1816](../src/doctor-fixers.js#L1816) | Deletes a lockfile after re-checking that it is stale. |
-| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3446](../src/doctor-fixers.js#L3446) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
-| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3824](../src/doctor-fixers.js#L3824) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
-| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4374](../src/doctor-fixers.js#L4374) | Removes only parent directories that a prune left empty. |
-| `applyStateBloatFix` | [src/doctor-fixers.js#L4490](../src/doctor-fixers.js#L4490) | Deletes planned stale state files and atomically writes the related records. |
-| `applyLspUnwiredFix` | [src/doctor-fixers.js#L5118](../src/doctor-fixers.js#L5118) | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
-| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7260](../src/doctor-fixers.js#L7260) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
-| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7348](../src/doctor-fixers.js#L7348) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
-| `applySkillDriftResolutions` | [src/doctor-fixers.js#L7911](../src/doctor-fixers.js#L7911) | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
-| `createSkillHarnessLink` | [src/doctor-fixers.js#L7924](../src/doctor-fixers.js#L7924) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
-| `applyDoctorFix` | [src/doctor-fixers.js#L8059](../src/doctor-fixers.js#L8059) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
+| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L559](../src/doctor-fixers.js#L559) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+| `applyHookCrlfFix` | [src/doctor-fixers.js#L1012](../src/doctor-fixers.js#L1012) | Atomically rewrites a hook script with LF line endings. |
+| `applyPathHygieneFix` | [src/doctor-fixers.js#L1499](../src/doctor-fixers.js#L1499) | Writes a 0600 backup of the user PATH before replacing it. |
+| `applyStaleLockFix` | [src/doctor-fixers.js#L1689](../src/doctor-fixers.js#L1689) | Deletes a lockfile after re-checking that it is stale. |
+| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3319](../src/doctor-fixers.js#L3319) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
+| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3697](../src/doctor-fixers.js#L3697) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
+| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4247](../src/doctor-fixers.js#L4247) | Removes only parent directories that a prune left empty. |
+| `applyStateBloatFix` | [src/doctor-fixers.js#L4363](../src/doctor-fixers.js#L4363) | Deletes planned stale state files and atomically writes the related records. |
+| `applyLspUnwiredFix` | [src/doctor-fixers.js#L4991](../src/doctor-fixers.js#L4991) | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
+| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7133](../src/doctor-fixers.js#L7133) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
+| `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7221](../src/doctor-fixers.js#L7221) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
+| `applySkillDriftResolutions` | [src/doctor-fixers.js#L7784](../src/doctor-fixers.js#L7784) | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
+| `createSkillHarnessLink` | [src/doctor-fixers.js#L7797](../src/doctor-fixers.js#L7797) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
+| `applyDoctorFix` | [src/doctor-fixers.js#L7932](../src/doctor-fixers.js#L7932) | Executes planned Doctor remediations (config rewrites, chmod 0600 auth fixes, CRLF stripping, PATH cleanup, and lock removal) with pre-mutation backups. |
 | `silencePathCheck` | [src/doctor/path-check.js#L50](../src/doctor/path-check.js#L50) | Atomically writes silenced install-set fingerprints to <configDir>/path-check.json (mode 0600). |
-| `withDotfilesLock` | [src/dotfiles.js#L744](../src/dotfiles.js#L744) | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
-| `saveDotfilesState` | [src/dotfiles.js#L976](../src/dotfiles.js#L976) | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |
-| `copyDirectorySafe` | [src/dotfiles.js#L3146](../src/dotfiles.js#L3146) | Creates directories and atomically writes each file of a validated tree into the target without following symlinks. |
-| `removeExistingTarget` | [src/dotfiles.js#L3188](../src/dotfiles.js#L3188) | Deletes an existing file, symlink, junction, or directory at a link target before re-linking. |
-| `writeFileExclusive` | [src/dotfiles.js#L3319](../src/dotfiles.js#L3319) | Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write. |
-| `createLinkAt` | [src/dotfiles.js#L3351](../src/dotfiles.js#L3351) | Creates a symlink, junction, or exclusive copy at a dotfile target path. |
-| `restoreAside` | [src/dotfiles.js#L3437](../src/dotfiles.js#L3437) | Moves a set-aside original back to its target path without overwriting a newer file. |
-| `publishStagedExclusive` | [src/dotfiles.js#L3503](../src/dotfiles.js#L3503) | Moves a staged replacement into a target path only while that path is empty. |
-| `applyCrossPlatformLink` | [src/dotfiles.js#L3564](../src/dotfiles.js#L3564) | Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first. |
-| `exportDotfiles` | [src/dotfiles.js#L3983](../src/dotfiles.js#L3983) | Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory. |
-| `unlinkDotfilesUnlocked` | [src/dotfiles.js#L4513](../src/dotfiles.js#L4513) | Renames hm-managed link targets aside, removes them, and restores the originals. |
-| `syncWslDotfiles` | [src/dotfiles.js#L5689](../src/dotfiles.js#L5689) | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
+| `withDotfilesLock` | [src/dotfiles.js#L746](../src/dotfiles.js#L746) | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
+| `saveDotfilesState` | [src/dotfiles.js#L978](../src/dotfiles.js#L978) | Atomically writes <configDir>/dotfiles-state.json with mode 0600. |
+| `copyDirectorySafe` | [src/dotfiles.js#L3148](../src/dotfiles.js#L3148) | Creates directories and atomically writes each file of a validated tree into the target without following symlinks. |
+| `removeExistingTarget` | [src/dotfiles.js#L3190](../src/dotfiles.js#L3190) | Deletes an existing file, symlink, junction, or directory at a link target before re-linking. |
+| `writeFileExclusive` | [src/dotfiles.js#L3321](../src/dotfiles.js#L3321) | Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write. |
+| `createLinkAt` | [src/dotfiles.js#L3353](../src/dotfiles.js#L3353) | Creates a symlink, junction, or exclusive copy at a dotfile target path. |
+| `restoreAside` | [src/dotfiles.js#L3439](../src/dotfiles.js#L3439) | Moves a set-aside original back to its target path without overwriting a newer file. |
+| `publishStagedExclusive` | [src/dotfiles.js#L3505](../src/dotfiles.js#L3505) | Moves a staged replacement into a target path only while that path is empty. |
+| `applyCrossPlatformLink` | [src/dotfiles.js#L3566](../src/dotfiles.js#L3566) | Creates parent directories and replaces an allowlisted host target with a link or copy, setting the original aside first. |
+| `exportDotfiles` | [src/dotfiles.js#L4003](../src/dotfiles.js#L4003) | Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory. |
+| `unlinkDotfilesUnlocked` | [src/dotfiles.js#L4570](../src/dotfiles.js#L4570) | Renames hm-managed link targets aside, removes them, and restores the originals. |
+| `syncWslDotfiles` | [src/dotfiles.js#L5746](../src/dotfiles.js#L5746) | Writes allowlisted, redacted host dotfiles into WSL distros, backing up replaced files inside the distro; never mutates host files. |
+| `protectDotfilesSource` | [src/dotfiles.js#L6019](../src/dotfiles.js#L6019) | Writes a managed .gitignore block and an optional .git/hooks/pre-commit file inside the dotfiles source repository. |
 | `acquireWriterLock` | [src/file-lock.js#L200](../src/file-lock.js#L200) | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
 | `writeFileAtomic` | [src/fs-safe.js#L68](../src/fs-safe.js#L68) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
 | `tryCreateLockFile` | [src/fs-safe.js#L407](../src/fs-safe.js#L407) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
@@ -259,8 +262,8 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `listWslDistrosResolved` | [src/dotfiles.js#L4817](../src/dotfiles.js#L4817) | Runs the resolved wsl.exe --list --verbose without starting stopped distros. |
-| `probeWslDistroDotfiles` | [src/dotfiles.js#L5237](../src/dotfiles.js#L5237) | Runs a read-only dotfile probe inside one WSL distro through the resolved wsl.exe with shell: false. |
+| `listWslDistrosResolved` | [src/dotfiles.js#L4874](../src/dotfiles.js#L4874) | Runs the resolved wsl.exe --list --verbose without starting stopped distros. |
+| `probeWslDistroDotfiles` | [src/dotfiles.js#L5294](../src/dotfiles.js#L5294) | Runs a read-only dotfile probe inside one WSL distro through the resolved wsl.exe with shell: false. |
 | `partitionWslPathDirs` | [src/inventory-cache.js#L636](../src/inventory-cache.js#L636) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 | `updateWslHarness` | [src/updater.js#L2561](../src/updater.js#L2561) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
 | `listWslDistros` | [src/wsl.js#L349](../src/wsl.js#L349) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |

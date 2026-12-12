@@ -730,7 +730,7 @@ test('#290 CLI: hm dotfiles <status|export|link|unlink> end-to-end with --source
   // 1. Help & usage guards
   const helpRes = runHm(['dotfiles', '--help'], sb.env);
   assert.equal(helpRes.status, 0);
-  assert.match(helpRes.stdout, /hm dotfiles <status\|link\|unlink\|export>/);
+  assert.match(helpRes.stdout, /hm dotfiles <status\|link\|unlink\|export\|protect>/);
 
   const missingSub = runHm(['dotfiles'], sb.env);
   assert.equal(missingSub.status, 2);
@@ -769,7 +769,17 @@ test('#290 CLI: hm dotfiles <status|export|link|unlink> end-to-end with --source
   assert.equal(stJson.ok, true);
   assert.equal(stJson.summary.conflict, 2); // host files exist as unmanaged files before linking
 
-  // 6. Dry-run link (-n) previews without mutating
+  // 6. #643: the live settings.json still holds the API key that the exported copy redacted, so link refuses
+  //    to replace it; once the key moves to an environment variable reference, link proceeds.
+  const refused = runHm(['dotfiles', 'link', '--source', sb.sourceDir, '-n', '--json'], sb.env);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr + refused.stdout, /ESECRETLOSS|redacted source copy would drop/);
+  writeFile(
+    path.join(sb.homeDir, '.claude', 'settings.json'),
+    JSON.stringify({ model: 'opus', apiKey: '${ANTHROPIC_API_KEY}' }, null, 2)
+  );
+
+  // Dry-run link (-n) previews without mutating
   const linkDry = runHm(['dotfiles', 'link', '--source', sb.sourceDir, '-n', '--json'], sb.env);
   assert.equal(linkDry.status, 0, linkDry.stderr);
   const linkDryJson = JSON.parse(linkDry.stdout);

@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { resolveAuthoritativeWindowsSystemRoot } from './platform.js';
+import { captureSubprocessSync } from './subprocess.js';
 import {
   writeFileAtomic,
   isPathInsideDir,
@@ -174,6 +175,7 @@ const PS_ENV_ITEM_VALUE_FIRST_RE = new RegExp(
 const PS_SET_ENV_CALL_RE = /(SetEnvironmentVariable\(\s*["']([A-Za-z0-9_]+)["']\s*,\s*)("(?:`.|[^"`\r\n])*"|'(?:''|[^'\r\n])*')/gi;
 const PS_VARIABLE_REFERENCE_RE = /^\$(?:\{[^}\r\n]+\}|\([^\r\n]*\)|[A-Za-z_][A-Za-z0-9_:.]*)$/;
 const ALREADY_REDACTED_VALUE_RE = /^\[REDACTED[^\]]*\]?$/;
+const REDACTION_MARKER_RE = /\[REDACTED[^\]\n]*\]/;
 
 const SOURCE_CHANGED_ERROR = 'Refused managed copy: the source changed after it was inspected; run the command again.';
 const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -3885,6 +3887,12 @@ export async function getDotfilesStatus(opts = {}) {
     // is not discovered above, but its host link still exists and must be reported.
     const discoveredKeys = new Set(sourceInfo.entries.map((e) => e.repoKey));
     const realEffectiveSource = realpathSafe(effectiveSource, env.fsOps) || effectiveSource;
+    // A harness that writes a token through a linked path lands it in the source tree: name that state.
+    const secretSourceKeys = new Set(
+      sourceInfo.excluded
+        .filter((ex) => ex.reason === 'secret-content')
+        .flatMap((ex) => [exactPathKey(ex.path, env), exactPathKey(path.join(effectiveSource, ...String(ex.relPath).split('/')), env)])
+    );
     for (const [repoKey, rec] of Object.entries(state.entries || {})) {
       if (discoveredKeys.has(repoKey)) continue;
       if (!rec || typeof rec !== 'object' || typeof rec.targetPath !== 'string') continue;
@@ -3907,7 +3915,13 @@ export async function getDotfilesStatus(opts = {}) {
         targetPath: rec.targetPath,
         category: rec.category || null,
         kind: rec.kind || null,
-        status: !targetLst ? 'missing-target' : sourceExists ? 'conflict' : 'broken-link',
+        status: !targetLst
+          ? 'missing-target'
+          : sourceExists && recSource && secretSourceKeys.has(exactPathKey(recSource, env))
+            ? 'secret-content'
+            : sourceExists
+              ? 'conflict'
+              : 'broken-link',
         method: rec.method || null,
         driftKind: null,
         sourceHash: rec.sourceHash || null,
@@ -3940,6 +3954,10 @@ export async function getDotfilesStatus(opts = {}) {
     }
   }
 
+  // Files in the source tree that hold plaintext secrets: never commit them (`hm dotfiles protect`).
+  const secretContent = effectiveSource
+    ? excluded.filter((ex) => ex.reason === 'secret-content').map((ex) => ({ relPath: ex.relPath, path: ex.path }))
+    : [];
   const summary = {
     total: items.length,
     linked: items.filter((i) => i.status === 'linked').length,
@@ -3949,6 +3967,7 @@ export async function getDotfilesStatus(opts = {}) {
     brokenLink: items.filter((i) => i.status === 'broken-link').length,
     unlinked: items.filter((i) => i.status === 'unlinked').length,
     excluded: excluded.length,
+    secretContent: secretContent.length,
   };
 
   let wslParity = null;
@@ -3966,6 +3985,7 @@ export async function getDotfilesStatus(opts = {}) {
     platform: env.platform,
     items,
     excluded,
+    secretContent,
     summary,
     wsl: wslParity,
   };
@@ -4186,6 +4206,23 @@ export function exportDotfiles(destDir, opts = {}) {
 }
 
 /**
+ * True when linking `entry` would replace a live regular-file config that holds plaintext secrets with a
+ * source copy whose secrets were redacted (`[REDACTED]` markers): the secrets would be lost silently.
+ *
+ * @param {{ kind: string, sourcePath: string, targetPath: string, repoKey: string }} entry
+ * @param {ReturnType<typeof resolveDotfilesEnv>} env
+ * @returns {boolean}
+ */
+function wouldDropLiveSecrets(entry, env) {
+  if (entry.kind !== 'file') return false;
+  const source = readSafeTextFile(entry.sourcePath, { fsOps: env.fsOps, allowSymlink: false });
+  if (source.ok === false || !REDACTION_MARKER_RE.test(source.text)) return false;
+  const live = readSafeTextFile(entry.targetPath, { fsOps: env.fsOps, allowSymlink: false });
+  if (live.ok === false || live.sha256 === source.sha256) return false;
+  return detectPlaintextSecrets(live.text, entry.repoKey);
+}
+
+/**
  * Link allowlisted, secret-safe dotfiles from `sourceDir` into local host locations using
  * the cross-platform link ladder (symlink -> NTFS directory junction -> hash-tracked managed copy).
  * Takes a mandatory `src/backup.js` pre-mutation snapshot before modifying any existing targets.
@@ -4340,6 +4377,26 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
         targetPath: p.targetPath,
         error: 'source-target-overlap',
       })),
+      backupSnapshotId: null,
+    };
+  }
+
+  // A redacted source copy (`"[REDACTED]"` where the live file has a credential) must never replace the
+  // live config: the link would silently drop the secret the harness needs.
+  const secretLoss = planned.filter((p) => wouldDropLiveSecrets(p, env));
+  if (secretLoss.length > 0) {
+    return {
+      ok: false,
+      code: 'ESECRETLOSS',
+      error:
+        `Refused to link: ${secretLoss.length} live config(s) hold secrets that the redacted source copy would drop ` +
+        `(first: ${secretLoss[0].targetPath}). Move each secret to an environment variable reference such as \${API_KEY}, then link again.`,
+      sourceDir: discovered.sourceDir,
+      dryRun,
+      linked: [],
+      unchanged: [],
+      excluded: discovered.excluded,
+      errors: secretLoss.map((p) => ({ repoKey: p.repoKey, targetPath: p.targetPath, error: 'would-drop-live-secrets' })),
       backupSnapshotId: null,
     };
   }
@@ -5862,5 +5919,214 @@ export async function syncWslDotfiles(opts = {}) {
     errors,
     wslBackups,
     backupSnapshotId: null,
+  };
+}
+
+const PROTECT_BEGIN = '# >>> hm dotfiles protect >>>';
+const PROTECT_END = '# <<< hm dotfiles protect <<<';
+const PROTECT_HOOK_MARKER = '# hm-dotfiles-protect-hook';
+const PROTECT_GITIGNORE_BLOCK = [
+  PROTECT_BEGIN,
+  '# Managed by `hm dotfiles protect`: keep credentials and machine state out of this repository.',
+  '.env',
+  '.env.*',
+  '*.pem',
+  '*.key',
+  '*.p12',
+  '*.pfx',
+  '*.jks',
+  '*.keystore',
+  '*.kdbx',
+  '*.gpg',
+  '*.asc',
+  '*.ppk',
+  '.netrc',
+  '.npmrc',
+  '.pypirc',
+  '.ssh/',
+  '.gnupg/',
+  'id_rsa*',
+  'id_ed25519*',
+  'id_ecdsa*',
+  'auth.json',
+  '.credentials.json',
+  '*credentials*',
+  '*oauth*',
+  '*secret*',
+  '*token*',
+  '*.sqlite',
+  '*.sqlite3',
+  '*.db',
+  '*.db-wal',
+  '*.db-shm',
+  '*.log',
+  '*.jsonl',
+  'sessions/',
+  'history/',
+  'transcripts/',
+  PROTECT_END,
+].join('\n');
+const PROTECT_HOOK_SCRIPT = [
+  '#!/bin/sh',
+  `${PROTECT_HOOK_MARKER}: written by \`hm dotfiles protect --hook\`.`,
+  '# Blocks a commit while the dotfiles source tree holds plaintext secrets.',
+  'top=$(git rev-parse --show-toplevel) || exit 1',
+  'if ! command -v hm >/dev/null 2>&1; then',
+  '  echo "hm dotfiles protect: hm is not on PATH, so the secret check cannot run. Commit blocked." >&2',
+  '  echo "Install harness-mgr, or skip the check once with: git commit --no-verify" >&2',
+  '  exit 1',
+  'fi',
+  'exec hm dotfiles status --source "$top" --fail-on-secrets',
+  '',
+].join('\n');
+
+/**
+ * Insert or replace the managed `hm dotfiles protect` block in `.gitignore` text.
+ *
+ * @param {string} current
+ * @returns {string}
+ */
+function upsertProtectBlock(current) {
+  const begin = current.indexOf(PROTECT_BEGIN);
+  const end = begin === -1 ? -1 : current.indexOf(PROTECT_END, begin);
+  if (begin !== -1 && end !== -1) {
+    return current.slice(0, begin) + PROTECT_GITIGNORE_BLOCK + current.slice(end + PROTECT_END.length);
+  }
+  const sep = !current ? '' : current.endsWith('\n') ? '\n' : '\n\n';
+  return `${current}${sep}${PROTECT_GITIGNORE_BLOCK}\n`;
+}
+
+/**
+ * @param {string} code
+ * @param {string} error
+ * @param {string} sourceDir
+ * @param {boolean} dryRun
+ */
+function protectFailure(code, error, sourceDir, dryRun) {
+  return { ok: false, code, error, sourceDir, dryRun, actions: [] };
+}
+
+/**
+ * Write a protective `.gitignore` block (credentials, keys, databases, history) into the dotfiles source
+ * repository and, with `hook`, a git pre-commit hook that runs `hm dotfiles status --fail-on-secrets`.
+ * Never overwrites a pre-commit hook that `hm` did not write. Everything is checked before anything is written.
+ *
+ * @param {string} sourceDir
+ * @param {{ dryRun?: boolean, hook?: boolean } & Record<string, any>} [opts]
+ * @feature config-writes
+ * @boundary Writes a managed .gitignore block and an optional .git/hooks/pre-commit file inside the dotfiles source repository.
+ */
+export function protectDotfilesSource(sourceDir, opts = {}) {
+  const env = resolveDotfilesEnv(opts);
+  const dryRun = Boolean(opts.dryRun);
+  if (typeof sourceDir !== 'string' || !sourceDir.trim()) {
+    return protectFailure('EINVAL', 'Dotfiles source directory is required.', '', dryRun);
+  }
+  if (isRemoteOrWslUncPath(sourceDir)) {
+    return protectFailure('EACCES', 'Refused remote SMB or WSL UNC path as dotfiles source directory.', sourceDir, dryRun);
+  }
+  const absSource = path.resolve(sourceDir.trim());
+  const rootLst = lstatSafe(absSource, env.fsOps);
+  if (!rootLst) return protectFailure('ENOENT', `Dotfiles source directory does not exist: ${absSource}`, absSource, dryRun);
+  if (rootLst.isSymbolicLink() || !rootLst.isDirectory()) {
+    return protectFailure('ENOTDIR', `Dotfiles source path is not a real directory: ${absSource}`, absSource, dryRun);
+  }
+
+  /** @type {Array<{ kind: string, path: string, content: string, mode: number, action: string, mkdir?: string }>} */
+  const plan = [];
+  const giPath = path.join(absSource, '.gitignore');
+  const giLst = lstatSafe(giPath, env.fsOps);
+  let current = '';
+  if (giLst) {
+    const read = readSafeTextFile(giPath, { fsOps: env.fsOps, allowSymlink: false });
+    if (read.ok === false) {
+      return protectFailure('EACCES', `Refused to update .gitignore (${read.reason}): ${giPath}`, absSource, dryRun);
+    }
+    current = read.text;
+  }
+  const nextGi = upsertProtectBlock(current);
+  plan.push({ kind: 'gitignore', path: giPath, content: nextGi, mode: 0o600, action: nextGi === current ? 'unchanged' : giLst ? 'update' : 'create' });
+
+  if (opts.hook) {
+    const gitDir = path.join(absSource, '.git');
+    const gitLst = lstatSafe(gitDir, env.fsOps);
+    if (!gitLst || gitLst.isSymbolicLink() || !gitLst.isDirectory()) {
+      return protectFailure('ENOGIT', `--hook needs a git repository with a .git directory at the source root: ${absSource}`, absSource, dryRun);
+    }
+    const hooksDir = path.join(gitDir, 'hooks');
+    const hooksLst = lstatSafe(hooksDir, env.fsOps);
+    if (hooksLst && (hooksLst.isSymbolicLink() || !hooksLst.isDirectory())) {
+      return protectFailure('EACCES', `Refused to write a hook: ${hooksDir} is not a real directory.`, absSource, dryRun);
+    }
+    // Ask git where it runs hooks (`core.hooksPath` included). A hook anywhere else would never run, and a
+    // git that cannot answer (missing, `safe.directory` refusal, bad config) fails closed.
+    const gitHooks = captureSubprocessSync('git', ['-C', absSource, 'rev-parse', '--git-path', 'hooks'], {
+      timeoutMs: 5000,
+      ...(opts.gitEnv ? { env: opts.gitEnv } : {}),
+    });
+    const gitHooksOut = gitHooks.ok ? gitHooks.stdout.trim() : '';
+    if (!gitHooksOut) {
+      return protectFailure(
+        'EGITCONFIG',
+        `git could not report the hooks directory of ${absSource}; no hook was written.`,
+        absSource,
+        dryRun
+      );
+    }
+    const resolvedHooks = path.resolve(absSource, gitHooksOut);
+    const physicalKey = (p) => {
+      const key = exactPathKey(resolvePhysicalPath(p, env.fsOps) || path.resolve(p), env);
+      return env.platform === 'win32' || env.platform === 'darwin' ? key.toLowerCase() : key;
+    };
+    if (physicalKey(resolvedHooks) !== physicalKey(hooksDir)) {
+      return protectFailure(
+        'EHOOKSPATH',
+        `Git runs hooks from ${resolvedHooks} (core.hooksPath), so a hook in ${hooksDir} would never run. ` +
+          'Add `hm dotfiles status --source <dir> --fail-on-secrets` to the pre-commit hook there yourself.',
+        absSource,
+        dryRun
+      );
+    }
+    const hookPath = path.join(hooksDir, 'pre-commit');
+    let hookAction = 'create';
+    if (lstatSafe(hookPath, env.fsOps)) {
+      const read = readSafeTextFile(hookPath, { fsOps: env.fsOps, allowSymlink: false });
+      if (read.ok === false || !read.text.includes(PROTECT_HOOK_MARKER)) {
+        return protectFailure(
+          'EEXIST',
+          `A pre-commit hook that hm did not write already exists: ${hookPath}. Add \`hm dotfiles status --source <dir> --fail-on-secrets\` to it yourself.`,
+          absSource,
+          dryRun
+        );
+      }
+      hookAction = read.text === PROTECT_HOOK_SCRIPT ? 'unchanged' : 'update';
+    }
+    plan.push({
+      kind: 'pre-commit-hook',
+      path: hookPath,
+      content: PROTECT_HOOK_SCRIPT,
+      mode: 0o700,
+      action: hookAction,
+      ...(hooksLst ? {} : { mkdir: hooksDir }),
+    });
+  }
+
+  if (!dryRun) {
+    for (const item of plan) {
+      if (item.action === 'unchanged') continue;
+      if (item.mkdir) env.fsOps.mkdirSync(item.mkdir, { recursive: false, mode: 0o700 });
+      writeFileAtomic(item.path, item.content, {
+        mode: item.mode,
+        tmpPrefix: '.dotfiles-protect',
+        fsOps: env.fsOps,
+        platform: env.platform,
+      });
+    }
+  }
+  return {
+    ok: true,
+    dryRun,
+    sourceDir: absSource,
+    actions: plan.map(({ kind, path: p, action }) => ({ kind, path: p, action })),
   };
 }

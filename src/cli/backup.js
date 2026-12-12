@@ -10,6 +10,7 @@ import {
   deleteBackupSnapshot,
   pruneBackupStore,
   exportBackupSnapshot,
+  importBackupSnapshot,
 } from '../backup.js';
 import {
   canPromptInteractively,
@@ -56,7 +57,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export|import> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -110,14 +111,18 @@ function formatTriggerBadge(trigger) {
 
 /**
  * @feature backup-store
- * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, and export operations with confirmation and dry-run guards.
+ * @boundary Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards.
  */
 export async function cmdBackup(ctx) {
   const sub = ctx.positional[0]?.toLowerCase() || '';
   const action =
-    sub === 'restore' ? 'restore' : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' ? 'backup' : null;
+    sub === 'restore'
+      ? 'restore'
+      : sub === 'create' || sub === 'delete' || sub === 'rm' || sub === 'prune' || sub === 'import'
+        ? 'backup'
+        : null;
   if (!action) return runBackupCommand(ctx);
-  const snapshotId = sub === 'create' || sub === 'prune' ? null : ctx.positional[1];
+  const snapshotId = sub === 'create' || sub === 'prune' || sub === 'import' ? null : ctx.positional[1];
   return withCliActivity(
     ctx,
     { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
@@ -153,6 +158,10 @@ async function runBackupCommand(ctx) {
   }
   if (flags.has('--cwd') && sub !== 'diff' && sub !== 'restore') {
     failUsage(ctx, `Option \`--cwd\` is only supported for \`hm backup diff\` and \`hm backup restore\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+    return;
+  }
+  if (flags.has('--redact') && sub !== 'export') {
+    failUsage(ctx, `Option \`--redact\` is only supported for \`hm backup export\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
     return;
   }
   if (autoYes && sub !== 'restore' && sub !== 'delete' && sub !== 'rm') {
@@ -574,7 +583,45 @@ async function runBackupCommand(ctx) {
           : 'Missing required destination <dir> for `hm backup export <id> <dir>`.'
       );
     }
-    const res = exportBackupSnapshot(id, destDir);
+    const res = exportBackupSnapshot(id, destDir, { redact: flags.has('--redact') });
+    if (!res.ok) {
+      reportError(ctx, res, 1);
+      return;
+    }
+    // The plaintext warning goes to stderr in every mode, so `--json` and `--quiet` runs still see it.
+    if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
+    if (jsonMode) {
+      console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
+      return;
+    }
+    if (!quiet) {
+      const kind = res.redacted ? 'redacted' : 'unredacted';
+      console.log(
+        c.green(
+          `Exported ${res.exported.length} ${kind} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(res.destDir))}.`
+        )
+      );
+      if (res.skipped.length > 0) {
+        console.log(c.gray(`  Skipped ${res.skipped.length} item(s) (symlinks, or files that cannot be redacted safely).`));
+      }
+    }
+    return;
+  }
+
+  if (sub === 'import') {
+    if (positional.length > 2) {
+      failUsage(ctx, 'Too many arguments for `hm backup import <dir>`. Quote paths containing spaces.');
+      return;
+    }
+    const srcDir = positional[1];
+    if (!srcDir) {
+      throwMissingBackupArg(
+        'hm backup import <dir> [--json]',
+        ['hm backup import ./backup-export', 'hm backup list'],
+        'Missing required export directory <dir> for `hm backup import <dir>`.'
+      );
+    }
+    const res = importBackupSnapshot(srcDir);
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;
@@ -584,9 +631,12 @@ async function runBackupCommand(ctx) {
       return;
     }
     if (!quiet) {
-      console.log(
-        c.green(`Exported ${res.exported.length} file(s) from snapshot ${res.snapshotId} to ${asciiVerbatim(cleanSingleLine(res.destDir))}.`)
-      );
+      console.log(c.green(`Imported ${res.imported.length} file(s) as snapshot ${res.snapshotId}. No live file was changed.`));
+      if (res.skipped.length > 0) {
+        console.log(c.gray(`  Skipped ${res.skipped.length} item(s) (symlinks or protected auth files).`));
+      }
+      console.log(`  Preview: hm backup diff ${res.snapshotId}`);
+      console.log(`  Restore: hm backup restore ${res.snapshotId} --dry-run`);
     }
     return;
   }

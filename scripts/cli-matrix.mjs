@@ -2928,7 +2928,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     jsonCases.push(
       { command: 'backup', option: 'show --json', args: ['backup', 'show', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
       { command: 'backup', option: 'diff --json', args: ['backup', 'diff', seedBackupId, '--json'], expectExit: [0], needsSeedBackup: true },
-      { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true }
+      { command: 'backup', option: 'restore --dry-run --json', args: ['backup', 'restore', seedBackupId, '--dry-run', '--json'], expectExit: [0], needsSeedBackup: true },
+      // #643: a redacted export writes only inside the sandbox work directory.
+      { command: 'backup', option: 'export --redact --json', args: ['backup', 'export', seedBackupId, path.join(sandbox.work, 'hm-export-redacted'), '--redact', '--json'], expectExit: [0], needsSeedBackup: true }
     );
   }
   for (const jc of jsonCases) {
@@ -3139,6 +3141,10 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     // #290: `hm dotfiles status` is read-only. The `--wsl` row is skipped on Windows unless real WSL is allowed.
     { command: 'dotfiles', option: 'status --repo --json', args: ['dotfiles', 'status', '--repo', sandbox.work, '--json'], expectExit: [0, 1] },
     { command: 'dotfiles', option: 'status --source --wsl --json', args: ['dotfiles', 'status', '--source', sandbox.work, '--wsl', '--json'], expectExit: [0, 1] },
+    // #643: `--fail-on-secrets` exits 1 only when the source holds secrets; `protect --dry-run` writes nothing
+    // (`--hook` exits 1 when the sandbox work directory is not a git repository).
+    { command: 'dotfiles', option: 'status --source --fail-on-secrets --json', args: ['dotfiles', 'status', '--source', sandbox.work, '--fail-on-secrets', '--json'], expectExit: [0, 1] },
+    { command: 'dotfiles', option: 'protect --source --hook --dry-run --json', args: ['dotfiles', 'protect', '--source', sandbox.work, '--hook', '--dry-run', '--json'], expectExit: [0, 1] },
     // The sandbox installs no harness, so `hm launch` parses its mode flags and then stops at the
     // missing-binary check (exit 1) before it plans any multiplexer command.
     { command: 'launch', option: '--dry-run --split', args: ['launch', 'claude', '--dry-run', '--split', '--cwd', sandbox.work], expectExit: [1], expectStderrContains: 'is not installed' },

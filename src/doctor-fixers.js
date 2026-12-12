@@ -11,7 +11,7 @@ import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir, isPidAlive }
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
 import { asciiVerbatim, stripAnsi } from './text.js';
-import { redactSecretsText } from './redaction.js';
+import { redactStructuredConfigText } from './structured-redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { jsoncAstToPlain, parseJsoncWithSpans } from './jsonc.js';
 import { advanceTomlMultilineState } from './toml-scan.js';
@@ -136,8 +136,6 @@ const SAFE_CODEX_TURN_DIFF_REF_RE = /^refs\/codex\/turn-diffs\/[A-Za-z0-9._/-]+$
 const DIRECT_GIT_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 const WIN_CMD_META_RE = /[&|<>^%!\r\n"]/;
 const POSIX_SHARED_TMP_ROOT_RE = /^\/(?:private\/)?(?:tmp|var\/tmp|dev\/shm)(?:\/|$)/;
-const SECRET_FIELD_KEY_RE =
-  /(?:api[_-]?key|app[_-]?key|token|secret|password|passwd|credential|authorization|cookie|bearer|private[_-]?key)/i;
 const PRUNABLE_STATE_BLOAT_IDS = new Set(['file-history', 'debug', 'tmp', 'turn-diffs']);
 const BUILTIN_HARNESS_IDS = new Set(HARNESS_CATALOG.map((h) => h.id));
 
@@ -153,7 +151,6 @@ const GIT_ENV_OVERRIDES_UPPER = new Set([
   'GIT_PREFIX',
 ]);
 
-const SENSITIVE_CONTAINER_KEYS_RE = /^(?:env|environment|headers|httpHeaders|http_headers|secrets)$/i;
 const BENIGN_MANIFEST_ONLY_REASONS = new Set(['binary', 'exceeds-size-cap', 'ephemeral-cache', 'excluded-dir', 'store-cap']);
 const RETENTION_MANAGED_SEGMENT_PAIRS = Object.freeze([
   ['.claude', 'debug'],
@@ -590,131 +587,6 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
 }
 
 /**
- * Structurally mask `env`, `headers`, and secret-like key values inside JSON/JSONC or TOML text
- * BEFORE computing unified diffs so unknown secret keys (e.g. `env.DD_APP_KEY`) never leak into previews.
- *
- * @param {string} rawText
- * @param {{ isToml?: boolean }} [opts]
- * @returns {string}
- * @feature secret-redaction
- * @boundary Structurally masks env, headers, and secret-like keys in JSON/JSONC/TOML configs before rendering unified diff previews.
- */
-function redactStructuredConfigForDiff(rawText, opts = {}) {
-  const src = String(rawText ?? '');
-  if (!src) return '';
-
-  if (opts.isToml) {
-    const lines = src.split(/\r?\n/);
-    let inSensitiveSection = false;
-    let inSensitiveInlineTable = false;
-    let inlineBraceDepth = 0;
-    const out = lines.map((line) => {
-      const trimmed = line.trim();
-      if (inSensitiveInlineTable) {
-        for (const ch of line) {
-          if (ch === '{') inlineBraceDepth++;
-          else if (ch === '}') inlineBraceDepth--;
-        }
-        if (inlineBraceDepth <= 0) {
-          inSensitiveInlineTable = false;
-          inlineBraceDepth = 0;
-          return '  # [REDACTED] }';
-        }
-        return '  # [REDACTED]';
-      }
-      const secMatch = trimmed.match(/^\[([^\]]+)\]/);
-      if (secMatch) {
-        const sec = secMatch[1].toLowerCase();
-        inSensitiveSection = /(?:^|\.)(?:env|environment|headers|http_headers|httpheaders|auth|secrets?)(?:\.|$)/.test(sec);
-        return line;
-      }
-      if (!trimmed || trimmed.startsWith('#')) return line;
-      const kvMatch = line.match(
-        /^(\s*((?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)\s*=\s*)(.+)$/
-      );
-      if (!kvMatch) return line;
-      const [, prefix, rawKeyPath, rhs] = kvMatch;
-      const keySegments = (rawKeyPath.match(/"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+/g) || []).map((seg) => {
-        if ((seg.startsWith('"') && seg.endsWith('"')) || (seg.startsWith("'") && seg.endsWith("'"))) {
-          return seg.slice(1, -1);
-        }
-        return seg;
-      });
-      const isSensitiveKey =
-        inSensitiveSection ||
-        keySegments.some((seg) => SENSITIVE_CONTAINER_KEYS_RE.test(seg) || SECRET_FIELD_KEY_RE.test(seg));
-      if (isSensitiveKey) {
-        const trimmedRhs = rhs.trim();
-        if (trimmedRhs.startsWith('{')) {
-          let depth = 0;
-          for (const ch of trimmedRhs) {
-            if (ch === '{') depth++;
-            else if (ch === '}') depth--;
-          }
-          if (depth > 0) {
-            inSensitiveInlineTable = true;
-            inlineBraceDepth = depth;
-            return `${prefix}{ # [REDACTED]`;
-          }
-          return `${prefix}{ "[REDACTED]" = "[REDACTED]" }`;
-        }
-        return `${prefix}"[REDACTED]"`;
-      }
-      return line;
-    });
-    return redactSecretsText(out.join('\n'));
-  }
-
-  // Primary JSON/JSONC structural redaction using parsed AST spans (handles comments between key & colon, e.g. "env" /* note */ : { ... }, and `environment` alias!)
-  try {
-    const ast = parseJsoncWithSpans(src);
-    /** @type {Array<{ start: number, end: number, text: string }>} */
-    const maskEdits = [];
-    const walk = (node, maskAll) => {
-      if (!node) return;
-      if (node.type === 'object') {
-        for (const p of node.props) {
-          const isSensContainer = SENSITIVE_CONTAINER_KEYS_RE.test(p.key);
-          const isSensKey = SECRET_FIELD_KEY_RE.test(p.key);
-          if (maskAll || isSensContainer || isSensKey) {
-            if (p.valNode.type === 'object') {
-              walk(p.valNode, true);
-            } else if (p.valNode.type === 'array') {
-              walk(p.valNode, true);
-            } else if (p.valNode.type === 'string') {
-              maskEdits.push({ start: p.valNode.start, end: p.valNode.end, text: '"[REDACTED]"' });
-            }
-          } else {
-            walk(p.valNode, false);
-          }
-        }
-      } else if (node.type === 'array') {
-        for (const item of node.items) {
-          if (maskAll && item.type === 'string') {
-            maskEdits.push({ start: item.start, end: item.end, text: '"[REDACTED]"' });
-          } else {
-            walk(item, maskAll);
-          }
-        }
-      }
-    };
-    walk(ast, false);
-    if (maskEdits.length > 0) {
-      maskEdits.sort((a, b) => b.start - a.start);
-      let masked = src;
-      for (const ed of maskEdits) {
-        masked = masked.slice(0, ed.start) + ed.text + masked.slice(ed.end);
-      }
-      return redactSecretsText(masked);
-    }
-    return redactSecretsText(src);
-  } catch {
-    // Fallback to secret text redaction if JSONC cannot be parsed
-    return redactSecretsText(src);
-  }
-}
-
-/**
  * Build a redacted unified diff preview between `beforeText` and `afterText`.
  * Structurally masks sensitive config values AND redacts secrets BEFORE computing line diffs.
  *
@@ -724,8 +596,9 @@ function redactStructuredConfigForDiff(rawText, opts = {}) {
  */
 export function buildRedactedUnifiedDiff(beforeText, afterText, opts = {}) {
   const isToml = Boolean(opts.isToml || (opts.filePath && /\.toml$/i.test(opts.filePath)));
-  const safeBefore = redactStructuredConfigForDiff(String(beforeText ?? ''), { isToml });
-  const safeAfter = redactStructuredConfigForDiff(String(afterText ?? ''), { isToml });
+  const format = isToml ? 'toml' : 'json';
+  const safeBefore = redactStructuredConfigText(String(beforeText ?? ''), { format });
+  const safeAfter = redactStructuredConfigText(String(afterText ?? ''), { format });
   const diff = computeLineDiff(safeBefore, safeAfter);
   const maxLines = Number.isFinite(opts.maxLines) && opts.maxLines > 0 ? opts.maxLines : 80;
   const rendered = renderUnifiedDiff(diff, {
