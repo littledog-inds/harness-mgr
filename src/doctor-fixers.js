@@ -7,6 +7,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
+import { acquireWriterLock } from './file-lock.js';
 import { writeFileAtomic, lstatSafe, realpathSafe, isPathInsideDir, isPidAlive } from './fs-safe.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { computeLineDiff, renderUnifiedDiff } from './diff.js';
@@ -7142,9 +7143,13 @@ async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
     return refuse(`could not create the cleanup lock directory (${path.dirname(lockPath)}): ${err?.message || err}`);
   }
   let holder = 'unknown';
+  let reclaimed = false;
   for (let attempt = 0; ; attempt++) {
-    // The deadline and the delay apply to every retry, whatever its reason
-    if (attempt > 0) {
+    // The deadline and the delay apply to every retry except the one right after a reclaim: a slow
+    // host must not turn a dead owner's reclaimed lock into a refusal
+    const afterReclaim = reclaimed;
+    reclaimed = false;
+    if (attempt > 0 && !afterReclaim) {
       if (Date.now() >= deadline) {
         return refuse(
           `another hm cleanup is in progress (pid ${holder}, lock ${lockPath}). Wait for it to finish, then re-run \`hm doctor --fix\` for a fresh preview.`
@@ -7191,24 +7196,19 @@ async function acquireHmCleanupLock(lockPathOpt, waitMsOpt) {
     }
     // A lock is reclaimed only after its owner exited, never by age: a paused owner keeps its lock
     if (!ownerExited) continue;
-    // The rename is atomic, so one reclaimer wins. If the file taken is a replacement lock (not the
-    // stale one that was read), it is put back.
-    const taken = `${lockPath}.reclaim-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    // Only a reclaimer can remove a dead owner's lock. Serialize reclaimers and check the token
+    // again under the guard: another reclaimer may already have admitted a new live owner.
+    let releaseGuard;
     try {
-      fs.renameSync(lockPath, taken);
-    } catch {
-      continue;
+      releaseGuard = acquireWriterLock(`${lockPath}.reclaim`, { waitMs: 0, requireDeadOwner: true });
+      if (!releaseGuard || fs.readFileSync(lockPath, 'utf8') !== raw) continue;
+      fs.unlinkSync(lockPath);
+      reclaimed = !afterReclaim;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return refuse(`could not reclaim the cleanup lock (${lockPath}): ${err?.message || err}`);
+    } finally {
+      releaseGuard?.();
     }
-    try {
-      if (fs.readFileSync(taken, 'utf8') !== raw) {
-        try {
-          fs.linkSync(taken, lockPath);
-        } catch {}
-      }
-    } catch {}
-    try {
-      fs.unlinkSync(taken);
-    } catch {}
   }
 }
 

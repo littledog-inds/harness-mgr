@@ -2191,10 +2191,20 @@ test('#362 pre-commit HIGH: cleanup holds a shared lock; a second session is ref
   assert.equal(unreadable.ok, false);
   assert.match(unreadable.error || '', /cannot be read/);
 
-  // A lock whose owner exited is reclaimed: cleanup proceeds and releases its own lock afterwards
+  // A second reclaimer must leave the dead owner's lock in place while the first holds the guard.
   fs.writeFileSync(lockPath, '2147483646:0:dead');
-  const res = await executeHmShadowedFix(plan, { platform: 'linux', lockPath });
+  const guardPath = `${lockPath}.reclaim`;
+  fs.writeFileSync(guardPath, `${process.pid}.guard`);
+  const guarded = await executeHmShadowedFix(plan, { platform: 'linux', lockPath, lockWaitMs: 0 });
+  assert.equal(guarded.ok, false);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), '2147483646:0:dead');
+  assert.equal(fs.existsSync(wrapperPath), true);
+  fs.unlinkSync(guardPath);
+
+  // Reclaim needs no waiting budget once the guard is free, even on a slow CI runner.
+  const res = await executeHmShadowedFix(plan, { platform: 'linux', lockPath, lockWaitMs: 0 });
   assert.equal(res.ok, true, res.error);
+  assert.equal(fs.existsSync(guardPath), false);
   assert.equal(fs.existsSync(wrapperPath), false);
   assert.equal(fs.existsSync(lockPath), false, 'the lock is released when cleanup ends');
 });

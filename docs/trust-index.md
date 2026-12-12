@@ -80,11 +80,11 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `parseInfoPlist` | [src/desktop.js#L2147](../src/desktop.js#L2147) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
 | `launchDesktopApp` | [src/desktop.js#L3034](../src/desktop.js#L3034) | Spawns a detected desktop app detached from the terminal with shell: false. |
 | `readWindowsRegistryPathDirs` | [src/discover.js#L719](../src/discover.js#L719) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
-| `readWindowsUserPath` | [src/doctor-fixers.js#L1341](../src/doctor-fixers.js#L1341) | Runs PowerShell with shell: false to read the Windows user PATH. |
-| `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1363](../src/doctor-fixers.js#L1363) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
-| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4283](../src/doctor-fixers.js#L4283) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
-| `applyInstallFix` | [src/doctor-fixers.js#L4890](../src/doctor-fixers.js#L4890) | Runs the planned install or repair commands through the injected command runner. |
-| `applyLspBrokenFix` | [src/doctor-fixers.js#L5199](../src/doctor-fixers.js#L5199) | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
+| `readWindowsUserPath` | [src/doctor-fixers.js#L1342](../src/doctor-fixers.js#L1342) | Runs PowerShell with shell: false to read the Windows user PATH. |
+| `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1364](../src/doctor-fixers.js#L1364) | Runs PowerShell with shell: false to read or write the Windows user PATH. |
+| `runGitUpdateRefBatchDelete` | [src/doctor-fixers.js#L4284](../src/doctor-fixers.js#L4284) | Runs git update-ref --stdin with shell: false and hooks disabled to delete refs in a batch. |
+| `applyInstallFix` | [src/doctor-fixers.js#L4891](../src/doctor-fixers.js#L4891) | Runs the planned install or repair commands through the injected command runner. |
+| `applyLspBrokenFix` | [src/doctor-fixers.js#L5200](../src/doctor-fixers.js#L5200) | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
 | `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7221](../src/doctor-fixers.js#L7221) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
 | `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7695](../src/doctor-fixers.js#L7695) | Runs the planned npm configuration command to allow install scripts. |
 | `execWithStdin` | [src/dotfiles.js#L5168](../src/dotfiles.js#L5168) | Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits. |
@@ -196,16 +196,16 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `saveConfigSafe` | [src/config.js#L1362](../src/config.js#L1362) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1376](../src/config.js#L1376) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
 | `applyDuplicateParagraphFix` | [src/doctor-fix-dup-paragraph.js#L453](../src/doctor-fix-dup-paragraph.js#L453) | Backs up, re-checks hashes, then atomically rewrites, deletes, or symlinks the planned instruction files. |
-| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L559](../src/doctor-fixers.js#L559) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
-| `applyHookCrlfFix` | [src/doctor-fixers.js#L1012](../src/doctor-fixers.js#L1012) | Atomically rewrites a hook script with LF line endings. |
-| `applyPathHygieneFix` | [src/doctor-fixers.js#L1499](../src/doctor-fixers.js#L1499) | Writes a 0600 backup of the user PATH before replacing it. |
-| `applyStaleLockFix` | [src/doctor-fixers.js#L1689](../src/doctor-fixers.js#L1689) | Deletes a lockfile after re-checking that it is stale. |
-| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3319](../src/doctor-fixers.js#L3319) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
-| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3697](../src/doctor-fixers.js#L3697) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
-| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4247](../src/doctor-fixers.js#L4247) | Removes only parent directories that a prune left empty. |
-| `applyStateBloatFix` | [src/doctor-fixers.js#L4363](../src/doctor-fixers.js#L4363) | Deletes planned stale state files and atomically writes the related records. |
-| `applyLspUnwiredFix` | [src/doctor-fixers.js#L4991](../src/doctor-fixers.js#L4991) | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
-| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7133](../src/doctor-fixers.js#L7133) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
+| `verifyNoSymlinkedAncestors` | [src/doctor-fixers.js#L560](../src/doctor-fixers.js#L560) | Verifies that a mutation target and all ancestors inside a trusted root contain no symlinks or junctions and stay within the root realpath. |
+| `applyHookCrlfFix` | [src/doctor-fixers.js#L1013](../src/doctor-fixers.js#L1013) | Atomically rewrites a hook script with LF line endings. |
+| `applyPathHygieneFix` | [src/doctor-fixers.js#L1500](../src/doctor-fixers.js#L1500) | Writes a 0600 backup of the user PATH before replacing it. |
+| `applyStaleLockFix` | [src/doctor-fixers.js#L1690](../src/doctor-fixers.js#L1690) | Deletes a lockfile after re-checking that it is stale. |
+| `applyMcpWindowsFix` | [src/doctor-fixers.js#L3320](../src/doctor-fixers.js#L3320) | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
+| `applySkillDuplicateFix` | [src/doctor-fixers.js#L3698](../src/doctor-fixers.js#L3698) | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
+| `removeEmptiedParentDirs` | [src/doctor-fixers.js#L4248](../src/doctor-fixers.js#L4248) | Removes only parent directories that a prune left empty. |
+| `applyStateBloatFix` | [src/doctor-fixers.js#L4364](../src/doctor-fixers.js#L4364) | Deletes planned stale state files and atomically writes the related records. |
+| `applyLspUnwiredFix` | [src/doctor-fixers.js#L4992](../src/doctor-fixers.js#L4992) | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
+| `acquireHmCleanupLock` | [src/doctor-fixers.js#L7134](../src/doctor-fixers.js#L7134) | Creates, reclaims, and removes the exclusive lockfile for shadowed hm install cleanup. |
 | `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7221](../src/doctor-fixers.js#L7221) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
 | `applySkillDriftResolutions` | [src/doctor-fixers.js#L7784](../src/doctor-fixers.js#L7784) | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
 | `createSkillHarnessLink` | [src/doctor-fixers.js#L7797](../src/doctor-fixers.js#L7797) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
