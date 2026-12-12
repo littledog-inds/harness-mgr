@@ -30,7 +30,7 @@ const SCOPE_LABEL_IDS = Object.freeze({
   'opencode (~/.config/opencode)': 'opencode',
   'opencode (~/.config/opencode/skill)': 'opencode',
   'gemini (~/.gemini)': 'gemini',
-  'claude (plugin)': 'claude',
+  'claude (plugin)': 'claude-plugin',
   'workspace (.agents)': 'workspace-agents',
   'workspace (.claude)': 'workspace-claude',
 });
