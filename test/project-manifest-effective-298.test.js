@@ -728,7 +728,7 @@ function evalWithMcps(repoDir, cwd, ecosystemMcpServers, extra = {}) {
 }
 
 test('#298 review: project-scoped MCP matching never touches remote/UNC/WSL paths and never accepts sibling packages', (t) => {
-  const sb = makeSandbox('hm-298-rev-mcp-');
+  const sb = makeSandbox('hm-298-rev-mcp-WSl-fileserver-');
   t.after(() => rmTemp(sb.root));
   makeFakeGitRoot(sb.repoDir);
   const pkgA = path.join(sb.repoDir, 'packages', 'a');
@@ -744,18 +744,19 @@ test('#298 review: project-scoped MCP matching never touches remote/UNC/WSL path
 
   // P1 #1: remote / UNC / WSL project paths are rejected before any filesystem call
   const touched = [];
-  const record = (p) => {
-    if (typeof p === 'string' && /fileserver|wsl/i.test(p)) touched.push(p);
+  const guard = (method) => (p, ...args) => {
+    // Also catch UNC paths after POSIX normalization or Windows namespacing.
+    const slashPath = typeof p === 'string' ? p.replaceAll('\\', '/') : '';
+    if (/(?:^\/|\/\/|\/\/\?\/UNC\/)(?:fileserver|wsl\$|wsl\.localhost)(?:\/|$)/i.test(slashPath)) {
+      touched.push(p);
+      throw new Error('Unexpected filesystem call for remote MCP fixture');
+    }
+    return method.call(fs, p, ...args);
   };
-  const origLstat = fs.lstatSync;
-  const origRealpath = fs.realpathSync;
-  const origStat = fs.statSync;
-  t.mock.method(fs, 'lstatSync', (p, ...rest) => (record(p), origLstat.call(fs, p, ...rest)));
-  t.mock.method(fs, 'statSync', (p, ...rest) => (record(p), origStat.call(fs, p, ...rest)));
-  const realpathSpy = Object.assign((p, ...rest) => (record(p), origRealpath.call(fs, p, ...rest)), {
-    native: (p, ...rest) => (record(p), origRealpath.native.call(fs, p, ...rest)),
-  });
-  t.mock.method(fs, 'realpathSync', realpathSpy);
+  t.mock.method(fs, 'lstatSync', guard(fs.lstatSync));
+  t.mock.method(fs, 'statSync', guard(fs.statSync));
+  t.mock.method(fs.realpathSync, 'native', guard(fs.realpathSync.native));
+  t.mock.method(fs, 'realpathSync', guard(fs.realpathSync));
   for (const remote of [
     '\\\\fileserver\\share\\repo',
     '//fileserver/share/repo',
