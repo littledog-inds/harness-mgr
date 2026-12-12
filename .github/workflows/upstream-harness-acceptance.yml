@@ -1,0 +1,79 @@
+name: Upstream harness acceptance
+
+# Installs the real claude, codex, gemini, and opencode CLIs into a throwaway sandbox HOME, lets hm
+# write their MCP configs (hm doctor --fix, hm install, hm mcp sync), then runs each harness's own
+# non-interactive MCP list command. The job fails when a harness rejects a config hm wrote, drops a
+# server, or loses a field (#650). Every list command works without a login, so no secrets are used.
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  pull_request:
+    paths:
+      - 'src/sync/**'
+      - 'src/mcp-install.js'
+      - 'src/doctor-fixers.js'
+      - 'src/doctor/toml.js'
+      - 'src/mcp-catalog-config.js'
+      - 'scripts/upstream-harness-acceptance.mjs'
+      - 'scripts/lib/upstream-acceptance-core.mjs'
+      - 'scripts/lib/lifecycle-fixtures.mjs'
+      - 'scripts/e2e-lifecycle-smoke.mjs'
+      - '.github/workflows/upstream-harness-acceptance.yml'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Optional comma-separated subset of harnesses (claude,codex,gemini,opencode)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  acceptance:
+    name: ${{ matrix.os }} / Node 26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Run upstream harness acceptance
+        shell: bash
+        env:
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          args=(--install --root "${RUNNER_TEMP}" --report "${RUNNER_TEMP}/upstream-acceptance.json" --summary "${GITHUB_STEP_SUMMARY}")
+          if [ -n "${INPUT_ONLY:-}" ]; then
+            args+=("--only=${INPUT_ONLY}")
+          fi
+          node ./scripts/upstream-harness-acceptance.mjs "${args[@]}"
+
+      - name: Upload acceptance report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-acceptance-${{ matrix.os }}
+          path: ${{ runner.temp }}/upstream-acceptance.json
+          if-no-files-found: ignore
+          retention-days: 14
