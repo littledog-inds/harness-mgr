@@ -1676,7 +1676,7 @@ export async function cmdDoctor(rawCtx) {
   });
   logEnvRow('Toolchains:', [`${readyTools}/${toolchains.length} ready`, ...toolBadges], '  ');
 
-  // Strictly boolean auth presence (NEVER print auth values!)
+  // Print presence only. Never print credential values.
   const auth = diagnostics.authPresence || { envVars: [], harnesses: [] };
   const envAuthPills = (auth.envVars || []).map((ev) => {
     const safeVar = cleanSingleLine(ev.name);
@@ -1687,7 +1687,7 @@ export async function cmdDoctor(rawCtx) {
     const harnessAuthPills = auth.harnesses.map((ah) => {
       const safeH = cleanSingleLine(ah.id || ah.name);
       if (ah.status === 'present' || ah.present) return c.green(`${safeH}:present`);
-      if (ah.status === 'n/a') return c.gray(`${safeH}:n/a`);
+      if (ah.status === 'n/a' || ah.status === 'unknown') return c.gray(`${safeH}:${ah.status}`);
       return c.yellow(`${safeH}:missing`);
     });
     logEnvRow('Harness auth:', harnessAuthPills, '  ');
