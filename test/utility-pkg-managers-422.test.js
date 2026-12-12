@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { resolveWindowsNpmNodeShim } from '../src/updater.js';
+import { rmTemp } from './helpers/rm-temp.js';
 import { fileURLToPath } from 'node:url';
 import {
   OS_MANAGED_UTILITY_SOURCES,
@@ -529,4 +532,81 @@ test('#422 a timed-out probe stops querying that path, is not cached, and the sc
   assert.equal(slow.resolver.resolve('/usr/bin/b').manager, 'apt');
   assert.equal(slow.resolver.resolve('/usr/bin/c').manager, 'system', 'budget spent: no more spawns');
   assert.equal(slow.calls.length, 2);
+});
+
+test('#756 Windows custom prefix owns only shims for the expected npm package', (t) => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-prefix-')));
+  t.after(() => rmTemp(root));
+  const prefix = path.join(root, 'custom-prefix');
+  const pkg = '@scope/tool';
+  const tool = path.join(prefix, 'node_modules', pkg, 'tool.js');
+  fs.mkdirSync(path.dirname(tool), { recursive: true });
+  fs.writeFileSync(tool, '');
+  const shim = path.join(prefix, 'tool.CMD');
+  fs.writeFileSync(shim, 'node "%~dp0\\node_modules\\@scope\\tool\\tool.js" %*\r\n');
+  const classify = (file, env, npmPkg = pkg, platform = 'win32') =>
+    classifyUtilitySource(file, path.dirname(file), true, null, { env, platform, npmPkg });
+
+  // On POSIX map a simulated drive to the real fixtures for the prefix identity check.
+  const onDrive = (dir) => process.platform === 'win32' ? dir : 'Z:' + dir;
+  if (process.platform !== 'win32') {
+    const stat = fs.statSync;
+    t.mock.method(fs, 'statSync', (file, ...args) => stat(typeof file === 'string' && file.startsWith('Z:/') ? file.slice(2) : file, ...args));
+  }
+  const manifest = path.join(path.dirname(tool), 'package.json');
+  const setBin = (bin) => fs.writeFileSync(manifest, JSON.stringify({ name: pkg, bin }));
+  assert.equal(classify(shim, { npm_config_prefix: onDrive(prefix) }), 'PATH', 'missing manifest');
+  setBin({ tool: 'tool.js' });
+  for (const key of ['npm_config_prefix', 'NPM_CONFIG_PREFIX', 'Npm_Config_Prefix']) {
+    assert.equal(classify(shim, { [key]: onDrive(prefix) + '/' }), 'npm', key);
+  }
+  const env = { npm_config_prefix: onDrive(prefix) };
+  assert.equal(classify(shim, {}), 'PATH');
+  fs.mkdirSync(prefix + '-other');
+  assert.equal(classify(shim, { npm_config_prefix: onDrive(prefix + '-other') }), 'PATH');
+  assert.equal(classify(shim, env, '@scope/other'), 'PATH');
+  for (const platform of ['darwin', 'linux']) {
+    assert.equal(classify(shim, env, pkg, platform), 'PATH', platform);
+  }
+  const nested = path.join(prefix, 'bin', 'tool.cmd');
+  fs.mkdirSync(path.dirname(nested));
+  fs.writeFileSync(nested, 'node "%~dp0\\..\\node_modules\\@scope\\tool\\tool.js" %*\r\n');
+  assert.equal(classify(nested, env), 'PATH');
+  const alias = path.join(root, 'prefix-link');
+  fs.symlinkSync(prefix, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(classify(shim, { npm_config_prefix: onDrive(alias) }), 'npm');
+  assert.equal(classify(shim, { npm_config_prefix: '\\tools' }), 'PATH');
+  setBin({ tool: 'other.js' });
+  assert.equal(classify(shim, env), 'PATH');
+  setBin('tool.js');
+  const otherCase = path.join(root, 'CUSTOM-PREFIX');
+  if (fs.existsSync(otherCase)) {
+    assert.equal(classify(shim, { npm_config_prefix: onDrive(otherCase) }), 'npm');
+  } else {
+    fs.mkdirSync(otherCase);
+    assert.equal(classify(shim, { npm_config_prefix: onDrive(otherCase) }), 'PATH');
+  }
+  fs.writeFileSync(path.join(path.dirname(tool), 'lang-server'), '');
+  fs.writeFileSync(shim, 'node "%~dp0\\node_modules\\@scope\\tool\\lang-server" %*\r\n');
+  setBin('lang-server');
+  assert.equal(classify(shim, env), 'npm');
+  assert.equal(resolveWindowsNpmNodeShim(shim), null, 'execution still requires a JavaScript extension');
+  const rel = '\\node_modules\\@scope\\tool\\lang-server';
+  const classic = (fallback) => [
+    '@IF EXIST "%~dp0\\node.exe" (', `"%~dp0\\node.exe" "%~dp0${rel}" %*`, ') ELSE (',
+    `node "%~dp0${fallback}" %*`, ')',
+  ].join('\r\n');
+  fs.writeFileSync(shim, classic(rel));
+  assert.equal(classify(shim, env), 'npm');
+  fs.writeFileSync(shim, classic(rel.toUpperCase()));
+  assert.equal(classify(shim, env), 'PATH');
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'other.js'), '');
+  fs.symlinkSync(outside, path.join(path.dirname(tool), 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  fs.writeFileSync(shim, 'node "%~dp0\\node_modules\\@scope\\tool\\linked\\other.js" %*\r\n');
+  setBin('linked/other.js');
+  assert.equal(classify(shim, env), 'PATH');
+  fs.writeFileSync(shim, '@echo hand-written wrapper\r\n');
+  assert.equal(classify(shim, env), 'PATH');
 });

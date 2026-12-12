@@ -347,6 +347,37 @@ test('hm uninstall --dry-run --json previews and writes nothing', async (t) => {
   assert.ok(!r.out.includes(home));
 });
 
+test('#756 hm uninstall finds the npm package for MCP and utility launchers in a custom prefix', (t) => {
+  const home = tmpHome(t);
+  const prefix = path.join(home, 'custom-prefix');
+  const binDir = IS_WIN ? prefix : path.join(prefix, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  for (const [id, cmd, pkg, key] of [
+    ['mcp-context7', 'context7-mcp', '@upstash/context7-mcp', 'NPM_CONFIG_PREFIX'],
+    ['util-ccusage', 'ccusage', 'ccusage', 'npm_config_prefix'],
+  ]) {
+    const modules = IS_WIN ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules');
+    const entry = path.join(modules, pkg, 'cli.js');
+    put(entry, '#!/usr/bin/env node\n');
+    put(path.join(modules, pkg, 'package.json'), JSON.stringify({ name: pkg, bin: { [cmd]: 'cli.js' } }));
+    if (IS_WIN) {
+      put(path.join(binDir, cmd + '.cmd'), `node "%~dp0\\${path.relative(prefix, entry)}" %*\r\n`);
+    } else {
+      fs.chmodSync(entry, 0o700);
+      fs.symlinkSync(entry, path.join(binDir, cmd));
+    }
+    const env = {
+      HOME: home, USERPROFILE: home, HM_CONFIG_DIR: path.join(home, 'hm-config'), HM_OFFLINE: '1',
+      PATH: binDir, PATHEXT: '.EXE;.CMD', [key]: prefix, ...(IS_WIN ? { SystemRoot: process.env.SystemRoot } : {}),
+    };
+    const result = spawnSync(process.execPath, [BIN, 'uninstall', id, '--dry-run', '--json'], { env, encoding: 'utf8', shell: false });
+    assert.equal(result.status, 0, result.stderr);
+    const plan = JSON.parse(result.stdout).package;
+    assert.equal(plan.source, 'npm');
+    assert.equal(plan.command, `npm uninstall -g ${pkg}`);
+  }
+});
+
 test('hm uninstall needs --yes without a terminal, and under --json or --no-input (exit 2)', async (t) => {
   const home = tmpHome(t);
   seedMcpHome(home);

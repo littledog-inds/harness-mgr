@@ -61,7 +61,7 @@ export function killProcessTree(child) {
   terminateChildProcess(child, { isWin: IS_WIN, graceMs: 1500 });
 }
 
-const SHIM_REL_SCRIPT_PATTERN = '([\\\\/]?[^"\\r\\n%<>|&^]+\\.(?:cjs|mjs|js))';
+const SHIM_REL_SCRIPT_PATTERN = '([\\\\/]?[^"\\r\\n%<>|&^]+)';
 // Standard modern npm/yarn/pnpm cmd-shim (complete file, no arbitrary env mutations or branching)
 const MODERN_CMD_SHIM_RE = new RegExp(
   '^' +
@@ -107,7 +107,7 @@ const DIRECT_NODE_SHIM_RE = new RegExp(
 );
 const CMD_BATCH_UNSAFE_CONTROL_RE = /[\0\r\n]/;
 
-function extractStandardNodeShimRelativeScript(content) {
+function extractStandardNodeShimRelativeScript(content, forOwnership) {
   if (typeof content !== 'string') return null;
   const lines = content
     .replace(/^\uFEFF/, '')
@@ -129,6 +129,7 @@ function extractStandardNodeShimRelativeScript(content) {
 
   const classicMatch = normalized.match(CLASSIC_CMD_SHIM_RE);
   if (classicMatch) {
+    if (forOwnership && classicMatch[1] !== classicMatch[2]) return null;
     if (classicMatch[1].toLowerCase() !== classicMatch[2].toLowerCase()) return null;
     return classicMatch[1];
   }
@@ -170,10 +171,15 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs, opts = {}) {
       content = fsOps.readFileSync(batchPath, 'utf8');
       if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 16384) return null;
     }
-    const rawRel = extractStandardNodeShimRelativeScript(content);
+    const forOwnership = opts?.forOwnership === true;
+    const rawRel = extractStandardNodeShimRelativeScript(content, forOwnership);
     if (!rawRel || rawRel.includes('\0') || /^[A-Za-z]:/.test(rawRel) || /^[\\/]{2}/.test(rawRel)) {
       return null;
     }
+    // Execution accepts only JavaScript filenames. Ownership inspection may also recognize
+    // a standard Node shim to an extensionless bin (e.g. vscode-json-language-server).
+    if (!/^.+\.(?:cjs|mjs|js)$/i.test(rawRel) &&
+        !(forOwnership && !path.win32.extname(rawRel))) return null;
     const pathMod = /^[A-Za-z]:[\\/]/.test(batchPath) || batchPath.includes('\\') ? path.win32 : path;
     const baseDir =
       typeof opts?.baseDir === 'string' && opts.baseDir.trim()
