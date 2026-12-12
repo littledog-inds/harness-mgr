@@ -269,6 +269,9 @@ test('async restore rejects an edit made while the replacement file is staged', 
   assert.deepEqual(fs.readdirSync(opts.homeDir), [path.basename(target)]);
   assert.equal(fs.readFileSync(target, 'utf8'), 'concurrent edit');
   const before = await diffBackupSnapshotAsync(result.preRestoreSnapshotId, target, opts);
+  assert.equal(before.ok, true, before.error);
+  assert.equal(before.files.length, 1);
+  assert.equal(before.files[0].status, 'modified');
   assert.deepEqual(before.files[0].diff.ops.map(({ type, text }) => [type, text]), [
     ['delete', 'before restore'],
     ['insert', 'concurrent edit'],
