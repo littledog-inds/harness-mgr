@@ -155,7 +155,9 @@ export function classifyNodeManager(execPath, opts = {}) {
   let real = null;
   try {
     real = typeof realpathFn === 'function' ? realpathFn(raw) : null;
-  } catch {}
+  } catch {
+    // Best-effort symlink resolution for runtime classification; fall back to raw execPath.
+  }
 
   const norm = (/** @type {string} */ p) => {
     let s = String(p).replace(/\\/g, '/');
