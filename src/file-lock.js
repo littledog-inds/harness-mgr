@@ -191,13 +191,13 @@ function recoverExclusively(lockPath) {
  * fail the command.
  *
  * @param {string} lockPath
- * @param {{ waitMs?: number, isWin?: boolean, requireDeadOwner?: boolean }} [opts] `requireDeadOwner`: never
+ * @param {{ waitMs?: number, isWin?: boolean, requireDeadOwner?: boolean, throwOnError?: boolean }} [opts] `requireDeadOwner`: never
  *   take over from a live process, however old its lock is
  * @returns {(() => void) | null}
  * @feature config-writes
  * @boundary Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT|O_EXCL, deleting only a lock it owns or has verified as abandoned.
  */
-export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN, requireDeadOwner = false } = {}) {
+export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN, requireDeadOwner = false, throwOnError = false } = {}) {
   const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
   // Monotonic clock and a finite budget: a clock change or a NaN must not make the wait unbounded.
   const deadline = performance.now() + (Number.isFinite(waitMs) ? waitMs : LOCK_WAIT_MS);
@@ -214,7 +214,7 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
     } catch (err) {
       if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) {
         // A strict caller must not mistake a full or read-only disk for a busy lock.
-        if (requireDeadOwner) throw err;
+        if (requireDeadOwner || throwOnError) throw err;
         return null;
       }
       try {

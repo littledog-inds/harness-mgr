@@ -323,6 +323,7 @@ export function clearLocalCachesAndActivityLog(opts = {}) {
   const plannedFiles = [
     path.join(configDir, 'activity.jsonl'),
     path.join(configDir, 'activity.jsonl.lock'),
+    path.join(configDir, 'activity.jsonl.write.lock'),
     path.join(configDir, 'inventory-cache.json'),
     ...(!sameRoot ? [path.join(configDir, 'version-cache.json')] : []),
     ...CACHE_FILES_TO_WIPE.map((fileName) => path.join(cacheDir, fileName)),
