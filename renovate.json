@@ -30,6 +30,12 @@
       "groupName": "github-actions digests (review)"
     },
     {
+      "description": "Leap 42.x predates the current openSUSE Leap release series",
+      "matchDatasources": ["docker"],
+      "matchDepNames": ["opensuse/leap"],
+      "allowedVersions": "!/^42([.]|$)/"
+    },
+    {
       "description": "The tested Node majors are a deliberate support matrix",
       "matchDepNames": ["node"],
       "matchUpdateTypes": ["major"],

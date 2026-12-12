@@ -35,11 +35,11 @@ jobs:
             expect: apt
             node: host
             install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq libatomic1
-          - image: fedora:44
+          - image: fedora:46
             expect: dnf
             node: host
             install: dnf install -y ripgrep jq libatomic
-          - image: rockylinux:9
+          - image: rockylinux:10
             expect: dnf
             node: host
             install: dnf install -y epel-release && dnf install -y ripgrep jq libatomic
