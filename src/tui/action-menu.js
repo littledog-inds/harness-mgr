@@ -24,6 +24,7 @@ import {
 } from '../utilities.js';
 import { getTabId, resolveRefreshTarget } from './state.js';
 import { canOfferUninstall } from './actions/uninstall.js';
+import { formatSafeAgentName } from './actions/pickers.js';
 import {
   hasSkillDoctorDiagnostic,
   getDiscoverWslInstallCmd,
@@ -143,6 +144,17 @@ function cloneParentHarnessWithActivePath(parentHarness) {
     doctorAction: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.doctorAction),
     defaultInstall: resolveParentHarnessActionWithActivePath(parentHarness, parentHarness.defaultInstall),
   };
+}
+
+/**
+ * The installed harness behind `config.askAgent`, or null when unset, unknown, or not installed (#752).
+ * @param {{ config?: { askAgent?: string | null } | null, harnesses?: any[] }} state
+ */
+function getInstalledAskAgentHarness(state) {
+  const id = state?.config?.askAgent;
+  if (typeof id !== 'string' || !id) return null;
+  const hit = (state.harnesses || []).find((h) => h?.installed === true && h.id === id);
+  return hit || null;
 }
 
 export function createActionMenuController({ state, services, core, actions }) {
@@ -1433,11 +1445,22 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (typeof askAgentForDoctorItem === 'function') {
+        // A configured, installed default agent (#752) labels the entry and adds the picker escape hatch.
+        const preferred = getInstalledAskAgentHarness(state);
         actions.push({
-          label: 'Ask Agent (redacted troubleshooting handoff)',
+          label: preferred
+            ? `Ask ${formatSafeAgentName(preferred)} (redacted troubleshooting handoff)`
+            : 'Ask Agent (redacted troubleshooting handoff)',
           hint: '[a]',
           run: () => askAgentForDoctorItem(item),
         });
+        if (preferred) {
+          actions.push({
+            label: 'Ask another agent…',
+            hint: 'pick a different agent',
+            run: () => askAgentForDoctorItem(item, { forcePicker: true }),
+          });
+        }
       }
       const copyTarget = item.path || item.duplicate?.path || item.artifact?.path || item.harness?.activePath;
       if (copyTarget) {

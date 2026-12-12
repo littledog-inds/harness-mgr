@@ -395,7 +395,7 @@ Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. 
 | Command | Aliases | Description |
 |---|---|---|
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
-| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `auto-sync-skills`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
+| `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `auto-sync-skills`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ask-agent`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |
 | `hm config ignore <id> <on\|off>` | | Exclude or re-include a harness in `hm update --all` |
 | `hm config reset [-y\|--yes]` | | Reset `config.json` to defaults (sets `lastSeenVersion` to the current `hm` version after a pre-reset backup; if the backup fails the reset stops unless you pass `--force`) |
