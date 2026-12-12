@@ -11,7 +11,7 @@ import {
   parseFlakeArgs,
   parseTapFailures,
 } from '../scripts/lib/flake-core.mjs';
-import { DEFAULT_MODULE_LINE_FLOORS } from '../scripts/check-coverage.mjs';
+import { DEFAULT_MODULE_FLOORS } from '../scripts/check-coverage.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...p) => fs.readFileSync(path.join(REPO_ROOT, ...p), 'utf8').replace(/\r\n/g, '\n');
@@ -65,7 +65,7 @@ test('#658: Windows coverage runs the full thresholds and module floors nightly'
   assert.ok(block.includes('runs-on: windows-latest'));
   assert.ok(block.includes('run: npm run test:coverage'));
   assert.doesNotMatch(block, /--no-fail/);
-  const floors = Object.keys(DEFAULT_MODULE_LINE_FLOORS);
+  const floors = Object.keys(DEFAULT_MODULE_FLOORS);
   assert.ok(floors.length >= 10, 'core safety modules keep per-module floors');
   for (const file of floors) assert.ok(fs.existsSync(path.join(REPO_ROOT, file)), `${file} exists`);
 });
