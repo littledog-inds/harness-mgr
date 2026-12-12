@@ -417,7 +417,17 @@ export async function runChaos(opts, { log = (line) => process.stdout.write(`${l
       summary.push({ seed: plan.seed, planHash: hash, ok: true, steps: 0 });
       continue;
     }
-    const res = await run(plan, { keep: opts.keep, log: (l) => log(`  ${l}`) });
+    let res;
+    try {
+      res = await run(plan, { keep: opts.keep, log: (l) => log(`  ${l}`) });
+    } catch (err) {
+      // One broken seed (a sandbox that cannot be built, a crashed runner) must not hide the rest.
+      const entry = { seed: plan.seed, planHash: hash, ok: false, steps: 0, violations: [{ step: -1, action: 'runner', id: 'runner-error', detail: String(err?.message || err).slice(0, 300) }], known: [] };
+      log(`  FAIL runner error: ${entry.violations[0].detail}`);
+      if (dir) writeJson(dir, 'report.json', entry);
+      summary.push(entry);
+      continue;
+    }
     const entry = { seed: plan.seed, planHash: hash, ok: res.ok, steps: res.steps.length, violations: res.violations, known: res.known || [] };
     if (!res.ok) {
       const violation = res.violations[0];

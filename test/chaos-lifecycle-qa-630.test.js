@@ -704,3 +704,16 @@ test('#630 e2e: the fault oracle fails a walk when hm stops matching it', { time
     if (!('detect' in saved)) delete crlf.detect;
   }
 });
+
+test('#630 cli: a seed whose run throws is reported and the next seeds still run', async () => {
+  const seen = [];
+  const run = async (p) => {
+    seen.push(p.seed);
+    if (p.seed === 4) throw new Error('sandbox could not be created');
+    return { ok: true, violations: [], known: [], steps: [] };
+  };
+  const summary = await runChaos(parseChaosArgs(['--seed-range', '3:5', '--steps', '2']), { log: () => {}, run });
+  assert.deepEqual(seen, [3, 4, 5]);
+  assert.deepEqual(summary.map((s) => [s.seed, s.ok]), [[3, true], [4, false], [5, true]]);
+  assert.equal(summary[1].violations[0].id, 'runner-error');
+});
