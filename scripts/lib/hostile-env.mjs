@@ -95,3 +95,18 @@ export function createHostileHome(root, { platform = process.platform, longPath 
   }
   return { home, base, env };
 }
+
+/**
+ * Child environment: the parent environment with the hostile overrides on top. On Windows the parent's
+ * XDG variables are removed, so a Git Bash or MSYS shell cannot point git at the real user's config.
+ *
+ * @param {NodeJS.ProcessEnv} parentEnv
+ * @param {Record<string, string>} overrides
+ * @param {NodeJS.Platform} [platform]
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function hostileChildEnv(parentEnv, overrides, platform = process.platform) {
+  const env = { ...parentEnv };
+  if (platform === 'win32') for (const key of Object.keys(env)) if (/^XDG_/i.test(key)) delete env[key];
+  return Object.assign(env, overrides);
+}

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createHostileHome, hostileRootParent, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
+import { createHostileHome, hostileChildEnv, hostileRootParent, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -69,6 +69,12 @@ function main() {
   // Canonical path: several checks compare real paths.
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(hostileRootParent(), '.hm-hostile-')));
   let status = 0;
+  // A listener keeps Ctrl-C or SIGTERM from killing this process before `finally` removes the root.
+  // The suite gets the terminal's SIGINT itself; the loop stops when it exits non-zero.
+  const onSignal = () => {
+    status = 1;
+  };
+  process.on('SIGINT', onSignal).on('SIGTERM', onSignal);
   try {
     for (const name of opts.suites) {
       const suite = SUITES[name];
@@ -80,7 +86,7 @@ function main() {
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
       const res = spawnSync(process.execPath, suite.args, {
         cwd: REPO_ROOT,
-        env: { ...process.env, ...env },
+        env: hostileChildEnv(process.env, env),
         stdio: 'inherit',
         shell: false,
         timeout: SUITE_TIMEOUT_MS,
@@ -93,6 +99,7 @@ function main() {
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    process.off('SIGINT', onSignal).off('SIGTERM', onSignal);
   }
   return status;
 }

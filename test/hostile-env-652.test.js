@@ -9,6 +9,7 @@ import { collectHookHygieneIssues } from '../src/doctor/hooks.js';
 import { redactSensitiveOutput } from '../src/redaction.js';
 import {
   createHostileHome,
+  hostileChildEnv,
   hostileRootParent,
   HOSTILE_DIR_NAME,
   hostileDirName,
@@ -78,6 +79,13 @@ test('#652: the long-path variant pushes the config and temp directories past th
     assert.ok(home.length < WINDOWS_MAX_PATH, 'the home stays short so os.homedir() works on Windows');
     for (const key of ['APPDATA', 'LOCALAPPDATA', 'TEMP']) assert.ok(env[key].startsWith(base + path.sep), key);
   });
+});
+
+test('#652: a Windows child never inherits XDG variables from the parent; POSIX children get the hostile ones', () => {
+  const parent = { PATH: 'p', XDG_CONFIG_HOME: 'C:\\real', xdg_cache_home: 'C:\\real-cache' };
+  assert.deepEqual(hostileChildEnv(parent, { HOME: 'h' }, 'win32'), { PATH: 'p', HOME: 'h' });
+  assert.deepEqual(hostileChildEnv(parent, { XDG_CONFIG_HOME: '/h/.config' }, 'linux'), { ...parent, XDG_CONFIG_HOME: '/h/.config' });
+  assert.equal(parent.XDG_CONFIG_HOME, 'C:\\real', 'the parent environment is not changed');
 });
 
 test('#652: the hostile root sits under the user home on POSIX, never in a shared temporary directory', () => {
