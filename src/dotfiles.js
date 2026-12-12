@@ -6088,20 +6088,23 @@ export function protectDotfilesSource(sourceDir, opts = {}) {
     return protectFailure('ENOTDIR', `Dotfiles source path is not a real directory: ${absSource}`, absSource, dryRun);
   }
 
-  /** @type {Array<{ kind: string, path: string, content: string, mode: number, action: string, mkdir?: string }>} */
+  /** @type {Array<{ kind: string, path: string, content: string, mode: number, action: string, expectedHash: string | null, mkdir?: string }>} */
   const plan = [];
   const giPath = path.join(absSource, '.gitignore');
   const giLst = lstatSafe(giPath, env.fsOps);
   let current = '';
+  let gitignoreHash = null;
   if (giLst) {
     const read = readSafeTextFile(giPath, { fsOps: env.fsOps, allowSymlink: false });
     if (read.ok === false) {
       return protectFailure('EACCES', `Refused to update .gitignore (${read.reason}): ${giPath}`, absSource, dryRun);
     }
     current = read.text;
+    gitignoreHash = read.sha256;
   }
   const nextGi = upsertProtectBlock(current);
-  plan.push({ kind: 'gitignore', path: giPath, content: nextGi, mode: 0o600, action: nextGi === current ? 'unchanged' : giLst ? 'update' : 'create' });
+  plan.push({ kind: 'gitignore', path: giPath, content: nextGi, mode: 0o600, expectedHash: gitignoreHash,
+    action: nextGi === current ? 'unchanged' : giLst ? 'update' : 'create' });
 
   if (opts.hook) {
     const gitDir = path.join(absSource, '.git');
@@ -6145,6 +6148,7 @@ export function protectDotfilesSource(sourceDir, opts = {}) {
     }
     const hookPath = path.join(hooksDir, 'pre-commit');
     let hookAction = 'create';
+    let hookHash = null;
     if (lstatSafe(hookPath, env.fsOps)) {
       const read = readSafeTextFile(hookPath, { fsOps: env.fsOps, allowSymlink: false });
       if (read.ok === false || !read.text.includes(PROTECT_HOOK_MARKER)) {
@@ -6156,6 +6160,7 @@ export function protectDotfilesSource(sourceDir, opts = {}) {
         );
       }
       hookAction = read.text === PROTECT_HOOK_SCRIPT ? 'unchanged' : 'update';
+      hookHash = read.sha256;
     }
     plan.push({
       kind: 'pre-commit-hook',
@@ -6163,26 +6168,34 @@ export function protectDotfilesSource(sourceDir, opts = {}) {
       content: PROTECT_HOOK_SCRIPT,
       mode: 0o700,
       action: hookAction,
+      expectedHash: hookHash,
       ...(hooksLst ? {} : { mkdir: hooksDir }),
     });
   }
 
-  if (!dryRun) {
-    for (const item of plan) {
-      if (item.action === 'unchanged') continue;
+  const actions = [];
+  for (const item of plan) {
+    if (!dryRun && item.action !== 'unchanged') {
       if (item.mkdir) env.fsOps.mkdirSync(item.mkdir, { recursive: false, mode: 0o700 });
-      writeFileAtomic(item.path, item.content, {
-        mode: item.mode,
-        tmpPrefix: '.dotfiles-protect',
-        fsOps: env.fsOps,
-        platform: env.platform,
-      });
+      try {
+        writeFileAtomic(item.path, item.content, {
+          mode: item.mode,
+          tmpPrefix: '.dotfiles-protect',
+          expectedHash: item.expectedHash,
+          fsOps: env.fsOps,
+          platform: env.platform,
+        });
+      } catch (err) {
+        if (err?.code !== 'ECONFLICT') throw err;
+        return { ...protectFailure('ECONFLICT', `File changed before commit: ${item.path}. Retry dotfiles protect.`, absSource, dryRun), actions };
+      }
     }
+    actions.push({ kind: item.kind, path: item.path, action: item.action });
   }
   return {
     ok: true,
     dryRun,
     sourceDir: absSource,
-    actions: plan.map(({ kind, path: p, action }) => ({ kind, path: p, action })),
+    actions,
   };
 }

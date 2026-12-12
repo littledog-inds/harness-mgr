@@ -64,6 +64,21 @@ test('hashing rejects an in-place edit between the initial stat and open', t => 
   assert.throws(() => readFileHash(file, fsOps), { code: 'ECONFLICT' });
 });
 
+test('hashing rejects a same-size file with a newer change time at open', t => {
+  const file = target(t);
+  fs.writeFileSync(file, 'old');
+  const fsOps = {
+    ...fs,
+    lstatSync(...args) {
+      const entry = fs.lstatSync(...args);
+      // Model an earlier snapshot without depending on the volume's timestamp resolution.
+      if (args[1]?.throwIfNoEntry === false) entry.ctimeNs -= 1n;
+      return entry;
+    },
+  };
+  assert.throws(() => readFileHash(file, fsOps), { code: 'ECONFLICT' });
+});
+
 test('two writers cannot both commit from the same original bytes', t => {
   const file = target(t);
   const initial = '{"value":0}\n';
