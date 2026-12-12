@@ -53,7 +53,7 @@ export function resolveTuiUninstallTarget(row, catalog = []) {
     let reg = null;
     try {
       reg = (getActiveRegistry({ readOnly: true }).apps || []).find((a) => registryAppDesktopId(a) === id) || null;
-    } catch {}
+    } catch {} // The catalog or the installed row supplies the app identity if the registry is unavailable.
     const cat = items.find((it) => it.discoverKind === 'app' && registryAppDesktopId(it) === id) || (reg && { ...reg, discoverKind: 'app' });
     return { item: cat || { id: row.registryId || id, name: row.name || id, desktopId: id, discoverKind: 'app' } };
   }
