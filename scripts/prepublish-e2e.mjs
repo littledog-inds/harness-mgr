@@ -44,12 +44,12 @@ function expectOk(res, label) {
  * Assert that a launcher forwards every metacharacter argument as one literal argument.
  * `hm <arg>` is an unknown command, so the error text must echo the argument verbatim.
  *
- * @param {string[]} launcher Command and leading args for the launcher under test.
+ * @param {string} file Launcher executable under test.
+ * @param {string[]} lead Arguments that come before the metacharacter argument.
  * @param {NodeJS.ProcessEnv} env
  * @param {string} label
  */
-export function assertForwardsMetacharArgs(launcher, env, label) {
-  const [file, ...lead] = launcher;
+export function assertForwardsMetacharArgs(file, lead, env, label) {
   for (const arg of METACHAR_ARGS) {
     const res = run(file, [...lead, arg], { env });
     assert.equal(res.error, undefined, `${label} spawn: ${res.error?.message}`);
@@ -87,7 +87,7 @@ function checkNpmPack({ work, env }) {
   const bin = path.join(prefix, 'node_modules', 'harness-mgr', 'bin', 'hm.js');
   const ver = expectOk(run(process.execPath, [bin, '--version'], { env }), 'packed hm --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
-  assertForwardsMetacharArgs([process.execPath, bin], env, 'packed hm');
+  assertForwardsMetacharArgs(process.execPath, [bin], env, 'packed hm');
   return `${path.basename(tarball)} installs and reports ${ver}`;
 }
 
@@ -130,7 +130,7 @@ function checkInstallSh({ work, home, env }) {
   const wrapper = path.join(home, '.local', 'bin', 'hm');
   const ver = expectOk(run(wrapper, ['--version'], { env }), 'installed hm --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
-  assertForwardsMetacharArgs([wrapper], env, 'install.sh wrapper');
+  assertForwardsMetacharArgs(wrapper, [], env, 'install.sh wrapper');
   return `install.sh --git installs and reports ${ver}`;
 }
 
@@ -142,7 +142,7 @@ function checkInstallPs1({ work, home, env }) {
   assert.ok(fs.existsSync(shim), 'install.ps1 wrote no hm.cmd shim');
   const ver = expectOk(run(process.execPath, [path.join(installDir, 'bin', 'hm.js'), '--version'], { env }), 'installed hm --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
-  assertForwardsMetacharArgs([process.execPath, path.join(installDir, 'bin', 'hm.js')], env, 'install.ps1 install');
+  assertForwardsMetacharArgs(process.execPath, [path.join(installDir, 'bin', 'hm.js')], env, 'install.ps1 install');
   return `install.ps1 -Git installs and reports ${ver}`;
 }
 
@@ -165,7 +165,7 @@ function checkHmExe({ work, env }) {
   const viaNode = expectOk(run(process.execPath, [path.join(extractDir, 'bin', 'hm.js'), '--help'], { env }), 'node hm.js --help');
   assert.equal(viaExe, viaNode, 'hm.exe --help differs from node bin/hm.js --help');
   JSON.parse(expectOk(run(exe, ['status', '--json'], { env }), 'hm.exe status --json'));
-  assertForwardsMetacharArgs([exe], env, 'hm.exe');
+  assertForwardsMetacharArgs(exe, [], env, 'hm.exe');
   return `hm.exe forwards commands and ${METACHAR_ARGS.length} metacharacter arguments`;
 }
 
