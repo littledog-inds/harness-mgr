@@ -443,7 +443,7 @@ function readJournalFile(filePath) {
     try {
       const entry = sanitizeErrorEntry(JSON.parse(t));
       if (entry) byFp.set(entry.fingerprint, entry);
-    } catch {}
+    } catch {} // Skip a malformed record so the rest of the journal stays readable.
   }
   return { exists: true, entries: [...byFp.values()] };
 }
@@ -557,7 +557,7 @@ export function recordError(err, opts = {}) {
       for (const listener of newErrorListeners) {
         try {
           listener(res.result.entry);
-        } catch {}
+        } catch {} // A listener failure must not stop other listeners or change the write result.
       }
     }
     return { ok: true, written: true, entry: res.result?.entry, isNew: res.result?.isNew };

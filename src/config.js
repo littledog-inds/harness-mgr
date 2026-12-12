@@ -768,7 +768,11 @@ function readRegularConfigNoFollow(filePath) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -789,7 +793,11 @@ function readRegularFileNonBlocking(filePath) {
     return { text: null, err };
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
@@ -808,7 +816,10 @@ function revocationMarkerPath(configDir) {
   let dir = path.dirname(target);
   try {
     dir = fs.realpathSync(dir);
-  } catch {}
+  } catch {
+    // Missing dir: no marker yet. Any other error keeps the unresolved path; reads through it fail
+    // the same way, and readRemotePolicy then reports the config as unreadable (remote disabled).
+  }
   const name = path.basename(target);
   return path.join(dir, name === 'config.json' ? REVOCATION_FILE : `${name}.${REVOCATION_FILE}`);
 }
@@ -856,7 +867,9 @@ function readRemotePolicy(opts) {
     try {
       const raw = JSON.parse(/** @type {string} */ (text));
       if (raw && typeof raw === 'object' && !Array.isArray(raw)) return normalizeConfig(raw);
-    } catch {}
+    } catch {
+      // Fail closed: text that does not parse to a config object keeps remote control disabled.
+    }
     return { remoteControlEnabled: false, unreadable: true };
   }
   return createDefaultConfig();
@@ -1281,7 +1294,10 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
             if (parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)) {
               legacyBase = normalizeConfig(parsedLegacy);
             }
-          } catch {}
+          } catch (err) {
+            // Corrupt legacy JSON has nothing to preserve, and the legacy file stays untouched.
+            if (!(err instanceof SyntaxError)) throw err;
+          }
         }
       }
       if (legacyBase) {

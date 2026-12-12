@@ -1,0 +1,144 @@
+// #557: reject unexplained empty `catch` blocks in bin/ and src/.
+// A catch block is "explained" when its body holds a comment, or a comment follows its closing
+// brace on the same line. Legacy files keep a per-file allowance in the baseline file; the count
+// may only fall. Audited mutation modules may never appear in the baseline.
+import fs from 'node:fs';
+import path from 'node:path';
+import { tokenizeJs } from './js-tokenize.mjs';
+
+export const EMPTY_CATCH_DIRS = ['bin', 'src'];
+export const EMPTY_CATCH_BASELINE_FILE = 'scripts/empty-catch-baseline.json';
+export const EMPTY_CATCH_AUDITED_FILES = Object.freeze([
+  'src/auto-backup.js',
+  'src/backup.js',
+  'src/config.js',
+  'src/doctor-fixers.js',
+  'src/dotfiles.js',
+  'src/self-update.js',
+  'src/updater.js',
+]);
+
+const FIX_HINT =
+  'filter by error code (isMissingPathError / rethrowUnlessMissing in src/fs-safe.js) or add a comment that says why the error is safe to ignore';
+
+const isPunct = (tok, value) => tok?.type === 'punct' && tok.value === value;
+
+/**
+ * Find `catch` blocks with an empty body and no explaining comment.
+ *
+ * @param {string} src
+ * @returns {{ line: number }[]}
+ */
+export function findUnexplainedEmptyCatches(src) {
+  const toks = tokenizeJs(src, { keepComments: true });
+  const hits = [];
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i];
+    if (tok.type !== 'ident' || tok.value !== 'catch') continue;
+    let p = i - 1;
+    while (p >= 0 && toks[p].type === 'comment') p--;
+    // Only `try { } catch`: `.catch(` and property names are not catch blocks.
+    if (!isPunct(toks[p], '}')) continue;
+
+    let j = i + 1;
+    let explained = false;
+    const skipComments = () => {
+      while (toks[j]?.type === 'comment') {
+        explained = true;
+        j++;
+      }
+    };
+    skipComments();
+    if (isPunct(toks[j], '(')) {
+      let depth = 0;
+      for (; j < toks.length; j++) {
+        if (isPunct(toks[j], '(')) depth++;
+        else if (isPunct(toks[j], ')') && --depth === 0) {
+          j++;
+          break;
+        }
+      }
+      skipComments();
+    }
+    if (!isPunct(toks[j], '{')) continue;
+    j++;
+    skipComments();
+    if (!isPunct(toks[j], '}')) continue;
+    const trailing = toks[j + 1];
+    if (trailing?.type === 'comment' && trailing.line === toks[j].line) explained = true;
+    if (!explained) hits.push({ line: tok.line });
+  }
+  return hits;
+}
+
+/**
+ * Read and validate the baseline: `{ "files": { "<repo-rel path>": <positive int> } }`.
+ *
+ * @param {string} repoRoot
+ * @returns {{ files: Map<string, number>, errors: string[] }}
+ */
+export function loadEmptyCatchBaseline(repoRoot) {
+  const files = new Map();
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(path.join(repoRoot, EMPTY_CATCH_BASELINE_FILE), 'utf8'));
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { files, errors: [] };
+    return { files, errors: [`${EMPTY_CATCH_BASELINE_FILE}: unreadable (${err.message})`] };
+  }
+  const entries = parsed?.files;
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+    return { files, errors: [`${EMPTY_CATCH_BASELINE_FILE}: "files" must be an object`] };
+  }
+  const errors = [];
+  for (const [rel, count] of Object.entries(entries)) {
+    if (!Number.isInteger(count) || count <= 0) {
+      errors.push(`${EMPTY_CATCH_BASELINE_FILE}: "${rel}" must be a positive integer (remove entries at 0)`);
+    } else if (EMPTY_CATCH_AUDITED_FILES.includes(rel)) {
+      errors.push(`${EMPTY_CATCH_BASELINE_FILE}: "${rel}" is an audited mutation module and may not be baselined`);
+    } else {
+      files.set(rel, count);
+    }
+  }
+  return { files, errors };
+}
+
+/**
+ * @param {{ repoRoot: string, files: string[], baseline?: Map<string, number> }} opts
+ *   `files` are absolute paths; only those under bin/ and src/ are checked.
+ * @returns {{ ok: boolean, count: number, unexplained: number, errors: string[] }}
+ */
+export function checkEmptyCatches({ repoRoot, files, baseline }) {
+  const errors = [];
+  let allowance = baseline;
+  if (!allowance) {
+    const loaded = loadEmptyCatchBaseline(repoRoot);
+    errors.push(...loaded.errors);
+    allowance = loaded.files;
+  }
+  const seen = new Set();
+  let count = 0;
+  let unexplained = 0;
+  for (const abs of files) {
+    const rel = path.relative(repoRoot, abs).split(path.sep).join('/');
+    if (!EMPTY_CATCH_DIRS.some((dir) => rel.startsWith(`${dir}/`))) continue;
+    count++;
+    seen.add(rel);
+    const hits = findUnexplainedEmptyCatches(fs.readFileSync(abs, 'utf8'));
+    unexplained += hits.length;
+    const allowed = allowance.get(rel) ?? 0;
+    if (hits.length > allowed) {
+      const lines = hits.map((h) => h.line).join(', ');
+      const scope = allowed ? ` (baseline allows ${allowed}; a new one was added)` : '';
+      errors.push(`${rel}: ${hits.length} unexplained empty catch block(s)${scope} at line(s) ${lines}; ${FIX_HINT}`);
+    } else if (hits.length < allowed) {
+      errors.push(
+        `${EMPTY_CATCH_BASELINE_FILE}: "${rel}" allows ${allowed} but ${hits.length} remain; lower the entry to ${hits.length}${hits.length ? '' : ' by removing it'}`
+      );
+    }
+  }
+  for (const rel of allowance.keys()) {
+    if (!seen.has(rel)) errors.push(`${EMPTY_CATCH_BASELINE_FILE}: "${rel}" is not a checked bin/ or src/ file; remove it`);
+  }
+  return { ok: errors.length === 0, count, unexplained, errors };
+}

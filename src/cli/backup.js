@@ -239,6 +239,14 @@ async function runBackupCommand(ctx) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, scanErrors }, null, 2));
       return;
     }
+    const blobErrors = Array.isArray(res.blobScanErrors) ? res.blobScanErrors : [];
+    if (blobErrors.length > 0) {
+      console.error(
+        cErr.yellow(
+          `Warning: ${blobErrors.length} blob scan error(s); the store size is incomplete (first: ${cleanSingleLine(`${blobErrors[0]?.code || ''} ${blobErrors[0]?.path || ''}`.trim() || 'unknown error')}).`
+        )
+      );
+    }
     if (res.snapshots.length === 0) {
       if (scanErrors.length > 0) {
         throw new CliError(
@@ -521,6 +529,7 @@ async function runBackupCommand(ctx) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
+    if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
     if (res.gcSkipped) {
       if (quiet) {
         console.error(
