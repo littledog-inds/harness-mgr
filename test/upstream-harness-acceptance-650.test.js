@@ -273,11 +273,15 @@ test('#650: the Markdown summary escapes table cells and lists failed checks', (
     harnesses: [
       { id: 'gemini', version: '1|2', listings: [{ scope: 'user', command: 'gemini mcp list', status: 'dropped', worksWithoutLogin: true, listed: ['a'], missing: ['b'], mismatched: [], errors: [] }] },
       { id: 'claude', version: null, listings: [] },
+      { id: 'a\\|b', version: null, listings: [] },
+      { id: 'win', version: null, listings: [{ scope: 'user', command: 'C:\\tools\\cli.exe a|b', status: 'ok', worksWithoutLogin: true, listed: [], missing: [], mismatched: [], errors: [] }] },
     ],
   });
   assert.match(md, /^## Upstream harness acceptance \(linux-x64\): FAIL\n/);
   assert.ok(md.includes('| gemini | 1\\|2 | `gemini mcp list` (user) | yes | dropped (missing b) | a |'));
   assert.ok(md.includes('| claude | n/a | | | not run | |'));
+  assert.ok(md.includes('| a\\\\\\|b | n/a |'), 'a backslash before a pipe cannot unescape the pipe');
+  assert.ok(md.includes('`C:\\tools\\cli.exe a\\|b`'), 'a code span keeps path backslashes as written');
   assert.ok(md.includes('### Failed checks\n\n- verify: gemini dropped'));
 });
 

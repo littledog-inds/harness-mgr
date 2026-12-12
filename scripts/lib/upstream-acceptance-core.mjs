@@ -161,7 +161,7 @@ export function parseGeminiMcpList(text) {
   const errors = [];
   let inList = false;
   for (const line of lines(text)) {
-    if (/^Invalid configuration in\b|^Error in:|^Error:/i.test(line.trim())) errors.push(line.trim());
+    if (/^(?:Invalid configuration in\b|Error in:|Error:)/i.test(line.trim())) errors.push(line.trim());
     if (/^Configured MCP servers:/i.test(line.trim())) {
       inList = true;
       continue;
@@ -330,7 +330,9 @@ export function vettedPostinstall(pkgDir) {
 // ---------------------------------------------------------------------------------------------
 // Report
 
-const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+const cell = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+// Inside a code span GFM keeps backslashes literally; only the table delimiter needs an escape.
+const codeCell = (v) => String(v ?? '').split('|').join('\\|').replace(/\r?\n/g, ' ');
 
 /**
  * @param {{ ok: boolean, platform: string, harnesses: Array<{ id: string, version?: string | null, listings: Array<{ scope: string, command: string, status: string, worksWithoutLogin: boolean, listed: string[], missing: string[], mismatched: Array<{ name: string, missing: string[] }>, errors: string[] }> }>, failures: string[] }} report
@@ -342,7 +344,7 @@ export function renderSummaryMarkdown(report) {
     if (h.listings.length === 0) out.push(`| ${cell(h.id)} | ${cell(h.version || 'n/a')} | | | not run | |`);
     for (const l of h.listings) {
       const result = l.status === 'ok' ? 'ok' : `${l.status}${l.missing.length ? ` (missing ${l.missing.join(', ')})` : ''}${l.mismatched.length ? ` (changed ${l.mismatched.map((m) => m.name).join(', ')})` : ''}`;
-      out.push(`| ${cell(h.id)} | ${cell(h.version || 'n/a')} | \`${cell(l.command)}\` (${cell(l.scope)}) | ${l.worksWithoutLogin ? 'yes' : 'no'} | ${cell(result)} | ${cell(l.listed.join(', '))} |`);
+      out.push(`| ${cell(h.id)} | ${cell(h.version || 'n/a')} | \`${codeCell(l.command)}\` (${cell(l.scope)}) | ${l.worksWithoutLogin ? 'yes' : 'no'} | ${cell(result)} | ${cell(l.listed.join(', '))} |`);
     }
   }
   if (report.failures.length > 0) out.push('', '### Failed checks', '', ...report.failures.map((f) => `- ${f}`));
