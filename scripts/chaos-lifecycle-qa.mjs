@@ -433,8 +433,14 @@ export async function runChaos(opts, { log = (line) => process.stdout.write(`${l
       const violation = res.violations[0];
       let shrunk = null;
       if (opts.shrink && plan.walk.length > 1) {
-        const failingPrefix = { ...plan, walk: plan.walk.slice(0, violation.step + 1) };
-        shrunk = await shrinkPlan(failingPrefix, violation.id, { run: (p) => run(p, { keep: false }) });
+        const failingPrefix = { ...plan, walk: plan.walk.slice(0, violation.step + 1), steps: violation.step + 1 };
+        try {
+          shrunk = await shrinkPlan(failingPrefix, violation.id, { run: (p) => run(p, { keep: false }) });
+        } catch (err) {
+          // Keep the failing prefix: the violation matters more than its minimal form.
+          shrunk = failingPrefix;
+          log(`  shrink stopped: ${String(err?.message || err).slice(0, 200)}`);
+        }
         log(`  shrunk to ${shrunk.walk.length} of ${plan.walk.length} steps`);
       }
       const tape = buildTape({ plan, shrunk, violation });

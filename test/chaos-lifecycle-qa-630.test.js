@@ -717,3 +717,19 @@ test('#630 cli: a seed whose run throws is reported and the next seeds still run
   assert.deepEqual(summary.map((s) => [s.seed, s.ok]), [[3, true], [4, false], [5, true]]);
   assert.equal(summary[1].violations[0].id, 'runner-error');
 });
+
+test('#630 cli: a crash while shrinking keeps the failing prefix as the tape', async (t) => {
+  const out = tempDir(t);
+  let calls = 0;
+  const run = async (p) => {
+    calls++;
+    if (calls > 1) throw new Error('sandbox could not be created');
+    return { ok: false, violations: [{ step: 1, action: p.walk[1].action, id: 'synthetic', detail: '' }], known: [], steps: [] };
+  };
+  const lines = [];
+  const summary = await runChaos(parseChaosArgs(['--seed', '8', '--steps', '6', '--out', out]), { log: (l) => lines.push(l), run });
+  assert.equal(summary[0].ok, false);
+  assert.equal(summary[0].shrunkSteps, 2, 'the walk up to the failing step is kept');
+  assert.ok(lines.some((l) => /shrink stopped: sandbox could not be created/.test(l)));
+  assert.equal(JSON.parse(fs.readFileSync(summary[0].tape, 'utf8')).violation.id, 'synthetic');
+});
