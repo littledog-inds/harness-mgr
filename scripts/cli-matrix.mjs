@@ -3202,12 +3202,11 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
-    // #675: the sandbox journal is empty, so no case reaches gh.
+    // Earlier cases can populate the shared journal. Keep uploads in dry-run mode.
     { command: 'errors', option: '--json', args: ['errors', '--json'], expectExit: [0], expectJson: true },
     { command: 'errors', option: 'list --all --refresh', args: ['errors', 'list', '--all', '--refresh'], expectExit: [0] },
-    { command: 'errors', option: 'upload --dry-run --dismiss-offline --json', args: ['errors', 'upload', '--dry-run', '--dismiss-offline', '--json'], expectExit: [0], expectJson: true },
+    { command: 'errors', option: 'upload --dry-run --dismiss-offline --json --yes -y', args: ['errors', 'upload', '--dry-run', '--dismiss-offline', '--json', '--yes', '-y'], expectExit: [0], expectJson: true },
     { command: 'errors', option: 'upload -n --select', args: ['errors', 'upload', '-n', '--select'], expectExit: [0] },
-    { command: 'errors', option: 'upload --yes -y', args: ['errors', 'upload', '--yes', '-y'], expectExit: [0] },
     { command: 'errors', option: 'dismiss (missing id)', args: ['errors', 'dismiss'], expectExit: [2] },
     { command: 'errors', option: 'clear --yes', args: ['errors', 'clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
