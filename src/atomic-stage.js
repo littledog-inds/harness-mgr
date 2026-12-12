@@ -40,10 +40,39 @@ function isKnownPosixVolume(file) {
   }
 }
 
-// Look up the open stage without resolving the caller's parent path again.
+// The child pins the directory as its cwd before checking its device against the inherited stage.
+const STAGE_VOLUME = `const fs = require('node:fs');
+if (fs.statSync('.', { bigint: true }).dev === fs.fstatSync(3, { bigint: true }).dev) {
+  process.stdout.write(String(fs.statfsSync('.').type));
+}`;
+
+/**
+ * @feature subprocess
+ * @boundary Without Linux procfs, checks an inherited stage descriptor using the current Node executable and a fixed script.
+ */
+function linuxStageWithoutProc(fd, dir) {
+  try {
+    if (fs.fstatSync(fd, { bigint: true }).dev === fs.statSync('/', { bigint: true }).dev) {
+      return knownPosixType(fs.statfsSync('/').type);
+    }
+    if (!path.isAbsolute(process.execPath)) return false;
+    const result = spawnSync(process.execPath, ['--input-type=commonjs', '-e', STAGE_VOLUME], {
+      cwd: dir, env: {}, shell: false, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore', fd],
+      timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 1024,
+    });
+    return !result.error && result.status === 0 && POSIX_FILESYSTEMS.has(Number(result.stdout));
+  } catch {
+    return false;
+  }
+}
+
+// Look up the open stage without trusting the current spelling of its parent.
 // Linux procfs follows the descriptor. Darwin volfs addresses the inode on its volume.
-export function stageHasPosixNames(fd) {
-  if (process.platform === 'linux') return isKnownPosixVolume(`/proc/self/fd/${fd}`);
+export function stageHasPosixNames(fd, dir) {
+  if (process.platform === 'linux') {
+    try { return knownPosixType(fs.statfsSync(`/proc/self/fd/${fd}`).type); }
+    catch { return linuxStageWithoutProc(fd, dir); }
+  }
   if (process.platform !== 'darwin') return false;
   try {
     const { dev, ino } = fs.fstatSync(fd, { bigint: true });

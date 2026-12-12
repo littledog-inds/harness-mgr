@@ -9,14 +9,14 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 237 across 74 source files and 8 active domains
+- **Annotated entrypoints:** 238 across 74 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
 | Domain | Entrypoints | Files | Scope |
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 20 | 11 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
-| [`subprocess`](#subprocess) | 67 | 32 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
+| [`subprocess`](#subprocess) | 68 | 32 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 21 | 10 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 8 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 89 | 37 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
@@ -60,15 +60,16 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `fetchReleaseNotes` | [src/versions.js#L1705](../src/versions.js#L1705) | Fetches latest harness release notes from GitHub Releases, raw GitHub CHANGELOG.md, npm, or PyPI and caches sanitized non-error summaries in version-cache.json. |
 
 <a id="subprocess"></a>
-## `subprocess` — Subprocess Execution (67)
+## `subprocess` — Subprocess Execution (68)
 
 Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `getHostArch` | [src/arch.js#L16](../src/arch.js#L16) | Runs a short host command to detect the true OS architecture under emulation. |
-| `readWindowsSid` | [src/atomic-stage.js#L163](../src/atomic-stage.js#L163) | Runs whoami.exe from the kernel-reported System32 directory to read the current Windows account SID. |
-| `stagePrefixAsync` | [src/atomic-stage.js#L181](../src/atomic-stage.js#L181) | Resolves the Windows account SID asynchronously before staging an async restore. |
+| `linuxStageWithoutProc` | [src/atomic-stage.js#L53](../src/atomic-stage.js#L53) | Without Linux procfs, checks an inherited stage descriptor using the current Node executable and a fixed script. |
+| `readWindowsSid` | [src/atomic-stage.js#L192](../src/atomic-stage.js#L192) | Runs whoami.exe from the kernel-reported System32 directory to read the current Windows account SID. |
+| `stagePrefixAsync` | [src/atomic-stage.js#L210](../src/atomic-stage.js#L210) | Resolves the Windows account SID asynchronously before staging an async restore. |
 | `runCommandAsync` | [src/bug-report.js#L1327](../src/bug-report.js#L1327) | Spawns the resolved gh executable with shell: false, a scrubbed handoff environment (GitHub tokens dropped unless allowed), a timeout, and an abort signal. |
 | `submitBugReportViaGh` | [src/bug-report.js#L1549](../src/bug-report.js#L1549) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `openBugReportInBrowser` | [src/bug-report.js#L1638](../src/bug-report.js#L1638) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
@@ -190,7 +191,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L290](../src/activity-log.js#L290) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L363](../src/activity-log.js#L363) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L416](../src/activity-log.js#L416) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `reapAbandonedStages` | [src/atomic-stage.js#L238](../src/atomic-stage.js#L238) | Removes sibling temp files for the same destination after their local writer exits. |
+| `reapAbandonedStages` | [src/atomic-stage.js#L267](../src/atomic-stage.js#L267) | Removes sibling temp files for the same destination after their local writer exits. |
 | `restoreBackupSnapshot` | [src/backup.js#L4813](../src/backup.js#L4813) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L123](../src/cli/config.js#L123) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |

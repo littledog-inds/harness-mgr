@@ -136,7 +136,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     fd = fsOps.openSync(tmpPath, writeFlags, safeMode);
     createdTmp = true;
     const createOnly = opts.expectedHash === null ||
-      (opts.expectedHash === undefined && alias === 'missing' && !stageHasPosixNames(fd));
+      (opts.expectedHash === undefined && alias === 'missing' && !stageHasPosixNames(fd, dir));
 
     let offset = 0;
     while (offset < buf.length) {
