@@ -603,10 +603,10 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
    * @param {string} absPath
    * @param {boolean} isDir
    * @param {'local-rule' | 'local-settings' | 'private-dir' | 'plaintext-auth' | 'env-keys'} category
-   * @param {string} suggestedPattern
    * @param {string} label
+   * @param {string} [pattern] A wildcard for a family of local rule files.
    */
-  const pushCand = (absPath, isDir, category, suggestedPattern, label) => {
+  const pushCand = (absPath, isDir, category, label, pattern = null) => {
     const norm = normalizeFsPath(absPath);
     if (!norm || seen.has(norm)) return;
     if (!repoRoots.some((r) => isPathInsideDir(absPath, r))) return;
@@ -619,9 +619,24 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
       relToCwd,
       isDir,
       category,
-      suggestedPattern,
+      suggestedPattern: pattern ?? (relToCwd + (isDir ? '/' : '')),
       label,
     });
+  };
+
+  // A case-insensitive filesystem can resolve the harness's lowercase spelling
+  // while Git matches only the on-disk spelling (core.ignoreCase=false).
+  const namesByDir = new Map();
+  const actualChild = (parent, requested) => {
+    if (!namesByDir.has(parent)) {
+      try {
+        namesByDir.set(parent, fs.readdirSync(parent));
+      } catch {
+        namesByDir.set(parent, []);
+      }
+    }
+    const names = namesByDir.get(parent);
+    return names.includes(requested) ? requested : names.find((n) => n.toLowerCase() === requested.toLowerCase()) ?? requested;
   };
 
   /**
@@ -639,7 +654,13 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
     const leafPath = path.join(parentRes.path, leafName);
     const st = lstatSafe(leafPath);
     if (!st) return null;
-    return { absPath: path.join(parentDir, leafName), st };
+    // The parent and leaf already passed existence and containment checks.
+    // Keep the lexical name of a symlink, since Git tracks that name.
+    let actual = absCwd;
+    for (const part of path.relative(absCwd, path.join(parentDir, leafName)).split(path.sep)) {
+      actual = path.join(actual, actualChild(actual, part));
+    }
+    return { absPath: actual, st };
   };
 
   // 1. *.local.md in targetDir root
@@ -649,10 +670,11 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
       const entries = fs.readdirSync(absCwd, { withFileTypes: true });
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
-        if (!/\.local\.md$/i.test(entry.name)) continue;
+        const suffix = entry.name.match(/\.local\.md$/i)?.[0];
+        if (!suffix) continue;
         if (!entry.isFile() && !entry.isSymbolicLink()) continue;
         const full = path.join(absCwd, entry.name);
-        pushCand(full, false, 'local-rule', '*.local.md', `Local rule file (${entry.name})`);
+        pushCand(full, false, 'local-rule', `Local rule file (${entry.name})`, `*${suffix}`);
       }
     } catch {
       // ignore unreadable dir
@@ -666,7 +688,6 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
       claudeLocalHit.absPath,
       false,
       'local-settings',
-      '.claude/settings.local.json',
       'Local Claude settings (.claude/settings.local.json)'
     );
   }
@@ -678,7 +699,7 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
     const parentDir = parts.length > 1 ? path.join(absCwd, ...parts.slice(0, -1)) : absCwd;
     const hit = probeContainedLeaf(parentDir, leafName);
     if (hit && !hit.st.isSymbolicLink() && hit.st.isDirectory()) {
-      pushCand(hit.absPath, true, 'private-dir', `${dirName}/`, `Private agent directory (${dirName}/)`);
+      pushCand(hit.absPath, true, 'private-dir', `Private agent directory (${dirName}/)`);
     }
   }
 
@@ -686,7 +707,7 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
   for (const authFile of KNOWN_AUTH_BASENAMES) {
     const hit = probeContainedLeaf(absCwd, authFile);
     if (hit && (hit.st.isFile() || hit.st.isSymbolicLink())) {
-      pushCand(hit.absPath, false, 'plaintext-auth', authFile, `Plaintext auth file (${authFile})`);
+      pushCand(hit.absPath, false, 'plaintext-auth', `Plaintext auth file (${authFile})`);
     }
   }
   for (const dotDir of AGENT_DOTDIRS) {
@@ -698,7 +719,7 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
       const hit = probeContainedLeaf(dirAbs, authFile);
       if (hit && (hit.st.isFile() || hit.st.isSymbolicLink())) {
         const rel = `${dotDir}/${authFile}`;
-        pushCand(hit.absPath, false, 'plaintext-auth', rel, `Plaintext auth file (${rel})`);
+        pushCand(hit.absPath, false, 'plaintext-auth', `Plaintext auth file (${rel})`);
       }
     }
   }
@@ -707,7 +728,7 @@ function collectGitignoreLeakCandidates(targetDir, gitRoot) {
   for (const envName of ['.env', '.env.local']) {
     const hit = probeContainedLeaf(absCwd, envName);
     if (hit && hit.st.isFile() && envFileContainsAgentKeys(hit.absPath, repoRoots)) {
-      pushCand(hit.absPath, false, 'env-keys', envName, `Environment file with API keys (${envName})`);
+      pushCand(hit.absPath, false, 'env-keys', `Environment file with API keys (${envName})`);
     }
   }
 
@@ -921,6 +942,7 @@ function buildGitignoreLeakReport(
       severity,
       title: `${cand.label} is ${stateLabel}`,
       subtitle: isTracked ? 'tracked' : 'unignored',
+      ...(!isTracked && lsOk && ignoreOk ? { canAppendIgnore: true, gitRoot, repoOnly } : {}),
       detail: `${cand.relToCwd} is ${stateLabel} and could expose local/sensitive agent data. ${fixHint}`,
       harness: null,
       path: cand.absPath,
@@ -1209,6 +1231,45 @@ function readRepoFileSafe(absPath, allowedRoots, maxBytes = MAX_PROJECT_FILE_BYT
     hasNul: fdRead.text.includes('\0'),
     realPath: resolved.path,
   };
+}
+
+export function projectAuditRoots(absCwd, gitRoot = findGitRepoRoot(absCwd).gitRoot, realCwd = realpathSafe(absCwd) || absCwd) {
+  const absContainmentRoot = gitRoot ? path.resolve(gitRoot) : absCwd;
+  const realContainmentRoot = realpathSafe(absContainmentRoot) || absContainmentRoot;
+  return [
+    absContainmentRoot,
+    ...(normalizeFsPath(realContainmentRoot) !== normalizeFsPath(absContainmentRoot) ? [realContainmentRoot] : []),
+    ...(normalizeFsPath(absCwd) !== normalizeFsPath(absContainmentRoot) ? [absCwd] : []),
+    ...(normalizeFsPath(realCwd) !== normalizeFsPath(absCwd) ? [realCwd] : []),
+  ];
+}
+
+export function repoClaudeSettingsReadAgents(absCwd, containmentRoots) {
+  const settingsEnableAgentsMd = (obj) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    for (const [k, v] of Object.entries(obj)) {
+      const lowK = k.toLowerCase();
+      if (lowK === 'claude-md-and-agents-md' && v === true) return true;
+      if ((lowK === 'readagentsmd' || lowK === 'respectagentsmd' || lowK === 'includeagentsmd') && v === true) return true;
+      if (
+        (lowK === 'instructionsmode' || lowK === 'instructionmode' || lowK === 'claudemdmode' || lowK === 'projectinstructions') &&
+        typeof v === 'string' &&
+        v.toLowerCase() === 'claude-md-and-agents-md'
+      ) {
+        return true;
+      }
+      if ((lowK === 'additionalinstructionfiles' || lowK === 'instructionfiles') && Array.isArray(v)) {
+        if (v.some((entry) => typeof entry === 'string' && /(?:^|[\\/])agents\.md$/i.test(entry.trim()))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  return ['.claude/settings.json', '.claude/settings.local.json'].some((rel) => {
+    const read = readRepoFileSafe(path.join(absCwd, rel), containmentRoots);
+    return read.status === 'ok' && settingsEnableAgentsMd(validateProjectJson(read.text, false).parsed);
+  });
 }
 
 /**
@@ -1997,14 +2058,8 @@ export async function runProjectDoctorAudit({
   const absCwd = path.resolve(cwd);
   const realCwd = cwdResolved.path;
   const repoInfo = findGitRepoRoot(absCwd);
-  const absContainmentRoot = repoInfo.gitRoot ? path.resolve(repoInfo.gitRoot) : absCwd;
-  const realContainmentRoot = realpathSafe(absContainmentRoot) || absContainmentRoot;
-  const containmentRoots = [
-    absContainmentRoot,
-    ...(normalizeFsPath(realContainmentRoot) !== normalizeFsPath(absContainmentRoot) ? [realContainmentRoot] : []),
-    ...(normalizeFsPath(absCwd) !== normalizeFsPath(absContainmentRoot) ? [absCwd] : []),
-    ...(normalizeFsPath(realCwd) !== normalizeFsPath(absCwd) ? [realCwd] : []),
-  ];
+  const containmentRoots = projectAuditRoots(absCwd, repoInfo.gitRoot, realCwd);
+  const [absContainmentRoot] = containmentRoots;
   const effectiveFailOn = failOn === 'warn' ? 'warn' : 'error';
 
   /** @type {Array<any>} */
@@ -2635,50 +2690,19 @@ export async function runProjectDoctorAudit({
 
   const agentsCanon = agentsRead?.realPath ? normalizeFsPath(agentsRead.realPath) : null;
 
-  const settingsEnableAgentsMd = (obj) => {
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
-    for (const [k, v] of Object.entries(obj)) {
-      const lowK = k.toLowerCase();
-      if (lowK === 'claude-md-and-agents-md' && v === true) return true;
-      if ((lowK === 'readagentsmd' || lowK === 'respectagentsmd' || lowK === 'includeagentsmd') && v === true) return true;
-      if (
-        (lowK === 'instructionsmode' || lowK === 'instructionmode' || lowK === 'claudemdmode' || lowK === 'projectinstructions') &&
-        typeof v === 'string' &&
-        v.toLowerCase() === 'claude-md-and-agents-md'
-      ) {
-        return true;
-      }
-      if ((lowK === 'additionalinstructionfiles' || lowK === 'instructionfiles') && Array.isArray(v)) {
-        if (v.some((entry) => typeof entry === 'string' && /(?:^|[\\/])agents\.md$/i.test(entry.trim()))) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-
   if (agentsRead?.status === 'ok' && claudeRead?.status === 'ok') {
     const sameFile = Boolean(agentsCanon && claudeRead.realPath && normalizeFsPath(claudeRead.realPath) === agentsCanon);
     const importsAgents =
       Boolean(agentsCanon && claudeReachableCanon.has(agentsCanon)) ||
       extractMarkdownAtImports(claudeRead.text).some((imp) => /^(?:\.\/)?AGENTS\.md$/i.test(imp.spec));
-    let claudeOptInAgents = false;
-    for (const settingsRel of ['.claude/settings.json', '.claude/settings.local.json']) {
-      const sRead = readRepoFileSafe(path.join(absCwd, settingsRel), containmentRoots, MAX_PROJECT_FILE_BYTES);
-      if (sRead.status === 'ok') {
-        const parsedSettings = validateProjectJson(sRead.text, false);
-        if (parsedSettings.valid && settingsEnableAgentsMd(parsedSettings.parsed)) {
-          claudeOptInAgents = true;
-          break;
-        }
-      }
-    }
+    const claudeOptInAgents = repoClaudeSettingsReadAgents(absCwd, containmentRoots);
     if (!sameFile && !importsAgents && !claudeOptInAgents) {
       pushItem({
         key: `instruction-shadowing:claude-agents:${hashKeyToken(normalizeFsPath(path.join(absCwd, 'CLAUDE.md')))}`,
         kind: 'instruction-shadowing',
         severity: 'warn',
         title: 'CLAUDE.md shadows AGENTS.md without @AGENTS.md import',
+        missingAgentsImport: lstatSafe(path.join(absCwd, 'CLAUDE.md'))?.isFile() === true ? 'repo' : false,
         subtitle: 'sibling drift',
         detail: 'Both CLAUDE.md and AGENTS.md exist in the repository root, but CLAUDE.md does not @-import AGENTS.md. Add `@AGENTS.md` to CLAUDE.md to prevent instruction drift.',
         harness: 'claude',

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, getCodexHome } from '../platform.js';
+import { resolveHermesHome } from './hooks-hermes.js';
 import {
   APPDATA,
   HOME,
@@ -743,8 +744,9 @@ export function scanHarnessConfigsAndMcps(params = {}) {
     params.localAppDataDir ||
     opts.localAppDataDir ||
     (params.home || params.homeDir || opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
-  const hermesHome =
-    params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
+  const hermesHome = params.hermesHome || resolveHermesHome({
+    home, localAppData, env: opts.env || (explicitHome ? null : process.env),
+  });
   const pathResolver = createPathCommandResolver(opts);
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
 

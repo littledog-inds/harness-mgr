@@ -294,6 +294,7 @@ export function createDoctorFixActions(ctx) {
     }
 
     const isStreamingCmd =
+      plan.installFinding ||
       plan.kind === 'lsp-broken' ||
       plan.kind === 'toolchain' ||
       plan.kind === 'repair' ||

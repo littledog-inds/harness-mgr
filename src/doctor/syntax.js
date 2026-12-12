@@ -67,6 +67,29 @@ function sanitizeJsonError(err, text) {
   return { errorLine, errorMessage: msg };
 }
 
+// JSONC also accepts comments. Strict JSON repair may change only trailing commas.
+export function fixJsonTrailingCommas(text) {
+  const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const raw = text.slice(bom.length);
+  const stripped = stripJsoncComments(raw);
+  if (!stripped.ok || stripped.text.length !== raw.length || stripped.text === raw) return null;
+  let repaired = '';
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === stripped.text[i]) continue;
+    if (raw[i] !== ',' || stripped.text[i] !== ' ') return null;
+    repaired += raw.slice(start, i);
+    start = i + 1;
+  }
+  repaired += raw.slice(start);
+  try {
+    JSON.parse(repaired);
+    return bom + repaired;
+  } catch {
+    return null;
+  }
+}
+
 function validateJsonOrJsonc(text, isJsonc) {
   const cleaned = String(text ?? '').replace(/^\uFEFF/, '');
   let parseTarget = cleaned;
@@ -82,7 +105,7 @@ function validateJsonOrJsonc(text, isJsonc) {
     return { valid: true, errorLine: null, errorMessage: null };
   } catch (err) {
     const { errorLine, errorMessage } = sanitizeJsonError(err, parseTarget);
-    return { valid: false, errorLine, errorMessage };
+    return { valid: false, errorLine, errorMessage, trailingComma: !isJsonc && fixJsonTrailingCommas(cleaned) !== null };
   }
 }
 
@@ -246,6 +269,7 @@ export function validateConfigSyntax(opts = {}) {
       valid: Boolean(res.valid),
       errorLine: res.errorLine ?? null,
       errorMessage: res.errorMessage ?? null,
+      ...(res.trailingComma ? { trailingComma: true } : {}),
       ...(Array.isArray(res.warnings) && res.warnings.length > 0 ? { warnings: res.warnings } : {}),
     });
   }

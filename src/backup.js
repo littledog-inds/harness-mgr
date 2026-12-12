@@ -7,11 +7,15 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { runWindowsFileOperation } from './windows-file-operation.js';
+import { AUTH_DIR_SEGMENTS, EXCLUDED_DIR_SEGMENTS, excludedBackupPathReason, isProtectedBackupAuthPath } from './backup-path-rules.js';
+export { isProtectedBackupAuthPath };
+import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
+import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation } from './backup-created-file.js';
 import { sanitizeText } from './text.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {
-  isProtectedAuthFile,
   isRemoteOrWslUncPath,
   resolveLocalPathSafe,
 } from './ecosystem/shared.js';
@@ -53,37 +57,6 @@ const DEFAULT_STALE_LOCK_MS = 30_000;
 
 const SNAPSHOT_ID_RE = /^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6,12}$/;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-
-const EXCLUDED_DIR_SEGMENTS = new Set(['.git', 'node_modules']);
-const AUTH_DIR_SEGMENTS = new Set(['.ssh', '.gnupg']);
-const EXTRA_AUTH_BASENAMES = new Set([
-  'hosts.yml',
-  'authorized_keys',
-  'known_hosts',
-  'secring.gpg',
-  'pubring.kbx',
-  'trustdb.gpg',
-  'id_rsa',
-  'id_rsa.pub',
-  'id_ed25519',
-  'id_ed25519.pub',
-  'id_ecdsa',
-  'id_ecdsa.pub',
-  'id_dsa',
-  'id_dsa.pub',
-]);
-const EXTRA_AUTH_EXT_RE = /\.(?:gpg|asc|pgp|ppk|jks|keystore|kdbx)$/i;
-
-const EPHEMERAL_CACHE_BASENAMES = new Set([
-  'version-cache.json',
-  'wsl-cache.json',
-  'self-update-cache.json',
-  'registry-cache.json',
-]);
-const EPHEMERAL_DIR_SEGMENTS = new Set(['registry-cache']);
-
-const BINARY_EXT_RE =
-  /\.(?:exe|dll|so|dylib|bin|node|wasm|o|obj|a|lib|zip|tar|gz|bz2|xz|7z|png|jpe?g|gif|webp|ico|pdf|mp3|mp4|wav|mov|avi|sqlite|sqlite3|db|pyc|pyo|class|jar)$/i;
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -315,42 +288,6 @@ function isPathWithinAllowedRoots(targetPath, allowedRoots) {
   return lexicalOk && physicalOk;
 }
 
-function getPathSegmentsLower(absPath) {
-  const parsed = path.parse(absPath);
-  const rest = absPath.slice(parsed.root.length);
-  return rest.split(/[\\/]+/).filter(Boolean).map((s) => s.toLowerCase());
-}
-
-/**
- * Returns true if `filePath` is a protected auth/credential/key file that must never be backed up or restored.
- *
- * @feature backup-store
- * @feature secret-redaction
- * @boundary Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores.
- */
-export function isProtectedBackupAuthPath(filePath) {
-  if (typeof filePath !== 'string' || !filePath.trim()) return true;
-  if (isProtectedAuthFile(filePath)) return true;
-  const base = path.basename(filePath).toLowerCase();
-  const baseTrimmed = base.trim();
-  if (!baseTrimmed) return true;
-  if (EXTRA_AUTH_BASENAMES.has(baseTrimmed)) return true;
-  if (EXTRA_AUTH_EXT_RE.test(baseTrimmed)) return true;
-  if (
-    baseTrimmed.startsWith('id_rsa') ||
-    baseTrimmed.startsWith('id_ed25519') ||
-    baseTrimmed.startsWith('id_ecdsa') ||
-    baseTrimmed.startsWith('id_dsa')
-  ) {
-    return true;
-  }
-  const segs = getPathSegmentsLower(path.resolve(filePath));
-  for (const seg of segs) {
-    if (AUTH_DIR_SEGMENTS.has(seg)) return true;
-  }
-  return false;
-}
-
 function classifyPathRulesOnly(absPath, { storeDir, realStoreDir }) {
   if (storeDir && isPathInsideOrEqual(absPath, storeDir)) {
     return 'backup-store';
@@ -359,26 +296,7 @@ function classifyPathRulesOnly(absPath, { storeDir, realStoreDir }) {
     return 'backup-store';
   }
 
-  const segs = getPathSegmentsLower(absPath);
-  for (const seg of segs) {
-    if (EXCLUDED_DIR_SEGMENTS.has(seg)) return 'excluded-dir';
-    if (EPHEMERAL_DIR_SEGMENTS.has(seg)) return 'ephemeral-cache';
-  }
-
-  if (isProtectedBackupAuthPath(absPath)) {
-    return 'protected-auth';
-  }
-
-  const base = path.basename(absPath).toLowerCase().trim();
-  if (EPHEMERAL_CACHE_BASENAMES.has(base) || base.endsWith('.log')) {
-    return 'ephemeral-cache';
-  }
-
-  if (BINARY_EXT_RE.test(base)) {
-    return 'binary';
-  }
-
-  return null;
+  return excludedBackupPathReason(absPath);
 }
 
 /**
@@ -1114,6 +1032,7 @@ function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES) {
     }
     return {
       status: 'file',
+      fileId: createdFileId(st),
       buffer: offset === buf.length ? buf : buf.subarray(0, offset),
       sizeBytes: offset,
       mode: st.mode & 0o777,
@@ -2116,6 +2035,9 @@ function isAbsolutePathAnyPlatform(p) {
 function validateManifestEntry(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
   if (typeof entry.path !== 'string' || !entry.path || !isAbsolutePathAnyPlatform(entry.path)) return false;
+  if (entry.kind === 'absent') {
+    return isAbsolutePathAnyPlatform(entry.physicalParent) && typeof entry.createdSha256 === 'string' && SHA256_HEX_RE.test(entry.createdSha256);
+  }
   if (entry.kind === 'file') {
     return typeof entry.sha256 === 'string' && SHA256_HEX_RE.test(entry.sha256);
   }
@@ -2999,6 +2921,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
 
   const allowedRoots = getAllowedBackupRoots(opts);
 
+  const entries = [];
   const candidateQueue = [];
   const skipped = [];
   if (Array.isArray(opts.targets)) {
@@ -3018,7 +2941,9 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
       try {
         lst = fs.lstatSync(abs);
       } catch (err) {
-        skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
+        const receipt = creationReceipt(opts, trigger, abs, err, resolveClosestPhysicalPath);
+        if (receipt) entries.push(receipt);
+        else skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
         continue;
       }
       if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) {
@@ -3045,7 +2970,6 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
@@ -3103,6 +3027,13 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
           skipped.push({ path: absPath, reason: 'outside-root' });
           continue;
         }
+        if (trigger === `auto:${DANGLING_BACKUP_ACTION}` && (
+          !safeDanglingTarget(absPath, rawTarget, allowedRoots) ||
+          classifyPathExclusion(resolvedLinkTarget, { allowedRoots, storeDir })
+        )) {
+          skipped.push({ path: absPath, reason: 'unsafe-link-target' });
+          continue;
+        }
         entries.push({
           path: absPath,
           kind: 'symlink',
@@ -3111,6 +3042,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
           mode: read.mode,
           mtimeMs: read.mtimeMs,
           symlinkTarget: rawTarget,
+          ...(IS_WIN && trigger === `auto:${DANGLING_BACKUP_ACTION}` ? { restoreLinkType: windowsBackupLinkType(absPath) } : {}),
         });
         continue;
       }
@@ -3372,6 +3304,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
     return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
   }
 
+  const entries = [];
   const candidateQueue = [];
   const skipped = [];
   if (Array.isArray(opts.targets)) {
@@ -3394,7 +3327,9 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
       try {
         lst = await fs.promises.lstat(abs);
       } catch (err) {
-        skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
+        const receipt = creationReceipt(opts, trigger, abs, err, resolveClosestPhysicalPath);
+        if (receipt) entries.push(receipt);
+        else skipped.push({ path: abs, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' });
         continue;
       }
       if (lst.isDirectory() && opts.fileTargets?.includes(rawTarget)) {
@@ -3427,7 +3362,6 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
@@ -3508,6 +3442,13 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
           skipped.push({ path: absPath, reason: 'outside-root' });
           continue;
         }
+        if (trigger === `auto:${DANGLING_BACKUP_ACTION}` && (
+          !safeDanglingTarget(absPath, rawTarget, allowedRoots) ||
+          classifyPathExclusion(resolvedLinkTarget, { allowedRoots, storeDir })
+        )) {
+          skipped.push({ path: absPath, reason: 'unsafe-link-target' });
+          continue;
+        }
         entries.push({
           path: absPath,
           kind: 'symlink',
@@ -3516,6 +3457,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
           mode: read.mode,
           mtimeMs: read.mtimeMs,
           symlinkTarget: rawTarget,
+          ...(IS_WIN && trigger === `auto:${DANGLING_BACKUP_ACTION}` ? { restoreLinkType: windowsBackupLinkType(absPath) } : {}),
         });
         continue;
       }
@@ -3837,6 +3779,32 @@ export async function createPreMutationBackupAsync(actionName, targetPaths, opts
   }
 }
 
+// A pending receipt cannot authorize removal. Publish under the store lock and
+// activate the receipt only for the exact inode linked into the destination.
+export async function publishDoctorCreation(id, target, hash, publish, opts = {}) {
+  const storeDir = getBackupStoreDir(opts);
+  return withBackupStoreLockAsync(storeDir, (dirs) => {
+    const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
+    if (!got.ok) return got;
+    const { snapshot } = got;
+    const entry = snapshot.entries[0];
+    if (snapshot.entries.length !== 1 || snapshot.exactPaths !== true || !validCreationPath(snapshot.trigger, target) ||
+        entry?.path !== target || entry.kind !== 'absent' || entry.pending !== true || entry.createdSha256 !== hash) {
+      return { ok: false, error: 'The pending creation receipt does not match this edit.' };
+    }
+    entry.fileId = publish();
+    entry.pending = false;
+    try {
+      writeFileAtomicSecure(got.filePath, JSON.stringify(snapshot, null, 2) + '\n', 0o600);
+      return { ok: true };
+    } catch {
+      const rollback = undoCreation(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      return { ok: false, error: rollback.ok ? 'Receipt update failed. Doctor reverted the creation.' :
+        `Receipt update failed after creation. ${rollback.error}` };
+    }
+  }, { create: false, signal: opts.signal, hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts) });
+}
+
 export function createPreMutationBackup(actionName, targetPaths, opts = {}) {
   const safeAction = String(actionName || 'mutation')
     .toLowerCase()
@@ -4124,6 +4092,10 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
           continue;
         }
 
+        if (entry.kind === 'absent') {
+          files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
+          continue;
+        }
         if (entry.kind === 'symlink') {
           const expectedTarget = String(entry.symlinkTarget || '');
           const safeExpected = sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ');
@@ -4346,6 +4318,10 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
           continue;
         }
 
+        if (entry.kind === 'absent') {
+          files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
+          continue;
+        }
         if (entry.kind === 'symlink') {
           const expectedTarget = String(entry.symlinkTarget || '');
           const safeExpected = sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ');
@@ -4545,6 +4521,63 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
   );
 }
 
+// Node's Windows lstat identifies a link, but cannot distinguish a junction, a directory
+// symlink and a file symlink. Capture the reparse type before removing a dangling link.
+function windowsBackupLinkType(file) {
+  // Get-Item loads PowerShell modules and can stall under a headless account.
+  // Read the attributes of the link itself, including when its target is absent.
+  const script = `
+    if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+      $attrs = [IO.File]::GetAttributes($env:HM_BACKUP_LINK)
+      if (-not ($attrs -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+      if (-not ($attrs -band [IO.FileAttributes]::Directory)) { 'file'; exit 0 }
+      $kind = [IO.DirectoryInfo]::new($env:HM_BACKUP_LINK).LinkType
+    } else {
+      $item = Get-Item -Force -LiteralPath $env:HM_BACKUP_LINK
+      $kind = $item.LinkType
+      if ($kind -eq 'SymbolicLink' -and -not ($item.Attributes -band [IO.FileAttributes]::Directory)) { 'file'; exit 0 }
+    }
+    if ($kind -eq 'Junction') { 'junction' }
+    elseif ($kind -eq 'SymbolicLink') { 'dir' }`;
+  const res = runWindowsFileOperation(script, { HM_BACKUP_LINK: file });
+  const type = res.stdout?.trim();
+  return res.status === 0 && ['junction', 'file', 'dir'].includes(type) ? type : null;
+}
+
+// Only the dedicated one-link Doctor snapshot can recreate a symlink. Both the
+// destination and its missing referent must still meet the Doctor allowlist.
+function restoreDanglingInstructionLink(snapshot, entries, allowedRoots, storeDir, dryRun) {
+  const fail = (error) => ({ ok: false, code: 'EACCES', error });
+  if (snapshot.entries.length !== 1 || entries.length !== 1 || entries[0].kind !== 'symlink') {
+    return fail('Invalid dangling symlink snapshot');
+  }
+  const { path: file, symlinkTarget: raw, restoreLinkType } = entries[0];
+  const root = instructionLinkRoot(file, allowedRoots, { nestedProjects: true });
+  if (!root || !path.isAbsolute(file) || path.resolve(file) !== file ||
+      !safeDanglingTarget(file, raw, allowedRoots) ||
+      classifyPathExclusion(file, { allowedRoots, storeDir }) ||
+      classifyPathExclusion(path.resolve(path.dirname(file), raw), { allowedRoots, storeDir }) ||
+      (IS_WIN && !['file', 'dir', 'junction'].includes(restoreLinkType))) {
+    return fail('Link path or target no longer meets restore safety checks');
+  }
+  try {
+    let dir = root;
+    if (!fs.lstatSync(dir).isDirectory()) return fail('Unsafe symlink restore root');
+    for (const part of path.relative(root, path.dirname(file)).split(path.sep)) {
+      dir = path.join(dir, part);
+      if (!fs.lstatSync(dir).isDirectory()) return fail('Unsafe symlink restore ancestor');
+    }
+    if (fs.lstatSync(file, { throwIfNoEntry: false })) return fail('Restore destination already exists');
+    if (!dryRun && !createCheckedInstructionLink(file, raw, root, IS_WIN ? restoreLinkType : undefined)) {
+      return fail('Unable to create the link in the checked parent directory');
+    }
+  } catch (err) {
+    return { ok: false, code: err.code || 'EIO', error: 'Unable to restore the dangling symlink' };
+  }
+  return { ok: true, dryRun, snapshotId: snapshot.id, preRestoreSnapshotId: null,
+    restored: [{ path: file, sizeBytes: 0, sha256: null, action: 'create' }], skipped: [] };
+}
+
 function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   if (!dirs.exists) {
     return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
@@ -4561,6 +4594,9 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
   const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
   if (!matchRes.ok) return matchRes;
+  if (snapshot.trigger === `auto:${DANGLING_BACKUP_ACTION}`) {
+    return restoreDanglingInstructionLink(snapshot, matchRes.entries, allowedRoots, dirs.storeDir, dryRun);
+  }
 
   const verifiedPlan = [];
   const skipped = [];
@@ -4575,7 +4611,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
       continue;
     }
-    if (entry.kind !== 'file') {
+    if (entry.kind !== 'file' && entry.kind !== 'absent') {
       skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
       continue;
     }
@@ -4599,6 +4635,17 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
         error: `Refused to restore excluded target "${absTarget}" (${excl})`,
         path: absTarget,
       };
+    }
+
+    if (entry.kind === 'absent') {
+      if (!validCreationPath(snapshot.trigger, absTarget) || snapshot.exactPaths !== true) {
+        return { ok: false, code: 'ECORRUPT', error: 'Unrecognized Doctor creation receipt' };
+      }
+      const live = checkCreatedFile(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      if (!live.ok) return live;
+      if (live.missing) skipped.push({ path: absTarget, reason: 'already-absent' });
+      else verifiedPlan.push({ ...entry, liveExists: true });
+      continue;
     }
 
     let liveExists = false;
@@ -4661,7 +4708,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
         path: p.path,
         sizeBytes: p.sizeBytes,
         sha256: p.sha256,
-        action: p.liveExists ? 'overwrite' : 'create',
+        action: p.kind === 'absent' ? 'remove' : p.liveExists ? 'overwrite' : 'create',
       })),
       skipped,
     };
@@ -4718,6 +4765,17 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     const preMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
     if (preMkExcl !== null) {
       return makePartialFailure('EACCES', `Refused to restore excluded target "${item.path}" (${preMkExcl})`, item.path);
+    }
+
+    if (item.kind === 'absent') {
+      if (classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir }) !== null ||
+          preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256) {
+        return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
+      }
+      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
+      restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
+      continue;
     }
 
     const blob = readAndVerifyBlob(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
@@ -4860,6 +4918,9 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
   const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
   if (!matchRes.ok) return matchRes;
+  if (snapshot.trigger === `auto:${DANGLING_BACKUP_ACTION}`) {
+    return restoreDanglingInstructionLink(snapshot, matchRes.entries, allowedRoots, dirs.storeDir, dryRun);
+  }
 
   const verifiedPlan = [];
   const skipped = [];
@@ -4878,7 +4939,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
       continue;
     }
-    if (entry.kind !== 'file') {
+    if (entry.kind !== 'file' && entry.kind !== 'absent') {
       skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
       continue;
     }
@@ -4902,6 +4963,17 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
         error: `Refused to restore excluded target "${absTarget}" (${excl})`,
         path: absTarget,
       };
+    }
+
+    if (entry.kind === 'absent') {
+      if (!validCreationPath(snapshot.trigger, absTarget) || snapshot.exactPaths !== true) {
+        return { ok: false, code: 'ECORRUPT', error: 'Unrecognized Doctor creation receipt' };
+      }
+      const live = checkCreatedFile(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      if (!live.ok) return live;
+      if (live.missing) skipped.push({ path: absTarget, reason: 'already-absent' });
+      else verifiedPlan.push({ ...entry, liveExists: true });
+      continue;
     }
 
     let liveExists = false;
@@ -4964,7 +5036,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
         path: p.path,
         sizeBytes: p.sizeBytes,
         sha256: p.sha256,
-        action: p.liveExists ? 'overwrite' : 'create',
+        action: p.kind === 'absent' ? 'remove' : p.liveExists ? 'overwrite' : 'create',
       })),
       skipped,
     };
@@ -5022,6 +5094,17 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     await yieldAsyncTick(signal);
     if (signal?.aborted) {
       return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
+    }
+
+    if (item.kind === 'absent') {
+      if (classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir }) !== null ||
+          preCapturedHashByPath.get(exactFsKey(item.path)) !== item.createdSha256) {
+        return makePartialFailure('ECONFLICT', 'Restore refused because the target changed.', item.path);
+      }
+      const undone = undoCreation(item, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath);
+      if (!undone.ok) return makePartialFailure(undone.code, undone.error, item.path);
+      restored.push({ path: item.path, sizeBytes: 0, sha256: null, action: 'remove' });
+      continue;
     }
 
     const blob = await readAndVerifyBlobAsync(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });

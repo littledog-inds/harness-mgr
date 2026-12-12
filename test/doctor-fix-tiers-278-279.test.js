@@ -1330,3 +1330,33 @@ test('#278/#279 Codex R3 regressions: dotted TOML redaction, duplicate JSON keys
     rmTemp(tmp);
   }
 });
+
+test('#633 CLI previews and applies a project JSON repair through --cwd', () => {
+  const root = makeTempDir();
+  try {
+    const { env } = createIsolatedEnv(root, { HM_OFFLINE: '1' });
+    const project = path.join(root, 'workspace');
+    fs.mkdirSync(project);
+    const file = path.join(project, '.mcp.json');
+    const original = '{"mcpServers":{},}\n';
+    fs.writeFileSync(file, original);
+    const run = (...flags) => {
+      const res = runCli(['doctor', '--cwd', project, '--fix', 'config-syntax', '--json', ...flags], env, { cwd: root });
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      return JSON.parse(res.stdout);
+    };
+    assert.equal(run('--dry-run', '--safe-only').planned.length, 0);
+    const preview = run('--dry-run').planned;
+    assert.equal(preview.length, 1);
+    assert.equal(preview[0].fixTier, 'confirm-with-diff');
+    assert.ok(preview[0].diff);
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+    const applied = run('--yes').applied;
+    assert.equal(applied.length, 1);
+    assert.ok(applied[0].backupId);
+    assert.equal(fs.readFileSync(file, 'utf8'), '{"mcpServers":{}}\n');
+    assert.deepEqual(run('--dry-run').planned, []);
+  } finally {
+    rmTemp(root);
+  }
+});

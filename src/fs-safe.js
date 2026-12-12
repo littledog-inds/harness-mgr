@@ -57,6 +57,8 @@ function sanitizeTmpPrefix(rawPrefix) {
  *   mkdir?: boolean,
  *   fsync?: boolean,
  *   tmpPrefix?: string,
+ *   beforePublish?: () => void,
+ *   publishStaged?: (tempPath: string) => void,
  *   retries?: number,
  *   retryDelaysMs?: number[],
  *   fsOps?: typeof fs,
@@ -139,6 +141,11 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     let attempt = 0;
     while (true) {
       try {
+        opts.beforePublish?.();
+        if (opts.publishStaged) {
+          opts.publishStaged(tmpPath);
+          break;
+        }
         fsOps.renameSync(tmpPath, destPath);
         renamed = true;
         break;

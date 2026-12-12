@@ -5,7 +5,7 @@ import { formatRedactedCommandForLog } from '../updater.js';
 import { createHookCheckContext, detectBrokenHookScript, withHookVars } from './hook-command-check.js';
 import { annotateHookDuplicates } from './hook-duplicates.js';
 import { resolveHermesHome, scanHermesHooks } from './hooks-hermes.js';
-import { collectSettingsHooks, mergeSettingsEnv, scanGeminiHooks } from './hooks-settings.js';
+import { collectSettingsHooks, hookEditRef, mergeSettingsEnv, scanGeminiHooks } from './hooks-settings.js';
 import {
   HOME,
   LOCAL_APPDATA,
@@ -435,7 +435,7 @@ export function scanHooksAndPlugins(opts = {}) {
       for (const [ev, rawList] of Object.entries(agyObj.hooks)) {
         const list = Array.isArray(rawList) ? rawList : [rawList];
         let idx = 0;
-        for (const h of list) {
+        for (const [entryIndex, h] of list.entries()) {
           const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
           if (!rawCmd) continue;
           const enabled =
@@ -451,6 +451,7 @@ export function scanHooksAndPlugins(opts = {}) {
               })
             : { broken: false, issue: null };
           pushItem({
+            editRef: hookEditRef(entryIndex, null, h, h),
             id: `hook:agy:${ev}:${++idx}`,
             kind: 'hook',
             harness: 'agy',
@@ -697,7 +698,7 @@ export function scanHooksAndPlugins(opts = {}) {
         if (ev === 'version' || ev === 'disableAllHooks' || !rawList) continue;
         const list = Array.isArray(rawList) ? rawList : [rawList];
         let idx = 0;
-        for (const h of list) {
+        for (const [entryIndex, h] of list.entries()) {
           const rawCmd = typeof h === 'string' ? h : typeof h?.command === 'string' ? h.command : null;
           if (!rawCmd) continue;
           const enabled =
@@ -713,6 +714,7 @@ export function scanHooksAndPlugins(opts = {}) {
               })
             : { broken: false, issue: null };
           pushItem({
+            editRef: hookEditRef(entryIndex, null, h, h),
             id: `hook:cursor:${cs.scope}:${ev}:${++idx}`,
             kind: 'hook',
             harness: 'cursor',
