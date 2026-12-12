@@ -133,15 +133,18 @@ for (const [label, create, diff, restore] of [
     }
   });
 
-  test(`${label} restore preserves directories and live files that cannot be backed up`, async t => {
-    const { opts, target, snapshot, manifest } = fixture(t);
+  test(`${label} restore preserves an existing directory at the destination`, async t => {
+    const { opts, target, snapshot } = fixture(t);
     fs.unlinkSync(target);
     fs.mkdirSync(target);
     const directory = await restore(snapshot.id, opts);
     assert.equal(directory.code, 'EACCES');
     assert.equal(directory.path, target);
     assert.equal(fs.statSync(target).isDirectory(), true);
-    fs.rmdirSync(target);
+  });
+
+  test(`${label} restore preserves a live binary that cannot be backed up`, async t => {
+    const { opts, target, snapshot, manifest } = fixture(t);
     const binary = Buffer.from([0, 1]);
     fs.writeFileSync(target, binary, { mode: 0o600 });
     const report = await diff(snapshot.id, target, opts);
