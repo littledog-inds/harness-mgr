@@ -118,6 +118,17 @@ npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
+`npm run lint` also runs `actionlint` and `zizmor --offline` on `.github/workflows/` when both are on `PATH` outside the repository, so workflow findings show up before you push. It prints `SKIP` for a missing tool. Set `HM_REQUIRE_WORKFLOW_LINT=1` (or pass `--require-workflow-lint`) to fail instead, or `SKIP_WORKFLOW_LINT=1` (`--skip-workflow-lint`) to turn the step off. The `actionlint` and `zizmor` workflows still gate pull requests that change workflows.
+
+The `codeql` lint step scans `bin/`, `src/`, `scripts/`, and `test/` for four CodeQL JavaScript alerts that kept failing pull requests. It uses no dependencies and follows the CodeQL query logic:
+
+- `file-system-race` (`js/file-system-race`): an `exists`, `access`, `stat`, `lstat`, or `open` check, then `readFile`, `writeFile`, `appendFile`, or `open` on the same path in code the check dominates. A read after an exists check is allowed, as in CodeQL. An exists check that guards an `unlink` or `rm` of the same path is also reported.
+- `incomplete-escaping` (`js/incomplete-sanitization`): a global replace that inserts backslash escapes but does not escape backslashes, or a non-global replace of a metacharacter, a URL escape, or `..`.
+- `unanchored-alternation` (`js/regex/missing-regexp-anchor`): `^` on only the first alternative or `$` on only the last, as in `/^a|b/`.
+- `nested-quantifier` (`js/polynomial-redos`, `js/redos`): a repeated group whose body is one repeated term plus optional terms, as in `/(a+)+/` or `/(\w+\s?)*/`.
+
+To keep a deliberate hit, add `// hm-lint-ignore[<rule-id>] <reason>` at the end of the line, or on a comment-only line directly above it. The reason is required.
+
 ## Upstream harness acceptance
 
 [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) runs `npm run test:e2e:upstream -- --install` (`scripts/upstream-harness-acceptance.mjs`) on ubuntu, macOS, and Windows. The script installs the latest `@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`, and `opencode-ai` into a throwaway sandbox (its own `HOME`, `CODEX_HOME`, XDG dirs, npm prefix, and an allowlisted environment with no credentials). npm runs with `--ignore-scripts`; the script then runs only the `node <file>` postinstall of Claude Code and OpenCode, which places their native binaries. It starts every harness without a shell: a Node bin runs under the current Node, a native bin runs directly.

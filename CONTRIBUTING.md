@@ -10,7 +10,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 
 - Node.js `>= 20` (ESM only, zero runtime `npm` dependencies)
 - Git, Gitleaks, and OpenAI Codex CLI (`codex` on `PATH`) for the live `.githooks/pre-commit` workflow (`npm run setup:hooks`)
-- Optional external static-analysis tools on `PATH`: `oxlint` (`npm i -g oxlint`) and TypeScript `tsc` (`npm i -g typescript`) for `npm run lint` and `npm run typecheck`
+- Optional external static-analysis tools on `PATH`: `oxlint` (`npm i -g oxlint`), `actionlint` and `zizmor` (`brew install actionlint zizmor`) for `npm run lint`, and TypeScript `tsc` (`npm i -g typescript`) for `npm run typecheck`
 
 ## Local setup
 
@@ -18,7 +18,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 git clone https://github.com/littledog-inds/harness-mgr.git
 cd harness-mgr
 npm run setup:hooks      # enables .githooks/pre-commit (Gitleaks + Codex review)
-npm run lint             # syntax, relative ESM imports, Oxlint, package.json, catalog/registry.json, Gitleaks
+npm run lint             # syntax, ESM imports, Oxlint, package.json, registry, Gitleaks, CodeQL patterns, actionlint, zizmor
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check

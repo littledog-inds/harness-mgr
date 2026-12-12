@@ -14,12 +14,14 @@ import { validateMcpCatalogConfig } from '../src/mcp-catalog-config.js';
 import {
   buildExternalEnv,
   extractWindowsNpmNodeShimScript,
-  getPathEnvValue,
-  getToolCandidateNames,
   isInsideDir,
   resolveExternalNodeTool,
+  resolveExternalTool,
   unwrapWindowsNpmCmdShim as unwrapWindowsNpmCmdShimWithRoot,
 } from './external-tool.mjs';
+import { tokenizeJs } from './lib/js-tokenize.mjs';
+import { CODEQL_PATTERN_RULES, checkCodeqlPatterns } from './lib/codeql-patterns.mjs';
+import { checkWorkflowLint, formatWorkflowToolStatus } from './lib/workflow-lint.mjs';
 
 export { buildExternalEnv, extractWindowsNpmNodeShimScript, resolveExternalNodeTool };
 
@@ -34,46 +36,6 @@ const REGISTRY_CATEGORIES = ['apps', 'utilities', 'mcps', 'skills', 'lsps', 'har
 const WORKS_WITH_REQUIRED_CATEGORIES = new Set(['utilities', 'mcps', 'skills', 'lsps']);
 const MAX_REGISTRY_BYTES = 512 * 1024;
 const OXLINT_INSTALL_HINT = "install with 'npm i -g oxlint' or 'brew install oxlint'";
-
-const REGEX_PREV_KEYWORDS = new Set([
-  'return',
-  'case',
-  'throw',
-  'in',
-  'of',
-  'typeof',
-  'void',
-  'delete',
-  'new',
-  'yield',
-  'await',
-  'else',
-  'do',
-]);
-
-const REGEX_PREV_PUNCT = new Set([
-  '(',
-  '[',
-  '{',
-  ',',
-  ';',
-  ':',
-  '?',
-  '!',
-  '~',
-  '=',
-  '+',
-  '-',
-  '*',
-  '%',
-  '&',
-  '|',
-  '^',
-  '<',
-  '>',
-  '=>',
-  '/',
-]);
 
 const dirEntryCache = new Map();
 
@@ -94,83 +56,6 @@ export function unwrapWindowsNpmCmdShim(batchPath, repoRoot = REPO_ROOT, options
 
 export function resolveOxlintCommand(repoRoot = REPO_ROOT, options = {}) {
   return resolveExternalNodeTool('oxlint', repoRoot, options);
-}
-
-function resolveExternalTool(toolName, repoRoot) {
-  const absRepoRoot = path.resolve(repoRoot);
-  let realRepoRoot;
-  try {
-    realRepoRoot = fs.realpathSync.native(absRepoRoot);
-  } catch {
-    realRepoRoot = absRepoRoot;
-  }
-  const isInsideRepo = (targetPath) =>
-    isInsideDir(targetPath, absRepoRoot) || isInsideDir(targetPath, realRepoRoot);
-
-  const pathEnv = getPathEnvValue(process.env);
-  if (!pathEnv) {
-    return { found: false, path: null };
-  }
-
-  const candidateNames = getToolCandidateNames(toolName);
-  const dirs = pathEnv.split(path.delimiter);
-
-  for (const rawDir of dirs) {
-    let dir = rawDir.trim();
-    if (!dir) continue;
-    if (process.platform === 'win32' && dir.length >= 2 && dir.startsWith('"') && dir.endsWith('"')) {
-      dir = dir.slice(1, -1).trim();
-      if (!dir) continue;
-    }
-
-    const absDir = path.resolve(dir);
-    if (isInsideRepo(absDir)) continue;
-    try {
-      const realDir = fs.realpathSync.native(absDir);
-      if (isInsideRepo(realDir)) continue;
-    } catch {
-      continue;
-    }
-
-    for (const name of candidateNames) {
-      const candidate = path.join(absDir, name);
-      if (isInsideRepo(candidate)) {
-        continue;
-      }
-
-      let realCandidate;
-      try {
-        realCandidate = fs.realpathSync.native(candidate);
-      } catch {
-        continue;
-      }
-
-      if (isInsideRepo(realCandidate)) {
-        continue;
-      }
-
-      let stat;
-      try {
-        stat = fs.statSync(realCandidate);
-      } catch {
-        continue;
-      }
-      if (!stat.isFile()) {
-        continue;
-      }
-
-      try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-      } catch {
-        continue;
-      }
-
-      // Return the approved candidate path (not realpath) so multicall symlinks preserve argv[0].
-      return { found: true, path: candidate };
-    }
-  }
-
-  return { found: false, path: null };
 }
 
 function formatSpawnFailure(res) {
@@ -234,229 +119,6 @@ function collectJsFiles(dirs) {
   }
   files.sort((a, b) => toRepoRel(a).localeCompare(toRepoRel(b)));
   return files;
-}
-
-function isIdentStart(ch) {
-  return (
-    (ch >= 'a' && ch <= 'z') ||
-    (ch >= 'A' && ch <= 'Z') ||
-    ch === '_' ||
-    ch === '$'
-  );
-}
-
-function isIdentPart(ch) {
-  return isIdentStart(ch) || (ch >= '0' && ch <= '9');
-}
-
-function canStartRegex(prevToken) {
-  if (!prevToken) return true;
-  if (prevToken.type === 'ident') return REGEX_PREV_KEYWORDS.has(prevToken.value);
-  if (prevToken.type === 'punct') return REGEX_PREV_PUNCT.has(prevToken.value);
-  return false;
-}
-
-/**
- * Lightweight JS tokenizer that strips comments, regexes, and template literal text
- * so static/dynamic ESM import/export specifiers can be extracted accurately.
- */
-function tokenizeJs(src) {
-  const tokens = [];
-  const len = src.length;
-  let i = 0;
-  let line = 1;
-  // Stack of brace depths for active template literal `${ ... }` interpolations
-  const templateBraceDepths = [];
-
-  // Skip leading shebang
-  if (src.startsWith('#!')) {
-    while (i < len && src[i] !== '\n') i++;
-  }
-
-  function scanTemplateChunk(startLine) {
-    let chunkLine = startLine;
-    while (i < len) {
-      const ch = src[i];
-      if (ch === '\\') {
-        if (src[i + 1] === '\n') chunkLine++;
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        i++;
-        tokens.push({ type: 'template', value: '`', line: chunkLine });
-        return chunkLine;
-      }
-      if (ch === '$' && src[i + 1] === '{') {
-        i += 2;
-        tokens.push({ type: 'punct', value: '${', line: chunkLine });
-        templateBraceDepths.push(0);
-        return chunkLine;
-      }
-      if (ch === '\n') chunkLine++;
-      i++;
-    }
-    return chunkLine;
-  }
-
-  while (i < len) {
-    const ch = src[i];
-
-    // Whitespace
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v') {
-      i++;
-      continue;
-    }
-    if (ch === '\n') {
-      line++;
-      i++;
-      continue;
-    }
-
-    // Comments
-    if (ch === '/' && src[i + 1] === '/') {
-      i += 2;
-      while (i < len && src[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < len && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') line++;
-        i++;
-      }
-      i += 2;
-      continue;
-    }
-
-    // String literals
-    if (ch === '\'' || ch === '"') {
-      const quote = ch;
-      const startLine = line;
-      i++;
-      let value = '';
-      while (i < len && src[i] !== quote) {
-        if (src[i] === '\\') {
-          if (i + 1 < len) {
-            const next = src[i + 1];
-            if (next === '\n') line++;
-            else value += next;
-            i += 2;
-            continue;
-          }
-        }
-        if (src[i] === '\n') line++;
-        value += src[i];
-        i++;
-      }
-      if (i < len && src[i] === quote) i++;
-      tokens.push({ type: 'string', value, line: startLine });
-      continue;
-    }
-
-    // Template literals
-    if (ch === '`') {
-      const startLine = line;
-      i++;
-      line = scanTemplateChunk(startLine);
-      continue;
-    }
-
-    // Track braces inside template interpolations
-    if (ch === '{' && templateBraceDepths.length > 0) {
-      templateBraceDepths[templateBraceDepths.length - 1]++;
-      tokens.push({ type: 'punct', value: '{', line });
-      i++;
-      continue;
-    }
-    if (ch === '}' && templateBraceDepths.length > 0) {
-      if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
-        templateBraceDepths.pop();
-        tokens.push({ type: 'punct', value: '}', line });
-        i++;
-        line = scanTemplateChunk(line);
-        continue;
-      }
-      templateBraceDepths[templateBraceDepths.length - 1]--;
-      tokens.push({ type: 'punct', value: '}', line });
-      i++;
-      continue;
-    }
-
-    // Regex literal vs division operator
-    if (ch === '/') {
-      const prev = tokens[tokens.length - 1];
-      if (canStartRegex(prev)) {
-        const startLine = line;
-        i++;
-        let inClass = false;
-        while (i < len) {
-          const rc = src[i];
-          if (rc === '\\') {
-            i += 2;
-            continue;
-          }
-          if (rc === '[') {
-            inClass = true;
-            i++;
-            continue;
-          }
-          if (rc === ']') {
-            inClass = false;
-            i++;
-            continue;
-          }
-          if (rc === '/' && !inClass) {
-            i++;
-            while (i < len && isIdentPart(src[i])) i++;
-            break;
-          }
-          if (rc === '\n') {
-            line++;
-            i++;
-            break;
-          }
-          i++;
-        }
-        tokens.push({ type: 'regex', value: '//', line: startLine });
-        continue;
-      }
-      tokens.push({ type: 'punct', value: '/', line });
-      i++;
-      continue;
-    }
-
-    // Identifiers / keywords
-    if (isIdentStart(ch)) {
-      const start = i;
-      i++;
-      while (i < len && isIdentPart(src[i])) i++;
-      tokens.push({ type: 'ident', value: src.slice(start, i), line });
-      continue;
-    }
-
-    // Numbers
-    if (ch >= '0' && ch <= '9') {
-      const start = i;
-      i++;
-      while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
-      tokens.push({ type: 'number', value: src.slice(start, i), line });
-      continue;
-    }
-
-    // Multi-char punctuators relevant to regex heuristic
-    const two = src.slice(i, i + 2);
-    if (two === '=>' || two === '++' || two === '--') {
-      tokens.push({ type: 'punct', value: two, line });
-      i += 2;
-      continue;
-    }
-
-    tokens.push({ type: 'punct', value: ch, line });
-    i++;
-  }
-
-  return tokens;
 }
 
 function extractModuleSpecifiers(src) {
@@ -1278,26 +940,49 @@ export function formatLintHelp() {
     '  node scripts/lint.mjs [options]',
     '',
     'Options:',
-    '  -h, --help            Show this help message',
-    '  --require-oxlint      Fail if oxlint is not installed on PATH',
-    '  --skip-oxlint         Skip Oxlint static analysis',
+    '  -h, --help                Show this help message',
+    '  --require-oxlint          Fail if oxlint is not installed on PATH',
+    '  --skip-oxlint             Skip Oxlint static analysis',
+    '  --require-workflow-lint   Fail if actionlint or zizmor is not installed on PATH',
+    '  --skip-workflow-lint      Skip actionlint and zizmor --offline on .github/workflows/',
     '',
     'Environment:',
-    '  HM_REQUIRE_OXLINT=1   Equivalent to --require-oxlint',
-    '  SKIP_OXLINT=1         Equivalent to --skip-oxlint',
+    '  HM_REQUIRE_OXLINT=1           Equivalent to --require-oxlint',
+    '  SKIP_OXLINT=1                 Equivalent to --skip-oxlint',
+    '  HM_REQUIRE_WORKFLOW_LINT=1    Equivalent to --require-workflow-lint',
+    '  SKIP_WORKFLOW_LINT=1          Equivalent to --skip-workflow-lint',
+    '',
+    'Flags override environment variables. A require/skip pair for the same tool is an error.',
+    '',
+    'Static checks always run: syntax, relative imports, package.json, catalog registry, and',
+    'CodeQL patterns (file-system-race, incomplete-escaping, unanchored-alternation,',
+    'nested-quantifier) over bin/, src/, scripts/, test/. Suppress a deliberate hit with a',
+    'comment on the same line or the line above: // hm-lint-ignore[<rule-id>] <reason>',
     '',
     'Examples:',
     '  npm run lint',
     '  HM_REQUIRE_OXLINT=1 npm run lint',
-    '  node scripts/lint.mjs --require-oxlint',
+    '  node scripts/lint.mjs --require-oxlint --require-workflow-lint',
   ].join('\n');
 }
 
+const LINT_TOGGLES = [
+  { key: 'Oxlint', flag: 'oxlint', requireEnv: 'HM_REQUIRE_OXLINT', skipEnv: 'SKIP_OXLINT' },
+  { key: 'WorkflowLint', flag: 'workflow-lint', requireEnv: 'HM_REQUIRE_WORKFLOW_LINT', skipEnv: 'SKIP_WORKFLOW_LINT' },
+];
+
+/**
+ * @param {string[]} [argv]
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {{ help: boolean, requireOxlint: boolean, skipOxlint: boolean, requireWorkflowLint: boolean, skipWorkflowLint: boolean, error: string | null }}
+ */
 export function parseLintArgs(argv = process.argv.slice(2), env = process.env) {
+  const empty = { help: false, requireOxlint: false, skipOxlint: false, requireWorkflowLint: false, skipWorkflowLint: false };
+  const usage = ' Run "node scripts/lint.mjs --help" for usage.';
   let help = false;
-  let requireFlag = false;
-  let skipFlag = false;
   let stopFlags = false;
+  const flags = new Set();
+  const known = new Set(LINT_TOGGLES.flatMap((t) => [`--require-${t.flag}`, `--skip-${t.flag}`]));
 
   for (const arg of argv) {
     if (!stopFlags && arg === '--') {
@@ -1308,51 +993,37 @@ export function parseLintArgs(argv = process.argv.slice(2), env = process.env) {
       help = true;
       continue;
     }
-    if (!stopFlags && arg === '--require-oxlint') {
-      requireFlag = true;
+    if (!stopFlags && known.has(arg)) {
+      flags.add(arg);
       continue;
     }
-    if (!stopFlags && arg === '--skip-oxlint') {
-      skipFlag = true;
-      continue;
+    return { ...empty, error: `Unknown argument "${arg}".${usage}` };
+  }
+
+  if (help) return { ...empty, help: true, error: null };
+
+  const result = { ...empty, error: null };
+  for (const t of LINT_TOGGLES) {
+    const requireFlag = flags.has(`--require-${t.flag}`);
+    const skipFlag = flags.has(`--skip-${t.flag}`);
+    if (requireFlag && skipFlag) {
+      return {
+        ...empty,
+        error: `Conflicting flags: --require-${t.flag} and --skip-${t.flag} cannot be used together.${usage}`,
+      };
     }
-    return {
-      help: false,
-      requireOxlint: false,
-      skipOxlint: false,
-      error: `Unknown argument "${arg}". Run "node scripts/lint.mjs --help" for usage.`,
-    };
+    const envRequire = env?.[t.requireEnv] === '1';
+    const envSkip = env?.[t.skipEnv] === '1';
+    if (!requireFlag && !skipFlag && envRequire && envSkip) {
+      return {
+        ...empty,
+        error: `Conflicting environment variables: ${t.requireEnv}=1 and ${t.skipEnv}=1 cannot both be set.`,
+      };
+    }
+    result[`require${t.key}`] = requireFlag ? true : skipFlag ? false : envRequire;
+    result[`skip${t.key}`] = skipFlag ? true : requireFlag ? false : envSkip;
   }
-
-  if (help) {
-    return { help: true, requireOxlint: false, skipOxlint: false, error: null };
-  }
-
-  if (requireFlag && skipFlag) {
-    return {
-      help: false,
-      requireOxlint: false,
-      skipOxlint: false,
-      error: 'Conflicting flags: --require-oxlint and --skip-oxlint cannot be used together. Run "node scripts/lint.mjs --help" for usage.',
-    };
-  }
-
-  const envRequire = env?.HM_REQUIRE_OXLINT === '1';
-  const envSkip = env?.SKIP_OXLINT === '1';
-
-  if (!requireFlag && !skipFlag && envRequire && envSkip) {
-    return {
-      help: false,
-      requireOxlint: false,
-      skipOxlint: false,
-      error: 'Conflicting environment variables: HM_REQUIRE_OXLINT=1 and SKIP_OXLINT=1 cannot both be set.',
-    };
-  }
-
-  const requireOxlint = requireFlag ? true : skipFlag ? false : envRequire;
-  const skipOxlint = skipFlag ? true : requireFlag ? false : envSkip;
-
-  return { help: false, requireOxlint, skipOxlint, error: null };
+  return result;
 }
 
 function main() {
@@ -1376,6 +1047,12 @@ function main() {
   const pkgRes = checkPackageJson();
   const regRes = checkRegistryCatalog();
   const gitleaksRes = checkGitleaks();
+  const codeqlRes = checkCodeqlPatterns(files, REPO_ROOT);
+  const workflowRes = checkWorkflowLint({
+    repoRoot: REPO_ROOT,
+    requireWorkflowLint: cli.requireWorkflowLint,
+    skipWorkflowLint: cli.skipWorkflowLint,
+  });
 
   const allErrors = [
     ...syntaxRes.errors,
@@ -1384,6 +1061,8 @@ function main() {
     ...pkgRes.errors,
     ...regRes.errors,
     ...gitleaksRes.errors,
+    ...codeqlRes.errors,
+    ...workflowRes.errors,
   ];
 
   console.log(`[lint] syntax:   ${syntaxRes.ok ? 'OK' : 'FAIL'} (${syntaxRes.count} JS/MJS files)`);
@@ -1409,6 +1088,12 @@ function main() {
       ? `${gitleaksRes.scannedDirs} source dirs + staged diff`
       : `${gitleaksRes.scannedDirs} source dirs`;
     console.log(`[lint] gitleaks: ${gitleaksRes.ok ? 'OK' : 'FAIL'} (${gitleaksRes.version}; ${scope})`);
+  }
+  console.log(
+    `[lint] codeql:   ${codeqlRes.ok ? 'OK' : 'FAIL'} (${codeqlRes.count} files; ${CODEQL_PATTERN_RULES.join(', ')})`
+  );
+  for (const tool of workflowRes.tools) {
+    console.log(formatWorkflowToolStatus(tool));
   }
 
   if (allErrors.length > 0) {
