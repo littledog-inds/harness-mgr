@@ -47,6 +47,9 @@ const AGENTS_HARNESS_IDS = new Set([
 ]);
 const GEMINI_HARNESS_IDS = new Set(['gemini', 'agy']);
 
+/** The first-line marker `hm rules sync` writes into managed copies (after an optional BOM). */
+const HM_MANAGED_HEADER_RE = /^\uFEFF?[ \t]*<!--\s*hm-managed:[^>\n]*-->[ \t]*(?:\n|$)/i;
+
 export function checkWorkspaceInstructionFiles(c) {
   const {
     pushItem,
@@ -148,8 +151,12 @@ export function checkWorkspaceInstructionFiles(c) {
         ? readFileCached(readTargetPath, CLAUDE_MD_MAX_BYTES, { computeHash: true })
         : null;
       const isOk = Boolean(readRes && readRes.status === 'ok' && !readRes.hasNul);
-      const normText = isOk && !readRes.truncatedRead ? readRes.text.replace(/\r\n/g, '\n').trim() : null;
-      const comparable = isOk && (!readRes.truncatedRead || readRes.contentHash !== null);
+      // A leading `hm rules sync` managed header is not content: a synced GEMINI.md matches AGENTS.md (#634).
+      const normText =
+        isOk && !readRes.truncatedRead ? readRes.text.replace(/\r\n/g, '\n').replace(HM_MANAGED_HEADER_RE, '').trim() : null;
+      // A truncated managed copy cannot have its header stripped, so its hash is no evidence of divergence.
+      const truncatedManaged = Boolean(isOk && readRes.truncatedRead && HM_MANAGED_HEADER_RE.test(String(readRes.text || '')));
+      const comparable = isOk && !truncatedManaged && (!readRes.truncatedRead || readRes.contentHash !== null);
       activeSiblings.push({
         ...s,
         isSymlink: lst.isSymbolicLink(),
@@ -179,6 +186,12 @@ export function checkWorkspaceInstructionFiles(c) {
         for (let j = i + 1; j < activeSiblings.length; j++) {
           const a = activeSiblings[i];
           const b = activeSiblings[j];
+          // Identical text joins the same group, so a file that imports one of them (CLAUDE.md ->
+          // @AGENTS.md) is unified with the other too (a synced GEMINI.md copy, #634).
+          if (a.normText !== null && b.normText !== null && a.normText === b.normText) {
+            unionComp(i, j);
+            continue;
+          }
           if (filesShareCanonicalTarget(a.filePath, b.filePath)) {
             unionComp(i, j);
             continue;
@@ -243,7 +256,7 @@ export function checkWorkspaceInstructionFiles(c) {
           severity: 'warn',
           title: `Diverged sibling instruction files (${divergedList.join(', ')})`,
           subtitle: `${divergedList.length} files diverged`,
-          detail: `Workspace contains unlinked, diverged instruction files (${divergedList.join(', ')}) for multiple installed harnesses. Because they are neither symlinked nor @-importing each other, harnesses will follow conflicting rules. Unify on one canonical file (e.g. AGENTS.md) using symlinks or @AGENTS.md imports.`,
+          detail: `Workspace contains unlinked, diverged instruction files (${divergedList.join(', ')}) for multiple installed harnesses. Because they are neither symlinked nor @-importing each other, harnesses will follow conflicting rules. Unify on one canonical file (e.g. AGENTS.md): run \`hm rules sync\` to generate the other files from AGENTS.md (preview with \`hm rules sync --dry-run\`), or use symlinks or @AGENTS.md imports.`,
           harness: null,
           path: path.join(cwd, divergedList[0]),
           sizeBytes: 0,

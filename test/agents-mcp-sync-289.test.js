@@ -94,7 +94,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   fs.writeFileSync(path.join(projectDir, '.cursorrules'), 'legacy cursor rule\n', 'utf8');
 
   // 1. Dry-run performs ZERO writes (codex+opencode deduplicate to workspace AGENTS.md which is source)
-  const dryRes = runHmCli(['rules', 'sync', '--dry-run', '--json', '--no-input'], {
+  const dryRes = runHmCli(['rules', 'sync', '--all', '--dry-run', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -113,7 +113,7 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   assert.equal(fs.existsSync(path.join(configDir, 'backups')), false);
 
   // 2. Real sync creates all targets + baselines + pre-mutation backup
-  const syncRes = runHmCli(['rules', 'sync', '--json', '--no-input'], {
+  const syncRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -149,14 +149,14 @@ test('#289: hm rules sync --dry-run previews all targets with zero writes, real 
   assert.equal(Object.keys(loadedBaselines.entries).length, 4);
 
   // 3. Re-running sync with no edits reports all non-source targets unchanged
-  const noopRes = runHmCli(['rules', 'sync', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const noopRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(noopRes.status, 0);
   const noopJson = JSON.parse(noopRes.stdout);
   assert.ok(noopJson.operations.every((op) => op.status === 'unchanged' || op.status === 'source'));
 
   // 4. Editing canonical AGENTS.md updates all managed targets cleanly (matching baseline hashes)
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), `${canonicalContent}- Keep diffs minimal.\n`, 'utf8');
-  const updRes = runHmCli(['rules', 'sync', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const updRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(updRes.status, 0, `canonical update sync failed: ${updRes.stderr}`);
   const updJson = JSON.parse(updRes.stdout);
   assert.equal(updJson.operations.find((o) => o.targetId === 'gemini').appliedAction, 'updated');
@@ -183,7 +183,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   fs.writeFileSync(path.join(projectDir, 'AGENTS.md'), '# Rules\n\n- Original rule.\n', 'utf8');
 
-  const initRes = runHmCli(['rules', 'sync', '--json', '--no-input'], { cwd: projectDir, configDir });
+  const initRes = runHmCli(['rules', 'sync', '--all', '--json', '--no-input'], { cwd: projectDir, configDir });
   assert.equal(initRes.status, 0, initRes.stderr);
 
   const geminiPath = path.join(projectDir, 'GEMINI.md');
@@ -191,13 +191,13 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   fs.writeFileSync(geminiPath, localEdit, 'utf8');
 
   // 1. Under --no-input without --on-drift (even with --yes!), MUST refuse overwrite and exit non-zero
-  const blockedRes = runHmCli(['rules', 'sync', '--no-input', '--yes'], { cwd: projectDir, configDir });
+  const blockedRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--yes'], { cwd: projectDir, configDir });
   assert.equal(blockedRes.status, 1);
   assert.match(blockedRes.stdout, /DRIFT CONFLICT/);
   assert.equal(fs.readFileSync(geminiPath, 'utf8'), localEdit);
 
   // 2. P2: --dry-run --on-drift pull previews canonicalDiff & propagated target diffs without writing!
-  const dryPullRes = runHmCli(['rules', 'sync', '--dry-run', '--on-drift', 'pull', '--json', '--no-input'], {
+  const dryPullRes = runHmCli(['rules', 'sync', '--all', '--dry-run', '--on-drift', 'pull', '--json', '--no-input'], {
     cwd: projectDir,
     configDir,
   });
@@ -209,7 +209,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   assert.ok(!fs.readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf8').includes('Added locally in Gemini'));
 
   // 3. --on-drift keep-local preserves local edit
-  const keepRes = runHmCli(['rules', 'sync', '--no-input', '--on-drift', 'keep-local', '--json'], {
+  const keepRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'keep-local', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -218,7 +218,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
 
   // 4. --on-drift pull backs up first, pulls into AGENTS.md, and propagates to other targets
   const snapsBeforePull = listBackupSnapshots({ configDir }).snapshots.length;
-  const pullRes = runHmCli(['rules', 'sync', '--no-input', '--on-drift', 'pull', '--json'], {
+  const pullRes = runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'pull', '--json'], {
     cwd: projectDir,
     configDir,
   });
@@ -242,7 +242,7 @@ test('#289: bidirectional drift protection, Claude import merge/refusal, dry-run
   assert.ok(!fs.readFileSync(path.join(projectDir, 'AGENTS.md'), 'utf8').includes('Added locally in Gemini'));
 
   // Re-apply pull so baselines are in sync before testing CLAUDE.md import bridge pull
-  runHmCli(['rules', 'sync', '--no-input', '--on-drift', 'overwrite', '--json'], { cwd: projectDir, configDir });
+  runHmCli(['rules', 'sync', '--all', '--no-input', '--on-drift', 'overwrite', '--json'], { cwd: projectDir, configDir });
 
   // 6. P1: Pulling from CLAUDE.md with @AGENTS.md intact MERGES appended line into canonical (does NOT wipe prior rules!)
   const claudePath = path.join(projectDir, 'CLAUDE.md');

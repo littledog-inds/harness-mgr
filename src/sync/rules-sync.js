@@ -22,6 +22,7 @@ import {
 } from './drift-store.js';
 import { parseMdcFrontmatter } from '../ecosystem/rules.js';
 import { lstatSafe } from '../fs-safe.js';
+import { deleteOrphanedRulesTarget, findOrphanedRulesTargets, hasLocalParentDir, summarizeOrphans } from './rules-managed.js';
 
 export const DEFAULT_RULES_SOURCE = 'AGENTS.md';
 
@@ -123,18 +124,34 @@ function deduplicateRulesTargetsByPath(targets) {
  * Parse and validate a `--targets` filter (string or array) into ordered deduplicated target definitions.
  * Explicit empty values (e.g. `--targets ,` or `--targets ""`) are rejected instead of expanding to all targets.
  *
+ * Without an explicit filter, `opts.installedTargetIds` (when given) narrows the default to the targets
+ * whose harness is installed (#634); the others are returned in `skipped`. `null` keeps every target.
+ *
  * @param {string | string[] | null | undefined} rawTargets
- * @returns {{ ok: boolean, targets: Array<{ id: string, label: string, relPath: string, format: string, targetIds: string[] }>, invalid: string[] }}
+ * @param {{ installedTargetIds?: Iterable<string> | null }} [opts]
+ * @returns {{ ok: boolean, targets: Array<{ id: string, label: string, relPath: string, format: string, targetIds: string[] }>, invalid: string[], skipped: Array<{ targetId: string, label: string, relPath: string, reason: string }> }}
  */
-export function resolveRulesSyncTargets(rawTargets) {
+export function resolveRulesSyncTargets(rawTargets, opts = {}) {
   if (rawTargets === null || rawTargets === undefined) {
-    return { ok: true, targets: deduplicateRulesTargetsByPath([...RULES_SYNC_TARGETS]), invalid: [] };
+    const installedRaw = opts?.installedTargetIds;
+    if (installedRaw === null || installedRaw === undefined) {
+      return { ok: true, targets: deduplicateRulesTargetsByPath([...RULES_SYNC_TARGETS]), invalid: [], skipped: [] };
+    }
+    const installed = new Set([...installedRaw].map((id) => String(id).toLowerCase()));
+    const kept = RULES_SYNC_TARGETS.filter((t) => installed.has(t.id));
+    const skipped = RULES_SYNC_TARGETS.filter((t) => !installed.has(t.id)).map((t) => ({
+      targetId: t.id,
+      label: t.label,
+      relPath: t.relPath,
+      reason: 'not-installed',
+    }));
+    return { ok: true, targets: deduplicateRulesTargetsByPath(kept), invalid: [], skipped };
   }
   const tokens = (Array.isArray(rawTargets) ? rawTargets : String(rawTargets).split(','))
     .map((s) => String(s ?? '').trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 0) {
-    return { ok: false, targets: [], invalid: ['<empty>'] };
+    return { ok: false, targets: [], invalid: ['<empty>'], skipped: [] };
   }
   /** @type {Array<typeof RULES_SYNC_TARGETS[number]>} */
   const matched = [];
@@ -158,15 +175,15 @@ export function resolveRulesSyncTargets(rawTargets) {
   }
   // Validate EVERY token before expanding `all` so `--targets typo,all` is still a usage error.
   if (invalid.length > 0) {
-    return { ok: false, targets: [], invalid };
+    return { ok: false, targets: [], invalid, skipped: [] };
   }
   if (wantsAll) {
-    return { ok: true, targets: deduplicateRulesTargetsByPath([...RULES_SYNC_TARGETS]), invalid: [] };
+    return { ok: true, targets: deduplicateRulesTargetsByPath([...RULES_SYNC_TARGETS]), invalid: [], skipped: [] };
   }
   if (matched.length === 0) {
-    return { ok: false, targets: [], invalid: ['<empty>'] };
+    return { ok: false, targets: [], invalid: ['<empty>'], skipped: [] };
   }
-  return { ok: true, targets: deduplicateRulesTargetsByPath(matched), invalid: [] };
+  return { ok: true, targets: deduplicateRulesTargetsByPath(matched), invalid: [], skipped: [] };
 }
 
 /**
@@ -326,6 +343,9 @@ export function detectLegacyRulesFiles(projectRoot, sourceRelPosix = DEFAULT_RUL
  *   projectRoot?: string,
  *   sourcePath?: string | null,
  *   targets?: string | string[] | null,
+ *   installedTargetIds?: Iterable<string> | null,
+ *   installedScanFailed?: boolean,
+ *   prune?: boolean,
  *   dryRun?: boolean,
  *   onDrift?: string | null,
  *   noInput?: boolean,
@@ -347,6 +367,63 @@ export function detectLegacyRulesFiles(projectRoot, sourceRelPosix = DEFAULT_RUL
  * }} [opts]
  */
 export async function syncRules(opts = {}) {
+  /** @type {{ skippedTargets: any[], orphans: any[], warnings: string[] }} */
+  const state = { skippedTargets: [], orphans: [], warnings: [] };
+  /** @type {any} */
+  const res = await syncRulesImpl(opts || {}, state);
+  return {
+    ...res,
+    prune: Boolean(opts?.prune),
+    skippedTargets: state.skippedTargets,
+    orphans: summarizeOrphans(state.orphans),
+    warnings: [...(Array.isArray(res.warnings) ? res.warnings : []), ...state.warnings],
+  };
+}
+
+/**
+ * @param {any[]} orphans
+ * @param {boolean} [installedDefault] the run used the installed-harness default, which `--prune` refuses
+ */
+function orphanWarning(orphans, installedDefault = false) {
+  const how = installedDefault
+    ? 'Re-run with `--targets <list>` naming the harnesses to keep and `--prune --dry-run` to preview removing them'
+    : 'Re-run this same command with `--prune --dry-run` added to preview removing them';
+  return (
+    `${orphans.length} previously synced target(s) are no longer selected: ${orphans.map((o) => o.relPath).join(', ')}. ` +
+    `${how} (unmodified copies are backed up, then deleted), then with \`--prune\`.`
+  );
+}
+
+/**
+ * Read-only orphan report for a run that selects no target and does not prune (no harness
+ * installed): the managed copies that remain are still listed, with the `--prune` hint.
+ *
+ * @param {any} opts
+ * @param {string} projectRoot
+ * @param {{ orphans: any[], warnings: string[] }} state
+ */
+function reportOrphansWithoutTargets(opts, projectRoot, state) {
+  const store = loadSyncBaselines({ configDir: opts.configDir, baselinesPath: opts.baselinesPath });
+  if (!store.ok) return;
+  const requested = typeof opts.sourcePath === 'string' && opts.sourcePath.trim() ? opts.sourcePath.trim() : DEFAULT_RULES_SOURCE;
+  const src = assertSafeProjectPath(projectRoot, requested, { allowLeafSymlinkInsideRoot: false });
+  const orphans = findOrphanedRulesTargets({
+    store,
+    projectRoot,
+    knownTargets: RULES_SYNC_TARGETS,
+    activeAbsPaths: [],
+    sourceAbsPath: src.ok && src.absPath ? src.absPath : '',
+    policy: null,
+  });
+  state.orphans = orphans;
+  if (orphans.length > 0) state.warnings.push(orphanWarning(orphans, true));
+}
+
+/**
+ * @param {NonNullable<Parameters<typeof syncRules>[0]>} opts
+ * @param {{ skippedTargets: any[], orphans: any[], warnings: string[] }} state
+ */
+async function syncRulesImpl(opts, state) {
   const projectRoot = path.resolve(opts.projectRoot || process.cwd());
   const dryRun = Boolean(opts.dryRun);
   const signal = opts.signal || null;
@@ -388,7 +465,59 @@ export async function syncRules(opts = {}) {
     };
   }
 
-  const targetSel = resolveRulesSyncTargets(opts.targets);
+  const prune = Boolean(opts.prune);
+  const targetSel = resolveRulesSyncTargets(opts.targets, { installedTargetIds: opts.installedTargetIds ?? null });
+  state.skippedTargets = targetSel.skipped || [];
+  // Harness discovery can miss an installed CLI (a failed scan, or an unreadable binary directory
+  // that reads as "not installed"), so `--prune` never deletes on that guess: it needs `--targets`
+  // or `--all`.
+  const usesInstalledDefault = (opts.targets === null || opts.targets === undefined) && opts.installedTargetIds != null;
+  if (prune && usesInstalledDefault) {
+    return {
+      ok: false,
+      exitCode: 2,
+      code: 'PRUNE_REFUSED',
+      error:
+        '`--prune` needs an explicit selection: harness discovery can miss an installed harness, so it cannot tell a dropped target from an installed one. ' +
+        'Re-run with `--targets <list>` naming the harnesses to keep, or with `--all`.',
+      projectRoot,
+      sourcePath: null,
+      dryRun,
+      operations: [],
+      conflicts: [],
+      legacyFiles: [],
+      backup: null,
+    };
+  }
+  if (usesInstalledDefault && opts.installedScanFailed && state.skippedTargets.length > 0) {
+    state.warnings.push(
+      `Harness discovery was incomplete, so these targets may be installed after all: ${state.skippedTargets.map((s) => s.targetId).join(', ')}. ` +
+        'Re-run later, or pass `--targets <list>` or `--all` to sync them.'
+    );
+  }
+  // Nothing installed is "nothing to do" (exit 0) with a warning, not a failure.
+  if (targetSel.ok && targetSel.targets.length === 0) {
+    state.warnings.push(
+      `No installed harness found for rules sync (checked: ${VALID_RULES_TARGET_IDS.join(', ')}); no target was written. ` +
+        'Pass `--targets <list>` or `--all` to sync anyway.'
+    );
+  }
+  if (targetSel.ok && targetSel.targets.length === 0) {
+    reportOrphansWithoutTargets(opts, projectRoot, state);
+    return {
+      ok: true,
+      exitCode: 0,
+      code: null,
+      error: null,
+      projectRoot,
+      sourcePath: null,
+      dryRun,
+      operations: [],
+      conflicts: [],
+      legacyFiles: [],
+      backup: null,
+    };
+  }
   if (!targetSel.ok) {
     return {
       ok: false,
@@ -603,6 +732,51 @@ export async function syncRules(opts = {}) {
       sourcePath: safeSource.absPath,
       sourceRelPath: safeSource.relPath,
       dryRun,
+      operations: summarizeOperations(plan),
+      conflicts: [],
+      legacyFiles,
+      backup: null,
+      baselinesPath: store.filePath,
+    };
+  }
+
+  // #634: previously managed targets this run no longer selects (dropped or uninstalled harnesses).
+  const orphans = findOrphanedRulesTargets({
+    store,
+    projectRoot,
+    knownTargets: RULES_SYNC_TARGETS,
+    activeAbsPaths: plan.map((p) => p.absPath),
+    sourceAbsPath: safeSource.absPath,
+    policy: explicitPolicy,
+  });
+  state.orphans = orphans;
+  const pruneQueue = prune ? orphans.filter((o) => o.pruneAction === 'delete' || o.pruneAction === 'drop-baseline') : [];
+  if (!prune && orphans.length > 0) state.warnings.push(orphanWarning(orphans, usesInstalledDefault));
+  const pruneConflicts = prune ? orphans.filter((o) => o.pruneAction === 'conflict') : [];
+  if (dryRun) {
+    // A conflict stops the real run before it deletes anything, so the preview must not promise deletes.
+    for (const o of pruneQueue) {
+      o.appliedAction = pruneConflicts.length > 0 ? 'blocked' : o.pruneAction === 'delete' ? 'would-delete' : 'would-drop-baseline';
+    }
+    if (pruneConflicts.length > 0) {
+      state.warnings.push(
+        `Without \`--dry-run\`, this run stops before pruning anything: ${pruneConflicts.map((o) => o.relPath).join(', ')} ${pruneConflicts.length === 1 ? 'was' : 'were'} edited after the last sync. ` +
+          'Add `--on-drift keep-local` (keep the file, stop managing it) or `--on-drift overwrite` (back it up and delete it).'
+      );
+    }
+  }
+  if (pruneConflicts.length > 0 && !dryRun) {
+    return {
+      ok: false,
+      exitCode: 1,
+      code: 'DRIFT_CONFLICT',
+      error:
+        `Refusing to prune locally edited target(s): ${pruneConflicts.map((o) => o.relPath).join(', ')}. ` +
+        'Re-run with `--on-drift keep-local` (keep the file, stop managing it) or `--on-drift overwrite` (back it up and delete it).',
+      projectRoot,
+      sourcePath: safeSource.absPath,
+      sourceRelPath: safeSource.relPath,
+      dryRun: false,
       operations: summarizeOperations(plan),
       conflicts: [],
       legacyFiles,
@@ -947,7 +1121,28 @@ export async function syncRules(opts = {}) {
 
   // Mandatory verified pre-mutation backup whenever ANY file will be written.
   let backupResult = null;
-  if (canonicalWillChange || writeQueue.length > 0) {
+  const pruneDeletes = pruneQueue.filter((o) => o.pruneAction === 'delete');
+  // A parent redirected to an SMB/WSL share after planning is refused before backup or any read.
+  const remoteParent = pruneDeletes.find((o) => !hasLocalParentDir(o.absPath));
+  if (remoteParent && !dryRun) {
+    return {
+      ok: false,
+      exitCode: 1,
+      code: 'UNSAFE_PATH',
+      error: `Refusing to prune ${remoteParent.relPath}: its parent directory is no longer a local directory.`,
+      projectRoot,
+      sourcePath: safeSource.absPath,
+      sourceRelPath: safeSource.relPath,
+      dryRun: false,
+      pulledFrom,
+      operations: summarizeOperations(plan),
+      conflicts: summarizeOperations(conflicts),
+      legacyFiles,
+      backup: null,
+      baselinesPath: store.filePath,
+    };
+  }
+  if (canonicalWillChange || writeQueue.length > 0 || pruneDeletes.length > 0) {
     const pathsToBackup = [safeSource.absPath];
     const requiredBackupPaths = [];
     if (canonicalWillChange) {
@@ -961,9 +1156,14 @@ export async function syncRules(opts = {}) {
         }
       }
     }
+    for (const o of pruneDeletes) {
+      pathsToBackup.push(o.absPath);
+      requiredBackupPaths.push(o.absPath);
+    }
     backupResult = await createSyncPreMutationBackup('rules-sync', pathsToBackup, {
       projectRoot,
       requiredPaths: requiredBackupPaths,
+      requiredHashes: pruneDeletes.map((o) => ({ path: o.absPath, sha256: /** @type {string} */ (o.expectedHash) })),
       configDir: opts.configDir,
       backupDir: opts.backupDir,
       signal,
@@ -1006,6 +1206,34 @@ export async function syncRules(opts = {}) {
   // The commit section runs under the sync commit lock: final hash recheck -> writes -> baseline update.
   // A competing sync process waits, then fails its own recheck instead of discarding these writes.
   const commitFailure = () => {
+    // A concurrent sync (for example `--prune --on-drift keep-local`) may have dropped or rewritten a
+    // pruned target's baseline since planning. Reload the store under the lock and act only on the
+    // baseline this plan saw, so a file another run stopped managing is never deleted here.
+    if (pruneQueue.length > 0) {
+      const fresh = loadSyncBaselines({ configDir: opts.configDir, baselinesPath: opts.baselinesPath });
+      const moved = pruneQueue.find((o) => {
+        const e = fresh.ok ? getBaselineEntry(fresh, o.absPath) : null;
+        return !e || e.kind !== 'rules' || e.sha256 !== o.baselineHash;
+      });
+      if (moved) {
+        return {
+          ok: false,
+          exitCode: 1,
+          code: 'CONCURRENT_MODIFICATION',
+          error: `The sync baseline of ${moved.relPath} changed after the sync plan was computed (another sync ran). Nothing was pruned; re-run the command.`,
+          projectRoot,
+          sourcePath: safeSource.absPath,
+          sourceRelPath: safeSource.relPath,
+          dryRun: false,
+          pulledFrom,
+          operations: summarizeOperations(plan),
+          conflicts: summarizeOperations(conflicts),
+          legacyFiles,
+          backup: backupResult,
+          baselinesPath: store.filePath,
+        };
+      }
+    }
     // Pre-commit TOCTOU verification: recheck expected hashes/absence for ALL files before mutating anything!
     // The canonical source is rechecked even when only targets are written or only a baseline is
     // recorded: the targets and the baselines were derived from it.
@@ -1035,6 +1263,10 @@ export async function syncRules(opts = {}) {
     const preWriteChecks = writeQueue.map((w) => w.item);
     for (const p of [...(canonicalWillChange ? pullItems : []), ...baselineOnlyItems]) {
       if (!preWriteChecks.includes(p)) preWriteChecks.push(p);
+    }
+    // Pruned targets are rechecked too: a deleted file must still match its hash, a missing one must stay absent.
+    for (const o of pruneQueue) {
+      if (o.reason === 'unmodified' || o.reason === 'missing' || o.pruneAction === 'delete') preWriteChecks.push(o);
     }
     for (const checkItem of preWriteChecks) {
       const entry = { item: checkItem };
@@ -1129,12 +1361,45 @@ export async function syncRules(opts = {}) {
       });
     }
 
+    // Delete pruned targets (each re-verified against its hash), then drop their baselines below.
+    for (const o of pruneQueue) {
+      if (o.pruneAction === 'delete') {
+        const del = deleteOrphanedRulesTarget(o);
+        if (!del.ok) {
+          return {
+            ok: false,
+            exitCode: 1,
+            code: 'PRUNE_FAILED',
+            error: `Failed to prune ${o.relPath} (${del.code || 'EIO'}): ${del.error}`,
+            projectRoot,
+            sourcePath: safeSource.absPath,
+            sourceRelPath: safeSource.relPath,
+            dryRun: false,
+            pulledFrom,
+            operations: summarizeOperations(plan),
+            conflicts: summarizeOperations(conflicts),
+            legacyFiles,
+            backup: backupResult,
+            baselinesPath: store.filePath,
+          };
+        }
+        o.appliedAction = 'deleted';
+      }
+    }
+
     // Merge ONLY changed/added baseline entries atomically under lockfile.
     const saveRes = updateSyncBaselines(baselineUpdates, {
+      removePaths: pruneQueue.map((o) => o.absPath),
       lockHeld: true,
       configDir: opts.configDir,
       baselinesPath: opts.baselinesPath,
     });
+    if (saveRes.ok) {
+      // A baseline counts as dropped only once the store write succeeded.
+      for (const o of pruneQueue) {
+        if (o.pruneAction === 'drop-baseline') o.appliedAction = 'dropped-baseline';
+      }
+    }
     if (!saveRes.ok) {
       return {
         ok: false,
@@ -1155,7 +1420,7 @@ export async function syncRules(opts = {}) {
     }
     return null;
   };
-  if (canonicalWillChange || writeQueue.length > 0 || baselineUpdates.length > 0) {
+  if (canonicalWillChange || writeQueue.length > 0 || baselineUpdates.length > 0 || pruneQueue.length > 0) {
     const commit = withSyncCommitLock({ configDir: opts.configDir, baselinesPath: opts.baselinesPath }, commitFailure);
     if (!commit.ok) {
       return {

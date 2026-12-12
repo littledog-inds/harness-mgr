@@ -494,7 +494,7 @@ function resolveValidatedCliCwd(flags, cliCwd) {
   return localRes.path;
 }
 
-const SYNC_ONLY_FLAGS = ['--on-drift', '--source', '--targets', '--dry-run', '-n', '--yes', '-y'];
+const SYNC_ONLY_FLAGS = ['--on-drift', '--source', '--targets', '--prune', '--all', '--dry-run', '-n', '--yes', '-y'];
 
 function assertNoSyncOnlyFlagsWithoutSync(flags, cmdName) {
   for (const f of SYNC_ONLY_FLAGS) {
@@ -661,6 +661,28 @@ function renderSyncOutcome(kind, result, ctx) {
     console.log('');
   }
 
+  if (!isMcp && Array.isArray(result.orphans) && result.orphans.length > 0) {
+    for (const o of result.orphans) {
+      const action = o.appliedAction || (result.prune && o.pruneAction === 'conflict' ? 'prune-conflict' : 'not-selected');
+      const badge =
+        action === 'prune-conflict' ? c.red(`[${action}]`) : action === 'not-selected' ? c.gray(`[${action}]`) : c.yellow(`[${action}]`);
+      const why = o.error ? `: ${cleanSingleLine(o.error)}` : o.reason ? ` · ${cleanSingleLine(o.reason)}` : '';
+      console.log(`  ${badge} ${c.bold(cleanSingleLine(o.relPath))} ${c.gray(`(${cleanSingleLine(o.label)}${why})`)}`);
+    }
+    console.log('');
+  }
+
+  if (!isMcp && Array.isArray(result.skippedTargets) && result.skippedTargets.length > 0) {
+    const names = result.skippedTargets.map((s) => cleanSingleLine(s.targetId)).join(', ');
+    for (const line of wrapIndentedText(`Skipped (harness not installed): ${names}. Pass --all or --targets <list> to include them.`, cols, {
+      indent: 2,
+      continuationIndent: 4,
+    })) {
+      console.log(c.gray(line));
+    }
+    console.log('');
+  }
+
   if (!isMcp && Array.isArray(result.legacyFiles) && result.legacyFiles.length > 0) {
     for (const leg of result.legacyFiles) {
       for (const line of wrapIndentedText(cleanSingleLine(leg.message), cols, {
@@ -702,7 +724,11 @@ function renderSyncOutcome(kind, result, ctx) {
   }
 }
 
-export async function cmdRules(ctx) {
+/**
+ * @param {any} ctx
+ * @param {{ scanInstalledRulesTargetIds?: (o: { signal?: AbortSignal | null }) => Promise<{ targetIds: string[], scanFailed: boolean }> }} [deps]
+ */
+export async function cmdRules(ctx, deps = {}) {
   const { flags, cliCwd, positional } = ctx;
   const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
   const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
@@ -730,12 +756,35 @@ export async function cmdRules(ctx) {
         hint: 'Run `hm rules --budget` to audit context budget, or `hm rules sync` to synchronize rules.',
       });
     }
-    const { syncRules, parseInteractiveDriftAnswer } = await import('../sync/index.js');
+    const wantsAll = flags.has('--all');
+    if (wantsAll && ctx.cliTargets != null) {
+      throw new CliError('Conflicting options `--all` and `--targets` cannot be used together.', {
+        exitCode: 2,
+        code: 'CONFLICTING_OPTIONS',
+        hint: 'Run `hm rules sync --all` for every target, or `hm rules sync --targets <list>` for specific ones.',
+      });
+    }
+    // Harness discovery can miss an installed harness, so a delete never rests on it.
+    if (flags.has('--prune') && !wantsAll && ctx.cliTargets == null) {
+      throw new CliError('`--prune` needs `--targets <list>` or `--all`.', {
+        exitCode: 2,
+        code: 'PRUNE_REFUSED',
+        hint: 'Run `hm rules sync --targets <list> --prune --dry-run` naming the harnesses to keep, or `hm rules sync --all --prune --dry-run`.',
+      });
+    }
+    const { syncRules, parseInteractiveDriftAnswer, scanInstalledRulesTargetIds } = await import('../sync/index.js');
     const resolveDrift = createInteractiveSyncDriftResolver(ctx, parseInteractiveDriftAnswer);
+    // #634: without `--targets`/`--all`, sync only the targets whose harness is installed.
+    const scanInstalled = deps.scanInstalledRulesTargetIds || scanInstalledRulesTargetIds;
+    const installed =
+      wantsAll || ctx.cliTargets != null ? null : await scanInstalled({ signal: ctx.signal || null });
     const result = await syncRules({
       projectRoot: targetCwd || process.cwd(),
       sourcePath: ctx.cliSource || null,
-      targets: ctx.cliTargets ?? null,
+      targets: wantsAll ? 'all' : (ctx.cliTargets ?? null),
+      installedTargetIds: installed ? installed.targetIds : null,
+      installedScanFailed: Boolean(installed?.scanFailed),
+      prune: flags.has('--prune'),
       dryRun: isDryRun(ctx),
       onDrift: ctx.cliOnDrift || null,
       noInput: Boolean(ctx.noInput),

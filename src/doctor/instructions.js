@@ -11,6 +11,7 @@ import {
 } from './instruction-checks.js';
 import { checkInstructionImports } from './instruction-import-checks.js';
 import { checkSkillDirectories } from './instruction-skills.js';
+import { checkDanglingTopLevelInstructionSymlinks, checkManagedRulesDrift } from './rules-sync-health.js';
 
 /**
  * Cross-harness instruction precedence, documented file-length/truncation caps,
@@ -28,5 +29,7 @@ export function checkInstructionAndRulesHygiene(opts = {}) {
   checkClaudeAutoMemory(c);
   checkInstructionImports(c);
   checkSkillDirectories(c);
+  checkDanglingTopLevelInstructionSymlinks(c);
+  checkManagedRulesDrift(c, opts);
   return { items: c.items };
 }

@@ -41,6 +41,16 @@ export {
 } from './rules-sync.js';
 
 export {
+  RULES_TARGET_HARNESS_MAP,
+  RULES_TARGET_SCAN_IDS,
+  detectInstalledRulesTargetIds,
+  detectInstalledRulesTargetState,
+  scanInstalledRulesTargetIds,
+  findOrphanedRulesTargets,
+  inspectManagedRulesDrift,
+} from './rules-managed.js';
+
+export {
   DEFAULT_MCP_SOURCES,
   MCP_SYNC_TARGETS,
   VALID_MCP_TARGET_IDS,

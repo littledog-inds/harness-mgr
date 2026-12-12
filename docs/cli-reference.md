@@ -67,6 +67,7 @@ Runtime errors (exit `1`):
 | `LAUNCH_FAILED` | `hm launch` could not start the agent |
 | `SELF_UPDATE_CHECK_FAILED` / `REGISTRY_UPDATE_FAILED` | An update check or registry refresh failed |
 | `DRIFT_CONFLICT` / `AMBIGUOUS_PULL` / `PULL_FAILED` | `hm rules sync` or `hm mcp sync` stopped on local drift (see `--on-drift`) |
+| `PRUNE_FAILED` / `PRUNE_REFUSED` | `hm rules sync --prune` could not delete a pruned target, or refused `--prune` without `--targets <list>` or `--all` |
 | `SOURCE_NOT_FOUND` / `SOURCE_READ_ERROR` / `INVALID_SOURCE` | The sync source is missing, unreadable, or invalid |
 | `NEEDS_SOURCE` / `SYNC_FAILED` | `hm skills sync` left a skill unsynced: its copies have equal versions and need `--source <scope>`, or the change failed |
 | `UNINSTALL_REFUSED` / `MANUAL_UNINSTALL` / `UNINSTALL_FAILED` | `hm uninstall` refused the item (`hm` itself or a harness), found no package manager it can run for it, or could not read a config it must change |
@@ -161,7 +162,7 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm skills sync <name\|--all> [--strategy <link\|copy>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Replace drifted copies of a skill with a link to, or a copy of, one canonical copy (see [Resolving skill drift](#resolving-skill-drift)) |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
-| `hm rules sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Write a canonical `AGENTS.md` into each CLI's instruction file (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
+| `hm rules sync [--cwd <dir>] [--source <path>] [--targets <list>\|--all] [--prune] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Write a canonical `AGENTS.md` into the instruction file of each installed CLI (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
 | `hm hooks [--json]` | `plugins` | List hooks, plugins, custom commands, and agent configs for Claude Code, Codex, Cursor, Gemini CLI, Hermes, Antigravity, and OpenCode. Flags broken hooks: missing scripts, commands not on `PATH`, and unset variables |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
@@ -292,6 +293,10 @@ hm launch gemini --session --dry-run --json
 | `copilot` | `.github/copilot-instructions.md` | Managed copy |
 | `cursor` | `.cursor/rules/agents.mdc` | `.mdc` with `alwaysApply: true` |
 
+By default `hm rules sync` writes only the targets whose CLI is installed: `hm` checks the CLI on `PATH` (Antigravity counts for `gemini`) and its home config (`~/.claude`, `~/.gemini/settings.json` or `~/.gemini/antigravity`, `$CODEX_HOME` or `~/.codex`, `~/.config/opencode`, `~/.copilot`, `~/.cursor`). It lists the skipped targets, and when no CLI is installed it writes nothing and prints a warning. `--all` writes every target, and `--targets <list>` writes the listed ones whether installed or not.
+
+A target that an earlier sync wrote but this run does not select (you dropped it from `--targets`, or uninstalled its CLI) is listed as `not-selected` with a warning. `--prune` removes it: `hm` backs up an unmodified copy, deletes it, and drops its baseline. Because the installed-harness check can miss a CLI, `--prune` needs `--targets <list>` (the harnesses to keep) or `--all`. For a copy that is already gone, it only drops the baseline. It refuses to delete a copy you edited unless you pass `--on-drift overwrite` (back up and delete) or `--on-drift keep-local` (keep the file and stop managing it). It never deletes the canonical source, a symlink, or a link to the source. Just before the delete, `hm` checks the file's hash and identity again, so an edit that an editor or another sync saves meanwhile stops the prune. These checks do not stop a process that replaces the file in the last instant before the delete, and the backup then holds the checked copy, not the replacement. `hm doctor` reports managed rule files that you edited, deleted, or that fell behind the source.
+
 `hm mcp sync` reads MCP server definitions from `hm.mcp.json` or `.mcp.json` (or `--source <path>`) and writes them to `.mcp.json` (`claude`), `.gemini/settings.json` (`gemini`), `opencode.json` (`opencode`), `.cursor/mcp.json` (`cursor`), and `.codex/config.toml` (`codex`), translating between JSON and TOML and between each CLI's environment-variable reference syntax. It refuses to copy a server definition that holds a plaintext secret. Use an `${ENV_VAR}` reference instead.
 
 Both commands share these rules:
@@ -304,6 +309,7 @@ Both commands share these rules:
 ```bash
 hm rules sync --dry-run
 hm rules sync --targets claude,gemini,cursor
+hm rules sync --targets claude,codex --prune --dry-run
 hm mcp sync --targets gemini,codex,cursor --on-drift keep-local
 ```
 
