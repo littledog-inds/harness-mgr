@@ -13,6 +13,9 @@ flowchart TD
   PR[Pull request] --> SA[Static analysis<br/>Oxlint + Typecheck + trust index]
   PR --> U[ubuntu / Node 20, 22<br/>coverage]
   PR --> M[macOS / Node 22<br/>coverage]
+  MQ[Merge group] --> SA
+  MQ --> U
+  MQ --> W
   PR --> W[Windows / Node 22<br/>shards 1/2 and 2/2]
   SA --> G{CI Gate}
   PR --> COV[Coverage report on the PR head<br/>upload to Code Quality, not gated]
@@ -33,11 +36,13 @@ flowchart TD
 
 On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
 
+A new push to `main` cancels the previous CI run on `main` if it is still running. A pull request update cancels the previous run for that pull request. Merge groups do not cancel in-progress runs. They skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
+
 ## Workflows
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Every pull request, merge group, push to `main` | Static analysis, test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Static analysis, test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
@@ -215,7 +220,15 @@ The `Protect main` ruleset requires a pull request, routes merges through GitHub
 | `CI Gate` | `ci.yml` (`pull_request` and `merge_group`) |
 | `Dependency Review & Zero-Dep Guard` | `dependency-review.yml` (`pull_request` and `merge_group`) |
 
-Matrix jobs are not required individually. Their check names change whenever the matrix changes, and some do not run on pull requests. `CI Gate` always runs, needs `static-analysis`, `test`, `test-windows`, `test-node20-compat`, `test-node-lts`, `hostile-env`, and `full-e2e`, and fails unless each succeeded. The only skips it accepts are `test-node20-compat`, `test-node-lts`, and `full-e2e` on a pull request or merge group. Add any new `ci.yml` job to the gate's `needs` list and result checks, except the publishing jobs `coverage-report` and `coverage-upload`.
+Branch protection requires `CI Gate`. The gate checks job results on every CI run.
+
+| Jobs | When the gate accepts a skipped result |
+| --- | --- |
+| `static-analysis`, `test`, `test-windows`, `chaos-lifecycle`, `hostile-env` | Never |
+| `test-macos` (macOS / Node 22) | Merge groups only |
+| `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
+
+A failure, cancellation, or missing result fails the gate. Add each new required job to the gate’s `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 
