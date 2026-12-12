@@ -112,13 +112,30 @@ test('#667 model: canonical precedence is --segments > --preset > --source > sav
   assert.equal(resolveCanonicalStatusline({ sourcePath: src }).code, 'SOURCE_INVALID');
 });
 
-test('#667 model: a symlinked canonical file is refused', { skip: IS_WIN }, (t) => {
+test('#667 model: an unreadable canonical file still exists', { skip: IS_WIN || process.getuid?.() === 0 }, (t) => {
+  const sb = sandbox(t);
+  const file = path.join(sb.root, 'private.json');
+  fs.writeFileSync(file, '{}', { mode: 0 });
+  const result = readCanonicalStatuslineFile(file);
+  assert.equal(result.ok, false);
+  assert.equal(result.exists, true);
+  assert.match(result.error, /EACCES/);
+});
+
+test('#667 model: refuses a canonical symlink even when its target is missing', (t) => {
   const sb = sandbox(t);
   const real = path.join(sb.root, 'real.json');
   fs.writeFileSync(real, JSON.stringify({ segments: ['model'] }));
   const link = path.join(sb.root, 'link.json');
-  fs.symlinkSync(real, link);
+  try {
+    fs.symlinkSync(real, link, 'file');
+  } catch (err) {
+    if (IS_WIN && err.code === 'EPERM') return t.skip('Windows did not grant file symlink permission');
+    throw err;
+  }
   assert.equal(readCanonicalStatuslineFile(link).ok, false);
+  fs.unlinkSync(real);
+  assert.equal(resolveCanonicalStatusline({ sourcePath: link }).code, 'SOURCE_INVALID');
 });
 
 // ── native writers ───────────────────────────────────────────────────────────

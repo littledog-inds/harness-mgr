@@ -211,22 +211,58 @@ export function resolveCanonicalStatuslinePath(opts = {}) {
  * @returns {{ ok: boolean, exists: boolean, canonical?: any, error?: string }}
  */
 export function readCanonicalStatuslineFile(filePath) {
-  let lst;
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+  let fd = null;
+  let raw = '';
   try {
-    lst = fs.lstatSync(filePath);
+    try {
+      fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow | nonBlock);
+    } catch (err) {
+      // An open can fail for an existing entry, including a dangling link on Windows.
+      // Inspect the leaf only to report the failure; never reopen it to read its contents.
+      let entry;
+      try {
+        entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
+      } catch {}
+      if (!entry && err?.code === 'ENOENT') return { ok: true, exists: false, canonical: null };
+      if ((entry && !entry.isFile()) || ['ELOOP', 'EMLINK', 'EISDIR'].includes(err?.code)) {
+        return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
+      }
+      return { ok: false, exists: Boolean(entry), error: `Cannot read ${path.basename(filePath)}: ${err?.code || 'error'}` };
+    }
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
+    }
+    if (!noFollow) {
+      const lst = fs.lstatSync(filePath);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) {
+        return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
+      }
+    }
+    if (st.size > MAX_CANONICAL_BYTES) {
+      return { ok: false, exists: true, error: `${path.basename(filePath)} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
+    }
+    const buf = Buffer.alloc(MAX_CANONICAL_BYTES + 1);
+    let len = 0;
+    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
+    if (len > MAX_CANONICAL_BYTES) {
+      return { ok: false, exists: true, error: `${path.basename(filePath)} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
+    }
+    raw = buf.toString('utf8', 0, len);
   } catch (err) {
-    if (err?.code === 'ENOENT') return { ok: true, exists: false, canonical: null };
-    return { ok: false, exists: false, error: `Cannot read ${path.basename(filePath)}: ${err?.code || 'error'}` };
-  }
-  if (lst.isSymbolicLink() || !lst.isFile()) {
-    return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
-  }
-  if (lst.size > MAX_CANONICAL_BYTES) {
-    return { ok: false, exists: true, error: `${path.basename(filePath)} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
+    return { ok: false, exists: true, error: `Cannot read ${path.basename(filePath)}: ${err?.code || 'error'}` };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
   let obj;
   try {
-    obj = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    obj = JSON.parse(raw);
   } catch {
     return { ok: false, exists: true, error: `${path.basename(filePath)} is not valid JSON.` };
   }

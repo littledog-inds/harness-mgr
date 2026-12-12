@@ -70,10 +70,22 @@ function resolveStatePath(opts) {
 
 /** @returns {Record<string, { fragmentHash: string, updatedAt: string }>} */
 function loadState(statePath) {
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
+  let fd = null;
   try {
-    const lst = fs.lstatSync(statePath);
-    if (!lst.isFile() || lst.size > MAX_STATE_BYTES) return {};
-    const obj = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    fd = fs.openSync(statePath, fs.constants.O_RDONLY | noFollow | nonBlock);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_STATE_BYTES) return {};
+    if (!noFollow) {
+      const lst = fs.lstatSync(statePath);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) return {};
+    }
+    const buf = Buffer.alloc(MAX_STATE_BYTES + 1);
+    let len = 0;
+    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
+    if (len > MAX_STATE_BYTES) return {};
+    const obj = JSON.parse(buf.toString('utf8', 0, len));
     if (!obj || typeof obj !== 'object' || typeof obj.entries !== 'object' || !obj.entries) return {};
     /** @type {Record<string, any>} */
     const out = {};
@@ -85,6 +97,12 @@ function loadState(statePath) {
     return out;
   } catch {
     return {};
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
 }
 

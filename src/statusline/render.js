@@ -19,14 +19,21 @@ export function sanitizeStatuslineText(value, max = 120) {
 }
 
 function readSmallFile(filePath, max) {
+  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
   let fd = null;
   try {
-    const lst = fs.lstatSync(filePath);
-    if (!lst.isFile() || lst.size > max) return null;
-    fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(max);
-    const n = fs.readSync(fd, buf, 0, max, 0);
-    return buf.subarray(0, n).toString('utf8');
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow | nonBlock);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > max) return null;
+    if (!noFollow) {
+      const lst = fs.lstatSync(filePath);
+      if (lst.isSymbolicLink() || !lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) return null;
+    }
+    const buf = Buffer.alloc(max + 1);
+    let len = 0;
+    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
+    return len > max ? null : buf.toString('utf8', 0, len);
   } catch {
     return null;
   } finally {
@@ -130,7 +137,9 @@ export function renderStatusline(data, segments, opts = {}) {
 /**
  * Read bounded stdin; resolves with '' when stdin is a TTY, closed, or too slow.
  *
- * @param {NodeJS.ReadableStream & { isTTY?: boolean }} [stdin]
+ * @param {{ isTTY?: boolean, on: (event: string, listener: (...args: any[]) => void) => void,
+ *   once: (event: string, listener: () => void) => void, removeListener: (event: string, listener: (...args: any[]) => void) => void,
+ *   pause?: () => void }} [stdin]
  * @param {number} [timeoutMs]
  * @returns {Promise<string>}
  */
@@ -160,7 +169,6 @@ export function readStatuslineStdin(stdin = process.stdin, timeoutMs = 1500) {
       else chunks.push(buf);
     };
     const timer = setTimeout(finish, timeoutMs);
-    timer.unref?.();
     stdin.on('data', onData);
     stdin.once('end', finish);
     stdin.once('error', finish);

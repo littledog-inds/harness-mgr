@@ -245,7 +245,7 @@ async function renderCmd(ctx) {
   }
   const { renderStatuslineFromStdin } = await import('../statusline/render.js');
   const res = await renderStatuslineFromStdin({ segments: ctx.cliSegments || null, stdin: ctx?.stdin || process.stdin });
-  if (!res.ok) {
+  if (res.ok === false) {
     throw usageError(`Unknown statusline segment(s): ${res.unknown.map((u) => cleanSingleLine(u)).join(', ') || '(none)'}.`, 'Valid segments: model, context, git-branch, cwd, tokens, cost.');
   }
   process.stdout.write(`${res.line}\n`);
