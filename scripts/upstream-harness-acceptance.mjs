@@ -261,8 +261,9 @@ async function prepareHarnesses(sb, opts, specs, check) {
     const launch = resolvePackageLaunch(pkgDir, h.bin);
     if (check(`setup: ${h.id} bin resolves inside its package`, launch.ok, launch.ok ? '' : launch.error)) launches.set(h.id, launch);
   }
+  // hm finds a harness CLI on PATH; put the chosen prefix (or each found executable's dir) there.
   if (opts.source !== 'install' && launches.size > 0) {
-    const dirs = [...launches.values()].map((l) => path.dirname(l.args[0] || l.command));
+    const dirs = opts.source === 'prefix' ? [sb.binOf(prefix)] : [...launches.values()].map((l) => path.dirname(l.command));
     for (const env of [sb.env.base, sb.env.hm]) env.PATH = [...new Set([...dirs, ...env.PATH.split(path.delimiter)])].join(path.delimiter);
   }
   return launches;
