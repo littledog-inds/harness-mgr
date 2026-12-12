@@ -2359,7 +2359,7 @@ test('tui/ecosystem: harnesses, items, rail, master layouts, inspector, and acti
     },
   };
 
-  assert.equal(ECOSYSTEM_SECTIONS.length, 8);
+  assert.equal(ECOSYSTEM_SECTIONS.length, 9);
   assert.equal(ECOSYSTEM_SORTS.length, 4);
 
   const harnesses = getEcosystemHarnesses(ecoState);

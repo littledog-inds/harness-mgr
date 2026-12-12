@@ -3914,6 +3914,43 @@ export function getBackupSnapshot(id, opts = {}) {
 }
 
 /**
+ * Raw bytes of one regular-file entry of a snapshot, matched by exact recorded path. Reads only from the
+ * content-addressed store (never the live path) and verifies the blob hash. Callers must redact before display.
+ *
+ * @param {string} id
+ * @param {string} entryPath
+ * @param {Record<string, any>} [opts]
+ * @returns {{ ok: boolean, buffer?: Buffer, entry?: Record<string, any>, code?: string, error?: string }}
+ */
+export function readBackupEntryBytes(id, entryPath, opts = {}) {
+  if (typeof entryPath !== 'string' || !entryPath.trim()) {
+    return { ok: false, code: 'EINVAL', error: 'Entry path cannot be empty' };
+  }
+  return withBackupStoreLock(
+    getBackupStoreDir(opts),
+    (dirs) => {
+      if (!dirs.exists) return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
+      const got = readSnapshotManifestFile(dirs.snapshotsDir, id);
+      if (!got.ok) return got;
+      const wanted = exactFsKey(entryPath);
+      const entry = (got.snapshot.entries || []).find((e) => e?.kind === 'file' && exactFsKey(e.path) === wanted);
+      if (!entry || typeof entry.sha256 !== 'string' || !SHA256_HEX_RE.test(entry.sha256)) {
+        return { ok: false, code: 'ENOENT', error: 'Entry not found in snapshot' };
+      }
+      const blob = readAndVerifyBlob(dirs.storeDir, entry.sha256);
+      if (!blob.ok) return { ok: false, code: 'EIO', error: String(blob.error || 'blob unreadable') };
+      return { ok: true, buffer: blob.buffer, entry };
+    },
+    {
+      create: false,
+      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
+      lockTimeoutMs: opts.lockTimeoutMs,
+      staleLockMs: opts.staleLockMs,
+    }
+  );
+}
+
+/**
  * Remap legacy pre-rename `<legacyConfigDir>/config.json` and `<legacyConfigDir>/themes/<file>`
  * snapshot entry paths onto the active `harness-mgr` config directory so migrated backups
  * diff against and restore cleanly to the live config/themes paths.

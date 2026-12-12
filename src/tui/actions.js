@@ -16,6 +16,7 @@ import { createMuxActions } from './actions/mux.js';
 import { createAboutActions } from './actions/about.js';
 import { createPathShadowActions } from './actions/path-shadow.js';
 import { createSkillDriftActions } from './actions/skill-drift.js';
+import { createShellProfileActions } from './actions/shell.js';
 
 export { formatSafeAgentName } from './actions/pickers.js';
 export { doesDoctorPlanDeleteFiles } from './actions/doctor-fixes.js';
@@ -41,6 +42,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createAboutActions(ctx),
     createPathShadowActions(ctx),
     createSkillDriftActions(ctx),
+    createShellProfileActions(ctx),
   );
 
   return {
@@ -53,6 +55,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     runPathShadowOption: actions.runPathShadowOption,
     openSkillDriftModal: actions.openSkillDriftModal,
     runSkillDriftOption: actions.runSkillDriftOption,
+    shellProfileDiff: actions.shellProfileDiff,
+    shellProfileHistory: actions.shellProfileHistory,
+    shellProfileRestore: actions.shellProfileRestore,
     openReleaseNotesModal: actions.openReleaseNotesModal,
     openSessionsMenu: actions.openSessionsMenu,
     showErrorDetails: actions.showErrorDetails,

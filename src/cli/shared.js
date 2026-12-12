@@ -231,6 +231,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--strategy', metavar: '<link|copy>', kind: 'enum', values: Object.freeze(['link', 'copy']) }),
   Object.freeze({ flag: '--days', metavar: '<N>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--repo', metavar: '<dir>', kind: 'dir' }),
+  Object.freeze({ flag: '--show', metavar: '<name|path>', kind: 'string' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -287,7 +288,8 @@ export const FLAG_DESCRIPTIONS = {
   '--budget': 'Audit startup instruction context budget, token estimates, and duplicate paragraphs',
   '--effective': 'Show effective instruction/config file precedence (winning vs. shadowed) across Tier-1 harnesses',
   '--grouped': 'Group MCP servers into a cross-harness sync matrix',
-  '--diff': 'Show redacted unified diff across copies of a multi-location skill',
+  '--diff': 'Show redacted unified diff across copies of a multi-location skill, or (hm shell) of a shell profile against its latest backup',
+  '--show': 'Print one detected shell profile with secret assignments masked (<name|path>)',
   '--dry-run': 'Preview actions without making changes',
   '-n': 'Preview actions without making changes (alias for --dry-run)',
   '--yes': 'Confirm non-interactively without prompting',
@@ -735,6 +737,21 @@ export const COMMAND_SPECS = [
     ],
   },
   {
+    name: 'shell',
+    aliases: ['shells'],
+    group: 'Config & Tools',
+    summary: 'List shell startup profiles with PATH and AI env summaries, backup drift, and redacted contents or diffs',
+    usage: 'hm shell [--show <name|path>] [--diff [name|path]] [--plain|--json]',
+    allowedFlags: ['--show', '--diff', '--plain', '--json'],
+    examples: [
+      'hm shell',
+      'hm shell --json',
+      'hm shell --show zshrc',
+      'hm shell --diff',
+      'hm shell --diff ~/.zshrc',
+    ],
+  },
+  {
     name: 'dotfiles',
     aliases: ['dots'],
     group: 'Config & Tools',
@@ -958,6 +975,7 @@ export function parseCliArgs(argv) {
   let cliLimitOverride = null;
   let cliTimeoutOverride = null;
   let cliDiffTarget = null;
+  let cliShow = null;
   let cliCategoryOverride = null;
   let cliNote = null;
   let cliAction = null;
@@ -1088,7 +1106,8 @@ export function parseCliArgs(argv) {
       flags.add('--diff');
       const next = rawArgs[i + 1];
       if (!next || next.startsWith('-')) {
-        if (!cliArgError) {
+        // `hm shell --diff` takes an optional profile: bare diffs every detected profile.
+        if (!cliArgError && nonFlags[0]?.toLowerCase() !== 'shell') {
           cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
         }
         continue;
@@ -1336,7 +1355,8 @@ export function parseCliArgs(argv) {
       a === '--source' ||
       a === '--targets' ||
       a === '--harnesses' ||
-      a === '--repo'
+      a === '--repo' ||
+      a === '--show'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -1381,8 +1401,9 @@ export function parseCliArgs(argv) {
       } else if (a === '--repo') cliSourceDir = val;
       else if (a === '--targets') cliTargets = val;
       else if (a === '--harnesses') cliHarnesses = val;
+      else if (a === '--show') cliShow = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo|show)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1422,6 +1443,7 @@ export function parseCliArgs(argv) {
       } else if (keyName === '--repo') cliSourceDir = val;
       else if (keyName === '--targets') cliTargets = val;
       else if (keyName === '--harnesses') cliHarnesses = val;
+      else if (keyName === '--show') cliShow = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -1465,6 +1487,7 @@ export function parseCliArgs(argv) {
     cliLimitOverride,
     cliTimeoutOverride,
     cliDiffTarget,
+    cliShow,
     cliCategoryOverride,
     cliNote,
     cliAction,
@@ -1711,6 +1734,7 @@ export function createCliContext(
     cliLimitOverride: parsed.cliLimitOverride,
     cliTimeoutOverride: /** @type {any} */ (parsed).cliTimeoutOverride ?? null,
     cliDiffTarget: parsed.cliDiffTarget,
+    cliShow: /** @type {any} */ (parsed).cliShow ?? null,
     cliCategoryOverride: parsed.cliCategoryOverride,
     cliNote: /** @type {any} */ (parsed).cliNote ?? null,
     cliAction: /** @type {any} */ (parsed).cliAction ?? null,
@@ -3670,6 +3694,7 @@ const HELP_COMMAND_SIGNATURES = {
   ps: 'hm ps [--plain|--json]',
   sessions: 'hm sessions [id] [--usage] [--plain|--json]',
   usage: 'hm usage [id] [--days <N>] [--plain|--json]',
+  shell: 'hm shell [--show <name|path>] [--diff [name|path]]',
   dotfiles: 'hm dotfiles <status|link|unlink|export>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',

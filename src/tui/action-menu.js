@@ -197,6 +197,9 @@ export function createActionMenuController({ state, services, core, actions }) {
     openBackupsModal,
     openBugReportModal,
     confirmUninstallItem,
+    shellProfileDiff,
+    shellProfileHistory,
+    shellProfileRestore,
   } = actions;
 
   /** Enter-menu twin of the `X` key (#690); `confirmUninstallItem` still refuses unsupported rows. */
@@ -307,6 +310,9 @@ export function createActionMenuController({ state, services, core, actions }) {
     if (tabId === 'ecosystem') {
       const menu = buildEcosystemActionMenu(item, {
         onPreview: (target) => previewEcosystemItem(target),
+        onShellDiff: (target) => shellProfileDiff(target),
+        onShellHistory: (target) => shellProfileHistory(target),
+        onShellRestore: (target) => shellProfileRestore(target),
         onOpen: (targetPath, openOpts) => {
           openExternalTarget(targetPath, Boolean(openOpts?.reveal ?? true));
           setNotice('info', `Opened ${path.basename(targetPath)}`);

@@ -1049,7 +1049,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-    '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo',
+    '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show',
   ]);
 
   let command = null;
@@ -2904,6 +2904,10 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'hooks', option: '--json', args: ['hooks', '--json'], expectExit: [0] },
     { command: 'sessions', option: '--json', args: ['sessions', '--json'], expectExit: [0] },
     { command: 'usage', option: '--json', args: ['usage', '--json'], expectExit: [0] },
+    // #668: shell profile viewer is read-only; the sandbox home holds no profiles, so `--show` exits 1 (no such profile).
+    { command: 'shell', option: '--json', args: ['shell', '--json'], expectExit: [0] },
+    { command: 'shell', option: '--diff --json', args: ['shell', '--diff', '--json'], expectExit: [0] },
+    { command: 'shell', option: '--show --json', args: ['shell', '--show', 'zshrc', '--json'], expectExit: [1] },
     { command: 'dedupe', option: '--dry-run --json', args: ['dedupe', '--dry-run', '--json'], expectExit: [0] },
     { command: 'clean', option: '--dry-run --json', args: ['clean', '--dry-run', '--json'], expectExit: [0] },
     { command: 'log', option: '--json', args: ['log', '--json'], expectExit: [0] },

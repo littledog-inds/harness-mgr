@@ -17,6 +17,16 @@ export async function handleEcosystemTabKeypress(ctx, str, _key) {
   const { confirmAddDirToPath, jumpToDiscoverForInstall, confirmRemoveSkillCopy } = actions;
   const { openEcosystemItemTarget } = actionMenu;
   const item = getActiveItem('ecosystem');
+  if (item?.kind === 'shell') {
+    if (str === 'd') {
+      await actions.shellProfileDiff(item);
+      return true;
+    }
+    if (str === 'H') {
+      actions.shellProfileHistory(item);
+      return true;
+    }
+  }
   if (str === 'G') {
     state.ecosystemGroupedMcp = !state.ecosystemGroupedMcp;
     resetTabSelection('ecosystem');

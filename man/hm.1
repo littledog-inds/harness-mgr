@@ -479,7 +479,7 @@ Start a secret\-redacted local stdio MCP server (JSON\-RPC 2.0); read\-only unle
 .B hm skills [sync <name>|sync \-\-all] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
 List installed agent skills, diff multi\-copy overrides across scopes, or sync drifted copies to one canonical copy
 .br
-\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches)); \-\-strategy (How `hm skills sync` replaces a drifted copy, and how `hm install <skill\-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+\fBOptions:\fR \-\-diff (Show redacted unified diff across copies of a multi\-location skill, or (hm shell) of a shell profile against its latest backup); \-\-all (Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches)); \-\-strategy (How `hm skills sync` replaces a drifted copy, and how `hm install <skill\-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
 .br
 \fBExamples:\fR
 .br
@@ -668,6 +668,25 @@ Create, inspect, diff, restore, export, import, and prune local file backups
 \ \ hm backup export <id> ./share \-\-redact
 .br
 \ \ hm backup import ./backup\-export
+.TP
+.B hm shell [\-\-show <name|path>] [\-\-diff [name|path]] [\-\-plain|\-\-json]
+List shell startup profiles with PATH and AI env summaries, backup drift, and redacted contents or diffs
+.br
+\fBAliases:\fR shells
+.br
+\fBOptions:\fR \-\-show (Print one detected shell profile with secret assignments masked (<name|path>)); \-\-diff (Show redacted unified diff across copies of a multi\-location skill, or (hm shell) of a shell profile against its latest backup); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm shell
+.br
+\ \ hm shell \-\-json
+.br
+\ \ hm shell \-\-show zshrc
+.br
+\ \ hm shell \-\-diff
+.br
+\ \ hm shell \-\-diff ~/.zshrc
 .TP
 .B hm dotfiles <status|link|unlink|export|protect> [\-\-source <dir>] [\-\-repo <dir>] [\-\-wsl [\-\-scan]] [\-\-fail\-on\-secrets] [\-\-hook] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
 Inspect, export, link, unlink, and protect portable secret\-safe agent dotfiles across OS and WSL

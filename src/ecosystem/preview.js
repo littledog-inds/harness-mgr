@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
+import { previewShellProfile } from '../shell-profiles/preview.js';
 import {
   MAX_ECO_READ_BYTES,
   isProtectedAuthFile,
@@ -123,6 +124,7 @@ function extractJsonAllowlistedSummary(text) {
  * a strictly allowlisted summary (never dumping raw header, env, or token values).
  */
 export function previewEcosystemItem(item) {
+  if (item?.kind === 'shell') return previewShellProfile(item);
   if (item?.kind === 'lsp') {
     const l = item.lsp || item;
     const cfgPath = l?.configPath;

@@ -327,7 +327,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'help', 'version',
+  'config', 'bug-report', 'help', 'version', 'shell',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */

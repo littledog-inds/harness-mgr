@@ -22,6 +22,13 @@ import {
   getUiGlyphs,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import {
+  buildShellProfileRows,
+  renderShellStatus,
+  renderShellBadge,
+  renderShellInspector,
+  buildShellActionMenuEntries,
+} from './shell-profiles.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints } from './hints.js';
 import { groupMcpServers, normalizeTransport } from '../ecosystem/mcp.js';
@@ -40,6 +47,7 @@ export const ECOSYSTEM_SECTIONS = [
   { id: 'config', label: 'Configs & Auth' },
   { id: 'rule', label: 'Rules & Instructions' },
   { id: 'hook', label: 'Hooks & Plugins', short: 'Hooks' },
+  { id: 'shell', label: 'Shell Profiles', short: 'Shell' },
 ];
 
 export const ECOSYSTEM_SORTS = [
@@ -675,6 +683,9 @@ function computeBaseEcosystemRows(state) {
     });
   }
 
+  // 7. Shell startup profiles (#668): values never reach state, only names and PATH additions.
+  rows.push(...buildShellProfileRows(state?.shellProfiles));
+
   // Apply `[b]` harness pivot across ALL sections
   if (pivot) {
     return rows.filter((row) => {
@@ -770,7 +781,7 @@ function matchesEcosystemQuery(row, query) {
 
 function sortEcosystemItems(rows, sortId) {
   const list = [...rows];
-  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4, hook: 5 };
+  const kindRank = { 'mcp-group': 0, mcp: 0, skill: 1, lsp: 2, config: 3, rule: 4, hook: 5, shell: 6 };
   if (sortId === 'name') {
     list.sort((a, b) => (a.name || '').localeCompare(b.name || '') || (a.key || '').localeCompare(b.key || ''));
   } else if (sortId === 'source') {
@@ -848,6 +859,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     config: icons.ok,
     rule: icons.auto,
     hook: icons.shim,
+    shell: icons.cli,
   };
 
   const compactLabels = {
@@ -859,6 +871,7 @@ export function buildEcosystemSectionRail(state, width, height, hitMap = null) {
     config: innerW >= 22 ? 'Configs & Auth' : 'Configs',
     rule: innerW >= 26 ? 'Rules & Instructions' : innerW >= 19 ? 'Rules & Instr' : 'Rules',
     hook: innerW >= 22 ? 'Hooks & Plugins' : 'Hooks',
+    shell: innerW >= 18 ? 'Shell Profiles' : 'Shell',
   };
 
   if (hitMap) {
@@ -1093,6 +1106,7 @@ function renderRowStatusBadge(row) {
       ? theme.accent2(`${icons.ok} workspace`)
       : theme.subtle(`${icons.ok} global`);
   }
+  if (row.kind === 'shell') return renderShellStatus(row);
   if (row.kind === 'hook') {
     const h = row.hook || {};
     if (h.broken || row.hasIssue) {
@@ -1150,6 +1164,7 @@ function renderKindBadge(row) {
     if (dupStatus === 'override') return theme.accent2(`${icons.auto} rule`);
     return theme.accent(`${icons.auto} rule`);
   }
+  if (row.kind === 'shell') return renderShellBadge(row);
   if (row.kind === 'hook') {
     const k = row.hook?.kind || 'hook';
     const tag = k === 'plugin' ? 'plug' : k === 'command' ? 'cmd' : k === 'agent' ? 'agent' : k === 'statusline' ? 'stat' : 'hook';
@@ -1242,6 +1257,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       config: 'Configs',
       rule: 'Rules',
       hook: 'Hooks',
+      shell: 'Shell',
     };
     const maxPillsW = Math.max(8, innerW - sortPillW - 3);
     const pillParts = [];
@@ -1546,6 +1562,7 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
       emptyMsg = `${icons.check} No ecosystem issues detected!`;
       content.push(`  ${theme.ok(emptyMsg)}`);
     } else {
+      if (activeSection === 'shell') emptyMsg = 'No shell startup profiles detected.';
       if (state?.filter) emptyMsg = `No items matching /${sanitizeText(state.filter)}.`;
       else if (pivotId !== 'all') emptyMsg = `No items wired into ${formatHarnessLabel(pivotId)}.`;
       content.push(`  ${theme.muted(emptyMsg)}`);
@@ -2091,6 +2108,8 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
         content.push(fitActionHints([{ key: 'v', label: 'preview', short: 'view' }, { key: 'o', label: 'open', style: theme.subtle }, { key: 'Enter', label: 'actions' }], innerW));
       }
     }
+  } else if (selectedItem.kind === 'shell') {
+    content.push(...renderShellInspector(selectedItem, innerW, { sep, kvRow, isPopup }));
   } else if (selectedItem.kind === 'hook') {
     const h = selectedItem.hook || {};
     const kindLabel = sanitizeText(h.kind || 'hook');
@@ -2484,6 +2503,9 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         run: () => cb.onCopyPath?.(target, item),
       });
     }
+  } else if (item.kind === 'shell') {
+    subtitle = `shell profile · ${sanitizeText(item.shell?.shell || '—')}`;
+    actions.push(...buildShellActionMenuEntries(item, cb));
   } else if (item.kind === 'hook') {
     const h = item.hook || {};
     subtitle = `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
