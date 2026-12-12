@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
+import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import {
   c,
@@ -27,6 +27,7 @@ const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
 const NETWORK_TIMEOUT_OPTIONS = [null, 5000, 10000, 15000, 30000, 60000, 120000];
 const VIEW_MODES = ['simple', 'full'];
 const DENSITY_MODES = ['comfortable', 'compact'];
+const ASK_AGENT_OPTIONS = ['prompt', ...ASK_AGENT_IDS];
 const INSPECTOR_MODES = [null, 'popup', 'split'];
 const TRI_BOOL_MODES = [null, true, false];
 
@@ -851,6 +852,21 @@ export function getSettingsRows(sm, currentThemeName) {
     },
 
     // ── Catalog & Advanced ──
+    {
+      key: 'askAgent',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
+      kind: 'enum',
+      options: ASK_AGENT_OPTIONS,
+      label: 'Ask Agent Default',
+      value: cfg.askAgent || 'prompt',
+      displayValue: cfg.askAgent || 'prompt',
+      defaultValue: 'prompt',
+      resetPatch: { askAgent: null },
+      modified: Boolean(cfg.askAgent),
+      keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
+      hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
+    },
     {
       key: 'discoverLimitPerCategory',
       categoryId: 'advanced',

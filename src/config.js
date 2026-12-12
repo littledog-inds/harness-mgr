@@ -12,7 +12,31 @@ const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
 export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
 export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
 
+/** Harness ids that Ask Agent can hand off to; must match the troubleshooting agent registry (#752). */
+export const ASK_AGENT_IDS = Object.freeze(['claude', 'codex', 'opencode', 'agy', 'hermes', 'gemini', 'aider', 'pi']);
+
+const ASK_AGENT_PROMPT_ALIASES = new Set(['prompt', 'ask', 'off', 'none', 'default', 'reset', 'null']);
+
+/**
+ * Parse a user-supplied Ask Agent value: an agent id, or `prompt` (and aliases) for the picker.
+ * @param {unknown} raw
+ * @returns {{ ok: true, value: string | null } | { ok: false }}
+ */
+export function resolveAskAgentArg(raw) {
+  const norm = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (ASK_AGENT_IDS.includes(norm)) return { ok: true, value: norm };
+  if (ASK_AGENT_PROMPT_ALIASES.has(norm)) return { ok: true, value: null };
+  return { ok: false };
+}
+
+function normalizeAskAgent(val) {
+  if (typeof val !== 'string') return null;
+  const norm = val.trim().toLowerCase();
+  return ASK_AGENT_IDS.includes(norm) ? norm : null;
+}
+
 export const DEFAULT_CONFIG = {
+  askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
@@ -204,6 +228,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
+  Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
   Object.freeze({ name: 'pinned-skill-overrides', aliases: Object.freeze(['skill-pins']), configPath: 'pinnedSkillOverrides', kind: 'action', values: Object.freeze(['clear', 'remove']) }),
@@ -570,6 +595,7 @@ export function normalizeConfig(raw) {
     offlineMode: typeof cleaned.offlineMode === 'boolean' ? cleaned.offlineMode : defaults.offlineMode,
     useGithubToken: typeof cleaned.useGithubToken === 'boolean' ? cleaned.useGithubToken : defaults.useGithubToken,
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
+    askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
     discoverCategoryBreakdown:
       typeof cleaned.discoverCategoryBreakdown === 'boolean'

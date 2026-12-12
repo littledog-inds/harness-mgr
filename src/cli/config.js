@@ -16,7 +16,9 @@ import {
 } from '../ansi.js';
 import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
 import {
+  ASK_AGENT_IDS,
   DEFAULT_CONFIG,
+  resolveAskAgentArg,
   MIN_CONFIG_NETWORK_TIMEOUT_MS,
   MAX_CONFIG_NETWORK_TIMEOUT_MS,
   resolveUiConfigKey,
@@ -271,6 +273,7 @@ export async function cmdConfig(ctx) {
       `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
     );
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
+    console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
@@ -475,6 +478,38 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(`Row density set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
+    return;
+  }
+
+  if (key === 'ask-agent' || key === 'askagent') {
+    const usage = 'hm config ask-agent [<id|prompt>]';
+    const examples = ['hm config ask-agent claude', 'hm config ask-agent prompt'];
+    if (!val) {
+      const current = loadConfig().askAgent;
+      if (flags.has('--json')) {
+        console.log(JSON.stringify({ ok: true, key: 'ask-agent', value: current ?? 'prompt', path: getConfigPath() }, null, 2));
+      } else {
+        console.log(current ? `Ask Agent hands off directly to ${c.cyan(current)}.` : `Ask Agent shows the agent ${c.cyan('prompt')} (picker).`);
+      }
+      return;
+    }
+    const parsed = resolveAskAgentArg(val);
+    if (!parsed.ok) {
+      reportConfigError(ctx, `Invalid ask-agent "${cleanSingleLine(val)}". Expected \`prompt\` or one of: ${ASK_AGENT_IDS.join(', ')}.`, 2, {
+        usage,
+        examples,
+        hint: "Run 'hm config --help' for details.",
+      });
+      return;
+    }
+    const saved = persistConfigOrFail(ctx, { askAgent: parsed.value }, 'save ask-agent setting');
+    if (!saved) return;
+    const shown = parsed.value ?? 'prompt';
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key: 'ask-agent', value: shown, path: saved.path || getConfigPath() }, null, 2));
+      return;
+    }
+    logWrite(`Ask Agent set to ${c.cyan(shown)} (${c.gray(configPathText())}).`);
     return;
   }
 
