@@ -64,6 +64,7 @@ import { isLinuxZedEditorBinary } from '../src/desktop.js';
 import { buildDiscoverCatalog, applyDiscoverCategoryLimit } from '../src/discover.js';
 import { buildDynamicProcessRegistry, isLinuxZedEditorProcess } from '../src/processes.js';
 import { getAppVersion } from '../src/self-update.js';
+import { redactSensitiveOutput } from '../src/redaction.js';
 import {
   validateRegistryPayload,
   isRecentlyAdded,
@@ -2459,6 +2460,8 @@ function createIsolatedCliSandbox(prefix = 'hm-cli-wave3-') {
     'XDG_CONFIG_HOME',
     'XDG_CACHE_HOME',
     'HM_CONFIG_DIR',
+    'HM_BACKUP_DIR',
+    'HM_CACHE_DIR',
     'PATH',
     'NO_COLOR',
     'FORCE_COLOR',
@@ -4480,7 +4483,7 @@ test('pr2 #23 processes: isLinuxZedEditorProcess prioritizes verified Zed binary
   );
 });
 
-test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge --yes unlinks symlinked config.json safely', () => {
+test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge --yes unlinks symlinked config.json safely', (t) => {
   const sb = createIsolatedCliSandbox('hm-cli-p26-');
   try {
     const activeCfgDir = IS_WIN ? sb.isoLocalCfgDir : sb.isoXdgConfigDir;
@@ -4513,28 +4516,30 @@ test('pr2 #26 cli: hm config reset --yes drops obsolete keys and hm config purge
     fs.writeFileSync(targetFile, sentinelBody, 'utf8');
 
     fs.unlinkSync(cfgFile);
-    let symCreated = false;
     try {
       fs.symlinkSync(targetFile, cfgFile, 'file');
-      symCreated = true;
     } catch (err) {
-      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+      if (IS_WIN && ['EPERM', 'EACCES'].includes(err.code)) return t.skip('file symlink creation needs Windows privilege');
+      throw err;
     }
 
-    if (symCreated) {
-      const purgeRes = runIsolatedHm(['config', 'purge', '--yes', '--json'], sb.isoEnv);
-      assert.equal(purgeRes.status, 0, `hm config purge --yes failed: ${purgeRes.stderr}`);
-      const purgeJson = JSON.parse(purgeRes.stdout);
-      assert.equal(purgeJson.ok, true);
-      assert.ok(
-        Array.isArray(purgeJson.unlinkedSymlinks) &&
-          purgeJson.unlinkedSymlinks.some((u) => u.path === cfgFile && u.targetUntouched === true),
-        'Expected unlinkedSymlinks entry reporting targetUntouched: true'
-      );
-      assert.throws(() => fs.lstatSync(cfgFile), { code: 'ENOENT' });
-      assert.equal(fs.existsSync(targetFile), true, 'Symlink target must remain intact after purge');
-      assert.equal(fs.readFileSync(targetFile, 'utf8'), sentinelBody);
+    const purgeRes = runIsolatedHm(['config', 'purge', '--yes', '--json'], sb.isoEnv);
+    assert.ifError(purgeRes.error);
+    if (purgeRes.status !== 0) {
+      // JSON errors go to stdout; an early process failure may only write stderr.
+      const detail = [purgeRes.stdout, purgeRes.stderr].filter(Boolean).join('\n')
+        .replaceAll(JSON.stringify(sb.isoTmp).slice(1, -1), '<sandbox>').replaceAll(sb.isoTmp, '<sandbox>');
+      assert.fail(`hm config purge exited ${purgeRes.status ?? purgeRes.signal}: ${redactSensitiveOutput(detail)}`);
     }
+    const purgeJson = JSON.parse(purgeRes.stdout);
+    assert.equal(purgeJson.ok, true);
+    assert.ok(
+      Array.isArray(purgeJson.unlinkedSymlinks) &&
+        purgeJson.unlinkedSymlinks.some((u) => u.path === cfgFile && u.targetUntouched === true),
+      'Expected unlinkedSymlinks entry reporting targetUntouched: true'
+    );
+    assert.throws(() => fs.lstatSync(cfgFile), { code: 'ENOENT' });
+    assert.equal(fs.readFileSync(targetFile, 'utf8'), sentinelBody);
   } finally {
     sb.cleanup();
   }
