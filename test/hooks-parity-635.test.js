@@ -839,3 +839,23 @@ test('#635 review 3: quoted variable runner args are classified by value; argv n
   const [folded] = parseHermesHooksYaml('hooks:\n  stop:\n    - command: >-\n        echo ready\n\n        ./check.sh\n          --more\n        tail\n');
   assert.equal(folded.command, 'echo ready\n./check.sh\n  --more\ntail');
 });
+
+test('#635 review 4: empty quoted script operands are checked; folding keeps breaks next to more-indented lines', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['sh', 'python3', 'node', 'perl']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY_SCRIPT: '' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    for (const runner of ['sh', 'python3']) {
+      assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: true, issue: 'Missing hook script: $EMPTY_SCRIPT' }, runner);
+    }
+    // node and perl read the program from stdin when the operand is empty.
+    for (const runner of ['node', 'perl']) {
+      assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: false, issue: null }, runner);
+    }
+  } finally {
+    rmTemp(root);
+  }
+  const [h] = parseHermesHooksYaml('hooks:\n  stop:\n    - command: >\n        a\n          b\n\n        c\n        d\n\n\n        e\n');
+  assert.equal(h.command, 'a\n  b\n\nc d\n\ne');
+});

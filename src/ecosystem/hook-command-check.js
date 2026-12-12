@@ -476,6 +476,9 @@ function isPathLike(token) {
   return isAbsolutePathAnyPlatform(token) || /^~[\\/]/.test(token) || token.includes('/') || token.includes('\\');
 }
 
+// Runner families that exit with an error when the script operand is an empty string.
+const EMPTY_OPERAND_FAILS = new Set(['shell', 'python']);
+
 const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
 
 function unsetVarIssue(name) {
@@ -518,6 +521,8 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand) {
     if (words[j].quoted && HAS_VAR_RE.test(raw)) {
       const exp = expand(raw);
       if (!exp.unset.length && !exp.dynamic) arg = exp.value;
+      // An empty operand fails in sh/bash/python (`sh ""` exits 127), but node, perl and ruby read stdin.
+      if (!arg && EMPTY_OPERAND_FAILS.has(runnerFamily)) return { inline: false, script: raw };
     }
     if (!arg) continue;
     const lowerArg = arg.toLowerCase();

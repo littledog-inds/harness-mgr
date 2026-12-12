@@ -48,24 +48,23 @@ function readBlockScalar(lines, start, keyIndent, style) {
 }
 
 /**
- * YAML folding: a single line break becomes a space, each blank line is one newline, and
- * more-indented lines keep their line breaks.
+ * YAML folding between two non-empty lines: one line break becomes a space and each blank
+ * line is one newline. Next to a more-indented line, every line break is kept.
  */
 function foldYamlLines(parts) {
   let out = '';
-  for (let k = 0; k < parts.length; k++) {
-    const line = parts[k];
-    if (k === 0) {
-      out = line;
-    } else if (line === '') {
-      out += '\n';
-    } else if (parts[k - 1] === '') {
-      out += line;
-    } else if (/^\s/.test(line) || /^\s/.test(parts[k - 1])) {
-      out += `\n${line}`;
-    } else {
-      out += ` ${line}`;
+  let prev = null;
+  let blanks = 0;
+  for (const line of parts) {
+    if (line === '') {
+      blanks++;
+      continue;
     }
+    if (prev === null) out = line;
+    else if (/^\s/.test(line) || /^\s/.test(prev)) out += '\n'.repeat(blanks + 1) + line;
+    else out += blanks ? '\n'.repeat(blanks) + line : ` ${line}`;
+    prev = line;
+    blanks = 0;
   }
   return out.trim();
 }
