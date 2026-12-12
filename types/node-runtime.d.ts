@@ -18,7 +18,7 @@ declare var process: {
   stderr: any;
   cwd(): string;
   chdir(directory: string): void;
-  exit(code?: number): never;
+  exit(code?: number | string | null): never;
   on(event: string, listener: (...args: any[]) => void): any;
   once(event: string, listener: (...args: any[]) => void): any;
   off(event: string, listener: (...args: any[]) => void): any;

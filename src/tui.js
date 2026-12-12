@@ -935,6 +935,7 @@ export async function runTui(opts = {}) {
   let bgHydrationController = null;
   let bugReportAbortController = null;
   let bugReportActionController = null;
+  /** @type {Promise<unknown>} */
   let bgHydrationPromise = Promise.resolve();
   let activeRefreshPromise = null;
   let prevFrameState = null;
@@ -1129,7 +1130,7 @@ export async function runTui(opts = {}) {
   };
 
   const yieldToEventLoop = (signal) =>
-    new Promise((resolve) => {
+    new Promise(/** @param {(value?: any) => void} resolve */ (resolve) => {
       if (exited || signal?.aborted) {
         resolve();
         return;
@@ -1155,6 +1156,7 @@ export async function runTui(opts = {}) {
   let lastRenderedModal = null;
   let remoteServer = null;
   let remoteConfigWatch = null;
+  /** @type {Record<string, any>} Hit regions the renderer fills each frame. */
   let lastHitMap = {
     tabs: [],
     topChips: [],
@@ -1514,6 +1516,10 @@ export async function runTui(opts = {}) {
 
   let pendingAsyncCopyFinish = null;
 
+  /**
+   * @param {string} text
+   * @param {{ onResult?: (ok: boolean) => void, pendingMessage?: string }} [copyOpts]
+   */
   function copyTextToClipboard(text, { onResult, pendingMessage = 'Copying to clipboard…' } = {}) {
     if (exited) return;
     if (pendingAsyncCopyFinish) {
@@ -1535,6 +1541,10 @@ export async function runTui(opts = {}) {
     });
   }
 
+  /**
+   * @param {string} text
+   * @param {{ signal?: AbortSignal | null }} [copyOpts]
+   */
   function copyTextToClipboardAsync(text, { signal } = {}) {
     if (exited || signal?.aborted) return Promise.resolve(false);
     if (pendingAsyncCopyFinish) {
@@ -1724,10 +1734,12 @@ export async function runTui(opts = {}) {
     if (clearMessage && activeBusyOps === 0) state.statusMessage = '';
   }
 
+  /** @param {number | string} [tab] */
   function syncSelection(tab = state.tab) {
     syncSelectionForState(state, tab);
   }
 
+  /** @param {number | string} [tabIdxOrId] */
   function resetTabSelection(tabIdxOrId = state.tab) {
     const slot = getSelectedSlot(state, tabIdxOrId);
     state.selected[slot] = 0;
@@ -1888,6 +1900,9 @@ export async function runTui(opts = {}) {
     }
   }
 
+  /** @typedef {{ reuseDerived?: boolean, fullRedraw?: boolean }} RenderOptions */
+
+  /** @param {RenderOptions} [renderOpts] */
   function render(renderOpts = {}) {
     if (exited || tuiSuspended) return;
     streamRepaint.notePainted();
@@ -1908,6 +1923,7 @@ export async function runTui(opts = {}) {
   let firstPaintMs = null;
   const paintProbes = new Set();
 
+  /** @param {RenderOptions} [renderOpts] */
   function renderFrameNow(renderOpts) {
     for (const t of ALL_TABS) syncSelection(t.id);
     updateSpinnerLifecycle();
@@ -2183,6 +2199,10 @@ export async function runTui(opts = {}) {
     return promise;
   }
 
+  /**
+   * @param {boolean} [forceOnline]
+   * @param {{ deferBackgroundScans?: boolean, suppressRefreshNotice?: boolean, scope?: string, bypassCaches?: boolean }} [refreshOpts]
+   */
   async function refreshAll(forceOnline = false, refreshOpts = {}) {
     let runPromise;
     runPromise = (async () => {
@@ -3263,7 +3283,7 @@ export async function runTui(opts = {}) {
       ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
       ...(typeof rawServices.homeDir === 'string' ? { homeDir: rawServices.homeDir } : {}),
     });
-    if (!safe.ok) {
+    if (safe.ok === false) {
       onLine(safe.error, true);
       return Promise.resolve({ ok: false, code: 1, error: safe.error });
     }
@@ -3562,7 +3582,7 @@ export async function runTui(opts = {}) {
     const offlineNow = isOfflineMode({ env });
     const allowGh = !offlineNow && enabled && bugReportMod.canSubmitBugReportViaGh({ ...draft, bugReportEnabled: enabled });
     const ghResolved = resolveCatalogUtilityInstallAction('util-gh', {
-      registry: state.registry || undefined,
+      registry: state.latestRemoteRegistry || undefined,
       ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
       ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
     });
@@ -4022,7 +4042,7 @@ export async function runTui(opts = {}) {
     const ghResolved = bm.ghInstallAction?.cmd
       ? { entry: bm.ghCatalogEntry || null, installAction: bm.ghInstallAction }
       : resolveCatalogUtilityInstallAction('util-gh', {
-          registry: state.registry || undefined,
+          registry: state.latestRemoteRegistry || undefined,
           ...(typeof rawServices.platform === 'string' ? { platform: rawServices.platform } : {}),
           ...(rawServices.hasBrew !== undefined ? { hasBrew: rawServices.hasBrew } : {}),
         });
@@ -4037,7 +4057,7 @@ export async function runTui(opts = {}) {
     }
 
     const prereq = detectMissingInstallPrerequisite(ghInstallAction, {
-      registry: state.registry || undefined,
+      registry: state.latestRemoteRegistry || undefined,
       targetId: 'util-gh',
       ...(typeof rawServices.isCommandAvailable === 'function'
         ? { isCommandAvailable: rawServices.isCommandAvailable }

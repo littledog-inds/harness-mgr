@@ -291,15 +291,13 @@ function callIpc(target, method, params, opts = {}) {
 const CONNECT_REFUSED_RETRY_DELAYS_MS = [100, 200, 300, 400];
 
 function makeAbortError() {
-  const err = new Error('Operation cancelled');
+  const err = Object.assign(new Error('Operation cancelled'), { code: 'ABORT_ERR', exitCode: 130 });
   err.name = 'AbortError';
-  err.code = 'ABORT_ERR';
-  err.exitCode = 130;
   return err;
 }
 
 function sleepAbortable(ms, signal) {
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
       reject(makeAbortError());
@@ -439,10 +437,12 @@ function callHttpOnce(target, method, params, { timeoutMs, signal, onDeadline, e
             return;
           }
           if (!parsed.ok || (res.statusCode && res.statusCode >= 400)) {
-            const err = new Error(parsed.error || `HTTP ${res.statusCode} error`);
-            err.statusCode = res.statusCode;
-            err.code = parsed.code || 'REMOTE_HTTP_ERROR';
-            finish(err);
+            finish(
+              Object.assign(new Error(parsed.error || `HTTP ${res.statusCode} error`), {
+                statusCode: res.statusCode,
+                code: parsed.code || 'REMOTE_HTTP_ERROR',
+              })
+            );
             return;
           }
           finish(null, parsed.result);
@@ -486,7 +486,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
   const signal = opts.signal || null;
 
   if (target.transport === 'ipc' && target.ipcEndpoint) {
-    return verifyIpcPeer(target, opts).then(() => new Promise((resolve, reject) => {
+    return verifyIpcPeer(target, opts).then(() => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
       const socket = net.createConnection(target.ipcEndpoint);
       socket.setEncoding('utf8');
       let buf = '';
@@ -551,7 +551,7 @@ function subscribeRemoteEvents(target, onEvent, opts) {
   }
 
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
-  return new Promise((resolve, reject) => {
+  return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
     const fullUrl = new URL('/api/v1/events', `${target.url}/`);
     const env = opts.env || process.env;
     const purpose = 'remote control HTTP event stream';

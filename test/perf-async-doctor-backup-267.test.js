@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 import {
   IN_MEMORY_DOCTOR_KINDS,
@@ -31,6 +32,7 @@ import {
 import { runTui } from '../src/tui.js';
 import { DEFAULT_CONFIG } from '../src/config.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { typecheckedFiles } from './helpers/typecheck-coverage.js';
 
 function makeTempDir(prefix = 'hm-267-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -909,5 +911,6 @@ test('#267 TUI exit: drains and cooperatively aborts an active restore before ex
 test('#267 config: jsconfig.typecheck.json includes src/doctor-worker.js', () => {
   const parsed = JSON.parse(fs.readFileSync(new URL('../jsconfig.typecheck.json', import.meta.url), 'utf8'));
   assert.ok(Array.isArray(parsed.include), 'jsconfig.typecheck.json must have include array');
-  assert.ok(parsed.include.includes('src/doctor-worker.js'), 'jsconfig.typecheck.json must include src/doctor-worker.js');
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  assert.ok(typecheckedFiles(repoRoot, parsed).has('src/doctor-worker.js'), 'jsconfig.typecheck.json must include src/doctor-worker.js');
 });

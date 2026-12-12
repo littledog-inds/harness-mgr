@@ -431,6 +431,28 @@ async function fetchNpmLatestVersion({
 }
 
 /**
+ * Result of `checkSelfUpdate`. `error` is set when the latest release could not be read.
+ *
+ * @typedef {object} SelfUpdateCheck
+ * @property {string} currentVersion
+ * @property {string | null} latestVersion
+ * @property {boolean} updateAvailable
+ * @property {string} releaseUrl
+ * @property {string | null} publishedAt
+ * @property {number} checkedAt
+ * @property {boolean} [isGitCheckout]
+ * @property {string} [installMode]
+ * @property {string} [npmSource]
+ * @property {boolean} [canSelfUpdate]
+ * @property {boolean} [cached]
+ * @property {boolean} [persisted]
+ * @property {string} [resolvedVia]
+ * @property {boolean} [offline]
+ * @property {boolean} [aborted]
+ * @property {string | null} [error]
+ */
+
+/**
  * Check for a newer version of `hm` (10-minute local cache unless force=true).
  * Uses the npm registry for registry-installed global npm packages, and GitHub Releases
  * (with 401 anonymous retry and 403/429 `releases/latest` redirect fallback) for git,
@@ -439,6 +461,7 @@ async function fetchNpmLatestVersion({
  * @feature self-update
  * @feature network
  * @boundary Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally.
+ * @returns {Promise<SelfUpdateCheck>}
  */
 export async function checkSelfUpdate({
   force = false,
@@ -3896,6 +3919,28 @@ async function runNpmSelfUpdate({
 }
 
 /**
+ * Result of `runSelfUpdate`. `deferredCancel` marks a cancel that arrived after an atomic swap had started.
+ *
+ * @typedef {object} SelfUpdateResult
+ * @property {boolean} ok
+ * @property {string} [mode]
+ * @property {string | null} [beforeVer]
+ * @property {string | null} [afterVer]
+ * @property {boolean} [updated]
+ * @property {boolean} [cancelled]
+ * @property {boolean} [deferredCancel]
+ * @property {string} [error]
+ * @property {string} [releaseUrl]
+ * @property {boolean} [downgradeRefused]
+ * @property {string} [expectedVersion]
+ * @property {boolean} [manual]
+ * @property {boolean} [offline]
+ * @property {boolean} [dirty]
+ * @property {boolean} [wrongBranch]
+ * @property {string} [branch]
+ */
+
+/**
  * Calls `opts.beforeChange` (a pre-change backup) once the update is known to modify the install.
  * Returns a cancelled result when the hook returns false or the run was aborted, else null.
  */
@@ -3916,6 +3961,7 @@ async function beforeSelfUpdateChange(opts, onLine, mode, beforeVer) {
  * @boundary Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories.
  * @param {(...args: any[]) => any} [onLine]
  * @param {Record<string, any>} [opts]
+ * @returns {Promise<SelfUpdateResult>}
  */
 export async function runSelfUpdate(onLine = () => {}, opts = {}) {
   const installDir = opts.installDir ? path.resolve(opts.installDir) : REPO_ROOT;

@@ -41,10 +41,12 @@ export function checkMcpInstallFlags(ctx, target) {
  * Shared harness picker for `hm install` (#613 MCP servers, #617 skills). Prompts only on an
  * interactive terminal without --yes/--json/--dry-run and without an explicit selection flag.
  *
+ * @template {{ id: string, label: string, detected: boolean }} H
  * @param {any} ctx
- * @param {{ detected: Array<{ id: string, label: string, detected: boolean }>, parse: (raw: string) => { ids: string[], unknown: string[] },
+ * @param {{ detected: H[], parse: (raw: string) => { ids: string[], unknown: string[] },
  *   allIds: readonly string[], noun: string, question: string, skip?: string | null }} cfg
  * @param {any} [deps]
+ * @returns {Promise<{ ids: string[], detected: H[], skipped: string | null }>}
  */
 export async function pickInstallHarnesses(ctx, cfg, deps = {}) {
   const { detected } = cfg;
