@@ -242,7 +242,11 @@ export function collectAssignments(text) {
       if (IDENT_RE.test(tok)) name = tok;
       break;
     }
-    if (skip || !name) continue;
+    if (!name) continue;
+    // Resume after the parsed flags and name so `set set NAME v` is not read as a second `set`.
+    // Only flags, `--` and an identifier were consumed, so no later `set` can hide in that span.
+    FISH_SET_RE.lastIndex = Math.max(FISH_SET_RE.lastIndex, j);
+    if (skip) continue;
     while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
     if (j >= n || src[j] === '\n' || src[j] === '\r' || src[j] === ';') continue;
     const start = j;

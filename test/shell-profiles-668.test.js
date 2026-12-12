@@ -178,6 +178,16 @@ test('#668 mask: pathological input stays linear (no regex blowup)', () => {
   assert.ok(Date.now() - t1 < 1000, 'fish set flag scan must stay linear');
   // End-of-options `--` still masks the following variable.
   assert.match(maskShellSecrets(`set -gx -- OPENAI_API_KEY ${FAKE_KEY}\n`), /OPENAI_API_KEY \[REDACTED\]/);
+  // A long run of valid flags stays linear and still finds the variable.
+  const manyFlags = `set ${'-gx '.repeat(20000)}OPENAI_API_KEY ${FAKE_KEY}\n`;
+  const t2 = Date.now();
+  assert.deepEqual(collectAssignments(manyFlags).map((a) => a.name), ['OPENAI_API_KEY']);
+  assert.ok(Date.now() - t2 < 1000, 'fish set flag run must stay linear');
+  // `set set NAME v` assigns to a variable named `set`; NAME is a value, not a second assignment.
+  assert.deepEqual(collectAssignments('set set OPENAI_API_KEY example\n').map((a) => a.name), ['set']);
+  // A rejected token such as `|set` must not hide the real `set` after the pipe.
+  assert.doesNotMatch(maskShellSecrets('echo set |set -gx OPENAI_API_KEY example\n'), /example/);
+  assert.doesNotMatch(maskShellSecrets('set $x;set -gx OPENAI_API_KEY example\n'), /example/);
 });
 
 test('#668 env name classification', () => {
