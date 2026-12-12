@@ -1014,7 +1014,9 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   // Build provenance attestation includes both Windows zips and SHA256SUMS.txt
   const attestIdx = releaseYml.indexOf('uses: actions/attest-build-provenance@');
   assert.notEqual(attestIdx, -1);
-  const attestBlock = releaseYml.slice(attestIdx, attestIdx + 400);
+  const attestEnd = releaseYml.indexOf('\n      - name:', attestIdx);
+  assert.notEqual(attestEnd, -1);
+  const attestBlock = releaseYml.slice(attestIdx, attestEnd);
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.tarball_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.homebrew_tarball_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_x64_zip_path }}'));

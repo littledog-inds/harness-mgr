@@ -104,7 +104,7 @@ function checkHomebrew({ work, env }) {
   ], { env }), 'generate formula');
   const recipe = fs.readFileSync(formula, 'utf8');
   const releaseUrl = `https://github.com/littledog-inds/harness-mgr/releases/download/v${version}/${name}`;
-  assert.ok(recipe.includes(`  url "${releaseUrl}"\n`));
+  assert.ok(recipe.includes(`  url "${releaseUrl}"\n`), `Expected formula URL: ${releaseUrl}`);
   const ruby = run('ruby', ['-c', formula], { env });
   if (ruby.error) return 'skipped: ruby is not installed';
   expectOk(ruby, 'ruby -c formula');
