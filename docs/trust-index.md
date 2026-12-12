@@ -238,8 +238,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `writeSessionDescriptor` | [src/remote/protocol.js#L168](../src/remote/protocol.js#L168) | Writes local remote session descriptor files atomically with mode 0600 inside a private 0700/ACL-protected session directory. |
 | `pruneHarnessCache` | [src/sessions.js#L1042](../src/sessions.js#L1042) | Deletes entries only inside the designated cache subdirectories of a harness. |
 | `writeMacCommandLauncher` | [src/sessions.js#L1487](../src/sessions.js#L1487) | Writes a private, self-deleting launcher script to a temporary directory. |
-| `applySkillDriftPlans` | [src/skill-drift.js#L769](../src/skill-drift.js#L769) | Replaces stale skill directories with a link to, or a copy of, the canonical skill after a verified backup. |
-| `placeSkillLink` | [src/skill-drift.js#L940](../src/skill-drift.js#L940) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
+| `applySkillDriftPlans` | [src/skill-drift.js#L774](../src/skill-drift.js#L774) | Replaces stale skill directories with a link to, or a copy of, the canonical skill after a verified backup. |
+| `placeSkillLink` | [src/skill-drift.js#L945](../src/skill-drift.js#L945) | Creates a skill link or copy in a trusted harness skill root; never overwrites an existing entry. |
 | `applySkillHarnessLinks` | [src/skill-install.js#L297](../src/skill-install.js#L297) | Links catalog skills into harness skill roots; replaced copies are backed up first. |
 | `actOnLargeSkill` | [src/skill-size-actions.js#L124](../src/skill-size-actions.js#L124) | Previews or applies an explicit Tier 2 skill action. Checks the pre-mutation backup before creating links, removing managed skill entries or writing an owner-only keep record. |
 | `applySkillUninstallPlan` | [src/skill-uninstall.js#L261](../src/skill-uninstall.js#L261) | Deletes ~/.agents/skills/<name> trees and the harness skill links that point at them, and rewrites ~/.agents/.skill-lock.json atomically with mode 0600, after one pre-mutation backup; separate copies and foreign links are kept. |

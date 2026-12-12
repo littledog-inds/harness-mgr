@@ -28,6 +28,9 @@ const SCOPE_LABEL_IDS = Object.freeze({
   'codex (~/.codex)': 'codex',
   'cursor (~/.cursor)': 'cursor',
   'opencode (~/.config/opencode)': 'opencode',
+  'opencode (~/.config/opencode/skill)': 'opencode',
+  'gemini (~/.gemini)': 'gemini',
+  'claude (plugin)': 'claude',
   'workspace (.agents)': 'workspace-agents',
   'workspace (.claude)': 'workspace-claude',
 });
@@ -40,6 +43,8 @@ const ROOT_SCOPE_IDS = Object.freeze([
   ['.gemini/antigravity/skills', 'antigravity'],
   ['.hermes/skills', 'hermes'],
   ['.config/opencode/skills', 'opencode'],
+  ['.config/opencode/skill', 'opencode'],
+  ['.gemini/skills', 'gemini'],
   ['hermes/skills', 'hermes'],
 ]);
 
