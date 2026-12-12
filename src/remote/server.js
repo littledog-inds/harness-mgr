@@ -80,7 +80,7 @@ function recordServerRpcError(err) {
   if (status === null || status < 500) return;
   try {
     recordError(err, { kind: 'remote-rpc', source: 'remote', subcommand: 'remote' });
-  } catch {}
+  } catch {} // The RPC response must still carry the original server error if recording fails.
 }
 
 // A foreground or background color SGR (16, bright, 256, or truecolor).

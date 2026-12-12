@@ -1539,7 +1539,7 @@ export async function runTui(opts = {}) {
   function recordTuiError(err, kind) {
     try {
       recordError(err, { kind, source: 'tui', appVersion });
-    } catch {}
+    } catch {} // A journal failure must not interrupt the TUI event loop.
   }
   // Upload, refresh, and dismiss go through the remote mutation gate, and issue creation uses the gated service (#675).
   const errorInboxActions = createErrorInboxActions({

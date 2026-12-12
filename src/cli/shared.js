@@ -1832,7 +1832,7 @@ export function recordCliFailure(err, subcommand, ctx = null, kind = null) {
       subcommand,
       appVersion: typeof ctx?.appVersion === 'string' ? ctx.appVersion : null,
     });
-  } catch {}
+  } catch {} // Keep the original CLI failure if the journal is unavailable.
 }
 
 /**
@@ -1862,7 +1862,7 @@ function tapStderrTail() {
     try {
       const text = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : '';
       if (text) tail = (tail + text).slice(-4096);
-    } catch {}
+    } catch {} // Forward the original stderr chunk even when capture fails.
     return original.call(this, chunk, ...rest);
   };
   stream.write = /** @type {any} */ (patched);
