@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { rmTemp } from './helpers/rm-temp.js';
-import { exportDotfiles, linkDotfiles, unlinkDotfiles } from '../src/dotfiles.js';
+import { exportDotfiles, linkDotfiles, protectDotfilesSource, unlinkDotfiles } from '../src/dotfiles.js';
 import { applyDoctorFix, planDoctorFix, applySkillDriftResolutions, planSkillDriftResolution } from '../src/doctor-fixers.js';
 import { scanSkills } from '../src/ecosystem/skills.js';
 import { lockWriteTarget } from '../src/atomic-stage.js';
@@ -82,6 +83,34 @@ test('#657 export refuses a changed destination and does not publish a manifest'
   assert.equal(result.code, 'ECONFLICT');
   assert.equal(fs.readFileSync(target, 'utf8'), '# concurrent\n');
   assert.equal(fs.existsSync(path.join(opts.repo, 'hm-dotfiles.json')), false);
+});
+
+test('#657 dotfiles protect preserves a concurrent edit to the planned gitignore', t => {
+  const opts = sandbox(t);
+  const target = path.join(opts.repo, '.gitignore');
+  write(target, 'dist/\n');
+  const edited = editDuringWrite(t, '.dotfiles-protect.', () => write(target, 'coverage/\n'));
+  const result = protectDotfilesSource(opts.repo, opts);
+  edited();
+  assert.equal(result.code, 'ECONFLICT');
+  assert.deepEqual(result.actions, []);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'coverage/\n');
+});
+
+test('#657 dotfiles protect reports the gitignore write and preserves a newly installed hook', t => {
+  const opts = sandbox(t);
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(opts.root, 'empty.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
+  write(gitEnv.GIT_CONFIG_GLOBAL, '');
+  execFileSync('git', ['init', '-q', opts.repo], { env: gitEnv });
+  const hook = path.join(opts.repo, '.git', 'hooks', 'pre-commit');
+  const edited = editDuringWrite(t, '.dotfiles-protect.', () => write(hook, '# local hook\n'));
+  const result = protectDotfilesSource(opts.repo, { ...opts, hook: true, gitEnv });
+  edited();
+  assert.equal(result.code, 'ECONFLICT');
+  const gitignore = path.join(opts.repo, '.gitignore');
+  assert.deepEqual(result.actions, [{ kind: 'gitignore', path: gitignore, action: 'create' }]);
+  assert.match(fs.readFileSync(gitignore, 'utf8'), /^# >>> hm dotfiles protect >>>/);
+  assert.equal(fs.readFileSync(hook, 'utf8'), '# local hook\n');
 });
 
 test('#657 unlink uses the state read before backup', (t) => {
