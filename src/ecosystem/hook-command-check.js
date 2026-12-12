@@ -551,9 +551,9 @@ function resolveShellWord(word, expand) {
  * Find the script operand of `sh`/`bash`/`zsh`, reading options up to the first operand.
  * `-s` (also in clusters such as `-es`) and, for zsh, the named options `stdin` /
  * `shinstdin` select stdin mode. bash and sh read `-o` / `-O` values from the next word;
- * zsh's only value flag is `-o`, whose value may also be attached. Option forms whose effect
- * on stdin mode differs between shells (`+s`, `no` forms, zsh long options) give `UNKNOWN`,
- * which is never reported as broken.
+ * zsh's only value flag is `-o`, whose value may also be attached. zsh named and long options
+ * (`no` prefix, `+o`, `+-`) and `+s` apply in order. bash `+s` keeps stdin mode after `-s`,
+ * so it gives `UNKNOWN`, which is never reported as broken.
  *
  * @param {Array<{ text: string, quoted: boolean }>} words
  * @returns {ScriptArgResult}
@@ -563,14 +563,18 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
   let stdin = false;
   let unknown = false;
   let pathScript = false;
+  // A zsh named option (`-o name`, `+o name`, `--name`, `+-name`): case, `_` and `-` are
+  // ignored, and a `no` prefix inverts it. Only stdin mode and PATH_SCRIPT matter here.
   const applyNamedOption = (name, on) => {
     if (!isZsh) return;
-    const norm = name.toLowerCase().replaceAll('_', '');
-    // PATH_SCRIPT makes zsh search PATH for a slashless script; `no` forms are unknown.
-    if (norm === 'pathscript') pathScript = on;
-    else if (norm === 'nopathscript') unknown = true;
-    if (on && ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = true;
-    else if (norm.includes('stdin')) unknown = true;
+    let norm = name.toLowerCase().replace(/[-_]/g, '');
+    let enable = on;
+    if (norm.startsWith('no')) {
+      norm = norm.slice(2);
+      enable = !on;
+    }
+    if (ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = enable;
+    else if (norm === 'pathscript') pathScript = enable;
   };
   const operand = (j, value) => {
     if (stdin || unknown) return UNKNOWN;
@@ -580,7 +584,7 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
     if (isPathLike(value) || SCRIPT_FILE_EXT_RE.test(value)) return { inline: false, script: word.text, zshPathScript: pathScript };
     // `sh "$HOOK_SCRIPT"` names a script through a variable. An unquoted lone `$VAR` may
     // expand to nothing or to flags, so it cannot be classified.
-    if (word.quoted && HAS_VAR_RE.test(word.text)) return { inline: false, script: word.text };
+    if (word.quoted && HAS_VAR_RE.test(word.text)) return { inline: false, script: word.text, zshPathScript: pathScript };
     return NO_SCRIPT;
   };
 
@@ -599,8 +603,13 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
     }
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
     if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
+    // zsh long options: `--name` sets and `+-name` unsets, applied in order.
+    if (isZsh && value.startsWith('+-')) {
+      applyNamedOption(value.slice(2), false);
+      continue;
+    }
     if (value.startsWith('--')) {
-      if (isZsh && /stdin/i.test(value)) unknown = true;
+      if (isZsh) applyNamedOption(value.slice(2), true);
       if (!value.includes('=') && RUNNER_VALUE_FLAGS.shell.has(value)) j++;
       continue;
     }
@@ -612,8 +621,8 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
       // An invalid option character ends what this checker can model in the cluster.
       if (!/[A-Za-z]/.test(ch)) break;
       if (ch === 's') {
-        // `+s` after `-s` keeps stdin mode in bash but not in zsh.
-        if (on) stdin = true;
+        // zsh `+s` turns stdin mode off; bash keeps it after `-s +s`, so bash `+s` is unknown.
+        if (on || isZsh) stdin = on;
         else unknown = true;
       } else if (ch === 'o' && isZsh && k + 1 < value.length) {
         applyNamedOption(value.slice(k + 1), on);

@@ -910,8 +910,8 @@ test('#635 review 7: shell options are tracked until the first operand', () => {
       'sh -- ./missing.sh',
     ];
     for (const cmd of broken) assert.equal(check(cmd).broken, true, cmd);
-    // `no` forms of the stdin option are modeled as unknown, never broken.
-    const notBroken = ['zsh -ostdin -onostdin ./missing.sh', 'zsh -o "$MODE" -o "$OFF" ./missing.sh', 'zsh -o "$MODE" ./missing.sh', 'zsh +o nostdin ./missing.sh', 'zsh -o "$(pick)" ./missing.sh', 'bash -O extglob -s ./x.sh'];
+    for (const cmd of ['zsh -ostdin -onostdin ./missing.sh', 'zsh -o "$MODE" -o "$OFF" ./missing.sh']) assert.equal(check(cmd).broken, true, cmd);
+    const notBroken = ['zsh -o "$MODE" ./missing.sh', 'zsh +o nostdin ./missing.sh', 'zsh -o "$(pick)" ./missing.sh', 'bash -O extglob -s ./x.sh'];
     // bash reads the word after -o as the option name, so a script path there is an invalid name.
     assert.equal(check('bash -onoclobber ./missing.sh').issue, 'Hook command passes an invalid bash option name: ./missing.sh');
     assert.equal(check('bash -o pipefail ./missing.sh').issue, 'Missing hook script: ./missing.sh');
@@ -930,7 +930,11 @@ test('#635 review 8: -- and - end options; shell-specific stdin forms stay unkno
     for (const cmd of ['sh -- missinghook', 'bash - ./missing.sh', 'zsh - ./missing.sh']) {
       assert.equal(check(cmd).broken, true, cmd);
     }
-    for (const cmd of ['bash -s +s ./missing.sh', 'zsh -s +s ./missing.sh', 'zsh -s --no-stdin ./missing.sh', 'bash -o $MODE -c "echo ok"', 'bash -o $HM_635_UNSET ./x.sh']) {
+    for (const cmd of ['zsh -s +s ./missing.sh', 'zsh -s --no-stdin ./missing.sh', 'zsh +-stdin -- ./missing.sh', 'zsh --stdin +-stdin ./missing.sh']) {
+      assert.equal(check(cmd).broken, true, cmd);
+    }
+    assert.deepEqual(check('zsh +-no-stdin -- ./missing.sh'), { broken: false, issue: null });
+    for (const cmd of ['bash -s +s ./missing.sh', 'bash -o $MODE -c "echo ok"', 'bash -o $HM_635_UNSET ./x.sh']) {
       assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
     }
     assert.equal(check('bash -o $MODE ./missing.sh').issue, 'Missing hook script: ./missing.sh');
@@ -989,6 +993,25 @@ test('#635 review 11: zsh -o PATH_SCRIPT searches PATH; unreadable PATH files do
       fs.chmodSync(path.join(binDir, 'hook.sh'), 0o000);
       assert.equal(check('bash -- hook.sh').broken, true, 'bash cannot read a mode-000 file');
     }
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 12: zsh PATH_SCRIPT follows long options in order and applies to quoted variable scripts', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh']);
+    writeFileEnsure(path.join(binDir, 'hook'), 'echo hi\n');
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { HOOK_SCRIPT: 'hook' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.equal(check('zsh -o PATH_SCRIPT --no-path-script -- hook').broken, true);
+    assert.deepEqual(check('zsh --no-path-script -o PATH_SCRIPT -- hook'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh --path-script -- hook'), { broken: false, issue: null });
+    assert.equal(check('zsh --path-script +-path-script -- hook').broken, true);
+    assert.deepEqual(check('zsh +-no-path-script -- hook'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh -o PATH_SCRIPT "$HOOK_SCRIPT"'), { broken: false, issue: null });
+    assert.equal(check('zsh "$HOOK_SCRIPT"').broken, true);
   } finally {
     rmTemp(root);
   }
