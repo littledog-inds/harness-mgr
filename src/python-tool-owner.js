@@ -8,6 +8,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const PY_PKG_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$/;
 
@@ -23,20 +24,19 @@ function nonEmpty(v) {
 }
 
 /**
- * Candidate pipx home directories, in pipx's own lookup order: `PIPX_HOME`, the legacy `~/.local/pipx`
- * (still used when present), then the platformdirs user-data location for the platform.
+ * Return the configured pipx home, or the legacy and platform defaults in lookup order.
  */
 export function getPipxHomeCandidates({ platform = process.platform, env = process.env, home = '' } = {}) {
   const isWin = platform === 'win32';
   const pathMod = isWin ? path.win32 : path.posix;
   const out = [];
-  const explicit = nonEmpty(env?.PIPX_HOME);
-  if (explicit) out.push(explicit);
+  const explicit = nonEmpty(isWin ? getEnvCaseInsensitive(env, 'PIPX_HOME') : env?.PIPX_HOME);
+  if (explicit) return pathMod.isAbsolute(explicit) ? [explicit] : [];
   if (!home) return out;
   out.push(pathMod.join(home, '.local', 'pipx'));
   if (isWin) {
-    const localAppData = nonEmpty(env?.LOCALAPPDATA) || pathMod.join(home, 'AppData', 'Local');
-    out.push(pathMod.join(localAppData, 'pipx', 'pipx'), pathMod.join(home, 'pipx'));
+    const localAppData = nonEmpty(getEnvCaseInsensitive(env, 'LOCALAPPDATA')) || pathMod.join(home, 'AppData', 'Local');
+    out.push(pathMod.join(home, 'pipx'), pathMod.join(localAppData, 'pipx', 'pipx'));
   } else if (platform === 'darwin') {
     out.push(pathMod.join(home, 'Library', 'Application Support', 'pipx'));
   } else {
@@ -46,15 +46,15 @@ export function getPipxHomeCandidates({ platform = process.platform, env = proce
   return [...new Set(out)];
 }
 
-/** Candidate `uv tool dir` locations: `UV_TOOL_DIR`, then uv's default for the platform. */
+/** Return the configured uv tool directory, or the platform default. */
 export function getUvToolDirCandidates({ platform = process.platform, env = process.env, home = '' } = {}) {
   const isWin = platform === 'win32';
   const pathMod = isWin ? path.win32 : path.posix;
   const out = [];
-  const explicit = nonEmpty(env?.UV_TOOL_DIR);
-  if (explicit) out.push(explicit);
+  const explicit = nonEmpty(isWin ? getEnvCaseInsensitive(env, 'UV_TOOL_DIR') : env?.UV_TOOL_DIR);
+  if (explicit) return pathMod.isAbsolute(explicit) ? [explicit] : [];
   if (isWin) {
-    const appData = nonEmpty(env?.APPDATA) || (home ? pathMod.join(home, 'AppData', 'Roaming') : null);
+    const appData = nonEmpty(getEnvCaseInsensitive(env, 'APPDATA')) || (home ? pathMod.join(home, 'AppData', 'Roaming') : null);
     if (appData) out.push(pathMod.join(appData, 'uv', 'data', 'tools'));
   } else if (home) {
     const xdg = nonEmpty(env?.XDG_DATA_HOME);
@@ -69,6 +69,21 @@ function isRegularFile(fsOps, p) {
   } catch {
     return false;
   }
+}
+
+// pipx 1.7 and 1.21 both prefer ~/.local/pipx but disagree on which other Windows default wins.
+// Without an explicit home or an installed pipx version, select a home only when both agree.
+function effectiveWindowsPipxRoots(roots, fsOps) {
+  const exists = (root) => {
+    try {
+      return Boolean(fsOps.statSync(root, { throwIfNoEntry: false }));
+    } catch {
+      return false;
+    }
+  };
+  if (exists(roots[0])) return roots.slice(0, 1);
+  const others = roots.slice(1).filter(exists);
+  return others.length > 1 ? null : others;
 }
 
 /**
@@ -95,10 +110,10 @@ export function detectPythonToolOwnerFromPath(realPath) {
  * Owner from a resolved path inside a custom `PIPX_HOME` or `UV_TOOL_DIR` (the default names miss it).
  * @returns {{ manager: 'pipx'|'uv', packageName: string } | null}
  */
-function detectFromConfiguredRoots(realPath, ctx) {
+function detectFromConfiguredRoots(realPath, platform, pipxRoots, uvRoots) {
   const real = String(realPath || '').replace(/\\/g, '/');
   if (!real) return null;
-  const isWin = ctx.platform === 'win32';
+  const isWin = platform === 'win32';
   const norm = (p) => {
     const out = String(p).replace(/\\/g, '/').replace(/\/+$/, '');
     return isWin ? out.toLowerCase() : out;
@@ -106,13 +121,15 @@ function detectFromConfiguredRoots(realPath, ctx) {
   const cmp = isWin ? real.toLowerCase() : real;
   const under = (root) => {
     const r = `${norm(root)}/`;
-    return r.length > 1 && cmp.startsWith(r) ? real.slice(r.length).split('/')[0] : null;
+    if (!cmp.startsWith(r)) return null;
+    const parts = real.slice(r.length).split('/');
+    return parts.length === 3 && /^(?:bin|scripts)$/i.test(parts[1]) && parts[2] ? parts[0] : null;
   };
-  for (const root of getPipxHomeCandidates(ctx)) {
-    const name = sanitizePythonPkgName(under(`${root}/venvs`) || '');
+  for (const root of pipxRoots) {
+    const name = sanitizePythonPkgName(under(`${norm(root)}/venvs`) || '');
     if (name) return { manager: /** @type {'pipx'} */ ('pipx'), packageName: name };
   }
-  for (const root of getUvToolDirCandidates(ctx)) {
+  for (const root of uvRoots) {
     const name = sanitizePythonPkgName(under(root) || '');
     if (name) return { manager: /** @type {'uv'} */ ('uv'), packageName: name };
   }
@@ -132,20 +149,28 @@ function detectFromConfiguredRoots(realPath, ctx) {
  * @returns {{ manager: 'pipx'|'uv', packageName: string } | { manager: null, ambiguous: true, packageName: string } | null}
  */
 export function detectPythonToolOwner({ realPath = '', pypiPackage = null, platform = process.platform, env = process.env, home = '', fs: fsOps = fs } = {}) {
-  const fromPath = detectPythonToolOwnerFromPath(realPath) || detectFromConfiguredRoots(realPath, { platform, env, home });
+  const ctx = { platform, env, home };
+  const uvRoots = getUvToolDirCandidates(ctx);
+  let pipxRoots = getPipxHomeCandidates(ctx);
+  const namedPath = detectPythonToolOwnerFromPath(realPath);
+  if (platform === 'win32' && pipxRoots.length > 1 && (pypiPackage || namedPath?.manager === 'pipx')) {
+    pipxRoots = effectiveWindowsPipxRoots(pipxRoots, fsOps);
+    if (!pipxRoots) return null;
+  }
+  const fromPath = detectFromConfiguredRoots(realPath, platform, pipxRoots, uvRoots);
   if (fromPath) return fromPath;
+  if (platform !== 'win32' && namedPath && !nonEmpty(env?.[namedPath.manager === 'pipx' ? 'PIPX_HOME' : 'UV_TOOL_DIR'])) return namedPath;
   // On POSIX both managers symlink into their environment, so the resolved path above is the proof. A
   // regular file or a link elsewhere (pip --user, a plain venv) is not theirs, even if a receipt exists.
   // Only Windows copies launchers, so only there does a receipt name the owner.
   if (platform !== 'win32') return null;
   const pkg = sanitizePythonPkgName(pypiPackage);
   if (!pkg) return null;
-  const pathMod = platform === 'win32' ? path.win32 : path.posix;
-  const ctx = { platform, env, home };
-  const pipxOwned = getPipxHomeCandidates(ctx).some((root) =>
-    isRegularFile(fsOps, pathMod.join(root, 'venvs', pkg, 'pipx_metadata.json'))
+  if (namedPath) return null; // A launcher inside an inactive environment cannot belong to the active one.
+  const pipxOwned = pipxRoots.some((root) =>
+    isRegularFile(fsOps, path.win32.join(root, 'venvs', pkg, 'pipx_metadata.json'))
   );
-  const uvOwned = getUvToolDirCandidates(ctx).some((root) => isRegularFile(fsOps, pathMod.join(root, pkg, 'uv-receipt.toml')));
+  const uvOwned = uvRoots.some((root) => isRegularFile(fsOps, path.win32.join(root, pkg, 'uv-receipt.toml')));
   if (pipxOwned && uvOwned) return { manager: null, ambiguous: true, packageName: pkg };
   if (pipxOwned) return { manager: 'pipx', packageName: pkg };
   if (uvOwned) return { manager: 'uv', packageName: pkg };

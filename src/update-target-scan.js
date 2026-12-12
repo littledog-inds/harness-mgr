@@ -4,9 +4,11 @@
  * (`outdated` only when the latest version is known), so `hm update --all` can pick them up.
  */
 import os from 'node:os';
+import path from 'node:path';
 import { updateTargetAliases } from './update-target-id.js';
 
 const EXTRA_KINDS = Object.freeze(['utility', 'lsp', 'app']);
+const PACKAGE_MANAGERS = new Set(['homebrew', 'scoop', 'winget', 'npm', 'pnpm', 'bun', 'volta', 'pipx', 'uv']);
 
 function utilityToTarget(u) {
   return {
@@ -32,25 +34,31 @@ async function applyLatestVersions(targets, { signal, checkLatestVersions }) {
     .filter((t) => t.latestSource?.type && t.latestSource.type !== 'none')
     .map((t) => ({ t, a: { id: `${t.kind}:${t.id}`, installed: true, installedVersion: t.installedVersion, latestSource: t.latestSource } }));
   if (adapters.length === 0) return;
-  await checkLatestVersions(
-    adapters.map((x) => x.a),
-    { force: true, includeStars: false, signal }
-  );
+  try {
+    await checkLatestVersions(
+      adapters.map((x) => x.a),
+      { force: true, includeStars: false, signal }
+    );
+  } catch {
+    for (const { a } of adapters) a.latestCheckFailed = true;
+  }
   for (const { t, a } of adapters) {
     t.latestVersion = a.latestVersion || null;
+    t.latestCheckFailed = Boolean(a.latestCheckFailed);
     if (a.latestVersion && t.installedVersion) t.updateStatus = a.updateStatus || 'unknown';
   }
 }
 
 async function scanLspTargets({ signal, checkLatest, onCheckFailed }) {
-  const [{ scanLsps, probeLspVersionsAsync }, { checkLatestVersions }, { buildLspUpdateTarget, parseBrewOutdated }, { captureSubprocess }] =
+  const [{ scanLsps, probeLspVersionsAsync }, { checkLatestVersions }, { createLspUpdateTargetResolver, parseBrewOutdated }, { captureSubprocess }] =
     await Promise.all([import('./ecosystem/lsps.js'), import('./versions.js'), import('./update-targets.js'), import('./subprocess.js')]);
   const lsps = scanLsps({ probeVersions: false });
   await probeLspVersionsAsync(lsps, { signal });
+  const resolveTarget = createLspUpdateTargetResolver();
   const targets = [];
   const seen = new Set();
   for (const l of lsps) {
-    const t = buildLspUpdateTarget(l);
+    const t = resolveTarget(l);
     if (!t || seen.has(t.id)) continue;
     seen.add(t.id);
     targets.push(t);
@@ -137,8 +145,18 @@ export async function scanExtraUpdateTargets(opts = {}) {
       })
     )
   );
+  const targets = results.flat();
+  if (checkLatest) {
+    for (const t of targets) {
+      if (t.latestCheckFailed) {
+        // The version helper may return stale cache data after a failed registry request.
+        t.updateStatus = 'unknown';
+        unchecked.add(t.kind);
+      }
+    }
+  }
   return {
-    targets: results.flat(),
+    targets,
     failedKinds: kinds.filter((k) => failed.has(k)),
     uncheckedKinds: kinds.filter((k) => unchecked.has(k) && !failed.has(k)),
   };
@@ -170,6 +188,45 @@ export function matchExtraUpdateTargets(targets, parsed) {
 /** True when `--all` should run this target: outdated, not ignored or pinned, and with a command. */
 export function isAutoUpdatable(t) {
   return Boolean(t && !t.ignored && !t.pinnedVersion && t.updateStatus === 'outdated' && t.updateAction?.cmd);
+}
+
+/** Keep one batch action per installed package. Named updates still see every scanned ID. */
+export function uniqueBatchUpdates(targets, platform = process.platform) {
+  const isWin = platform === 'win32';
+  const paths = isWin ? path.win32 : path.posix;
+  const seen = new Set();
+  return targets.filter((t) => {
+    const { cmd, args = [], cwd } = t.updateAction;
+    const source = t.packageManager || t.osPackageManager || t.source;
+    const manager = source === 'brew' ? 'homebrew' : source;
+    const pkg = t.packageName || t.osPackageName || (manager === 'npm' && t.npmPkg);
+    const filename = paths.basename(cmd);
+    const executable = isWin ? filename.toLowerCase().replace(/\.(?:cmd|exe)$/, '') : filename;
+    const managerCommand = manager === 'homebrew' ? 'brew' : manager;
+    if (!pkg || !PACKAGE_MANAGERS.has(manager) || executable !== managerCommand) return true;
+    let root = cwd || t.installRoot || t.npmPrefix || t.packageDir || t.activeDir || (t.activePath && paths.dirname(t.activePath));
+    let scope = cwd ? 'local' : 'global';
+    if (manager === 'homebrew') {
+      root = t.brewPrefix || (paths.isAbsolute(cmd) && paths.dirname(paths.dirname(cmd)));
+      scope = args.includes('--cask') ? 'cask' : 'formula';
+    } else if (manager === 'npm' && args.includes('-g')) {
+      const index = args.indexOf('--prefix');
+      if (index >= 0) {
+        root = args[index + 1];
+      } else if (!isWin && t.activeDir && paths.basename(t.activeDir) === 'bin' && !t.installRoot && !t.npmPrefix) {
+        root = paths.dirname(t.activeDir);
+      }
+    } else if (manager === 'scoop') {
+      scope = args.includes('--global') ? 'global' : 'user';
+    }
+    if (!root || !paths.isAbsolute(root)) return true;
+    const packageName = manager === 'scoop' || manager === 'winget' ? pkg.toLowerCase() : pkg;
+    const normalizedRoot = paths.resolve(root);
+    const key = JSON.stringify([manager, packageName, isWin ? normalizedRoot.toLowerCase() : normalizedRoot, scope]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** True when `--all` should list this target as a manual update. */

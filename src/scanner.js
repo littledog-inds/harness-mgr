@@ -22,7 +22,9 @@ import {
   hydrateHarnessesFromVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
-import { detectPythonToolOwner, detectPythonToolOwnerFromPath, sanitizePythonPkgName } from './python-tool-owner.js';
+import { detectPythonToolOwner, sanitizePythonPkgName } from './python-tool-owner.js';
+import { SAFE_NPM_PKG_RE, sanitizeNpmPkgName, sanitizeScoopPkgName, sanitizeWingetPackageId, sanitizeBrewPkgName } from './package-names.js';
+export { sanitizeNpmPkgName, sanitizeWingetPackageId, sanitizeBrewPkgName };
 import { resolveHarnessInstallSpec } from './install-spec.js';
 
 const HOME = os.homedir();
@@ -539,48 +541,7 @@ function readGlobalNpmPackages(rootsOverride = null) {
   return map;
 }
 
-const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
-const SAFE_SCOOP_PKG_RE = /^[a-z0-9][a-z0-9._+-]{0,63}$/i;
-const SAFE_WINGET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,95}$/;
-const SAFE_BREW_PKG_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9._-]{1,31})?$/i;
-const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const MAX_SHIM_INSPECT_BYTES = 64 * 1024;
-
-export function sanitizeNpmPkgName(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
-  return SAFE_NPM_PKG_RE.test(trimmed) ? trimmed : null;
-}
-
-function sanitizeScoopPkgName(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
-  return SAFE_SCOOP_PKG_RE.test(trimmed) ? trimmed : null;
-}
-
-export function sanitizeWingetPackageId(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || CTRL_CHAR_RE.test(trimmed) || trimmed.includes('..') || trimmed.endsWith('.')) return null;
-  return SAFE_WINGET_ID_RE.test(trimmed) ? trimmed : null;
-}
-
-export function sanitizeBrewPkgName(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (
-    !trimmed ||
-    CTRL_CHAR_RE.test(trimmed) ||
-    trimmed.includes('..') ||
-    trimmed.endsWith('.') ||
-    /\.rb$/i.test(trimmed)
-  ) {
-    return null;
-  }
-  return SAFE_BREW_PKG_RE.test(trimmed) ? trimmed : null;
-}
 
 function toForwardSlash(p) {
   return typeof p === 'string' ? p.replace(/\\/g, '/') : '';
@@ -1677,16 +1638,16 @@ export function classifyInstall(hit, harness, globalNpm = new Map(), npmBinDirs 
 
   // 12. Python tool managers (#632): pipx and `uv tool` both link into ~/.local/bin, so the owner comes
   // from the resolved venv path or the manager's receipt, never from the bin directory alone.
-  const pyFromPath = detectPythonToolOwnerFromPath(realSlash) || detectPythonToolOwnerFromPath(slash);
-  if (pyFromPath || (lower.includes('/.local/bin/') && harness?.pypiPackage)) {
-    /** @type {{ manager: 'pipx'|'uv'|null, packageName: string, ambiguous?: boolean } | null} */
-    const owner =
-      pyFromPath ||
-      detectPythonToolOwner({ realPath: realSlash, pypiPackage: harness?.pypiPackage, platform, env, home, fs: fsOps });
+  const owner = detectPythonToolOwner({
+    realPath: realSlash,
+    pypiPackage: lower.includes('/.local/bin/') ? harness?.pypiPackage : null,
+    platform, env, home, fs: fsOps,
+  });
+  if (owner) {
     const base = { npmPackage: null, packageDir: null, localVersion: null };
     if (owner?.manager === 'pipx') return { ...base, source: 'pipx', packageManager: 'pipx', packageName: owner.packageName };
     if (owner?.manager === 'uv') return { ...base, source: 'uv tool', packageManager: 'uv', packageName: owner.packageName };
-    if (owner?.ambiguous) {
+    if ('ambiguous' in owner) {
       return { ...base, source: 'python tool (pipx and uv)', packageManager: null, packageName: owner.packageName, pythonToolAmbiguous: true };
     }
   }
@@ -2211,6 +2172,25 @@ export function resolveUpdateAction(item) {
 }
 
 /**
+ * Share npm discovery roots and a lazy package lookup across all binary owners in one scan.
+ * Non-npm installs never enumerate global manifests.
+ * @param {Record<string, any>} [opts] Discovery roots and optional preloaded globalNpm map.
+ */
+export function createBinaryOwnerLookup(opts = {}) {
+  const { npmRoots, npmBinDirs } = resolveDiscoveryRoots(opts);
+  let inventory = opts.globalNpm;
+  return {
+    npmBinDirs,
+    globalNpm: {
+      get(name) {
+        inventory ??= readGlobalNpmPackages(npmRoots);
+        return inventory.get(name);
+      },
+    },
+  };
+}
+
+/**
  * Resolve the owning package manager and its update command for one installed binary (#632).
  * Reuses the harness classifier, so a language server or other tool installed by npm, pnpm, Bun,
  * Volta, Homebrew, Scoop, pipx, or `uv tool` updates through that manager. The caller's descriptor
@@ -2228,15 +2208,17 @@ export function resolveBinaryOwnerUpdate(binPath, descriptor, opts = {}) {
   const pathMod = isWin ? path.win32 : path.posix;
   const p = binPath.trim();
   const hit = { path: p, dir: pathMod.dirname(p), command: pathMod.basename(p).replace(/\.(?:exe|cmd|bat|ps1)$/i, '') };
-  const discovery = resolveDiscoveryRoots(opts);
-  const globalNpm = opts.globalNpm instanceof Map ? opts.globalNpm : readGlobalNpmPackages(discovery.npmRoots);
+  const { globalNpm, npmBinDirs } = opts.ownerLookup || createBinaryOwnerLookup(opts);
   const harnessLike = {
     id: `owner:${descriptor.id}`,
     commands: [hit.command],
     npmPackages: Array.isArray(descriptor.npmPackages) ? descriptor.npmPackages.filter((x) => typeof x === 'string' && x) : [],
     pypiPackage: descriptor.pypiPackage || null,
   };
-  const meta = classifyInstall(hit, harnessLike, globalNpm, discovery.npmBinDirs, opts);
+  const meta = classifyInstall(hit, harnessLike, globalNpm, npmBinDirs, opts);
+  // npm rechecks the manifest on disk before offering an update. Keep that check inside the sandbox.
+  if (opts.canReadOwner && ((meta.packageDir && !opts.canReadOwner(pathMod.join(meta.packageDir, 'package.json'))) ||
+      (meta.npmPrefix && !opts.canReadOwner(meta.npmPrefix)))) return null;
   const updateAction = resolveUpdateAction({
     ...harnessLike,
     ...meta,

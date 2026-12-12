@@ -1,3 +1,5 @@
+import { installActionRunsOn } from './install-action-platform.js';
+
 // Curated catalog of AI coding harnesses & agent CLIs
 
 /**
@@ -558,6 +560,8 @@ export function getEffectiveCatalog(customHarnesses = []) {
       defaultInstall: { label: 'Manual install', cmd: null, args: [] },
       popularRank: 90,
       ...existing,
+      // A compatible custom default supersedes the inherited Mac installer. An explicit installMac still wins.
+      ...(existing?.installMac && raw.defaultInstall?.cmd && installActionRunsOn(raw.defaultInstall, 'darwin') ? { installMac: undefined } : {}),
       ...raw,
       id,
       custom: true,

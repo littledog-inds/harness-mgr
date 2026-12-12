@@ -222,7 +222,17 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
 
       const clean = found.map((f) => ({ ...f, detail: redact(f.detail) }));
       const label = [step.action, item].filter(Boolean).join(' ');
-      steps.push({ i: step.i, label, ms: Date.now() - started, commands: results.map((r) => ({ args: r.args.map(redact), code: r.code, ms: r.ms })), violations: clean });
+      const commands = results.map((r) => {
+        const cmd = { args: r.args.map(redact), code: r.code, ms: r.ms };
+        if (r.args[0] === 'update' && r.args.includes('--all') && Array.isArray(r.json?.results)) {
+          cmd.failedUpdates = r.json.results.filter((row) => row?.ok !== true).length;
+          cmd.failedKinds = Array.isArray(r.json.failedKinds)
+            ? r.json.failedKinds.filter((kind) => ['app', 'utility', 'lsp'].includes(kind))
+            : [];
+        }
+        return cmd;
+      });
+      steps.push({ i: step.i, label, ms: Date.now() - started, commands, violations: clean });
       log(`${clean.length ? 'FAIL' : 'ok  '} #${step.i} ${label} (${((Date.now() - started) / 1000).toFixed(1)}s)${clean.length ? ` -- ${clean.map((f) => `${f.id}: ${f.detail}`).join('; ')}` : ''}`);
       for (const f of clean) violations.push({ step: step.i, action: step.action, ...f });
       if (clean.length) break;

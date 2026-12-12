@@ -17,6 +17,7 @@ import { resolveHermesHome } from './ecosystem/hooks-hermes.js';
 import { scanSkills } from './ecosystem/skills.js';
 import { scanLsps } from './ecosystem/lsps.js';
 import { scanStatuslines } from './statusline/scan.js';
+import { createLspUpdateTargetResolver } from './update-targets.js';
 
 export {
   isProtectedAuthFile,
@@ -88,6 +89,10 @@ export function scanEcosystem(opts = {}) {
     ...(opts.env ? { env: opts.env } : {}),
     spawnSync: opts.spawnSync,
   });
+  if (opts.includeLspUpdateTargets) {
+    const resolveTarget = createLspUpdateTargetResolver(opts);
+    for (const lsp of lsps) lsp.updateTarget = resolveTarget(lsp);
+  }
 
   // 5. Global & workspace agent rules/instructions files
   const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: opts.cwd });

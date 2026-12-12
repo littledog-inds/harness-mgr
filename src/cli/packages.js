@@ -797,6 +797,28 @@ export async function cmdUpdate(ctx, deps = null) {
   return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
 }
 
+async function selectExtraUpdateTarget(matches, failedKinds, parsedTarget) {
+  if (matches.length > 1 || failedKinds.length > 0) {
+    const { quoteShellArg } = await import('../sessions.js');
+    const commands = matches.map((m) => `hm update ${quoteShellArg(`${m.kind}:${cleanSingleLine(m.id)}`)}`);
+    if (matches.length > 1) {
+      throw new CliError(`"${cleanSingleLine(parsedTarget.id)}" matches more than one installed item.`, {
+        exitCode: 2,
+        code: 'AMBIGUOUS_TARGET',
+        hint: `Name the kind: ${commands.join(', ')}`,
+      });
+    }
+    throw new CliError(`Could not check "${cleanSingleLine(parsedTarget.id)}": the ${failedKinds.join(', ')} scan failed.`, {
+      exitCode: 1,
+      code: 'SCAN_FAILED',
+      hint: commands.length && !parsedTarget.kind
+        ? `If you meant this ${matches[0].kind}, run \`${commands[0]}\`.`
+        : 'Retry the command, or run `hm doctor` if the scan keeps failing.',
+    });
+  }
+  return matches[0] || null;
+}
+
 async function runUpdateCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
@@ -901,10 +923,10 @@ async function runUpdateCommand(ctx, deps = null) {
     // Kinds whose scan or version check failed were not checked: report them, never "all up to date".
     const failedKinds = [...new Set([...scanRes.failedKinds, ...scanRes.uncheckedKinds])];
     if (failedKinds.length > 0 && !isJson) {
-      console.error(cErr.yellow(`Warning: could not check ${failedKinds.join(', ')} updates; those were skipped.`));
+      console.error(cErr.yellow(`Warning: could not check all updates for ${failedKinds.join(', ')}.`));
     }
     const harnessTargets = installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && h.updateAction?.cmd);
-    const targets = [...harnessTargets, ...extras.filter(extraMod.isAutoUpdatable)];
+    const targets = extraMod.uniqueBatchUpdates([...harnessTargets, ...extras.filter(extraMod.isAutoUpdatable)]);
     const manualTargets = [
       ...installed.filter((h) => !h.ignored && !h.pinnedVersion && h.updateStatus === 'outdated' && !h.updateAction?.cmd),
       ...extras.filter(extraMod.isManualUpdate),
@@ -1006,21 +1028,7 @@ async function runUpdateCommand(ctx, deps = null) {
     const scan = await raceWithAbort(loadExtraTargets(kinds, false), signal);
     throwIfAborted(signal);
     const matches = extraMod.matchExtraUpdateTargets(scan.targets, parsedTarget);
-    if (matches.length === 0 && scan.failedKinds.length > 0) {
-      throw new CliError(`Could not check "${cleanSingleLine(targetId)}": the ${scan.failedKinds.join(', ')} scan failed.`, {
-        exitCode: 1,
-        code: 'SCAN_FAILED',
-        hint: 'Retry the command; run `hm doctor` if the scan keeps failing.',
-      });
-    }
-    if (matches.length > 1) {
-      throw new CliError(`"${cleanSingleLine(targetId)}" matches more than one installed item.`, {
-        exitCode: 2,
-        code: 'AMBIGUOUS_TARGET',
-        hint: `Name the kind: ${matches.map((m) => `hm update ${m.kind}:${cleanSingleLine(m.id)}`).join(', ')}`,
-      });
-    }
-    target = matches[0] || null;
+    target = await selectExtraUpdateTarget(matches, scan.failedKinds, parsedTarget);
   }
   if (!target) {
     throw new CliError(`No harness, utility, language server, or app named "${cleanSingleLine(targetId)}": it is not installed on ${getPlatformLabel()}.`, {

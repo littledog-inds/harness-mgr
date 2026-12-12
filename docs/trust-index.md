@@ -113,7 +113,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `renderAnsiToPng` | [src/remote/ansi-render.js#L395](../src/remote/ansi-render.js#L395) | Launches a locally installed Edge/Chromium without a shell, on a private temporary profile, to rasterize an already home-path-redacted screen capture. |
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L167](../src/remote/headless.js#L167) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSandboxForeground` | [src/remote/sandbox.js#L317](../src/remote/sandbox.js#L317) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
-| `execCapture` | [src/scanner.js#L368](../src/scanner.js#L368) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
+| `execCapture` | [src/scanner.js#L370](../src/scanner.js#L370) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
 | `runSelfUpdate` | [src/self-update.js#L4007](../src/self-update.js#L4007) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `openSessionInTerminal` | [src/sessions.js#L1525](../src/sessions.js#L1525) | Spawns a terminal emulator with shell: false to resume a session in a new window or tab. |
 | `terminateChildProcess` | [src/subprocess.js#L58](../src/subprocess.js#L58) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
@@ -136,9 +136,9 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `resolveNpmGlobalPrefix` | [src/updater.js#L3041](../src/updater.js#L3041) | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
 | `createOsPackageOwnerResolver` | [src/utilities.js#L821](../src/utilities.js#L821) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
 | `runWindowsFileOperation` | [src/windows-file-operation.js#L9](../src/windows-file-operation.js#L9) | Runs a fixed file operation with system PowerShell in its install directory. File names travel as environment data. |
-| `scanWslDistro` | [src/wsl.js#L854](../src/wsl.js#L854) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
-| `terminateWslDistro` | [src/wsl.js#L1066](../src/wsl.js#L1066) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L1087](../src/wsl.js#L1087) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `scanWslDistro` | [src/wsl.js#L837](../src/wsl.js#L837) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `terminateWslDistro` | [src/wsl.js#L1049](../src/wsl.js#L1049) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L1070](../src/wsl.js#L1070) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="secret-redaction"></a>
 ## `secret-redaction` — Secret Redaction (21)
@@ -293,7 +293,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `runUninstall` | [src/uninstall.js#L311](../src/uninstall.js#L311) | Uninstalls one catalog MCP server, skill, utility, LSP, desktop app or harness after a required pre-mutation backup; refuses hm itself. |
 | `cleanLeftoverArtifacts` | [src/updater.js#L3250](../src/updater.js#L3250) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
 | `writeVersionCache` | [src/versions.js#L427](../src/versions.js#L427) | Sanitizes and atomically writes version-cache.json with mode 0600. |
-| `saveWslDistroCache` | [src/wsl.js#L307](../src/wsl.js#L307) | Atomically writes the WSL distro inventory cache file. |
+| `saveWslDistroCache` | [src/wsl.js#L276](../src/wsl.js#L276) | Atomically writes the WSL distro inventory cache file. |
 
 <a id="wsl-probe"></a>
 ## `wsl-probe` — WSL Probing (10)
@@ -306,12 +306,12 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `probeWslDistroDotfiles` | [src/dotfiles.js#L5430](../src/dotfiles.js#L5430) | Runs a read-only dotfile probe inside one WSL distro through the resolved wsl.exe with shell: false. |
 | `partitionWslPathDirs` | [src/inventory-cache.js#L636](../src/inventory-cache.js#L636) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
 | `updateWslHarness` | [src/updater.js#L2590](../src/updater.js#L2590) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
-| `listWslDistros` | [src/wsl.js#L364](../src/wsl.js#L364) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
-| `buildWslProbeScript` | [src/wsl.js#L414](../src/wsl.js#L414) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
-| `scanWslDistro` | [src/wsl.js#L854](../src/wsl.js#L854) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
-| `scanRunningWslDistros` | [src/wsl.js#L1024](../src/wsl.js#L1024) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
-| `terminateWslDistro` | [src/wsl.js#L1066](../src/wsl.js#L1066) | Terminates a single running WSL distribution via wsl.exe --terminate. |
-| `shutdownWsl` | [src/wsl.js#L1087](../src/wsl.js#L1087) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
+| `listWslDistros` | [src/wsl.js#L333](../src/wsl.js#L333) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
+| `buildWslProbeScript` | [src/wsl.js#L383](../src/wsl.js#L383) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
+| `scanWslDistro` | [src/wsl.js#L837](../src/wsl.js#L837) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
+| `scanRunningWslDistros` | [src/wsl.js#L1007](../src/wsl.js#L1007) | Probes only already-running WSL distributions and returns cached results for stopped distros without starting stopped VMs. |
+| `terminateWslDistro` | [src/wsl.js#L1049](../src/wsl.js#L1049) | Terminates a single running WSL distribution via wsl.exe --terminate. |
+| `shutdownWsl` | [src/wsl.js#L1070](../src/wsl.js#L1070) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
 
 <a id="self-update"></a>
 ## `self-update` — Self-Update (3)

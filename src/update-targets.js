@@ -5,7 +5,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveBinaryOwnerUpdate, sanitizeBrewPkgName, sanitizeNpmPkgName, sanitizeWingetPackageId } from './scanner.js';
+import { createBinaryOwnerLookup, resolveBinaryOwnerUpdate, sanitizeBrewPkgName, sanitizeNpmPkgName, sanitizeWingetPackageId } from './scanner.js';
+import { isRemoteUncPath } from './ecosystem/shared.js';
+import { getSandboxProbeGuard } from './sandbox-probes.js';
 
 export { UPDATE_TARGET_KINDS, parseUpdateTargetId, updateTargetAliases } from './update-target-id.js';
 
@@ -23,6 +25,26 @@ function singleLine(v) {
 
 function manual(label, note = null) {
   return { label, cmd: null, args: [], ...(note ? { note } : {}) };
+}
+
+/**
+ * Create an LSP target builder with one lazy npm inventory for the lifetime of this scan.
+ * @param {Record<string, any>} [opts] Options for binary ownership and discovery roots.
+ */
+export function createLspUpdateTargetResolver(opts = {}) {
+  const env = opts.env || process.env;
+  if (env.HM_SANDBOX_ROOT) {
+    const guard = getSandboxProbeGuard(env);
+    if (!guard) return (lsp) => buildLspUpdateTarget(lsp, { canReadOwner: () => false });
+    // The sandbox classifier can read only the selected launcher's confined metadata.
+    const fsOps = opts.fs || fs;
+    const scopedFs = Object.fromEntries(['statSync', 'lstatSync', 'realpathSync', 'existsSync', 'readFileSync'].map((method) => [
+      method, (p, ...args) => guard.contains(p) ? fsOps[method](p, ...args) : undefined,
+    ]));
+    opts = { ...opts, fs: scopedFs, canReadOwner: guard.contains, globalNpm: new Map(), disableHostDiscoveryRoots: true };
+  }
+  const scanOpts = { ...opts, ownerLookup: createBinaryOwnerLookup(opts) };
+  return (lsp) => buildLspUpdateTarget(lsp, scanOpts);
 }
 
 /**
@@ -53,6 +75,8 @@ export function buildLspUpdateTarget(lsp, opts = {}) {
   if (lsp.broken || lsp.workspaceRelative || !binPath) {
     return { ...base, updateStatus: 'unknown', updateAction: manual('Manual update required', 'The server binary was not found on this machine.') };
   }
+  if (isRemoteUncPath(binPath)) return { ...base, updateAction: manual('Manual update required', 'This server uses a remote path.') };
+  if (opts.canReadOwner && !opts.canReadOwner(binPath)) return { ...base, updateAction: manual('Manual update required') };
   // A server started through an interpreter (`node server.js`, `python -m ...`) records the interpreter's
   // path: its owner is the runtime, not the server, so upgrading it would not update the server.
   const exe = (binPath.split(/[\\/]/).pop() || '').toLowerCase().replace(/\.(?:exe|cmd|bat)$/, '');
@@ -83,7 +107,20 @@ export function buildLspUpdateTarget(lsp, opts = {}) {
   let latestSource = { type: 'none' };
   if (meta.npmPackage && updateAction?.cmd) latestSource = { type: 'npm', pkg: meta.npmPackage };
   else if ((pm === 'pipx' || pm === 'uv') && meta.packageName) latestSource = { type: 'pypi', pkg: meta.packageName };
-  return { ...base, source: meta.source || base.source, packageManager: pm, packageName, latestSource, updateAction };
+  const pathMod = (opts.platform || process.platform) === 'win32' ? path.win32 : path.posix;
+  let installRoot = meta.brewPrefix || meta.npmPrefix || meta.packageDir;
+  if (!installRoot && updateAction?.cmd) {
+    let launcher = binPath;
+    if (pm === 'pipx' || pm === 'uv') {
+      try {
+        launcher = (opts.fs || fs).realpathSync(binPath);
+      } catch {
+        // Windows receipts can establish ownership even without a resolvable symlink.
+      }
+    }
+    installRoot = pathMod.dirname(launcher);
+  }
+  return { ...base, source: meta.source || base.source, packageManager: pm, packageName, installRoot, latestSource, updateAction };
 }
 
 const RUSTUP_FORMULAS = new Set(['rustup', 'rustup-init']);

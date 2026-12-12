@@ -7,6 +7,7 @@
  * npm-installed `claude` is not re-installed natively and a pipx `aider` is not handed to `uv`.
  * Pure functions only: nothing here touches the host filesystem.
  */
+import { posix } from 'node:path';
 import { resolveUpdateAction, sanitizeBrewPkgName, sanitizeNpmPkgName } from './scanner.js';
 import { detectPythonToolOwnerFromPath } from './python-tool-owner.js';
 
@@ -78,7 +79,7 @@ function actionToScript(action) {
  *
  * @param {Record<string, any>} entry Catalog harness.
  * @param {{ manager: string, packageName?: string|null, prefix?: string|null }} owner From `classifyWslInstall`.
- * @param {{ path?: string, version?: string|null }} [probe] The probed command path and version.
+ * @param {{ path?: string, version?: string|null, hasPrefixNpm?: boolean }} [probe] The command, version, and npm runtime check from the distro.
  * @returns {{ label: string|null, owner: string, note: string|null }} `label` is the bash script to run, or null (manual).
  */
 export function buildWslUpdate(entry, owner, probe = {}) {
@@ -102,8 +103,16 @@ export function buildWslUpdate(entry, owner, probe = {}) {
     if (m === 'pnpm') return done(`pnpm add -g ${shQuote(`${pkg}@latest`)}`);
     if (m === 'bun') return done(`bun add -g ${shQuote(`${pkg}@latest`)}`);
     if (m === 'volta') return done(`volta install ${shQuote(`${pkg}@latest`)}`);
-    const prefix = owner?.prefix && owner.prefix.startsWith('/') && !owner.prefix.includes('..') ? owner.prefix : null;
-    return done(`npm install -g ${prefix ? `--prefix ${shQuote(prefix)} ` : ''}${shQuote(`${pkg}@latest`)}`);
+    const prefix = owner.prefix;
+    if (
+      !probe.hasPrefixNpm || typeof prefix !== 'string' || !posix.isAbsolute(prefix) ||
+      posix.normalize(prefix) !== prefix || /[:\x00-\x1f\x7f]/.test(prefix) || /^\/mnt\/[a-z](?:\/|$)/i.test(prefix)
+    ) {
+      return done(null, 'No verified Node and npm in the package prefix. Update it with its owning npm installation.');
+    }
+    const bin = prefix + '/bin';
+    // Pin npm and its interpreter, including the Node used by package lifecycle scripts.
+    return done(`PATH=${shQuote(bin)}:"$PATH" ${shQuote(bin + '/node')} ${shQuote(bin + '/npm')} install -g --prefix ${shQuote(prefix)} ${shQuote(`${pkg}@latest`)}`);
   }
   if (m === 'homebrew') return pkg ? done(`brew upgrade ${shQuote(pkg)}`) : done(null, 'Linuxbrew install; run `brew upgrade` yourself.');
   if (m === 'cargo') return done(null, 'Installed with cargo; reinstall it with `cargo install`.');
