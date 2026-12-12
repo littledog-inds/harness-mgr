@@ -18,17 +18,26 @@ function mayAliasWriteLock(destPath) {
 // Linux UAPI superblock magic for ext2/3/4, tmpfs, ramfs, Btrfs and XFS.
 // Network, layered and unknown filesystems must still check actual aliases.
 const POSIX_FILESYSTEMS = new Set([0xef53, 0x01021994, 0x858458f6, 0x9123683e, 0x58465342]);
-let macDataDev;
-function onLocalPosix(dir, entry) {
-  if (entry.nlink !== 1n) return false;
+// Darwin registers filesystem type numbers at boot. Its APFS Data volume supplies
+// the current type number for every APFS volume, regardless of device number.
+const MAC_DATA = '/System/Volumes/Data';
+let macDataType;
+function knownPosixType(type) {
+  return process.platform === 'darwin' ? type === macDataType : POSIX_FILESYSTEMS.has(type);
+}
+
+function canCheckVolume(entry) {
+  return (process.platform === 'darwin' || process.platform === 'linux') && (!entry || entry.nlink === 1n);
+}
+
+export function isKnownPosixDirectory(dir) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
   try {
-    if (process.platform === 'linux') return POSIX_FILESYSTEMS.has(fs.statfsSync(dir).type);
-    if (process.platform === 'darwin') {
-      macDataDev ??= fs.statSync('/System/Volumes/Data', { bigint: true }).dev;
-      return macDataDev === entry.dev;
-    }
-  } catch {}
-  return false;
+    if (process.platform === 'darwin') macDataType ??= fs.statfsSync(MAC_DATA).type;
+    return knownPosixType(fs.statfsSync(dir).type);
+  } catch {
+    return false;
+  }
 }
 
 function reservedLockError() {
@@ -56,9 +65,10 @@ export function assertAtomicDestination(destPath) {
 export function checkAtomicAlias(destPath) {
   if (!mayAliasWriteLock(destPath)) return 'ordinary';
   const entry = fs.lstatSync(destPath, { bigint: true, throwIfNoEntry: false });
+  // The synchronous writer checks the parent volume after mkdir. Preserve initial absence here.
   if (!entry) return 'missing';
   const dir = path.dirname(destPath);
-  if (onLocalPosix(dir, entry)) return 'ordinary';
+  if (entry.nlink === 1n && isKnownPosixDirectory(dir)) return 'ordinary';
   const existing = name => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
   rejectSameEntry(entry, existing(writeTargetLockPath(destPath)));
   if (process.platform === 'win32' && !entry.isSymbolicLink()) {
@@ -82,13 +92,14 @@ export async function checkAtomicAliasAsync(destPath) {
     catch (err) { if (err?.code === 'ENOENT') return null; throw err; }
   };
   const entry = await existing(destPath);
-  if (!entry) return 'missing';
   const dir = path.dirname(destPath);
-  if (entry.nlink === 1n && process.platform === 'linux') {
-    const volume = await fs.promises.statfs(dir).catch(() => null);
-    if (POSIX_FILESYSTEMS.has(volume?.type)) return 'ordinary';
+  if (canCheckVolume(entry)) {
+    try {
+      if (process.platform === 'darwin') macDataType ??= (await fs.promises.statfs(MAC_DATA)).type;
+      if (knownPosixType((await fs.promises.statfs(dir)).type)) return 'ordinary';
+    } catch {} // An unknown filesystem can expose short aliases.
   }
-  if (process.platform === 'darwin' && onLocalPosix(dir, entry)) return 'ordinary';
+  if (!entry) return 'missing';
   rejectSameEntry(entry, await existing(writeTargetLockPath(destPath)));
   if (process.platform === 'win32' && !entry.isSymbolicLink()) {
     assertAtomicDestination(await fs.promises.realpath(destPath));

@@ -40,6 +40,7 @@ test('#657 a synchronous writer reports contention immediately for its own async
     assert.equal(helper.mock.callCount(), 0);
     assert.equal(fs.readFileSync(lock, 'utf8'), token);
     links.mock.restore();
+    helper.mock.restore();
   } finally {
     await release();
   }
