@@ -317,6 +317,59 @@ test('scanDesktopApps detects a registry-only app (Linux) and checks CLI compani
   const vscBoth = both.installed.find((a) => a.id === 'vscode');
   assert.equal(vscBoth?.source, 'Flatpak');
   assert.doesNotMatch(String(vscBoth.installPath), /insiders/);
+  // The stable pattern is anchored: an Insiders launcher listed first never stands in for the stable one.
+  const insEntry = `${flatDir}/visual-studio-code-insiders.desktop`;
+  const order = await scanDesktopApps({
+    platform: 'linux',
+    home: '/home/u',
+    desktopDirs: [flatDir],
+    registryApps: [],
+    fs: fakeFs({
+      dirs: [flatDir],
+      files: { [insEntry]: 0o644, [flatEntry]: 0o644 },
+      texts: {
+        [insEntry]: '[Desktop Entry]\nName=Visual Studio Code - Insiders\nExec=/usr/bin/flatpak run com.visualstudio.code.insiders\n',
+        [flatEntry]: '[Desktop Entry]\nName=Visual Studio Code\nExec=/usr/bin/flatpak run com.visualstudio.code\n',
+      },
+    }),
+    readElfArch: () => null,
+    pathEnv: '',
+    resolveCommand: () => null,
+  });
+  assert.equal(order.installed.find((a) => a.id === 'vscode')?.installPath, path.normalize(flatEntry));
+  // With no stable install, the Insiders launcher alone is found through the edition fallback.
+  const onlyIns = await scanDesktopApps({
+    platform: 'linux',
+    home: '/home/u',
+    desktopDirs: [flatDir],
+    registryApps: [],
+    fs: fakeFs({
+      dirs: [flatDir],
+      files: { [insEntry]: 0o644 },
+      texts: { [insEntry]: '[Desktop Entry]\nName=Visual Studio Code - Insiders\nExec=/usr/bin/flatpak run com.visualstudio.code.insiders\n' },
+    }),
+    readElfArch: () => null,
+    pathEnv: '',
+    resolveCommand: () => null,
+  });
+  assert.equal(onlyIns.installed.find((a) => a.id === 'vscode')?.installPath, path.normalize(insEntry));
+  // A vendor-prefixed stable launcher (`<vendor>-visual-studio-code.desktop`) still counts as stable VS Code.
+  const vendorEntry = `${flatDir}/vendor-visual-studio-code.desktop`;
+  const vendor = await scanDesktopApps({
+    platform: 'linux',
+    home: '/home/u',
+    desktopDirs: [flatDir],
+    registryApps: [],
+    fs: fakeFs({
+      dirs: [flatDir],
+      files: { [vendorEntry]: 0o644 },
+      texts: { [vendorEntry]: '[Desktop Entry]\nName=Visual Studio Code\nExec=/usr/bin/flatpak run com.visualstudio.code\n' },
+    }),
+    readElfArch: () => null,
+    pathEnv: '',
+    resolveCommand: () => null,
+  });
+  assert.equal(vendor.installed.find((a) => a.id === 'vscode')?.installPath, path.normalize(vendorEntry));
 
   const none = await scanDesktopApps({ platform: 'linux', home: '/nonexistent-home-637', desktopDirs: [], registryApps: [], fs: fakeFs(), pathEnv: '', resolveCommand: () => null });
   assert.equal(none.installed.length, 0);

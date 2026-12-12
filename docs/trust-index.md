@@ -70,9 +70,9 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `writePagedOutput` | [src/cli/shared.js#L3108](../src/cli/shared.js#L3108) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L802](../src/desktop.js#L802) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
-| `isLinuxZedEditorBinary` | [src/desktop.js#L1413](../src/desktop.js#L1413) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
-| `parseInfoPlist` | [src/desktop.js#L2148](../src/desktop.js#L2148) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
-| `launchDesktopApp` | [src/desktop.js#L3035](../src/desktop.js#L3035) | Spawns a detected desktop app detached from the terminal with shell: false. |
+| `isLinuxZedEditorBinary` | [src/desktop.js#L1410](../src/desktop.js#L1410) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
+| `parseInfoPlist` | [src/desktop.js#L2147](../src/desktop.js#L2147) | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
+| `launchDesktopApp` | [src/desktop.js#L3034](../src/desktop.js#L3034) | Spawns a detected desktop app detached from the terminal with shell: false. |
 | `readWindowsRegistryPathDirs` | [src/discover.js#L718](../src/discover.js#L718) | Runs reg.exe query with shell: false to read the Windows registry Path values. |
 | `readWindowsUserPath` | [src/doctor-fixers.js#L1341](../src/doctor-fixers.js#L1341) | Runs PowerShell with shell: false to read the Windows user PATH. |
 | `createDefaultWinUserPathAdapter` | [src/doctor-fixers.js#L1363](../src/doctor-fixers.js#L1363) | Runs PowerShell with shell: false to read or write the Windows user PATH. |

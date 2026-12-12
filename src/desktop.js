@@ -976,11 +976,11 @@ const LINUX_DESKTOP_SPECS = {
   'windsurf-ide': { bins: ['/usr/bin/windsurf', '/opt/Windsurf/windsurf'], desktopRe: /windsurf/i },
   vscode: {
     bins: ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'],
-    desktopRe: /^code\.desktop$|visual-studio-code|^com\.visualstudio\.code\.desktop$/i,
+    desktopRe: /^code\.desktop$|visual-studio-code\.desktop$|^com\.visualstudio\.code\.desktop$/i,
     // Checked only when no stable binary or launcher is found (#637): an Insiders-only install is still VS Code.
     edition: {
       bins: ['/usr/bin/code-insiders', '/usr/share/code-insiders/code-insiders', '/snap/bin/code-insiders'],
-      desktopRe: /^code-insiders\.desktop$|^com\.visualstudio\.code\.insiders\.desktop$/i,
+      desktopRe: /^code-insiders\.desktop$|visual-studio-code-insiders\.desktop$|^com\.visualstudio\.code\.insiders\.desktop$/i,
     },
   },
   'warp-terminal': { bins: ['/usr/bin/warp-terminal', '/opt/warpdotdev/warp-terminal/warp'], desktopRe: /warp/i },
