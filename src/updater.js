@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
@@ -1399,7 +1400,10 @@ function restorePriorPackageJsonPolicy(pkgJsonPath, beforePkgRes, afterPkgRes, r
   if (!beforePkgRes?.ok || !beforePkgRes.rawBuf) {
     return { restored: false, reason: 'no-snapshot' };
   }
-  const mode = (Number(beforePkgRes.mode ?? 0o644) & 0o777) || 0o644;
+  if (!afterPkgRes?.ok || !afterPkgRes.rawBuf) return { restored: false, reason: 'concurrent-unreadable' };
+  // Preserve group/other access only when both observed manifests allowed it.
+  const mode = (Number(beforePkgRes.mode) & Number(afterPkgRes.mode) & 0o777) || 0o600;
+  const expectedHash = crypto.createHash('sha256').update(afterPkgRes.rawBuf).digest('hex');
   const beforeAllow =
     beforePkgRes.json?.allowScripts &&
     typeof beforePkgRes.json.allowScripts === 'object' &&
@@ -1436,7 +1440,7 @@ function restorePriorPackageJsonPolicy(pkgJsonPath, beforePkgRes, afterPkgRes, r
     }
 
     if (afterRest !== null && beforeRest === afterRest && !hasUnrelatedAllowScriptsEdit) {
-      writeFileAtomic(pkgJsonPath, beforePkgRes.rawBuf, { mode, mkdir: false });
+      writeFileAtomic(pkgJsonPath, beforePkgRes.rawBuf, { mode, mkdir: false, expectedHash });
       return { restored: true, mode: 'exact' };
     }
     if (afterPkgRes?.ok && afterPkgRes.json && typeof afterPkgRes.json === 'object') {
@@ -1460,7 +1464,7 @@ function restorePriorPackageJsonPolicy(pkgJsonPath, beforePkgRes, afterPkgRes, r
       } else {
         merged.allowScripts = nextAllow;
       }
-      writeFileAtomic(pkgJsonPath, `${JSON.stringify(merged, null, 2)}\n`, { mode, mkdir: false });
+      writeFileAtomic(pkgJsonPath, `${JSON.stringify(merged, null, 2)}\n`, { mode, mkdir: false, expectedHash });
       return { restored: true, mode: 'selective-policy' };
     }
     return { restored: false, reason: 'concurrent-unreadable' };
@@ -1959,8 +1963,8 @@ async function approveAndRebuildNpmScriptsUnlocked({
   const approveResult = await execStep(approveArgs, captureApproveLine);
 
   // Keys attributable to THIS reviewed approval: approvals (`true`) that appeared during the npm run, plus
-  // previously-approved keys of the reviewed packages that npm rewrote away. Deny rules (`false`) and any
-  // other concurrent edits are never attributable and are never touched by an automatic rollback.
+  // previously-approved keys of the reviewed packages that npm rewrote away. Preserve observed
+  // deny rules and unrelated edits. External writers can still race the rollback's final rename.
   const reviewedPkgNames = [...new Set(effectiveApproveSpecs.map((sp) => parseNpmPackageSpecParts(sp).pkgName))];
   const isReviewedPkgKey = (key) => reviewedPkgNames.some((name) => doesAllowScriptsKeyMatchPkg(key, name));
   const collectAttributableApprovalKeys = (afterAllow, { reviewedOnly = true } = {}) => {

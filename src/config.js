@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs, normalizeFsPath } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
+import { jsonDeepEqual } from './json-equal.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
@@ -276,7 +277,18 @@ export function ensureEnvironmentId(opts = {}) {
   if (opts.persist === false) {
     return { environmentId: generated, optedOut: false, persisted: false };
   }
-  const saved = saveConfigSafe({ environmentId: generated }, opts);
+  const saved = saveConfigSafe({ environmentId: generated }, {
+    ...opts,
+    expectedFields: { environmentId: cfg.environmentId, shareEnvironmentId: cfg.shareEnvironmentId },
+  });
+  if (saved.ok === false && saved.code === 'ECONFLICT') {
+    const current = loadConfigReadOnly(opts);
+    return {
+      environmentId: current.shareEnvironmentId ? current.environmentId : null,
+      optedOut: !current.shareEnvironmentId,
+      persisted: false,
+    };
+  }
   return {
     environmentId: saved?.ok ? saved.config.environmentId || generated : generated,
     optedOut: false,
@@ -1148,18 +1160,18 @@ function readExistingConfigStrict(targetPath, displayPath) {
   // Runs under the writer lock, so a FIFO here must fail instead of blocking every other writer.
   const C = fs.constants;
   const fd = fs.openSync(targetPath, C.O_RDONLY | (C.O_NONBLOCK ?? 0) | (C.O_NOFOLLOW ?? 0));
-  let rawText;
+  let bytes;
   try {
     if (!fs.fstatSync(fd).isFile()) {
       throw Object.assign(new Error(`Existing config (${displayPath}) is not a regular file`), { code: 'ECONFIGINVALID' });
     }
-    rawText = fs.readFileSync(fd, 'utf8');
+    bytes = fs.readFileSync(fd);
   } finally {
     fs.closeSync(fd);
   }
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(bytes.toString('utf8'));
   } catch (parseErr) {
     // Never forward raw JSON.parse error messages verbatim — they can quote unquoted file content/credentials.
     const rawMsg = String(parseErr?.message || '');
@@ -1180,12 +1192,12 @@ function readExistingConfigStrict(targetPath, displayPath) {
     err.code = 'ECONFIGINVALID';
     throw err;
   }
-  return normalizeConfig(parsed);
+  return { config: normalizeConfig(parsed), hash: crypto.createHash('sha256').update(bytes).digest('hex') };
 }
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1235,7 +1247,7 @@ function writeConfigAtomic(input, opts = {}, mode = {}) {
 
 /**
  * @param {Record<string, unknown>} input
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @param {{ replace?: boolean, target?: any }} [mode]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  */
@@ -1258,42 +1270,38 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
       }
     }
 
+    let expectedHash = null;
     if (shouldReplace) {
-      next = normalizeConfig(input);
-    } else if (target.exists) {
-      // Require existing config to be readable and valid JSON before merging so we never clobber it silently.
-      const existing = readExistingConfigStrict(target.targetPath, configFile);
+      expectedHash = opts.expectedHash === undefined
+        ? (target.exists ? readFileHash(target.targetPath) : null)
+        : opts.expectedHash;
+    } else {
+      let existing = createDefaultConfig();
+      if (target.exists) {
+        const snapshot = readExistingConfigStrict(target.targetPath, configFile);
+        existing = snapshot.config;
+        expectedHash = snapshot.hash;
+      } else if (!hasExplicitConfigDir(opts)) {
+        // Migration may leave the legacy file as the only copy; preserve its settings.
+        const legacyText = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
+        if (legacyText !== null) existing = parseConfigText(legacyText) || existing;
+      }
+      if (opts.expectedHash !== undefined && expectedHash !== opts.expectedHash) {
+        throw Object.assign(new Error('Config changed. Reload the config and try again.'), { code: 'ECONFLICT' });
+      }
+      // A patch that replaces a collection (for example a pin map) depends on the caller's
+      // earlier read. Compare those fields under the lock before merging the patch.
+      for (const [key, value] of Object.entries(opts.expectedFields || {})) {
+        if (!jsonDeepEqual(existing[key], value)) {
+          throw Object.assign(new Error(`Config setting ${key} changed. Reload the config and try again.`), { code: 'ECONFLICT' });
+        }
+      }
       const cleanPatch = sanitizeConfigInput(input);
       const mergedInput = { ...existing, ...cleanPatch };
       if (Object.hasOwn(cleanPatch, 'ui') && cleanPatch.ui && typeof cleanPatch.ui === 'object' && !Array.isArray(cleanPatch.ui)) {
         mergedInput.ui = mergeUiObjects(existing.ui, cleanPatch.ui);
       }
       next = normalizeConfig(mergedInput);
-    } else {
-      // When canonical config.json does not yet exist (e.g. migration deferred on no-hardlink FS),
-      // merge the patch over any valid legacy harness-manager/config.json so pins/overrides are preserved.
-      let legacyBase = null;
-      if (!hasExplicitConfigDir(opts)) {
-        const legacyText = readRegularConfigNoFollow(path.join(getLegacyConfigDir(), 'config.json'));
-        if (legacyText !== null) {
-          try {
-            const parsedLegacy = JSON.parse(legacyText);
-            if (parsedLegacy && typeof parsedLegacy === 'object' && !Array.isArray(parsedLegacy)) {
-              legacyBase = normalizeConfig(parsedLegacy);
-            }
-          } catch {}
-        }
-      }
-      if (legacyBase) {
-        const cleanPatch = sanitizeConfigInput(input);
-        const mergedInput = { ...legacyBase, ...cleanPatch };
-        if (Object.hasOwn(cleanPatch, 'ui') && cleanPatch.ui && typeof cleanPatch.ui === 'object' && !Array.isArray(cleanPatch.ui)) {
-          mergedInput.ui = mergeUiObjects(legacyBase.ui, cleanPatch.ui);
-        }
-        next = normalizeConfig(mergedInput);
-      } else {
-        next = normalizeConfig(input);
-      }
     }
 
     // A remote session may never turn remote control back on; judged here, under the lock, fail-closed.
@@ -1304,6 +1312,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
     // once. It lives beside config.json so that a reset or a backup restore cannot roll it back.
     // Validated before anything is written; published only after the disabled config is on disk.
     const markerPath = next.remoteControlEnabled === false ? revocationMarkerPath(configDir) : null;
+    let markerHash = null;
     if (markerPath) {
       const held = readRevocationMarker(markerPath);
       // Never overwrite something that is not a marker we wrote (including any symlink).
@@ -1311,6 +1320,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
       if (!replaceable) {
         throw new Error(`Refusing to overwrite ${markerPath}: it is not an hm revocation marker.`);
       }
+      if (held.text !== null) markerHash = crypto.createHash('sha256').update(held.text).digest('hex');
     }
 
     const payload = JSON.stringify(next, null, 2) + '\n';
@@ -1328,6 +1338,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
     const renameOpts = { retryDelaysMs: CONFIG_RENAME_RETRY_DELAYS_MS, fsOps: opts.fsOps, platform: opts.platform };
     writeFileAtomic(target.targetPath, payload, {
       ...renameOpts,
+      expectedHash,
       mode: clampedMode,
       mkdir: false,
       tmpPrefix: '.config',
@@ -1335,7 +1346,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
     // Config first, marker second, both under the writer lock: a server that can see the new marker
     // can then only read a config that already says off.
     if (markerPath) {
-      writeFileAtomic(markerPath, `${crypto.randomUUID()}\n`, { ...renameOpts, mode: 0o600, tmpPrefix: '.remote-revocation' });
+      writeFileAtomic(markerPath, `${crypto.randomUUID()}\n`, { ...renameOpts, expectedHash: markerHash, mode: 0o600, tmpPrefix: '.remote-revocation' });
     }
     return { ok: true, config: next, path: configFile };
   } catch (err) {
@@ -1354,7 +1365,7 @@ function writeConfigLocked(input, opts = {}, { replace = false, target: lockedTa
  * a structured result so callers can surface write errors cleanly.
  *
  * @param {Record<string, unknown>} patch
- * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, fsOps?: typeof fs, platform?: string }} [opts]
+ * @param {{ configDir?: string, replace?: boolean, keepRemoteDisabled?: boolean, expectedFields?: Record<string, unknown>, expectedHash?: string | null, fsOps?: typeof fs, platform?: string }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting.
@@ -1368,7 +1379,7 @@ export function saveConfigSafe(patch, opts = {}) {
  * without merging obsolete or unknown keys from any existing config file.
  *
  * @param {Record<string, unknown>} nextConfig
- * @param {{ configDir?: string, keepRemoteDisabled?: boolean }} [opts]
+ * @param {{ configDir?: string, keepRemoteDisabled?: boolean, expectedHash?: string | null }} [opts]
  * @returns {{ ok: true, config: import('./types.js').HmConfig, path: string } | { ok: false, error: string, code: string | null, config: import('./types.js').HmConfig, path: string }}
  * @feature config-writes
  * @boundary Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys.

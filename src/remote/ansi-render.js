@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { stripAnsi, visibleLength } from '../text.js';
-import { writeFileAtomic } from '../fs-safe.js';
+import { readFileHash, writeFileAtomic } from '../fs-safe.js';
 import { REMOTE_RESIZE_LIMITS } from './protocol.js';
 
 // A remote server controls the frame and its dimensions, so rendering work is bounded.
@@ -400,6 +400,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
       hint: 'Save an SVG instead (`--out screen.svg`), or set HM_BROWSER_PATH to a Chromium-based browser.',
     });
   }
+  const expectedHash = opts.expectedHash === undefined ? readFileHash(outPath) : opts.expectedHash;
   const svg = renderAnsiToSvg(ansi, opts);
   const { width, height } = layoutSvg(ansi, opts);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-shot-'));
@@ -443,7 +444,7 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
         hint: 'Save an SVG instead (`--out screen.svg`).',
       });
     }
-    writeFileAtomic(outPath, cropPngHeight(png, height * PNG_SCALE), { mode: 0o600, tmpPrefix: '.hm-remote-shot' });
+    writeFileAtomic(outPath, cropPngHeight(png, height * PNG_SCALE), { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-shot' });
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

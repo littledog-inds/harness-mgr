@@ -37,7 +37,8 @@ export function createSkillDriftActions(ctx) {
     } catch {}
     const pins = { ...(current && typeof current === 'object' ? current : {}), [built.name]: built.pin };
     const patch = { pinnedSkillOverrides: pins };
-    const res = core.persistConfig ? core.persistConfig(patch) : services.saveConfig?.(patch);
+    const expectedFields = { pinnedSkillOverrides: current || {} };
+    const res = core.persistConfig ? core.persistConfig(patch, expectedFields) : services.saveConfig?.(patch, { expectedFields });
     if (!res?.ok) {
       // persistConfig already raised the error notice.
       if (!core.persistConfig) setNotice('error', `Could not save the pin: ${res?.error || 'write error'}`);

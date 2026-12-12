@@ -868,7 +868,7 @@ export function createActionMenuController({ state, services, core, actions }) {
             pins[item.id] = item.installedVersion || 'current';
             msg = `Pinned ${item.name} at v${pins[item.id]}`;
           }
-          const res = persistConfig({ pinnedVersions: pins });
+          const res = persistConfig({ pinnedVersions: pins }, { pinnedVersions: curCfg.pinnedVersions });
           if (res?.ok) {
             state.statusMessage = msg;
             await refreshAll(false);

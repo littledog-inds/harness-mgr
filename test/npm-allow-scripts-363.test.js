@@ -2521,3 +2521,30 @@ test('#363 pre-commit HIGH: Doctor JSON omits lifecycle command bodies', async (
   // The local finding (approval preview) is not changed
   assert.equal(finding.scripts[0].command, 'node setup.js LICENSE-KEY-123');
 });
+
+for (const selective of [false, true]) {
+  test(`#657: ${selective ? 'selective' : 'exact'} npm policy rollback preserves edits after the final npm read`, async (t) => {
+    const prefix = makeEsbuildPrefix('policy-conflict', { allowScripts: {} });
+    const file = path.join(prefix, 'package.json');
+    const rival = '{"name":"concurrent","allowScripts":{"esbuild":false}}\n';
+    const npm = createMockSpawnSequence([{
+      code: 1,
+      onRun: () => mutateAllowScripts(prefix, selective ? { esbuild: true, unrelated: false } : { esbuild: true }),
+    }]);
+    const open = fs.openSync;
+    let fired = false;
+    t.mock.method(fs, 'openSync', function (name, ...args) {
+      if (!fired && typeof name === 'string' && path.dirname(name) === prefix &&
+          path.basename(name).startsWith('.hm-tmp.') && name.endsWith('.tmp')) {
+        fired = true;
+        fs.writeFileSync(file, rival, { mode: 0o600 });
+      }
+      return open.call(fs, name, ...args);
+    });
+    const res = await approveAndRebuildNpmScripts({ specs: ['esbuild@0.25.0'], prefixDir: prefix, spawnFn: npm.spawnFn });
+    assert.equal(fired, true);
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.unrevertedApprovalKeys, ['esbuild']);
+    assert.equal(fs.readFileSync(file, 'utf8'), rival);
+  });
+}

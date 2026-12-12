@@ -23,6 +23,18 @@ Files inside these directories:
 - `version-cache.json`: installed binary version cache (keyed by path, size, and mtime), online version cache (10-minute TTL), and GitHub star cache (6-hour TTL)
 - `wsl-cache.json`: last-known WSL harness and LSP inventory per distro for offline viewing
 
+### Concurrent edits
+
+When a command changes an existing file based on an earlier read, `hm` checks the original bytes before replacement.
+If the bytes changed, read the file again before you retry. Guarded `hm` writers in the same directory share a lock during this check and replacement.
+
+An editor or package manager can save the file between the final check and the rename. In that interval, the last rename wins.
+This also applies when `hm` rolls back an npm policy change in `package.json`. Finish external edits before you run a command against the same file.
+
+For a planned creation, `hm` publishes the complete file only if the name is still available.
+Guarded writes need hard links or a native move that refuses to overwrite an existing name.
+When the volume supports neither operation, as on macOS exFAT, `hm` stops with `ENOTSUP` and preserves the destination.
+
 ## `config.json` keys
 
 Inspect active values with `hm config` and update them via `hm config <key> <value>` or the TUI Preferences modal (`P` or `,`):

@@ -1695,7 +1695,7 @@ export async function runTui(opts = {}) {
     refreshAfterMutation: (target) => refreshAfterMutation(target),
   });
 
-  function persistConfig(patch) {
+  function persistConfig(patch, expectedFields = undefined) {
     const keys = Object.keys(patch || {});
     if (
       getInputSource() === 'remote' &&
@@ -1713,7 +1713,7 @@ export async function runTui(opts = {}) {
     }
     // Covers shortcuts too (view, density, icons); one snapshot per Preferences window or session.
     const backup = requestSettingsSnapshot?.(state.settingsModal || state);
-    const res = saveConfig(patch, { keepRemoteDisabled: remoteRequested });
+    const res = saveConfig(patch, { keepRemoteDisabled: remoteRequested, expectedFields });
     if (res?.ok && res.config?.remoteControlEnabled === false) {
       stopRemoteControl('Remote control disabled');
     }
@@ -1735,9 +1735,9 @@ export async function runTui(opts = {}) {
     return res;
   }
 
-  function replacePersistedConfig(nextConfig) {
+  function replacePersistedConfig(nextConfig, expectedHash = undefined) {
     // "Reset all" restores defaults, which must not quietly turn remote control back on.
-    const res = replaceConfigSafe(nextConfig, { keepRemoteDisabled: remoteRequested });
+    const res = replaceConfigSafe(nextConfig, { keepRemoteDisabled: remoteRequested, expectedHash });
     if (res?.ok && res.config?.remoteControlEnabled === false) {
       stopRemoteControl('Remote control disabled');
     }

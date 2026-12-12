@@ -10,6 +10,7 @@ import { resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 import { captureSubprocessSync } from './subprocess.js';
 import {
   writeFileAtomic,
+  readFileHash,
   isPathInsideDir,
   lstatSafe,
   realpathSafe,
@@ -910,6 +911,10 @@ export function resolveDotfilesEnv(opts = {}) {
  * @returns {{ schemaVersion: number, sourceDir: string | null, updatedAt: string | null, entries: Record<string, any>, error: string | null }}
  */
 export function loadDotfilesState(opts = {}) {
+  return readDotfilesState(opts).state;
+}
+
+function readDotfilesState(opts) {
   const env = resolveDotfilesEnv(opts);
   const statePath = path.join(env.configDir, 'dotfiles-state.json');
   const empty = {
@@ -922,25 +927,32 @@ export function loadDotfilesState(opts = {}) {
   };
   /** @param {string} detail */
   const fail = (detail) => ({
-    ...empty,
-    error: `Dotfiles state file is unusable (${statePath}): ${detail}. Repair or remove it, then retry.`,
+    state: { ...empty, error: `Dotfiles state file is unusable (${statePath}): ${detail}. Repair or remove it, then retry.` },
+    expectedHash: null,
   });
   let parsed;
+  let expectedHash;
   let fd = null;
   try {
     // Opened once without following a symlink; the type check and the bytes come from that descriptor.
     const consts = env.fsOps.constants || fs.constants;
     const noFollow = consts.O_NOFOLLOW || 0;
     fd = env.fsOps.openSync(statePath, consts.O_RDONLY | noFollow | (consts.O_NONBLOCK || 0));
-    if (!env.fsOps.fstatSync(fd).isFile()) return fail('not a regular file');
+    const opened = env.fsOps.fstatSync(fd);
+    if (!opened.isFile()) return fail('not a regular file');
     // Without `O_NOFOLLOW` (Windows) the open follows a symlink, so the leaf is checked after it.
-    if (noFollow === 0 && env.fsOps.lstatSync(statePath).isSymbolicLink()) return fail('not a regular file');
-    parsed = JSON.parse(env.fsOps.readFileSync(fd, 'utf8'));
+    if (noFollow === 0) {
+      const leaf = env.fsOps.lstatSync(statePath);
+      if (!leaf.isFile() || leaf.dev !== opened.dev || leaf.ino !== opened.ino) return fail('not a regular file');
+    }
+    const bytes = env.fsOps.readFileSync(fd);
+    parsed = JSON.parse(bytes.toString('utf8'));
+    expectedHash = sha256Hex(bytes);
   } catch (err) {
     const code = err?.code || '';
     if (code === 'ELOOP' || code === 'EMLINK' || code === 'EISDIR') return fail('not a regular file');
     if (code === 'ENOENT') {
-      return lstatSafe(statePath, env.fsOps)?.isSymbolicLink() ? fail('not a regular file') : empty;
+      return lstatSafe(statePath, env.fsOps)?.isSymbolicLink() ? fail('not a regular file') : { state: empty, expectedHash: null };
     }
     return fail(err instanceof SyntaxError ? 'invalid JSON' : code || err?.message || 'read error');
   } finally {
@@ -959,11 +971,14 @@ export function loadDotfilesState(opts = {}) {
   const entries = parsed.entries || {};
   if (Object.values(entries).some((rec) => !isPlainObject(rec))) return fail('`entries` holds a non-object record');
   return {
-    schemaVersion: DOTFILES_STATE_VERSION,
-    sourceDir: typeof parsed.sourceDir === 'string' && parsed.sourceDir.trim() ? parsed.sourceDir : null,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
-    entries,
-    error: null,
+    expectedHash,
+    state: {
+      schemaVersion: DOTFILES_STATE_VERSION,
+      sourceDir: typeof parsed.sourceDir === 'string' && parsed.sourceDir.trim() ? parsed.sourceDir : null,
+      updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : null,
+      entries,
+      error: null,
+    },
   };
 }
 
@@ -971,11 +986,12 @@ export function loadDotfilesState(opts = {}) {
  * Atomically persist dotfiles tracking state to `<configDir>/dotfiles-state.json` (mode `0600`).
  *
  * @param {{ schemaVersion?: number, sourceDir?: string | null, updatedAt?: string | null, entries: Record<string, any> }} state
+ * @param {string | null} expectedHash
  * @param {Record<string, any>} [opts]
  * @feature config-writes
  * @boundary Atomically writes <configDir>/dotfiles-state.json with mode 0600.
  */
-function saveDotfilesState(state, opts = {}) {
+function saveDotfilesState(state, expectedHash, opts = {}) {
   const env = resolveDotfilesEnv(opts);
   const statePath = path.join(env.configDir, 'dotfiles-state.json');
   const payload = {
@@ -984,12 +1000,19 @@ function saveDotfilesState(state, opts = {}) {
     updatedAt: new Date().toISOString(),
     entries: state.entries || {},
   };
-  writeFileAtomic(statePath, JSON.stringify(payload, null, 2) + '\n', {
-    mode: 0o600,
-    tmpPrefix: '.dotfiles-state',
-    fsOps: env.fsOps,
-    platform: env.platform,
-  });
+  try {
+    writeFileAtomic(statePath, JSON.stringify(payload, null, 2) + '\n', {
+      mode: 0o600,
+      tmpPrefix: '.dotfiles-state',
+      expectedHash,
+      fsOps: env.fsOps,
+      platform: env.platform,
+    });
+    return null;
+  } catch (err) {
+    if (err?.code !== 'ECONFLICT') throw err;
+    return err.message;
+  }
 }
 
 /**
@@ -3141,11 +3164,12 @@ function inspectTargetLinkState(entry, trackedStateEntry, env) {
  * @param {string} srcDir
  * @param {string} dstDir
  * @param {DotfileEnv} env
- * @returns {{ ok: boolean, fileCount: number, error?: string }}
+ * @returns {{ ok: boolean, fileCount: number, error?: string, conflict?: boolean }}
  * @feature config-writes
  * @boundary Creates directories and atomically writes each file of a validated tree into the target without following symlinks.
  */
 function copyDirectorySafe(srcDir, dstDir, env) {
+  const stageIndex = new Map();
   const walked = walkSafeDirectory(srcDir, { fsOps: env.fsOps, platform: env.platform });
   if (walked.excluded.length > 0) {
     const first = walked.excluded[0];
@@ -3169,13 +3193,15 @@ function copyDirectorySafe(srcDir, dstDir, env) {
       writeFileAtomic(destFile, read.buffer, {
         mode: portableCopyMode(read.mode, env),
         tmpPrefix: '.dotfiles-copy',
+        stageIndex,
+        expectedHash: null,
         fsOps: env.fsOps,
         platform: env.platform,
       });
     }
     return { ok: true, fileCount: walked.files.length };
   } catch (err) {
-    return { ok: false, fileCount: 0, error: err?.message || String(err) };
+    return { ok: false, fileCount: 0, error: err?.message || String(err), conflict: err?.code === 'ECONFLICT' };
   }
 }
 
@@ -3346,7 +3372,7 @@ function writeFileExclusive(filePath, buffer, mode, fsOps) {
  *   at discovery; a managed copy whose bytes no longer match it is refused.
  * @param {DotfileEnv} env
  * @param {{ preferCopy?: boolean }} opts
- * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string }}
+ * @returns {{ ok: boolean, method: DotfileLinkMethod | null, fallbackReason?: string | null, error?: string, conflict?: boolean }}
  * @feature config-writes
  * @boundary Creates a symlink, junction, or exclusive copy at a dotfile target path.
  */
@@ -3408,6 +3434,9 @@ function createLinkAt(destPath, entry, env, opts) {
   }
   const dirCopy = copyDirectorySafe(entry.sourcePath, destPath, env);
   if (!dirCopy.ok) {
+    if (dirCopy.conflict) {
+      return { ok: false, method: null, conflict: true, error: `${dirCopy.error}. Partial directory preserved at ${destPath}.` };
+    }
     // This call created `destPath` (exclusive `mkdir`): never leave a partial, untracked copy behind.
     try {
       env.fsOps.rmSync(destPath, { recursive: true, force: true });
@@ -3612,7 +3641,7 @@ function applyCrossPlatformLink(entry, env, opts = {}) {
 
   const staged = createLinkAt(stagePath, entry, env, opts);
   if (!staged.ok) {
-    discardStage();
+    if (!staged.conflict) discardStage();
     return staged;
   }
   // Staging a directory takes time: the original must still be the one that was backed up.
@@ -4001,6 +4030,16 @@ export async function getDotfilesStatus(opts = {}) {
  * @boundary Writes allowlisted, secret-redacted agent dotfiles into the chosen export directory.
  */
 export function exportDotfiles(destDir, opts = {}) {
+  try {
+    return runDotfilesExport(destDir, opts);
+  } catch (err) {
+    if (err?.code !== 'ECONFLICT') throw err;
+    return { ok: false, code: err.code, error: `Export stopped. ${err.message} Earlier files may already be exported.` };
+  }
+}
+
+function runDotfilesExport(destDir, opts) {
+  const stageIndex = new Map();
   const env = resolveDotfilesEnv(opts);
   const dryRun = Boolean(opts.dryRun);
 
@@ -4021,6 +4060,11 @@ export function exportDotfiles(destDir, opts = {}) {
     };
   }
 
+  const manifestPath = path.join(absDest, 'hm-dotfiles.json');
+  if (!dryRun && !isPhysicallyInsideDir(manifestPath, absDest, env)) {
+    return { ok: false, code: 'EACCES', error: `Refused export manifest outside the export directory: ${manifestPath}` };
+  }
+  const manifestHash = dryRun ? undefined : readFileHash(manifestPath, env.fsOps);
   const discovered = discoverHostDotfiles(opts);
   const approvedRoots = getApprovedReferentRoots(env, opts);
   const maxDirBytes = Number(opts.maxExportDirBytes) > 0 ? Number(opts.maxExportDirBytes) : MAX_EXPORT_DIR_BYTES;
@@ -4057,12 +4101,15 @@ export function exportDotfiles(destDir, opts = {}) {
         skipped.push({ path: entry.hostPath, reason: 'export-in-place' });
         continue;
       }
-      const destExists = Boolean(lstatSafe(outPath, env.fsOps));
+      const expectedHash = dryRun || inPlace ? undefined : readFileHash(outPath, env.fsOps);
+      const destExists = expectedHash === undefined ? Boolean(lstatSafe(outPath, env.fsOps)) : expectedHash !== null;
       const action = inPlace ? 'unchanged' : destExists ? 'overwrite' : 'create';
       if (!dryRun && !inPlace) {
         writeFileAtomic(outPath, content, {
+          expectedHash,
           mode: portableCopyMode(read.mode, env),
           tmpPrefix: '.dotfiles-export',
+          stageIndex,
           fsOps: env.fsOps,
           platform: env.platform,
         });
@@ -4133,6 +4180,7 @@ export function exportDotfiles(destDir, opts = {}) {
           relPath: f.relPath,
           destPath,
           content: inPlace ? '' : content,
+          expectedHash: dryRun || inPlace ? undefined : readFileHash(destPath, env.fsOps),
           inPlace,
           redacted,
           mode: portableCopyMode(read.mode, env),
@@ -4150,9 +4198,14 @@ export function exportDotfiles(destDir, opts = {}) {
         env.fsOps.mkdirSync(outDir, { recursive: true });
         for (const pf of preparedFiles) {
           if (pf.inPlace) continue;
+          if (!isPhysicallyInsideDir(pf.destPath, absDest, env)) {
+            return { ok: false, code: 'EACCES', error: `Refused export path outside the export directory: ${pf.destPath}` };
+          }
           writeFileAtomic(pf.destPath, pf.content, {
+            expectedHash: pf.expectedHash,
             mode: pf.mode,
             tmpPrefix: '.dotfiles-export',
+            stageIndex,
             fsOps: env.fsOps,
             platform: env.platform,
           });
@@ -4171,7 +4224,6 @@ export function exportDotfiles(destDir, opts = {}) {
     }
   }
 
-  const manifestPath = path.join(absDest, 'hm-dotfiles.json');
   if (!dryRun && exported.length > 0 && !isPhysicallyInsideDir(manifestPath, absDest, env)) {
     return { ok: false, code: 'EACCES', error: `Refused export manifest outside the export directory: ${manifestPath}` };
   }
@@ -4190,6 +4242,8 @@ export function exportDotfiles(destDir, opts = {}) {
     writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2) + '\n', {
       mode: 0o600,
       tmpPrefix: '.dotfiles-manifest',
+      stageIndex,
+      expectedHash: manifestHash,
       fsOps: env.fsOps,
       platform: env.platform,
     });
@@ -4283,7 +4337,7 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
     };
   }
 
-  const state = loadDotfilesState(opts);
+  const { state, expectedHash } = readDotfilesState(opts);
   if (state.error) {
     return {
       ok: false,
@@ -4504,19 +4558,20 @@ function linkDotfilesUnlocked(sourceDir, opts = {}) {
     });
   }
 
-  saveDotfilesState(
+  const stateError = saveDotfilesState(
     {
       schemaVersion: DOTFILES_STATE_VERSION,
       sourceDir: discovered.sourceDir,
       entries: nextEntries,
     },
+    expectedHash,
     opts
   );
 
   return {
-    ok: errors.length === 0,
-    code: errors.length > 0 ? 'PARTIAL_FAILURE' : null,
-    error: errors.length > 0 ? `${errors.length} dotfile target(s) failed to link.` : null,
+    ok: !stateError && errors.length === 0,
+    code: stateError ? 'ECONFLICT' : errors.length > 0 ? 'PARTIAL_FAILURE' : null,
+    error: stateError || (errors.length > 0 ? `${errors.length} dotfile target(s) failed to link.` : null),
     dryRun: false,
     sourceDir: discovered.sourceDir,
     linked,
@@ -4570,7 +4625,7 @@ export function unlinkDotfiles(opts = {}) {
 function unlinkDotfilesUnlocked(opts = {}) {
   const env = resolveDotfilesEnv(opts);
   const dryRun = Boolean(opts.dryRun);
-  const state = loadDotfilesState(opts);
+  const { state, expectedHash } = readDotfilesState(opts);
   if (state.error) {
     return {
       ok: false,
@@ -4798,19 +4853,20 @@ function unlinkDotfilesUnlocked(opts = {}) {
     }
   }
 
-  saveDotfilesState(
+  const stateError = saveDotfilesState(
     {
       schemaVersion: DOTFILES_STATE_VERSION,
       sourceDir: Object.keys(nextEntries).length > 0 ? state.sourceDir : null,
       entries: nextEntries,
     },
+    expectedHash,
     opts
   );
 
   return {
-    ok: errors.length === 0,
-    code: errors.length > 0 ? 'PARTIAL_FAILURE' : null,
-    error: errors.length > 0 ? `${errors.length} dotfile target(s) failed to unlink.` : null,
+    ok: !stateError && errors.length === 0,
+    code: stateError ? 'ECONFLICT' : errors.length > 0 ? 'PARTIAL_FAILURE' : null,
+    error: stateError || (errors.length > 0 ? `${errors.length} dotfile target(s) failed to unlink.` : null),
     dryRun: false,
     sourceDir: effectiveSource,
     unlinked,

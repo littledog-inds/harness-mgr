@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { c, cErr, asciiVerbatim } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
-import { writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
+import { readFileHash, writeFileAtomic, lstatSafe, realpathSafe } from '../fs-safe.js';
 import { isOfflineMode } from '../net.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
 import { collectDiagnosticBundle, resolveDiagnosticScope } from '../diagnostics.js';
@@ -167,6 +167,7 @@ export async function runBugReportCli(ctx, opts = {}) {
   const enabled = isBugReportEnabled(cfg);
   const saveToStdout = savePathRaw === '-';
   const saveTarget = savePathRaw !== null && !saveToStdout ? resolveSafeSavePath(savePathRaw) : null;
+  const expectedHash = saveTarget ? readFileHash(saveTarget) : null;
   const validatedCwd = ctx.cliCwd !== null && ctx.cliCwd !== undefined ? resolveSafeWorkspaceCwd(ctx.cliCwd) : process.cwd();
 
   if ((openInBrowser || submitViaGh) && !enabled) {
@@ -283,7 +284,7 @@ export async function runBugReportCli(ctx, opts = {}) {
         return;
       }
     } else if (saveTarget) {
-      writeFileAtomic(saveTarget, payload, { mode: 0o600, tmpPrefix: '.hm-bug-report' });
+      writeFileAtomic(saveTarget, payload, { mode: 0o600, expectedHash, tmpPrefix: '.hm-bug-report' });
     }
   }
 

@@ -5,31 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-// This module imports only Node built-ins, so `platform.js` can use its primitives without a cycle.
+import { lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
+import { sleepSyncMs } from './file-lock.js';
+import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
+
+export { sleepSyncMs };
 const IS_WIN = process.platform === 'win32';
 const RETRYABLE_WIN_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const IGNORABLE_FSYNC_CODES = new Set(['EINVAL', 'EROFS', 'EPERM', 'ENOTSUP', 'ENOSYS', 'EBADF']);
 const WIN_RETRY_DELAYS_MS = [10, 25, 50];
-
-/**
- * Block the thread for `ms` milliseconds. Non-positive and non-finite values return at once.
- *
- * @param {number} ms
- */
-export function sleepSyncMs(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return;
-  try {
-    const sab = new SharedArrayBuffer(4);
-    const view = new Int32Array(sab);
-    Atomics.wait(view, 0, 0, Math.trunc(ms));
-  } catch {
-    // Fallback if SharedArrayBuffer is unavailable in a restricted runtime
-    const end = Date.now() + Math.trunc(ms);
-    while (Date.now() < end) {
-      // bounded short wait
-    }
-  }
-}
 
 /**
  * Sanitize a temp file prefix so it cannot escape the destination directory.
@@ -44,16 +28,57 @@ function sanitizeTmpPrefix(rawPrefix) {
   return cleaned.startsWith('.') ? cleaned : `.${cleaned}`;
 }
 
+function writeConflict() {
+  return Object.assign(new Error('File changed before commit. Read the current file and retry.'), { code: 'ECONFLICT' });
+}
+
+/** Hash the bytes of one regular file. Only a missing entry returns null. */
+export function readFileHash(filePath, fsOps = fs) {
+  const entry = fsOps.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  if (!entry) return null;
+  if (!entry.isFile()) throw writeConflict();
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd;
+  try {
+    fd = fsOps.openSync(filePath, flags);
+    const opened = fsOps.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) throw writeConflict();
+    const hash = crypto.createHash('sha256');
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let count;
+    let size = 0n;
+    while ((count = fsOps.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
+      size += BigInt(count);
+      if (size > opened.size) throw writeConflict();
+      hash.update(chunk.subarray(0, count));
+    }
+    const current = fsOps.lstatSync(filePath, { bigint: true });
+    if (size !== opened.size || current.dev !== opened.dev || current.ino !== opened.ino ||
+        current.ctimeNs !== opened.ctimeNs || current.size !== opened.size) throw writeConflict();
+    return hash.digest('hex');
+  } catch (err) {
+    if (err?.code === 'ENOENT' || err?.code === 'ELOOP') throw writeConflict();
+    throw err;
+  } finally {
+    if (fd !== undefined) fsOps.closeSync(fd);
+  }
+}
+
 /**
  * Atomically write a file using an exclusive sibling temp file (`O_CREAT | O_EXCL | O_WRONLY`),
  * explicit POSIX permissions (default `0600`), best-effort `fsync`, atomic `rename`,
- * bounded Windows `EPERM`/`EBUSY` rename retries, and guaranteed temp-file cleanup on failure.
+ * bounded Windows rename retries, and temp-file cleanup on failure. Pass the SHA-256 from the
+ * original read to serialize guarded writers, or null to require an atomic create.
+ * For writers outside this protocol the hash check is best-effort: an external rename
+ * can land after the last check and before our rename. See docs/configuration.md.
  *
  * @param {string} destPath
  * @param {string | Buffer | Uint8Array} data
  * @param {{
  *   mode?: number,
  *   encoding?: string,
+ *   expectedHash?: string | null,
+ *   stageIndex?: Map<string, Map<string, { name: string, pid: number }[]>>,
  *   mkdir?: boolean,
  *   fsync?: boolean,
  *   tmpPrefix?: string,
@@ -80,7 +105,8 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       : retryDelays.length;
 
   const dir = path.dirname(destPath);
-  const prefix = sanitizeTmpPrefix(opts.tmpPrefix);
+  const basePrefix = sanitizeTmpPrefix(opts.tmpPrefix);
+  const prefix = opts.expectedHash === undefined ? basePrefix : stagePrefix(destPath, basePrefix);
   const token = crypto.randomBytes(6).toString('hex');
   const tmpPath = path.join(dir, `${prefix}.${process.pid}.${Date.now()}.${token}.tmp`);
   const buf = Buffer.isBuffer(data)
@@ -97,12 +123,14 @@ export function writeFileAtomic(destPath, data, opts = {}) {
   let fd = null;
   let createdTmp = false;
   let renamed = false;
+  let release = null;
 
   try {
     if (shouldMkdir) {
       fsOps.mkdirSync(dir, { recursive: true });
     }
 
+    if (opts.expectedHash !== undefined) reapAbandonedStages(dir, prefix, fsOps, opts.stageIndex);
     fd = fsOps.openSync(tmpPath, writeFlags, safeMode);
     createdTmp = true;
 
@@ -136,13 +164,30 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     fsOps.closeSync(fd);
     fd = null;
 
+    if (typeof opts.expectedHash === 'string') release = lockWriteTarget(destPath, { isWin });
     let attempt = 0;
     while (true) {
       try {
+        if (opts.expectedHash === null) {
+          // A hard link publishes complete bytes only while the destination is absent.
+          try {
+            fsOps.linkSync(tmpPath, destPath);
+          } catch (linkErr) {
+            if (!isHardLinkUnavailable(linkErr?.code)) throw linkErr;
+            publishNoReplace(tmpPath, destPath);
+            renamed = true;
+          }
+          return;
+        }
+        if (opts.expectedHash !== undefined && readFileHash(destPath, fsOps) !== opts.expectedHash) {
+          throw writeConflict();
+        }
         fsOps.renameSync(tmpPath, destPath);
         renamed = true;
         break;
       } catch (renameErr) {
+        if (opts.expectedHash === null && (renameErr?.code === 'EEXIST' ||
+            fsOps.lstatSync(destPath, { throwIfNoEntry: false }))) throw writeConflict();
         if (isWin && RETRYABLE_WIN_RENAME_CODES.has(renameErr?.code || '') && attempt < maxRetries) {
           sleepSyncMs(retryDelays[attempt]);
           attempt++;
@@ -152,6 +197,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       }
     }
   } finally {
+    release?.();
     if (fd !== null) {
       try {
         fsOps.closeSync(fd);
@@ -314,7 +360,7 @@ export function isPidAlive(pid) {
  * @param {string} filePath
  * @param {{ maxBytes?: number, noFollow?: number }} [opts] `noFollow` is the platform's `O_NOFOLLOW`; `0`
  *   (Windows) selects the canonical-path check instead
- * @returns {{ status: 'ok', st: { mtimeMs: number, size: number, ino: number, isFile: () => boolean }, raw: string, truncated: boolean } | { status: 'missing' | 'invalid' | 'error', st: null, raw: null }}
+ * @returns {{ status: 'ok', st: { mtimeMs: number, size: number, ino: number, isFile: () => boolean }, raw: string, bytes: Buffer, truncated: boolean } | { status: 'missing' | 'invalid' | 'error', st: null, raw: null }}
  */
 export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollow = fs.constants.O_NOFOLLOW } = {}) {
   const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
@@ -358,7 +404,8 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
       if (n <= 0) break;
       offset += n;
     }
-    return { status: 'ok', st, raw: buf.subarray(0, offset).toString('utf8'), truncated: st.size > maxBytes };
+    const bytes = buf.subarray(0, offset);
+    return { status: 'ok', st, raw: bytes.toString('utf8'), bytes, truncated: st.size > maxBytes };
   } catch (err) {
     if (err?.code === 'ELOOP') return fail('invalid');
     // Windows can deny opening a directory, or report ENOENT for a dangling link.

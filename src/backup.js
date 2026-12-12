@@ -7,6 +7,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { writeTargetLockPath, stagePrefixAsync, reapAbandonedStagesAsync } from './atomic-stage.js';
+import { tryStrictWriterLockAsync } from './file-lock.js';
+import { linkOrMoveNoReplaceAsync } from './publish-no-replace.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './text.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
@@ -925,9 +928,9 @@ function isBackupTempFileName(name) {
   return typeof name === 'string' && BACKUP_TMP_FILE_RE.test(name);
 }
 
-function writeFileAtomicSecure(destPath, data, mode = 0o600) {
+function writeFileAtomicSecure(destPath, data, mode = 0o600, expectedHash = undefined, stageIndex = undefined) {
   const safeMode = (Number(mode) & 0o777) || 0o600;
-  writeFileAtomic(destPath, data, { mode: safeMode, mkdir: false, tmpPrefix: '.hm-tmp' });
+  writeFileAtomic(destPath, data, { mode: safeMode, expectedHash, stageIndex, mkdir: false, tmpPrefix: '.hm-tmp' });
 }
 
 /**
@@ -937,11 +940,13 @@ function writeFileAtomicSecure(destPath, data, mode = 0o600) {
  */
 const UNSUPPORTED_SYNC_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
 
-async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { beforeRename = null } = {}) {
+async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { beforeRename = null, createOnly = false, stageIndex = undefined } = {}) {
   const safeMode = (Number(mode) & 0o777) || 0o600;
   const dir = path.dirname(destPath);
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
-  const tmpName = `.hm-tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const prefix = beforeRename ? await stagePrefixAsync(destPath, '.hm-tmp') : '.hm-tmp';
+  if (beforeRename) await reapAbandonedStagesAsync(dir, prefix, stageIndex);
+  const tmpName = `${prefix}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   let fh = null;
   let createdTmp = false;
@@ -983,12 +988,19 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
     }
     const retryDelays = IS_WIN ? [10, 20, 40, 80] : [];
     for (let attempt = 0; ; attempt++) {
-      if (typeof beforeRename === 'function') {
-        beforeRename();
-      }
+      let release;
       try {
-        await fs.promises.rename(tmpPath, destPath);
-        createdTmp = false;
+        if (beforeRename && !createOnly) {
+          release = await tryStrictWriterLockAsync(writeTargetLockPath(destPath));
+          if (!release) throw Object.assign(new Error('Another writer is committing this file. Retry the operation.'), { code: 'ECONFLICT' });
+        }
+        beforeRename?.();
+        if (createOnly) {
+          await linkOrMoveNoReplaceAsync(tmpPath, destPath);
+        } else {
+          await fs.promises.rename(tmpPath, destPath);
+          createdTmp = false;
+        }
         break;
       } catch (renameErr) {
         const retryable =
@@ -996,10 +1008,12 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
           attempt < retryDelays.length &&
           (renameErr?.code === 'EPERM' || renameErr?.code === 'EBUSY' || renameErr?.code === 'EACCES');
         if (!retryable) throw renameErr;
-        await sleepAsyncMs(retryDelays[attempt], null);
+      } finally {
+        await release?.();
       }
+      await sleepAsyncMs(retryDelays[attempt], null);
     }
-  } catch (err) {
+  } finally {
     if (fh !== null) {
       try {
         await fh.close();
@@ -1011,52 +1025,16 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
         await fs.promises.unlink(tmpPath);
       } catch {}
     }
-    throw err;
   }
 }
 
-/**
- * Create a brand-new file exclusively (`O_CREAT | O_EXCL | O_WRONLY`) so restore never silently
- * overwrites a file that appeared between preflight and write (Finding #4).
- */
-function createNewFileExclusiveSecure(destPath, data, mode = 0o600) {
-  const safeMode = (Number(mode) & 0o777) || 0o600;
-  let fd = null;
-  let created = false;
+/** Publish the complete restore payload only while the target is missing. */
+function createNewFileExclusiveSecure(destPath, data, mode, stageIndex) {
   try {
-    fd = fs.openSync(
-      destPath,
-      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-      safeMode
-    );
-    created = true;
-    let offset = 0;
-    while (offset < data.length) {
-      const written = fs.writeSync(fd, data, offset, data.length - offset);
-      if (written <= 0) break;
-      offset += written;
-    }
-    try {
-      fs.fsyncSync(fd);
-    } catch {}
-    fs.closeSync(fd);
-    fd = null;
-    if (!IS_WIN) {
-      fs.chmodSync(destPath, safeMode);
-    }
+    writeFileAtomicSecure(destPath, data, mode, null, stageIndex);
     return { ok: true };
   } catch (err) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-    if (created && err?.code !== 'EEXIST') {
-      try {
-        fs.unlinkSync(destPath);
-      } catch {}
-    }
-    return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
+    return { ok: false, code: err?.code === 'ECONFLICT' ? 'EEXIST' : err?.code || 'EIO', error: err?.message || String(err) };
   }
 }
 
@@ -4703,6 +4681,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
 
   // Pass 3: Read/verify and write ONE blob at a time; return structured partial restore details on any error (Round 3 M9)
   const restored = [];
+  const stageIndex = new Map();
   const makePartialFailure = (code, error, failedPath, extra = {}) => ({
     ok: false,
     code,
@@ -4748,7 +4727,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     }
 
     if (!item.liveExists) {
-      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode);
+      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode, stageIndex);
       if (!createRes.ok) {
         return makePartialFailure(
           createRes.code === 'EEXIST' ? 'EEXIST' : createRes.code || 'EIO',
@@ -4777,7 +4756,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
         );
       }
       try {
-        writeFileAtomicSecure(item.path, blob.buffer, item.mode);
+        writeFileAtomicSecure(item.path, blob.buffer, item.mode, actualLiveHash, stageIndex);
       } catch (writeErr) {
         return makePartialFailure(
           writeErr?.code || 'EIO',
@@ -5007,6 +4986,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
 
   // Pass 3: Read/verify and write ONE blob at a time, yielding between entries
   const restored = [];
+  const stageIndex = new Map();
   const makePartialFailure = (code, error, failedPath, extra = {}) => ({
     ok: false,
     code,
@@ -5068,13 +5048,21 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     }
 
     if (!item.liveExists) {
-      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode);
-      if (!createRes.ok) {
+      try {
+        await writeFileAtomicSecureAsync(item.path, blob.buffer, item.mode, {
+          createOnly: true, stageIndex,
+          beforeRename: () => {
+            if (signal?.aborted) throw Object.assign(new Error('Backup restore cancelled'), { code: 'EABORTED' });
+            const exclusion = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
+            if (exclusion !== null) throw Object.assign(new Error(`Refused to restore excluded target "${item.path}" (${exclusion})`), { code: 'EACCES' });
+          },
+        });
+      } catch (err) {
         return makePartialFailure(
-          createRes.code === 'EEXIST' ? 'EEXIST' : createRes.code || 'EIO',
-          createRes.code === 'EEXIST'
+          err?.code || 'EIO',
+          err?.code === 'EEXIST'
             ? `Restore aborted: unexpected file appeared at "${item.path}" before restore create`
-            : `Failed to restore new file "${item.path}": ${createRes.error}`,
+            : `Failed to restore new file "${item.path}": ${err?.message || err}`,
           item.path
         );
       }
@@ -5111,6 +5099,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
         verifyLiveBeforeCommit();
         await writeFileAtomicSecureAsync(item.path, blob.buffer, item.mode, {
           beforeRename: verifyLiveBeforeCommit,
+          stageIndex,
         });
       } catch (writeErr) {
         const errCode = writeErr?.code || 'EIO';
