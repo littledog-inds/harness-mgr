@@ -25,7 +25,12 @@ export async function fetchCatalogSkill(id, signal, fetchFn = undefined) {
     if (!body.ok || createHash('sha256').update(body.bytes).digest('hex') !== sha256) {
       throw new Error('Catalog file failed its integrity check.');
     }
-    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body.bytes);
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body.bytes);
+    } catch {
+      throw new Error('Catalog replacement requires UTF-8 text files.');
+    }
     files.push({ name, text, mode: executable ? 0o700 : 0o600 });
   }
   files.push({ name: '.hm-catalog.json', text: JSON.stringify({ id, revision: pin.revision }) + '\n', mode: 0o600 });

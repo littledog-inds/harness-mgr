@@ -203,6 +203,10 @@ test('#583 rank: rankSkillCopyRecords orders records, skips links and duplicates
 test('#583 scope ids: labels, root directories and a slug fallback', () => {
   assert.equal(skillScopeId('Universal (~/.agents)'), 'agents');
   assert.equal(skillScopeId('Claude (~/.claude)'), 'claude');
+  assert.equal(skillScopeId('OpenCode (~/.config/opencode/skill)'), 'opencode');
+  assert.equal(skillScopeId(null, '/h/.config/opencode/skill/demo'), 'opencode');
+  assert.equal(skillScopeId('Gemini (~/.gemini)'), 'gemini');
+  assert.equal(skillScopeId('Claude (plugin)'), 'claude');
   assert.equal(skillScopeId('Workspace (.claude)'), 'workspace-claude');
   assert.equal(skillScopeId(null, '/h/.codex/skills/demo'), 'codex');
   assert.equal(skillScopeId('', '/h/.gemini/antigravity/skills/demo'), 'antigravity');
