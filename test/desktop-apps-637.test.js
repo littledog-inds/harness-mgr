@@ -215,7 +215,7 @@ test('doctor and status surface CLI companions that are not on PATH', () => {
   assert.match(warn.detail, /Fix: ln -s/);
   const [info] = collectDesktopCliItems({ installed: [app('missing')] });
   assert.equal(info.severity, 'info');
-  assert.match(info.detail, /code\.visualstudio\.com/);
+  assert.ok(info.detail.endsWith('(see https://code.visualstudio.com).'));
   assert.equal(DOCTOR_KIND_META['desktop-cli'].category, 'installs');
   assert.ok(IN_MEMORY_DOCTOR_KINDS.has('desktop-cli'));
 

@@ -63,7 +63,7 @@ export function buildRegistryDesktopEntry(app, opts = {}) {
       : [],
     // No generic system path (`/usr/bin/<id>`): a registry id can match an unrelated command (`date`).
     linuxSpec: {
-      bins: safeName ? [`/opt/${safeName}/${id}`, path.join(home, 'Applications', `${safeName}.AppImage`)] : [],
+      bins: safeName ? [`/opt/${safeName}/${id}`, path.posix.join(home, 'Applications', `${safeName}.AppImage`)] : [],
       desktopRe: new RegExp(`^(?:${[id, flatpakAppId(app)].filter(Boolean).map(escapeRegExp).join('|')})(?:\\.desktop)?$`, 'i'),
     },
     homepage: app.homepage || null,

@@ -903,9 +903,9 @@ test('#331 CLI: `doctor --ascii` prints hm cleanup commands and install paths ve
       assert.ok(line.includes('tools—old'), `${label} must keep the real directory name: ${line}`);
     }
     assert.equal(out.includes('tools--old'), false, `${label} folded a path to a directory that does not exist:\n${out}`);
-    const unwrapped = out.replace(/\n\s*/g, '');
+    const unwrapped = out.replace(/\n[ \t]*/g, '');
     assert.ok(unwrapped.includes(path.join(shadowBin, 'hm')), `${label} must show the shadowed install path verbatim:\n${out}`);
-    assertStrictAscii(out.split('tools—old').join('tools-old') + result.stderr, label);
+    assertStrictAscii(unwrapped.split('tools—old').join('tools-old') + result.stderr, label);
   }
 });
 
