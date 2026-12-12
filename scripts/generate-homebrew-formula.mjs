@@ -1,7 +1,8 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   SEMVER_RE,
   isDirectRun,
@@ -169,6 +170,57 @@ export function assertValidTarballUrl(raw, { version, repoSlug, tarballName }) {
 }
 
 /**
+ * Build a `file://` URL for a local `npm pack` tarball so a pre-release formula can be
+ * installed before the GitHub Release exists (#764). Characters that the URL path
+ * encoder leaves alone but Ruby strings must not hold (`'` and `$`) are percent-encoded.
+ *
+ * @param {string} tarballPath
+ * @returns {string}
+ */
+export function buildLocalTarballUrl(tarballPath) {
+  if (typeof tarballPath !== 'string' || !tarballPath.trim()) {
+    throw new Error('Invalid localTarball: expected a path to a .tgz file.');
+  }
+  assertValidTarballName(path.basename(tarballPath));
+  const href = pathToFileURL(path.resolve(tarballPath)).href.replace(/'/g, '%27').replace(/\$/g, '%24');
+  return assertValidFileTarballUrl(href);
+}
+
+/**
+ * Validate a local `file://` tarball URL: no host, credentials, query, or fragment,
+ * normalized, a safe `.tgz` basename, and nothing that could break a Ruby string.
+ *
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function assertValidFileTarballUrl(raw) {
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid localTarballUrl: expected a file:// URL string.');
+  }
+  assertNoRubyStringInjection(raw, 'localTarballUrl');
+  if (raw !== raw.trim() || /\s/.test(raw)) {
+    throw new Error(`Invalid localTarballUrl "${raw}": whitespace is not allowed.`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid localTarballUrl "${raw}": malformed URL.`);
+  }
+  if (parsed.protocol !== 'file:' || parsed.host !== '') {
+    throw new Error(`Invalid localTarballUrl "${raw}": must be a file:// URL with no host.`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.href !== raw) {
+    throw new Error(`Invalid localTarballUrl "${raw}": URL must be normalized, with no query or fragment.`);
+  }
+  const assetName = parsed.pathname.slice(parsed.pathname.lastIndexOf('/') + 1);
+  if (!TARBALL_NAME_RE.test(assetName) || assetName.includes('..')) {
+    throw new Error(`Invalid localTarballUrl "${raw}": file name must be a safe .tgz basename.`);
+  }
+  return raw;
+}
+
+/**
  * Generate a deterministic Homebrew Ruby formula (`class HarnessMgr < Formula`).
  *
  * @param {{
@@ -177,7 +229,9 @@ export function assertValidTarballUrl(raw, { version, repoSlug, tarballName }) {
  *   sha256: string,
  *   repoSlug?: string,
  *   tarballName?: string,
- * }} options
+ *   localTarballUrl?: string,
+ * }} options `localTarballUrl` (a `file://` URL, #764) replaces the GitHub Release URL
+ *   and adds an explicit `version` line, since Homebrew cannot infer it from every path.
  * @returns {string}
  */
 export function generateHomebrewFormula(options) {
@@ -193,14 +247,22 @@ export function generateHomebrewFormula(options) {
     options.tarballName === undefined ? undefined : assertValidTarballName(options.tarballName);
   const sha256 = assertValidSha256(options.sha256);
 
-  const tarballUrl =
-    options.tarballUrl === undefined
-      ? buildTarballUrl(version, repoSlug, explicitTarballName)
-      : assertValidTarballUrl(options.tarballUrl, {
-          version,
-          repoSlug,
-          tarballName: explicitTarballName,
-        });
+  const localUrl = options.localTarballUrl;
+  if (localUrl !== undefined && (options.tarballUrl !== undefined || explicitTarballName !== undefined)) {
+    throw new Error('localTarballUrl cannot be combined with tarballUrl or tarballName.');
+  }
+  let tarballUrl;
+  if (localUrl !== undefined) {
+    tarballUrl = assertValidFileTarballUrl(localUrl);
+  } else if (options.tarballUrl === undefined) {
+    tarballUrl = buildTarballUrl(version, repoSlug, explicitTarballName);
+  } else {
+    tarballUrl = assertValidTarballUrl(options.tarballUrl, {
+      version,
+      repoSlug,
+      tarballName: explicitTarballName,
+    });
+  }
 
   const homepage = `https://github.com/${repoSlug}`;
   assertNoRubyStringInjection(FORMULA_DESC, 'desc');
@@ -213,6 +275,7 @@ export function generateHomebrewFormula(options) {
     `  desc "${FORMULA_DESC}"`,
     `  homepage "${homepage}"`,
     `  url "${tarballUrl}"`,
+    ...(localUrl === undefined ? [] : [`  version "${version}"`]),
     `  sha256 "${sha256}"`,
     '  license "MIT"',
     '',
@@ -404,8 +467,10 @@ export function formatUsage() {
     '',
     'Options:',
     '  --version <X.Y.Z>        Release semver version (default: package.json version)',
-    '  --sha256 <64-hex>        SHA-256 hex digest of the release tarball (required)',
+    '  --sha256 <64-hex>        SHA-256 hex digest of the release tarball (required unless --local-tarball)',
     '  --url <https://...>      Override GitHub Release tarball URL',
+    '  --local-tarball <path>   Point the formula at a local npm pack .tgz via file:// (pre-release checks;',
+    '                           computes --sha256 from the file when omitted)',
     '  --repo <owner/repo>      GitHub repository slug (default: from package.json)',
     '  --tarball <name.tgz>     Release tarball filename (default: harness-mgr-<version>.tgz)',
     '  --out <path>             Write formula to file instead of stdout',
@@ -425,6 +490,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     url: null,
     repo: null,
     tarball: null,
+    localTarball: null,
     out: null,
     help: false,
   };
@@ -435,6 +501,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     ['--url', 'url'],
     ['--repo', 'repo'],
     ['--tarball', 'tarball'],
+    ['--local-tarball', 'localTarball'],
     ['--out', 'out'],
   ]);
 
@@ -459,6 +526,10 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     }
 
     return { ...opts, error: `Unknown argument "${arg}". Run with --help for usage.` };
+  }
+
+  if (!opts.help && opts.localTarball && (opts.url || opts.tarball)) {
+    return { ...opts, error: 'Conflicting options: --local-tarball cannot be combined with --url or --tarball.' };
   }
 
   return { ...opts, error: null };
@@ -491,7 +562,7 @@ function main() {
     );
     process.exit(1);
   }
-  if (!cli.sha256) {
+  if (!cli.sha256 && !cli.localTarball) {
     console.error('[generate-homebrew-formula] Error: --sha256 is required.');
     process.exit(2);
   }
@@ -499,12 +570,23 @@ function main() {
   const repoSlug = cli.repo ?? parseRepoSlugFromPackage(pkg);
   let formula;
   try {
+    let sha256 = cli.sha256;
+    let localTarballUrl;
+    if (cli.localTarball) {
+      localTarballUrl = buildLocalTarballUrl(cli.localTarball);
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(cli.localTarball)).digest('hex');
+      if (sha256 && sha256.toLowerCase() !== digest) {
+        throw new Error(`--sha256 does not match ${path.basename(cli.localTarball)} (${digest}).`);
+      }
+      sha256 = digest;
+    }
     formula = generateHomebrewFormula({
       version,
       tarballUrl: cli.url ?? undefined,
-      sha256: cli.sha256,
+      sha256,
       repoSlug,
       tarballName: cli.tarball ?? undefined,
+      localTarballUrl,
     });
   } catch (err) {
     console.error(`[generate-homebrew-formula] Error: ${err.message}`);

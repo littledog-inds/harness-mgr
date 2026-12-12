@@ -29,6 +29,7 @@ flowchart TD
   REL --> VER[Install and upgrade verify<br/>ubuntu, macOS, Windows]
   VER --> WG[WinGet PR]
   VER --> HB[Homebrew tap bump]
+  HB --> HBV[brew install verify<br/>macOS]
 ```
 
 On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
@@ -46,6 +47,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
+| [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Daily 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone from a linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issue onto PRs without a milestone; never overwrites a manual milestone or checks out PR code | None |
@@ -285,8 +287,25 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 1. **Advisory sign-off.** The repository variable `RELEASE_ACK_ADVISORIES_VERSION` must equal the tag's version. Run `npm run release:check -- --check-advisories --check-alerts` first, then `gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"`.
 2. **Windows launchers.** Builds `hm.exe` for x64 and arm64 and smoke-tests the x64 build.
 3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `npm run release:check -- --check-alerts` (with `security-events: read`), and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
-4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP and WinGet manifest check.
+4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
+6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set).
+
+## Distribution install checks
+
+[`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) installs `harness-mgr` the way users do and fails when a channel does not install, run, or uninstall cleanly. It runs daily and on demand:
+
+```sh
+gh workflow run verify-distribution.yml -f version=latest -f mode=both
+```
+
+`version` is `latest` or a published `X.Y.Z`. `mode` is `published` (the registry, the tap, and the GitHub Release assets), `packed` (`npm pack` of the checked-out commit), or `both`. The jobs are:
+
+- **npm** on ubuntu, macOS, and Windows: `npm install -g harness-mgr@<version>` and `npm install -g <packed tarball>`, each into a throwaway `--prefix`, npm cache, and `HOME`. Each runs `hm --version` (it must match the published or `package.json` version), `hm list --json`, and `hm doctor --json`, then `npm uninstall -g` and checks that the shim is gone (`scripts/verify-npm-install.ps1`).
+- **Homebrew** on macOS: `brew tap littledog-inds/tap` and `brew install littledog-inds/tap/harness-mgr`. For `packed`, `scripts/generate-homebrew-formula.mjs --local-tarball` writes a formula with a `file://` URL to the packed tarball; the job checks it with `ruby -c` and installs it from a local tap with `brew install --formula`. Both run `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall` (`scripts/verify-brew-install.sh`).
+- **Windows** (published only): downloads `harness-mgr-v<version>-win-x64.zip` and `SHA256SUMS.txt` from the GitHub Release, checks the SHA-256, and runs `hm.exe --version` and `hm.exe doctor --json`. It renders the WinGet manifests with `scripts/update-winget-manifests.mjs`, then runs `winget validate`, `winget settings --enable LocalManifestFiles`, `winget install --manifest`, the `hm` checks, and `winget uninstall --id LittleDogInds.HarnessManager` (`scripts/verify-winget-install.ps1`). When `winget show --id LittleDogInds.HarnessManager --exact` finds the package in the live catalog, it also runs `winget install --id`; until then it prints a notice and passes.
+
+`scripts/verify-distribution.mjs` holds the checks the jobs share (version input, `hm --version` output, the JSON reports, `SHA256SUMS.txt`, `brew info --json=v2`, and `npm pack --json`). The installs need the real package managers, so there is no full local run; the npm check runs anywhere with PowerShell 7 (`pwsh`).
 
 ### Release security-alerts gate
 
