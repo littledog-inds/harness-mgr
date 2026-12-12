@@ -17,7 +17,9 @@ let lastFailure = { at: 0, text: '' };
 export function isRecentTuiFailureToast(toastText, now = Date.now()) {
   if (!lastFailure.text || now - lastFailure.at > 5000) return false;
   const toast = String(toastText ?? '').toLowerCase();
-  return Boolean(toast) && (toast.includes(lastFailure.text) || lastFailure.text.includes(toast));
+  if (!toast) return false;
+  // A toast may wrap the failure text; a shorter toast counts only when it is most of it, so a bare `failed` is still recorded.
+  return toast.includes(lastFailure.text) || (lastFailure.text.includes(toast) && toast.length >= lastFailure.text.length * 0.7);
 }
 
 /** @type {Array<[RegExp, string, (m: RegExpExecArray) => string | null]>} */
@@ -63,11 +65,12 @@ export function recordTuiActivity(entry, opts = {}) {
     if (!entry || typeof entry !== 'object' || !entry.action) return null;
     if (entry.outcome === 'failed') {
       // A failed install, update, repair, or backup also goes to the local error journal (#675).
+      const message = entry.error || `${entry.summary || entry.action} failed`;
       const rec = recordError(
-        { message: entry.error || `${entry.summary || entry.action} failed` },
+        { message },
         { kind: 'installer', source: 'tui', subcommand: String(entry.action), ...(opts.configDir ? { configDir: opts.configDir } : {}), ...(opts.config ? { config: opts.config } : {}) }
       );
-      const text = String(entry.error || entry.summary || '').trim().toLowerCase();
+      const text = String(message).trim().toLowerCase();
       if (rec?.written && text) lastFailure = { at: Date.now(), text };
     }
     return appendActivity({ ...entry, source: 'tui' }, opts);

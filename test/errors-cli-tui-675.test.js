@@ -511,6 +511,9 @@ test('TUI toast dedupe skips only the toast that restates the failure just recor
   recordTuiActivity({ action: 'install', outcome: 'failed', summary: 'Installing Go', error: 'go: install failed (exit 1)' }, { configDir: dir });
   assert.equal(isRecentTuiFailureToast('Go: install failed (exit 1)'), true);
   assert.equal(isRecentTuiFailureToast('Theme file could not be parsed'), false);
+  assert.equal(isRecentTuiFailureToast('failed'), false, 'a short unrelated toast is still recorded');
+  recordTuiActivity({ action: 'update', outcome: 'failed', summary: 'Updating Go' }, { configDir: dir });
+  assert.equal(isRecentTuiFailureToast('Updating Go failed'), true, 'the journaled fallback message is what is remembered');
   assert.equal(isRecentTuiFailureToast('go: install failed (exit 1)', Date.now() + 10_000), false);
 });
 
