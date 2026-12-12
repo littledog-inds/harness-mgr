@@ -562,14 +562,14 @@ test('#764: verify-winget-install.ps1 installs from a manifest or the catalog, c
   try {
     const bin = path.join(root, 'bin');
     const local = path.join(root, 'LocalAppData');
-    const manifests = path.join(root, 'manifests');
+    const manifests = path.join(root, 'manifest files');
     fs.mkdirSync(bin);
     fs.mkdirSync(manifests);
     const log = path.join(root, 'winget.log');
     const links = path.join(local, 'Microsoft', 'WinGet', 'Links');
     writeExe(
       bin,
-      'winget',
+      'winget-stub',
       `echo "winget $*" >> ${JSON.stringify(log)}
 links=${JSON.stringify(links)}
 case "$1" in
@@ -588,11 +588,25 @@ case "$1" in
     cat > "$links/hm.exe" <<'EOF'
 ${FAKE_HM('${FAKE_HM_VERSION}')}EOF
     chmod +x "$links/hm.exe" ;;
-  uninstall) [ "\${FAKE_WINGET_KEEP:-0}" = 1 ] || rm -f "$links/hm.exe" ;;
+  uninstall)
+    case "$2" in
+      --manifest) [ -d "$3" ] || exit 64
+                  if [ -n "$FAKE_MANIFEST_EXIT" ]; then exit "$FAKE_MANIFEST_EXIT"; fi ;;
+      --product-code) [ "$3" = 'LittleDogInds.HarnessManager__DefaultSource' ] || exit 64 ;;
+      --id) [ "$3" = 'LittleDogInds.HarnessManager' ] || exit 64 ;;
+      *) exit 64 ;;
+    esac
+    [ "\${FAKE_WINGET_KEEP:-0}" = 1 ] || rm -f "$links/hm.exe" ;;
   *) exit 64 ;;
 esac
 `
     );
+    // POSIX truncates native exit codes. Return WinGet's full HRESULT inside PowerShell.
+    fs.writeFileSync(path.join(bin, 'winget.ps1'), [
+      '& winget-stub @args',
+      'if ($LASTEXITCODE -eq 20) { exit -1978335212 }',
+      'exit $LASTEXITCODE',
+    ].join('\n'));
     const script = path.join(SCRIPTS, 'verify-winget-install.ps1');
     const run = (args, extra = {}) =>
       spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, ...args], {
@@ -611,7 +625,7 @@ esac
       'settings export',
       'settings --enable',
       'install --manifest',
-      'uninstall --id',
+      'uninstall --manifest',
       'settings --disable',
     ]);
     assert.match(calls(), /^winget settings --enable LocalManifestFiles$/m);
@@ -624,14 +638,17 @@ esac
     assert.doesNotMatch(calls(), /settings --(enable|disable)/);
     assert.equal(fs.existsSync(path.join(root, 'local-enabled')), true);
     fs.rmSync(path.join(root, 'local-enabled'));
-    assert.match(calls(), /^winget install --manifest \S+ --silent --accept-package-agreements --accept-source-agreements --disable-interactivity$/m);
-    assert.match(calls(), /^winget uninstall --id LittleDogInds\.HarnessManager --exact --silent/m);
+    const uninstallOptions = '--silent --accept-source-agreements --disable-interactivity';
+    assert.ok(calls().split('\n').includes(`winget install --manifest ${manifests} --silent --accept-package-agreements --accept-source-agreements --disable-interactivity`));
+    assert.ok(calls().split('\n').includes(`winget uninstall --manifest ${manifests} ${uninstallOptions}`));
+    assert.doesNotMatch(calls(), /uninstall --(id|product-code)/);
     assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false);
 
     fs.rmSync(log);
     const catalog = run(['-Source', 'catalog']);
     assert.equal(catalog.status, 0, catalog.stderr + catalog.stdout);
     assert.match(calls(), /^winget install --id LittleDogInds\.HarnessManager --exact --source winget --silent /m);
+    assert.ok(calls().split('\n').includes(`winget uninstall --id LittleDogInds.HarnessManager --exact ${uninstallOptions}`));
     assert.doesNotMatch(calls(), /--version 2/);
 
     fs.rmSync(log);
@@ -639,9 +656,29 @@ esac
     assert.equal(pinned.status, 0, pinned.stderr);
     assert.match(calls(), /--version 2\.13\.0$/m);
 
+    const manifestArgs = ['-Source', 'manifest', '-ManifestDir', manifests, '-ExpectedVersion', '2.13.0'];
+    fs.rmSync(log);
+    const fallback = run(manifestArgs, { FAKE_MANIFEST_EXIT: '20' });
+    assert.equal(fallback.status, 0, fallback.stderr + fallback.stdout);
+    assert.deepEqual(calls().split('\n').filter((l) => l.startsWith('winget uninstall')), [
+      `winget uninstall --manifest ${manifests} ${uninstallOptions}`,
+      `winget uninstall --product-code LittleDogInds.HarnessManager__DefaultSource --exact ${uninstallOptions}`,
+    ]);
+    assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false);
+
+    fs.rmSync(log);
+    const failed = run(manifestArgs, { FAKE_MANIFEST_EXIT: '5' });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /exited with code 5/);
+    assert.doesNotMatch(calls(), /uninstall --(id|product-code)/);
+    assert.equal(fs.existsSync(path.join(root, 'local-enabled')), false);
+    fs.unlinkSync(path.join(links, 'hm.exe'));
+
+    fs.rmSync(log);
     const mismatch = run(['-Source', 'manifest', '-ManifestDir', manifests, '-ExpectedVersion', '2.12.0']);
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stdout + mismatch.stderr, /expected "hm v2\.12\.0"/);
+    assert.ok(calls().split('\n').includes(`winget uninstall --manifest ${manifests} ${uninstallOptions}`));
     assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false, 'cleanup must uninstall after a failed check');
 
     assert.notEqual(run(['-Source', 'manifest', '-ExpectedVersion', '2.13.0']).status, 0);
@@ -657,7 +694,7 @@ esac
     assert.match(offPath.stdout + offPath.stderr, /not on PATH/);
     assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false, 'cleanup must uninstall');
 
-    const keep = run(['-Source', 'catalog'], { FAKE_WINGET_KEEP: '1' });
+    const keep = run(manifestArgs, { FAKE_WINGET_KEEP: '1' });
     assert.notEqual(keep.status, 0);
     assert.match(keep.stdout + keep.stderr, /left hm\.exe behind/);
     const already = run(['-Source', 'catalog']);
@@ -704,6 +741,28 @@ function jobBlock(yml, job) {
   const next = yml.slice(start + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
+
+test('#789: both Homebrew jobs trust each tap before loading its formula', () => {
+  for (const [workflow, job, local] of [
+    ['verify-distribution.yml', 'homebrew', 'hm-verify/local'],
+    ['release.yml', 'homebrew-verify', 'hm-verify/release'],
+  ]) {
+    const steps = runBlocks(jobBlock(read('.github', 'workflows', workflow), job));
+    for (const tap of ['littledog-inds/tap', local]) {
+      const live = tap === 'littledog-inds/tap';
+      const create = live ? `brew tap ${tap}` : `brew tap-new --no-git ${tap}`;
+      const lines = steps.map((step) => step.split('\n').map((line) => line.trim()))
+        .find((step) => step.includes(create));
+      assert.ok(lines, `${workflow}: missing ${create}`);
+      const guard = lines.indexOf('if brew command trust >/dev/null 2>&1; then');
+      assert.ok(guard > lines.indexOf(create));
+      assert.equal(lines[guard + 1], `brew trust ${tap}`);
+      assert.equal(lines[guard + 2], 'fi');
+      const firstUse = live ? `brew info --json=v2 ${tap}/` : `bash scripts/verify-brew-install.sh ${tap}/`;
+      assert.ok(lines.findIndex((line) => line.startsWith(firstUse)) > guard + 2);
+    }
+  }
+});
 
 test('#764: verify-distribution.yml triggers, inputs, permissions, and pinned actions', () => {
   const yml = read('.github', 'workflows', 'verify-distribution.yml');
@@ -766,7 +825,8 @@ test('#764: verify-winget-install.ps1 runs the real winget commands the issue na
   assert.ok(ps1.includes('settings --disable LocalManifestFiles'));
   assert.ok(ps1.includes("@('install', '--manifest', $ManifestDir, '--silent') + $agree"));
   assert.ok(ps1.includes("'--accept-package-agreements', '--accept-source-agreements'"));
-  assert.ok(ps1.includes("@('uninstall', '--id', $PackageId, '--exact', '--silent'"));
+  assert.ok(ps1.includes('uninstall --manifest $ManifestDir'));
+  assert.ok(ps1.includes("@('uninstall', '--id', $PackageId, '--exact')"));
   assert.ok(ps1.includes("[string]$PackageId = 'LittleDogInds.HarnessManager'"));
 });
 
