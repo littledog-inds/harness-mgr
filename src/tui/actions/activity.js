@@ -3,6 +3,12 @@
 import { appendActivity, readActivityLog, selectActivityEntries } from '../../activity-log.js';
 import { recordError } from '../../error-journal.js';
 
+let lastFailureRecordedAt = 0;
+/** When `recordTuiActivity` last recorded a failed action (ms since epoch); its error toast is the same failure. */
+export function getLastTuiFailureRecordedAt() {
+  return lastFailureRecordedAt;
+}
+
 /** @type {Array<[RegExp, string, (m: RegExpExecArray) => string | null]>} */
 const TUI_ACTIVITY_LABEL_RULES = [
   [/^Self-updating\b/i, 'self-update', () => 'hm'],
@@ -46,6 +52,7 @@ export function recordTuiActivity(entry, opts = {}) {
     if (!entry || typeof entry !== 'object' || !entry.action) return null;
     if (entry.outcome === 'failed') {
       // A failed install, update, repair, or backup also goes to the local error journal (#675).
+      lastFailureRecordedAt = Date.now();
       recordError(
         { message: entry.error || `${entry.summary || entry.action} failed` },
         { kind: 'installer', source: 'tui', subcommand: String(entry.action), ...(opts.configDir ? { configDir: opts.configDir } : {}), ...(opts.config ? { config: opts.config } : {}) }

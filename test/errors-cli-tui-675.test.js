@@ -473,6 +473,20 @@ test('TUI actions upload all new errors in one shot, refresh status, dismiss, an
   assert.deepEqual(gated, ['create a GitHub issue', 'refresh GitHub issue status', 'change the error journal']);
   assert.equal(journal.readErrorJournal({ configDir: dir }).entries.map((e) => e.state).join(), beforeGate);
 
+  // A CLI run that filed an error after the tab opened is never filed again from the stale tab copy.
+  journal.recordError(throwSite('raced new', 'ERACE'), { configDir: dir });
+  const raceSubmits = [];
+  const raceActions = createErrorInboxActions({
+    state,
+    render: () => {},
+    deps: { configDir: dir, env: {}, checkGh: async () => ({ authenticated: true }), runGh: async () => ({ ok: true, stdout: '[]' }), submit: async (d) => { raceSubmits.push(d.title); return { ok: true, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/990' }; } },
+  });
+  raceActions.openRecordedErrors(bm);
+  const raced = journal.readErrorJournal({ configDir: dir }).entries.filter((e) => e.state === 'new');
+  journal.patchErrorEntries(Object.fromEntries(raced.map((e) => [e.fingerprint, { state: 'uploaded', issueNumber: 989, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/989' }])), { configDir: dir });
+  await raceActions.uploadRecordedErrors(bm);
+  assert.deepEqual(raceSubmits, []);
+
   // Offline: upload sends nothing.
   journal.recordError(throwSite('offline new', 'EOFF'), { configDir: dir });
   actions.openRecordedErrors(bm);

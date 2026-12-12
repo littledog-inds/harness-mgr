@@ -49,6 +49,8 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
     const inbox = bm?.errorInbox;
     if (!inbox || inbox.busy) return;
     if (!allowed(inbox, 'create a GitHub issue')) return;
+    // Work from the journal on disk, not the copy loaded when the tab opened: a CLI run may have filed some since.
+    reload(bm);
     const pending = inbox.entries.filter((e) => e.state === 'new');
     if (pending.length === 0) {
       setStatus(inbox, 'info', 'No new errors to upload.');

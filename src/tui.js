@@ -177,6 +177,7 @@ import {
 } from './tui/render.js';
 import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createErrorInboxActions } from './tui/actions/error-inbox.js';
+import { getLastTuiFailureRecordedAt } from './tui/actions/activity.js';
 import { loadErrorInbox } from './tui/error-inbox.js';
 import { onNewErrorRecorded, recordError } from './error-journal.js';
 import { createActionMenuController } from './tui/action-menu.js';
@@ -1519,7 +1520,14 @@ export async function runTui(opts = {}) {
     }
     const isSevere = entry.level === 'warn' || entry.level === 'error';
     state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
-    if (entry.level === 'error') recordTuiError({ message: entry.text }, 'tui-toast');
+    // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
+    if (
+      entry.level === 'error' &&
+      !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) &&
+      Date.now() - getLastTuiFailureRecordedAt() > 5000
+    ) {
+      recordTuiError({ message: entry.text }, 'tui-toast');
+    }
     const durationMs = isSevere ? 6000 : 4000;
     runWithInputSource('local', () => {
       toastTimer = setTimeout(() => {

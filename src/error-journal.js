@@ -72,16 +72,19 @@ function escapeRegExp(str) {
  * @returns {Array<{ value: string, token: string }>}
  */
 let defaultNeedles = null;
+// Generic names that would mangle ordinary message words without identifying anyone.
+const GENERIC_NAME_RE = /^(?:localhost|root|user|users|admin|home|host|local|node|test|dev|build|runner|server|desktop|laptop|ubuntu|debian|docker|default)$/i;
+
 function identityNeedles(opts = {}) {
   // The machine's own names never change while hm runs; look them up once.
   const usesDefaults = opts.hostname === undefined && opts.username === undefined;
   if (usesDefaults && defaultNeedles) return defaultNeedles;
   const needles = [];
-  const push = (raw, token) => {
+  // `pathOnly`: the name is replaced only inside a path (`/name/`, `\name\`) or a `name@host` login, never as a prose word.
+  const push = (raw, token, pathOnly = false) => {
     const value = typeof raw === 'string' ? raw.trim() : '';
-    // Very short or generic names would mangle ordinary words without protecting anything.
-    if (value.length < 3 || /^(?:localhost|root|user|admin)$/i.test(value)) return;
-    if (!needles.some((n) => n.value.toLowerCase() === value.toLowerCase())) needles.push({ value, token });
+    if (value.length < 3 || (!pathOnly && GENERIC_NAME_RE.test(value))) return;
+    if (!needles.some((n) => n.value.toLowerCase() === value.toLowerCase())) needles.push({ value, token, pathOnly });
   };
   let host = opts.hostname;
   if (host === undefined) {
@@ -103,7 +106,7 @@ function identityNeedles(opts = {}) {
       user = process.env.USER || process.env.USERNAME || null;
     }
   }
-  push(user, '[USER]');
+  push(user, '[USER]', true);
   // Longest first, so a host name that contains the user name is replaced whole.
   needles.sort((a, b) => b.value.length - a.value.length);
   if (usesDefaults) defaultNeedles = needles;
@@ -131,8 +134,12 @@ export function redactErrorText(text, opts = {}) {
       raw = raw.replace(new RegExp(`${escapeRegExp(v)}(?=$|[\\\\/\\s"'\`:),;])`, IS_WIN ? 'gi' : 'g'), '~');
     }
   }
-  for (const { value, token } of identityNeedles(opts)) {
-    raw = raw.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(value)}(?![A-Za-z0-9])`, 'gi'), token);
+  for (const { value, token, pathOnly } of identityNeedles(opts)) {
+    const v = escapeRegExp(value);
+    const re = pathOnly
+      ? new RegExp(`(?<=[\\\\/])${v}(?=$|[\\\\/\\s"'\`:),;])|(?<![A-Za-z0-9._-])${v}(?=@)`, 'gi')
+      : new RegExp(`(?<![A-Za-z0-9])${v}(?![A-Za-z0-9])`, 'gi');
+    raw = raw.replace(re, token);
   }
   return redactActivityText(raw, opts.maxLen || MAX_MESSAGE_CHARS);
 }

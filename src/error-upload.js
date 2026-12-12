@@ -8,7 +8,7 @@ import {
   runCommandAsync,
   submitBugReportViaGh,
 } from './bug-report.js';
-import { describeIssueStatus, patchErrorEntries, redactErrorText } from './error-journal.js';
+import { describeIssueStatus, patchErrorEntries, readErrorJournal, redactErrorText } from './error-journal.js';
 
 const GH_REPO_ARG = `github.com/${GITHUB_REPO}`;
 const GH_QUERY_TIMEOUT_MS = 15000;
@@ -297,6 +297,14 @@ export async function uploadErrorBatch(entries, opts = {}) {
     if (opts.signal?.aborted) {
       results.push({ ...base, action: 'failed', issueNumber: null, issueUrl: null, error: 'Cancelled' });
       continue;
+    }
+    // Another hm process (a second shell, the TUI) may have filed this error since the caller read the journal.
+    if (opts.persist !== false) {
+      const current = readErrorJournal({ configDir: opts.configDir }).entries.find((x) => x.fingerprint === e.fingerprint);
+      if (current && (current.issueNumber || current.issueUrl || current.state !== 'new')) {
+        results.push({ ...base, action: 'skipped', issueNumber: current.issueNumber || null, issueUrl: current.issueUrl || null });
+        continue;
+      }
     }
     const existing = run ? await findExistingIssue(e.fingerprint, { ...opts, runGh: run }) : null;
     if (existing?.issueNumber) {

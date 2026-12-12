@@ -57,7 +57,7 @@ function makeError(message, { code, stack } = {}) {
 
 test('redactErrorText removes tokens, env values, credential paths, home paths, user name, and host name', () => {
   const home = path.join(ROOT, 'u', FAKE_USER);
-  const raw = `failed GH_TOKEN=${FAKE_GH_TOKEN} reading ${home}/.ssh/id_rsa on ${FAKE_HOST} as ${FAKE_USER} (Bearer ${FAKE_GH_TOKEN})`;
+  const raw = `failed GH_TOKEN=${FAKE_GH_TOKEN} reading ${home}/.ssh/id_rsa on ${FAKE_HOST} via ${FAKE_USER}@vpn in /srv/${FAKE_USER}/cache and C:\\Users\\${FAKE_USER}\\x (Bearer ${FAKE_GH_TOKEN})`;
   const out = journal.redactErrorText(raw, { homeDir: home, username: FAKE_USER, hostname: FAKE_HOST });
   assert.ok(!out.includes(FAKE_GH_TOKEN), out);
   assert.ok(!out.includes(FAKE_USER), out);
@@ -65,6 +65,9 @@ test('redactErrorText removes tokens, env values, credential paths, home paths, 
   assert.ok(!out.includes('build-box-7731'), out);
   assert.ok(!out.includes('id_rsa'), out);
   assert.ok(!/[\r\n]/.test(out));
+  // The user name is replaced only in paths and logins: a user named `dev` keeps `--save-dev` intact.
+  assert.equal(journal.redactErrorText('npm i --save-dev failed for dev', { username: 'dev', hostname: null, homeDir: '' }), 'npm i --save-dev failed for dev');
+  assert.equal(journal.redactErrorText('open /home/dev/x', { username: 'dev', hostname: null, homeDir: '' }), 'open /home/[USER]/x');
   // Short or generic names never mangle ordinary words.
   assert.equal(journal.redactErrorText('the user is root', { username: 'root', hostname: 'localhost', homeDir: '' }), 'the user is root');
 });
@@ -453,4 +456,15 @@ test('onNewErrorRecorded fires once per new fingerprint and unsubscribes', () =>
   assert.equal(seen.length, 1);
   seedEntries(dir, [{ message: 'after stop', code: 'EL2' }]);
   assert.equal(seen.length, 1);
+});
+
+test('uploadErrorBatch re-reads the journal before each create, so an error filed by another process is skipped', async () => {
+  const dir = freshDir();
+  const entries = seedEntries(dir, [{ message: 'raced elsewhere', code: 'ERX' }]);
+  journal.patchErrorEntries({ [entries[0].fingerprint]: { state: 'uploaded', issueNumber: 900, issueUrl: 'https://github.com/littledog-inds/harness-mgr/issues/900' } }, { configDir: dir });
+  let submits = 0;
+  const res = await upload.uploadErrorBatch(entries, { configDir: dir, runGh: mockGh().runGh, submit: async () => ({ ok: true, issueUrl: `https://github.com/x/y/issues/${++submits}` }) });
+  assert.equal(submits, 0);
+  assert.deepEqual(res.results.map((r) => [r.action, r.issueNumber]), [['skipped', 900]]);
+  assert.equal(journal.readErrorJournal({ configDir: dir }).entries[0].issueNumber, 900);
 });
