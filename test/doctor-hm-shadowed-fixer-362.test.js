@@ -1045,46 +1045,29 @@ test('#362 R1 #2: blocks npm uninstall when HM_CONFIG_DIR resolves inside npm pa
 });
 
 // ── 12. Codex R1 #3 & #6: Overlap-skipped omits destructive manualCommands; separate brew prefixes allowed ──
-test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninstall commands from overlap-skipped guidance', async () => {
-  const armKeg = {
-    execPath: '/opt/homebrew/bin/hm',
-    binDir: '/opt/homebrew/bin',
-    entryPath: '/opt/homebrew/Cellar/harness-mgr/2.9.0/bin/hm',
-    installDir: '/opt/homebrew/Cellar/harness-mgr/2.9.0',
-    installType: 'homebrew',
-    version: '2.9.0',
-    shims: ['/opt/homebrew/bin/hm'],
+test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninstall commands from overlap-skipped guidance', async (t) => {
+  // Keep the two POSIX prefix layouts separate from the host's installed hm.
+  const fixture = makeTempDir(t);
+  const prefix = fixture.replaceAll('\\', '/').replace(/^[A-Za-z]:/, '');
+  const armPrefix = prefix + '/opt/homebrew';
+  const intelPrefix = prefix + '/usr/local';
+  const keg = (brewPrefix, version, linked) => {
+    const installDir = `${brewPrefix}/Cellar/harness-mgr/${version}`;
+    const binDir = linked ? `${brewPrefix}/bin` : `${installDir}/bin`;
+    const execPath = `${binDir}/hm`;
+    return { execPath, binDir, entryPath: `${installDir}/bin/hm`, installDir, installType: 'homebrew', version, shims: [execPath] };
   };
-  const intelKeg = {
-    execPath: '/usr/local/bin/hm',
-    binDir: '/usr/local/bin',
-    entryPath: '/usr/local/Cellar/harness-mgr/2.8.0/bin/hm',
-    installDir: '/usr/local/Cellar/harness-mgr/2.8.0',
-    installType: 'homebrew',
-    version: '2.8.0',
-    shims: ['/usr/local/bin/hm'],
-  };
-  const armOlderKeg = {
-    execPath: '/opt/homebrew/Cellar/harness-mgr/2.8.0/bin/hm',
-    binDir: '/opt/homebrew/Cellar/harness-mgr/2.8.0/bin',
-    entryPath: '/opt/homebrew/Cellar/harness-mgr/2.8.0/bin/hm',
-    installDir: '/opt/homebrew/Cellar/harness-mgr/2.8.0',
-    installType: 'homebrew',
-    version: '2.8.0',
-    shims: ['/opt/homebrew/Cellar/harness-mgr/2.8.0/bin/hm'],
-  };
-
-  const mockDeriveBrew = (entry) => {
-    const dir = String(entry.installDir || '');
-    if (dir.startsWith('/opt/homebrew/')) return '/opt/homebrew/bin/brew';
-    if (dir.startsWith('/usr/local/')) return '/usr/local/bin/brew';
-    return null;
-  };
+  const armKeg = keg(armPrefix, '2.9.0', true);
+  const intelKeg = keg(intelPrefix, '2.8.0', true);
+  const armOlderKeg = keg(armPrefix, '2.8.0', false);
+  writeFile(path.join(fixture, 'opt/homebrew/bin/hm'), 'shim');
+  writeFile(path.join(fixture, 'opt/homebrew/Cellar/harness-mgr/2.9.0/bin/hm'), 'entry');
+  const mockDeriveBrew = (entry) => entry.installDir.startsWith(armPrefix + '/') ? armPrefix + '/bin/brew' : intelPrefix + '/bin/brew';
 
   // Direct overlap check: Intel /usr/local vs ARM /opt/homebrew -> allowed (null)
   assert.equal(
     doesHmRemovalOverlapKeep(
-      { actions: [{ kind: 'brew-uninstall', brewBin: '/usr/local/bin/brew', cmd: '/usr/local/bin/brew' }] },
+      { actions: [{ kind: 'brew-uninstall', brewBin: intelPrefix + '/bin/brew', cmd: intelPrefix + '/bin/brew' }] },
       armKeg,
       false
     ),
@@ -1093,7 +1076,7 @@ test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninsta
   // Direct overlap check: same /opt/homebrew prefix -> refused
   assert.match(
     doesHmRemovalOverlapKeep(
-      { actions: [{ kind: 'brew-uninstall', brewBin: '/opt/homebrew/bin/brew', cmd: '/opt/homebrew/bin/brew' }] },
+      { actions: [{ kind: 'brew-uninstall', brewBin: armPrefix + '/bin/brew', cmd: armPrefix + '/bin/brew' }] },
       armKeg,
       false
     ) || '',
@@ -1118,7 +1101,7 @@ test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninsta
   assert.equal(sepPlan.status, 'planned');
   assert.equal(sepPlan.kept.installDir, armKeg.installDir);
   assert.equal(sepPlan.removed.length, 1);
-  assert.equal(sepPlan.removed[0].actions[0].cmd, '/usr/local/bin/brew');
+  assert.equal(sepPlan.removed[0].actions[0].cmd, intelPrefix + '/bin/brew');
 
   // Full planHmShadowedFix: two kegs in SAME /opt/homebrew prefix -> overlap-skipped & ZERO destructive commands!
   const samePrefixPlan = await planHmShadowedFix(

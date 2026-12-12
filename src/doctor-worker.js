@@ -1,6 +1,7 @@
 // Worker-thread runner + pure in-memory inventory diagnostics for Doctor (Issue #267).
 // Zero runtime dependencies; uses Node stdlib only (node:worker_threads, node:path).
 
+import { largeInstallations, largeSkillFinding } from './skill-overlap.js';
 import path from 'node:path';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { IS_WIN, normalizeFsPath } from './platform.js';
@@ -82,6 +83,8 @@ export const IN_MEMORY_DOCTOR_KINDS = Object.freeze(
     'lsp-off-path',
     'hook-broken',
     'hook-duplicate',
+    'skill-size',
+    'skill-overlap',
     'skill-duplicate',
     'skill-override',
   ])
@@ -431,6 +434,10 @@ export function computeInMemoryDoctorDiagnostics({
 
     for (const sk of ecosystem.skills || []) {
       if (!sk || typeof sk !== 'object') continue;
+      for (const copy of largeInstallations(sk)) {
+        const finding = largeSkillFinding(copy);
+        if (finding) items.push(finding);
+      }
       const paths = Array.isArray(sk.paths) ? sk.paths : [];
       const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
       if (paths.length < 2 && scopes.length < 2) continue;

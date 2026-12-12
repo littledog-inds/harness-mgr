@@ -41,6 +41,8 @@ export const DOCTOR_KIND_META = Object.freeze({
   'not-in-path': Object.freeze({ rank: 16, category: 'path-cache' }),
   'npm-allow-scripts': Object.freeze({ rank: 17, category: 'installs' }),
   duplicate: Object.freeze({ rank: 17, category: 'installs' }),
+  'skill-overlap': Object.freeze({ rank: 18, category: 'ecosystem' }),
+  'skill-size': Object.freeze({ rank: 18, category: 'ecosystem' }),
   'skill-duplicate': Object.freeze({ rank: 18, category: 'ecosystem' }),
   'hook-duplicate': Object.freeze({ rank: 19, category: 'ecosystem' }),
   arch: Object.freeze({ rank: 20, category: 'installs' }),

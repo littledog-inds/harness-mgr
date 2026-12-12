@@ -159,6 +159,7 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm mcp sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Copy MCP server definitions from a canonical file to each CLI's project config (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
 | `hm mcp-server [--allow-write]` | | Start a secret-redacted stdio MCP server; read-only unless `--allow-write` is passed (see [MCP server](#mcp-server)) |
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
+| `hm skills remove <name>`, `replace <name> <alternative>`, `keep <name>` | `--dry-run`, `--yes`, `--json` | Preview or apply a large-skill action with a local backup. |
 | `hm skills sync <name\|--all> [--strategy <link\|copy>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Replace drifted copies of a skill with a link to, or a copy of, one canonical copy (see [Resolving skill drift](#resolving-skill-drift)) |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
@@ -312,6 +313,16 @@ hm rules sync --targets claude,gemini,cursor
 hm rules sync --targets claude,codex --prune --dry-run
 hm mcp sync --targets gemini,codex,cursor --on-drift keep-local
 ```
+
+### Large skills
+
+Doctor flags a `SKILL.md` with more than 500 body lines. The Skills view shows total lines, bytes, and estimated tokens (one per four bytes). It also shows the install source. Overlap suggestions use local names and descriptions. Catalog suggestions use measured skills in the same category from the bundled registry.
+
+1. Run `hm skills` to find the skill and its suggested alternatives.
+2. Preview with `hm skills replace refactor safe-refactor --dry-run --json`. Use the alternative ID shown by `hm skills`.
+3. Run the command with `--yes` to apply it. The TUI offers the same preview and confirmation in the Skills and Doctor action menus.
+
+Replacement takes a backup and links the alternative into the affected harnesses. A catalog replacement downloads files from a pinned revision and checks each file before installation. `hm skills remove <name>` removes the managed directory and its harness links. If only links point to an external checkout, the checkout stays in place. `hm skills keep <name>` suppresses the size warning for that installation.
 
 ### Resolving skill drift
 

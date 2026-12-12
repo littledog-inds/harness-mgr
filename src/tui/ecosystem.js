@@ -1,6 +1,7 @@
 // Modular 3-pane Ecosystem stack explorer (Issue #1)
 // 100% pure rendering & data transforms — zero filesystem or network I/O.
 
+import { largeSkillLabel } from './skill-size.js';
 import path from 'node:path';
 import { memoDerived } from './derived.js';
 import {
@@ -496,12 +497,13 @@ function computeBaseEcosystemRows(state) {
     const isOverride = dupStatus === 'override';
     const compactScopes = formatCompactScopes(scopes);
     const versionLabel = formatSkillVersion(sk);
-    const hasIssue = isIdenticalDup || hasDangling;
+    const large = Boolean((sk.footprint?.bloated && !sk.keptLarge) || sk.largeCopies?.some((copy) => !copy.keptLarge));
+    const hasIssue = isIdenticalDup || hasDangling || large;
     const issueReason = hasDangling
       ? `broken symlink (${locInfo.danglingCount})`
       : isIdenticalDup
         ? 'dup (identical)'
-        : null;
+        : large ? 'large skill' : null;
     rows.push({
       key: `skill:${sk.id || sk.name}`,
       kind: 'skill',
@@ -516,7 +518,7 @@ function computeBaseEcosystemRows(state) {
       physicalCopyCount: locInfo.physicalCopyCount,
       duplicateStatus: dupStatus,
       versionLabel,
-      statusRank: hasDangling ? 0 : isIdenticalDup ? 1 : isOverride ? 2 : 3,
+      statusRank: hasDangling ? 0 : isIdenticalDup || large ? 1 : isOverride ? 2 : 3,
       path: sk.path || paths[0] || null,
       isAuth: false,
       source: compactScopes,
@@ -1596,6 +1598,7 @@ function pushWrappedField(content, label, text, innerW, colorFn = theme.muted) {
 
 /** Lockfile revision rows (full commit, origin type, update time) for a skill; omits absent fields. */
 export function pushSkillProvenanceFields(content, sk, innerW) {
+  if (largeSkillLabel(sk)) pushWrappedField(content, 'Size', largeSkillLabel(sk), innerW, theme.warn);
   if (sk?.commit) pushWrappedField(content, 'Commit', sk.commit, innerW, theme.subtle);
   if (sk?.sourceType) pushWrappedField(content, 'Origin', sk.sourceType, innerW, theme.subtle);
   if (sk?.updatedAt) pushWrappedField(content, 'Updated', sk.updatedAt, innerW, theme.subtle);

@@ -335,6 +335,11 @@ export const CORE_TYPE_NAMES = Object.freeze([
 /**
  * Discovered agent skill with deduplication, override, and provenance metadata.
  * @typedef {Object} SkillRecord
+ * @property {{lines: number, bytes: number, tokens: number, capped: boolean, bloated: boolean, provenance: string} | null} [footprint]
+ * @property {{id: string, name: string, kind: 'installed' | 'catalog', lines: number, bytes: number}[]} [alternatives]
+ * @property {{id: string, selector: string, scope: string, path: string, footprint: NonNullable<SkillRecord['footprint']>, alternatives?: SkillRecord['alternatives'], keptLarge?: boolean}[]} [largeCopies]
+ * @property {boolean} [keptLarge]
+ * @property {string | null} [skillCategory]
  * @property {string} id
  * @property {string} name
  * @property {string} description

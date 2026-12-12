@@ -61,7 +61,7 @@ export function normalizeSkillVersionKey(raw) {
 
 
 function isSkillDoctorDiagnostic(diag) {
-  return Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate'));
+  return Boolean(diag && (diag.kind === 'skill-override' || diag.kind === 'skill-duplicate' || diag.largeSkill));
 }
 
 export function findMatchingSkillDoctorDiagIndex(diagList, item) {
@@ -383,7 +383,7 @@ function buildInstalledUnifiedList(state) {
       installedVersion: sk.version || sk.installedVersion || null,
       latestVersion: sk.latestVersion || null,
       updateStatus: dupStatus === 'identical' ? 'needs-repair' : 'managed',
-      health: dupStatus === 'identical' ? 'needs-repair' : 'ok',
+      health: (sk.footprint?.bloated && !sk.keptLarge) || sk.largeCopies?.some((copy) => !copy.keptLarge) || dupStatus === 'identical' ? 'needs-repair' : 'ok',
       duplicateStatus: sk.duplicateStatus || (dupStatus !== 'unique' ? dupStatus : null),
       copyHashes,
       paths,

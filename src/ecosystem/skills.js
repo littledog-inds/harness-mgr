@@ -1,3 +1,7 @@
+import { installedPluginSkillRoots } from '../skill-roots.js';
+import { additionalLargeCopies, annotateSkillOverlap, leanCatalog } from '../skill-overlap.js';
+import { countTextLines, inspectSkillFrontmatter, readInstructionFileNoFollowSafe } from '../doctor/instruction-files.js';
+import { SKILL_MD_BODY_MAX_LINES } from '../doctor/constants.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -110,6 +114,8 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
       } else if (key === 'author') {
         const val = stripYamlScalar(rawVal);
         if (val) result.author = val;
+      } else if (key === 'skillcategory' || key === 'skill-category') {
+        result.skillCategory = stripYamlScalar(rawVal);
       } else if (key === 'source') {
         const val = stripYamlScalar(rawVal);
         if (val) result.source = sanitizeDisplayUrl(val);
@@ -121,6 +127,8 @@ export function parseSkillFrontmatter(text, fallbackName = 'unknown') {
       } else if (key === 'author' && !result.author) {
         const val = stripYamlScalar(rawVal);
         if (val) result.author = val;
+      } else if ((key === 'skillcategory' || key === 'skill-category') && !result.skillCategory) {
+        result.skillCategory = stripYamlScalar(rawVal);
       } else if (key === 'source' && !result.source) {
         const val = stripYamlScalar(rawVal);
         if (val) result.source = sanitizeDisplayUrl(val);
@@ -170,6 +178,7 @@ function pickLockProvenance(record) {
  */
 function rankLockRecord(rec) {
   if (rec.lockVersion || rec.provenance.commit) return 4;
+  if (!rec.lockSource && !Object.keys(rec.provenance).length) return -1;
   return (rec.provenance.skillFolderHash ? 2 : 0) + (rec.lockSource ? 1 : 0);
 }
 
@@ -206,8 +215,6 @@ function readSkillsLockMap(candidateDirs) {
                 ? val.sourceUrl.trim()
                 : null;
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
-        // An entry with nothing usable must not shadow a later one.
-        if (!lockVersion && !lockSource && Object.keys(provenance).length === 0) return;
         const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
         // The most specific record is taken whole, so source and revision never come from two installs.
@@ -636,6 +643,8 @@ export function scanSkills(params = {}) {
     { scope: 'Hermes', dir: path.join(hermesHome, 'skills'), anchor: hermesAnchor, isWorkspace: false },
     // #617: `hm install skill-*` links skills into these harness roots too, so `hm skills` must see them.
     { scope: 'Codex (~/.codex)', dir: path.join(home, '.codex', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'Gemini (~/.gemini)', dir: path.join(home, '.gemini', 'skills'), anchor: home, isWorkspace: false },
+    { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skill'), anchor: home, isWorkspace: false },
     { scope: 'Cursor (~/.cursor)', dir: path.join(home, '.cursor', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skills'), anchor: home, isWorkspace: false },
   ];
@@ -644,6 +653,9 @@ export function scanSkills(params = {}) {
       { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), anchor: workDir, isWorkspace: true },
       { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), anchor: workDir, isWorkspace: true }
     );
+  }
+  for (const dir of installedPluginSkillRoots(home)) {
+    rawSkillRoots.push({ scope: 'Claude (plugin)', dir, anchor: home, isWorkspace: false });
   }
   const seenSkillRootDirs = new Set();
   const skillRoots = [];
@@ -663,6 +675,7 @@ export function scanSkills(params = {}) {
   const claudePlugins = { dir: path.join(home, '.claude', 'plugins'), installed: undefined };
   // `skills.sh` locks its canonical copies in ~/.agents; other agent roots reach them through symlinks.
   const agentsSkillsDir = path.join(home, '.agents', 'skills');
+  const physicalHome = resolveSymlinkTargetSafe(home, { rejectProtectedAuth: false }) || home;
   const agentsSkillsReal =
     resolveSymlinkTargetSafe(agentsSkillsDir, { rejectProtectedAuth: false }) || agentsSkillsDir;
   const agentsLockMap = readSkillsLockMap([agentsSkillsDir, path.dirname(agentsSkillsDir)]);
@@ -862,7 +875,30 @@ export function scanSkills(params = {}) {
               ? `#${lockInfo.provenance.skillFolderHash.slice(0, 7)}`
               : null);
       const copyVersion = primaryCopyVersion || fallbackVersion || null;
+      let footprint = null;
+      if (readRes.ok) {
+        const counted = readRes.truncated ? readInstructionFileNoFollowSafe(resolvedRealPath, { countExactLines: true }) : null;
+        const lines = counted?.lineCount || countTextLines(readRes.text);
+        const fm = inspectSkillFrontmatter(counted?.text || readRes.text, {
+          truncatedRead: Boolean(counted?.truncatedRead || readRes.truncated), totalFileLines: lines,
+        });
+        const realDir = path.dirname(resolvedRealPath);
+        const plugin = ['.claude', '.codex'].some((agent) =>
+          isLspInsideOrEqualDir(realDir, path.join(physicalHome, agent, 'plugins')));
+        const receipt = readJsonBoundedSafe(path.join(realDir, '.hm-catalog.json'), 1024);
+        const installedPin = receipt && Object.hasOwn(leanCatalog(), receipt.id) ? leanCatalog()[receipt.id] : null;
+        const fromCatalog = installedPin?.name === path.basename(realDir) && installedPin.revision === receipt?.revision;
+        const provenance = plugin || /^(plugin|marketplace)$/i.test(lockInfo?.provenance.sourceType || '')
+          ? 'marketplace/plugin' : lockInfo ? 'skills.sh'
+            : fromCatalog || /^(?:github:|git@|https?:\/\/(?:github|gitlab)\.|[\w.-]+\/[\w.-]+$)/i.test(meta.source || '') || readSkillGitHeadVersion(realDir, skillGitCache, rootDisallowedGitContainers)
+              ? 'git repo' : 'user-authored';
+        const bytes = readRes.sizeBytes;
+        footprint = { lines, bytes, tokens: Math.ceil(bytes / 4), provenance,
+          capped: Boolean(counted?.lineCountCapped || (readRes.truncated && counted?.status !== 'ok')),
+          bloated: !fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES };
+      }
       const copyRecord = {
+        footprint,
         path: skillFile,
         realPath: resolvedRealPath || (isDanglingSymlink ? physicalSkillFile : skillFile),
         scope: root.scope,
@@ -982,6 +1018,10 @@ export function scanSkills(params = {}) {
         : sk.source;
       return {
         ...sk,
+        footprint: primaryCopy?.footprint || null,
+        ...additionalLargeCopies(orderedValidLocations, copyMetaByRecord),
+        id: path.basename(primaryDir),
+        skillCategory: primaryEntryMeta?.meta?.skillCategory || null,
         description: primaryDescription,
         version: primaryVersion,
         installedVersion: primaryInstalledVersion,
@@ -1013,5 +1053,5 @@ export function scanSkills(params = {}) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  return skills;
+  return annotateSkillOverlap(skills, home);
 }

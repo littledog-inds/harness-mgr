@@ -1,5 +1,6 @@
 // Doctor: skill directory and SKILL.md checks.
 
+import { largeInstallations } from '../skill-overlap.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
@@ -103,7 +104,9 @@ export function checkSkillDirectories(c) {
   }
 
   // Also include any regular SKILL.md paths reported by ecosystem scan (if inside allowed roots)
+  const reported = new Set();
   for (const sk of Array.isArray(opts.ecosystem?.skills) ? opts.ecosystem.skills : []) {
+    for (const copy of largeInstallations(sk)) reported.add(normalizeFsPath(copy.copyHashes[0].realPath));
     const skPaths = Array.isArray(sk?.paths) ? sk.paths : sk?.path ? [sk.path] : [];
     for (const p of skPaths) {
       if (typeof p === 'string' && path.basename(p) === 'SKILL.md' && isWithinAnyRoot(p, allowedRoots)) {
@@ -188,6 +191,7 @@ export function checkSkillDirectories(c) {
     }
 
     if (!fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES) {
+      if (reported.has(normalizeFsPath(realpathSafe(skillPath)))) continue;
       const lineCountStr = readRes.lineCountCapped ? `${fm.bodyLines}+ body lines` : `${fm.bodyLines} body lines`;
       const capSuffix = readRes.lineCountCapped ? ' (line count capped at 4 MiB scan limit)' : '';
       pushItem({

@@ -1,3 +1,4 @@
+import { footprintLabel, largeInstallations } from '../skill-overlap.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
@@ -1927,6 +1928,9 @@ async function cmdSkillsSync(ctx) {
 
 export async function cmdSkills(ctx) {
   const { flags, positional, cliDiffTarget } = ctx;
+  if (['remove', 'replace', 'keep'].includes(positional?.[0])) {
+    return (await import('./skill-size.js')).cmdSkillSizeAction(ctx);
+  }
   if (typeof positional?.[0] === 'string' && positional[0].toLowerCase() === 'sync') {
     return cmdSkillsSync(ctx);
   }
@@ -2136,6 +2140,7 @@ export async function cmdSkills(ctx) {
           status,
           uniqueCsv(sk.scopes || []),
           sk.path || (sk.paths || [])[0] || null,
+          ...largeInstallations(sk).map((copy) => footprintLabel(copy.footprint)),
         ];
       })
     );
@@ -2211,6 +2216,10 @@ export async function cmdSkills(ctx) {
       statusCell = `${c.gray(physScope)} ${c.red(`[${locInfo.danglingCount} broken symlink]`)}`;
     } else {
       statusCell = c.gray(scopeStr || 'Universal');
+    }
+    for (const copy of largeInstallations(sk)) {
+      console.log(c.yellow(`  Large skill: ${cleanSingleLine(copy.selector || copy.id)} · ${footprintLabel(copy.footprint)}`));
+      for (const alt of copy.alternatives || []) console.log(`    ${alt.kind}: ${alt.id} (${alt.lines} lines, ${alt.bytes} bytes)`);
     }
     const nameStyled =
       locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0

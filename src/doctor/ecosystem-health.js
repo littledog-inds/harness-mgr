@@ -1,5 +1,6 @@
 // Doctor submodule: ecosystem-health.js
 
+import { largeInstallations, largeSkillFinding } from '../skill-overlap.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
@@ -113,6 +114,10 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
   const seenDanglingSkillKeys = new Set();
   for (const sk of ecosystem.skills || []) {
     if (!sk || typeof sk !== 'object') continue;
+    for (const copy of largeInstallations(sk)) {
+      const finding = largeSkillFinding(copy);
+      if (finding) items.push(finding);
+    }
     const paths = Array.isArray(sk.paths) ? sk.paths : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const locInfo = classifySkillLocations(sk);
