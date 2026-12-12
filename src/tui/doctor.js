@@ -306,6 +306,8 @@ function doctorKindBadge(item) {
     case 'hm-shadowed':
     case 'hm-cloud-git':
       return theme.warn(`${icons.warn} hm`);
+    case 'hm-wsl-interop':
+      return theme.info(`${icons.avail} hm`);
     case 'live-auth-expired':
       return sev === 'warn' ? theme.warn(`${icons.warn} auth`) : theme.err(c.bold(`${icons.error} auth`));
     case 'live-auth-conflict':

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { isExecutableFile, isPathInsideDir } from '../fs-safe.js';
 import { IS_WSL } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
 import { captureSubprocess, normalizeExitOutcome, terminateChildProcess } from '../subprocess.js';
 
 const DEFAULT_MUX_TIMEOUT_MS = 2000;
@@ -393,7 +394,6 @@ function isWslLookup(opts, platform, env) {
   return Boolean((IS_WSL && platform === process.platform) || env?.WSL_DISTRO_NAME || env?.WSL_INTEROP);
 }
 
-const WSL_WINDOWS_MOUNT_RE = /^\/mnt\/[a-z](?:\/|$)/i;
 
 /**
  * Return true when a PATH candidate is runnable by the current user. Uses `isExecutableFile`
@@ -434,7 +434,7 @@ export function buildSafeMuxPath(opts = {}) {
     Boolean(dir) &&
     dir.startsWith('/') &&
     !UNSAFE_CTRL_RE.test(dir) &&
-    !(skipWindowsMounts && WSL_WINDOWS_MOUNT_RE.test(dir)) &&
+    !(skipWindowsMounts && isWslInteropDir(dir, { isWsl: true })) &&
     !isPathInsideExcludedCheckout(dir, excludedDirs, fsOps, false);
   const seen = new Set();
   const filtered = [];
@@ -538,7 +538,7 @@ export function resolveMuxBinary(name, opts = {}) {
     if (isWin && !/^[A-Za-z]:[\\/]/.test(dir)) continue;
     if (!isWin && !dir.startsWith('/')) continue;
     // WSL: never resolve a binary from an inherited Windows `/mnt/<drive>` PATH entry
-    if (skipWindowsMounts && WSL_WINDOWS_MOUNT_RE.test(dir)) continue;
+    if (skipWindowsMounts && isWslInteropDir(dir, { isWsl: true })) continue;
 
     // Never probe PATH directories residing inside the active working directory or git checkout
     if (isPathInsideExcludedCheckout(dir, excludedDirs, fsOps, isWin)) {

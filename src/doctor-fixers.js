@@ -234,6 +234,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   arch: 'manual-guided',
   'arch-mismatch': 'manual-guided',
   'hm-cloud-git': 'manual-guided',
+  'hm-wsl-interop': 'manual-guided',
   'auth-conflict': 'manual-guided',
   'auth-override': 'manual-guided',
   auth: 'manual-guided',
