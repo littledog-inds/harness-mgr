@@ -80,7 +80,8 @@ function identityNeedles(opts = {}) {
   const usesDefaults = opts.hostname === undefined && opts.username === undefined;
   if (usesDefaults && defaultNeedles) return defaultNeedles;
   const needles = [];
-  // `pathOnly`: the name is replaced only inside a path (`/name/`, `\name\`) or a `name@host` login, never as a prose word.
+  // `pathOnly`: a generic account name (`dev`, `node`) is replaced only inside a path (`/name/`, `\name\`) or a
+  // `name@host` login, so it cannot mangle prose like `--save-dev`. A distinctive name is replaced everywhere.
   const push = (raw, token, pathOnly = false) => {
     const value = typeof raw === 'string' ? raw.trim() : '';
     if (value.length < 3 || (!pathOnly && GENERIC_NAME_RE.test(value))) return;
@@ -106,7 +107,7 @@ function identityNeedles(opts = {}) {
       user = process.env.USER || process.env.USERNAME || null;
     }
   }
-  push(user, '[USER]', true);
+  push(user, '[USER]', typeof user === 'string' && GENERIC_NAME_RE.test(user.trim()));
   // Longest first, so a host name that contains the user name is replaced whole.
   needles.sort((a, b) => b.value.length - a.value.length);
   if (usesDefaults) defaultNeedles = needles;

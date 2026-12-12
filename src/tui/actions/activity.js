@@ -3,10 +3,21 @@
 import { appendActivity, readActivityLog, selectActivityEntries } from '../../activity-log.js';
 import { recordError } from '../../error-journal.js';
 
-let lastFailureRecordedAt = 0;
-/** When `recordTuiActivity` last recorded a failed action (ms since epoch); its error toast is the same failure. */
-export function getLastTuiFailureRecordedAt() {
-  return lastFailureRecordedAt;
+/** @type {{ at: number, text: string }} */
+let lastFailure = { at: 0, text: '' };
+
+/**
+ * True when an error toast restates the failed action `recordTuiActivity` recorded in the last few seconds,
+ * so one failure is not journaled twice. Any other toast is recorded.
+ *
+ * @param {unknown} toastText
+ * @param {number} [now]
+ * @returns {boolean}
+ */
+export function isRecentTuiFailureToast(toastText, now = Date.now()) {
+  if (!lastFailure.text || now - lastFailure.at > 5000) return false;
+  const toast = String(toastText ?? '').toLowerCase();
+  return Boolean(toast) && (toast.includes(lastFailure.text) || lastFailure.text.includes(toast));
 }
 
 /** @type {Array<[RegExp, string, (m: RegExpExecArray) => string | null]>} */
@@ -52,11 +63,12 @@ export function recordTuiActivity(entry, opts = {}) {
     if (!entry || typeof entry !== 'object' || !entry.action) return null;
     if (entry.outcome === 'failed') {
       // A failed install, update, repair, or backup also goes to the local error journal (#675).
-      lastFailureRecordedAt = Date.now();
-      recordError(
+      const rec = recordError(
         { message: entry.error || `${entry.summary || entry.action} failed` },
         { kind: 'installer', source: 'tui', subcommand: String(entry.action), ...(opts.configDir ? { configDir: opts.configDir } : {}), ...(opts.config ? { config: opts.config } : {}) }
       );
+      const text = String(entry.error || entry.summary || '').trim().toLowerCase();
+      if (rec?.written && text) lastFailure = { at: Date.now(), text };
     }
     return appendActivity({ ...entry, source: 'tui' }, opts);
   } catch {

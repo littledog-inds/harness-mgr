@@ -65,7 +65,10 @@ test('redactErrorText removes tokens, env values, credential paths, home paths, 
   assert.ok(!out.includes('build-box-7731'), out);
   assert.ok(!out.includes('id_rsa'), out);
   assert.ok(!/[\r\n]/.test(out));
-  // The user name is replaced only in paths and logins: a user named `dev` keeps `--save-dev` intact.
+  // A distinctive user name is removed from prose too.
+  const prose = journal.redactErrorText(`permission denied for user ${FAKE_USER}; owner '${FAKE_USER}' differs`, { username: FAKE_USER, hostname: null, homeDir: '' });
+  assert.ok(!prose.includes(FAKE_USER), prose);
+  // A generic user name is replaced only in paths and logins: a user named `dev` keeps `--save-dev` intact.
   assert.equal(journal.redactErrorText('npm i --save-dev failed for dev', { username: 'dev', hostname: null, homeDir: '' }), 'npm i --save-dev failed for dev');
   assert.equal(journal.redactErrorText('open /home/dev/x', { username: 'dev', hostname: null, homeDir: '' }), 'open /home/[USER]/x');
   // Short or generic names never mangle ordinary words.

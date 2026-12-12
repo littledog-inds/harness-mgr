@@ -504,3 +504,33 @@ test('footer shows a subtle badge only while unfiled errors exist', () => {
   st.errorInboxUnfiled = 1;
   assert.match(stripAnsi(buildFooter(st, 120)), /1 new error\b/);
 });
+
+test('TUI toast dedupe skips only the toast that restates the failure just recorded', async () => {
+  const { recordTuiActivity, isRecentTuiFailureToast } = await import('../src/tui/actions/activity.js');
+  const dir = freshDir();
+  recordTuiActivity({ action: 'install', outcome: 'failed', summary: 'Installing Go', error: 'go: install failed (exit 1)' }, { configDir: dir });
+  assert.equal(isRecentTuiFailureToast('Go: install failed (exit 1)'), true);
+  assert.equal(isRecentTuiFailureToast('Theme file could not be parsed'), false);
+  assert.equal(isRecentTuiFailureToast('go: install failed (exit 1)', Date.now() + 10_000), false);
+});
+
+test('TUI upload files only the errors that were shown when U U was pressed', async () => {
+  const dir = freshDir();
+  seed(dir, [{ message: 'shown before confirm', code: 'ESHOWN' }]);
+  const titles = [];
+  const state = { config: { bugReportEnabled: true }, bugReportModal: null };
+  const actions = createErrorInboxActions({
+    state,
+    render: () => {},
+    deps: { configDir: dir, env: {}, checkGh: async () => ({ authenticated: true }), runGh: async () => ({ ok: true, stdout: '[]' }), submit: async (d) => { titles.push(d.title); return { ok: true, issueUrl: `https://github.com/littledog-inds/harness-mgr/issues/${700 + titles.length}` }; } },
+  });
+  const bm = { view: 'report' };
+  state.bugReportModal = bm;
+  actions.openRecordedErrors(bm);
+  // Recorded after the tab rendered: never seen, so never filed by this U U.
+  journal.recordError(throwSite('arrived later', 'ELATE'), { configDir: dir });
+  await actions.uploadRecordedErrors(bm);
+  assert.equal(titles.length, 1);
+  assert.match(titles[0], /ESHOWN/);
+  assert.equal(journal.readErrorJournal({ configDir: dir }).entries.find((e) => e.code === 'ELATE').state, 'new');
+});

@@ -298,14 +298,6 @@ export async function uploadErrorBatch(entries, opts = {}) {
       results.push({ ...base, action: 'failed', issueNumber: null, issueUrl: null, error: 'Cancelled' });
       continue;
     }
-    // Another hm process (a second shell, the TUI) may have filed this error since the caller read the journal.
-    if (opts.persist !== false) {
-      const current = readErrorJournal({ configDir: opts.configDir }).entries.find((x) => x.fingerprint === e.fingerprint);
-      if (current && (current.issueNumber || current.issueUrl || current.state !== 'new')) {
-        results.push({ ...base, action: 'skipped', issueNumber: current.issueNumber || null, issueUrl: current.issueUrl || null });
-        continue;
-      }
-    }
     const existing = run ? await findExistingIssue(e.fingerprint, { ...opts, runGh: run }) : null;
     if (existing?.issueNumber) {
       const patch = { ...existing, state: /** @type {const} */ ('uploaded'), lastCheckedAt: checkedAt };
@@ -313,6 +305,16 @@ export async function uploadErrorBatch(entries, opts = {}) {
       results.push({ ...base, action: 'linked', issueNumber: existing.issueNumber, issueUrl: existing.issueUrl, ...(saved ? {} : { error: 'linked, but the error journal could not be updated' }) });
       if (!saved) break;
       continue;
+    }
+    // Another hm process (a second shell, the TUI) may have filed this error since the caller read the journal.
+    // Checked right before the create; two processes that pass this check in the same instant can still both
+    // file, a window the fingerprint search on the next upload closes by linking instead of filing again.
+    if (opts.persist !== false) {
+      const current = readErrorJournal({ configDir: opts.configDir }).entries.find((x) => x.fingerprint === e.fingerprint);
+      if (current && (current.issueNumber || current.issueUrl || current.state !== 'new')) {
+        results.push({ ...base, action: 'skipped', issueNumber: current.issueNumber || null, issueUrl: current.issueUrl || null });
+        continue;
+      }
     }
     const draft = buildErrorIssueDraft(e);
     const res = await submit(draft, {

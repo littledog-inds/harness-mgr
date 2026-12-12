@@ -49,9 +49,10 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
     const inbox = bm?.errorInbox;
     if (!inbox || inbox.busy) return;
     if (!allowed(inbox, 'create a GitHub issue')) return;
-    // Work from the journal on disk, not the copy loaded when the tab opened: a CLI run may have filed some since.
+    // Upload only what the user saw when confirming; reload so anything another hm process filed since is skipped.
+    const shown = new Set(inbox.entries.filter((e) => e.state === 'new').map((e) => e.fingerprint));
     reload(bm);
-    const pending = inbox.entries.filter((e) => e.state === 'new');
+    const pending = inbox.entries.filter((e) => e.state === 'new' && shown.has(e.fingerprint));
     if (pending.length === 0) {
       setStatus(inbox, 'info', 'No new errors to upload.');
       render();
