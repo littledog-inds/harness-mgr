@@ -9,6 +9,7 @@
 //   - OpenCode      `mini.footer` show/hide in cli.json (its footer is not segment-configurable)
 
 import fs from 'node:fs';
+import { readStatuslineFile } from './read-file.js';
 import path from 'node:path';
 import { getConfigDir } from '../platform.js';
 import { writeFileAtomic } from '../fs-safe.js';
@@ -211,54 +212,23 @@ export function resolveCanonicalStatuslinePath(opts = {}) {
  * @returns {{ ok: boolean, exists: boolean, canonical?: any, error?: string }}
  */
 export function readCanonicalStatuslineFile(filePath) {
-  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
-  let fd = null;
-  let raw = '';
+  let raw;
   try {
-    try {
-      fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow | nonBlock);
-    } catch (err) {
-      // An open can fail for an existing entry, including a dangling link on Windows.
-      // Inspect the leaf only to report the failure; never reopen it to read its contents.
-      let entry;
-      try {
-        entry = fs.lstatSync(filePath, { throwIfNoEntry: false });
-      } catch {}
-      if (!entry && err?.code === 'ENOENT') return { ok: true, exists: false, canonical: null };
-      if ((entry && !entry.isFile()) || ['ELOOP', 'EMLINK', 'EISDIR'].includes(err?.code)) {
-        return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
-      }
-      return { ok: false, exists: Boolean(entry), error: `Cannot read ${path.basename(filePath)}: ${err?.code || 'error'}` };
-    }
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) {
-      return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
-    }
-    if (!noFollow) {
-      const lst = fs.lstatSync(filePath);
-      if (lst.isSymbolicLink() || !lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) {
-        return { ok: false, exists: true, error: `${path.basename(filePath)} must be a regular file (symlinks are refused).` };
-      }
-    }
-    if (st.size > MAX_CANONICAL_BYTES) {
-      return { ok: false, exists: true, error: `${path.basename(filePath)} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
-    }
-    const buf = Buffer.alloc(MAX_CANONICAL_BYTES + 1);
-    let len = 0;
-    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
-    if (len > MAX_CANONICAL_BYTES) {
-      return { ok: false, exists: true, error: `${path.basename(filePath)} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
-    }
-    raw = buf.toString('utf8', 0, len);
+    raw = readStatuslineFile(filePath, MAX_CANONICAL_BYTES);
   } catch (err) {
-    return { ok: false, exists: true, error: `Cannot read ${path.basename(filePath)}: ${err?.code || 'error'}` };
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
+    const name = path.basename(filePath);
+    if (err?.code === 'ENOENT') return { ok: true, exists: false, canonical: null };
+    if (['EINVAL', 'EISDIR', 'EMLINK', 'ELOOP'].includes(err?.code)) {
+      return { ok: false, exists: true, error: `${name} must be a regular file (symlinks are refused).` };
     }
+    if (err?.code === 'EFBIG') {
+      return { ok: false, exists: true, error: `${name} is larger than ${MAX_CANONICAL_BYTES} bytes.` };
+    }
+    let exists = false;
+    try {
+      exists = Boolean(fs.lstatSync(filePath, { throwIfNoEntry: false }));
+    } catch {}
+    return { ok: false, exists, error: `Cannot read ${name}: ${err?.code || 'error'}` };
   }
   let obj;
   try {
