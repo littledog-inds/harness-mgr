@@ -44,6 +44,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   'skill-duplicate': Object.freeze({ rank: 18, category: 'ecosystem' }),
   'hook-duplicate': Object.freeze({ rank: 19, category: 'ecosystem' }),
   arch: Object.freeze({ rank: 20, category: 'installs' }),
+  'desktop-cli': Object.freeze({ rank: 20, category: 'installs' }),
   'arch-mismatch': Object.freeze({ rank: 20, category: 'installs' }),
   'state-bloat': Object.freeze({ rank: 21, category: 'path-cache' }),
   'cache-bloat': Object.freeze({ rank: 22, category: 'path-cache' }),

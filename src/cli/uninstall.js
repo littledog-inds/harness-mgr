@@ -1,10 +1,11 @@
-// `hm uninstall <id>` / `hm remove <id>` (#614).
+// `hm uninstall <id>` / `hm remove <id>` (#614; desktop apps and harnesses #637).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { c, cErr } from '../ansi.js';
 import { HARNESS_CATALOG } from '../catalog.js';
+import { registryAppDesktopId } from '../desktop-registry.js';
 import { MCP_INSTALL_HARNESS_IDS, parseMcpHarnessList } from '../mcp-install.js';
 import { isSafeSkillName } from '../skill-uninstall.js';
 import { applyUninstall, planUninstall, publicUninstallPlan, uninstallKindOf, uninstallRefusal } from '../uninstall.js';
@@ -58,6 +59,9 @@ export async function resolveUninstallTarget(rawId, deps = {}) {
     buildDiscoverCatalog,
     isEntrySupportedInEnvironment,
   });
+  // An exact harness id (`cursor`) is exact too: it never falls through to an app alias (`app-cursor`).
+  const harness = HARNESS_CATALOG.find((h) => h.id.toLowerCase() === targetId);
+  if (harness && !resolved.exact) return { item: { ...harness, _kind: 'cli' } };
   // An exact catalog id wins; an installed skill directory beats a short alias (`fetch` -> `mcp-fetch`).
   if (!resolved.exact) {
     const skill = skillTarget();
@@ -73,7 +77,9 @@ export async function resolveUninstallTarget(rawId, deps = {}) {
   // An item this platform cannot install may still be installed (synced home, old release): plan it anyway.
   const item = resolved.target || resolved.unsupported;
   if (item) return { item };
-  if (HARNESS_CATALOG.some((h) => h.id.toLowerCase() === targetId)) return { item: { id: targetId, name: targetId, _kind: 'cli' } };
+  // A desktop id from `hm desktop` (`zed-editor`) names the registry app that installs it.
+  const app = (getActiveRegistry({ readOnly: true }).apps || []).find((a) => registryAppDesktopId(a) === targetId);
+  if (app) return { item: { ...app, discoverKind: 'app' } };
   throw new CliError(`Unknown item "${cleanSingleLine(targetId)}".`, {
     exitCode: 1,
     code: 'NOT_FOUND',
@@ -207,6 +213,14 @@ const statusText = (s) =>
 function printPlan(p, isDryRun) {
   if (isDryRun) console.log(c.bold('Dry-run preview (no changes will be made):'));
   console.log(`  Item:    ${c.cyan(cleanSingleLine(p.name || p.id))} (${p.id}, ${p.kind})`);
+  if (p.app?.installed) {
+    const where = [p.app.installPath, p.app.source, p.app.version].filter(Boolean).map((v) => cleanSingleLine(String(v)));
+    console.log(`  App:     ${c.dim(where.join(', '))}`);
+  }
+  if (p.backup) {
+    const what = p.backup.harnesses.length ? `${p.backup.harnesses.join(', ')} config` : 'no harness config to save';
+    console.log(`  Backup:  ${c.dim(`taken first (${what})`)}`);
+  }
   for (const t of p.mcp?.harnesses || []) {
     console.log(`  ${cleanSingleLine(t.label).padEnd(12)} ${statusText(t.status)} ${c.dim(`${t.path}: ${cleanSingleLine(t.reason)}`)}`);
   }

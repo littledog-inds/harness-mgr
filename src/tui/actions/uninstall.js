@@ -1,8 +1,12 @@
 // TUI action controller: uninstall (#614). One confirmation modal (Cancel selected first) for skills,
-// MCP servers, utilities and LSPs from the Installed, Discover and Ecosystem tabs; the uninstall itself
+// MCP servers, utilities, LSPs, desktop apps and harnesses (#637) from the Installed, Discover and
+// Ecosystem tabs; the uninstall itself
 // runs through the guarded `uninstallCatalogItem` service, which takes the #259 backup first.
 
 import { c, theme, sanitizeText } from '../../ansi.js';
+import { HARNESS_CATALOG } from '../../catalog.js';
+import { registryAppDesktopId } from '../../desktop-registry.js';
+import { getActiveRegistry } from '../../registry.js';
 import { catalogMcpNames, planUninstall, publicUninstallPlan, uninstallRefusal } from '../../uninstall.js';
 
 const PACKAGE_TOGGLE = 'package';
@@ -43,14 +47,29 @@ export function resolveTuiUninstallTarget(row, catalog = []) {
     const cat = items.find((it) => it.discoverKind === 'lsp' && cmd && (it.checkCmd === cmd || (it.altCmds || []).includes(cmd)));
     return cat ? { item: cat } : { error: `${row.name || cmd || 'This LSP'} is not a catalog LSP; remove it with its package manager` };
   }
-  return { error: `${row.name || row.id || 'This item'} cannot be uninstalled by hm (harnesses and apps use their own uninstallers)` };
+  if (kind === 'app') {
+    const id = String(row.id || '').toLowerCase();
+    // Discover hides installed apps, so the full registry supplies the install actions of an Installed row.
+    let reg = null;
+    try {
+      reg = (getActiveRegistry({ readOnly: true }).apps || []).find((a) => registryAppDesktopId(a) === id) || null;
+    } catch {}
+    const cat = items.find((it) => it.discoverKind === 'app' && registryAppDesktopId(it) === id) || (reg && { ...reg, discoverKind: 'app' });
+    return { item: cat || { id: row.registryId || id, name: row.name || id, desktopId: id, discoverKind: 'app' } };
+  }
+  if (kind === 'cli' || kind === 'tui') {
+    const id = String(row.id || '').toLowerCase();
+    const entry = HARNESS_CATALOG.find((h) => h.id === id);
+    return { item: { ...(entry || row), id, name: row.name || entry?.name || id, _kind: 'cli' } };
+  }
+  return { error: `${row.name || row.id || 'This item'} cannot be uninstalled by hm` };
 }
 
-const UNINSTALL_KINDS = new Set(['skill', 'mcp', 'mcp-group', 'utility', 'lsp']);
+const UNINSTALL_KINDS = new Set(['skill', 'mcp', 'mcp-group', 'utility', 'lsp', 'app', 'cli', 'tui']);
 
 /**
  * True when a row gets the Uninstall (`X`) entry in its Enter action menu (#690): an installed or
- * partly installed Discover skill, MCP, utility or LSP, or an Installed or Ecosystem row of those kinds.
+ * partly installed Discover skill, MCP, utility, LSP, app or harness, or an Installed or Ecosystem row of those kinds.
  *
  * @param {any} row
  * @returns {boolean}
@@ -72,6 +91,8 @@ export function describeUninstallPlan(p) {
     lines.push(`Skill:   ${theme.warn(sanitizeText(s.name))} ${theme.subtle(sanitizeText(`${s.canonical || 'lock entry'}${links}`))}`);
   }
   if ((p.skills?.skills || []).length > 6) lines.push(theme.subtle(`… and ${p.skills.skills.length - 6} more skill(s)`));
+  if (p.app?.installed) lines.push(`App:     ${theme.subtle(sanitizeText([p.app.installPath, p.app.source].filter(Boolean).join(', ')))}`);
+  if (p.backup?.harnesses?.length) lines.push(`Backup:  ${theme.subtle(sanitizeText(`${p.backup.harnesses.join(', ')} config`))}`);
   if (p.package && p.package.status !== 'not-found') {
     lines.push(`Package: ${theme.accent2(sanitizeText(p.package.command || p.package.reason || p.package.status))}`);
   }

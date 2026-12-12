@@ -278,11 +278,12 @@ test('an OS-managed utility is a manual uninstall', async () => {
 
 // ── 4. Safety ────────────────────────────────────────────────────────────────
 
-test('uninstall refuses hm itself and harnesses; kinds are MCP, skill, utility, LSP', () => {
+test('uninstall refuses hm itself and unknown kinds; harnesses and apps are handled since #637', () => {
   assert.match(uninstallRefusal({ id: 'hm', discoverKind: 'utility' }), /does not uninstall itself/);
   assert.match(uninstallRefusal({ id: 'util-x', discoverKind: 'utility', npmPkg: 'harness-mgr' }), /itself/);
-  assert.match(uninstallRefusal({ id: 'claude', _kind: 'cli' }), /is a harness/);
-  assert.match(uninstallRefusal({ id: 'app-x', discoverKind: 'app' }), /is a app|own uninstaller/);
+  assert.equal(uninstallRefusal({ id: 'claude', _kind: 'cli' }), null);
+  assert.equal(uninstallRefusal({ id: 'app-x', discoverKind: 'app' }), null);
+  assert.match(uninstallRefusal({ id: 'theme-x', discoverKind: 'theme' }), /is a theme\. Use its own uninstaller/);
   assert.equal(uninstallRefusal(CTX7), null);
   assert.deepEqual(['mcp', 'skill', 'utility', 'lsp'].map((k) => uninstallKindOf({ discoverKind: k })), ['mcp', 'skill', 'utility', 'lsp']);
 });
@@ -411,7 +412,7 @@ test('hm uninstall: usage and runtime errors', async (t) => {
   const cases = [
     [['util-x', '--keep-package', '-n'], { resolveTarget: async () => ({ item: util }) }, 2, 'INVALID_OPTION'],
     [['mcp-context7', '--harnesses', 'nope', '-n'], {}, 2, 'INVALID_OPTION'],
-    [['claude', '-n'], { resolveTarget: async () => ({ item: { id: 'claude', _kind: 'cli' } }) }, 1, 'UNINSTALL_REFUSED'],
+    [['theme-x', '-n'], { resolveTarget: async () => ({ item: { id: 'theme-x', discoverKind: 'theme' } }) }, 1, 'UNINSTALL_REFUSED'],
     [['util-x', '-n'], { resolveTarget: async () => ({ item: util }) }, 1, 'NOT_INSTALLED'],
     [['util-x', '-n'], { resolveTarget: async () => ({ item: util }), planOpts: { resolveCommand: () => '/usr/bin/x', classify: () => 'apt' } }, 1, 'MANUAL_UNINSTALL'],
   ];
@@ -457,7 +458,7 @@ test('TUI rows map to uninstall targets', () => {
   const adhoc = resolveTuiUninstallTarget({ kind: 'mcp', name: 'mine', mcp: { name: 'mine' } }, catalog).item;
   assert.deepEqual(adhoc.mcpNames, ['mine']);
   assert.deepEqual(resolveTuiUninstallTarget({ kind: 'skill', skill: { name: 'foo' } }, catalog).skillNames, ['foo']);
-  assert.match(resolveTuiUninstallTarget({ itemKind: 'cli', name: 'Claude' }, catalog).error, /harnesses/);
+  assert.match(resolveTuiUninstallTarget({ itemKind: 'wsl-harness', name: 'Claude' }, catalog).error, /cannot be uninstalled/);
   assert.match(resolveTuiUninstallTarget({ itemKind: 'utility', id: 'unknown' }, catalog).error, /not a catalog utility/);
 });
 

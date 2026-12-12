@@ -347,7 +347,7 @@ Install a harness, desktop app, utility, MCP server, skill pack, or LSP
 \ \ hm install lsp\-gopls \-\-harnesses opencode
 .TP
 .B hm uninstall <id> [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json] [\-\-harnesses <list>] [\-\-keep\-package] [\-\-force|\-f]
-Uninstall a catalog MCP server, skill pack or skill, utility, or LSP (backup first)
+Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, or harness (backup first)
 .br
 \fBAliases:\fR remove
 .br
@@ -364,6 +364,10 @@ Uninstall a catalog MCP server, skill pack or skill, utility, or LSP (backup fir
 \ \ hm uninstall util\-tokenade \-\-json \-\-yes
 .br
 \ \ hm uninstall lsp\-typescript \-n
+.br
+\ \ hm uninstall app\-zed \-\-dry\-run
+.br
+\ \ hm uninstall gemini \-n
 .TP
 .B hm desktop [\-\-plain|\-\-json]
 Detect companion AI desktop apps and linked CLIs

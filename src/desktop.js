@@ -6,6 +6,8 @@ import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskk
 import { captureSubprocess } from './subprocess.js';
 import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from './platform.js';
+import { attachCliCompanions, isCliCompanion, withCliCompanions } from './desktop-cli-companions.js';
+import { mergeRegistryDesktopApps } from './desktop-registry.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -13,8 +15,9 @@ const PROGRAM_FILES = process.env.ProgramFiles || 'C:\\Program Files';
 
 /**
  * Curated catalog of companion AI desktop apps & AI-native IDEs across Windows, macOS, and Linux.
+ * `attachCliCompanions` adds each editor's CLI command (`code`, `cursor`, `zed`...) to `companionBinaries` (#637).
  */
-export const DESKTOP_CATALOG = [
+export const DESKTOP_CATALOG = attachCliCompanions([
   {
     id: 'claude-desktop',
     name: 'Claude Desktop',
@@ -133,6 +136,8 @@ export const DESKTOP_CATALOG = [
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
       path.join(PROGRAM_FILES, 'Microsoft VS Code', 'Code.exe'),
+      path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
+      path.join(PROGRAM_FILES, 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
     ],
     homepage: 'https://code.visualstudio.com',
     description: 'Visual Studio Code with GitHub Copilot & agent extensions.',
@@ -450,7 +455,7 @@ export const DESKTOP_CATALOG = [
     homepage: 'https://superlogical.com/rex',
     description: 'Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents.',
   },
-];
+]);
 
 function cleanVersion(raw) {
   if (!raw) return null;
@@ -587,7 +592,8 @@ export function isCompanionProcessPathAnchored(processName, rawPath, opts = {}) 
  * stays null here; the Windows scan fills it from the PE ProductVersion probe.
  */
 export function detectCompanionBinaries(entry, opts = {}) {
-  const companions = Array.isArray(entry?.companionBinaries) ? entry.companionBinaries : [];
+  // CLI companions (`code`, `zed`...) are PATH commands, not daemons: `detectCliCompanions` checks them.
+  const companions = Array.isArray(entry?.companionBinaries) ? entry.companionBinaries.filter((comp) => !isCliCompanion(comp)) : [];
   if (companions.length === 0) return [];
   const platform = opts.platform || process.platform;
   const fsOps = opts.fs || fs;
@@ -968,7 +974,15 @@ const LINUX_DESKTOP_SPECS = {
   'antigravity-ide': { bins: ['/usr/bin/antigravity', '/opt/Antigravity/antigravity'], desktopRe: /antigravity/i },
   'cursor-ide': { bins: ['/usr/bin/cursor', '/opt/cursor/cursor', path.join(HOME, 'Applications', 'cursor.AppImage')], desktopRe: /cursor/i },
   'windsurf-ide': { bins: ['/usr/bin/windsurf', '/opt/Windsurf/windsurf'], desktopRe: /windsurf/i },
-  vscode: { bins: ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'], desktopRe: /^code\.desktop$|visual-studio-code/i },
+  vscode: {
+    bins: ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'],
+    desktopRe: /^code\.desktop$|visual-studio-code\.desktop$|^com\.visualstudio\.code\.desktop$/i,
+    // Checked only when no stable binary or launcher is found (#637): an Insiders-only install is still VS Code.
+    edition: {
+      bins: ['/usr/bin/code-insiders', '/usr/share/code-insiders/code-insiders', '/snap/bin/code-insiders'],
+      desktopRe: /^code-insiders\.desktop$|visual-studio-code-insiders\.desktop$|^com\.visualstudio\.code\.insiders\.desktop$/i,
+    },
+  },
   'warp-terminal': { bins: ['/usr/bin/warp-terminal', '/opt/warpdotdev/warp-terminal/warp'], desktopRe: /warp/i },
   'goose-desktop': { bins: ['/usr/bin/goose-desktop', '/opt/Goose/goose'], desktopRe: /goose/i },
   'herdr-desktop': { bins: ['/usr/bin/herdr-app', '/opt/Herdr/herdr'], desktopRe: /herdr/i },
@@ -1003,12 +1017,12 @@ const LINUX_DESKTOP_SPECS = {
     desktopRe: /pearai/i,
   },
   ollama: {
-    bins: ['/usr/local/bin/ollama', '/usr/bin/ollama', path.join(HOME, '.local', 'bin', 'ollama')],
+    bins: ['/usr/local/bin/ollama', '/usr/bin/ollama', path.join(HOME, '.local', 'bin', 'ollama'), '/home/linuxbrew/.linuxbrew/bin/ollama'],
     desktopRe: /^ollama(?:\.desktop)?$/i,
   },
   jan: {
     bins: ['/usr/bin/jan', '/opt/Jan/jan', path.join(HOME, 'Applications', 'Jan.AppImage')],
-    desktopRe: /^jan(?:\.desktop)?$/i,
+    desktopRe: /^jan(?:\.desktop)?$|^ai\.jan\.jan\.desktop$/i,
   },
   anythingllm: {
     bins: [
@@ -1607,15 +1621,18 @@ async function scanLinuxDesktopApps(opts = {}) {
       if (signal?.aborted) return createAbortedDesktopResult();
     }
     const entry = catalog[i];
-    const spec = LINUX_DESKTOP_SPECS[entry.id];
+    // Registry-defined apps (#637) carry their own spec.
+    const spec = entry.linuxSpec || LINUX_DESKTOP_SPECS[entry.id];
     let foundBin = null;
     let inspectBin = null;
     let desktopEntryPath = null;
     let needsDesktopLauncher = false;
     let source = null;
 
-    if (spec) {
-      for (const b of spec.bins || []) {
+    // The spec, then its edition fallback (VS Code Insiders) when the stable app is not found.
+    for (const layer of spec ? [spec, spec.edition].filter(Boolean) : []) {
+      if (foundBin) break;
+      for (const b of layer.bins || []) {
         if (signal?.aborted) return createAbortedDesktopResult();
         try {
           if (fsOps.existsSync(b) && fsOps.statSync(b).isFile()) {
@@ -1640,8 +1657,8 @@ async function scanLinuxDesktopApps(opts = {}) {
           }
         } catch {}
       }
-      if (!foundBin && spec.desktopRe) {
-        const selected = selectLinuxDesktopEntry(entry.id, spec, desktopEntries, {
+      if (!foundBin && layer.desktopRe) {
+        const selected = selectLinuxDesktopEntry(entry.id, layer, desktopEntries, {
           fs: fsOps,
           spawnSync: opts.spawnSync,
           noExec: opts.noExec,
@@ -2708,9 +2725,6 @@ async function scanMacDesktopAppsAsync(opts = {}) {
   };
 }
 
-/**
- * Scan the host for companion AI desktop apps & IDEs (Windows MSIX/exe, macOS .app bundles, Linux .desktop/binaries).
- */
 const MAX_APPX_MANIFEST_BYTES = 1024 * 1024;
 
 /**
@@ -2741,7 +2755,43 @@ function matchSharedAppx(pkg, shared, fsOps) {
   return appId ? { ...pkg, AppId: appId } : pkg;
 }
 
+/**
+ * Scan the host for companion AI desktop apps & IDEs (Windows MSIX/exe, macOS .app bundles, Linux .desktop/binaries).
+ * Without `opts.catalog`, the scan covers DESKTOP_CATALOG plus the registry apps it does not list (#637);
+ * every installed app then gets its CLI companions checked (`cliCompanions`).
+ *
+ * @param {Record<string, any>} [opts]
+ */
 export async function scanDesktopApps(opts = {}) {
+  let catalog = opts.catalog;
+  if (!Array.isArray(catalog)) {
+    let registryApps = opts.registryApps;
+    if (!Array.isArray(registryApps)) {
+      try {
+        // Read-only: a scan (also under `--dry-run`) never rewrites the registry cache.
+        registryApps = (await import('./registry.js')).getActiveRegistry({ readOnly: true })?.apps || [];
+      } catch {
+        registryApps = [];
+      }
+    }
+    catalog = mergeRegistryDesktopApps(DESKTOP_CATALOG, registryApps);
+  }
+  const res = await scanDesktopAppsForCatalog({ ...opts, catalog });
+  if (res.aborted || opts.cliCompanions === false) return res;
+  const platform = opts.platform || (IS_MAC ? 'darwin' : IS_WIN ? 'win32' : process.platform);
+  let resolveCommand = opts.resolveCommand;
+  if (typeof resolveCommand !== 'function') {
+    const { resolveCommandOnPath } = await import('./ecosystem/shared.js');
+    resolveCommand = (cmd) => resolveCommandOnPath(cmd, opts.pathEnv !== undefined ? { pathEnv: opts.pathEnv } : {});
+  }
+  // On Linux a PATH `zed` can be the ZFS event daemon: accept it only when it is the editor.
+  const verifyCommand = (comp, cmd, p) =>
+    platform !== 'linux' || cmd !== 'zed' || isLinuxZedEditorBinary(p, { fs: opts.fs, home: opts.home, spawnSync: opts.spawnSync, noExec: opts.noExec, signal: opts.signal });
+  const apps = withCliCompanions(res.apps, { platform, home: opts.home, fs: opts.fs, resolveCommand, verifyCommand });
+  return { ...res, apps, installed: apps.filter((a) => a.installed) };
+}
+
+async function scanDesktopAppsForCatalog(opts) {
   const signal = opts.signal || null;
   if (signal?.aborted) {
     return createAbortedDesktopResult();

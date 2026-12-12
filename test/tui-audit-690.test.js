@@ -268,7 +268,10 @@ test('#690: canOfferUninstall matches the X key eligibility', () => {
   }
   for (const kind of ['skill', 'mcp', 'mcp-group', 'lsp']) assert.equal(canOfferUninstall({ kind }), true, `ecosystem ${kind}`);
   assert.equal(canOfferUninstall({ discoverKind: 'harness', alreadyInstalled: true }), false);
-  assert.equal(canOfferUninstall({ itemKind: 'app' }), false);
+  // #637: desktop apps and harnesses (Installed `cli`/`tui` rows) get the entry too.
+  assert.equal(canOfferUninstall({ itemKind: 'app' }), true);
+  assert.equal(canOfferUninstall({ itemKind: 'cli' }), true);
+  assert.equal(canOfferUninstall({ itemKind: 'wsl-harness' }), false);
   assert.equal(canOfferUninstall({ kind: 'distro' }), false);
   assert.equal(canOfferUninstall(null), false);
 });

@@ -216,6 +216,28 @@ export type DesktopApp = {
      */
     headless?: boolean;
     companions?: DesktopCompanionBinary[];
+    /**
+     * Editor CLI commands (`code`, `zed`...) and whether PATH reaches them (#637).
+     */
+    cliCompanions?: DesktopCliCompanion[];
+    /**
+     * True for an app that only the Discover registry defines (#637).
+     */
+    fromRegistry?: boolean;
+};
+export type DesktopCliCompanion = {
+    id: string;
+    name: string;
+    kind: 'cli';
+    command: string;
+    /**
+     * `unwired`: in the app bundle but not on PATH.
+     */
+    status: 'ok' | 'unwired' | 'missing';
+    onPath: boolean;
+    path: string | null;
+    bundledPath: string | null;
+    hint: string | null;
 };
 export type DesktopCompanionBinary = {
     id: string;
@@ -924,6 +946,21 @@ export type CliJsonValidationResult = {
  * @property {DesktopLaunchAction | null} launchAction
  * @property {boolean} [headless] True when only a companion server binary is installed (no GUI app).
  * @property {DesktopCompanionBinary[]} [companions]
+ * @property {DesktopCliCompanion[]} [cliCompanions] Editor CLI commands (`code`, `zed`...) and whether PATH reaches them (#637).
+ * @property {boolean} [fromRegistry] True for an app that only the Discover registry defines (#637).
+ */
+/**
+ * CLI command that a desktop app bundles (#637).
+ * @typedef {Object} DesktopCliCompanion
+ * @property {string} id
+ * @property {string} name
+ * @property {'cli'} kind
+ * @property {string} command
+ * @property {'ok' | 'unwired' | 'missing'} status `unwired`: in the app bundle but not on PATH.
+ * @property {boolean} onPath
+ * @property {string | null} path
+ * @property {string | null} bundledPath
+ * @property {string | null} hint
  */
 /**
  * Companion daemon detected next to a desktop app (for example `rex-server` for Superlogical Rex).

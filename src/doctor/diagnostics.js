@@ -30,6 +30,7 @@ import { checkPathAndToolchains } from './toolchains.js';
 import { checkHmInstallHygiene } from './installs.js';
 import { checkAuthPresence } from './auth.js';
 import { buildDuplicateParagraphFinding } from './duplicate-paragraph.js';
+import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 
@@ -335,6 +336,8 @@ export function runDoctorDiagnostics({
         });
       }
     }
+    // #637: editor CLIs (`code`, `zed`...) that the app bundles but PATH does not reach.
+    items.push(...collectDesktopCliItems(desktopInfo));
   }
 
   for (const a of artifacts || []) {

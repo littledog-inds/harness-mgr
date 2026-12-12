@@ -703,6 +703,7 @@ export async function cmdStatus(ctx, force = false) {
     })) {
       console.log(line);
     }
+    printMissingDesktopClis(desktopInfo, cols, '(`hm desktop` for the fix)');
   }
   if (installedUtilities.length > 0) {
     const utilItems = installedUtilities
@@ -746,6 +747,26 @@ export async function cmdStatus(ctx, force = false) {
     }
   }
   console.log('');
+}
+
+/** #637: editor CLIs (`code`, `zed`...) that are not on PATH; `withHints` adds each fix line. */
+function printMissingDesktopClis(desktopInfo, cols, suffix, withHints = false) {
+  const missing = (desktopInfo?.installed || []).flatMap((app) =>
+    (app.cliCompanions || []).filter((comp) => comp.status !== 'ok').map((comp) => ({ app, comp }))
+  );
+  if (missing.length === 0) return;
+  const names = missing.map(({ app, comp }) => c.yellow(`${comp.command} (${cleanSingleLine(app.name)})`));
+  if (suffix) names.push(c.gray(suffix));
+  for (const line of wrapSegments(names, cols, { indent: 2, continuationIndent: 4, sep: ', ', prefix: `${c.bold('CLI not on PATH:')} ` })) {
+    console.log(line);
+  }
+  if (!withHints) return;
+  for (const { comp } of missing) {
+    const text = comp.hint || `${comp.command}: not found in the app; install it from the app's settings`;
+    for (const line of wrapIndentedText(cleanSingleLine(text), cols, { indent: 4, continuationIndent: 6, prefix: `${c.cyan('Fix:')} ` })) {
+      console.log(line);
+    }
+  }
 }
 
 export async function cmdDesktop(ctx) {
@@ -865,6 +886,7 @@ export async function cmdDesktop(ctx) {
   )) {
     console.log(line);
   }
+  printMissingDesktopClis(desktopInfo, cols, null, true);
   if (!desktopInfo.appxAvailable) {
     for (const line of wrapIndentedText(
       'MSIX Store package query was unavailable in this shell (showing direct .exe installs only).',

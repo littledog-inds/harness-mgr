@@ -9,6 +9,7 @@ import { getDoctorKindRank } from './doctor-kinds.js';
 import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js';
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import { collectHookHealthItems } from './doctor/hook-health.js';
+import { collectDesktopCliItems } from './desktop-cli-companions.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -75,6 +76,7 @@ export const IN_MEMORY_DOCTOR_KINDS = Object.freeze(
     'path',
     'duplicate',
     'arch',
+    'desktop-cli',
     'shim',
     'artifact',
     'mcp-broken',
@@ -336,6 +338,8 @@ export function computeInMemoryDoctorDiagnostics({
         });
       }
     }
+    // #637: editor CLIs (`code`, `zed`...) that the app bundles but PATH does not reach.
+    items.push(...collectDesktopCliItems(desktopInfo));
   }
 
   for (const a of artifacts || []) {

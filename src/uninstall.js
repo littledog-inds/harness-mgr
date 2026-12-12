@@ -1,7 +1,8 @@
 // `hm uninstall <id>` core (#614), shared by the CLI and the TUI: plan what an uninstall removes,
 // then apply it after one #259 pre-mutation backup. Covers catalog MCP servers (harness config
-// entries + package), skills (canonical copy + harness links + lock entries) and utilities/LSPs
-// (owning package manager). Commands run with `shell: false` through `runStreamingCommand`.
+// entries + package), skills (canonical copy + harness links + lock entries), utilities/LSPs
+// (owning package manager), and desktop apps and harnesses (#637, owning manager after a backup
+// of the harness config). Commands run with `shell: false` through `runStreamingCommand`.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -19,8 +20,10 @@ import {
   publicSkillPlan,
   skillPlanHasWork,
 } from './skill-uninstall.js';
+import { planAppUninstall, planHarnessUninstall } from './uninstall-targets.js';
 
-export const UNINSTALL_KINDS = Object.freeze(['mcp', 'skill', 'utility', 'lsp']);
+export const UNINSTALL_KINDS = Object.freeze(['mcp', 'skill', 'utility', 'lsp', 'app', 'harness']);
+const HARNESS_KINDS = new Set(['cli', 'tui', 'harness']);
 
 const HM_IDS = new Set(['hm', 'harness-mgr', 'util-hm', 'util-harness-mgr']);
 const CMD_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
@@ -28,6 +31,7 @@ const CMD_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 /** The uninstall kind of a Discover/catalog item, or null when `hm uninstall` does not handle it. */
 export function uninstallKindOf(item) {
   const kind = item?.discoverKind || item?._kind || null;
+  if (HARNESS_KINDS.has(kind)) return 'harness';
   return UNINSTALL_KINDS.includes(kind) ? kind : null;
 }
 
@@ -40,7 +44,7 @@ export function uninstallRefusal(item) {
   }
   if (!uninstallKindOf(item)) {
     const kind = item?.discoverKind || item?._kind || 'item';
-    return `hm uninstall removes MCP servers, skills, utilities and LSPs only; "${item?.id}" is a ${kind === 'tui' || kind === 'cli' ? 'harness' : kind}. Use its own uninstaller (or \`hm dedupe\` for duplicate copies).`;
+    return `hm uninstall removes MCP servers, skills, utilities, LSPs, desktop apps and harnesses only; "${item?.id}" is a ${kind}. Use its own uninstaller.`;
   }
   return null;
 }
@@ -80,13 +84,13 @@ export async function planPackageUninstall(item, opts = {}) {
     }
   }
   if (!activePath) return { status: 'not-found', command: cmds[0] || null, source: null, path: null, action: null, reason: 'no installed command found on PATH' };
+  const shown = tildify(activePath, home);
   const source = opts.classify
     ? opts.classify(activePath)
     : classifyUtilitySource(activePath, path.dirname(activePath), true, null, { platform: opts.platform, npmPkg: item?.npmPkg });
   const action = buildUtilityUninstallAction(item, source, { activePath, ...(opts.platform ? { platform: opts.platform } : {}) });
-  const shown = tildify(activePath, home);
   if (!action) {
-    return { status: 'manual', command, source, path: shown, action: null, reason: `${shown} is managed by ${source || 'an unknown owner'}; remove it with that tool` };
+    return { status: 'manual', command, source, path: shown, action: null, reason: `${shown} is managed by ${source || 'an unknown owner'}; remove it with that tool`, _activePath: activePath };
   }
   return { status: 'uninstall', command, source, path: shown, action, reason: `runs \`${action.label}\``, _activePath: activePath };
 }
@@ -95,12 +99,17 @@ export async function planPackageUninstall(item, opts = {}) {
  * Everything `hm uninstall` would do for `item`. Reads only.
  *
  * @param {any} item
- * @param {{ harnessIds?: string[] | null, keepPackage?: boolean, homeDir?: string, platform?: string, pathEnv?: string, resolveCommand?: (cmd: string) => string | null, classify?: (p: string) => string | null, skillNames?: string[] }} [opts]
+ * @param {{ harnessIds?: string[] | null, keepPackage?: boolean, homeDir?: string, platform?: string, pathEnv?: string, resolveCommand?: (cmd: string) => string | null, classify?: (p: string) => string | null, skillNames?: string[], scanDesktop?: () => Promise<any>, fs?: any, brewPrefixes?: string[], realpathSync?: (p: string) => string }} [opts]
  */
 export async function planUninstall(item, opts = {}) {
   const kind = uninstallKindOf(item) || (Array.isArray(opts.skillNames) ? 'skill' : null);
-  const base = { id: item?.id || null, name: item?.name || item?.id || null, kind, mcp: null, skills: null, package: null };
+  const base = { id: item?.id || null, name: item?.name || item?.id || null, kind, mcp: null, skills: null, package: null, app: null, backupHarnessIds: null };
   const homeOpt = opts.homeDir ? { homeDir: opts.homeDir } : {};
+  if (kind === 'app' || kind === 'harness') {
+    const res = kind === 'app' ? await planAppUninstall(item, opts) : await planHarnessUninstall(item, opts, planPackageUninstall);
+    const pkg = opts.keepPackage ? { status: 'kept', reason: 'kept (--keep-package)', action: null, source: null, path: null, command: null } : res.package;
+    return { ...base, name: res.name || base.name, app: res.app || null, package: pkg, backupHarnessIds: res.backupHarnessIds, hasWork: pkg.status === 'uninstall' };
+  }
   if (kind === 'skill') {
     const names = Array.isArray(opts.skillNames) ? opts.skillNames.filter(isSafeSkillName) : installedSkillNamesForEntry(item, homeOpt);
     const skills = planSkillUninstall(names, { ...homeOpt, ...(opts.platform ? { platform: opts.platform } : {}) });
@@ -134,6 +143,8 @@ export function publicUninstallPlan(plan, applied = null) {
     kind: plan.kind,
     ...(plan.mcp ? { mcp: { names: [...plan.mcp.names], harnesses: (applied?.mcp?.targets || plan.mcp.targets).map(strip) } } : {}),
     ...(plan.skills ? { skills: publicSkillPlan(plan.skills, applied?.skills?.status || null) } : {}),
+    ...(plan.app ? { app: (({ _installPath: _p, ...rest }) => rest)(plan.app) } : {}),
+    ...(Array.isArray(plan.backupHarnessIds) ? { backup: { harnesses: [...plan.backupHarnessIds] } } : {}),
     ...(plan.package
       ? {
           package: {
@@ -153,9 +164,9 @@ export function publicUninstallPlan(plan, applied = null) {
  * `snapshot(paths)` is the #259 backup; it throws to abort before any change.
  *
  * @feature subprocess
- * @boundary Runs the owning package manager's uninstall command (npm uninstall -g, uv tool uninstall, cargo uninstall, rustup component remove, brew uninstall, winget uninstall, scoop uninstall) resolved outside the current checkout with shell: false, after the harness config and skill removals that follow one pre-mutation backup.
+ * @boundary Runs the owning package manager's uninstall command (npm uninstall -g, uv tool uninstall, cargo uninstall, rustup component remove, brew uninstall [--cask], winget uninstall, scoop uninstall, flatpak uninstall --user) resolved outside the current checkout with shell: false, after the harness config and skill removals or harness config backup that follow one pre-mutation backup.
  * @param {Awaited<ReturnType<typeof planUninstall>>} plan
- * @param {{ snapshot: (paths: string[]) => Promise<string | null>, onLine?: (line: string, isErr?: boolean, meta?: any) => void, signal?: AbortSignal | null, homeDir?: string, runCommand?: Function, resolveCommandOutsideCheckout?: Function, resolveCommand?: (cmd: string) => string | null }} opts
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, onLine?: (line: string, isErr?: boolean, meta?: any) => void, signal?: AbortSignal | null, homeDir?: string, runCommand?: Function, resolveCommandOutsideCheckout?: Function, resolveCommand?: (cmd: string) => string | null, scanDesktop?: () => Promise<any> }} opts
  */
 export async function applyUninstall(plan, opts) {
   const onLine = opts.onLine || (() => {});
@@ -187,20 +198,60 @@ export async function applyUninstall(plan, opts) {
     out.package = { status: pkg?.status || 'none', reason: pkg?.reason || null };
     return out;
   }
+  if (Array.isArray(plan.backupHarnessIds)) {
+    // Apps and harnesses (#637): back up the linked harness config before the package manager runs.
+    const { harnessBackupTargetsAsync } = await import('./auto-backup.js');
+    const targets = plan.backupHarnessIds.length ? await harnessBackupTargetsAsync(plan.backupHarnessIds, homeOpt) : [];
+    out.backupId = await opts.snapshot(targets);
+  }
   opts.signal?.throwIfAborted();
   const run = await runPackageAction(pkg.action, { ...opts, onLine });
+  if (plan.kind === 'app') {
+    out.package = run.ok ? await verifyAppRemoved(plan, pkg, opts) : packageRunFailure(run, pkg);
+    out.ok = out.package.status === 'uninstalled';
+    if (out.package.status === 'error') onLine(out.package.reason, true);
+    return out;
+  }
   // rustup keeps its proxy in ~/.cargo/bin after `component remove`, so only the exit code counts there.
   const checkPath = run.ok && path.basename(pkg.action.cmd) !== 'rustup';
   const still = checkPath ? (opts.resolveCommand || (await defaultResolver()))(pkg.command) : null;
   const home = path.resolve(opts.homeDir || os.homedir());
   out.package = !run.ok
-    ? { status: run.cancelled ? 'cancelled' : 'error', reason: run.error || `\`${pkg.action.label}\` exited with code ${run.code}` }
+    ? packageRunFailure(run, pkg)
     : still && path.resolve(still) === path.resolve(pkg._activePath || '')
       ? { status: 'error', reason: `${pkg.path} is still there after \`${pkg.action.label}\`` }
       : { status: 'uninstalled', reason: `ran \`${pkg.action.label}\``, ...(still ? { note: `another ${pkg.command} remains at ${tildify(still, home)}` } : {}) };
   out.ok = out.package.status === 'uninstalled' && out.ok;
   if (out.package.status === 'error') onLine(out.package.reason, true);
   return out;
+}
+
+const packageRunFailure = (run, pkg) => ({
+  status: run.cancelled ? 'cancelled' : 'error',
+  reason: run.error || `\`${pkg.action.label}\` exited with code ${run.code}`,
+});
+
+/** Exit 0 is not proof: rescan and check the app is gone. */
+async function verifyAppRemoved(plan, pkg, opts) {
+  const scan = opts.scanDesktop || (async () => (await import('./desktop.js')).scanDesktopApps({ cliCompanions: false }));
+  let still = false;
+  try {
+    const res = await scan();
+    if (!res || res.aborted) throw new Error('the desktop scan did not finish');
+    // An MSIX app is only provably gone when the rescan could query MSIX packages.
+    if (plan.app?.source === 'MSIX Store' && res.appxAvailable === false) throw new Error('the MSIX package query was unavailable');
+    const copies = (res.installed || []).filter((a) => String(a.id).toLowerCase() === plan.app?.desktopId && !a.headless);
+    const removed = plan.app?._installPath || null;
+    still = copies.some((a) => !removed || a.installPath === removed);
+    const other = !still && copies.find((a) => a.installPath);
+    if (other) return { status: 'uninstalled', reason: `ran \`${pkg.action.label}\``, note: `another copy remains at ${other.installPath}` };
+  } catch (err) {
+    // `ran` but unverified: the caller must not report a removal it never checked.
+    return { status: 'error', reason: `ran \`${pkg.action.label}\`, but could not rescan to confirm the removal (${err?.message || err})` };
+  }
+  return still
+    ? { status: 'error', reason: `${plan.app?.installPath || plan.name} is still there after \`${pkg.action.label}\`` }
+    : { status: 'uninstalled', reason: `ran \`${pkg.action.label}\`` };
 }
 
 async function defaultResolver() {
@@ -252,10 +303,10 @@ export function requiredUninstallSnapshot(signal) {
  * Plan, back up and apply in one call, streaming lines (TUI uninstall flow).
  *
  * @feature config-writes
- * @boundary Uninstalls one catalog MCP server, skill, utility or LSP after a required pre-mutation backup; refuses hm itself and harnesses.
+ * @boundary Uninstalls one catalog MCP server, skill, utility, LSP, desktop app or harness after a required pre-mutation backup; refuses hm itself.
  * @param {any} item
  * @param {(line: string, isErr?: boolean, meta?: any) => void} onLine
- * @param {{ signal?: AbortSignal | null, homeDir?: string, keepPackage?: boolean, harnessIds?: string[] | null, skillNames?: string[], snapshot?: (paths: string[]) => Promise<string | null>, resolveCommand?: (cmd: string) => string | null, classify?: (p: string) => string | null, runCommand?: Function, resolveCommandOutsideCheckout?: Function, platform?: string }} [opts]
+ * @param {{ signal?: AbortSignal | null, homeDir?: string, keepPackage?: boolean, harnessIds?: string[] | null, skillNames?: string[], snapshot?: (paths: string[]) => Promise<string | null>, resolveCommand?: (cmd: string) => string | null, classify?: (p: string) => string | null, runCommand?: Function, resolveCommandOutsideCheckout?: Function, platform?: string, scanDesktop?: () => Promise<any> }} [opts]
  */
 export async function runUninstall(item, onLine = () => {}, opts = {}) {
   const refusal = Array.isArray(opts.skillNames) ? null : uninstallRefusal(item);
@@ -279,6 +330,7 @@ export async function runUninstall(item, onLine = () => {}, opts = {}) {
       resolveCommand: opts.resolveCommand,
       runCommand: opts.runCommand,
       resolveCommandOutsideCheckout: opts.resolveCommandOutsideCheckout,
+      scanDesktop: opts.scanDesktop,
     });
     if (res.backupId) onLine(`Backup: ${res.backupId} (restore with \`hm backup restore ${res.backupId}\`)`, false);
     if (res.package && res.package.status !== 'none') onLine(`Package: ${res.package.status}${res.package.reason ? ` (${res.package.reason})` : ''}`, res.package.status === 'error');
