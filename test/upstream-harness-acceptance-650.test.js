@@ -20,6 +20,7 @@ import {
   vettedPostinstall,
 } from '../scripts/lib/upstream-acceptance-core.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { mcpSectionDigest } from '../scripts/upstream-harness-acceptance.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8');
@@ -242,6 +243,20 @@ test('#650: only a plain "node <file>" postinstall inside the package is run', (
   assert.equal(vettedPostinstall(path.join(dir, 'absent')).ok, false);
 });
 
+test('#650: the host check hashes only the MCP section, so writes by a running harness do not flake it', () => {
+  const claude = (extra) => JSON.stringify({ numStartups: extra, mcpServers: { a: { command: 'node' } } });
+  assert.equal(mcpSectionDigest('.claude.json', claude(1)), mcpSectionDigest('.claude.json', claude(99)));
+  assert.notEqual(mcpSectionDigest('.claude.json', claude(1)), mcpSectionDigest('.claude.json', JSON.stringify({ mcpServers: { a: { command: 'npx' } } })));
+  const oc = (v) => JSON.stringify({ theme: v, mcp: { a: { type: 'local', command: ['node'] } } });
+  assert.equal(mcpSectionDigest('.config/opencode/opencode.json', oc('x')), mcpSectionDigest('.config/opencode/opencode.json', oc('y')));
+  const toml = (model, cmd) => `model = "${model}"\n\n[mcp_servers.a]\ncommand = "${cmd}"\n\n[projects."/x"]\ntrust_level = "trusted"\n`;
+  assert.equal(mcpSectionDigest('.codex/config.toml', toml('a', 'node')), mcpSectionDigest('.codex/config.toml', toml('b', 'node')));
+  assert.notEqual(mcpSectionDigest('.codex/config.toml', toml('a', 'node')), mcpSectionDigest('.codex/config.toml', toml('a', 'npx')));
+  assert.notEqual(mcpSectionDigest('.codex/config.toml', toml('a', 'node')), mcpSectionDigest('.codex/config.toml', toml('a', 'node').replace('[mcp_servers.a]', '[mcp_servers.a]\nargs = []')));
+  assert.equal(mcpSectionDigest('.claude.json', null), 'absent');
+  assert.notEqual(mcpSectionDigest('.claude.json', '{broken'), mcpSectionDigest('.claude.json', '{broken2'), 'an unparseable file is hashed whole');
+});
+
 test('#650: the Markdown summary escapes table cells and lists failed checks', () => {
   const md = renderSummaryMarkdown({
     ok: false,
@@ -263,13 +278,17 @@ test('#650: the workflow runs nightly, on PRs that touch hm config writers, with
   assert.match(yml, /\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'\n/);
   assert.match(yml, /\n {2}workflow_dispatch:\n/);
   const paths = yml.match(/\n {2}pull_request:\n {4}paths:\n((?: {6}- .*\n)+)/)?.[1] || '';
-  for (const p of ['src/sync/**', 'src/mcp-install.js', 'src/doctor-fixers.js', 'scripts/upstream-harness-acceptance.mjs', 'scripts/lib/upstream-acceptance-core.mjs', '.github/workflows/upstream-harness-acceptance.yml']) {
+  const watched = ['src/sync/**', 'src/mcp-install.js', 'src/doctor-fixers.js', 'src/doctor/toml.js', 'src/mcp-catalog-config.js'];
+  const ownFiles = ['scripts/upstream-harness-acceptance.mjs', 'scripts/lib/upstream-acceptance-core.mjs', 'scripts/lib/lifecycle-fixtures.mjs', 'scripts/e2e-lifecycle-smoke.mjs', '.github/workflows/upstream-harness-acceptance.yml'];
+  for (const p of [...watched, ...ownFiles]) {
     assert.ok(paths.includes(`- '${p}'`), p);
   }
   assert.match(yml, /\npermissions:\n {2}contents: read\n/);
   assert.doesNotMatch(yml, /pull_request_target|secrets\.|continue-on-error|id-token/);
   assert.match(yml, /os: \[ubuntu-latest, macos-latest, windows-latest\]/);
-  assert.match(yml, /timeout-minutes: \d+/);
+  const jobMinutes = Number(yml.match(/timeout-minutes: (\d+)/)?.[1]);
+  const budget = read('scripts', 'upstream-harness-acceptance.mjs').match(/SUITE_BUDGET_MS = (\d+) \* 60_000/);
+  assert.ok(budget && Number(budget[1]) < jobMinutes, 'the suite deadline must end before the job timeout');
   assert.match(yml, /node \.\/scripts\/upstream-harness-acceptance\.mjs "\$\{args\[@\]\}"/);
   assert.match(yml, /args=\(--install /);
   // The dispatch input reaches the shell only through an env var, never a template expansion.

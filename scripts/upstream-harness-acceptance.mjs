@@ -5,6 +5,7 @@
 // rejects a config hm wrote, drops a server, or loses a field fails the run.
 
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,6 +35,11 @@ const IS_WIN = process.platform === 'win32';
 const HM_TIMEOUT_MS = 180_000;
 const LIST_TIMEOUT_MS = 120_000;
 const INSTALL_TIMEOUT_MS = 600_000;
+// One budget for the whole suite, below the workflow's 25-minute job limit: each step's own
+// timeout is capped by what is left, so a hang fails a check instead of killing the job.
+const SUITE_BUDGET_MS = 20 * 60_000;
+let deadline = Infinity;
+const budgetFor = (ms) => Math.max(1, Math.min(ms, deadline - Date.now()));
 
 // Synthetic values only: the secret is planted in the environment and must never reach a config.
 const USER_MARKER = 'hmupstream650';
@@ -201,7 +207,7 @@ function run(command, args, { env, cwd, timeoutMs, record = false }) {
     timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
-    }, timeoutMs);
+    }, budgetFor(timeoutMs));
     child.once('error', (err) => done(-1, String(err?.message || err)));
     child.once('close', (code) => done(code));
   });
@@ -295,7 +301,17 @@ function listingsFor(id, sb, { context7 }) {
   return [{ scope: 'user + project', env: {}, expected: [keep, ...c7, stdio, http] }];
 }
 
-const scrubber = (sb) => (text) => redactSecretsText(String(text ?? '').split(SECRET).join('<redacted>').split(sb.root).join('<sandbox>')) || '';
+/** Masks the planted secret, the sandbox root (raw, JSON-escaped, `/`-separated, and macOS `/var` spellings), and known token shapes. */
+function scrubber(sb) {
+  const roots = [sb.root, JSON.stringify(sb.root).slice(1, -1), sb.root.replace(/\\/g, '/')];
+  if (sb.root.startsWith('/private/')) roots.push(sb.root.slice('/private'.length));
+  const spellings = [...new Set(roots)].sort((a, b) => b.length - a.length);
+  return (text) => {
+    let out = String(text ?? '').split(SECRET).join('<redacted>');
+    for (const r of spellings) out = out.split(r).join('<sandbox>');
+    return redactSecretsText(out) || '';
+  };
+}
 
 async function listOnce(sb, h, launch, l) {
   const env = { ...sb.env.base, ...l.env };
@@ -308,17 +324,46 @@ async function listOnce(sb, h, launch, l) {
 
 const HOST_CONFIGS = ['.claude.json', '.codex/config.toml', '.gemini/settings.json', '.config/opencode/opencode.json'];
 
+/**
+ * A hash of the MCP part of each host harness config. A running harness rewrites other keys of its
+ * own config (Claude Code updates `~/.claude.json` counters), so size or mtime would flake.
+ */
+export function mcpSectionDigest(rel, text) {
+  if (text === null) return 'absent';
+  let section = text;
+  if (rel.endsWith('.toml')) {
+    const keep = [];
+    let inMcp = false;
+    for (const line of text.split(/\r?\n/)) {
+      const table = /^\s*\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$/.exec(line);
+      if (table) inMcp = /^mcp_servers(?:\.|$)/.test(table[1]);
+      if (inMcp) keep.push(line);
+    }
+    section = keep.join('\n');
+  } else {
+    try {
+      const parsed = JSON.parse(text);
+      section = JSON.stringify(parsed?.mcpServers ?? parsed?.mcp ?? null);
+    } catch {}
+  }
+  return crypto.createHash('sha256').update(section).digest('hex');
+}
+
 function hostFingerprint() {
   return Object.fromEntries(
     HOST_CONFIGS.map((rel) => {
-      const st = fs.statSync(path.join(os.homedir(), ...rel.split('/')), { throwIfNoEntry: false });
-      return [rel, st ? `${st.size}:${st.mtimeMs}` : 'absent'];
+      let text = null;
+      try {
+        text = fs.readFileSync(path.join(os.homedir(), ...rel.split('/')), 'utf8');
+      } catch {}
+      return [rel, mcpSectionDigest(rel, text)];
     })
   );
 }
 
 export async function runAcceptanceSuite(opts) {
   transcript.length = 0;
+  deadline = Date.now() + SUITE_BUDGET_MS;
   const results = [];
   const check = (name, ok, detail = '') => {
     results.push({ name, ok: Boolean(ok), detail: ok ? '' : String(detail || '') });
@@ -361,8 +406,11 @@ export async function runAcceptanceSuite(opts) {
     for (const h of ready) {
       const l = h.id === 'codex' ? { env: {}, expected: [] } : { env: {}, expected: [{ name: SEEDED, match: ['keep.js'] }] };
       const { res, verdict } = await listOnce(sb, h, launches.get(h.id), l);
-      if (h.id === 'codex') check('control: codex rejects the unescaped-backslash TOML before hm doctor --fix', verdict.status === 'rejected', `${verdict.status}; ${why(res)}`);
-      else check(`baseline: ${h.id} ${h.listArgs.join(' ')} lists the seeded server without a login`, verdict.ok, `${verdict.status}; ${why(res)}`);
+      if (h.id === 'codex') {
+        const tomlError = res.code !== 0 && /toml|parse|escape/i.test(`${res.stderr}\n${res.stdout}`);
+        check('control: codex rejects the unescaped-backslash TOML before hm doctor --fix', verdict.status === 'rejected' && tomlError, `${verdict.status}; ${scrub(why(res))}`);
+      }
+      else check(`baseline: ${h.id} ${h.listArgs.join(' ')} lists the seeded server without a login`, verdict.ok, `${verdict.status}; ${scrub(why(res))}`);
     }
 
     // hm doctor --fix: escape the Windows backslashes so codex can parse its config again.
@@ -398,7 +446,7 @@ export async function runAcceptanceSuite(opts) {
       for (const l of listingsFor(h.id, sb, { context7: !IS_WIN })) {
         const { res, verdict } = await listOnce(sb, h, launches.get(h.id), l);
         const command = `${h.bin} ${h.listArgs.join(' ')}`;
-        reportOf(h.id).listings.push({ scope: l.scope, command, ...verdict, outputTail: verdict.ok ? undefined : scrub(`${res.stdout}\n${res.stderr}`).trim().split('\n').slice(-25).join('\n') });
+        reportOf(h.id).listings.push({ scope: l.scope, command, ...verdict, listed: verdict.listed.map(scrub), errors: verdict.errors.map(scrub), outputTail: verdict.ok ? undefined : scrub(`${res.stdout}\n${res.stderr}`).trim().split('\n').slice(-25).join('\n') });
         const detail = [verdict.status, verdict.missing.length ? `missing ${verdict.missing.join(', ')}` : '', ...verdict.mismatched.map((m) => `${m.name} lacks ${m.missing.join(', ')}`), ...verdict.errors].filter(Boolean).join('; ');
         check(`verify: ${h.id} (${l.scope}) accepts and lists every hm-written server`, verdict.ok, scrub(detail));
       }

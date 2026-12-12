@@ -13,8 +13,12 @@ on:
       - 'src/sync/**'
       - 'src/mcp-install.js'
       - 'src/doctor-fixers.js'
+      - 'src/doctor/toml.js'
+      - 'src/mcp-catalog-config.js'
       - 'scripts/upstream-harness-acceptance.mjs'
       - 'scripts/lib/upstream-acceptance-core.mjs'
+      - 'scripts/lib/lifecycle-fixtures.mjs'
+      - 'scripts/e2e-lifecycle-smoke.mjs'
       - '.github/workflows/upstream-harness-acceptance.yml'
   workflow_dispatch:
     inputs:
