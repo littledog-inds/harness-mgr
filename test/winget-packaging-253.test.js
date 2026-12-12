@@ -1009,28 +1009,24 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(releaseYml.includes('win_arm64_zip_sha256: ${{ steps.pack.outputs.win_arm64_zip_sha256 }}'));
   assert.ok(releaseYml.includes('WIN_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-x64.zip"'));
   assert.ok(releaseYml.includes('WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"'));
-  assert.ok(releaseYml.includes('sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt'));
+  assert.ok(releaseYml.includes('sha256sum "$TARBALL_NAME" "$HOMEBREW_TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt'));
 
   // Build provenance attestation includes both Windows zips and SHA256SUMS.txt
   const attestIdx = releaseYml.indexOf('uses: actions/attest-build-provenance@');
   assert.notEqual(attestIdx, -1);
-  const attestBlock = releaseYml.slice(attestIdx, attestIdx + 400);
+  const attestEnd = releaseYml.indexOf('\n      - name:', attestIdx);
+  assert.notEqual(attestEnd, -1);
+  const attestBlock = releaseYml.slice(attestIdx, attestEnd);
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.tarball_path }}'));
+  assert.ok(attestBlock.includes('${{ steps.pack.outputs.homebrew_tarball_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_x64_zip_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_arm64_zip_path }}'));
   assert.ok(attestBlock.includes('dist/SHA256SUMS.txt'));
 
   // Release upload includes both Windows zips in both create and recovery paths
-  assert.ok(
-    releaseYml.includes(
-      'for local_file in "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "dist/SHA256SUMS.txt"; do'
-    )
-  );
-  assert.ok(
-    releaseYml.includes(
-      'args=(release create "$RELEASE_TAG" "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt'
-    )
-  );
+  assert.ok(releaseYml.includes('assets=("$TARBALL_PATH" "$HOMEBREW_TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)'));
+  assert.ok(releaseYml.includes('for local_file in "${assets[@]}"; do'));
+  assert.ok(releaseYml.includes('args=(release create "$RELEASE_TAG" "${assets[@]}"'));
 
   // Post-release Windows verification checks hm.exe and hm.ps1 (no hm.cmd) and runs winget validate
   const verifyStepIdx = releaseYml.indexOf('- name: Verify Windows portable zip and validate WinGet manifests');
