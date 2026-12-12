@@ -18,7 +18,7 @@ Thanks for helping improve Harness Manager. This repository follows a small set 
 git clone https://github.com/littledog-inds/harness-mgr.git
 cd harness-mgr
 npm run setup:hooks      # enables .githooks/pre-commit (Gitleaks + Codex review)
-npm run lint             # syntax, ESM imports, Oxlint, package.json, registry, Gitleaks, CodeQL patterns, actionlint, zizmor
+npm run lint             # syntax, ESM imports, empty catch blocks, Oxlint, package.json, registry, Gitleaks, CodeQL patterns, actionlint, zizmor
 npm run typecheck        # optional checkJs static type verification via external tsc (jsconfig.typecheck.json)
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
@@ -55,7 +55,8 @@ HM_MAC_TOKEN=<token> npm run qa:fleet -- --local \
 3. **Security and zero secret leaks:** Use `shell: false` with explicit argument arrays, keep remote registry installs within the allowlisted grammar in `src/registry.js`, never print raw credential or auth files or OpenCode LSP env/args, and keep config writes atomic (`0600`).
 4. **Pure TUI rendering:** `renderFrame()` in `src/tui/render.js` must do zero filesystem, network, or subprocess I/O during draw, use grapheme-safe helpers from `src/ansi.js`, respect `NO_COLOR` and `icons: 'ascii'`, and restore terminal state on exit and signals.
 5. **Catalog entries (`catalog/registry.json`):** Every new entry must pass `validateRegistryPayload()` (`npm run lint`) matching the schema of existing entries of the same type: verified `githubRepo` and `homepage`, `skillRepo` (`owner/repo`) for installable skills, and allowlisted `install` / `installWin` commands (`npm`, `uv`, `cargo`, `winget`, `rustup`, `go`) for non-skill categories where applicable.
-6. **Keep AI agentic coding configs local-only:** Do not commit local AI coding instruction files, tool configs, or planning docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `docs/superpowers/`, etc.).
+6. **No silent catch blocks:** An empty `catch` in `bin/` or `src/` must filter by error code (`isMissingPathError()` / `rethrowUnlessMissing()` in `src/fs-safe.js`) or carry a comment that says why the error is safe to ignore. `npm run lint` rejects a new one. Older files have a per-file allowance in `scripts/empty-catch-baseline.json`; lower an entry when you remove one, and never raise it.
+7. **Keep AI agentic coding configs local-only:** Do not commit local AI coding instruction files, tool configs, or planning docs (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `docs/superpowers/`, etc.).
 
 ## Pull request process
 

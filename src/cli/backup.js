@@ -521,6 +521,7 @@ async function runBackupCommand(ctx) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
       return;
     }
+    if (res.warning) console.error(cErr.yellow(`Warning: ${cleanSingleLine(res.warning)}`));
     if (res.gcSkipped) {
       if (quiet) {
         console.error(

@@ -165,6 +165,30 @@ export function writeFileAtomic(destPath, data, opts = {}) {
   }
 }
 
+/** Error codes that mean "nothing is at this path" (#557 catch policy). */
+export const MISSING_PATH_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * True when `err` says the path is absent (`ENOENT`, `ENOTDIR`). Use it to filter a benign
+ * catch instead of swallowing every error: `EACCES`, `EPERM`, `EIO` and `ELOOP` are real failures.
+ *
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+export function isMissingPathError(err) {
+  return MISSING_PATH_CODES.has(/** @type {any} */ (err)?.code);
+}
+
+/**
+ * Rethrow `err` unless it says the path is absent. For an optional probe or cleanup.
+ *
+ * @param {unknown} err
+ * @returns {void}
+ */
+export function rethrowUnlessMissing(err) {
+  if (!isMissingPathError(err)) throw err;
+}
+
 /**
  * Safely call `fs.lstatSync`, returning `null` on error.
  *

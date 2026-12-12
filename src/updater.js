@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { writeFileAtomic, isMissingPathError } from './fs-safe.js';
 import { sanitizeText, stripAnsi } from './text.js';
 import { registerForceExitHook } from './runtime-lifecycle.js';
 import { killSurvivingProcessGroup, terminateChildProcess } from './subprocess.js';
@@ -39,8 +39,9 @@ export function forceKillActiveStreamingProcesses() {
       typeof child.exitCode === 'number' ||
       typeof child.signalCode === 'string';
     if (leaderExited) {
-      try { child.stdout?.destroy(); } catch {}
-      try { child.stderr?.destroy(); } catch {}
+      // Best-effort pipe teardown: the leader already exited, so there is nothing left to stop.
+      try { child.stdout?.destroy(); } catch { /* stream already closed */ }
+      try { child.stderr?.destroy(); } catch { /* stream already closed */ }
       continue;
     }
     killed += 1;
@@ -195,7 +196,7 @@ export function resolveWindowsNpmNodeShim(batchPath, fsOps = fs, opts = {}) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort close; the shim result is already decided */ }
     }
   }
 }
@@ -243,14 +244,18 @@ export function resolveWindowsCommand(cmd, opts = {}) {
     if (lower.endsWith('.exe') || lower.endsWith('.com')) return { path: cmd, isBatch: false };
     try {
       if (fsOps.statSync(cmd).isFile()) return { path: cmd, isBatch: false };
-    } catch {}
+    } catch {
+      // Candidate probe: any stat failure means "not this candidate"; try the PATHEXT variants next.
+    }
     for (const ext of ['.exe', '.com', '.cmd', '.bat']) {
       const cand = cmd + ext;
       try {
         if (fsOps.statSync(cand).isFile()) {
           return { path: cand, isBatch: ext === '.cmd' || ext === '.bat' };
         }
-      } catch {}
+      } catch {
+        // Candidate probe: any stat failure means "not this candidate".
+      }
     }
     return { path: cmd, isBatch: false };
   }
@@ -275,7 +280,9 @@ export function resolveWindowsCommand(cmd, opts = {}) {
             : ext === '.cmd' || ext === '.bat';
           return { path: cand, isBatch };
         }
-      } catch {}
+      } catch {
+        // PATH candidate probe: any stat failure means "not this candidate"; keep walking PATH.
+      }
     }
   }
 
@@ -287,7 +294,11 @@ export function resolveWindowsCommand(cmd, opts = {}) {
         if (fsOps.statSync(shadowed).isFile()) {
           return { path: null, isBatch: false, blockedCwdShadow: true };
         }
-      } catch {}
+      } catch (err) {
+        // #557: only a missing file proves there is no CWD shadow. An unreadable candidate (EACCES, EIO)
+        // might still be what Windows resolves, so block the bare-name fallback.
+        if (!isMissingPathError(err)) return { path: null, isBatch: false, blockedCwdShadow: true };
+      }
     }
   }
 
@@ -862,10 +873,16 @@ function isSharedOsTempDir(dir) {
     let out = path.resolve(p);
     try {
       out = fs.realpathSync.native(out);
-    } catch {}
+    } catch (err) {
+      // A missing path compares by its resolved form; any other failure leaves the answer unknown.
+      if (!isMissingPathError(err)) return null;
+    }
     return IS_WIN ? out.toLowerCase() : out;
   };
-  return canon(dir) === canon(os.tmpdir());
+  const a = canon(dir);
+  const b = canon(os.tmpdir());
+  // #557: when either side cannot be resolved, treat the directory as shared so no npm project is trusted there.
+  return a === null || b === null || a === b;
 }
 
 /**
@@ -1169,7 +1186,7 @@ function runSpawnFnCommand(spawnFn, cmd, args, { cwd, env, onLine, signal }) {
     const onAbort = () => {
       if (settled) return;
       cancelled = true;
-      try { spawned.kill?.('SIGTERM'); } catch {}
+      try { spawned.kill?.('SIGTERM'); } catch { /* best-effort: the child may have exited already */ }
     };
     signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -1260,7 +1277,7 @@ function readJsonRegularBounded(filePath, maxBytes = MAX_NPM_VERIFY_MANIFEST_BYT
     return { ok: false, reason: err?.code === 'ENOENT' ? 'missing' : err?.code === 'ELOOP' ? 'symlink' : 'unreadable' };
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort close; the read result is already decided */ }
     }
   }
 }
@@ -1285,7 +1302,7 @@ function readTextRegularBounded(filePath, maxBytes = MAX_NPMRC_BYTES) {
     return { ok: false, reason: err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? 'missing' : 'unreadable' };
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort close; the read result is already decided */ }
     }
   }
 }
@@ -3083,7 +3100,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
         // Legacy fish conf absent or unreadable — proceed to canonical harness-mgr.fish
       } finally {
         if (legFd !== null) {
-          try { fs.closeSync(legFd); } catch {}
+          try { fs.closeSync(legFd); } catch { /* best-effort close of a read-only probe */ }
         }
       }
     }
@@ -3121,7 +3138,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
       return { ok: false, code: 1 };
     } finally {
       if (fd !== null) {
-        try { fs.closeSync(fd); } catch {}
+        try { fs.closeSync(fd); } catch { /* best-effort close; the profile result is already decided */ }
       }
     }
   }
@@ -3178,7 +3195,13 @@ export function planBackupCleanup(artifacts, opts = {}) {
       if (!groups.has(key)) groups.set(key, []);
       let mtime = item.mtimeMs || 0;
       if (!mtime) {
-        try { mtime = fs.statSync(item.path).mtimeMs; } catch {}
+        try {
+          mtime = fs.statSync(item.path).mtimeMs;
+        } catch (err) {
+          // #557: a vanished file ranks oldest. One that cannot be read (EACCES, EIO) might be the newest
+          // rollback copy, so keep it rather than delete it.
+          if (!isMissingPathError(err)) keepSet.add(item.path);
+        }
       }
       groups.get(key).push({ item, mtime });
     }

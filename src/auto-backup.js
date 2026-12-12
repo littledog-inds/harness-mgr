@@ -22,7 +22,7 @@ import {
   tryWithBackupStoreLock,
 } from './backup.js';
 import { getConfigPath, loadConfigStrict } from './config.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { isMissingPathError, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 
 const STATE_FILE = 'auto-state.json';
@@ -130,7 +130,11 @@ function statSignature(p) {
   try {
     const st = fs.lstatSync(p, { throwIfNoEntry: false });
     if (st) return [p, st.isDirectory() ? 0 : st.size, st.mtimeMs, `${st.ino}:${st.ctimeMs}`];
-  } catch {}
+  } catch (err) {
+    // #557: an unreadable path (EACCES, EIO, ...) gets its own signature, so it never passes for
+    // "missing" or "unchanged"; the backup pass it triggers records the real error.
+    if (!isMissingPathError(err)) return [p, -1, 0, `error:${err?.code || 'EIO'}`];
+  }
   return [p, -1, 0, ''];
 }
 
@@ -1121,7 +1125,9 @@ function readProfileNoFollow(p) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {
+        // best-effort close of a read-only handle; the result is already decided
+      }
     }
   }
 }
