@@ -8,6 +8,7 @@ import {
   CACHE_WIPE_MARKER_FILE,
   hasCacheWipeOccurred,
   readCacheWipeMarker,
+  readRegularFileNoFollowSafe,
   withCacheWipeLock,
   writeFileAtomic,
 } from './fs-safe.js';
@@ -66,13 +67,16 @@ const MAX_PLATFORM_ITEMS = 8;
 
 export const MAX_REGISTRY_BYTES = 512 * 1024;
 const MAX_CACHED_REGISTRIES = 16;
+// Cached JSON includes default fields and indentation omitted from the wire payload.
+const MAX_CACHE_RECORD_BYTES = 8 * MAX_REGISTRY_BYTES;
+const CACHE_WRITE_BUSY = Symbol('registry-cache-write-busy');
 const MAX_REDIRECTS = 3;
 
 // In-memory cache of freshly fetched remote registries keyed by (cacheDir, validated HTTPS URL)
 // so getActiveRegistry() still reflects fresh updates even on read-only cache dirs.
 const inMemoryRemote = new Map();
 const refreshGenByUrl = new Map();
-const committedGenByUrl = new Map();
+const committedRefreshByUrl = new Map();
 const wipeGenByCacheDir = new Map();
 let globalWipeGen = 0;
 
@@ -167,6 +171,7 @@ function safeDateStr(val) {
 }
 
 const MAX_REGISTRY_URL_LENGTH = 8192;
+const MAX_LEGACY_CACHE_BYTES = (MAX_CACHE_RECORD_BYTES + MAX_REGISTRY_URL_LENGTH + 1024) * MAX_CACHED_REGISTRIES;
 const MAX_STAR_DELTA = 10_000_000;
 
 function safeStarDelta(val) {
@@ -911,10 +916,27 @@ export function clearInMemoryRegistryCache(cacheDir = null) {
   }
 }
 
-function readHashedCacheFileAt(cacheFile, canonicalUrl) {
+/** @returns {ReturnType<typeof readRegularFileNoFollowSafe>} */
+function readRegistryCacheFile(file, maxBytes = MAX_CACHE_RECORD_BYTES) {
+  // Reject oversized files before allocating the bounded buffer, including the legacy multi-URL file.
   try {
-    if (!fs.existsSync(cacheFile)) return null;
-    const raw = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.size > maxBytes) return { status: 'invalid', st: null, raw: null };
+  } catch {
+    return { status: 'error', st: null, raw: null };
+  }
+  return readRegularFileNoFollowSafe(file, { maxBytes });
+}
+
+function registryCacheHash(read) {
+  if (read.status === 'missing') return null;
+  if (read.status !== 'ok' || read.truncated) return undefined;
+  return createHash('sha256').update(read.bytes).digest('hex');
+}
+
+function readHashedCacheFileAt(cacheFile, canonicalUrl, read = readRegistryCacheFile(cacheFile)) {
+  try {
+    if (read.status !== 'ok' || read.truncated) return null;
+    const raw = JSON.parse(read.raw);
     if (!isPlainObject(raw)) return null;
     const storedUrl = safeHttpsUrl(raw.url);
     if (storedUrl !== canonicalUrl) return null;
@@ -931,12 +953,12 @@ function readHashedCacheFileAt(cacheFile, canonicalUrl) {
   }
 }
 
-function readPerUrlCacheFile(canonicalUrl, cacheDir) {
+function readPerUrlCacheFile(canonicalUrl, cacheDir, currentRead = undefined) {
   const hash = hashRegistryUrl(canonicalUrl);
   if (!SHA256_HEX_RE.test(hash)) return null;
   const dir = getRegistryCacheDir(cacheDir);
   const currentFile = path.join(dir, `${hash}.json`);
-  const current = readHashedCacheFileAt(currentFile, canonicalUrl);
+  const current = readHashedCacheFileAt(currentFile, canonicalUrl, currentRead);
   if (current) return current;
 
   // Backward compatibility: read legacy 24-hex per-URL cache files written before 64-hex migration.
@@ -947,8 +969,9 @@ function readPerUrlCacheFile(canonicalUrl, cacheDir) {
 function readLegacyCacheFile(canonicalUrl, cacheDir) {
   const legacyFile = path.join(resolveCacheBaseDir(cacheDir), LEGACY_CACHE_FILENAME);
   try {
-    if (!fs.existsSync(legacyFile)) return null;
-    const raw = JSON.parse(fs.readFileSync(legacyFile, 'utf8'));
+    const read = readRegistryCacheFile(legacyFile, MAX_LEGACY_CACHE_BYTES);
+    if (read.status !== 'ok' || read.truncated) return null;
+    const raw = JSON.parse(read.raw);
     if (isPlainObject(raw?.entries)) {
       for (const [k, entry] of Object.entries(raw.entries)) {
         const url = safeHttpsUrl(k);
@@ -1239,6 +1262,12 @@ function buildCleanRegistryCacheRecord(canonicalUrl, fetchedAt, validated) {
  * @param {any} [cacheDirArg]
  */
 export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(), cacheDirArg) {
+  return typeof persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg) === 'string';
+}
+
+// A hash identifies a successful write. A busy lock can leave the observed cache intact.
+// Null means a competing record superseded this one; false means persistence was unavailable.
+function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, refreshHash = undefined) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return false;
   const validated = validateRegistryPayload(data);
@@ -1265,20 +1294,30 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   const destFile = path.join(dir, `${hash}.json`);
   try {
     fs.mkdirSync(dir, { recursive: true });
-    const prev = readPerUrlCacheFile(canonical, cacheDir);
-    if (prev && prev.fetchedAt > fetchedAt) return false;
+    const read = readRegistryCacheFile(destFile);
+    const expectedHash = registryCacheHash(read);
+    if (expectedHash === undefined) return read.status === 'error' || refreshHash === undefined ? false : null;
+    if (refreshHash !== undefined && refreshHash !== expectedHash) return null;
+    const prev = readPerUrlCacheFile(canonical, cacheDir, read);
+    if (prev && prev.fetchedAt > fetchedAt) return null;
 
     const cleanRecord = buildCleanRegistryCacheRecord(canonical, fetchedAt, validated);
     const payload = JSON.stringify(cleanRecord, null, 2);
+    if (Buffer.byteLength(payload) > MAX_CACHE_RECORD_BYTES) return false;
     writeFileAtomic(destFile, payload, {
+      expectedHash,
       mode: 0o600,
       mkdir: false,
       tmpPrefix: `.${hash.slice(0, 12)}`,
     });
     pruneRegistryCacheDir(dir, destFile);
-    return true;
-  } catch {
-    return false;
+    return createHash('sha256').update(payload).digest('hex');
+  } catch (err) {
+    if (err?.code !== 'ECONFLICT' || refreshHash === undefined) return false;
+    // Check this entry against the fetch's baseline even when the writer only reported a busy lock.
+    const current = readRegistryCacheFile(destFile);
+    if (current.status !== 'error' && registryCacheHash(current) !== refreshHash) return null;
+    return err.reason === 'lock-busy' ? CACHE_WRITE_BUSY : false;
   }
 }
 
@@ -1542,6 +1581,8 @@ export async function refreshRemoteRegistry({
   const memKey = getMemoryCacheKey(targetUrl, cacheDir);
   const reqGen = (refreshGenByUrl.get(memKey) || 0) + 1;
   refreshGenByUrl.set(memKey, reqGen);
+  const committedAtStart = committedRefreshByUrl.get(memKey)?.generation || 0;
+  const refreshHash = registryCacheHash(readRegistryCacheFile(getRegistryCacheFilePath(targetUrl, cacheDir)));
 
   const effectiveTimeoutMs = resolveNetworkTimeoutMs({ timeoutMs, defaultMs: 4500, env });
   const linked = createLinkedTimeoutController(effectiveTimeoutMs, signal);
@@ -1650,11 +1691,21 @@ export async function refreshRemoteRegistry({
       ) {
         return { wiped: true };
       }
-      if (reqGen < (committedGenByUrl.get(memKey) || 0)) {
+      const previous = committedRefreshByUrl.get(memKey);
+      if (previous && reqGen < previous.generation) {
         return { superseded: true };
       }
-      committedGenByUrl.set(memKey, reqGen);
-      const written = writeCachedRemoteRegistry(parsed, targetUrl, fetchedAt, cacheDir);
+      // An older refresh may have committed while this request fetched. Only accept the bytes it published.
+      const expectedHash = previous?.diskWrite?.generation > committedAtStart ? previous.diskWrite.hash : refreshHash;
+      const writtenHash = expectedHash === undefined ? false : persistCachedRemoteRegistry(parsed, targetUrl, fetchedAt, cacheDir, expectedHash);
+      if (writtenHash === null) {
+        committedRefreshByUrl.set(memKey, { generation: reqGen });
+        inMemoryRemote.delete(memKey);
+        return { superseded: true };
+      }
+      const written = typeof writtenHash === 'string';
+      const diskWrite = written ? { generation: reqGen, hash: writtenHash } : previous?.diskWrite;
+      committedRefreshByUrl.set(memKey, { generation: reqGen, diskWrite });
       inMemoryRemote.set(memKey, {
         data: parsed,
         fetchedAt,
@@ -1663,7 +1714,7 @@ export async function refreshRemoteRegistry({
         wipeMarker: readCrossProcessWipeMarker(cacheDir),
         fromMemory: true,
       });
-      return { written };
+      return { written, cacheBusy: writtenHash === CACHE_WRITE_BUSY };
     }, {
       busyValue: { locked: true },
       onBusy: (reason) => ({ locked: true, error: reason }),
@@ -1711,8 +1762,9 @@ export async function refreshRemoteRegistry({
       const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
       return {
         ok: true,
-        cached: true,
+        cached: currentReg.source === 'remote-cached',
         stale: true,
+        persisted: false,
         registry: currentReg,
         diff: diffRegistries(beforeRegistry, currentReg),
         status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
@@ -1723,6 +1775,7 @@ export async function refreshRemoteRegistry({
       ok: true,
       cached: false,
       persisted: Boolean(commitRes.written),
+      ...(commitRes.cacheBusy ? { cacheBusy: true } : {}),
       registry: merged,
       diff: diffRegistries(beforeRegistry, merged),
       status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),

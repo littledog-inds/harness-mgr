@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { asciiVerbatim, c, cErr, stripAnsi } from '../ansi.js';
 import { loadConfigReadOnly } from '../config.js';
-import { writeFileAtomic } from '../fs-safe.js';
+import { readFileHash, writeFileAtomic } from '../fs-safe.js';
 import { listLocalSessions, parseListenSpec, parseViewportSize, REMOTE_RESIZE_LIMITS } from '../remote/protocol.js';
 import { renderAnsiToSvg, renderAnsiToPng } from '../remote/ansi-render.js';
 import { analyzeScreenGeometry } from '../remote/geometry.js';
@@ -222,7 +222,7 @@ function prepareVisualArgs(sub, rest, ctx) {
   if (sub === 'screenshot' && ext !== '.svg' && ext !== '.png') {
     throw usageError('`hm remote screenshot --out` must end in `.svg` or `.png`.', 'INVALID_OPTION');
   }
-  return { outPath, outStdout: false, ext };
+  return { outPath, expectedHash: readFileHash(outPath), outStdout: false, ext };
 }
 
 const MAX_SOAK_ACTIONS = 10_000;
@@ -236,6 +236,7 @@ function cmdRemoteAnimate(rest, ctx) {
   }
   const outPath = resolveSafeSavePath(ctx.cliOutPath, '--out');
   if (path.extname(outPath).toLowerCase() !== '.svg') throw usageError('`hm remote animate --out` must end in `.svg`.', 'INVALID_OPTION');
+  const expectedHash = readFileHash(outPath);
   let replay;
   try {
     replay = renderTapeToAnimatedSvg(readTapeFile(rest[0]));
@@ -243,7 +244,7 @@ function cmdRemoteAnimate(rest, ctx) {
     if (err?.code !== 'NO_FRAMES') throw err;
     throw usageError(err.message, 'INVALID_TAPE');
   }
-  writeFileAtomic(outPath, replay.svg, { mode: 0o600, tmpPrefix: '.hm-remote-anim' });
+  writeFileAtomic(outPath, replay.svg, { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-anim' });
   const summary = { ok: true, path: outPath, frames: replay.frames, durationMs: replay.durationMs };
   if (ctx.jsonMode) console.log(JSON.stringify(summary, null, 2));
   else console.log(c.green(`Saved ${replay.frames}-frame animated replay to ${asciiVerbatim(outPath)}`));
@@ -274,10 +275,11 @@ async function cmdRemoteSoak(rest, ctx) {
   const ext = outPath ? path.extname(outPath).toLowerCase() : null;
   if (outPath && ext !== '.json' && ext !== '.md') throw usageError('`hm remote soak --out` must end in `.json` or `.md`.', 'INVALID_OPTION');
 
+  const expectedHash = outPath ? readFileHash(outPath) : null;
   const report = await runSoak({ actions, cols, rows, thresholds, signal: ctx.signal, start: startIsolatedSession });
   const json = JSON.stringify(report, null, 2);
   const markdown = formatSoakMarkdown(report);
-  if (outPath) writeFileAtomic(outPath, `${ext === '.json' ? json : markdown}\n`, { mode: 0o600, tmpPrefix: '.hm-remote-soak' });
+  if (outPath) writeFileAtomic(outPath, `${ext === '.json' ? json : markdown}\n`, { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-soak' });
   console.log(ctx.jsonMode ? json : markdown);
   if (!report.ok) process.exitCode = 1;
 }
@@ -587,12 +589,12 @@ export async function cmdRemote(ctx) {
       const dims = { cols: screen.cols, rows: screen.rows };
       if (visual.ext === '.png') {
         try {
-          await renderAnsiToPng(screen.text || '', visual.outPath, { ...dims, signal });
+          await renderAnsiToPng(screen.text || '', visual.outPath, { ...dims, signal, expectedHash: visual.expectedHash });
         } catch (err) {
           throw new CliError(err.message, { exitCode: 1, code: err.code || 'REMOTE_ERROR', hint: err.hint });
         }
       } else {
-        writeFileAtomic(visual.outPath, renderAnsiToSvg(screen.text || '', dims), { mode: 0o600, tmpPrefix: '.hm-remote-shot' });
+        writeFileAtomic(visual.outPath, renderAnsiToSvg(screen.text || '', dims), { mode: 0o600, expectedHash: visual.expectedHash, tmpPrefix: '.hm-remote-shot' });
       }
       if (jsonMode) console.log(JSON.stringify({ ok: true, path: visual.outPath, ...dims }, null, 2));
       else console.log(c.green(`Saved screenshot to ${asciiVerbatim(visual.outPath)}`));
@@ -606,7 +608,7 @@ export async function cmdRemote(ctx) {
         process.stdout.write(escapeTerminalJsonControls(serialized));
         return;
       }
-      writeFileAtomic(visual.outPath, serialized, { mode: 0o600, tmpPrefix: '.hm-remote-tape' });
+      writeFileAtomic(visual.outPath, serialized, { mode: 0o600, expectedHash: visual.expectedHash, tmpPrefix: '.hm-remote-tape' });
       const count = tape.events?.length || 0;
       if (jsonMode) console.log(JSON.stringify({ ok: true, path: visual.outPath, events: count }, null, 2));
       else console.log(c.green(`Saved ${count} recorded event(s) to ${asciiVerbatim(visual.outPath)}`));
@@ -677,6 +679,7 @@ export async function cmdRemote(ctx) {
     if (sub === 'diagnostics') {
       const saveToStdout = ctx.cliSavePath === '-';
       const safeSavePath = ctx.cliSavePath && !saveToStdout ? resolveSafeSavePath(ctx.cliSavePath) : null;
+      const expectedHash = safeSavePath ? readFileHash(safeSavePath) : null;
       const bundle = await callClean('diagnostics', {});
       const md = formatDiagnosticBundleMarkdown(bundle);
       if (saveToStdout) {
@@ -685,7 +688,7 @@ export async function cmdRemote(ctx) {
       }
       if (safeSavePath) {
         const content = jsonMode ? JSON.stringify(bundle, null, 2) + '\n' : `${md}\n`;
-        writeFileAtomic(safeSavePath, content, { mode: 0o600, tmpPrefix: '.hm-remote-diag' });
+        writeFileAtomic(safeSavePath, content, { mode: 0o600, expectedHash, tmpPrefix: '.hm-remote-diag' });
       }
       if (jsonMode) {
         console.log(JSON.stringify(bundle, null, 2));

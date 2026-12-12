@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { isWriteLockPath } from './atomic-stage.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './text.js';
 import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
@@ -4738,6 +4739,9 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     }
 
     const absTarget = path.resolve(mappedPath);
+    if (isWriteLockPath(absTarget)) {
+      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
+    }
     const normTargetKey = exactFsKey(absTarget);
     if (seenResolvedTargets.has(normTargetKey)) {
       return {
@@ -4961,6 +4965,9 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     }
 
     const absTarget = path.resolve(mappedPath);
+    if (isWriteLockPath(absTarget)) {
+      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
+    }
     const normTargetKey = exactFsKey(absTarget);
     if (seenResolvedTargets.has(normTargetKey)) {
       return {
@@ -5411,6 +5418,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
   }
 
   const absDest = path.resolve(destDir.trim());
+  if (isWriteLockPath(absDest)) return { ok: false, code: 'EINVAL', error: 'Export destination is reserved for the atomic write lock.' };
   const rootParsed = path.parse(absDest).root;
   const homeDir = path.resolve(opts.homeDir || os.homedir());
   const configDir = resolveBackupConfigDir(opts);
@@ -5460,6 +5468,9 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
           platform: snapshot.platform || process.platform,
         });
         const outPath = path.resolve(absDest, relPath);
+        if (isWriteLockPath(outPath)) {
+          return { ok: false, code: 'EINVAL', error: 'Export target is reserved for the atomic write lock.', path: outPath };
+        }
         if (!isPathInsideOrEqual(outPath, absDest) || exactFsKey(outPath) === exactFsKey(absDest)) {
           return { ok: false, code: 'EACCES', error: `Export path traversal blocked for "${entry.path}"` };
         }

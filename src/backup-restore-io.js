@@ -67,7 +67,16 @@ function moveLink(name, link, install) {
     throw err;
   }
   try {
-    if (!matchesLink(moved, link, false)) throw restoreConflict();
+    if (!matchesLink(moved, link, false)) {
+      // A writer replaced the link before the move. Put its file back without replacing a newer entry.
+      if (fs.lstatSync(moved).isFile()) {
+        try {
+          fs.linkSync(moved, name);
+          fs.unlinkSync(moved);
+        } catch {} // The outer handler reports where the entry was preserved.
+      }
+      throw restoreConflict();
+    }
     try {
       install();
     } catch (err) {

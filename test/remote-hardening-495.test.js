@@ -1331,10 +1331,12 @@ test('#495 a config lock is never visible without its owner', (t) => {
 
 test('#495 a lock that cannot be created reports the filesystem error, not contention', (t) => {
   const configDir = fs.mkdtempSync(path.join(ROOT, 'lock-full-'));
-  const write = fs.writeFileSync;
-  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
-    if (String(file).includes('config.json.lock')) throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
-    return write(file, ...args);
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, ...args) => {
+    if (flags === 'wx' && path.basename(file).startsWith('config.json.lock.')) {
+      throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+    }
+    return open(file, flags, ...args);
   });
   assert.equal(saveConfigSafe({ theme: 'copper-slate' }, { configDir }).code, 'ENOSPC');
 });
