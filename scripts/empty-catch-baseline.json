@@ -28,7 +28,7 @@
     "src/ecosystem/preview.js": 2,
     "src/file-lock.js": 5,
     "src/fonts.js": 4,
-    "src/fs-safe.js": 10,
+    "src/fs-safe.js": 9,
     "src/inventory-cache.js": 1,
     "src/live-probes.js": 10,
     "src/local-data.js": 4,

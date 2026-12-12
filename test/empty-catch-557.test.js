@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import childProcess from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -259,51 +260,64 @@ test('#557 backup delete: EIO on blob GC is reported with a warning', (t) => {
   }
 });
 
-/** Fail `fs.fsyncSync` with `code` only for descriptors opened on `targetPath`. */
-function failFsyncFor(t, targetPath, code) {
-  const realOpen = fs.openSync;
-  const realFsync = fs.fsyncSync;
-  const fds = new Set();
-  t.mock.method(fs, 'openSync', (p, ...rest) => {
-    const fd = realOpen.call(fs, p, ...rest);
-    if (String(p) === targetPath) fds.add(fd);
-    return fd;
+// Inject faults in the real restore worker. The parent also fsyncs the backup store.
+function failRestoreFsync(t, root, code, failCleanup) {
+  const marker = path.join(root, 'fsync-called');
+  const preload = path.join(root, 'restore-fault.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    fs.fsyncSync = () => {
+      fs.writeFileSync(${JSON.stringify(marker)}, 'called');
+      throw Object.assign(new Error('restore fsync failed'), { code: ${JSON.stringify(code)} });
+    };
+    if (${failCleanup}) {
+      fs.unlinkSync = () => { throw Object.assign(new Error('unlink failed'), { code: 'EACCES' }); };
+    }
+  `);
+  const spawn = childProcess.spawnSync;
+  t.mock.method(childProcess, 'spawnSync', (cmd, args, opts) => {
+    if (cmd === process.execPath && path.basename(args[0]) === 'backup-restore-io.js') {
+      return spawn(cmd, ['--require', preload, ...args], opts);
+    }
+    return spawn(cmd, args, opts);
   });
-  t.mock.method(fs, 'fsyncSync', (fd) => {
-    if (fds.has(fd)) throw errnoError(code);
-    return realFsync.call(fs, fd);
-  });
+  return marker;
 }
 
-test('#557 backup restore: EIO from fsync on a recreated file fails the restore and removes the partial file', (t) => {
-  const sb = createSandbox();
-  try {
-    const { target, ids } = snapshotTwice(sb);
-    fs.unlinkSync(target);
-    failFsyncFor(t, target, 'EIO');
-    const res = restoreBackupSnapshot(ids[1], sb.opts);
-    assert.equal(res.ok, false);
-    assert.equal(res.code, 'EIO');
-    assert.match(res.error, /Failed to restore new file/);
-    assert.equal(fs.existsSync(target), false, 'no unsynced partial file is left behind');
-  } finally {
-    rmTemp(sb.root);
-  }
-});
-
-test('#557 backup restore: fsync unsupported by the filesystem (ENOTSUP) still restores', (t) => {
-  const sb = createSandbox();
-  try {
-    const { target, ids } = snapshotTwice(sb);
-    fs.unlinkSync(target);
-    failFsyncFor(t, target, 'ENOTSUP');
-    const res = restoreBackupSnapshot(ids[1], sb.opts);
-    assert.equal(res.ok, true, res.error);
-    assert.equal(fs.readFileSync(target, 'utf8'), JSON.stringify({ idx: 1 }));
-  } finally {
-    rmTemp(sb.root);
-  }
-});
+for (const [code, succeeds, failCleanup] of [
+  ['EIO', false, false], ['ENOTSUP', true, false], ['EOPNOTSUPP', true, false],
+  ['EBADF', false, false], ['EPERM', process.platform === 'win32', false], ['EIO', false, true],
+]) {
+  test(`#557 backup restore: fsync ${code} on a new file (cleanup failure: ${failCleanup})`, (t) => {
+    const sb = createSandbox();
+    try {
+      const { target, ids } = snapshotTwice(sb);
+      fs.unlinkSync(target);
+      const before = fs.readdirSync(sb.configDir);
+      const marker = failRestoreFsync(t, sb.root, code, failCleanup);
+      const res = restoreBackupSnapshot(ids[1], sb.opts);
+      assert.equal(fs.existsSync(marker), true, 'the worker reached fsync');
+      assert.equal(res.ok, succeeds, res.error);
+      if (succeeds) {
+        assert.equal(fs.readFileSync(target, 'utf8'), JSON.stringify({ idx: 1 }));
+      } else {
+        assert.equal(res.code, code);
+        assert.match(res.error, /restore fsync failed/);
+        assert.equal(fs.existsSync(target), false);
+        if (failCleanup) {
+          const leftover = fs.readdirSync(sb.configDir).filter(name => !before.includes(name));
+          assert.equal(leftover.length, 1);
+          assert.ok(res.error.includes(path.join(sb.configDir, leftover[0])));
+          assert.match(res.error, /EACCES/);
+        } else {
+          assert.deepEqual(fs.readdirSync(sb.configDir), before);
+        }
+      }
+    } finally {
+      rmTemp(sb.root);
+    }
+  });
+}
 
 test('#557 backup prune: EACCES removing a stale temp file is reported with its exact path', (t) => {
   const sb = createSandbox();

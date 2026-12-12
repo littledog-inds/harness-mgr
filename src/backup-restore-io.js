@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { restoreConflict, sameIdentity } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
-import { writeFileAtomic } from './fs-safe.js';
+import { BACKUP_FSYNC_FALLBACK_CODES, writeFileAtomic } from './fs-safe.js';
 
 function checkedName(name) {
   if (!name || name === '.' || name === '..' || name !== path.basename(name) ||
@@ -130,7 +130,9 @@ export function applyRestore(request, bytes) {
     return;
   }
   if (!expectedHash) {
-    writeFileAtomic(name, bytes, { mode, mkdir: false, publishExclusive: fs.linkSync });
+    writeFileAtomic(name, bytes, {
+      mode, mkdir: false, publishExclusive: fs.linkSync, ignorableFsyncCodes: BACKUP_FSYNC_FALLBACK_CODES,
+    });
     return;
   }
   const checkCurrent = () => {

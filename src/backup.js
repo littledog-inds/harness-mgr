@@ -23,6 +23,7 @@ import {
 } from './diff.js';
 import {
   writeFileAtomic,
+  BACKUP_FSYNC_FALLBACK_CODES,
   sleepSyncMs,
   isPidAlive,
   readRegularFileNoFollowSafe,
@@ -952,8 +953,6 @@ function writeFileAtomicSecure(destPath, data, mode = 0o600) {
  * Creates an exclusive temp file (`O_CREAT | O_EXCL | O_WRONLY`), flushes asynchronously,
  * and retries transient Windows rename locks via async timer backoff (never `Atomics.wait`).
  */
-const UNSUPPORTED_SYNC_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
-
 async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
   const safeMode = (Number(mode) & 0o777) || 0o600;
   const dir = path.dirname(destPath);
@@ -980,13 +979,13 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
     try {
       await fh.datasync();
     } catch (dsErr) {
-      if (!UNSUPPORTED_SYNC_CODES.has(dsErr?.code) && !(IS_WIN && dsErr?.code === 'EPERM')) {
+      if (!BACKUP_FSYNC_FALLBACK_CODES.has(dsErr?.code)) {
         throw dsErr;
       }
       try {
         await fh.sync();
       } catch (sErr) {
-        if (!UNSUPPORTED_SYNC_CODES.has(sErr?.code) && !(IS_WIN && sErr?.code === 'EPERM')) {
+        if (!BACKUP_FSYNC_FALLBACK_CODES.has(sErr?.code)) {
           throw sErr;
         }
       }
