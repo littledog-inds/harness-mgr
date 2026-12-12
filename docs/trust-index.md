@@ -142,9 +142,9 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactUrlMatch` | [src/redaction.js#L381](../src/redaction.js#L381) | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
 | `redactStandaloneJwts` | [src/redaction.js#L470](../src/redaction.js#L470) | Redacts standalone three-part base64url JWT tokens in linear time. |
 | `redactCliArgCredentials` | [src/redaction.js#L524](../src/redaction.js#L524) | Redacts credential values that follow secret-bearing CLI flags without touching already-redacted or placeholder values. |
-| `redactClippedHomePaths` | [src/redaction.js#L623](../src/redaction.js#L623) | Screen captures only; matches fragments of the current home directory next to a clip edge. |
-| `redactSensitiveOutput` | [src/redaction.js#L748](../src/redaction.js#L748) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
-| `redactSecretsText` | [src/redaction.js#L815](../src/redaction.js#L815) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
+| `redactClippedHomePaths` | [src/redaction.js#L625](../src/redaction.js#L625) | Screen captures only; matches fragments of the current home directory next to a clip edge. |
+| `redactSensitiveOutput` | [src/redaction.js#L750](../src/redaction.js#L750) | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
+| `redactSecretsText` | [src/redaction.js#L817](../src/redaction.js#L817) | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `redactRecordedPayload` | [src/remote/recorder.js#L76](../src/remote/recorder.js#L76) | Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted. |
 | `maskStructuredSecrets` | [src/structured-redaction.js#L302](../src/structured-redaction.js#L302) | Masks env, header and secret-key values in JSON/JSONC/TOML/YAML config text by structure. |
 | `redactStructuredConfigText` | [src/structured-redaction.js#L320](../src/structured-redaction.js#L320) | Returns config text safe to render: structural env/header masking plus regex secret redaction. |
