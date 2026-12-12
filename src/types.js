@@ -414,6 +414,13 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} enabled
  * @property {boolean} broken
  * @property {string | null} issue
+ * @property {number} [timeout] Hook timeout when the config sets one (Hermes).
+ * @property {string[]} [paths] Config files that hold a copy of this hook.
+ * @property {Array<{ path: string, scope: string, hash: string | null, truncated?: boolean }>} [copyHashes]
+ * @property {'identical' | 'override' | 'unverified'} [duplicateStatus]
+ * @property {number} [sameFileDuplicates] Identical copies of this hook inside its own config file (#635).
+ * @property {string} [sameFileSignature] Hash of the duplicated hook definition, shared by its same-file copies.
+ * @property {boolean} [truncated]
  */
 
 /**

@@ -556,7 +556,10 @@ test('#92 hooks: pre-redaction signatures (Cursor/Agy/statusLine), standalone JS
       ].join('\n')
     );
 
-    const hooks = scanHooksAndPlugins({ homeDir, cwd });
+    // Hermetic PATH (#635): bare runner names resolve against stubs, never the host PATH.
+    const stubBin = path.join(root, 'stub-bin');
+    for (const name of ['node', 'python3', 'pwsh', 'curl']) makeFakeExecutable(stubBin, name);
+    const hooks = scanHooksAndPlugins({ homeDir, cwd, env: { PATH: stubBin, PATHEXT: '.CMD;.EXE' } });
     const serialized = JSON.stringify(hooks);
 
     // Secret & prompt text must NEVER leak

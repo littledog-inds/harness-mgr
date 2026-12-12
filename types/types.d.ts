@@ -377,6 +377,30 @@ export type HookRecord = {
     enabled: boolean;
     broken: boolean;
     issue: string | null;
+    /**
+     * Hook timeout when the config sets one (Hermes).
+     */
+    timeout?: number;
+    /**
+     * Config files that hold a copy of this hook.
+     */
+    paths?: string[];
+    copyHashes?: Array<{
+        path: string;
+        scope: string;
+        hash: string | null;
+        truncated?: boolean;
+    }>;
+    duplicateStatus?: 'identical' | 'override' | 'unverified';
+    /**
+     * Identical copies of this hook inside its own config file (#635).
+     */
+    sameFileDuplicates?: number;
+    /**
+     * Hash of the duplicated hook definition, shared by its same-file copies.
+     */
+    sameFileSignature?: string;
+    truncated?: boolean;
 };
 export type EcosystemResult = {
     configs: HarnessConfigSummary[];
@@ -1069,6 +1093,13 @@ export type CliJsonValidationResult = {
  * @property {boolean} enabled
  * @property {boolean} broken
  * @property {string | null} issue
+ * @property {number} [timeout] Hook timeout when the config sets one (Hermes).
+ * @property {string[]} [paths] Config files that hold a copy of this hook.
+ * @property {Array<{ path: string, scope: string, hash: string | null, truncated?: boolean }>} [copyHashes]
+ * @property {'identical' | 'override' | 'unverified'} [duplicateStatus]
+ * @property {number} [sameFileDuplicates] Identical copies of this hook inside its own config file (#635).
+ * @property {string} [sameFileSignature] Hash of the duplicated hook definition, shared by its same-file copies.
+ * @property {boolean} [truncated]
  */
 /**
  * Unified result returned by `scanEcosystem()` and `scanEcosystemAsync()`.

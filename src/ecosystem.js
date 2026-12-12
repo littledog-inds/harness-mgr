@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { isOfflineMode } from './net.js';
-import { IS_WIN } from './platform.js';
 import {
   APPDATA,
   HOME,
@@ -14,6 +13,7 @@ import {
 import { scanHarnessConfigsAndMcps } from './ecosystem/mcp.js';
 import { scanRulesFiles } from './ecosystem/rules.js';
 import { scanHooksAndPlugins } from './ecosystem/hooks.js';
+import { resolveHermesHome } from './ecosystem/hooks-hermes.js';
 import { scanSkills } from './ecosystem/skills.js';
 import { scanLsps } from './ecosystem/lsps.js';
 
@@ -51,7 +51,12 @@ export function scanEcosystem(opts = {}) {
   const home = opts.homeDir || HOME;
   const appData = opts.appDataDir || (opts.homeDir ? path.join(home, 'AppData', 'Roaming') : APPDATA);
   const localAppData = opts.localAppDataDir || (opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
-  const hermesHome = IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes');
+  // A sandboxed homeDir reads HERMES_HOME only from opts.env, never from the real environment.
+  const hermesHome = resolveHermesHome({
+    home,
+    localAppData,
+    env: opts.homeDir ? opts.env || null : opts.env || process.env,
+  });
 
   // 1 & 2. Harness Config & Auth readiness + MCP Server Inventory across harnesses & desktop apps
   const { configs, mcpServers, mcpGroups } = scanHarnessConfigsAndMcps({ home, appData, hermesHome, opts });
@@ -86,7 +91,7 @@ export function scanEcosystem(opts = {}) {
   const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: opts.cwd });
 
   // 6. Read-only, secret-redacted harness hooks, plugins, custom commands, agents & statuslines (#83)
-  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd });
+  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd, hermesHome, ...(opts.env ? { env: opts.env } : {}) });
 
   return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
 }
