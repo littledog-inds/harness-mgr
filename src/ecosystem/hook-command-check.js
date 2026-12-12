@@ -476,6 +476,7 @@ function isPathLike(token) {
   return isAbsolutePathAnyPlatform(token) || /^~[\\/]/.test(token) || token.includes('/') || token.includes('\\');
 }
 
+const LONE_VAR_RE = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_][A-Za-z0-9_]*%)$/;
 const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
 
 // zsh option names (case and underscores ignored) that read commands from stdin, like `-s`.
@@ -496,26 +497,32 @@ const NO_SCRIPT = Object.freeze({ inline: false, script: null });
 const UNKNOWN = Object.freeze({ inline: true, script: null });
 
 /**
- * Resolve one shell word as the shell sees it: a quoted variable expands (so `"$MODE"` may be
- * an option), anything else stays as written. Returns `undefined` when the value is dynamic.
+ * Resolve one shell word as the shell sees it, so `"$MODE"` or `$MODE` may be an option.
+ * Returns `undefined` when the value cannot be known statically.
  */
 function resolveShellWord(word, expand) {
   if (!word) return null;
   if (DYNAMIC_SHELL_RE.test(word.text)) return undefined;
-  if (word.quoted && HAS_VAR_RE.test(word.text)) {
-    const exp = expand(word.text);
-    if (exp.dynamic) return undefined;
-    // An unset quoted variable is an empty word to the shell.
-    return exp.unset.length ? '' : exp.value;
+  if (!HAS_VAR_RE.test(word.text)) return restoreLiterals(word.text);
+  const exp = expand(word.text);
+  if (exp.dynamic) return undefined;
+  if (exp.unset.length && LONE_VAR_RE.test(word.text)) {
+    // A lone unset variable: quoted it is an empty word, unquoted the word vanishes.
+    return word.quoted ? '' : undefined;
   }
-  return restoreLiterals(word.text);
+  // Inside a longer word (`$UNSET/run.sh`) the shape still decides; the caller reports the unset name.
+  // An unquoted expansion with spaces splits into several words.
+  if (!word.quoted && /\s/.test(exp.value)) return undefined;
+  return exp.value;
 }
 
 /**
- * Find the script operand of `sh`/`bash`/`zsh`, tracking stdin mode up to the first operand:
- * `-s` (also in clusters such as `-es`, and `+s` to turn it off) and, for zsh, the named
- * options `stdin` / `shinstdin` and their `no` forms. bash and sh read `-o` / `-O` values
- * from the next word; zsh's only value flag is `-o`, whose value may also be attached.
+ * Find the script operand of `sh`/`bash`/`zsh`, reading options up to the first operand.
+ * `-s` (also in clusters such as `-es`) and, for zsh, the named options `stdin` /
+ * `shinstdin` select stdin mode. bash and sh read `-o` / `-O` values from the next word;
+ * zsh's only value flag is `-o`, whose value may also be attached. Option forms whose effect
+ * on stdin mode differs between shells (`+s`, `no` forms, zsh long options) give `UNKNOWN`,
+ * which is never reported as broken.
  *
  * @param {Array<{ text: string, quoted: boolean }>} words
  * @returns {ScriptArgResult}
@@ -523,18 +530,15 @@ function resolveShellWord(word, expand) {
 function findShellScriptArg(words, startIdx, shellBase, expand) {
   const isZsh = shellBase === 'zsh';
   let stdin = false;
+  let unknown = false;
   const applyNamedOption = (name, on) => {
     if (!isZsh) return;
-    let norm = name.toLowerCase().replaceAll('_', '');
-    let enable = on;
-    if (norm.startsWith('no')) {
-      norm = norm.slice(2);
-      enable = !on;
-    }
-    if (ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = enable;
+    const norm = name.toLowerCase().replaceAll('_', '');
+    if (on && ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = true;
+    else if (norm.includes('stdin')) unknown = true;
   };
   const operand = (j, value) => {
-    if (stdin) return UNKNOWN;
+    if (stdin || unknown) return UNKNOWN;
     const word = words[j];
     // An empty operand fails in sh/bash/zsh (`sh ""` exits 127), so check it as a missing script.
     if (value === '') return { inline: false, script: word.text };
@@ -548,10 +552,15 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
   for (let j = startIdx; j < words.length; j++) {
     const value = resolveShellWord(words[j], expand);
     if (value === undefined) return UNKNOWN;
-    if (value === '--') return j + 1 < words.length ? operand(j + 1, resolveShellWord(words[j + 1], expand) ?? '') : NO_SCRIPT;
+    // `--` and a lone `-` end the options: the next word is the script, whatever its name.
+    if (value === '--' || value === '-') {
+      if (j + 1 >= words.length || stdin || unknown) return stdin || unknown ? UNKNOWN : NO_SCRIPT;
+      return { inline: false, script: words[j + 1].text };
+    }
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
     if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
     if (value.startsWith('--')) {
+      if (isZsh && /stdin/i.test(value)) unknown = true;
       if (!value.includes('=') && RUNNER_VALUE_FLAGS.shell.has(value)) j++;
       continue;
     }
@@ -563,7 +572,9 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
       // An invalid option character ends what this checker can model in the cluster.
       if (!/[A-Za-z]/.test(ch)) break;
       if (ch === 's') {
-        stdin = on;
+        // `+s` after `-s` keeps stdin mode in bash but not in zsh.
+        if (on) stdin = true;
+        else unknown = true;
       } else if (ch === 'o' && isZsh && k + 1 < value.length) {
         applyNamedOption(value.slice(k + 1), on);
         break;
