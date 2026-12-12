@@ -4,6 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { IS_WIN } from '../platform.js';
 import { detectBrokenHookScript, withHookVars } from './hook-command-check.js';
 import {
   MAX_ECO_READ_BYTES,
@@ -15,12 +16,56 @@ import {
 } from './shared.js';
 
 const YAML_KEY_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/;
+// Literal (`|`) or folded (`>`) block scalar header, with optional chomping/indent indicators.
+const BLOCK_SCALAR_RE = /^([|>])[-+0-9]*\s*(?:#.*)?$/;
 
-function applyHermesHookProp(hook, text) {
+function indentOf(line) {
+  return line.length - line.trimStart().length;
+}
+
+/**
+ * Read the indented body of a block scalar whose header is on line `start`.
+ *
+ * @returns {{ text: string, last: number }} `last` is the index of the final consumed line
+ */
+function readBlockScalar(lines, start, keyIndent, style) {
+  const parts = [];
+  let bodyIndent = null;
+  let j = start + 1;
+  for (; j < lines.length; j++) {
+    const line = lines[j];
+    if (!line.trim()) {
+      parts.push('');
+      continue;
+    }
+    const ind = indentOf(line);
+    if (ind <= keyIndent) break;
+    if (bodyIndent === null) bodyIndent = ind;
+    parts.push(line.slice(Math.min(bodyIndent, ind)));
+  }
+  while (parts.length && parts[parts.length - 1] === '') parts.pop();
+  return { text: style === '|' ? parts.join('\n') : parts.join(' ').trim(), last: j - 1 };
+}
+
+/**
+ * Apply one `key: value` line (or a block scalar that starts there) to `hook`.
+ *
+ * @returns {number} index of the last line consumed
+ */
+function applyHermesHookLine(hook, text, lines, i, keyIndent) {
   const m = text.match(YAML_KEY_RE);
-  if (!m) return;
-  const key = m[1];
-  const val = stripYamlScalar(m[2]);
+  if (!m) return i;
+  const block = m[2].trim().match(BLOCK_SCALAR_RE);
+  if (block) {
+    const { text: body, last } = readBlockScalar(lines, i, keyIndent, block[1]);
+    setHermesHookProp(hook, m[1], body);
+    return last;
+  }
+  setHermesHookProp(hook, m[1], stripYamlScalar(m[2]));
+  return i;
+}
+
+function setHermesHookProp(hook, key, val) {
   if (val === null) return;
   if (key === 'command') hook.command = val;
   else if (key === 'matcher') hook.matcher = val;
@@ -40,7 +85,8 @@ function applyHermesHookProp(hook, text) {
  *       timeout: 10
  * ```
  *
- * Plain scalar list items (`- ./hook.sh`) are read as the command. Nested mappings are ignored.
+ * Plain scalar list items (`- ./hook.sh`) are read as the command. Literal and folded block
+ * scalars (`command: |`) are read with their indented body. Nested mappings are ignored.
  *
  * @param {string} text
  * @returns {Array<{ event: string, command: string, matcher: string | null, timeout: number | null, enabled: boolean, line: number }>}
@@ -96,15 +142,29 @@ export function parseHermesHooksYaml(text) {
       propIndent = indent + dash[0].length;
       const rest = trimmed.slice(dash[0].length).trim();
       if (rest) {
-        if (YAML_KEY_RE.test(rest)) applyHermesHookProp(current, rest);
+        if (YAML_KEY_RE.test(rest)) i = applyHermesHookLine(current, rest, lines, i, propIndent);
         else current.command = stripYamlScalar(rest);
       }
       continue;
     }
-    if (current && indent === propIndent) applyHermesHookProp(current, trimmed);
+    if (current && indent === propIndent) i = applyHermesHookLine(current, trimmed, lines, i, propIndent);
   }
   flush();
   return hooks;
+}
+
+/**
+ * Hermes home: `HERMES_HOME` when set, else `<LOCALAPPDATA>\hermes` on Windows or `~/.hermes`.
+ *
+ * @param {{ home: string, localAppData: string, env?: Record<string, string | undefined> | null }} params
+ * @returns {string}
+ */
+export function resolveHermesHome({ home, localAppData, env = null }) {
+  const fromEnv = env && typeof env.HERMES_HOME === 'string' ? env.HERMES_HOME.trim() : '';
+  if (fromEnv) {
+    return path.resolve(/^~(?:[\\/]|$)/.test(fromEnv) ? path.join(home, fromEnv.slice(1)) : fromEnv);
+  }
+  return IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes');
 }
 
 /**

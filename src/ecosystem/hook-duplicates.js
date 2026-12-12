@@ -3,8 +3,8 @@
  *
  * Cross-file: items that share harness/kind/event/name across config files get `paths`,
  * `copyHashes`, and `duplicateStatus` (`identical` | `override` | `unverified`).
- * Same-file: identical entries inside one config file get `sameFileDuplicates` (copy count)
- * and `duplicateStatus: 'identical'`.
+ * Same-file: identical entries inside one config file get `sameFileDuplicates` (copy count),
+ * `sameFileSignature` (definition hash), and `duplicateStatus: 'identical'`.
  */
 import { normalizeFsPath } from '../platform.js';
 import {
@@ -138,6 +138,8 @@ function annotateSameFileDuplicates(items, rawSigByItem, fileBackedItems) {
     if (group.length < 2) continue;
     for (const item of group) {
       item.sameFileDuplicates = group.length;
+      // Content hash of the hook definition (never the definition itself), so Doctor keeps distinct groups apart.
+      item.sameFileSignature = rawSigByItem.get(item);
       if (!item.duplicateStatus) item.duplicateStatus = 'identical';
       if (!Array.isArray(item.paths) || item.paths.length === 0) item.paths = [item.path];
     }

@@ -77,7 +77,9 @@ export function collectHookHealthItems(hooks) {
       ? [...new Set(h.copyHashes.map((c) => c?.hash).filter((x) => typeof x === 'string' && x.length > 0))].sort()
       : [];
     const contentSig =
-      hashes.length > 0 ? `hash:${hashes.join(',')}` : typeof h.command === 'string' && h.command ? `cmd:${h.command}` : '';
+      !crossFile && typeof h.sameFileSignature === 'string' && h.sameFileSignature
+        ? `sig:${h.sameFileSignature}`
+        : hashes.length > 0 ? `hash:${hashes.join(',')}` : typeof h.command === 'string' && h.command ? `cmd:${h.command}` : '';
     const sortedNormPaths = [...locMap.keys()].sort().join('\0');
     const groupKey = `${harnessLabel}\0${h.kind || 'hook'}\0${h.event || ''}\0${String(h.name || '').toLowerCase()}\0${contentSig}\0${sortedNormPaths}`;
 

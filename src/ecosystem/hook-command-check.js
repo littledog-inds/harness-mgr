@@ -5,14 +5,13 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, IS_WSL, normalizeFsPath } from '../platform.js';
+import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { getWinPathExts } from '../fs-safe.js';
 import { partitionWslPathDirs } from '../inventory-cache.js';
 import {
   findExecutableInDirs,
   isAbsolutePathAnyPlatform,
   isRemoteOrWslUncPath,
-  parsePathEnvDirs,
   redactHookDisplayText,
   statSafe,
 } from './shared.js';
@@ -241,38 +240,62 @@ function isRunnerInlineCodeFlag(family, arg) {
 
 const SCRIPT_FILE_EXT_RE = /\.(?:js|mjs|cjs|ts|mts|cts|sh|bash|zsh|py|ps1|bat|cmd|rb|pl)$/i;
 
-function tokenizeSimpleCommand(cmd) {
-  const tokens = [];
-  if (typeof cmd !== 'string') return tokens;
+// Private-use markers for `$` / `%` the shell keeps literal (single quotes, backslash escapes).
+const LITERAL_DOLLAR = '';
+const LITERAL_PERCENT = '';
+
+function restoreLiterals(text) {
+  return String(text ?? '').replaceAll(LITERAL_DOLLAR, '$').replaceAll(LITERAL_PERCENT, '%');
+}
+
+/**
+ * Split a command string into shell words. `$` and `%` inside single quotes, and `\$`,
+ * become literal markers so variable expansion skips them, as the shell does.
+ *
+ * @param {string} cmd
+ * @returns {Array<{ text: string, quoted: boolean }>}
+ */
+function tokenizeShellWords(cmd) {
+  const words = [];
+  if (typeof cmd !== 'string') return words;
   let i = 0;
   const len = cmd.length;
   while (i < len) {
     while (i < len && /\s/.test(cmd[i])) i++;
     if (i >= len) break;
     let tok = '';
+    let quoted = false;
     while (i < len && !/\s/.test(cmd[i])) {
       const ch = cmd[i];
       if (ch === '"' || ch === "'") {
         const quote = ch;
+        quoted = true;
         i++;
         while (i < len && cmd[i] !== quote) {
-          if (cmd[i] === '\\' && quote === '"' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
-            tok += cmd[i + 1];
+          if (quote === '"' && cmd[i] === '\\' && i + 1 < len && (cmd[i + 1] === '"' || cmd[i + 1] === '\\' || cmd[i + 1] === '$')) {
+            tok += cmd[i + 1] === '$' ? LITERAL_DOLLAR : cmd[i + 1];
             i += 2;
+            continue;
+          }
+          if (quote === "'" && (cmd[i] === '$' || cmd[i] === '%')) {
+            tok += cmd[i] === '$' ? LITERAL_DOLLAR : LITERAL_PERCENT;
+            i++;
             continue;
           }
           tok += cmd[i++];
         }
         if (i < len && cmd[i] === quote) i++;
+      } else if (ch === '\\' && cmd[i + 1] === '$') {
+        tok += LITERAL_DOLLAR;
+        i += 2;
       } else {
         tok += cmd[i++];
       }
     }
-    if (tok) tokens.push(tok);
+    if (tok) words.push({ text: tok, quoted });
   }
-  return tokens;
+  return words;
 }
-
 
 const OK = Object.freeze({ broken: false, issue: null });
 
@@ -321,14 +344,40 @@ function lookupEnv(env, name) {
   return undefined;
 }
 
-function buildPathResolver(pathEnv, pathExt) {
+/**
+ * Local PATH directories for one lookup. Relative entries (and empty POSIX entries, which mean
+ * the current directory) resolve against the hook's run directory. Remote shares are skipped.
+ */
+function parseHookPathDirs(pathEnv, runDir) {
+  let unknown = false;
+  const dirs = [];
+  for (const part of String(pathEnv).split(IS_WIN ? ';' : ':')) {
+    let dir = part.trim().replace(/^"|"$/g, '');
+    if (!dir) {
+      if (IS_WIN) continue;
+      dir = '.';
+    }
+    if (!isAbsolutePathAnyPlatform(dir)) {
+      if (!runDir) {
+        unknown = true;
+        continue;
+      }
+      dir = path.resolve(runDir, dir);
+    }
+    if (isRemoteOrWslUncPath(dir)) {
+      unknown = true;
+      continue;
+    }
+    dirs.push(dir);
+  }
+  const { native, interop } = partitionWslPathDirs(uniqueDirs(dirs));
+  return { native, interop, unknown };
+}
+
+function buildPathResolver(pathEnv, pathExt, runDir) {
   const hasPath = typeof pathEnv === 'string' && pathEnv.trim().length > 0;
-  const allDirs = hasPath ? parsePathEnvDirs(pathEnv) : [];
-  // Remote SMB/UNC PATH entries are never probed during scans; a local miss is then "unknown".
-  const dirs = allDirs.filter((d) => !isRemoteOrWslUncPath(d));
-  const skippedRemote = dirs.length !== allDirs.length;
+  const { native, interop, unknown } = hasPath ? parseHookPathDirs(pathEnv, runDir) : { native: [], interop: [], unknown: true };
   const winExts = IS_WIN ? getWinPathExts(pathExt) : null;
-  const interopDirs = hasPath && IS_WSL ? partitionWslPathDirs(pathEnv.split(':')).interop : [];
   const cache = new Map();
   /** @returns {boolean | null} null when the answer is unknown */
   return (name) => {
@@ -336,10 +385,9 @@ function buildPathResolver(pathEnv, pathExt) {
     const key = IS_WIN ? name.toLowerCase() : name;
     if (cache.has(key)) return cache.get(key);
     // WSL interop dirs (/mnt/<drive>) are probed only on a miss, because 9P stats are slow.
-    const hit = Boolean(
-      findExecutableInDirs(name, dirs, winExts) || (interopDirs.length && findExecutableInDirs(name, interopDirs, winExts))
-    );
-    const result = hit ? true : skippedRemote ? null : false;
+    const hit = Boolean(findExecutableInDirs(name, native, winExts) || (interop.length && findExecutableInDirs(name, interop, winExts)));
+    // A miss is only "missing" when every PATH entry was checked locally.
+    const result = hit ? true : unknown ? null : false;
     cache.set(key, result);
     return result;
   };
@@ -355,17 +403,18 @@ export function createHookCheckContext({ homeDir, workDir = null, env = null }) 
   const resolvers = new Map();
   /**
    * @param {string} name
-   * @param {Record<string, string | null>} [vars] per-hook overrides; `PATH` / `PATHEXT` here win over the environment
-   * @returns {boolean | null} null when PATH is unknown
+   * @param {Record<string, string | null> | null} [vars] per-hook overrides; `PATH` / `PATHEXT` here win over the environment
+   * @param {string | null} [runDir] directory the hook runs in, for relative PATH entries
+   * @returns {boolean | null} null when the answer is unknown
    */
-  const commandExists = (name, vars = null) => {
+  const commandExists = (name, vars = null, runDir = null) => {
     const pathOverride = vars ? lookupEnv(vars, 'PATH') : undefined;
     const extOverride = vars ? lookupEnv(vars, 'PATHEXT') : undefined;
     if (pathOverride === null || extOverride === null) return null;
     const pathEnv = pathOverride ?? lookupEnv(effEnv, 'PATH');
     const pathExt = extOverride ?? lookupEnv(effEnv, 'PATHEXT');
-    const key = `${pathEnv ?? ''}\0${pathExt ?? ''}`;
-    if (!resolvers.has(key)) resolvers.set(key, buildPathResolver(pathEnv, pathExt));
+    const key = `${pathEnv ?? ''}\0${pathExt ?? ''}\0${runDir ?? ''}`;
+    if (!resolvers.has(key)) resolvers.set(key, buildPathResolver(pathEnv, pathExt, runDir));
     return resolvers.get(key)(name);
   };
   const vars = { HOME: homeDir };
@@ -390,12 +439,13 @@ export function withHookVars(ctx, extraVars) {
 
 /**
  * Expand `~`, `$VAR`, `${VAR}` (and `%VAR%` on Windows) in one command token.
+ * Literal markers from the tokenizer are restored without expansion.
  *
  * @returns {{ value: string, unset: string[], dynamic: boolean }}
  */
 export function expandHookToken(raw, ctx) {
   let value = String(raw ?? '').trim();
-  if (DYNAMIC_SHELL_RE.test(value)) return { value, unset: [], dynamic: true };
+  if (DYNAMIC_SHELL_RE.test(value)) return { value: restoreLiterals(value), unset: [], dynamic: true };
   const unset = [];
   let dynamic = false;
   value = value.replace(IS_WIN ? POSIX_AND_WIN_VAR_RE : POSIX_VAR_RE, (match, braced, bare, pct) => {
@@ -417,23 +467,28 @@ export function expandHookToken(raw, ctx) {
   });
   if (/^~[\\/]/.test(value)) value = path.join(ctx.homeDir, value.slice(2));
   else if (value === '~') value = ctx.homeDir;
-  return { value, unset, dynamic };
+  return { value: restoreLiterals(value), unset, dynamic };
 }
+
+const LITERAL_EXPANSION = (raw) => ({ value: String(raw ?? '').trim(), unset: [], dynamic: false });
 
 function isPathLike(token) {
   return isAbsolutePathAnyPlatform(token) || /^~[\\/]/.test(token) || token.includes('/') || token.includes('\\');
 }
 
+const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
+
 function unsetVarIssue(name) {
   return { broken: true, issue: `Hook command uses unset variable $${name}` };
 }
 
-function checkBareCommand(name, displayToken, ctx) {
-  if (!BARE_COMMAND_RE.test(name) || isShellBuiltin(name)) return null;
-  if (IS_WIN && WIN_CMDLET_RE.test(name)) return null;
-  if (ctx.commandExists(name, ctx.vars) !== false) return null;
+function checkBareCommand(name, displayToken, { ctx, lookupVars, runDir, literalArgv }) {
+  if (!BARE_COMMAND_RE.test(name)) return null;
+  // An argv array is exec'd directly: shell builtins do not exist there.
+  if (!literalArgv && (isShellBuiltin(name) || (IS_WIN && WIN_CMDLET_RE.test(name)))) return null;
+  if (ctx.commandExists(name, lookupVars, runDir) !== false) return null;
   // Report the token as written: an expanded `$VAR` value may be a secret the redactor cannot recognize.
-  return { broken: true, issue: `Hook command not found on PATH: ${redactHookDisplayText(displayToken)}` };
+  return { broken: true, issue: `Hook command not found on PATH: ${redactHookDisplayText(restoreLiterals(displayToken))}` };
 }
 
 function uniqueDirs(dirs) {
@@ -449,19 +504,22 @@ function uniqueDirs(dirs) {
   return out;
 }
 
-function findRunnerScriptArg(tokens, startIdx, runnerFamily) {
+/**
+ * @param {Array<{ text: string, quoted: boolean }>} words
+ */
+function findRunnerScriptArg(words, startIdx, runnerFamily) {
   const valueFlags = runnerFamily ? RUNNER_VALUE_FLAGS[runnerFamily] : null;
-  for (let j = startIdx; j < tokens.length; j++) {
-    const arg = tokens[j];
+  for (let j = startIdx; j < words.length; j++) {
+    const arg = words[j].text;
     if (!arg) continue;
     const lowerArg = arg.toLowerCase();
     if (isRunnerInlineCodeFlag(runnerFamily, arg)) {
       // Inline snippet execution (e.g. `node -e "..."`, `bash -lc "..."`), not a script file path
       return { inline: true, script: null };
     }
-    if (arg === '--') return { inline: false, script: tokens[j + 1] ?? null };
+    if (arg === '--') return { inline: false, script: words[j + 1]?.text ?? null };
     if (runnerFamily === 'pwsh' && (lowerArg === '-file' || lowerArg === '-f')) {
-      return { inline: false, script: tokens[j + 1] ?? null };
+      return { inline: false, script: words[j + 1]?.text ?? null };
     }
     if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') continue;
     if (arg.startsWith('-') || (runnerFamily === 'shell' && (arg === '+o' || arg === '+O'))) {
@@ -490,7 +548,11 @@ function findRunnerScriptArg(tokens, startIdx, runnerFamily) {
       }
       continue;
     }
-    return { inline: false, script: isPathLike(arg) || SCRIPT_FILE_EXT_RE.test(arg) ? arg : null };
+    if (isPathLike(arg) || SCRIPT_FILE_EXT_RE.test(arg)) return { inline: false, script: arg };
+    // `sh "$HOOK_SCRIPT"` names a script through a variable. An unquoted lone `$VAR` may
+    // expand to nothing or to flags, so it cannot be classified.
+    if (HAS_VAR_RE.test(arg) && words[j].quoted) return { inline: false, script: arg };
+    return { inline: false, script: null };
   }
   return { inline: false, script: null };
 }
@@ -498,6 +560,8 @@ function findRunnerScriptArg(tokens, startIdx, runnerFamily) {
 /**
  * Statically check one hook command for a missing command, script, or unset variable.
  *
+ * A string runs through a shell: variables expand, and builtins need no PATH entry. An
+ * argv array (Codex `notify`) is exec'd as is: no expansion, no builtins.
  * Relative scripts resolve against `baseDir` for workspace hooks. Global hooks run in the
  * active project, so they also try `workDir`, then `extraBaseDirs` (for example the hook
  * config directory), and are broken only when no base holds the script.
@@ -508,37 +572,43 @@ function findRunnerScriptArg(tokens, startIdx, runnerFamily) {
  * @returns {{ broken: boolean, issue: string | null }}
  */
 export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, scope = 'Workspace', extraBaseDirs = [], ctx = null }) {
-  const tokens = Array.isArray(rawCommand)
-    ? rawCommand.map((t) => String(t ?? '').trim()).filter(Boolean)
+  const literalArgv = Array.isArray(rawCommand);
+  const words = literalArgv
+    ? rawCommand.map((t) => String(t ?? '').trim()).filter(Boolean).map((text) => ({ text, quoted: true }))
     : typeof rawCommand === 'string' && rawCommand.trim()
-      ? tokenizeSimpleCommand(rawCommand.trim())
+      ? tokenizeShellWords(rawCommand.trim())
       : [];
-  if (tokens.length === 0) return OK;
-  let check = ctx || createHookCheckContext({ homeDir, workDir });
+  if (words.length === 0) return OK;
+  const check = ctx || createHookCheckContext({ homeDir, workDir });
+  const expand = literalArgv ? LITERAL_EXPANSION : (raw) => expandHookToken(raw, check);
+  const runDir = scope === 'Global' ? workDir || baseDir || null : baseDir || workDir || null;
 
-  // Leading `NAME=value` assignments apply to this command only.
+  // Leading `NAME=value` assignments set the environment of the command they precede. The shell
+  // expands that command's own words before they apply, so they only affect the PATH lookup.
   let idx = 0;
   const inlineVars = {};
-  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
-    const eq = tokens[idx].indexOf('=');
+  const leadingAssignments = literalArgv ? 0 : words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(w.text));
+  const assignmentCount = leadingAssignments === -1 ? words.length : leadingAssignments;
+  while (idx < assignmentCount) {
+    const word = words[idx].text;
+    const eq = word.indexOf('=');
     // `NAME=$(cmd args) tool`: the simple tokenizer cannot find where the substitution ends.
-    if (/\$\(|`/.test(tokens[idx])) return OK;
-    // Expand against the variables so far (`PATH=/opt/bin:$PATH cmd`); anything unresolved is unknown.
-    const val = expandHookToken(tokens[idx].slice(eq + 1), withHookVars(check, inlineVars));
-    inlineVars[tokens[idx].slice(0, eq)] = val.unset.length || val.dynamic ? null : val.value;
+    if (/\$\(|`/.test(word)) return OK;
+    const val = expandHookToken(word.slice(eq + 1), withHookVars(check, inlineVars));
+    inlineVars[word.slice(0, eq)] = val.unset.length || val.dynamic ? null : val.value;
     idx++;
   }
-  if (idx >= tokens.length) return OK;
-  check = withHookVars(check, inlineVars);
+  if (idx >= words.length) return OK;
+  const lookupVars = { ...check.vars, ...inlineVars };
 
-  const firstRaw = tokens[idx];
-  const firstExp = expandHookToken(firstRaw, check);
+  const firstRaw = words[idx].text;
+  const firstExp = expand(firstRaw);
   if (firstExp.unset.length) return unsetVarIssue(firstExp.unset[0]);
   if (firstExp.dynamic) return OK;
   const first = firstExp.value;
   const firstIsPath = isPathLike(first);
   if (!firstIsPath) {
-    const cmdIssue = checkBareCommand(first, firstRaw, check);
+    const cmdIssue = checkBareCommand(first, firstRaw, { ctx: check, lookupVars, runDir, literalArgv });
     if (cmdIssue) return cmdIssue;
   }
 
@@ -547,9 +617,9 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   let invokedDirectly = false;
   if (HOOK_SCRIPT_RUNNERS.has(firstBase)) {
     if (firstIsPath && isAbsolutePathAnyPlatform(first) && !isRemoteOrWslUncPath(first) && !statSafe(first)) {
-      return { broken: true, issue: `Missing hook command: ${redactHookDisplayText(firstRaw)}` };
+      return { broken: true, issue: `Missing hook command: ${redactHookDisplayText(restoreLiterals(firstRaw))}` };
     }
-    const found = findRunnerScriptArg(tokens, idx + 1, getRunnerFamily(firstBase));
+    const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase));
     if (found.inline) return OK;
     candidateScript = found.script;
   } else if (firstIsPath) {
@@ -558,15 +628,15 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   }
   if (!candidateScript) return OK;
 
-  const referencesProjectDir = PROJECT_DIR_VAR_RE.test(candidateScript);
-  const exp = invokedDirectly ? firstExp : expandHookToken(candidateScript, check);
+  const referencesProjectDir = !literalArgv && PROJECT_DIR_VAR_RE.test(candidateScript);
+  const exp = invokedDirectly ? firstExp : expand(candidateScript);
   if (exp.unset.length) return unsetVarIssue(exp.unset[0]);
   if (exp.dynamic) return OK;
   const expanded = exp.value;
   // Never probe remote SMB/UNC or WSL UNC network shares automatically during scans
   if (isRemoteOrWslUncPath(expanded)) return OK;
 
-  const displayScript = redactHookDisplayText(candidateScript);
+  const displayScript = redactHookDisplayText(restoreLiterals(candidateScript));
   let resolved;
   if (isAbsolutePathAnyPlatform(expanded)) {
     resolved = expanded;

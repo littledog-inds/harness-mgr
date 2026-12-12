@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { IS_WIN, getCodexHome, normalizeFsPath } from '../platform.js';
+import { getCodexHome, normalizeFsPath } from '../platform.js';
 import { formatRedactedCommandForLog } from '../updater.js';
 import { createHookCheckContext, detectBrokenHookScript, withHookVars } from './hook-command-check.js';
 import { annotateHookDuplicates } from './hook-duplicates.js';
-import { scanHermesHooks } from './hooks-hermes.js';
+import { resolveHermesHome, scanHermesHooks } from './hooks-hermes.js';
 import { collectSettingsHooks, mergeSettingsEnv, scanGeminiHooks } from './hooks-settings.js';
 import {
   HOME,
@@ -754,9 +754,14 @@ export function scanHooksAndPlugins(opts = {}) {
   scanGeminiHooks({ home, workDir, hasDistinctWorkspace, ctx: checkCtx, pushItem });
 
   // 7. Hermes Agent: <hermes home>/config.yaml shell hooks + <hermes home>/hooks/<name>/HOOK.yaml gateway hooks
+  // A sandboxed homeDir reads HERMES_HOME only from opts.env, never from the real environment.
   const hermesHome =
     opts.hermesHome ||
-    (IS_WIN ? path.join(opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA, 'hermes') : path.join(home, '.hermes'));
+    resolveHermesHome({
+      home,
+      localAppData: opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA,
+      env: opts.homeDir ? opts.env || null : opts.env || process.env,
+    });
   scanHermesHooks({ home, workDir, hermesHome, ctx: checkCtx, pushItem });
 
   annotateHookDuplicates(items, { rawSigByItem, fileBackedItems });

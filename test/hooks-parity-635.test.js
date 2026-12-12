@@ -290,8 +290,9 @@ test('#635 hook-broken: unset variables are flagged; set, harness-provided, and 
     assert.equal(ev('FromEnvMissingFile').broken, true);
     assert.match(ev('FromEnvMissingFile').issue, /^Missing hook script: \$HM_635_TOOL_DIR\/absent\.sh/);
     assert.equal(ev('FromSettingsEnv').broken, false, 'settings.json env block feeds hook expansion');
-    assert.equal(ev('InlineAssign').broken, true, 'inline NAME=value is expanded, then the path is checked');
-    assert.doesNotMatch(ev('InlineAssign').issue, /unset variable/);
+    // The shell expands the command words before an inline NAME=value applies to them.
+    assert.equal(ev('InlineAssign').broken, true);
+    assert.equal(ev('InlineAssign').issue, 'Hook command uses unset variable $HM_635_INLINE');
     assert.equal(ev('PluginRoot').broken, false);
     assert.equal(ev('DefaultValue').broken, false);
     assert.equal(ev('CommandSubst').broken, false);
@@ -687,6 +688,136 @@ test('#635 review: scanEcosystem passes its computed Hermes home to the hook sca
     writeFileEnsure(path.join(hermesHome, 'config.yaml'), 'hooks:\n  on_session_start:\n    - command: echo hi\n');
     const eco = scanEcosystem({ homeDir, cwd, localAppDataDir, configOffline: true, env: { PATH: '' } });
     assert.ok(eco.hooks.some((h) => h.harness === 'hermes' && h.event === 'on_session_start'));
+  } finally {
+    rmTemp(root);
+  }
+});
+
+// ── 9. Pre-commit review follow-ups, round 2 ──
+
+test('#635 review 2: Doctor keeps same-file duplicate groups that differ only in options apart', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['guard']);
+    const five = { type: 'command', command: 'guard', timeout: 5 };
+    const thirty = { type: 'command', command: 'guard', timeout: 30 };
+    writeFileEnsure(path.join(homeDir, '.claude', 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [five, five, thirty, thirty] }] } }));
+    const hooks = scanHooksAndPlugins({ homeDir, cwd, env: stubEnv(binDir) });
+    const dups = collectHookHealthItems(hooks).items.filter((it) => it.kind === 'hook-duplicate');
+    assert.equal(dups.length, 2, JSON.stringify(dups.map((d) => d.key)));
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 2: shell quoting, inline assignments, and variable script arguments follow shell rules', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['sh']);
+    const toolDir = path.join(root, 'tools');
+    writeScript(path.join(toolDir, 'run.sh'));
+    writeScript(path.join(cwd, '$LITERAL', 'test.sh'));
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { ROOT: toolDir }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    // `sh "$HOOK_SCRIPT"`: a quoted variable names the script.
+    assert.equal(check('sh "$HM_635_HOOK_SCRIPT"').issue, 'Hook command uses unset variable $HM_635_HOOK_SCRIPT');
+    // An unquoted lone `$VAR` may expand to nothing, so it is not classified.
+    assert.equal(check('sh $HM_635_MAYBE_EMPTY').broken, false);
+    // Single quotes and `\$` keep `$` literal.
+    assert.equal(check("sh './$LITERAL/test.sh'").broken, false);
+    assert.equal(check('sh ./\\$LITERAL/test.sh').broken, false);
+    const literalMissing = check("sh './$LITERAL/absent.sh'");
+    assert.equal(literalMissing.issue, 'Missing hook script: ./$LITERAL/absent.sh');
+    // `ROOT=/new sh "$ROOT/run.sh"`: the argument expands with the old ROOT.
+    assert.equal(check(`ROOT=${path.join(root, 'elsewhere')} sh "$ROOT/run.sh"`).broken, false);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 2: argv arrays (Codex notify) are checked literally, without shell expansion or builtins', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['sh']);
+    writeScript(path.join(homeDir, 'hook.sh'));
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir) });
+    const opts = { homeDir, baseDir: cwd, workDir: cwd, scope: 'Global', ctx };
+    assert.equal(detectBrokenHookScript(['sh', '$HOME/hook.sh'], opts).broken, true);
+    assert.equal(detectBrokenHookScript(['sh', path.join(homeDir, 'hook.sh')], opts).broken, false);
+    assert.equal(detectBrokenHookScript(['echo', 'hi'], opts).issue, 'Hook command not found on PATH: echo');
+
+    const codexHome = path.join(homeDir, '.codex');
+    writeFileEnsure(path.join(codexHome, 'config.toml'), 'notify = ["sh", "$HOME/hook.sh"]\n');
+    const hooks = scanHooksAndPlugins({ homeDir, cwd, env: stubEnv(binDir, { CODEX_HOME: codexHome }) });
+    const notify = hooks.find((h) => h.harness === 'codex' && h.event === 'notify');
+    assert.equal(notify.broken, true);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 2: relative PATH entries resolve against the hook run directory, not the scanner cwd', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(path.join(cwd, 'bin'), ['proj-tool-635']);
+    const sep = IS_WIN ? ';' : ':';
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir) });
+    const ws = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.notEqual(process.cwd(), cwd);
+    assert.equal(ws(`PATH=./bin${sep}$PATH proj-tool-635`).broken, false);
+    assert.equal(ws(`PATH=bin proj-tool-635`).broken, false);
+    assert.equal(ws('proj-tool-635').broken, true);
+    if (!IS_WIN) {
+      // An empty POSIX PATH entry means the current directory.
+      const inBin = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: path.join(cwd, 'bin'), workDir: cwd, ctx });
+      assert.equal(inBin(`PATH=${binDir}: proj-tool-635`).broken, false);
+    }
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 2: Hermes literal and folded block scalars are read as the command', () => {
+  const hooks = parseHermesHooksYaml(
+    [
+      'hooks:',
+      '  pre_tool_call:',
+      '    - command: |',
+      '        ./missing.sh --a',
+      '        echo x',
+      '      timeout: 3',
+      '    - matcher: t',
+      '      command: >-',
+      '        ./folded.sh',
+      '        --flag',
+      '  post_tool_call:',
+      '    - command: x',
+      '',
+    ].join('\n')
+  );
+  assert.deepEqual(
+    hooks.map((h) => [h.event, h.command, h.matcher, h.timeout]),
+    [
+      ['pre_tool_call', './missing.sh --a\necho x', null, 3],
+      ['pre_tool_call', './folded.sh --flag', 't', null],
+      ['post_tool_call', 'x', null, null],
+    ]
+  );
+});
+
+test('#635 review 2: HERMES_HOME selects the Hermes config for hm hooks and scanEcosystem', async () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    const custom = path.join(root, 'custom-hermes');
+    writeFileEnsure(path.join(custom, 'config.yaml'), 'hooks:\n  on_session_start:\n    - command: echo custom\n');
+    writeFileEnsure(path.join(homeDir, '.hermes', 'config.yaml'), 'hooks:\n  on_session_end:\n    - command: echo default\n');
+    const env = stubEnv(binDir, { HERMES_HOME: custom });
+    const hooks = scanHooksAndPlugins({ homeDir, cwd, env });
+    const events = hooks.filter((h) => h.harness === 'hermes').map((h) => h.event);
+    assert.deepEqual(events, ['on_session_start']);
+    const { scanEcosystem } = await import('../src/ecosystem.js');
+    const eco = scanEcosystem({ homeDir, cwd, configOffline: true, env });
+    assert.deepEqual(eco.hooks.filter((h) => h.harness === 'hermes').map((h) => h.event), ['on_session_start']);
   } finally {
     rmTemp(root);
   }
