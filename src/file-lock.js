@@ -125,7 +125,7 @@ function removeStaleLock(lockPath, stale, ownToken) {
   try {
     const moved = readLockRecord(aside);
     isSameLock = moved?.ino === stale.ino && moved?.token === stale.token;
-  } catch {}
+  } catch {} // An unreadable record counts as another taker's lock and is linked back below.
   if (!isSameLock) {
     try {
       fs.linkSync(aside, lockPath);
@@ -136,7 +136,7 @@ function removeStaleLock(lockPath, stale, ownToken) {
   }
   try {
     fs.unlinkSync(aside);
-  } catch {}
+  } catch {} // The aside name is unique to this taker; a leftover never blocks the lock path.
   return isSameLock;
 }
 
@@ -156,7 +156,7 @@ function createLock(lockPath, token, atomic) {
         fs.writeFileSync(fd, token);
       } finally {
         // exFAT assigns the final inode when the first bytes allocate a cluster.
-        try { opened = fs.fstatSync(fd, { bigint: true }); } catch {}
+        try { opened = fs.fstatSync(fd, { bigint: true }); } catch {} // Without an identity the draft is left, never a foreign file removed.
         fs.closeSync(fd);
       }
       try {
@@ -172,7 +172,7 @@ function createLock(lockPath, token, atomic) {
     } finally {
       try {
         if (sameDraft(fs.lstatSync(draft, { bigint: true, throwIfNoEntry: false }), opened)) fs.unlinkSync(draft);
-      } catch {}
+      } catch {} // The draft name holds a unique token; a leftover draft never blocks the lock path.
     }
     return;
   }
@@ -255,7 +255,9 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
           retryWinTransient(() => {
             if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
           }, isWin);
-        } catch {} finally {
+        } catch {
+          // A lock that cannot be removed is reclaimed once this owner has exited.
+        } finally {
           localWriterTokens.delete(token);
         }
       };
@@ -271,7 +273,7 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
         if (record && localWriterTokens.has(record.token)) return null;
         const stale = readStaleLock(lockPath, { requireDeadOwner }, record);
         if (stale && (requireDeadOwner ? reclaimWithGuards(lockPath, claimRecoveryGuard(lockPath)) : removeStaleLock(lockPath, stale, token))) continue;
-      } catch {}
+      } catch {} // A lock that cannot be read or reclaimed is treated as busy until the deadline.
       const remaining = deadline - performance.now();
       if (remaining <= 0) return null;
       // Jitter keeps several waiters from retrying in step.
@@ -290,14 +292,14 @@ async function createStrictLockAsync(lockPath, token) {
     try {
       await handle.writeFile(token);
     } finally {
-      try { opened = await handle.stat({ bigint: true }); } catch {}
+      try { opened = await handle.stat({ bigint: true }); } catch {} // Without an identity the draft is left, never a foreign file removed.
       await handle.close();
     }
     await linkOrMoveNoReplaceAsync(draft, lockPath);
   } finally {
     try {
       if (sameDraft(await fs.promises.lstat(draft, { bigint: true }), opened)) await fs.promises.unlink(draft);
-    } catch {}
+    } catch {} // The draft name holds a unique token; a leftover draft never blocks the lock path.
   }
 }
 

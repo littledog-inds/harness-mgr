@@ -278,7 +278,7 @@ export function reapAbandonedStages(dir, prefix, fsOps = fs, batch = undefined) 
       const file = path.join(dir, entry.name);
       try {
         if (fsOps.lstatSync(file).isFile()) fsOps.unlinkSync(file);
-      } catch {}
+      } catch {} // Another writer may reap the stage first; a stage left behind is retried next write.
     }
   } catch {
     // A directory can permit replacing a file without granting permission to list its siblings.
@@ -298,7 +298,7 @@ export async function reapAbandonedStagesAsync(dir, prefix, batch = undefined) {
       const file = path.join(dir, entry.name);
       try {
         if ((await fs.promises.lstat(file)).isFile()) await fs.promises.unlink(file);
-      } catch {}
+      } catch {} // Another writer may reap the stage first; a stage left behind is retried next write.
     }
-  } catch {}
+  } catch {} // A directory can permit replacing a file without granting permission to list its siblings.
 }
