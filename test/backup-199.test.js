@@ -936,9 +936,9 @@ test('#199 core: symlink guards, store byte-cap pruning, and export tamper detec
       fs.symlinkSync(outsideTarget, targetA, 'file');
       const restored = restoreBackupSnapshot(snap.snapshot.id, sb.opts);
       assert.equal(restored.ok, true, restored.error);
-      assert.ok(fs.lstatSync(targetA).isFile());
       assert.equal(fs.readFileSync(targetA, 'utf8'), 'a'.repeat(1200) + '\n');
       assert.equal(fs.readFileSync(outsideTarget, 'utf8'), 'secret-outside\n');
+      assert.ok(fs.lstatSync(targetA).isFile());
     }
 
     // Export refuses filesystem root and homeDir directly

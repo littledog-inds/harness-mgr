@@ -21,12 +21,21 @@ function descend(name) {
 }
 
 function readCurrent(name, limit) {
-  const stat = fs.lstatSync(name, { bigint: true });
-  if (!stat.isFile()) throw restoreConflict();
-  const fd = fs.openSync(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  // Open first, check afterwards: no path check precedes the open (CodeQL js/file-system-race).
+  let fd;
+  // Windows has no O_NOFOLLOW: refuse a link before open so a UNC target is never contacted.
+  if (!fs.constants.O_NOFOLLOW && !fs.lstatSync(name, { bigint: true }).isFile()) throw restoreConflict();
+  try {
+    fd = fs.openSync(name, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+  } catch (err) {
+    // O_NOFOLLOW reports a raced symlink as ELOOP (EMLINK on some BSDs).
+    throw err.code === 'ELOOP' || err.code === 'EMLINK' ? restoreConflict() : err;
+  }
   try {
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameIdentity(opened, stat) || opened.size > BigInt(limit)) throw restoreConflict();
+    if (!opened.isFile() || opened.size > BigInt(limit) || !sameIdentity(fs.lstatSync(name, { bigint: true }), opened)) {
+      throw restoreConflict();
+    }
     const bytes = Buffer.alloc(Number(opened.size));
     let offset = 0;
     while (offset < bytes.length) {

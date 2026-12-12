@@ -123,9 +123,9 @@ for (const [label, restore] of [['sync', restoreBackupSnapshot], ['async', resto
       assert.equal(result.restored[0].action, 'overwrite');
       const recovery = getBackupSnapshot(result.preRestoreSnapshotId, opts);
       assert.deepEqual(recovery.snapshot.entries.map(e => [e.kind, e.symlinkTarget]), [['symlink', raw]]);
-      assert.ok(fs.lstatSync(file).isFile());
       assert.equal(fs.readFileSync(file, 'utf8'), 'snapshot');
       assert.equal(fs.readFileSync(path.join(outside, 'sentinel'), 'utf8'), 'preserve');
+      assert.ok(fs.lstatSync(file).isFile());
       assert.equal(fs.existsSync(path.join(base, 'missing')), false);
       if (target === missing) {
         fs.unlinkSync(file);
