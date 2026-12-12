@@ -196,6 +196,8 @@ export const FIX_TIER_BY_KIND = Object.freeze({
 
   // Tier 2: config / skill / state / install mutations requiring preview + confirmation
   'mcp-windows': 'confirm-with-diff',
+  'skill-overlap': 'confirm-with-diff',
+  'skill-size': 'confirm-with-diff',
   'skill-duplicate': 'confirm-with-diff',
   'skill-override': 'confirm-with-diff',
   'state-bloat': 'confirm-with-diff',
