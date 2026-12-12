@@ -92,7 +92,7 @@ export function buildErrorIssueDraft(entry, opts = {}) {
     '',
     '| Field | Value |',
     '| --- | --- |',
-    ...rows.map(([k, v]) => `| ${k} | ${String(v).replace(/\|/g, '\\|')} |`),
+    ...rows.map(([k, v]) => `| ${k} | ${String(v).replace(/\\/g, '\\\\').replace(/\|/g, '\\|')} |`),
     '',
     '### Message',
     '',

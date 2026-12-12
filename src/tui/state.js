@@ -359,6 +359,7 @@ export function createInitialTuiState(overrides = {}) {
     modal: null,
     textModal: null,
     bugReportModal: null,
+    errorInboxUnfiled: 0,
     diffModal: null,
     themeModal: null,
     settingsModal: null,

@@ -497,12 +497,12 @@ test('TUI actions upload all new errors in one shot, refresh status, dismiss, an
 
 test('footer shows a subtle badge only while unfiled errors exist', () => {
   const st = createInitialTuiState({ loading: false, appVersion: '2.14.0' });
-  st.errorInboxUnfiled = 0;
+  assert.equal(st.errorInboxUnfiled, 0);
   assert.ok(!stripAnsi(buildFooter(st, 120)).includes('new error'));
   st.errorInboxUnfiled = 3;
-  assert.match(stripAnsi(buildFooter(st, 120)), /\[?!\]? 3 new errors/);
+  assert.match(stripAnsi(buildFooter(st, 120)), /(?:\[!\]|!)\s+3 new errors/);
   st.errorInboxUnfiled = 1;
-  assert.match(stripAnsi(buildFooter(st, 120)), /1 new error\b/);
+  assert.match(stripAnsi(buildFooter(st, 120)), /(?:\[!\]|!)\s+1 new error\b/);
 });
 
 test('TUI toast dedupe skips only the toast that restates the failure just recorded', async () => {

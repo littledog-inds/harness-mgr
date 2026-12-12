@@ -264,6 +264,10 @@ test('buildErrorIssueDraft carries the fingerprint marker and only redacted, neu
   assert.match(draft.body, /Node\.js 22/);
   assert.match(draft.body, /`hm install`/);
   assert.match(draft.body, /src\/cli\/a\.js/);
+
+  // Backslashes are escaped before pipes so a trailing backslash cannot unescape a table separator.
+  const pipeDraft = upload.buildErrorIssueDraft(/** @type {any} */ ({ ...entry, code: 'A\\|B' }), { nodeVersion: '22.1.0' });
+  assert.ok(pipeDraft.body.includes('| Code | `A\\\\\\|B` |'), 'backslashes and pipes in table cells are both escaped');
 });
 
 function seedEntries(dir, specs) {
