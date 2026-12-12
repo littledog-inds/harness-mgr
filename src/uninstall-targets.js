@@ -187,7 +187,7 @@ export function resolveAppUninstallAction(item, app, opts = {}) {
     let real = app.installPath;
     try {
       real = (opts.realpathSync || fsOps.realpathSync)(app.installPath);
-    } catch {}
+    } catch {} // Use the detected install path for the Cellar ownership check if resolution fails.
     const slash = String(real).replace(/\\/g, '/');
     const prefix = TRUSTED_BREW_PREFIXES.find((p) => slash.startsWith(`${p}/Cellar/${brew.args[1]}/`));
     if (prefix) {
@@ -331,7 +331,7 @@ export async function planHarnessUninstall(item, opts, planPackage) {
   if (activePath) {
     try {
       real = (opts.realpathSync || fs.realpathSync)(activePath);
-    } catch {}
+    } catch {} // Use the active command path for the ownership checks if resolution fails.
   }
   // A Homebrew cask (Claude Code, Codex) keeps its binary in the Caskroom, which the formula path misses.
   const cask = activePath && first.status !== 'uninstall' ? caskActionForPath(real, h.brewCask) : null;

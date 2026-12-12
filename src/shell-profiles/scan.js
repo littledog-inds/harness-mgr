@@ -105,7 +105,7 @@ export function readShellProfileBytes(filePath, { maxBytes = MAX_PROFILE_BYTES }
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch {} // The descriptor is read-only. Keep the read result if close fails.
     }
   }
 }
@@ -137,7 +137,7 @@ export function scanShellProfiles(opts = {}) {
     let lst = null;
     try {
       lst = fs.lstatSync(loc.path);
-    } catch {}
+    } catch {} // Profile contents come from the read above. Missing stat metadata only affects how the profile is listed.
     if (loc.id.endsWith('-onedrive') && !lst) continue;
     const base = {
       id: loc.id,
