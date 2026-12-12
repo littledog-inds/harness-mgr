@@ -639,8 +639,13 @@ test('#361 cli install: prompts interactively, honors --yes, and fails cleanly w
   } finally {
     capInt.restore();
   }
+  // #681: one prompt for the whole numbered plan, shown on stderr before it.
   assert.equal(prompts.length, 1);
-  assert.match(prompts[0], /GitIngest requires uv \(`util-uv`\), which is not installed\. Install uv via `winget install --id astral-sh\.uv -e` first\? \[y\/N\]/);
+  assert.equal(prompts[0], 'Install all in order? [Y/n] ');
+  const planText = capInt.stderr.join('\n');
+  assert.match(planText, /Install plan \(2 steps\):/);
+  assert.match(planText, /1\. \[prereq\] uv \(util-uv\)\s+via winget install --id astral-sh\.uv -e/);
+  assert.match(planText, /2\. \[target\] GitIngest \(util-gitingest\)\s+via uv tool install gitingest/);
   assert.deepEqual(installCalls.map((c) => c.id), ['util-uv', 'util-gitingest']);
   assert.equal(installCalls[1].cmd, resolvedUvPath, 'Step 2 should receive concrete resolved prerequisite path');
 
@@ -707,8 +712,10 @@ test('#361 tui discover install: prompts to install missing prerequisite first a
 
   actions.confirmInstallDiscoverItem(targetItem);
   assert.ok(state.confirm, 'Expected confirmation modal for prerequisite install');
-  assert.match(stripAnsi(state.confirm.title), /Install prerequisite.*uv/);
-  assert.match(stripAnsi(state.confirm.lines.join('\n')), /util-uv/);
+  // #681: one confirm modal shows the numbered plan.
+  assert.match(stripAnsi(state.confirm.title), /Install plan · GitIngest/);
+  assert.match(stripAnsi(state.confirm.lines.join('\n')), /1\. \[prereq\] uv \(util-uv\)/);
+  assert.match(stripAnsi(state.confirm.lines.join('\n')), /2\. \[target\] GitIngest \(util-gitingest\)/);
   assert.match(stripAnsi(state.confirm.lines.join('\n')), /winget install --id astral-sh\.uv -e/);
 
   await state.confirm.onConfirm();

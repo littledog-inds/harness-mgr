@@ -1133,14 +1133,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   const isNoInput = Boolean(ctx?.noInput || flags.has('--no-input'));
   const assumeYes = flags.has('--yes') || flags.has('-y');
-  const discoverMod =
-    deps.detectMissingInstallPrerequisite && deps.resolveInstalledPrerequisiteTarget
-      ? null
-      : await import('../discover.js');
-  const detectMissingInstallPrerequisite =
-    deps.detectMissingInstallPrerequisite || discoverMod.detectMissingInstallPrerequisite;
-  const resolveInstalledPrerequisiteTarget =
-    deps.resolveInstalledPrerequisiteTarget || discoverMod.resolveInstalledPrerequisiteTarget;
+  const planMod = await import('../install-plan.js');
   const installFn =
     typeof deps.installDiscoverHarness === 'function'
       ? deps.installDiscoverHarness
@@ -1157,6 +1150,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
             input: ctx?.stdin || process.stdin,
             output: ctx?.stderr || process.stderr,
             signal,
+            defaultYes: true,
           });
   const quiet = isQuietMode(ctx);
   let sawErr = false;
@@ -1174,18 +1168,20 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
     baseOnLine(line, isErr, meta);
   };
 
-  const prereq = detectMissingInstallPrerequisite(target?.defaultInstall, {
+  // #681: resolve the full ordered chain of missing prerequisites before anything runs.
+  const plan = planMod.buildInstallPlan(target, {
     registry: deps.registry,
     platform: deps.platform,
     brewCmd: deps.brewCmd,
     hasBrew: deps.hasBrew,
     nativePackageManager: deps.nativePackageManager,
     isCommandAvailable: deps.isCommandAvailable,
+    ...(typeof deps.detectMissingInstallPrerequisite === 'function' ? { detect: deps.detectMissingInstallPrerequisite } : {}),
     ...(deps.env !== undefined ? { env: deps.env } : {}),
     ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
     ...(deps.fs ? { fs: deps.fs } : {}),
-    targetId: target?.id,
   });
+  const prereqs = plan.prereqs;
 
   const resolveOutsideCheckout = async (item, env) => {
     const { resolveInstallItemOutsideCheckout } = await import('../utilities.js');
@@ -1201,158 +1197,111 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   let step2Target = target;
   let step2Env = deps.env;
 
-  if (prereq) {
-    const missingPrerequisite = {
-      tool: prereq.tool,
-      catalogId: prereq.catalogId,
-      name: prereq.name,
-      installCommand: prereq.installAction?.label || null,
-      installHint: prereq.installHint,
-    };
-    const missingMsg = `${target.name} requires ${prereq.tool} (\`${prereq.catalogId}\`), which is not installed.`;
-    const hint = `Install prerequisite first: hm install ${prereq.catalogId}`;
-
-    if (isJson && !(assumeYes && prereq.canAutoInstall && prereq.installAction?.cmd)) {
-      const payload = {
-        ok: false,
-        code: 'MISSING_PREREQUISITE',
-        error: missingMsg,
-        hint,
-        missingPrerequisite,
-      };
-      console.log(JSON.stringify(payload, null, 2));
-      process.exitCode = 1;
-      return { ok: false, missingPrerequisite };
-    }
-
-    if (!prereq.canAutoInstall || !prereq.installAction?.cmd) {
-      throw new CliError(missingMsg, {
-        exitCode: 1,
-        code: 'MISSING_PREREQUISITE',
-        hint,
-        details: { missingPrerequisite },
-      });
-    }
-
-    let proceedPrereq = false;
-    if (assumeYes) {
-      proceedPrereq = true;
-    } else if (!isNoInput && !isJson && isInteractiveFn()) {
-      proceedPrereq = await promptConfirmFn(
-        `${target.name} requires ${prereq.tool} (\`${prereq.catalogId}\`), which is not installed. Install ${prereq.name} via \`${prereq.installAction.label}\` first? [y/N] `
-      );
-    }
-
-    if (!proceedPrereq) {
-      throw new CliError(missingMsg, {
-        exitCode: 1,
-        code: 'MISSING_PREREQUISITE',
-        hint,
-        details: { missingPrerequisite },
-      });
-    }
-
-    // Guard against transitive missing prerequisites on the prerequisite itself (e.g. cargo/go) without ever looping
-    const nestedPrereq = detectMissingInstallPrerequisite(prereq.installAction, {
-      registry: deps.registry,
-      platform: deps.platform,
-      brewCmd: deps.brewCmd,
-      hasBrew: deps.hasBrew,
-      nativePackageManager: deps.nativePackageManager,
-      isCommandAvailable: deps.isCommandAvailable,
-      ...(deps.env !== undefined ? { env: deps.env } : {}),
-      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
-      ...(deps.fs ? { fs: deps.fs } : {}),
-      visitedIds: new Set([String(target?.id || '').toLowerCase(), prereq.catalogId]),
+  let pendingShellDirs = [];
+  if (prereqs.length > 0) {
+    // The direct prerequisite is the last one in the plan; a blocked one names its own dependent.
+    const direct = prereqs[prereqs.length - 1];
+    const culprit = plan.blocked || direct;
+    const toMissing = (p) => ({
+      tool: p.tool,
+      catalogId: p.catalogId,
+      name: p.name,
+      installCommand: p.installAction?.label || null,
+      installHint: p.installHint,
     });
-    if (nestedPrereq) {
-      throw new CliError(
-        `${prereq.name} requires ${nestedPrereq.tool} (\`${nestedPrereq.catalogId}\`), which is not installed.`,
-        {
-          exitCode: 1,
-          code: 'MISSING_PREREQUISITE',
-          hint: `Install prerequisite first: hm install ${nestedPrereq.catalogId}`,
-          details: {
-            missingPrerequisite: {
-              tool: nestedPrereq.tool,
-              catalogId: nestedPrereq.catalogId,
-              name: nestedPrereq.name,
-              installCommand: nestedPrereq.installAction?.label || null,
-              installHint: nestedPrereq.installHint,
-            },
-          },
-        }
+    const missingPrerequisite = toMissing(culprit);
+    const installPlan = planMod.serializeInstallPlan(plan);
+    const dependent = culprit === direct ? target.name : planMod.getPlanDependent(plan, culprit);
+    const missingMsg = `${dependent} requires ${culprit.tool} (\`${culprit.catalogId}\`), which is not installed.`;
+    const hint = `Install prerequisite first: hm install ${culprit.catalogId}`;
+    const details = { missingPrerequisite, installPlan };
+
+    if (isJson && !(assumeYes && !plan.blocked)) {
+      console.log(
+        JSON.stringify({ ok: false, code: 'MISSING_PREREQUISITE', error: missingMsg, hint, missingPrerequisite, installPlan }, null, 2)
       );
+      process.exitCode = 1;
+      return { ok: false, missingPrerequisite, installPlan };
     }
+    if (plan.blocked) {
+      throw new CliError(missingMsg, { exitCode: 1, code: 'MISSING_PREREQUISITE', hint, details });
+    }
+
+    const planLines = planMod.formatInstallPlan(plan, { clean: cleanSingleLine });
+    let proceed = assumeYes;
+    if (!proceed && !isNoInput && !isJson && isInteractiveFn()) {
+      for (const line of planLines) console.error(line);
+      proceed = await promptConfirmFn('Install all in order? [Y/n] ');
+    }
+    if (!proceed) {
+      // Show the whole chain, not only the nearest prerequisite, when no prompt could run.
+      if (isNoInput || !isInteractiveFn()) for (const line of planLines) console.error(line);
+      throw new CliError(missingMsg, { exitCode: 1, code: 'MISSING_PREREQUISITE', hint, details });
+    }
+    if (assumeYes && !isJson && !quiet) for (const line of planLines) console.log(line);
 
     throwIfAborted(signal);
-    if (!isJson && !quiet) {
-      console.log(c.bold(c.cyan(`Installing prerequisite ${prereq.name} (${prereq.catalogId})…`)));
-    }
-    const prereqTarget = {
-      ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
-      discoverKind: 'utility',
-      defaultInstall: prereq.installAction,
-    };
-    // Always resolve the prerequisite installer (cargo/brew/winget/…) outside the active checkout before
-    // starting it. `cmdInstall` passes `installDiscoverHarness` in production, so its presence must never
-    // disable this protection; tests override the resolver itself (`deps.resolveStandaloneInstallerCommand`).
-    let prereqRunTarget = prereqTarget;
-    let prereqRunOpts = {};
-    {
-      const safePrereq = await resolveOutsideCheckout(prereqTarget, deps.env);
-      if (!safePrereq.ok) {
-        throw new CliError(
-          `Refused to install prerequisite ${prereq.name} (${prereq.catalogId}): ${safePrereq.error}`,
-          {
+    const run = await planMod.runInstallPlanPrerequisites(plan, {
+      // Only the child steps get the new dirs: hm's own PATH stays as the shell has it, so the
+      // #628 check below still reports a target that is off the user's PATH.
+      env: deps.env !== undefined ? deps.env : process.env,
+      signal,
+      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+      onLine: (line, isErr) => {
+        if (isJson || quiet) return;
+        if (isErr) console.error(cErr.red(line));
+        else console.log(c.bold(c.cyan(line)));
+      },
+      resolveOpts: {
+        ...(deps.fs ? { fs: deps.fs } : {}),
+        ...(deps.homeDir ? { homeDir: deps.homeDir } : {}),
+        ...(Array.isArray(deps.searchDirs) ? { searchDirs: deps.searchDirs } : {}),
+        ...(Array.isArray(deps.extraDirs) ? { extraDirs: deps.extraDirs } : {}),
+        ...(typeof deps.resolvePrerequisiteExecutable === 'function'
+          ? { resolveExecutable: deps.resolvePrerequisiteExecutable }
+          : {}),
+        ...(typeof deps.readWindowsRegistryPath === 'boolean'
+          ? { readWindowsRegistryPath: deps.readWindowsRegistryPath }
+          : {}),
+      },
+      ...(typeof deps.resolveInstalledPrerequisiteTarget === 'function'
+        ? { resolveTarget: deps.resolveInstalledPrerequisiteTarget }
+        : {}),
+      // Resolve each prerequisite installer (cargo/brew/winget/…) outside the active checkout before it runs.
+      runStep: async (item, { env: stepEnv, step }) => {
+        const env = stepEnv === process.env && deps.env === undefined ? undefined : stepEnv;
+        const safe = await resolveOutsideCheckout(item, env);
+        if (!safe.ok) {
+          throw new CliError(`Refused to install prerequisite ${step.name} (${step.id}): ${safe.error}`, {
             exitCode: 1,
             code: 'PREREQUISITE_INSTALL_FAILED',
             hint,
-            details: { missingPrerequisite },
-          }
-        );
-      }
-      prereqRunTarget = safePrereq.item;
-      prereqRunOpts = {
-        ...(safePrereq.env ? { env: safePrereq.env } : {}),
-        ...(safePrereq.cwd ? { cwd: safePrereq.cwd } : {}),
-      };
-    }
-    const prereqRes = await installFn(prereqRunTarget, onLine, { signal, ...prereqRunOpts });
-    if (signal?.aborted || prereqRes?.cancelled) {
+            details,
+          });
+        }
+        return installFn(safe.item, onLine, {
+          signal,
+          ...(safe.env ? { env: safe.env } : env !== undefined ? { env } : {}),
+          ...(safe.cwd ? { cwd: safe.cwd } : {}),
+        });
+      },
+    });
+    if (run.cancelled || signal?.aborted) {
       throw createAbortError('Prerequisite install aborted');
     }
-    if (!prereqRes?.ok) {
-      throw new CliError(
-        `Failed to install prerequisite ${prereq.name} (${prereq.catalogId}).`,
-        {
-          exitCode: 1,
-          code: 'PREREQUISITE_INSTALL_FAILED',
-          hint: nativeInstallFailureHint(prereq.installAction) || hint,
-          details: { missingPrerequisite },
-        }
-      );
+    if (run.code === 'PREREQUISITE_INSTALL_FAILED') {
+      const failed = run.failedStep;
+      throw new CliError(`Failed to install prerequisite ${failed.name} (${failed.id}). ${run.message}`, {
+        exitCode: 1,
+        code: 'PREREQUISITE_INSTALL_FAILED',
+        hint:
+          nativeInstallFailureHint(failed.installAction) ||
+          `Fix the error above, then run 'hm install ${failed.id}' and retry 'hm install ${target.id}'.`,
+        details: { ...details, failedStep: failed.id, installedPrerequisites: run.installed },
+      });
     }
-
-    const postResolve = resolveInstalledPrerequisiteTarget(target, prereq, {
-      ...(deps.env !== undefined ? { env: deps.env } : {}),
-      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
-      ...(deps.fs ? { fs: deps.fs } : {}),
-      ...(deps.homeDir ? { homeDir: deps.homeDir } : {}),
-      ...(Array.isArray(deps.searchDirs) ? { searchDirs: deps.searchDirs } : {}),
-      ...(Array.isArray(deps.extraDirs) ? { extraDirs: deps.extraDirs } : {}),
-      ...(typeof deps.resolvePrerequisiteExecutable === 'function'
-        ? { resolveExecutable: deps.resolvePrerequisiteExecutable }
-        : {}),
-      ...(typeof deps.readWindowsRegistryPath === 'boolean'
-        ? { readWindowsRegistryPath: deps.readWindowsRegistryPath }
-        : {}),
-    });
-
-    if (!postResolve?.resolved) {
-      const restartMsg =
-        postResolve?.message ||
-        `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${target.id}'.`;
+    if (!run.ok) {
+      const restartMsg = run.message;
       if (isJson) {
         console.log(
           JSON.stringify(
@@ -1361,7 +1310,9 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
               code: 'PREREQUISITE_RESTART_REQUIRED',
               id: target.id,
               name: target.name,
-              installedPrerequisite: prereq.catalogId,
+              installedPrerequisite: run.failedStep?.id || direct.catalogId,
+              installedPrerequisites: run.installed,
+              installPlan,
               restartRequired: true,
               error: restartMsg,
               hint: `Restart your terminal and run 'hm install ${target.id}'.`,
@@ -1377,19 +1328,20 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       return {
         ok: false,
         code: 'PREREQUISITE_RESTART_REQUIRED',
-        installedPrerequisite: prereq.catalogId,
+        installedPrerequisite: run.failedStep?.id || direct.catalogId,
         restartRequired: true,
         message: restartMsg,
       };
     }
-
-    step2Target = postResolve.target || target;
-    step2Env = postResolve.env;
+    step2Target = run.target || target;
+    step2Env = run.env;
+    pendingShellDirs = run.pendingShellDirs;
   }
 
   throwIfAborted(signal);
   if (!isJson && !quiet) {
-    console.log(c.bold(c.cyan(`Installing ${target.name}…`)));
+    const n = plan.steps.length;
+    console.log(c.bold(c.cyan(n > 1 ? `=== Step ${n}/${n}: Installing ${target.name} ===` : `Installing ${target.name}…`)));
   }
   // Always resolve the installer and its child environment outside the active checkout, with or without a
   // prerequisite step: a checkout-local `cargo`/`npm`/… first on PATH satisfies prerequisite detection, so
@@ -1481,7 +1433,13 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
           ...(res?.allowScriptsRemediation?.withheldReason
             ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
             : {}),
-          ...(prereq ? { installedPrerequisite: prereq.catalogId } : {}),
+          ...(prereqs.length > 0
+            ? {
+                installedPrerequisite: prereqs[prereqs.length - 1].catalogId,
+                installedPrerequisites: prereqs.map((p) => p.catalogId),
+                ...(pendingShellDirs.length > 0 ? { pathPendingRestart: pendingShellDirs } : {}),
+              }
+            : {}),
           ...(skillDrift ? { skillDrift } : {}),
           ...(verification
             ? {
@@ -1510,6 +1468,10 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
         2
       )
     );
+  }
+  // #681: hm put the new toolchain dirs on this run's PATH; the user's shell still needs them.
+  if (!isJson && pendingShellDirs.length > 0) {
+    for (const line of planMod.formatPendingShellPathHints(pendingShellDirs, deps.isWin)) console.error(cErr.yellow(line));
   }
   process.exitCode = ok ? 0 : 1;
   return verification || verifyError ? { ...res, ok, verification } : res;
@@ -1679,11 +1641,14 @@ async function runInstallCommand(ctx, deps = null) {
   const lspDeps = { installedHarnessIds: mcpDeps.installedHarnessIds, dryRun, ...deps?.lspInstall };
   const lspSelection = lspCli.isLspInstallTarget(target) ? await lspCli.selectLspHarnesses(ctx, target, lspDeps) : null;
   if (dryRun) {
-    const prereq = detectMissingInstallPrerequisite(target.defaultInstall, {
+    // #681: the dry run shows the same ordered plan that a real install would run.
+    const { buildInstallPlan, formatInstallPlan, serializeInstallPlan } = await import('../install-plan.js');
+    const plan = buildInstallPlan(target, {
       registry: activeRegistry,
-      targetId: target.id,
+      ...(typeof detectMissingInstallPrerequisite === 'function' ? { detect: detectMissingInstallPrerequisite } : {}),
       ...deps?.prereqOpts,
     });
+    const prereq = plan.prereqs.length > 0 ? plan.prereqs[plan.prereqs.length - 1] : null;
     const commandLabel = target.defaultInstall?.label || null;
     const skillPreview = skillSelection && isJson ? await skillCli.previewSkillInstall(ctx, target, skillSelection, skillDeps) : null;
     if (isJson) {
@@ -1705,6 +1670,7 @@ async function runInstallCommand(ctx, deps = null) {
                   command: prereq.installAction?.label || null,
                 }
               : null,
+            ...(prereq ? { installPlan: serializeInstallPlan(plan) } : {}),
             ...(mcpSelection ? { mcp: mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
             ...(skillPreview ? { skillLinks: skillPreview } : {}),
             ...(lspSelection ? { lsp: lspCli.previewLspInstall(ctx, target, lspSelection, lspDeps) } : {}),
@@ -1722,9 +1688,7 @@ async function runInstallCommand(ctx, deps = null) {
         console.log(`  Status:  ${c.green('Already installed')}`);
       }
       if (prereq) {
-        console.log(
-          `  Prereq:  ${c.yellow(`${prereq.name} (${prereq.catalogId})`)} -> ${c.cyan(asciiVerbatim(prereq.installAction?.label || 'Manual install'))}`
-        );
+        for (const line of formatInstallPlan(plan, { clean: (v) => asciiVerbatim(cleanSingleLine(v)) })) console.log(`  ${line}`);
       }
       console.log(`  Command: ${c.cyan(asciiVerbatim(commandLabel || 'No automated install command available'))}`);
     }

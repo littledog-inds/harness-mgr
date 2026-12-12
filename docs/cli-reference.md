@@ -168,6 +168,24 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure\|--no-link] [--strategy <link\|copy>]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. On Linux and WSL without Homebrew, a core utility (for example `util-gh`, `util-go`, `util-git`, `util-jq`, `util-ripgrep`) installs through the system package manager (`apt-get`, `dnf`, `pacman`, or `apk`) before any `go install` or `cargo install` source build. hm runs it as root or through `sudo -n`; when sudo needs a password, the install fails and hm prints the `sudo` command to run yourself. An item that is already installed is skipped; `-f`/`--force` reinstalls it |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry. For an LSP, it also wires the server into OpenCode and Claude Code (see [Wiring language servers into harnesses](#wiring-language-servers-into-harnesses)), also when the server was already installed |
 | `hm uninstall <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--harnesses <list>] [--keep-package]` | `remove` | Uninstall a catalog MCP server, skill pack or skill, utility, or LSP after a pre-mutation backup (see [Uninstalling MCP servers, skills, utilities, and LSPs](#uninstalling-mcp-servers-skills-utilities-and-lsps)) |
 
+### Installing missing prerequisites in order
+
+When an item installs with a toolchain that is not on `PATH` (`uv`/`uvx`, `cargo`/`rustup`, `go`, or `git`), `hm install <id>` resolves the whole chain of missing HM Core prerequisites first, deepest first, and asks once:
+
+```text
+Install plan (3 steps):
+  1. [prereq] Rustup (cargo) (util-rustup)  via brew install rustup
+  2. [prereq] uv (util-uv)                  via cargo install uv
+  3. [target] Ruff (util-ruff)              via uv tool install ruff
+Install all in order? [Y/n]
+```
+
+- `Enter`, `y`, or `-y`/`--yes` runs every step in order. Prerequisites that are already installed are not in the plan.
+- After each prerequisite, `hm` checks that its executable exists and puts its bin directory on the `PATH` of every later step, so the next step works without a shell restart. When that directory is not yet on your shell's `PATH`, `hm` prints the fix after the install.
+- A failed step, or a step that leaves no executable, stops the plan before the next step starts (exit `1`, `PREREQUISITE_INSTALL_FAILED` or `PREREQUISITE_RESTART_REQUIRED`).
+- A prerequisite with no automated installer on this platform stops before anything runs (`MISSING_PREREQUISITE`) and names `hm install <prereq-id>`.
+- `--json` without `--yes` installs nothing and returns `installPlan`; with `--yes` the result adds `installedPrerequisites` and `pathPendingRestart`. `-n`/`--dry-run` prints the same plan.
+
 ### Installing MCP servers into harnesses
 
 `hm install <mcp-id>` installs the server package, then adds the server to the MCP config of each MCP-capable harness you pick:

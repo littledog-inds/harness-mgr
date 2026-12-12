@@ -3,7 +3,14 @@
 import { c, theme, sanitizeText, icons } from '../../ansi.js';
 import { isOfflineMode } from '../../net.js';
 import { enforceBashPipefail } from '../../updater.js';
-import { detectMissingInstallPrerequisite, resolveInstalledPrerequisiteTarget } from '../../discover.js';
+import { detectMissingInstallPrerequisite } from '../../discover.js';
+import {
+  buildInstallPlan,
+  formatInstallPlan,
+  formatPendingShellPathHints,
+  getPlanDependent,
+  runInstallPlanPrerequisites,
+} from '../../install-plan.js';
 import {
   TAB_FILTERS,
   getTabId,
@@ -110,9 +117,9 @@ export function createInstallActions(ctx) {
       return cfg.ok ? res : { ...res, ok: false, code: res.code || 1, error: 'Package installed, but a harness MCP config was not updated' };
     };
 
-    const prereq = detectMissingInstallPrerequisite(item.defaultInstall, {
+    // #681: resolve the full ordered chain of missing prerequisites and confirm it once.
+    const plan = buildInstallPlan(item, {
       registry: state.registry || undefined,
-      targetId: item.id,
       env,
       ...(typeof services.isCommandAvailable === 'function'
         ? { isCommandAvailable: services.isCommandAvailable }
@@ -122,91 +129,90 @@ export function createInstallActions(ctx) {
       ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
     });
 
-    if (prereq) {
-      if (!prereq.canAutoInstall || !prereq.installAction?.cmd) {
-        const homeHint = prereq.entry?.homepage ? ` or see ${prereq.entry.homepage}` : '';
+    if (plan.prereqs.length > 0) {
+      if (plan.blocked) {
+        const blocked = plan.blocked;
+        const homeHint = blocked.entry?.homepage ? ` or see ${blocked.entry.homepage}` : '';
         setNotice(
           'warn',
-          `${item.name} requires ${prereq.tool} (${prereq.catalogId}). Install prerequisite first: hm install ${prereq.catalogId}${homeHint}`
+          `${getPlanDependent(plan, blocked)} requires ${blocked.tool} (${blocked.catalogId}). Install prerequisite first: hm install ${blocked.catalogId}${homeHint}`
         );
         render();
         return;
       }
 
-      const resolvePostPrereq =
-        typeof services.resolveInstalledPrerequisiteTarget === 'function'
-          ? services.resolveInstalledPrerequisiteTarget
-          : resolveInstalledPrerequisiteTarget;
-
+      const [planHeader, ...planSteps] = formatInstallPlan(plan, { clean: sanitizeText });
+      const total = plan.steps.length;
       state.confirm = {
-        title: `Install prerequisite · ${prereq.name}`,
+        title: `Install plan · ${item.name}`,
         lines: [
-          `Item:         ${c.bold(theme.text(sanitizeText(item.name)))} (${sanitizeText(item.vendor || item.category || 'Tool')})`,
-          `Missing tool: ${theme.warn(sanitizeText(prereq.tool))} (${sanitizeText(prereq.catalogId)})`,
-          `Step 1:       ${theme.accent2(sanitizeText(prereq.installAction.label))}`,
-          `Step 2:       ${theme.accent2(sanitizeText(item.defaultInstall.label))}`,
+          c.bold(theme.text(planHeader)),
+          ...planSteps.map((l, i) => (i === planSteps.length - 1 ? theme.accent2(l) : theme.warn(l))),
           '',
-          theme.subtle(`Confirm to install ${prereq.name} first, then ${item.name}.`),
+          theme.subtle('Install all in order? Enter/y installs every step; a failed step stops the rest.'),
           ...harnessLines,
         ],
         ...confirmExtras,
         onConfirm: async ({ toggles = null } = {}) => {
-          const prereqItem = {
-            ...(prereq.entry || { id: prereq.catalogId, name: prereq.name }),
-            discoverKind: 'utility',
-            defaultInstall: prereq.installAction,
-          };
+          const installStep =
+            typeof services.runStandaloneDiscoverInstall === 'function'
+              ? services.runStandaloneDiscoverInstall
+              : installDiscoverHarness;
           await runInModal(
-            `Installing ${prereq.name} → ${item.name}`,
+            `Installing ${total} steps → ${item.name}`,
             withHarnessSetup(async (onLine, signal) => {
-              onLine(`=== Step 1/2: Installing prerequisite ${prereq.name} (${prereq.catalogId}) ===`, false);
-              const installPrereq =
-                typeof services.runStandaloneDiscoverInstall === 'function'
-                  ? services.runStandaloneDiscoverInstall
-                  : installDiscoverHarness;
-              const prereqRes = await installPrereq(prereqItem, onLine, { signal });
-              if (!prereqRes?.ok || prereqRes?.cancelled || signal?.aborted) {
-                return prereqRes;
-              }
-              const postResolve = resolvePostPrereq(item, prereq, {
+              const run = await runInstallPlanPrerequisites(plan, {
                 env,
+                // The TUI's own process keeps the new toolchain dirs, so a rescan sees them too.
+                persistPath: env === process.env,
+                signal,
+                onLine,
                 ...(typeof services.isWin === 'boolean' ? { isWin: services.isWin } : {}),
-                ...(services.fs ? { fs: services.fs } : {}),
-                ...(services.homeDir ? { homeDir: services.homeDir } : {}),
-                ...(Array.isArray(services.searchDirs) ? { searchDirs: services.searchDirs } : {}),
-                ...(Array.isArray(services.extraDirs) ? { extraDirs: services.extraDirs } : {}),
-                ...(typeof services.resolvePrerequisiteExecutable === 'function'
-                  ? { resolveExecutable: services.resolvePrerequisiteExecutable }
+                ...(typeof services.resolveInstalledPrerequisiteTarget === 'function'
+                  ? { resolveTarget: services.resolveInstalledPrerequisiteTarget }
                   : {}),
-                ...(typeof services.readWindowsRegistryPath === 'boolean'
-                  ? { readWindowsRegistryPath: services.readWindowsRegistryPath }
-                  : {}),
+                resolveOpts: {
+                  ...(services.fs ? { fs: services.fs } : {}),
+                  ...(services.homeDir ? { homeDir: services.homeDir } : {}),
+                  ...(Array.isArray(services.searchDirs) ? { searchDirs: services.searchDirs } : {}),
+                  ...(Array.isArray(services.extraDirs) ? { extraDirs: services.extraDirs } : {}),
+                  ...(typeof services.resolvePrerequisiteExecutable === 'function'
+                    ? { resolveExecutable: services.resolvePrerequisiteExecutable }
+                    : {}),
+                  ...(typeof services.readWindowsRegistryPath === 'boolean'
+                    ? { readWindowsRegistryPath: services.readWindowsRegistryPath }
+                    : {}),
+                },
+                runStep: (stepItem, { env: stepEnv }) =>
+                  installStep(stepItem, onLine, { signal, ...(stepEnv !== env ? { env: stepEnv } : {}) }),
               });
-              if (!postResolve?.resolved) {
-                const restartMsg =
-                  postResolve?.message ||
-                  `Installed prerequisite ${prereq.name}, but '${prereq.tool}' is not yet visible in this shell's PATH. Restart your terminal and run 'hm install ${item.id}'.`;
-                onLine(`\n${restartMsg}`, true);
-                setNotice('warn', restartMsg);
+              if (run.cancelled) return run.result || { ok: false, cancelled: true };
+              if (!run.ok) {
+                onLine(`\n${run.message}`, true);
+                setNotice('warn', run.message);
                 return {
+                  ...run.result,
                   ok: false,
-                  code: 1,
-                  restartRequired: true,
-                  installedPrerequisite: prereq.catalogId,
-                  error: restartMsg,
+                  code: run.result?.code || 1,
+                  ...(run.restartRequired ? { restartRequired: true } : {}),
+                  installedPrerequisite: run.failedStep?.id,
+                  error: run.message,
                 };
               }
-              const step2Item = postResolve.target || item;
-              onLine(`\n=== Step 2/2: Installing ${item.name} ===`, false);
-              // Step two resolves its installer and child environment outside the active checkout as well
-              return installPrereq(step2Item, onLine, {
+              onLine(`\n=== Step ${total}/${total}: Installing ${item.name} ===`, false);
+              // The target step resolves its installer and child environment outside the active checkout as well
+              const res = await installStep(run.target || item, onLine, {
                 signal,
-                ...(postResolve.env ? { env: postResolve.env } : {}),
+                ...(run.env ? { env: run.env } : {}),
               });
+              if (res?.ok) {
+                for (const hint of formatPendingShellPathHints(run.pendingShellDirs, services.isWin)) onLine(hint, false);
+              }
+              return res;
             }, toggles),
             {
-              actionLabel: `Installing ${prereq.name} & ${item.name}`,
-              commandLabel: `${prereq.installAction.label} && ${item.defaultInstall.label}`,
+              actionLabel: `Installing ${plan.prereqs.map((p) => p.name).join(', ')} & ${item.name}`,
+              commandLabel: plan.steps.map((st) => st.installAction?.label || '').filter(Boolean).join(' && '),
               beforeVersion: versionTarget ? item.installedVersion || item.version || null : null,
               versionTarget,
             }

@@ -28,6 +28,7 @@ import {
   getSubCategoriesForKind,
   getSubCategoryMeta,
   filterDiscoverBySubCategory,
+  formatRequirementStatus,
 } from '../discover.js';
 import { formatStars } from '../versions.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
@@ -1519,6 +1520,16 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         innerW
       )
     );
+    // #681: every toolchain prerequisite with live status, one per line.
+    if (Array.isArray(item.requires) && item.requires.length > 0) {
+      const reqBudget = Math.max(4, innerW - 12);
+      item.requires.forEach((req, i) => {
+        const text = sanitizeText(formatRequirementStatus(req));
+        const style = req.installed ? theme.ok : req.blocked ? theme.err : theme.warn;
+        const line = truncateVisible(style(text), reqBudget);
+        content.push(i === 0 ? kvRow('Requires', line, innerW) : `${' '.repeat(11)}${line}`);
+      });
+    }
     const worksWith =
       item?.worksWithInfo && Array.isArray(item.worksWithInfo.matchedInstalled)
         ? item.worksWithInfo
