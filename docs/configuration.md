@@ -36,6 +36,9 @@ For a planned creation, `hm` publishes the complete file only if the name is sti
 Guarded writes need hard links or a native move that refuses to overwrite an existing name.
 When the volume supports neither operation, as on macOS exFAT, `hm` stops with `ENOTSUP` and preserves the destination.
 
+Some filesystems expose short names such as `FILE.TXT` as aliases. If `hm` cannot identify the staging volume, it preserves a file that appears during creation.
+On Linux without `/proc`, a separate staging volume needs an absolute path to the running Node executable for that check.
+
 ## `config.json` keys
 
 Inspect active values with `hm config` and update them via `hm config <key> <value>` or the TUI Preferences modal (`P` or `,`):

@@ -40,6 +40,13 @@ function localTestVolume(dir) {
   }
 }
 
+function mockPosixType() {
+  if (process.platform === 'darwin') {
+    try { return fs.statfsSync('/System/Volumes/Data').type; } catch { return 26; }
+  }
+  return 0xef53;
+}
+
 function checkSharedLock(file, alias) {
   const release = lockWriteTarget(file);
   try {
@@ -181,11 +188,9 @@ test('a missing short name on an unknown filesystem preserves a competing public
 
 test('a short name published during mkdir survives when the resulting filesystem is unknown', t => {
   const { dir } = fixture(t);
-  const statfs = fs.statfsSync;
-  const posixType = 0xef53;
+  const posixType = mockPosixType();
   let currentType;
-  t.mock.method(fs, 'statfsSync', (file, ...args) =>
-    file === '/System/Volumes/Data' ? statfs(file, ...args) : { type: currentType });
+  t.mock.method(fs, 'statfsSync', file => ({ type: file === '/System/Volumes/Data' ? posixType : currentType }));
   for (const [parent, name, initialType] of [
     [dir, 'FILE.TXT', 0], [path.join(dir, 'new'), 'FILE.TXT', 0], [dir, 'OTHER.TXT', posixType],
   ]) {
@@ -201,20 +206,25 @@ test('a short name published during mkdir survives when the resulting filesystem
   }
 });
 
-test('a missing short name uses the volume of the open stage even when the parent changes after mkdir', t => {
+test('a missing short name uses the volume of the open stage even when the parent changes after mkdir', {
+  skip: !['linux', 'darwin'].includes(process.platform),
+}, t => {
   const { dir } = fixture(t);
   const dest = path.join(dir, 'FILE.TXT');
-  const statfs = fs.statfsSync;
-  let stageOpen = false;
-  t.mock.method(fs, 'statfsSync', (file, ...args) =>
-    stageOpen && file !== '/System/Volumes/Data' ? { type: 0 } : statfs(file, ...args));
+  const posixType = mockPosixType();
+  let checkedStage = false;
+  t.mock.method(fs, 'statfsSync', file => {
+    if (file === dir || file === '/System/Volumes/Data') return { type: posixType };
+    checkedStage = file.startsWith('/proc/self/fd/') || file.startsWith('/.vol/');
+    return { type: 0 };
+  });
   const fsOps = { ...fs, openSync(...args) {
     const fd = fs.openSync(...args);
-    stageOpen = true;
     fs.writeFileSync(dest, 'competing publication', { flag: 'wx', mode: 0o600 });
     return fd;
   } };
   assert.throws(() => writeFileAtomic(dest, 'ours', { fsOps }), { code: 'ECONFLICT' });
+  assert.equal(checkedStage, true);
   assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
 });
 
