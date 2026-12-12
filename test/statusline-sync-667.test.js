@@ -657,5 +657,6 @@ test('#667 discovery: skipPathCheck lists script paths without probing PATH for 
   sb.write(sb.locs.claude.path, JSON.stringify({ statusLine: { command: 'not-installed-statusline-667 --x' } }));
   assert.equal(scanStatuslines({ homeDir: sb.homeDir, pathEnv: '' })[0].broken, true);
   assert.equal(scanStatuslines({ homeDir: sb.homeDir, pathEnv: '', skipPathCheck: true })[0].broken, false);
-  assert.deepEqual(listStatuslineScriptPaths({ homeDir: sb.homeDir }), []);
+  // A bare command never yields a script path, so backups lose nothing by skipping the PATH lookup.
+  assert.deepEqual(listStatuslineScriptPaths({ homeDir: sb.homeDir, pathEnv: '' }), []);
 });

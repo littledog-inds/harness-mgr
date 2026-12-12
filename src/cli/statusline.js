@@ -126,8 +126,9 @@ function renderSyncResult(result, { compact = false } = {}) {
     const action = op.appliedAction || op.status;
     console.log(`  ${badges[action] || c.gray(`[${action}]`)} ${c.bold(cleanSingleLine(op.label))} ${c.gray(cleanSingleLine(op.relPath))}`);
     // After a confirmed prompt the preview already showed the notes; only the outcome is new.
+    // Show the reason whenever the outcome is not a plain success, e.g. a target that changed after the preview.
     const notes = compact
-      ? [op.status === 'error' ? op.reason : null]
+      ? [['create', 'update', 'unchanged'].includes(op.status) ? null : op.reason, ...(op.status === 'error' ? [] : op.warnings || [])]
       : [op.reason, ...(op.unsupportedSegments?.length ? [`No native equivalent for: ${op.unsupportedSegments.join(', ')}`] : []), ...(op.warnings || [])];
     for (const note of notes.filter(Boolean)) {
       for (const line of wrapIndentedText(cleanSingleLine(note), cols, { indent: 6, continuationIndent: 6, style: c.gray })) console.log(line);
@@ -184,7 +185,9 @@ async function syncCmd(ctx) {
     const drifted = (preview.operations || []).filter((o) => o.status === 'drift');
     if (drifted.length > 0 && !opts.onDrift) {
       // Fail closed before asking: a "yes" must never be followed by a DRIFT_CONFLICT.
-      throw new CliError(`${drifted.length} target(s) have a statusline that hm did not write: ${drifted.map((o) => cleanSingleLine(o.label)).join(', ')}. Nothing was changed.`, {
+      const errored = (preview.operations || []).filter((o) => o.status === 'error').length;
+      const also = errored ? ` ${errored} other target(s) also have errors (see above).` : '';
+      throw new CliError(`${drifted.length} target(s) have a statusline that hm did not write: ${drifted.map((o) => cleanSingleLine(o.label)).join(', ')}. Nothing was changed.${also}`, {
         exitCode: 1,
         code: 'DRIFT_CONFLICT',
         hint: 'Re-run with `--on-drift overwrite` to replace them, or `--on-drift keep-local` to skip them.',
