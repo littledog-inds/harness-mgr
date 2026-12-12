@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
+import { assertAtomicDestination, checkAtomicAlias, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
 
@@ -91,6 +91,9 @@ export function readFileHash(filePath, fsOps = fs) {
  * @boundary Atomically writes files via exclusive sibling temp files (O_CREAT|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries.
  */
 export function writeFileAtomic(destPath, data, opts = {}) {
+  assertAtomicDestination(destPath);
+  const alias = checkAtomicAlias(destPath);
+  const createOnly = opts.expectedHash === null || (opts.expectedHash === undefined && alias === 'missing');
   const fsOps = opts.fsOps || fs;
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isWin = platform === 'win32';
@@ -164,11 +167,13 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     fsOps.closeSync(fd);
     fd = null;
 
-    if (typeof opts.expectedHash === 'string') release = lockWriteTarget(destPath, { isWin });
+    if (typeof opts.expectedHash === 'string' || (!createOnly && alias === 'exists')) {
+      release = lockWriteTarget(destPath, { isWin });
+    }
     let attempt = 0;
     while (true) {
       try {
-        if (opts.expectedHash === null) {
+        if (createOnly) {
           // A hard link publishes complete bytes only while the destination is absent.
           try {
             fsOps.linkSync(tmpPath, destPath);
@@ -179,6 +184,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
           }
           return;
         }
+        if (alias === 'exists') checkAtomicAlias(destPath);
         if (opts.expectedHash !== undefined && readFileHash(destPath, fsOps) !== opts.expectedHash) {
           throw writeConflict();
         }
@@ -186,7 +192,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
         renamed = true;
         break;
       } catch (renameErr) {
-        if (opts.expectedHash === null && (renameErr?.code === 'EEXIST' ||
+        if (createOnly && (renameErr?.code === 'EEXIST' ||
             fsOps.lstatSync(destPath, { throwIfNoEntry: false }))) throw writeConflict();
         if (isWin && RETRYABLE_WIN_RENAME_CODES.has(renameErr?.code || '') && attempt < maxRetries) {
           sleepSyncMs(retryDelays[attempt]);

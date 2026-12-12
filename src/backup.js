@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { writeTargetLockPath, stagePrefixAsync, reapAbandonedStagesAsync } from './atomic-stage.js';
+import { assertAtomicDestination, isWriteLockPath, checkAtomicAliasAsync, writeTargetLockPath, stagePrefixAsync, reapAbandonedStagesAsync } from './atomic-stage.js';
 import { tryStrictWriterLockAsync } from './file-lock.js';
 import { linkOrMoveNoReplaceAsync } from './publish-no-replace.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
@@ -941,6 +941,9 @@ function writeFileAtomicSecure(destPath, data, mode = 0o600, expectedHash = unde
 const UNSUPPORTED_SYNC_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
 
 async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { beforeRename = null, createOnly = false, stageIndex = undefined } = {}) {
+  assertAtomicDestination(destPath);
+  const alias = await checkAtomicAliasAsync(destPath);
+  if (alias === 'missing') createOnly = true;
   const safeMode = (Number(mode) & 0o777) || 0o600;
   const dir = path.dirname(destPath);
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
@@ -990,10 +993,11 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
     for (let attempt = 0; ; attempt++) {
       let release;
       try {
-        if (beforeRename && !createOnly) {
+        if ((beforeRename || alias === 'exists') && !createOnly) {
           release = await tryStrictWriterLockAsync(writeTargetLockPath(destPath));
           if (!release) throw Object.assign(new Error('Another writer is committing this file. Retry the operation.'), { code: 'ECONFLICT' });
         }
+        if (alias === 'exists' && !createOnly) await checkAtomicAliasAsync(destPath);
         beforeRename?.();
         if (createOnly) {
           await linkOrMoveNoReplaceAsync(tmpPath, destPath);
@@ -4559,6 +4563,9 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     }
 
     const absTarget = path.resolve(mappedPath);
+    if (isWriteLockPath(absTarget)) {
+      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
+    }
     const normTargetKey = exactFsKey(absTarget);
     if (seenResolvedTargets.has(normTargetKey)) {
       return {
@@ -4863,6 +4870,9 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     }
 
     const absTarget = path.resolve(mappedPath);
+    if (isWriteLockPath(absTarget)) {
+      return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
+    }
     const normTargetKey = exactFsKey(absTarget);
     if (seenResolvedTargets.has(normTargetKey)) {
       return {
@@ -5428,6 +5438,7 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
   }
 
   const absDest = path.resolve(destDir.trim());
+  if (isWriteLockPath(absDest)) return { ok: false, code: 'EINVAL', error: 'Export destination is reserved for the atomic write lock.' };
   const rootParsed = path.parse(absDest).root;
   const homeDir = path.resolve(opts.homeDir || os.homedir());
   const configDir = resolveBackupConfigDir(opts);
@@ -5477,6 +5488,9 @@ export function exportBackupSnapshot(id, destDir, opts = {}) {
           platform: snapshot.platform || process.platform,
         });
         const outPath = path.resolve(absDest, relPath);
+        if (isWriteLockPath(outPath)) {
+          return { ok: false, code: 'EINVAL', error: 'Export target is reserved for the atomic write lock.', path: outPath };
+        }
         if (!isPathInsideOrEqual(outPath, absDest) || exactFsKey(outPath) === exactFsKey(absDest)) {
           return { ok: false, code: 'EACCES', error: `Export path traversal blocked for "${entry.path}"` };
         }

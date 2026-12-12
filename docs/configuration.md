@@ -27,6 +27,7 @@ Files inside these directories:
 
 When a command changes an existing file based on an earlier read, `hm` checks the original bytes before replacement.
 If the bytes changed, read the file again before you retry. Guarded `hm` writers in the same directory share a lock during this check and replacement.
+The writer reserves `.hm-write-directory.lock` and its recovery files. Choose a different name for saved output.
 
 An editor or package manager can save the file between the final check and the rename. In that interval, the last rename wins.
 This also applies when `hm` rolls back an npm policy change in `package.json`. Finish external edits before you run a command against the same file.

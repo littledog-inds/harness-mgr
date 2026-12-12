@@ -9,6 +9,8 @@ const IS_WIN = process.platform === 'win32';
 
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
+// Worker threads share a PID but have separate event loops and module instances.
+const localWriterTokens = new Set();
 // Backoff stays short: a waiter that sleeps long keeps losing the lock to a writer in a tight loop.
 const LOCK_MAX_DELAY_MS = 32;
 // Windows reports these for a file that is being deleted, renamed over, or briefly held by a scanner.
@@ -95,8 +97,7 @@ function readLockRecord(lockPath) {
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
 // Age, identity, and token are read from ONE descriptor, so they always describe the same lock file.
 // Returns `{ token, ino }` for a stale lock, or `null` while the lock is live.
-function readStaleLock(lockPath, { requireDeadOwner = false } = {}) {
-  const record = readLockRecord(lockPath);
+function readStaleLock(lockPath, { requireDeadOwner = false } = {}, record = readLockRecord(lockPath)) {
   if (!record) return null;
   const { token } = record;
   // Strict locks can only be reclaimed after this scope's owner exits.
@@ -139,25 +140,41 @@ function removeStaleLock(lockPath, stale, ownToken) {
   return isSameLock;
 }
 
+function sameDraft(entry, opened) {
+  return entry?.isFile() && opened && entry.dev === opened.dev && entry.ino === opened.ino;
+}
+
 // A strict lock publishes the completed owner record with one no-replace operation. A reader
 // must never see an ownerless strict lock, even if the process dies during publication.
 function createLock(lockPath, token, atomic) {
   if (atomic) {
     const draft = `${lockPath}.${token}.tmp`;
-    fs.writeFileSync(draft, token, { flag: 'wx', mode: 0o600 });
+    const fd = fs.openSync(draft, 'wx', 0o600);
+    let opened;
     try {
-      fs.linkSync(draft, lockPath);
-      return;
-    } catch (err) {
-      if (!isHardLinkUnavailable(err?.code)) throw err;
-      publishNoReplace(draft, lockPath);
-      return;
-    } finally {
-      // Best effort: the lock is already published, so a leftover draft must not disown it.
       try {
-        fs.rmSync(draft, { force: true });
+        fs.writeFileSync(fd, token);
+      } finally {
+        // exFAT assigns the final inode when the first bytes allocate a cluster.
+        try { opened = fs.fstatSync(fd, { bigint: true }); } catch {}
+        fs.closeSync(fd);
+      }
+      try {
+        fs.linkSync(draft, lockPath);
+      } catch (err) {
+        if (!isHardLinkUnavailable(err?.code)) throw err;
+        // A no-replace move cannot publish over an existing name. Avoid a synchronous helper while busy.
+        if (fs.lstatSync(lockPath, { throwIfNoEntry: false })) {
+          throw Object.assign(new Error('Lock already exists'), { code: 'EEXIST' });
+        }
+        publishNoReplace(draft, lockPath);
+      }
+    } finally {
+      try {
+        if (sameDraft(fs.lstatSync(draft, { bigint: true, throwIfNoEntry: false }), opened)) fs.unlinkSync(draft);
       } catch {}
     }
+    return;
   }
   const C = fs.constants;
   const fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
@@ -232,12 +249,15 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
   for (let attempt = 0; ; attempt++) {
     try {
       createLock(lockPath, token, requireDeadOwner);
+      localWriterTokens.add(token);
       return () => {
         try {
           retryWinTransient(() => {
             if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
           }, isWin);
-        } catch {}
+        } catch {} finally {
+          localWriterTokens.delete(token);
+        }
       };
     } catch (err) {
       if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) {
@@ -246,7 +266,10 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
         return null;
       }
       try {
-        const stale = readStaleLock(lockPath, { requireDeadOwner });
+        const record = readLockRecord(lockPath);
+        // Only this event loop is unable to release a lock while it waits synchronously.
+        if (record && localWriterTokens.has(record.token)) return null;
+        const stale = readStaleLock(lockPath, { requireDeadOwner }, record);
         if (stale && (requireDeadOwner ? reclaimWithGuards(lockPath, claimRecoveryGuard(lockPath)) : removeStaleLock(lockPath, stale, token))) continue;
       } catch {}
       const remaining = deadline - performance.now();
@@ -261,11 +284,20 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
 // Publish the full owner record before any competing process can observe this strict lock.
 async function createStrictLockAsync(lockPath, token) {
   const draft = `${lockPath}.${token}.tmp`;
-  await fs.promises.writeFile(draft, token, { flag: 'wx', mode: 0o600 });
+  const handle = await fs.promises.open(draft, 'wx', 0o600);
+  let opened;
   try {
+    try {
+      await handle.writeFile(token);
+    } finally {
+      try { opened = await handle.stat({ bigint: true }); } catch {}
+      await handle.close();
+    }
     await linkOrMoveNoReplaceAsync(draft, lockPath);
   } finally {
-    await fs.promises.unlink(draft).catch(() => {});
+    try {
+      if (sameDraft(await fs.promises.lstat(draft, { bigint: true }), opened)) await fs.promises.unlink(draft);
+    } catch {}
   }
 }
 
@@ -286,24 +318,35 @@ async function reclaimStrictLockAsync(lockPath) {
 /** Try a strict lock without blocking the event loop on native publication or Windows backoff. */
 export async function tryStrictWriterLockAsync(lockPath) {
   const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
-  for (;;) {
-    try {
-      await createStrictLockAsync(lockPath, token);
-      break;
-    } catch (err) {
-      if (err?.code !== 'EEXIST' && !(IS_WIN && WIN_TRANSIENT_CODES.has(err?.code))) throw err;
-      if (!await reclaimStrictLockAsync(lockPath).catch(() => false)) return null;
-    }
+  // The lock may already be visible while the publisher awaits draft cleanup.
+  localWriterTokens.add(token);
+  let acquired = false;
+  try {
+    do {
+      try {
+        await createStrictLockAsync(lockPath, token);
+        acquired = true;
+      } catch (err) {
+        if (err?.code !== 'EEXIST' && !(IS_WIN && WIN_TRANSIENT_CODES.has(err?.code))) throw err;
+        if (!await reclaimStrictLockAsync(lockPath).catch(() => false)) return null;
+      }
+    } while (!acquired);
+  } finally {
+    if (!acquired) localWriterTokens.delete(token);
   }
   return async () => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
-        return;
-      } catch (err) {
-        if (!IS_WIN || !WIN_TRANSIENT_CODES.has(err?.code) || attempt >= WIN_IO_RETRY_DELAYS_MS.length) return;
-        await new Promise(resolve => setTimeout(resolve, WIN_IO_RETRY_DELAYS_MS[attempt]));
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
+          return;
+        } catch (err) {
+          if (!IS_WIN || !WIN_TRANSIENT_CODES.has(err?.code) || attempt >= WIN_IO_RETRY_DELAYS_MS.length) return;
+          await new Promise(resolve => setTimeout(resolve, WIN_IO_RETRY_DELAYS_MS[attempt]));
+        }
       }
+    } finally {
+      localWriterTokens.delete(token);
     }
   };
 }

@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { lockWriteTarget, writeTargetLockPath } from '../src/atomic-stage.js';
+import { checkAtomicAliasAsync, lockWriteTarget, writeTargetLockPath } from '../src/atomic-stage.js';
+import { readFileHash, writeFileAtomic } from '../src/fs-safe.js';
+import { createBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync } from '../src/backup.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -64,7 +66,7 @@ test('an occupied lock name with unrelated contents stays intact', t => {
   const slot = writeTargetLockPath(file);
   fs.writeFileSync(slot, 'unrelated file\n', { mode: 0o600 });
   fs.utimesSync(slot, new Date(0), new Date(0));
-  assert.throws(() => lockWriteTarget(file, { waitMs: 0 }), { code: 'ECONFLICT' });
+  assert.throws(() => lockWriteTarget(file, { waitMs: 0 }), { code: 'ECONFLICT', reason: 'lock-busy' });
   assert.equal(fs.readFileSync(slot, 'utf8'), 'unrelated file\n');
   assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(slot), path.basename(file)].sort());
 });
@@ -84,4 +86,153 @@ test('native NTFS short names share the long name commit lock', { skip: process.
   const alias = path.join(dir, shortBase);
   assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(file));
   checkSharedLock(file, alias);
+});
+
+test('atomic writers reserve the commit lock and its protocol names before creating anything', t => {
+  const { dir, file } = fixture(t);
+  const name = path.basename(writeTargetLockPath(file));
+  for (const leaf of [name, name.toUpperCase(), name + ' .', name + '::$DATA', name.replace('k', 'K'),
+    name + '.recover', name + '.recover7', name + '.12.0123456789abcdef.ns-abcdef012345.tmp',
+    path.join(name, 'nested.json')]) {
+    const dest = path.join(dir, leaf);
+    for (const expectedHash of [undefined, null, 'a'.repeat(64)]) {
+      assert.throws(() => writeFileAtomic(dest, 'user output', { expectedHash }), { code: 'EINVAL', reason: 'reserved-lock' });
+    }
+  }
+  assert.deepEqual(fs.readdirSync(dir), [path.basename(file)]);
+  const literal = path.join(dir, 'HM1234~1.TMP');
+  writeFileAtomic(literal, 'first');
+  writeFileAtomic(literal, 'second');
+  assert.equal(fs.readFileSync(literal, 'utf8'), 'second');
+  const ordinary = path.join(dir, name + '.notes');
+  writeFileAtomic(ordinary, 'allowed', { expectedHash: null });
+  assert.equal(fs.readFileSync(ordinary, 'utf8'), 'allowed');
+});
+
+test('a requested output cannot overwrite an occupied slot or a live owner token', t => {
+  const { file } = fixture(t);
+  const slot = writeTargetLockPath(file);
+  const release = lockWriteTarget(file);
+  try {
+    const token = fs.readFileSync(slot, 'utf8');
+    for (const expectedHash of [undefined, readFileHash(slot), null]) {
+      assert.throws(() => writeFileAtomic(slot, 'user output', { expectedHash }), { reason: 'reserved-lock' });
+    }
+    assert.equal(fs.readFileSync(slot, 'utf8'), token);
+  } finally {
+    release();
+  }
+  fs.writeFileSync(slot, 'pre-existing user file', { mode: 0o600 });
+  assert.throws(() => writeFileAtomic(slot, 'new', { expectedHash: readFileHash(slot) }), { reason: 'reserved-lock' });
+  assert.equal(fs.readFileSync(slot, 'utf8'), 'pre-existing user file');
+});
+
+test('sync and async restore refuse a snapshot that would create a commit lock', async t => {
+  const { dir, file } = fixture(t);
+  const opts = { homeDir: dir, configDir: path.join(dir, 'config'), extraAllowedRoots: [dir] };
+  const slot = writeTargetLockPath(file);
+  fs.writeFileSync(slot, 'saved user bytes', { mode: 0o600 });
+  const snap = createBackupSnapshot({ ...opts, targets: [slot] });
+  assert.equal(snap.ok, true, snap.error);
+  assert.ok(snap.snapshot.entries.some(e => e.path === slot));
+  fs.unlinkSync(slot);
+  for (const restore of [restoreBackupSnapshot, restoreBackupSnapshotAsync]) {
+    const result = await restore(snap.snapshot.id, opts);
+    assert.equal(result.code, 'EINVAL');
+    assert.match(result.error, /reserved for the atomic write lock/);
+    assert.equal(fs.existsSync(slot), false);
+  }
+});
+
+test('an initially missing alias cannot replace a lock that appears before publication', t => {
+  const { dir, file } = fixture(t);
+  const alias = path.join(dir, 'HM-WRI~1.LOC');
+  const slot = writeTargetLockPath(file);
+  let release;
+  let token;
+  const fsOps = { ...fs, linkSync(from, to) {
+    release = lockWriteTarget(file);
+    token = fs.readFileSync(slot, 'utf8');
+    if (!fs.existsSync(alias)) fs.linkSync(slot, alias);
+    return fs.linkSync(from, to);
+  } };
+  try {
+    assert.throws(() => writeFileAtomic(alias, 'unconditional output', { fsOps }), { code: 'ECONFLICT' });
+    assert.equal(typeof release, 'function');
+    assert.equal(fs.readFileSync(slot, 'utf8'), token);
+  } finally { release?.(); }
+});
+
+test('a custom 8.3 alias resolves to the occupied lock on any client OS', async t => {
+  const { dir, file } = fixture(t);
+  const slot = writeTargetLockPath(file);
+  const release = lockWriteTarget(file);
+  try {
+    const alias = path.join(dir, 'OWNER.LCK');
+    const token = fs.readFileSync(slot, 'utf8');
+    fs.linkSync(slot, alias);
+    for (const expectedHash of [undefined, null, readFileHash(slot)]) {
+      assert.throws(() => writeFileAtomic(alias, 'new output', { expectedHash }), { reason: 'reserved-lock' });
+    }
+    await assert.rejects(checkAtomicAliasAsync(alias), { reason: 'reserved-lock' });
+    assert.equal(fs.readFileSync(slot, 'utf8'), token);
+  } finally { release(); }
+});
+
+test('an unconditional short-name overwrite needs no read permission for the old bytes', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { dir, file } = fixture(t);
+  const dest = path.join(dir, 'OWNER.LCK');
+  const original = path.join(dir, 'original');
+  fs.writeFileSync(dest, 'private', { mode: 0o000 });
+  fs.linkSync(dest, original);
+  assert.throws(() => fs.readFileSync(dest), { code: 'EACCES' });
+  let locked = false;
+  const fsOps = { ...fs, renameSync(source, target) {
+    locked = fs.existsSync(writeTargetLockPath(file));
+    fs.renameSync(source, target);
+  } };
+  writeFileAtomic(dest, 'replacement', { fsOps });
+  assert.ok(locked);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'replacement');
+  fs.chmodSync(original, 0o600);
+  assert.equal(fs.readFileSync(original, 'utf8'), 'private');
+});
+
+test('ordinary short names on a local volume permit replacement in an unlistable directory', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, t => {
+  const { dir } = fixture(t);
+  const testedVolume = process.platform === 'linux'
+    ? fs.statfsSync(dir).type === 0x01021994 // Linux tmpfs
+    : process.platform === 'darwin' && fs.statSync(dir).dev === fs.statSync('/System/Volumes/Data').dev;
+  if (!testedVolume) return t.skip('Requires a local macOS data volume or Linux tmpfs');
+  const dest = path.join(dir, 'FILE.TXT');
+  fs.writeFileSync(dest, 'private', { mode: 0o000 });
+  fs.chmodSync(dir, 0o300);
+  try {
+    assert.throws(() => fs.readdirSync(dir), { code: 'EACCES' });
+    writeFileAtomic(dest, 'replacement');
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'replacement');
+  } finally { fs.chmodSync(dir, 0o700); }
+});
+
+test('native NTFS short names cannot overwrite a live commit lock', { skip: process.platform !== 'win32' }, t => {
+  const { dir, file } = fixture(t);
+  const release = lockWriteTarget(file);
+  try {
+    const slot = writeTargetLockPath(file);
+    const token = fs.readFileSync(slot, 'utf8');
+    const cmd = path.join(resolveAuthoritativeWindowsSystemRoot(), 'System32', 'cmd.exe');
+    const output = execFileSync(cmd, ['/d', '/u', '/c', 'for %I in (.hm-write-directory.lock) do @echo %~sI'], {
+      cwd: dir, shell: false, windowsHide: true, timeout: 5000,
+    }).toString('utf16le').trim();
+    const short = path.win32.basename(output);
+    if (short.toLowerCase() === path.basename(slot)) return t.skip('This volume has 8.3 filenames disabled');
+    const alias = path.join(dir, short);
+    assert.equal(fs.realpathSync.native(alias), fs.realpathSync.native(slot));
+    assert.throws(() => writeFileAtomic(alias, 'user output'), { reason: 'reserved-lock' });
+    assert.equal(fs.readFileSync(slot, 'utf8'), token);
+  } finally { release(); }
 });
