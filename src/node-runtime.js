@@ -332,8 +332,8 @@ export async function probeWingetNodePackage(opts = {}) {
       signal: opts.signal || undefined,
       maxStdoutBytes: 64 * 1024,
     });
-    const escaped = id.replace(/\./g, '\\.');
-    if (res?.ok && new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`, 'm').test(String(res.stdout || ''))) return id;
+    // Whole-token match: the ID column is whitespace-delimited in `winget list` output.
+    if (res?.ok && String(res.stdout || '').split(/\s+/).includes(id)) return id;
   }
   return null;
 }

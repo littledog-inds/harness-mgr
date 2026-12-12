@@ -800,3 +800,81 @@ test('#595: the TUI merge keeps the Node.js runtime report', async () => {
   assert.equal(merged.nodeRuntime, rt);
   assert.equal('nodeRuntime' in mergeDoctorDiagnostics({ items: [] }, { items: [] }), false);
 });
+
+test('#595: a TUI with injected scanners never resolves the host Node.js unless resolveNodeRuntime is injected too', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+  const { runTui } = await import('../src/tui.js');
+  const { DEFAULT_CONFIG } = await import('../src/config.js');
+  const runOnce = async (extra) => {
+    const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} });
+    const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 120, rows: 34 });
+    stdout.resume();
+    const seen = [];
+    const ctl = await runTui({
+      stdin,
+      stdout,
+      signalTarget: new EventEmitter(),
+      exitFn: () => {},
+      env: { HM_NO_WELCOME: '1' },
+      escapeCodeTimeout: 10,
+      services: {
+        configFileExists: () => true,
+        loadConfig: () => ({ ...DEFAULT_CONFIG }),
+        saveConfig: () => ({ ok: true, config: { ...DEFAULT_CONFIG } }),
+        saveConfigSafe: () => ({ ok: true, config: { ...DEFAULT_CONFIG } }),
+        replaceConfigSafe: () => ({ ok: true, config: { ...DEFAULT_CONFIG } }),
+        loadWslCache: () => ({}),
+        resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode', detected: 'unicode' }),
+        attachDiskFootprints: async () => {},
+        scanHostHarnessesFast: async () => ({ harnesses: [], artifacts: [] }),
+        scanHostHarnesses: async () => ({ harnesses: [], artifacts: [] }),
+        listWslDistros: async () => ({ available: false, distros: [] }),
+        scanWslDistro: async () => ({ scanned: false, harnesses: [] }),
+        scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
+        scanRunningProcesses: async () => ({ available: true, processes: [], byHarness: new Map(), byDesktop: new Map(), wslVm: null }),
+        scanInstalledUtilitiesAsync: async () => [],
+        scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] }),
+        runDoctorDiagnostics: async (o) => {
+          seen.push(o?.nodeRuntime);
+          return { items: [], summary: {} };
+        },
+        checkLatestVersions: async () => {},
+        checkUtilityLatestVersions: async () => {},
+        checkSelfUpdate: async () => ({ currentVersion: '2.8.1', latestVersion: '2.8.1', updateAvailable: false }),
+        refreshRemoteRegistry: async () => ({ ok: true, cached: true, registry: null }),
+        ...extra,
+      },
+    });
+    try {
+      const deadline = Date.now() + 15000;
+      // `runDoctorDiagnostics: undefined` runs the real off-thread Doctor: read its result from state.
+      const realDoctor = 'runDoctorDiagnostics' in extra && extra.runDoctorDiagnostics === undefined;
+      const done = () => (realDoctor ? ctl.state.doctorDiagnostics?.pendingFsScan === false : seen.length > 0);
+      while (!done() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 15));
+      return realDoctor ? [ctl.state.doctorDiagnostics] : seen;
+    } finally {
+      ctl?.exit?.(0);
+    }
+  };
+
+  const hermetic = await runOnce({});
+  assert.ok(hermetic.length >= 1, 'the off-thread Doctor must run');
+  assert.equal(hermetic[0], null, 'mock scanners must not pull in the host Node.js runtime report');
+
+  // Scanner mocks alone (the real off-thread Doctor) must also keep the host Node.js out.
+  const [scannerOnly] = await runOnce({ runDoctorDiagnostics: undefined });
+  assert.equal(scannerOnly?.pendingFsScan, false, 'the real off-thread Doctor must finish');
+  assert.equal(scannerOnly?.nodeRuntime, undefined, 'scanner mocks alone must not pull in the host Node.js runtime report');
+
+  const sentinel = { version: '20.0.0', manager: { id: 'nvm', label: 'nvm' } };
+  const calls = [];
+  const injected = await runOnce({
+    resolveNodeRuntime: async (o) => {
+      calls.push(o);
+      return sentinel;
+    },
+  });
+  assert.equal(injected[0], sentinel, 'an injected resolveNodeRuntime feeds the Doctor run');
+  assert.equal(calls[0]?.osPkgResolver, null, 'the render thread never runs OS package-owner queries');
+});
