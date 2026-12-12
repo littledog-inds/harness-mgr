@@ -63,6 +63,8 @@ test('LCOV distinguishes absent metrics from explicit zero totals and detailed h
   for (const [records, expected] of [
     [[], [`${file} missing functions coverage`]],
     [['FNF:0', 'FNH:0'], []],
+    [['FN:1,run'], [`${file} functions 0.00% < 75.00%`]],
+    [['FN:1,run', 'FNDA:1,run'], []],
   ]) {
     const lcov = [`SF:${file}`, 'DA:1,1', ...records, 'end_of_record'].join('\n');
     assert.deepEqual(checkModuleFloors(parseLcovReport(lcov, root).files, functionFloor).failures, expected);
