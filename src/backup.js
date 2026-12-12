@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './text.js';
+import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {
   isProtectedAuthFile,
   isRemoteOrWslUncPath,
@@ -1664,11 +1665,9 @@ export function discoverBackupTargetsDetailed(opts = {}) {
     path.join(homeDir, '.cursor', 'cli-config.json'),
     path.join(homeDir, '.grok', 'config.json'),
   ];
+  harnessConfigFiles.push(...extraHarnessConfigFiles(homeDir, localAppData, IS_WIN));
   if (IS_WIN) {
-    harnessConfigFiles.push(
-      path.join(appData, 'Claude', 'claude_desktop_config.json'),
-      path.join(localAppData, 'hermes', 'config.yaml')
-    );
+    harnessConfigFiles.push(path.join(appData, 'Claude', 'claude_desktop_config.json'));
   } else if (process.platform === 'darwin') {
     harnessConfigFiles.push(
       path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
@@ -1701,6 +1700,7 @@ export function discoverBackupTargetsDetailed(opts = {}) {
     path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
     path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
     path.join(homeDir, '.hermes', 'memories', 'USER.md'),
+    ...extraHarnessRuleFiles(localAppData, IS_WIN),
   ];
   for (const f of ruleFiles) {
     addFileIfExists(f, 'rules');
@@ -1999,11 +1999,9 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
     path.join(homeDir, '.cursor', 'cli-config.json'),
     path.join(homeDir, '.grok', 'config.json'),
   ];
+  harnessConfigFiles.push(...extraHarnessConfigFiles(homeDir, localAppData, IS_WIN));
   if (IS_WIN) {
-    harnessConfigFiles.push(
-      path.join(appData, 'Claude', 'claude_desktop_config.json'),
-      path.join(localAppData, 'hermes', 'config.yaml')
-    );
+    harnessConfigFiles.push(path.join(appData, 'Claude', 'claude_desktop_config.json'));
   } else if (process.platform === 'darwin') {
     harnessConfigFiles.push(
       path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json'),
@@ -2037,6 +2035,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
     path.join(homeDir, '.hermes', 'memories', 'SOUL.md'),
     path.join(homeDir, '.hermes', 'memories', 'MEMORY.md'),
     path.join(homeDir, '.hermes', 'memories', 'USER.md'),
+    ...extraHarnessRuleFiles(localAppData, IS_WIN),
   ];
   for (const f of ruleFiles) {
     await addFileIfExistsAsync(f, 'rules');
