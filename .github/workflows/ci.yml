@@ -239,6 +239,10 @@ jobs:
       - name: Run test suite shard ${{ matrix.shard }}/2
         run: node --test --test-shard=${{ matrix.shard }}/2
 
+      - name: Run install/uninstall lifecycle E2E (sandbox)
+        if: github.event_name == 'pull_request' && matrix.shard == 2
+        run: npm run test:e2e:lifecycle
+
       - name: Validate WinGet manifests (Windows)
         if: matrix.shard == 1
         shell: pwsh
