@@ -195,6 +195,7 @@ export function runDoctorDiagnostics({
   env,
   platform,
   hmInstallDir,
+  argv1,
   readUserPath,
   cacheThresholdBytes = DEFAULT_CACHE_BLOAT_BYTES,
   stateBloatThresholdBytes,
@@ -649,6 +650,7 @@ export function runDoctorDiagnostics({
     localAppDataDir,
     xdgConfigHome,
     hmInstallDir,
+    argv1,
     allowRepoRootFallback: pathEnv === undefined && env === undefined,
   });
   items.push(...hmInstall.items);

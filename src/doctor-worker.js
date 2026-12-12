@@ -871,7 +871,13 @@ export async function runDoctorDiagnosticsAsync(opts = {}) {
   try {
     try {
       const workerLaunchOpts = {
-      workerData: { ...workerOpts, [DOCTOR_WORKER_SENTINEL]: true },
+      // argv[1] inside a worker is the worker file, so send the real `hm` entry path (#683).
+      workerData: {
+        // Same rule as the in-process run: a caller-supplied env or PATH gets no implicit entry path.
+        ...(workerOpts.pathEnv === undefined && workerOpts.env === undefined ? { argv1: process.argv[1] } : {}),
+        ...workerOpts,
+        [DOCTOR_WORKER_SENTINEL]: true,
+      },
       env: buildDoctorWorkerEnv(),
     };
       worker = workerFactory

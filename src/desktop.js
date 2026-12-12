@@ -1348,7 +1348,13 @@ function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fs
   if (!cmdName || typeof cmdName !== 'string') return null;
   const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
   // WSL: skip Windows `/mnt/<drive>` interop dirs (slow 9P stats, Windows host binaries).
-  const dirs = String(pathEnv || '').split(':').filter((d) => d && !isWslInteropDir(d, { isWsl }));
+  // WSL: resolve first, so the classified, probed, and launched path are the same absolute one. A bare
+  // `gio` from a `.` entry would be searched on PATH again and could start a Windows-drive copy.
+  const dirs = String(pathEnv || '')
+    .split(':')
+    .filter(Boolean)
+    .map((d) => (isWsl ? path.posix.resolve(opts.cwd || process.cwd(), d) : d))
+    .filter((d) => !isWslInteropDir(d, { isWsl }));
   for (const dir of dirs) {
     try {
       const p = path.posix.join(dir, cmdName);
@@ -1598,8 +1604,11 @@ async function scanLinuxDesktopApps(opts = {}) {
   if (signal?.aborted) return createAbortedDesktopResult();
 
   const pathEnv = opts.pathEnv !== undefined ? opts.pathEnv : process.env.PATH || '';
-  const hasGtkLaunch = Boolean(resolveLinuxCommandOnPath('gtk-launch', pathEnv, fsOps, { isWsl: opts.isWsl }));
-  const hasGio = Boolean(resolveLinuxCommandOnPath('gio', pathEnv, fsOps, { isWsl: opts.isWsl }));
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  const gtkLaunchPath = resolveLinuxCommandOnPath('gtk-launch', pathEnv, fsOps, { isWsl, cwd: opts.cwd });
+  const gioPath = resolveLinuxCommandOnPath('gio', pathEnv, fsOps, { isWsl, cwd: opts.cwd });
+  const hasGtkLaunch = Boolean(gtkLaunchPath);
+  const hasGio = Boolean(gioPath);
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
 
   const apps = [];
@@ -1681,9 +1690,9 @@ async function scanLinuxDesktopApps(opts = {}) {
         // Prefer `gio launch` with the exact discovered .desktop path (works even when Flatpak/Snap dirs
         // aren't in XDG_DATA_DIRS); fall back to `gtk-launch` by desktop ID.
         if (hasGio) {
-          launchAction = { type: 'cmd', cmd: 'gio', args: ['launch', desktopEntryPath], label: `Launch ${entry.name}` };
+          launchAction = { type: 'cmd', cmd: isWsl ? gioPath : 'gio', args: ['launch', desktopEntryPath], label: `Launch ${entry.name}` };
         } else if (hasGtkLaunch) {
-          launchAction = { type: 'cmd', cmd: 'gtk-launch', args: [path.basename(desktopEntryPath, '.desktop')], label: `Launch ${entry.name}` };
+          launchAction = { type: 'cmd', cmd: isWsl ? gtkLaunchPath : 'gtk-launch', args: [path.basename(desktopEntryPath, '.desktop')], label: `Launch ${entry.name}` };
         }
       } else if (inspectBin && !inspectBin.endsWith('.desktop')) {
         launchAction = { type: 'exe', exePath: inspectBin, label: `Launch ${entry.name}` };

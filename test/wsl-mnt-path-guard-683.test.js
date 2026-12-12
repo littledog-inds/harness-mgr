@@ -160,3 +160,29 @@ test('#683 relative PATH entries under /mnt are never probed', () => {
   assert.equal(mayShadowHm({ PATH: '.:bin:' }, 'linux', { isWsl: true, fs: fakeFs, cwd: '/mnt/c/project' }), false);
   assert.deepEqual(probed, []);
 });
+
+test('#683 command lookup searches literal PATH entries, not quote-stripped ones', () => {
+  const probed = [];
+  const fakeFs = {
+    statSync: (p) => (probed.push(p), { isDirectory: () => true, isFile: () => false }),
+    realpathSync: (p) => p,
+  };
+  resolvePosixCommandOutsideCwd('gh', { env: { PATH: '/opt/tools"' }, isWsl: false, cwd: '/srv/p', processCwd: '/srv/p' }, fakeFs);
+  assert.ok(probed.includes('/opt/tools"'));
+  assert.ok(!probed.includes('/opt/tools'));
+});
+
+test('#683 WSL desktop launcher runs the absolute helper the scan checked', async () => {
+  const probed = [];
+  const fakeFs = {
+    ...fs,
+    existsSync: (p) => (probed.push(p), p === '/srv/p/gio'),
+    statSync: () => ({ isFile: () => true, isDirectory: () => false }),
+    accessSync: () => {},
+    readdirSync: () => [],
+  };
+  await scanDesktopApps({ platform: 'linux', isWsl: true, pathEnv: `${MNT}:.`, cwd: '/srv/p', fs: fakeFs, catalog: [] });
+  assert.ok(probed.includes('/srv/p/gio'));
+  assert.ok(!probed.includes('gio'));
+  assert.deepEqual(touches(probed), []);
+});

@@ -5,10 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { scrubRemoteEnv } from './remote/policy.js';
 import { IS_WSL } from './platform.js';
-import { partitionWslPathDirs, isWslInteropDir } from './inventory-cache.js';
+import { isWslInteropDir } from './inventory-cache.js';
 
 function wslHost(opts) {
   return typeof opts?.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+}
+
+// Reorder only: each entry must stay byte-identical to the string the caller checks.
+function interopDirsLast(dirs, opts) {
+  const interop = new Set(dirs.filter((d) => isWslInteropDir(d, { isWsl: wslHost(opts) })));
+  return [...dirs.filter((d) => !interop.has(d)), ...dirs.filter((d) => interop.has(d))];
 }
 import {
   resolveWindowsCommand,
@@ -318,7 +324,7 @@ export function resolvePosixCommandOutsideCwd(cmdName, opts, fsOps, excludedInfo
   const posixExcluded = excludedInfo || collectExcludedPosixDirs(opts, fsOps);
   const rawPathEnv = String(opts.env?.PATH || '');
   // WSL: native dirs first, Windows `/mnt/<drive>` interop dirs last (a Windows-only tool still resolves).
-  const orderedDirs = partitionWslPathDirs(rawPathEnv.split(':').map((d) => d.trim()), { isWsl: wslHost(opts) }).ordered;
+  const orderedDirs = interopDirsLast(rawPathEnv.split(':').map((d) => d.trim()), opts);
   for (const dir of orderedDirs) {
     if (!dir.startsWith('/')) continue;
     if (isPosixDirExcluded(dir, opts, fsOps, posixExcluded)) continue;
@@ -385,9 +391,7 @@ export function buildSafeHandoffEnv(baseEnv = process.env, opts = {}) {
         })
     : [];
   // WSL: keep the Windows `/mnt/<drive>` dirs (children still need `code`, `explorer.exe`) but search them last.
-  // Reorder only: each entry must stay byte-identical to the string that passed the safety check.
-  const interop = isWin ? [] : filtered.filter((d) => isWslInteropDir(d, { isWsl: wslHost(opts) }));
-  const ordered = [...filtered.filter((d) => !interop.includes(d)), ...interop];
+  const ordered = isWin ? filtered : interopDirsLast(filtered, opts);
 
   if (ordered.length > 0) {
     nextEnv.PATH = ordered.join(sep);
