@@ -19,6 +19,7 @@ export const DOCTOR_KIND_META = Object.freeze({
   'lsp-broken': Object.freeze({ rank: 5, category: 'ecosystem' }),
   'lsp-unwired': Object.freeze({ rank: 15, category: 'ecosystem' }),
   'hook-broken': Object.freeze({ rank: 6, category: 'ecosystem' }),
+  'statusline-broken': Object.freeze({ rank: 6, category: 'ecosystem' }),
   'hook-crlf': Object.freeze({ rank: 7, category: 'ecosystem' }),
   'hook-hygiene': Object.freeze({ rank: 8, category: 'ecosystem' }),
   'instruction-hygiene': Object.freeze({ rank: 9, category: 'ecosystem' }),

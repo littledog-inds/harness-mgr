@@ -158,20 +158,25 @@ These object-root outputs carry no `schemaVersion` and are outside the versioned
 - `hm config <key> <value> --json` setter results, including `hm config theme <id> --json`.
 - `hm registry status --json`.
 - `hm doctor --bug-report --json` action results from `--open`, `--gh`, or a disabled or cancelled report.
-- `hm rules sync --json` and `hm mcp sync --json` results.
+- `hm rules sync --json`, `hm mcp sync --json`, and `hm statusline sync --json` results.
 
 | Command | Root type | `schemaVersion` | Top-level contract |
 |---|---|---|---|
 | `hm status --json` (`check`) | object | `1` | `{ schemaVersion, harnesses[], artifacts[], desktopApps[], utilities[], skills[], ecosystemSummary: { mcps, skills, lsps, hooks } }` (`skills[]`: `{ name, installedVersion, source, commit?, sourceType?, updatedAt? }`) |
 | `hm doctor --json` | object | `1` | Host: `{ schemaVersion, summary, items[], configSyntax[], pathHygiene, hmInstall, toolchains[], authPresence, nativeDoctorTargets[], liveProbes? }`. Project (`--project`): `{ schemaVersion, mode: "project", cwd, gitRoot, ok, exitCode, failOn, summary, items[], budget, gitignore }`. Fix (`--fix`): `{ schemaVersion, ok, dryRun, safeOnly, kindFilter, summary, planned?, applied[], skipped[], failed[] }`. Bug report (`--bug-report`, read-only draft): `{ schemaVersion, title, body, bodyTruncated, githubUrl, issueUrl, urlTruncated, contextKind, includeDiagnostics, bugReportEnabled, savedPath?, diagnostics }` (`diagnostics` is an object or `null`). |
 | `hm discover [kind] --json` | array / object | `1` on `--update` | Default: `DiscoverItem[]` (each with `id`, `name`, `discoverKind`, `worksWith[]`, `platforms`). `--update`: `{ schemaVersion, ok, cached, status, diff }`. |
-| `hm ecosystem --json` (`eco`) | object | `1` | `{ schemaVersion, configs[], mcpServers[], mcpGroups[], skills[], lsps[], rules[], hooks[] }` |
+| `hm ecosystem --json` (`eco`) | object | `1` | `{ schemaVersion, configs[], mcpServers[], mcpGroups[], skills[], lsps[], rules[], hooks[], statuslines[] }` |
 | `hm mcp [--grouped] --json` | array | — | Flat: `McpServerRecord[]`. Grouped (`--grouped`): `McpGroup[]`. |
 | `hm skills [--diff <name>] --json` | array / object | `1` on `--diff` | Default: `SkillRecord[]`. Diff (`--diff`): `{ schemaVersion, ok, skill, duplicateStatus, identical, differsOnlyInRedacted, truncated, stats, left, right, unifiedDiff, pairs[] }`. |
 | `hm lsp --json` (`lsps`) | array | — | `LspRecord[]` (each with `name`, `language`, `command`, `inPath`, `broken`, `status`). |
 | `hm rules [--budget] --json` | array / object | `1` on `--budget` | Default: `RuleRecord[]`. Budget (`--budget`): `{ schemaVersion, thresholds, totals, harnesses[], duplicateParagraphs[], deprecatedRules[] }`. |
 | `hm hooks --json` (`plugins`) | array | — | `HookRecord[]` (secret-redacted hooks, plugins, custom commands, and agent configs). |
+<<<<<<< HEAD
 | `hm backup <subcmd> --json` | object | `1` | `list`: `{ schemaVersion, ok, storeDir, snapshots[], totalBlobBytes, blobCount, scanErrors[] }`. `create`/`show`: `{ schemaVersion, ok, snapshot, ... }`. `diff`: `{ schemaVersion, ok, snapshotId, files[], hasErrors }`. `restore`: `{ schemaVersion, ok, dryRun, snapshotId, restored[], skipped[], preRestoreSnapshotId? }`. `export`: `{ schemaVersion, ok, snapshotId, destDir, manifestPath, redacted, warning?, exported[], skipped[] }`. `import`: `{ schemaVersion, ok, snapshotId, importedFrom, sourceDir, imported[], skipped[] }`. `delete`/`prune`: `{ schemaVersion, ok, ... }`. |
+=======
+| `hm statusline --json` (`statuslines`) | object | — | `{ statuslines: StatuslineRecord[], canonical: { path, exists, valid, segments?, preset?, command? }, presets, segments }` |
+| `hm backup <subcmd> --json` | object | `1` | `list`: `{ schemaVersion, ok, storeDir, snapshots[], totalBlobBytes, blobCount, scanErrors[] }`. `create`/`show`: `{ schemaVersion, ok, snapshot, ... }`. `diff`: `{ schemaVersion, ok, snapshotId, files[], hasErrors }`. `restore`: `{ schemaVersion, ok, dryRun, snapshotId, restored[], skipped[], preRestoreSnapshotId? }`. `delete`/`prune`/`export`: `{ schemaVersion, ok, ... }`. |
+>>>>>>> 6cc23396 (feat(statusline): discover, check, sync, and render harness statuslines (#667))
 | `hm ps --json` (`ram`) | object | `1` | `{ schemaVersion, available, wslVm: { running, ramBytes }, totalAiRamBytes, activeProcesses[] }` |
 | `hm wsl --json` | object | `1` | Default: `{ schemaVersion, available, error, distros[] }`. `--stop`/`--shutdown` (also with `--dry-run`): `{ schemaVersion, ok, action: "shutdown" \| "stop", distro?, error?, ... }`; `distro` is always present when `action` is `"stop"`. |
 | `hm sessions --json` | array | — | `SessionRecord[]` (each with `harnessId`, `harnessName`, `title`, `mtimeMs`, `resumeLabel`). |

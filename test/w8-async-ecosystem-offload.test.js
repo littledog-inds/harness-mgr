@@ -280,6 +280,7 @@ test('scanEcosystemAsync: pre-aborted AbortSignal skips worker spawn and leaks z
     lsps: [],
     rules: [],
     hooks: [],
+    statuslines: [],
   });
   assert.equal(
     getEventListeners(controller.signal, 'abort').length,
@@ -307,6 +308,7 @@ test('scanEcosystemAsync: mid-flight AbortSignal terminates real worker cleanly 
       lsps: [],
       rules: [],
       hooks: [],
+      statuslines: [],
     });
     assert.equal(
       getEventListeners(controller.signal, 'abort').length,
