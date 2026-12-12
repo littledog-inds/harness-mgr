@@ -212,8 +212,8 @@ test(`#379 Windows ${code} during acquisition and lock inspection reports conten
 for (const [name, during, expected] of [
   ['released', (lock) => fs.unlinkSync(lock), 'missing'],
   ['replaced', (lock) => {
-    // Not a rename: Windows refuses to rename over a file that is still open.
-    fs.unlinkSync(lock);
+    // Move the open file aside so Windows can immediately create the next owner at the old name.
+    fs.renameSync(lock, lock + '.previous');
     fs.writeFileSync(lock, 'next owner');
   }, 'error'],
   ['unchanged but resolving elsewhere', () => {}, 'invalid'],
@@ -229,6 +229,49 @@ for (const [name, during, expected] of [
       return path.join(path.dirname(lock), '$Deleted', 'gone');
     });
     assert.equal(readRegularFileNoFollowSafe(lock, { noFollow: 0 }).status, expected);
+    if (name === 'replaced') assert.equal(fs.readFileSync(lock, 'utf8'), 'next owner');
+  });
+}
+
+// Model a delete-pending entry: Windows can deny metadata access until our reader closes.
+for (const [afterClose, expected] of [['released', 'missing'], ['replaced', 'error'], ['directory', 'invalid'], ['denied', 'error']]) {
+  test(`#756 EPERM during the canonical-path check with a ${afterClose} lock reads as ${expected}`, (t) => {
+    const { lock } = store(t);
+    fs.writeFileSync(lock, 'first owner');
+    const open = fs.openSync;
+    const close = fs.closeSync;
+    const lstat = fs.lstatSync;
+    const native = fs.realpathSync.native;
+    const denied = () => Object.assign(new Error('delete pending'), { code: 'EPERM' });
+    let reader = null;
+    let pending = false;
+    t.mock.method(fs, 'openSync', (file, ...args) => {
+      const fd = open(file, ...args);
+      if (file === lock && !pending) reader = fd;
+      return fd;
+    });
+    t.mock.method(fs.realpathSync, 'native', (file, ...args) => {
+      if (file !== lock) return native(file, ...args);
+      pending = true;
+      throw denied();
+    });
+    t.mock.method(fs, 'lstatSync', (file, ...args) => {
+      if (file === lock && pending && (reader !== null || afterClose === 'denied')) throw denied();
+      return lstat(file, ...args);
+    });
+    t.mock.method(fs, 'closeSync', (fd) => {
+      close(fd);
+      if (fd !== reader) return;
+      reader = null;
+      if (afterClose === 'denied') return;
+      fs.unlinkSync(lock);
+      if (afterClose === 'replaced') fs.writeFileSync(lock, 'next owner');
+      if (afterClose === 'directory') fs.mkdirSync(lock);
+    });
+    const result = readRegularFileNoFollowSafe(lock, { noFollow: 0 });
+    assert.deepEqual(result, { status: expected, raw: null, st: null });
+    assert.equal(pending, true);
+    if (afterClose === 'replaced') assert.equal(fs.readFileSync(lock, 'utf8'), 'next owner');
   });
 }
 

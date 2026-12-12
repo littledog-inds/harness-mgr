@@ -113,13 +113,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `handleRunModalKeypress` | [src/tui/keypress/run-modal.js#L28](../src/tui/keypress/run-modal.js#L28) | Relaunches hm with the current Node executable and arguments, shell: false. |
 | `applyUninstall` | [src/uninstall.js#L160](../src/uninstall.js#L160) | Runs the owning package manager's uninstall command (npm uninstall -g, uv tool uninstall, cargo uninstall, rustup component remove, brew uninstall, winget uninstall, scoop uninstall) resolved outside the current checkout with shell: false, after the harness config and skill removals that follow one pre-mutation backup. |
 | `killProcessTree` | [src/updater.js#L60](../src/updater.js#L60) | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
-| `runStreamingCommand` | [src/updater.js#L2196](../src/updater.js#L2196) | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
-| `updateHostHarness` | [src/updater.js#L2515](../src/updater.js#L2515) | Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active). |
-| `installDiscoverHarness` | [src/updater.js#L2537](../src/updater.js#L2537) | Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active). |
-| `updateWslHarness` | [src/updater.js#L2561](../src/updater.js#L2561) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
-| `removeInstallAction` | [src/updater.js#L2729](../src/updater.js#L2729) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
-| `resolveNpmGlobalPrefix` | [src/updater.js#L3011](../src/updater.js#L3011) | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
-| `createOsPackageOwnerResolver` | [src/utilities.js#L842](../src/utilities.js#L842) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
+| `runStreamingCommand` | [src/updater.js#L2202](../src/updater.js#L2202) | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
+| `updateHostHarness` | [src/updater.js#L2521](../src/updater.js#L2521) | Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active). |
+| `installDiscoverHarness` | [src/updater.js#L2543](../src/updater.js#L2543) | Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active). |
+| `updateWslHarness` | [src/updater.js#L2567](../src/updater.js#L2567) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
+| `removeInstallAction` | [src/updater.js#L2735](../src/updater.js#L2735) | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
+| `resolveNpmGlobalPrefix` | [src/updater.js#L3017](../src/updater.js#L3017) | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
+| `createOsPackageOwnerResolver` | [src/utilities.js#L844](../src/utilities.js#L844) | Executes read-only OS package ownership queries (dpkg -S, rpm -qf, pacman -Qoq, apk info --who-owns, port provides). |
 | `scanWslDistro` | [src/wsl.js#L822](../src/wsl.js#L822) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |
 | `terminateWslDistro` | [src/wsl.js#L1034](../src/wsl.js#L1034) | Terminates a single running WSL distribution via wsl.exe --terminate. |
 | `shutdownWsl` | [src/wsl.js#L1055](../src/wsl.js#L1055) | Shuts down all running WSL2 distributions and the WSL2 lightweight VM via wsl.exe --shutdown. |
@@ -217,8 +217,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `protectDotfilesSource` | [src/dotfiles.js#L6019](../src/dotfiles.js#L6019) | Writes a managed .gitignore block and an optional .git/hooks/pre-commit file inside the dotfiles source repository. |
 | `acquireWriterLock` | [src/file-lock.js#L200](../src/file-lock.js#L200) | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
 | `writeFileAtomic` | [src/fs-safe.js#L68](../src/fs-safe.js#L68) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `tryCreateLockFile` | [src/fs-safe.js#L407](../src/fs-safe.js#L407) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
-| `releaseFileLock` | [src/fs-safe.js#L443](../src/fs-safe.js#L443) | Removes a PID lockfile only when its owner record matches this process and token. |
+| `tryCreateLockFile` | [src/fs-safe.js#L412](../src/fs-safe.js#L412) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `releaseFileLock` | [src/fs-safe.js#L448](../src/fs-safe.js#L448) | Removes a PID lockfile only when its owner record matches this process and token. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
@@ -251,7 +251,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `createCleanupActions` | [src/tui/actions/cleanup.js#L60](../src/tui/actions/cleanup.js#L60) | Deletes duplicate skill directories and stale lockfiles after confirmation and safety re-checks. |
 | `startInteractiveHandoff` | [src/tui/handoff.js#L1437](../src/tui/handoff.js#L1437) | Spawns and supervises an interactive troubleshooting agent with shell: false.; Creates and removes a temporary status file for the supervised handoff. |
 | `runUninstall` | [src/uninstall.js#L260](../src/uninstall.js#L260) | Uninstalls one catalog MCP server, skill, utility or LSP after a required pre-mutation backup; refuses hm itself and harnesses. |
-| `cleanLeftoverArtifacts` | [src/updater.js#L3214](../src/updater.js#L3214) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
+| `cleanLeftoverArtifacts` | [src/updater.js#L3220](../src/updater.js#L3220) | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
 | `writeVersionCache` | [src/versions.js#L427](../src/versions.js#L427) | Sanitizes and atomically writes version-cache.json with mode 0600. |
 | `saveWslDistroCache` | [src/wsl.js#L295](../src/wsl.js#L295) | Atomically writes the WSL distro inventory cache file. |
 
@@ -265,7 +265,7 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `listWslDistrosResolved` | [src/dotfiles.js#L4874](../src/dotfiles.js#L4874) | Runs the resolved wsl.exe --list --verbose without starting stopped distros. |
 | `probeWslDistroDotfiles` | [src/dotfiles.js#L5294](../src/dotfiles.js#L5294) | Runs a read-only dotfile probe inside one WSL distro through the resolved wsl.exe with shell: false. |
 | `partitionWslPathDirs` | [src/inventory-cache.js#L636](../src/inventory-cache.js#L636) | Classifies PATH entries by string pattern only (`/mnt/<drive>`); performs no filesystem access. |
-| `updateWslHarness` | [src/updater.js#L2561](../src/updater.js#L2561) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
+| `updateWslHarness` | [src/updater.js#L2567](../src/updater.js#L2567) | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
 | `listWslDistros` | [src/wsl.js#L349](../src/wsl.js#L349) | Runs wsl.exe --list --verbose read-only to enumerate WSL distributions and running states without waking stopped WSL2 VMs. |
 | `buildWslProbeScript` | [src/wsl.js#L399](../src/wsl.js#L399) | Builds a bounded read-only bash inventory script from allowlisted catalog binary names for probing inside a WSL distro. |
 | `scanWslDistro` | [src/wsl.js#L822](../src/wsl.js#L822) | Executes the batched read-only bash probe inside a specified WSL distribution via wsl.exe and caches complete inventory results. |

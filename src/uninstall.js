@@ -82,7 +82,7 @@ export async function planPackageUninstall(item, opts = {}) {
   if (!activePath) return { status: 'not-found', command: cmds[0] || null, source: null, path: null, action: null, reason: 'no installed command found on PATH' };
   const source = opts.classify
     ? opts.classify(activePath)
-    : classifyUtilitySource(activePath, path.dirname(activePath), true, null, opts.platform ? { platform: opts.platform } : {});
+    : classifyUtilitySource(activePath, path.dirname(activePath), true, null, { platform: opts.platform, npmPkg: item?.npmPkg });
   const action = buildUtilityUninstallAction(item, source, { activePath, ...(opts.platform ? { platform: opts.platform } : {}) });
   const shown = tildify(activePath, home);
   if (!action) {

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
+import { isConfiguredWindowsNpmShim } from './windows-npm-owner.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import {
   getWinPathExts,
@@ -621,6 +622,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
 
   const bundled = detectBundledUtilityHarness(activePath, opts);
   if (bundled) return bundled.source;
+  if (isWin && isConfiguredWindowsNpmShim(activePath, opts.npmPkg, opts.env ?? process.env)) return 'npm';
 
   if (
     (normNpmBin && normDir === normNpmBin) ||
@@ -2547,7 +2549,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
-    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData, osPkgResolver };
+    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, env: scanCtx.envObj, npmPkg: u.npmPkg };
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
     const pkgOwner = installed
       ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })

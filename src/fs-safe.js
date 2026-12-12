@@ -320,6 +320,11 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
   const fail = (/** @type {'missing' | 'invalid' | 'error'} */ status) => ({ status, st: null, raw: null });
   const flags = fs.constants.O_RDONLY | (noFollow || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd = null;
+  const close = () => {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } finally { fd = null; }
+    }
+  };
   try {
     // Read-only (no O_CREAT), so the mode never applies. It is explicit because callers pass
     // paths under os.tmpdir(), where an open without an owner-only mode reads as insecure.
@@ -336,9 +341,12 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
         // A file unlinked while open can resolve to `\$Extend\$Deleted\…` (#556). The mismatch
         // proves a bad entry only while the path still names the file opened here. A vanished
         // entry throws ENOENT (`missing`); a replaced one is inconclusive, so the caller retries.
+        const opened = fs.fstatSync(fd, { bigint: true });
+        // Closing our handle lets Windows finish a pending unlink before we inspect the name.
+        close();
         const entry = fs.lstatSync(filePath, { bigint: true });
         if (entry.isSymbolicLink() || !entry.isFile()) return fail('invalid');
-        if (entry.ino !== fs.fstatSync(fd, { bigint: true }).ino) return fail('error');
+        if (entry.dev !== opened.dev || entry.ino !== opened.ino) return fail('error');
         return fail(resolvesElsewhere() ? 'invalid' : 'error');
       }
     }
@@ -355,8 +363,9 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
     if (err?.code === 'ELOOP') return fail('invalid');
     // Windows can deny opening a directory, or report ENOENT for a dangling link.
     // Check the entry itself before treating an inconclusive read as contention.
-    if (IS_WIN && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
+    if ((!noFollow || IS_WIN) && ['ENOENT', 'EACCES', 'EPERM', 'EISDIR'].includes(err?.code)) {
       try {
+        close();
         if (!fs.lstatSync(filePath).isFile()) return fail('invalid');
       } catch (statErr) {
         if (statErr?.code === 'ENOENT') return fail('missing');
@@ -366,11 +375,7 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
     }
     return fail('error');
   } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
+    try { close(); } catch {}
   }
 }
 
