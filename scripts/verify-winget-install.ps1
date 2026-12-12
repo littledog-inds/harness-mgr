@@ -44,6 +44,23 @@ function Find-HmExe {
   return $null
 }
 
+function Uninstall-Hm {
+  $options = @('--silent', '--accept-source-agreements', '--disable-interactivity')
+  if ($Source -eq 'manifest') {
+    & $wingetExe uninstall --manifest $ManifestDir @options
+    if ($LASTEXITCODE -eq -1978335212) {
+      # WinGet builds the portable product code from "<id>_*DefaultSource",
+      # replacing the invalid filename character "*" with "_".
+      Invoke-Native $wingetExe (@('uninstall', '--product-code', "${PackageId}__DefaultSource", '--exact') + $options)
+    } elseif ($LASTEXITCODE -ne 0) {
+      throw "winget uninstall --manifest exited with code $LASTEXITCODE"
+    }
+  } else {
+    Invoke-Native $wingetExe (@('uninstall', '--id', $PackageId, '--exact') + $options)
+  }
+  if ($null -ne (Find-HmExe)) { throw "winget uninstall left hm.exe behind" }
+}
+
 # True when $Dir is on the process PATH or the persisted User or Machine PATH, so a
 # new shell can run `hm`. winget updates the User PATH, not this process.
 function Test-OnPath {
@@ -132,12 +149,11 @@ try {
   Invoke-Native node @($check, 'check-json', '--kind', 'doctor', '--file', $doctor)
 
   $installed = $false
-  Invoke-Native $wingetExe (@('uninstall', '--id', $PackageId, '--exact', '--silent', '--accept-source-agreements', '--disable-interactivity'))
-  if ($null -ne (Find-HmExe)) { throw "winget uninstall left hm.exe behind" }
+  Uninstall-Hm
   Write-Host "WinGet $Source install verified: $PackageId $($versionOut.Trim())"
 } finally {
   if ($installed) {
-    & $wingetExe uninstall --id $PackageId --exact --silent --accept-source-agreements --disable-interactivity | Out-Null
+    try { Uninstall-Hm } catch { Write-Warning "WinGet cleanup failed: $_" }
   }
   if ($restoreLocalManifests) {
     & $wingetExe settings --disable LocalManifestFiles | Out-Null

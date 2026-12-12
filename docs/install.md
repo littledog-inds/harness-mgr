@@ -41,6 +41,13 @@ npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v
 
 ## Homebrew
 
+For a non-interactive install on Homebrew 7 (for example, in CI), run these commands before `brew install`:
+
+```bash
+brew tap littledog-inds/tap
+brew trust littledog-inds/tap
+```
+
 ```bash
 brew install littledog-inds/tap/harness-mgr
 hm --version

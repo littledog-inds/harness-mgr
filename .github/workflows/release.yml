@@ -1283,6 +1283,9 @@ jobs:
           ruby -c "${work}/harness-mgr.rb"
           brew tap-new --no-git hm-verify/release
           trap 'brew untap hm-verify/release >/dev/null 2>&1 || true' EXIT
+          if brew command trust >/dev/null 2>&1; then
+            brew trust hm-verify/release
+          fi
           formula_dir="$(brew --repository hm-verify/release)/Formula"
           mkdir -p "$formula_dir"
           cp "${work}/harness-mgr.rb" "${formula_dir}/harness-mgr.rb"
@@ -1295,6 +1298,9 @@ jobs:
           set -euo pipefail
           brew tap littledog-inds/tap
           trap 'brew untap littledog-inds/tap >/dev/null 2>&1 || true' EXIT
+          if brew command trust >/dev/null 2>&1; then
+            brew trust littledog-inds/tap
+          fi
           brew info --json=v2 littledog-inds/tap/harness-mgr > "${RUNNER_TEMP}/tap-info.json"
           tap_version="$(node scripts/verify-distribution.mjs brew-version --file "${RUNNER_TEMP}/tap-info.json")"
           if [ "$tap_version" != "$PKG_VERSION" ]; then

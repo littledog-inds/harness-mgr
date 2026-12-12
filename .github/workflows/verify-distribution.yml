@@ -150,6 +150,9 @@ jobs:
           set -euo pipefail
           brew tap littledog-inds/tap
           trap 'brew untap littledog-inds/tap >/dev/null 2>&1 || true' EXIT
+          if brew command trust >/dev/null 2>&1; then
+            brew trust littledog-inds/tap
+          fi
           brew info --json=v2 littledog-inds/tap/harness-mgr > "${RUNNER_TEMP}/tap-info.json"
           tap_version="$(node scripts/verify-distribution.mjs brew-version --file "${RUNNER_TEMP}/tap-info.json")"
           if [ "$EXPECT_VERSION" != "latest" ] && [ "$EXPECT_VERSION" != "$tap_version" ]; then
@@ -170,6 +173,9 @@ jobs:
           ruby -c "${work}/harness-mgr.rb"
           brew tap-new --no-git hm-verify/local
           trap 'brew untap hm-verify/local >/dev/null 2>&1 || true' EXIT
+          if brew command trust >/dev/null 2>&1; then
+            brew trust hm-verify/local
+          fi
           formula_dir="$(brew --repository hm-verify/local)/Formula"
           mkdir -p "$formula_dir"
           cp "${work}/harness-mgr.rb" "${formula_dir}/harness-mgr.rb"
