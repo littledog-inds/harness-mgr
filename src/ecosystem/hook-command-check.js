@@ -476,35 +476,113 @@ function isPathLike(token) {
   return isAbsolutePathAnyPlatform(token) || /^~[\\/]/.test(token) || token.includes('/') || token.includes('\\');
 }
 
-// Runner families that exit with an error when the script operand is an empty string.
-const EMPTY_OPERAND_FAILS = new Set(['shell']);
+const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
 
 // zsh option names (case and underscores ignored) that read commands from stdin, like `-s`.
 const ZSH_STDIN_OPTION_NAMES = new Set(['stdin', 'shinstdin']);
+// `set -o` names bash accepts (sh/dash accept a subset). Any other `-o` name makes bash exit with an error.
+const BASH_SET_O_NAMES = new Set([
+  'allexport', 'braceexpand', 'emacs', 'errexit', 'errtrace', 'functrace', 'hashall', 'histexpand', 'history',
+  'ignoreeof', 'interactive-comments', 'keyword', 'monitor', 'noclobber', 'noexec', 'noglob', 'nolog', 'notify',
+  'nounset', 'onecmd', 'physical', 'pipefail', 'posix', 'privileged', 'verbose', 'vi', 'xtrace',
+]);
+/**
+ * @typedef {{ inline: boolean, script: string | null, invalidOption?: string }} ScriptArgResult
+ * `inline: true` means the runner gets code inline or from stdin, so there is no script file to check.
+ */
+/** @type {ScriptArgResult} */
+const NO_SCRIPT = Object.freeze({ inline: false, script: null });
+/** @type {ScriptArgResult} */
+const UNKNOWN = Object.freeze({ inline: true, script: null });
 
-function isZshStdinOptionName(name) {
-  return typeof name === 'string' && ZSH_STDIN_OPTION_NAMES.has(name.toLowerCase().replaceAll('_', ''));
+/**
+ * Resolve one shell word as the shell sees it: a quoted variable expands (so `"$MODE"` may be
+ * an option), anything else stays as written. Returns `undefined` when the value is dynamic.
+ */
+function resolveShellWord(word, expand) {
+  if (!word) return null;
+  if (DYNAMIC_SHELL_RE.test(word.text)) return undefined;
+  if (word.quoted && HAS_VAR_RE.test(word.text)) {
+    const exp = expand(word.text);
+    if (exp.dynamic) return undefined;
+    // An unset quoted variable is an empty word to the shell.
+    return exp.unset.length ? '' : exp.value;
+  }
+  return restoreLiterals(word.text);
 }
 
 /**
- * True when a shell option cluster selects stdin mode: `-s` (also in clusters such as `-es`),
- * or for zsh a named option: `-ostdin` (attached value) or `-o stdin` (`nextWord`).
- * zsh's only value-taking short flag is `-o`, which takes the rest of the token when attached.
- * bash and sh take `-o` / `-O` values from the next word, so the rest of their cluster still counts.
+ * Find the script operand of `sh`/`bash`/`zsh`, tracking stdin mode up to the first operand:
+ * `-s` (also in clusters such as `-es`, and `+s` to turn it off) and, for zsh, the named
+ * options `stdin` / `shinstdin` and their `no` forms. bash and sh read `-o` / `-O` values
+ * from the next word; zsh's only value flag is `-o`, whose value may also be attached.
+ *
+ * @param {Array<{ text: string, quoted: boolean }>} words
+ * @returns {ScriptArgResult}
  */
-function shellClusterHasStdinFlag(arg, shellBase, nextWord) {
-  if (!/^-[A-Za-z][A-Za-z_]*$/.test(arg) || SHELL_SINGLE_DASH_LONG_OPTS.has(arg.toLowerCase())) return false;
-  for (let k = 1; k < arg.length; k++) {
-    if (arg[k] === 's') return true;
-    if (shellBase === 'zsh' && arg[k] === 'o') {
-      const attached = arg.slice(k + 1);
-      return isZshStdinOptionName(attached || nextWord);
+function findShellScriptArg(words, startIdx, shellBase, expand) {
+  const isZsh = shellBase === 'zsh';
+  let stdin = false;
+  const applyNamedOption = (name, on) => {
+    if (!isZsh) return;
+    let norm = name.toLowerCase().replaceAll('_', '');
+    let enable = on;
+    if (norm.startsWith('no')) {
+      norm = norm.slice(2);
+      enable = !on;
     }
-  }
-  return false;
-}
+    if (ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = enable;
+  };
+  const operand = (j, value) => {
+    if (stdin) return UNKNOWN;
+    const word = words[j];
+    // An empty operand fails in sh/bash/zsh (`sh ""` exits 127), so check it as a missing script.
+    if (value === '') return { inline: false, script: word.text };
+    if (isPathLike(value) || SCRIPT_FILE_EXT_RE.test(value)) return { inline: false, script: word.text };
+    // `sh "$HOOK_SCRIPT"` names a script through a variable. An unquoted lone `$VAR` may
+    // expand to nothing or to flags, so it cannot be classified.
+    if (word.quoted && HAS_VAR_RE.test(word.text)) return { inline: false, script: word.text };
+    return NO_SCRIPT;
+  };
 
-const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
+  for (let j = startIdx; j < words.length; j++) {
+    const value = resolveShellWord(words[j], expand);
+    if (value === undefined) return UNKNOWN;
+    if (value === '--') return j + 1 < words.length ? operand(j + 1, resolveShellWord(words[j + 1], expand) ?? '') : NO_SCRIPT;
+    if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
+    if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
+    if (value.startsWith('--')) {
+      if (!value.includes('=') && RUNNER_VALUE_FLAGS.shell.has(value)) j++;
+      continue;
+    }
+    if (SHELL_SINGLE_DASH_LONG_OPTS.has(value.toLowerCase())) continue;
+    const on = value[0] === '-';
+    let takeNext = 0;
+    for (let k = 1; k < value.length; k++) {
+      const ch = value[k];
+      // An invalid option character ends what this checker can model in the cluster.
+      if (!/[A-Za-z]/.test(ch)) break;
+      if (ch === 's') {
+        stdin = on;
+      } else if (ch === 'o' && isZsh && k + 1 < value.length) {
+        applyNamedOption(value.slice(k + 1), on);
+        break;
+      } else if (ch === 'o' || (!isZsh && ch === 'O')) {
+        const nameWord = words[j + 1 + takeNext];
+        const name = resolveShellWord(nameWord, expand);
+        if (name === undefined) return UNKNOWN;
+        if (ch === 'o' && name && !isZsh && !BASH_SET_O_NAMES.has(name)) {
+          // `bash -onoclobber ./x.sh`: bash reads `./x.sh` as the option name and exits.
+          return { inline: false, script: null, invalidOption: nameWord.text };
+        }
+        if (ch === 'o' && name) applyNamedOption(name, on);
+        takeNext++;
+      }
+    }
+    j += takeNext;
+  }
+  return NO_SCRIPT;
+}
 
 function unsetVarIssue(name) {
   return { broken: true, issue: `Hook command uses unset variable $${name}` };
@@ -535,8 +613,10 @@ function uniqueDirs(dirs) {
 
 /**
  * @param {Array<{ text: string, quoted: boolean }>} words
+ * @returns {ScriptArgResult}
  */
 function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase = '') {
+  if (runnerFamily === 'shell') return findShellScriptArg(words, startIdx, runnerBase, expand);
   const valueFlags = runnerFamily ? RUNNER_VALUE_FLAGS[runnerFamily] : null;
   for (let j = startIdx; j < words.length; j++) {
     const raw = words[j].text;
@@ -546,10 +626,9 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase =
     if (words[j].quoted && HAS_VAR_RE.test(raw)) {
       const exp = expand(raw);
       if (!exp.unset.length && !exp.dynamic) arg = exp.value;
-      // An empty operand fails in sh/bash (`sh ""` exits 127). node, perl and ruby read the program
-      // from stdin, and python3 '' runs a `__main__.py` it finds through the cwd or PYTHONPATH, so
-      // those stay unknown.
-      if (!arg) return { inline: false, script: EMPTY_OPERAND_FAILS.has(runnerFamily) ? raw : null };
+      // An empty operand: node, perl and ruby read the program from stdin, and python3 '' runs a
+      // `__main__.py` it finds through the cwd or PYTHONPATH, so it stays unknown. (Shells: see above.)
+      if (!arg) return NO_SCRIPT;
     }
     if (!arg) continue;
     const lowerArg = arg.toLowerCase();
@@ -562,10 +641,6 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase =
       return { inline: false, script: words[j + 1]?.text ?? null };
     }
     if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') continue;
-    // `sh -s args`: commands come from stdin and every operand is a positional argument.
-    if (runnerFamily === 'shell' && shellClusterHasStdinFlag(arg, runnerBase, words[j + 1]?.text)) {
-      return { inline: true, script: null };
-    }
     if (arg.startsWith('-') || (runnerFamily === 'shell' && (arg === '+o' || arg === '+O'))) {
       const flagLookup = runnerFamily === 'pwsh' || arg.startsWith('--') ? lowerArg : arg;
       if (!arg.includes('=') && valueFlags && valueFlags.has(flagLookup)) {
@@ -665,6 +740,12 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
     }
     const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase), expand, firstBase);
     if (found.inline) return OK;
+    if (found.invalidOption) {
+      return {
+        broken: true,
+        issue: `Hook command passes an invalid ${firstBase} option name: ${redactHookDisplayText(restoreLiterals(found.invalidOption))}`,
+      };
+    }
     candidateScript = found.script;
   } else if (firstIsPath) {
     candidateScript = firstRaw;

@@ -897,3 +897,28 @@ test('#635 review 6: zsh -o values are not stdin mode; bash -os is; python3 "" s
     rmTemp(root);
   }
 });
+
+test('#635 review 7: shell options are tracked until the first operand', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh', 'bash', 'sh']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { MODE: 'stdin', OFF: 'nostdin' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    const broken = [
+      'zsh -ostdin -onostdin ./missing.sh',
+      'zsh -s +s ./missing.sh',
+      'zsh -o "$MODE" -o "$OFF" ./missing.sh',
+      'bash -_s ./missing.sh',
+      'bash -O extglob ./missing.sh',
+      'sh -- ./missing.sh',
+    ];
+    for (const cmd of broken) assert.equal(check(cmd).broken, true, cmd);
+    const notBroken = ['zsh -o "$MODE" ./missing.sh', 'zsh +o nostdin ./missing.sh', 'zsh -o "$(pick)" ./missing.sh', 'bash -O extglob -s ./x.sh'];
+    // bash reads the word after -o as the option name, so a script path there is an invalid name.
+    assert.equal(check('bash -onoclobber ./missing.sh').issue, 'Hook command passes an invalid bash option name: ./missing.sh');
+    assert.equal(check('bash -o pipefail ./missing.sh').issue, 'Missing hook script: ./missing.sh');
+    for (const cmd of notBroken) assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+  } finally {
+    rmTemp(root);
+  }
+});
