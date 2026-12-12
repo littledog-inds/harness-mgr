@@ -43,6 +43,7 @@ function installFakes() {
     calls.push([options.method ?? 'GET', url, options.redirect,
       options.headers.Authorization === (api ? `Bearer ${token}` : `Basic ${basic}`)]);
     if (scenario.networkError) throw Error(token);
+    if (!api && scenario.serviceError) throw Error(basic);
     if (!api) return new Response(null, {
       status: scenario.serviceStatus ?? 200,
       headers: { 'content-type': scenario.serviceType ?? 'application/x-git-receive-pack-advertisement' },
@@ -106,6 +107,7 @@ test('#763: each failure stops before the next request and reports the failing c
     [{ body: '{' }, 1, /GET .* failed/],
     ...['{}', '{"permissions":{"push":false}}', '{"permissions":{"push":"true"}}'].map(
       (body) => [{ body }, 1, /push permission/]),
+    [{ serviceError: true }, 4, /push service.*failed/],
     [{ serviceStatus: 403 }, 4, /HTTP 403.*organization approval/],
     [{ serviceType: 'text/html' }, 4, /push service.*failed/],
     [{ failCommand: 'auth' }, 2, /gh auth setup-git failed/],
