@@ -6,11 +6,10 @@
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createHostileHome, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
+import { createHostileHome, hostileRootParent, WINDOWS_MAX_PATH } from './lib/hostile-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
@@ -67,8 +66,8 @@ function main() {
     return 2;
   }
 
-  // Canonical path: the macOS temp directory sits behind a symlink, and several checks compare real paths.
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-hostile-')));
+  // Canonical path: several checks compare real paths.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(hostileRootParent(), '.hm-hostile-')));
   let status = 0;
   try {
     for (const name of opts.suites) {

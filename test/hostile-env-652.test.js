@@ -9,7 +9,9 @@ import { collectHookHygieneIssues } from '../src/doctor/hooks.js';
 import { redactSensitiveOutput } from '../src/redaction.js';
 import {
   createHostileHome,
+  hostileRootParent,
   HOSTILE_DIR_NAME,
+  hostileDirName,
   HOSTILE_LANG,
   HOSTILE_TZ,
   longPathSegments,
@@ -39,6 +41,14 @@ test('#652: the hostile home name has spaces, non-ASCII, and shell metacharacter
   assert.doesNotMatch(HOSTILE_DIR_NAME, /[. ]$/);
 });
 
+test('#652: the Windows hostile name has no PATH separator, the POSIX one keeps every metacharacter', () => {
+  assert.equal(hostileDirName('linux'), HOSTILE_DIR_NAME);
+  const win = hostileDirName('win32');
+  // A Windows account name cannot contain `;`, and an unquoted `;` splits a PATH entry in two.
+  assert.ok(!win.includes(';'));
+  for (const ch of ['$', '&', '(', ')', "'", ' ', '日']) assert.ok(win.includes(ch), ch);
+});
+
 test('#652: createHostileHome sets the locale and timezone and keeps every directory inside the hostile home', () => {
   withTemp((root) => {
     const posix = createHostileHome(root, { platform: 'linux' });
@@ -52,7 +62,9 @@ test('#652: createHostileHome sets the locale and timezone and keeps every direc
       assert.ok(fs.statSync(posix.env[key]).isDirectory(), key);
     }
     const win = createHostileHome(path.join(root, 'w'), { platform: 'win32' }).env;
-    for (const key of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']) assert.ok(win[key].includes(HOSTILE_DIR_NAME), key);
+    for (const key of ['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP']) assert.ok(win[key].includes(hostileDirName('win32')), key);
+    // Git for Windows reads $XDG_CONFIG_HOME/git/config before it applies core.longpaths, so a long one breaks every git call.
+    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME']) assert.equal(win[key], undefined, key);
   });
 });
 
@@ -61,11 +73,19 @@ test('#652: the long-path variant pushes the config and temp directories past th
   assert.ok(segments.join('/').length + 4 > WINDOWS_MAX_PATH);
   withTemp((root) => {
     // POSIX allows 4096 characters in a path, so the nested home is creatable on any CI host.
-    const { home, base, env } = createHostileHome(root, { longPath: true });
+    const { home, base, env } = createHostileHome(root, { longPath: true, platform: 'win32' });
     assert.ok(base.length > WINDOWS_MAX_PATH, String(base.length));
     assert.ok(home.length < WINDOWS_MAX_PATH, 'the home stays short so os.homedir() works on Windows');
-    assert.ok(env.XDG_CONFIG_HOME.startsWith(base + path.sep));
+    for (const key of ['APPDATA', 'LOCALAPPDATA', 'TEMP']) assert.ok(env[key].startsWith(base + path.sep), key);
   });
+});
+
+test('#652: the hostile root sits under the user home on POSIX, never in a shared temporary directory', () => {
+  const dirs = { homedir: '/home/runner', tmpdir: '/tmp' };
+  assert.equal(hostileRootParent('linux', dirs), '/home/runner');
+  assert.equal(hostileRootParent('darwin', dirs), '/home/runner');
+  // The Windows temp directory is per user, and the profile path must stay short.
+  assert.equal(hostileRootParent('win32', { homedir: 'C:\\Users\\r', tmpdir: 'C:\\Users\\r\\AppData\\Local\\Temp' }), 'C:\\Users\\r\\AppData\\Local\\Temp');
 });
 
 test('#652: hostile-env-run parses suites and rejects unknown input', () => {
