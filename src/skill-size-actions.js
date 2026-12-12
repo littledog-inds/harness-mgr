@@ -138,10 +138,12 @@ export async function actOnLargeSkill(action, id, alternative = null, opts = {})
   };
   const preview = { action, skill: id, dryRun, footprint: sk.footprint, backupId: null, ok: true };
   const snapshot = async (paths) => {
-    // The scanner expands Windows short paths. Use the same physical home for
-    // backup eligibility while retaining the managed roots used by the plan.
-    const saved = await (opts.snapshot || snapshotBeforeMutation)(`skill-${action}`, paths, { homeDir: fs.realpathSync.native(homeDir), signal: opts.signal,
-      extraAllowedRoots: rootsFor(context).map((r) => r.dir) });
+    // Keep the configured backup profile. The scanner can return a Windows
+    // long path for a file whose profile and lockfiles use a short home path.
+    const extraAllowedRoots = rootsFor(context).map((r) => r.dir);
+    const physicalHome = realpathSafe(homeDir);
+    if (physicalHome && !same(physicalHome, homeDir)) extraAllowedRoots.push(physicalHome);
+    const saved = await (opts.snapshot || snapshotBeforeMutation)(`skill-${action}`, paths, { homeDir, signal: opts.signal, extraAllowedRoots });
     opts.signal?.throwIfAborted();
     if (!saved.ok || !saved.backupId) throw new Error('Pre-mutation backup failed. The skill action stopped.');
     preview.backupId = saved.backupId;

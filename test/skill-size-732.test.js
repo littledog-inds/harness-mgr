@@ -146,6 +146,22 @@ test('catalog preview is offline and a failed download keeps the original tree',
   assert.equal(fs.existsSync(path.join(sb.root, 'tdd')), false);
 });
 
+test('a home directory alias keeps the backup profile and covers the physical skill', async (t) => {
+  const sb = sandbox(t);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-profile-'));
+  t.after(() => rmTemp(temp));
+  const alias = path.join(temp, 'home');
+  link(sb.homeDir, alias);
+  const result = await sb.args('keep', null, { homeDir: alias, snapshot: async (action, paths, opts) => {
+    assert.equal(opts.homeDir, alias);
+    assert.ok(opts.extraAllowedRoots.includes(fs.realpathSync.native(sb.homeDir)));
+    assert.ok(paths.includes(fs.realpathSync.native(path.join(sb.src, 'SKILL.md'))));
+    return { ok: true, backupId: 'example' };
+  } });
+  assert.equal(result.ok, true);
+  assert.equal(sb.scan().find((s) => s.id === 'refactor').keptLarge, true);
+});
+
 test('catalog choice installs the full skill before replacing harness links', async (t) => {
   const sb = sandbox(t);
   skill(sb.root, 'refactor', 650, 'Review changes', 'skillCategory: workflow\r\n');
