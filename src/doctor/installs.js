@@ -3,11 +3,38 @@
 import path from 'node:path';
 import { getWinPathExts, isPathInsideDir, realpathSafe, statSafe } from '../fs-safe.js';
 import { getRepoRoot } from '../app-version.js';
+import { IS_WSL } from '../platform.js';
+import { isWslInteropDir } from '../inventory-cache.js';
 import { isWslUncPath, isExecutableFilePure } from './helpers.js';
 import { normalizePathKey, inspectHmExecutableOnPath, detectInstallModeNonblocking } from './install-inspect.js';
 import { buildCleanupCommandsForInstall } from './install-cleanup.js';
 
 const HM_PATH_COMMANDS = Object.freeze(['hm', 'harness-mgr']);
+
+/**
+ * Build the Doctor item for a WSL shell that runs the Windows-hosted `hm` (`/mnt/<drive>/.../hm`)
+ * instead of a native Linux install. Returns null outside WSL or for a native path.
+ *
+ * @param {unknown} execPath Resolved `hm` entry path (normally `process.argv[1]`).
+ * @param {{ isWsl?: boolean }} [opts]
+ */
+export function detectWslInteropHm(execPath, opts = {}) {
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  if (!isWsl || typeof execPath !== 'string' || !execPath.startsWith('/')) return null;
+  if (!isWslInteropDir(path.posix.normalize(execPath), { isWsl })) return null;
+  return {
+    key: 'hm-wsl-interop:active',
+    kind: 'hm-wsl-interop',
+    severity: 'info',
+    title: 'hm runs from the Windows install through WSL interop',
+    subtitle: 'Windows-hosted hm',
+    detail: `This hm lives on a Windows drive. Scans cross the slow /mnt boundary and can see Windows host tools. Install a native copy inside WSL (with a WSL-native npm, not one under /mnt) using: npm i -g harness-mgr`,
+    harness: null,
+    path: execPath,
+    sizeBytes: 0,
+    actions: [],
+  };
+}
 
 /**
  * Detect whether `targetPath` lies inside a known cloud-synced directory
@@ -93,6 +120,7 @@ export function detectCloudSyncProvider(targetPath, opts = {}) {
 export function checkHmInstallHygiene(opts = {}) {
   const platform = opts.platform || process.platform;
   const isWin = platform === 'win32';
+  const wsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
   const delimiter = opts.delimiter || (isWin ? ';' : ':');
   const env = opts.env || process.env;
   const rawPath =
@@ -103,10 +131,13 @@ export function checkHmInstallHygiene(opts = {}) {
   // Not trimmed: on POSIX `repo` and `repo ` are different directories.
   const scanCwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : process.cwd();
 
+  // WSL: a Windows `/mnt/<drive>` interop dir is the Windows-hosted install, not a native one.
+  const isInterop = (dir) => !isWin && isWslInteropDir(path.posix.resolve(scanCwd, dir), { isWsl: wsl });
+
   let validDirs;
   if (Array.isArray(opts.validDirs)) {
     validDirs = opts.validDirs
-      .filter((d) => typeof d === 'string' && d.length > 0)
+      .filter((d) => typeof d === 'string' && d.length > 0 && !isInterop(d))
       .map((d) => (isWin && isWslUncPath(d) ? d : path.resolve(scanCwd, d)));
   } else {
     const rawParts = rawPath ? rawPath.split(delimiter) : [];
@@ -119,6 +150,7 @@ export function checkHmInstallHygiene(opts = {}) {
       const dir = cleaned || (!isWin ? scanCwd : '');
       if (!dir) continue;
       if (isWin && isWslUncPath(dir)) continue;
+      if (isInterop(dir)) continue;
       const absDir = path.resolve(scanCwd, dir);
       const key = normalizePathKey(absDir, isWin);
       if (!key || seenDirs.has(key)) continue;
@@ -365,6 +397,10 @@ export function checkHmInstallHygiene(opts = {}) {
       });
     }
   }
+
+  const argv1 = opts.argv1 !== undefined ? opts.argv1 : opts.allowRepoRootFallback ? process.argv[1] : null;
+  const interopItem = isWin ? null : detectWslInteropHm(argv1, { isWsl: wsl });
+  if (interopItem) items.push(interopItem);
 
   return {
     active,
