@@ -9,6 +9,8 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { sanitizeText } from './text.js';
+import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
+import { runRestoreWorker } from './backup-restore-worker.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
 import {
   isProtectedAuthFile,
@@ -937,7 +939,7 @@ function writeFileAtomicSecure(destPath, data, mode = 0o600) {
  */
 const UNSUPPORTED_SYNC_CODES = new Set(['EINVAL', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EROFS']);
 
-async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { beforeRename = null } = {}) {
+async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
   const safeMode = (Number(mode) & 0o777) || 0o600;
   const dir = path.dirname(destPath);
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
@@ -983,9 +985,6 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
     }
     const retryDelays = IS_WIN ? [10, 20, 40, 80] : [];
     for (let attempt = 0; ; attempt++) {
-      if (typeof beforeRename === 'function') {
-        beforeRename();
-      }
       try {
         await fs.promises.rename(tmpPath, destPath);
         createdTmp = false;
@@ -1012,51 +1011,6 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600, { before
       } catch {}
     }
     throw err;
-  }
-}
-
-/**
- * Create a brand-new file exclusively (`O_CREAT | O_EXCL | O_WRONLY`) so restore never silently
- * overwrites a file that appeared between preflight and write (Finding #4).
- */
-function createNewFileExclusiveSecure(destPath, data, mode = 0o600) {
-  const safeMode = (Number(mode) & 0o777) || 0o600;
-  let fd = null;
-  let created = false;
-  try {
-    fd = fs.openSync(
-      destPath,
-      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-      safeMode
-    );
-    created = true;
-    let offset = 0;
-    while (offset < data.length) {
-      const written = fs.writeSync(fd, data, offset, data.length - offset);
-      if (written <= 0) break;
-      offset += written;
-    }
-    try {
-      fs.fsyncSync(fd);
-    } catch {}
-    fs.closeSync(fd);
-    fd = null;
-    if (!IS_WIN) {
-      fs.chmodSync(destPath, safeMode);
-    }
-    return { ok: true };
-  } catch (err) {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
-    if (created && err?.code !== 'EEXIST') {
-      try {
-        fs.unlinkSync(destPath);
-      } catch {}
-    }
-    return { ok: false, code: err?.code || 'EIO', error: err?.message || String(err) };
   }
 }
 
@@ -2958,7 +2912,7 @@ export function pruneBackupStore(opts = {}) {
   });
 }
 
-function createBackupSnapshotUnlocked(dirs, opts = {}) {
+function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
   const { storeDir, blobsDir, snapshotsDir } = dirs;
   const triggerRaw = typeof opts.trigger === 'string' && opts.trigger.trim() ? opts.trigger.trim() : 'manual';
   const trigger =
@@ -3045,7 +2999,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [];
+  const entries = [...recoveryLinks];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
@@ -3323,7 +3277,7 @@ export function createBackupSnapshot(opts = {}) {
   });
 }
 
-async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
+async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks = []) {
   const { storeDir, blobsDir, snapshotsDir } = dirs;
   const signal = opts.signal || null;
   if (signal?.aborted) {
@@ -3427,7 +3381,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [];
+  const entries = [...recoveryLinks];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
@@ -4545,6 +4499,91 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
   );
 }
 
+// Prefer the outermost allowed root so a nested root cannot hide a linked
+// component. A configured root itself may be an intentional home alias.
+function getRestoreRoots(allowedRoots) {
+  const roots = new Map();
+  for (const root of allowedRoots) {
+    const realRoot = resolveClosestPhysicalPath(root);
+    if (exactFsKey(realRoot) === exactFsKey(path.parse(realRoot).root)) continue;
+    roots.set(root, realRoot);
+    roots.set(realRoot, realRoot);
+  }
+  return [...roots].sort(([a], [b]) => a.length - b.length);
+}
+
+function planRestorePath(file, roots, storeDir, recovery, linkEntries) {
+  const anchor = roots.find(([dir]) => isPathInsideOrEqual(file, dir));
+  if (!anchor || exactFsKey(anchor[0]) === exactFsKey(file) || isRemoteOrWslUncPath(file)) {
+    throw Object.assign(new Error(`Refused restore outside a configured root: "${file}"`), { code: 'EACCES' });
+  }
+  const [root, realRoot] = anchor;
+  checkRestoreRoot({ root, realRoot });
+  const realStoreDir = resolveClosestPhysicalPath(storeDir);
+  const physicalFile = path.join(realRoot, path.relative(root, file));
+  // Check the eventual destination, even when an existing ancestor currently
+  // points elsewhere. The restore walk detaches that link before descending.
+  for (const candidate of [file, physicalFile]) {
+    const reason = classifyPathRulesOnly(candidate, { storeDir, realStoreDir });
+    if (reason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${reason})`), { code: 'EACCES' });
+  }
+  const state = inspectRestorePath(root, file, Boolean(recovery), realRoot, linkEntries);
+  if (recovery) {
+    if (state.link || state.liveExists) {
+      throw Object.assign(new Error(`Move the current entry aside before recovering the link at "${file}"`), { code: 'ECONFLICT' });
+    }
+    return { root, realRoot, ...state, action: 'create', recovery };
+  }
+  if (state.link) {
+    const linkPath = state.link.path;
+    const physicalLink = path.join(realRoot, path.relative(root, linkPath));
+    if (exactFsKey(fs.realpathSync(path.dirname(linkPath))) !== exactFsKey(path.dirname(physicalLink))) {
+      throw Object.assign(new Error('Restore parent changed during preflight'), { code: 'ECONFLICT' });
+    }
+    if (isPathInsideOrEqual(storeDir, linkPath) || isPathInsideOrEqual(realStoreDir, physicalLink) || storeUsesLink(storeDir, state.link)) {
+      throw Object.assign(new Error('Refused to detach an ancestor of the backup store'), { code: 'EACCES' });
+    }
+    // Preserve exclusions on the link itself and on protected physical parents.
+    const linkReason = classifyPathRulesOnly(linkPath, { storeDir, realStoreDir });
+    const linkTarget = path.resolve(path.dirname(physicalLink), state.link.entry.symlinkTarget);
+    const targetFile = path.resolve(linkTarget, path.relative(linkPath, file));
+    const reason = linkReason || classifyPathRulesOnly(targetFile, { storeDir, realStoreDir });
+    if (reason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${reason})`), { code: 'EACCES' });
+  }
+  const action = state.liveExists || state.link?.path === file ? 'overwrite' : 'create';
+  return { root, realRoot, action, ...state };
+}
+
+// A pre-restore snapshot keeps the link text (even for an external target).
+// It must not read or discover files in the target. The detach worker checks
+// this same link text and identity again in the selected parent directory.
+function getRecoveryLinks(plan) {
+  const entries = new Map();
+  for (const { link } of plan) {
+    if (link) entries.set(link.key, link.entry);
+  }
+  return [...entries.values()];
+}
+
+function checkRestoreRoot(item) {
+  if (exactFsKey(resolveClosestPhysicalPath(item.root)) !== exactFsKey(item.realRoot)) {
+    throw Object.assign(new Error('Restore root changed before write'), { code: 'ECONFLICT' });
+  }
+}
+
+function commitRestoreItem(item, bytes, hashes, replaced, asyncMode = false) {
+  checkRestoreRoot(item);
+  const link = item.link && !replaced.has(item.link.key) ? item.link : null;
+  const expectedHash = hashes.get(exactFsKey(item.path));
+  if (item.liveExists && !expectedHash) {
+    throw Object.assign(new Error('Missing pre-restore file hash'), { code: 'EPREBACKUP' });
+  }
+  return runRestoreWorker({
+    anchor: item.anchor, parts: item.parts, link, recovery: item.recovery, expectedHash,
+    mode: item.mode, sha256: item.sha256, limit: MAX_FILE_BYTES,
+  }, bytes, asyncMode);
+}
+
 function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   if (!dirs.exists) {
     return { ok: false, code: 'ENOENT', error: `Snapshot "${String(id ?? '')}" not found` };
@@ -4556,6 +4595,8 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   const dryRun = Boolean(opts.dryRun);
   const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
   const allowedRoots = getAllowedBackupRoots(opts);
+  const restoreRoots = getRestoreRoots(allowedRoots);
+  const linkEntries = new Map();
 
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
@@ -4571,11 +4612,13 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     const mappedPath = allowLegacyRemap
       ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
       : entry.path;
-    if (entry.kind === 'symlink') {
+    const recovery = entry.kind === 'symlink' && snapshot.trigger === 'pre-restore' &&
+      ['file', 'dir', 'junction'].includes(entry.recoveryType) ? entry : null;
+    if (entry.kind === 'symlink' && !recovery) {
       skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
       continue;
     }
-    if (entry.kind !== 'file') {
+    if (entry.kind !== 'file' && !recovery) {
       skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
       continue;
     }
@@ -4591,45 +4634,15 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       };
     }
     seenResolvedTargets.add(normTargetKey);
-    const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
-    if (excl !== null) {
-      return {
-        ok: false,
-        code: 'EACCES',
-        error: `Refused to restore excluded target "${absTarget}" (${excl})`,
-        path: absTarget,
-      };
-    }
-
-    let liveExists = false;
+    let destination;
     try {
-      const lst = fs.lstatSync(absTarget);
-      if (lst.isSymbolicLink()) {
-        return {
-          ok: false,
-          code: 'EACCES',
-          error: `Refused to overwrite symlink at "${absTarget}"`,
-          path: absTarget,
-        };
+      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      if (recovery) {
+        verifiedPlan.push({ path: absTarget, ...destination, sizeBytes: 0, sha256: null });
+        continue;
       }
-      if (!lst.isFile()) {
-        return {
-          ok: false,
-          code: 'EACCES',
-          error: `Refused to overwrite non-file at "${absTarget}"`,
-          path: absTarget,
-        };
-      }
-      liveExists = true;
     } catch (err) {
-      if (err?.code !== 'ENOENT') {
-        return {
-          ok: false,
-          code: err?.code || 'EIO',
-          error: `Cannot inspect restore target "${absTarget}": ${err?.message || err}`,
-          path: absTarget,
-        };
-      }
+      return { ok: false, code: err?.code || 'EIO', error: err.message, path: absTarget };
     }
 
     const verified = readAndVerifyBlob(dirs.storeDir, entry.sha256, MAX_FILE_BYTES, { keepBuffer: false });
@@ -4647,7 +4660,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       sha256: entry.sha256,
       sizeBytes: verified.sizeBytes,
       mode: (Number(entry.mode) & 0o777) || 0o600,
-      liveExists,
+      ...destination,
     });
   }
 
@@ -4661,7 +4674,8 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
         path: p.path,
         sizeBytes: p.sizeBytes,
         sha256: p.sha256,
-        action: p.liveExists ? 'overwrite' : 'create',
+        action: p.action,
+        ...(p.link ? { detachLink: p.link.path } : {}),
       })),
       skipped,
     };
@@ -4672,15 +4686,17 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
   let preRestoreSnapshotId = null;
   const preCapturedHashByPath = new Map();
   const existingLivePaths = verifiedPlan.filter((p) => p.liveExists).map((p) => p.path);
-  if (existingLivePaths.length > 0) {
+  const recoveryLinks = getRecoveryLinks(verifiedPlan);
+  if (existingLivePaths.length || recoveryLinks.length) {
     const preRes = createBackupSnapshotUnlocked(dirs, {
       ...opts,
       trigger: 'pre-restore',
       note: `Pre-restore safety snapshot before restoring ${id}`,
       targets: existingLivePaths,
+      fileTargets: existingLivePaths,
       requiredPaths: existingLivePaths,
       skipPrune: true,
-    });
+    }, recoveryLinks);
     if (!preRes.ok) {
       return {
         ok: false,
@@ -4714,84 +4730,27 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
     ...extra,
   });
 
+  const replacedLinks = new Set();
   for (const item of verifiedPlan) {
-    const preMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
-    if (preMkExcl !== null) {
-      return makePartialFailure('EACCES', `Refused to restore excluded target "${item.path}" (${preMkExcl})`, item.path);
-    }
-
-    const blob = readAndVerifyBlob(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
+    const blob = item.recovery ? { ok: true, buffer: Buffer.alloc(0) } : readAndVerifyBlob(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
     if (!blob.ok) {
       return makePartialFailure('ECORRUPT', `Restore aborted during write: ${blob.error}`, item.path, {
         corruptedPath: item.path,
       });
     }
 
-    const parentDir = path.dirname(item.path);
     try {
-      fs.mkdirSync(parentDir, { recursive: true });
-    } catch (mkErr) {
-      return makePartialFailure(
-        mkErr?.code || 'EIO',
-        `Failed to create parent directory for "${item.path}": ${mkErr?.message || mkErr}`,
-        item.path
-      );
-    }
-
-    const postMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
-    if (postMkExcl !== null) {
-      return makePartialFailure(
-        'EACCES',
-        `Refused to restore excluded target after parent resolution "${item.path}" (${postMkExcl})`,
-        item.path
-      );
-    }
-
-    if (!item.liveExists) {
-      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode);
-      if (!createRes.ok) {
-        return makePartialFailure(
-          createRes.code === 'EEXIST' ? 'EEXIST' : createRes.code || 'EIO',
-          createRes.code === 'EEXIST'
-            ? `Restore aborted: unexpected file appeared at "${item.path}" before restore create`
-            : `Failed to restore new file "${item.path}": ${createRes.error}`,
-          item.path
-        );
-      }
-    } else {
-      const liveNow = readFileSingleFdForBackup(item.path, MAX_FILE_BYTES);
-      if (liveNow.status !== 'file') {
-        return makePartialFailure(
-          'EACCES',
-          `Refused to overwrite changed/non-file target at "${item.path}" (${liveNow.status === 'symlink' ? 'symlink' : liveNow.reason})`,
-          item.path
-        );
-      }
-      const expectedPreHash = preCapturedHashByPath.get(exactFsKey(item.path));
-      const actualLiveHash = crypto.createHash('sha256').update(liveNow.buffer).digest('hex');
-      if (expectedPreHash && actualLiveHash !== expectedPreHash) {
-        return makePartialFailure(
-          'ECONFLICT',
-          `Restore aborted: live file "${item.path}" changed after pre-restore snapshot`,
-          item.path
-        );
-      }
-      try {
-        writeFileAtomicSecure(item.path, blob.buffer, item.mode);
-      } catch (writeErr) {
-        return makePartialFailure(
-          writeErr?.code || 'EIO',
-          `Failed to write restored file "${item.path}": ${writeErr?.message || writeErr}`,
-          item.path
-        );
-      }
+      commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks);
+      if (item.link) replacedLinks.add(item.link.key);
+    } catch (err) {
+      return makePartialFailure(err.code || 'EIO', err.message, item.path);
     }
 
     restored.push({
       path: item.path,
       sizeBytes: blob.buffer.length,
       sha256: item.sha256,
-      action: item.liveExists ? 'overwrite' : 'create',
+      action: item.action,
     });
   }
 
@@ -4822,7 +4781,7 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
  *
  * @feature backup-store
  * @feature config-writes
- * @boundary Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion.
+ * @boundary Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths.
  */
 export function restoreBackupSnapshot(id, opts = {}) {
   if (opts.targetPath !== undefined && opts.targetPath !== null && (typeof opts.targetPath !== 'string' || !opts.targetPath.trim())) {
@@ -4855,6 +4814,8 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
   const dryRun = Boolean(opts.dryRun);
   const targetPath = opts.targetPath !== undefined && opts.targetPath !== null ? opts.targetPath : undefined;
   const allowedRoots = getAllowedBackupRoots(opts);
+  const restoreRoots = getRestoreRoots(allowedRoots);
+  const linkEntries = new Map();
 
   const allowLegacyRemap = snapshot.exactPaths !== true;
   const snapshotEntryKeys = new Set((snapshot.entries || []).map((e) => exactFsKey(e.path)));
@@ -4874,11 +4835,13 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     const mappedPath = allowLegacyRemap
       ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
       : entry.path;
-    if (entry.kind === 'symlink') {
+    const recovery = entry.kind === 'symlink' && snapshot.trigger === 'pre-restore' &&
+      ['file', 'dir', 'junction'].includes(entry.recoveryType) ? entry : null;
+    if (entry.kind === 'symlink' && !recovery) {
       skipped.push({ path: mappedPath, reason: 'symlink-not-restored' });
       continue;
     }
-    if (entry.kind !== 'file') {
+    if (entry.kind !== 'file' && !recovery) {
       skipped.push({ path: mappedPath, reason: 'unsupported-kind' });
       continue;
     }
@@ -4894,45 +4857,15 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       };
     }
     seenResolvedTargets.add(normTargetKey);
-    const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
-    if (excl !== null) {
-      return {
-        ok: false,
-        code: 'EACCES',
-        error: `Refused to restore excluded target "${absTarget}" (${excl})`,
-        path: absTarget,
-      };
-    }
-
-    let liveExists = false;
+    let destination;
     try {
-      const lst = await fs.promises.lstat(absTarget);
-      if (lst.isSymbolicLink()) {
-        return {
-          ok: false,
-          code: 'EACCES',
-          error: `Refused to overwrite symlink at "${absTarget}"`,
-          path: absTarget,
-        };
+      destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      if (recovery) {
+        verifiedPlan.push({ path: absTarget, ...destination, sizeBytes: 0, sha256: null });
+        continue;
       }
-      if (!lst.isFile()) {
-        return {
-          ok: false,
-          code: 'EACCES',
-          error: `Refused to overwrite non-file at "${absTarget}"`,
-          path: absTarget,
-        };
-      }
-      liveExists = true;
     } catch (err) {
-      if (err?.code !== 'ENOENT') {
-        return {
-          ok: false,
-          code: err?.code || 'EIO',
-          error: `Cannot inspect restore target "${absTarget}": ${err?.message || err}`,
-          path: absTarget,
-        };
-      }
+      return { ok: false, code: err?.code || 'EIO', error: err.message, path: absTarget };
     }
 
     const verified = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256, MAX_FILE_BYTES, { keepBuffer: false });
@@ -4950,7 +4883,7 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       sha256: entry.sha256,
       sizeBytes: verified.sizeBytes,
       mode: (Number(entry.mode) & 0o777) || 0o600,
-      liveExists,
+      ...destination,
     });
   }
 
@@ -4964,7 +4897,8 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
         path: p.path,
         sizeBytes: p.sizeBytes,
         sha256: p.sha256,
-        action: p.liveExists ? 'overwrite' : 'create',
+        action: p.action,
+        ...(p.link ? { detachLink: p.link.path } : {}),
       })),
       skipped,
     };
@@ -4974,15 +4908,17 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
   let preRestoreSnapshotId = null;
   const preCapturedHashByPath = new Map();
   const existingLivePaths = verifiedPlan.filter((p) => p.liveExists).map((p) => p.path);
-  if (existingLivePaths.length > 0) {
+  const recoveryLinks = getRecoveryLinks(verifiedPlan);
+  if (existingLivePaths.length || recoveryLinks.length) {
     const preRes = await createBackupSnapshotUnlockedAsync(dirs, {
       ...opts,
       trigger: 'pre-restore',
       note: `Pre-restore safety snapshot before restoring ${id}`,
       targets: existingLivePaths,
+      fileTargets: existingLivePaths,
       requiredPaths: existingLivePaths,
       skipPrune: true,
-    });
+    }, recoveryLinks);
     if (!preRes.ok) {
       return {
         ok: false,
@@ -5018,16 +4954,15 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     ...extra,
   });
 
+  const replacedLinks = new Set();
   for (const item of verifiedPlan) {
     await yieldAsyncTick(signal);
     if (signal?.aborted) {
       return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
     }
 
-    const blob = await readAndVerifyBlobAsync(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
-    if (signal?.aborted) {
-      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
-    }
+    const blob = item.recovery ? { ok: true, buffer: Buffer.alloc(0) } : await readAndVerifyBlobAsync(dirs.storeDir, item.sha256, MAX_FILE_BYTES, { keepBuffer: true });
+    if (signal?.aborted) return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
     if (!blob.ok) {
       return makePartialFailure('ECORRUPT', `Restore aborted during write: ${blob.error}`, item.path, {
         corruptedPath: item.path,
@@ -5035,98 +4970,18 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
     }
 
     // Validate physical parent containment AFTER async decompression and BEFORE creating directories
-    const preMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
-    if (preMkExcl !== null) {
-      return makePartialFailure('EACCES', `Refused to restore excluded target "${item.path}" (${preMkExcl})`, item.path);
-    }
-
-    const parentDir = path.dirname(item.path);
     try {
-      await fs.promises.mkdir(parentDir, { recursive: true });
-    } catch (mkErr) {
-      return makePartialFailure(
-        mkErr?.code || 'EIO',
-        `Failed to create parent directory for "${item.path}": ${mkErr?.message || mkErr}`,
-        item.path
-      );
-    }
-    if (signal?.aborted) {
-      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
-    }
-
-    const postMkExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
-    if (postMkExcl !== null) {
-      return makePartialFailure(
-        'EACCES',
-        `Refused to restore excluded target after parent resolution "${item.path}" (${postMkExcl})`,
-        item.path
-      );
-    }
-
-    if (signal?.aborted) {
-      return makePartialFailure('EABORTED', 'Backup restore cancelled', item.path);
-    }
-
-    if (!item.liveExists) {
-      const createRes = createNewFileExclusiveSecure(item.path, blob.buffer, item.mode);
-      if (!createRes.ok) {
-        return makePartialFailure(
-          createRes.code === 'EEXIST' ? 'EEXIST' : createRes.code || 'EIO',
-          createRes.code === 'EEXIST'
-            ? `Restore aborted: unexpected file appeared at "${item.path}" before restore create`
-            : `Failed to restore new file "${item.path}": ${createRes.error}`,
-          item.path
-        );
-      }
-    } else {
-      const expectedPreHash = preCapturedHashByPath.get(exactFsKey(item.path));
-      const verifyLiveBeforeCommit = () => {
-        if (signal?.aborted) {
-          throw Object.assign(new Error('Backup restore cancelled'), { code: 'EABORTED' });
-        }
-        const commitExcl = classifyPathExclusion(item.path, { allowedRoots, storeDir: dirs.storeDir });
-        if (commitExcl !== null) {
-          throw Object.assign(new Error(`Refused to overwrite excluded target "${item.path}" (${commitExcl})`), {
-            code: 'EACCES',
-          });
-        }
-        const liveNow = readFileSingleFdForBackup(item.path, MAX_FILE_BYTES);
-        if (liveNow.status !== 'file') {
-          throw Object.assign(
-            new Error(
-              `Refused to overwrite changed/non-file target at "${item.path}" (${liveNow.status === 'symlink' ? 'symlink' : liveNow.reason})`
-            ),
-            { code: 'EACCES' }
-          );
-        }
-        const actualLiveHash = crypto.createHash('sha256').update(liveNow.buffer).digest('hex');
-        if (expectedPreHash && actualLiveHash !== expectedPreHash) {
-          throw Object.assign(new Error(`Restore aborted: live file "${item.path}" changed after pre-restore snapshot`), {
-            code: 'ECONFLICT',
-          });
-        }
-      };
-      try {
-        // Quick upfront check before staging temp file, plus recheck immediately before each rename attempt
-        verifyLiveBeforeCommit();
-        await writeFileAtomicSecureAsync(item.path, blob.buffer, item.mode, {
-          beforeRename: verifyLiveBeforeCommit,
-        });
-      } catch (writeErr) {
-        const errCode = writeErr?.code || 'EIO';
-        const errMsg =
-          errCode === 'ECONFLICT' || errCode === 'EACCES' || errCode === 'EABORTED'
-            ? writeErr.message
-            : `Failed to write restored file "${item.path}": ${writeErr?.message || writeErr}`;
-        return makePartialFailure(errCode, errMsg, item.path);
-      }
+      await commitRestoreItem(item, blob.buffer, preCapturedHashByPath, replacedLinks, true);
+      if (item.link) replacedLinks.add(item.link.key);
+    } catch (err) {
+      return makePartialFailure(err.code || 'EIO', err.message, item.path);
     }
 
     restored.push({
       path: item.path,
       sizeBytes: blob.buffer.length,
       sha256: item.sha256,
-      action: item.liveExists ? 'overwrite' : 'create',
+      action: item.action,
     });
   }
 

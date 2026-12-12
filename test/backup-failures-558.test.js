@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { inspectRestorePath } from '../src/backup-restore-path.js';
+import { applyRestore } from '../src/backup-restore-io.js';
 import { gzipSync } from 'node:zlib';
 import {
   MAX_FILE_BYTES,
@@ -217,21 +220,25 @@ for (const [label, create, diff, restore] of [
   test(`${label} restore reports the rollback snapshot when it cannot replace a live file`, async t => {
     const { opts, target, snapshot } = fixture(t);
     fs.writeFileSync(target, 'keep live');
-    const operations = label === 'sync' ? fs : fs.promises;
-    const method = label === 'sync' ? 'renameSync' : 'rename';
-    const rename = operations[method];
-    t.mock.method(operations, method, (from, to) => {
-      if (to === target) throw Object.assign(new Error('write failed'), { code: 'EIO' });
-      return rename(from, to);
-    });
+    const observe = (to) => {
+      if (path.dirname(to) === path.join(opts.backupDir, 'snapshots')) fs.writeFileSync(target, 'concurrent edit');
+    };
+    if (label === 'sync') {
+      const rename = fs.renameSync;
+      t.mock.method(fs, 'renameSync', (from, to) => { rename(from, to); observe(to); });
+    } else {
+      const rename = fs.promises.rename;
+      t.mock.method(fs.promises, 'rename', async (from, to) => { await rename(from, to); observe(to); });
+    }
     const failed = await restore(snapshot.id, opts);
-    assert.equal(failed.code, 'EIO');
+    assert.equal(failed.code, 'ECONFLICT');
     assert.equal(failed.failedPath, target);
     assert.deepEqual(failed.restored, []);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'keep live');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'concurrent edit');
     assert.deepEqual(fs.readdirSync(opts.homeDir), [path.basename(target)]);
     const rollback = await diff(failed.preRestoreSnapshotId, target, opts);
-    assert.equal(rollback.files[0].status, 'identical');
+    assert.equal(rollback.files[0].status, 'modified');
+    assert.ok(rollback.files[0].diff.ops.some(op => op.type === 'delete' && op.text === 'keep live'));
   });
 }
 
@@ -251,29 +258,25 @@ test('cancelled backup operations preserve the existing snapshot and live file',
   assert.deepEqual(fs.readdirSync(path.dirname(manifest)), [path.basename(manifest)]);
 });
 
-test('async restore rejects an edit made while the replacement file is staged', async t => {
+test('restore rechecks live bytes after staging the replacement', t => {
   const { opts, target, snapshot } = fixture(t);
-  fs.writeFileSync(target, 'before restore');
-  const open = fs.promises.open;
-  t.mock.method(fs.promises, 'open', async (file, ...args) => {
-    const handle = await open(file, ...args);
-    if (path.dirname(file) === opts.homeDir && path.basename(file).startsWith('.hm-tmp.')) {
-      fs.writeFileSync(target, 'concurrent edit');
-    }
-    return handle;
-  });
-  const result = await restoreBackupSnapshotAsync(snapshot.id, opts);
-  assert.equal(result.code, 'ECONFLICT');
-  assert.equal(result.failedPath, target);
-  assert.deepEqual(result.restored, []);
-  assert.deepEqual(fs.readdirSync(opts.homeDir), [path.basename(target)]);
-  assert.equal(fs.readFileSync(target, 'utf8'), 'concurrent edit');
-  const before = await diffBackupSnapshotAsync(result.preRestoreSnapshotId, target, opts);
-  assert.equal(before.ok, true, before.error);
-  assert.equal(before.files.length, 1);
-  assert.equal(before.files[0].status, 'modified');
-  assert.deepEqual(before.files[0].diff.ops.map(({ type, text }) => [type, text]), [
-    ['delete', 'before restore'],
-    ['insert', 'concurrent edit'],
-  ]);
+  const bytes = Buffer.from('concurrent edit');
+  const entry = snapshot.entries[0];
+  const request = { ...inspectRestorePath(opts.homeDir, target), limit: MAX_FILE_BYTES,
+    expectedHash: entry.sha256, sha256: createHash('sha256').update(bytes).digest('hex'), mode: 0o600 };
+  const cwd = process.cwd();
+  const open = fs.openSync;
+  process.chdir(request.anchor.path);
+  try {
+    t.mock.method(fs, 'openSync', (name, ...args) => {
+      const fd = open(name, ...args);
+      if (path.basename(name).startsWith('.hm-tmp.')) fs.writeFileSync(target, 'live edit');
+      return fd;
+    });
+    assert.throws(() => applyRestore(request, bytes), { code: 'ECONFLICT' });
+    assert.equal(fs.readFileSync(target, 'utf8'), 'live edit');
+    assert.deepEqual(fs.readdirSync(opts.homeDir), [path.basename(target)]);
+  } finally {
+    process.chdir(cwd);
+  }
 });
