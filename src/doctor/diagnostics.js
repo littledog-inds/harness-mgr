@@ -540,8 +540,12 @@ export function runDoctorDiagnostics({
     }));
     attachSkillDisclosure(scannedSkills);
     let skillCopies = skillCopiesFromScan(scannedSkills);
+    /** @type {number | null} */
+    let scanTruncatedAt = null;
     if (!effectiveHomeDir || normalizeFsPath(effectiveCwd) !== normalizeFsPath(effectiveHomeDir)) {
-      skillCopies = skillCopies.concat(collectWorkspaceSkills({ cwd: effectiveCwd, containmentRoots: [effectiveCwd] }));
+      const ws = collectWorkspaceSkills({ cwd: effectiveCwd, containmentRoots: [effectiveCwd] });
+      skillCopies = skillCopies.concat(ws.skills);
+      if (ws.truncated) scanTruncatedAt = ws.limit;
     }
     const skillBudget = computeSkillContextBudget({ rulesBudget, skills: skillCopies });
     const rulesByHarness = new Map(rulesBudget.harnesses.map((h) => [h.harnessId, h]));
@@ -569,7 +573,7 @@ export function runDoctorDiagnostics({
     }
     manifestDiscoveryCache = discoverProjectManifest(effectiveCwd, { platform });
     const skillLimits = resolveSkillLimits(manifestDiscoveryCache.valid ? manifestDiscoveryCache.manifest?.skills : null);
-    for (const it of lintSkillDisclosure({ skills: skillCopies, rulesBudget, budget: skillBudget, limits: skillLimits })) {
+    for (const it of lintSkillDisclosure({ skills: skillCopies, rulesBudget, budget: skillBudget, limits: skillLimits, scanTruncatedAt })) {
       if (existingKeys.has(it.key)) continue;
       existingKeys.add(it.key);
       items.push({ ...it, sizeBytes: 0, actions: it.path ? ['preview', 'open-config'] : [] });

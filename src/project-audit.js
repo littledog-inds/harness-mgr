@@ -2123,7 +2123,8 @@ export async function runProjectDoctorAudit({
   }
 
   // 1b. Startup token budget thresholds: rules chain + auto-invocable repo skill descriptions (#742)
-  const skillCopies = collectWorkspaceSkills({ cwd: absCwd, containmentRoots });
+  const workspaceSkills = collectWorkspaceSkills({ cwd: absCwd, containmentRoots });
+  const skillCopies = workspaceSkills.skills;
   const skillBudget = computeSkillContextBudget({
     rulesBudget: budget,
     skills: skillCopies,
@@ -3084,6 +3085,7 @@ export async function runProjectDoctorAudit({
     budget: skillBudget,
     limits: skillLimits,
     displayPath: (p) => toPosixRelPath(p, absCwd),
+    scanTruncatedAt: workspaceSkills.truncated ? workspaceSkills.limit : null,
   })) {
     pushItem({ ...it, relPath: it.path ? toPosixRelPath(it.path, absCwd) : null, sizeBytes: 0 });
   }

@@ -67,12 +67,16 @@ async function collectBudgetInputs({ cwd, repoOnly }) {
     copies = budgetMod.skillCopiesFromScan(scanSkills({ cwd, measureDisclosure: true }));
   }
   const home = os.homedir();
+  /** @type {number | null} */
+  let scanTruncatedAt = null;
   if (repoOnly || normalizeFsPath(cwd) !== normalizeFsPath(home)) {
-    copies = copies.concat(tiers.collectWorkspaceSkills({ cwd, containmentRoots: [projectRoot, cwd] }));
+    const ws = tiers.collectWorkspaceSkills({ cwd, containmentRoots: [projectRoot, cwd] });
+    copies = copies.concat(ws.skills);
+    if (ws.truncated) scanTruncatedAt = ws.limit;
   }
   const rulesBudget = repoOnly ? auditRulesBudget({ homeDir: null, cwd, includeGlobal: false }) : auditRulesBudget({ cwd });
   const budget = budgetMod.computeSkillContextBudget({ rulesBudget, skills: copies });
-  return { copies, rulesBudget, budget, manifest, budgetMod };
+  return { copies, rulesBudget, budget, manifest, budgetMod, scanTruncatedAt };
 }
 
 /**
@@ -86,15 +90,19 @@ export async function cmdSkillsBudget(ctx, targetCwd) {
   const cwd = targetCwd || process.cwd();
   const { copies, budget } = await collectBudgetInputs({ cwd, repoOnly: false });
   const show = makeDisplayPath(cwd);
-  const seen = new Set();
-  const skills = copies
-    .filter((cp) => {
-      const k = normalizeFsPath(cp.disclosure.realPath || cp.path);
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .map((cp) => toSkillRecord(cp, show));
+  // One record per real SKILL.md; a skill linked into several roots lists every harness that loads it.
+  /** @type {Map<string, any>} */
+  const byReal = new Map();
+  for (const cp of copies) {
+    const k = normalizeFsPath(cp.disclosure.realPath || cp.path);
+    const prev = byReal.get(k);
+    if (prev) {
+      for (const id of cp.harnessIds) if (!prev.harnessIds.includes(id)) prev.harnessIds.push(id);
+    } else {
+      byReal.set(k, { ...cp, harnessIds: [...cp.harnessIds] });
+    }
+  }
+  const skills = [...byReal.values()].map((cp) => toSkillRecord(cp, show));
   if (flags.has('--json')) {
     const harnesses = budget.harnesses.map((h) => ({
       ...h,
@@ -192,7 +200,7 @@ export async function cmdSkillsBudget(ctx, targetCwd) {
  * @param {{ cwd: string, strict?: boolean }} opts
  */
 export async function runSkillsLint({ cwd, strict = false }) {
-  const { copies, rulesBudget, budget, manifest, budgetMod } = await collectBudgetInputs({ cwd, repoOnly: true });
+  const { copies, rulesBudget, budget, manifest, budgetMod, scanTruncatedAt } = await collectBudgetInputs({ cwd, repoOnly: true });
   const show = makeDisplayPath(cwd, '');
   /** @type {Array<any>} */
   const items = [];
@@ -210,7 +218,7 @@ export async function runSkillsLint({ cwd, strict = false }) {
     });
   }
   const limits = budgetMod.resolveSkillLimits(manifest.valid ? manifest.manifest?.skills : null);
-  items.push(...budgetMod.lintSkillDisclosure({ skills: copies, rulesBudget, budget, limits, displayPath: show }));
+  items.push(...budgetMod.lintSkillDisclosure({ skills: copies, rulesBudget, budget, limits, displayPath: show, scanTruncatedAt }));
   const safeItems = items.map((it) => ({
     ...it,
     title: redactSecretsText(String(it.title || '')),

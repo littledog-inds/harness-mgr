@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { DEFAULT_STARTUP_TOKEN_ERROR, DEFAULT_STARTUP_TOKEN_WARN } from './rules.js';
+import { countChars } from './skill-tiers.js';
 
 /** agentskills.io caps `description` at 1024 characters. */
 export const SPEC_MAX_DESCRIPTION_CHARS = 1024;
@@ -247,13 +248,34 @@ export function computeSkillContextBudget({
  *   budget?: ReturnType<typeof computeSkillContextBudget> | null,
  *   limits?: Partial<SkillLintLimits> | null,
  *   displayPath?: (p: string) => string,
- * }} opts
+ *   scanTruncatedAt?: number | null,
+ * }} opts `scanTruncatedAt`: the skill cap that stopped a workspace scan early, if any
  * @returns {Array<any>}
  */
-export function lintSkillDisclosure({ skills = [], rulesBudget = null, budget = null, limits = null, displayPath = (p) => p } = {}) {
+export function lintSkillDisclosure({
+  skills = [],
+  rulesBudget = null,
+  budget = null,
+  limits = null,
+  displayPath = (p) => p,
+  scanTruncatedAt = null,
+} = {}) {
   const lim = resolveSkillLimits(limits);
   /** @type {Array<any>} */
   const items = [];
+  if (typeof scanTruncatedAt === 'number') {
+    items.push({
+      key: 'skill-budget:scan-incomplete',
+      kind: 'skill-budget',
+      severity: 'error',
+      title: `Skill scan stopped at ${scanTruncatedAt} skills; the lint is incomplete`,
+      subtitle: 'scan capped',
+      detail: `The repository has more than ${scanTruncatedAt} skills, so hm checked only the first ${scanTruncatedAt}. Skills after the cap were not checked, so this result cannot count as clean.`,
+      harness: null,
+      path: null,
+      line: null,
+    });
+  }
   const seenSkill = new Set();
   for (const copy of skills) {
     const d = copy.disclosure;
@@ -263,7 +285,7 @@ export function lintSkillDisclosure({ skills = [], rulesBudget = null, budget = 
     const shown = displayPath(copy.path);
     const h = keyHash(realKey);
 
-    const descChars = d.description.length;
+    const descChars = countChars(d.description);
     const overSpec = descChars > SPEC_MAX_DESCRIPTION_CHARS;
     const overLimit = lim.maxDescriptionChars !== false && descChars > lim.maxDescriptionChars && !d.disableModelInvocation;
     if (overSpec || overLimit) {

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   collectWorkspaceSkills,
+  countChars,
   extractTier3Links,
   findDanglingTier3Links,
   measureSkillDisclosure,
@@ -210,6 +211,29 @@ test('#742 extractTier3Links finds Markdown, backtick, and ./ links and skips fe
   assert.deepEqual(extractTier3Links(''), []);
 });
 
+test('#742 extractTier3Links follows CommonMark fence length and character', () => {
+  const body = [
+    '````md',
+    '```',
+    'references/inner-example.md',
+    '```',
+    '````',
+    '~~~~',
+    '~~~ not a close (text after)',
+    'references/still-fenced.md',
+    '~~~~~',
+    'See references/after.md',
+  ].join('\n');
+  assert.deepEqual(extractTier3Links(body).map((l) => l.link), ['references/after.md']);
+});
+
+test('#742 countChars counts code points, so emoji descriptions are not over-counted', () => {
+  assert.equal(countChars('a😀b'), 3);
+  const emoji = fakeCopy('emoji', ['claude'], { desc: '😀'.repeat(600) });
+  assert.equal(emoji.disclosure.description.length, 1200);
+  assert.equal(lint([emoji], null, null).length, 0, '600 code points is under the 1024 limit');
+});
+
 test('#742 extractTier3Links stays linear on a long hostile line', () => {
   const hostile = `(${'references/'.repeat(20_000)}`;
   const started = process.hrtime.bigint();
@@ -236,6 +260,31 @@ test('#742 findDanglingTier3Links flags missing files and links that leave the s
     { link: 'references/gone.md', line: 7, reason: 'missing' },
     { link: 'references/../../escape.md', line: 8, reason: 'outside-skill' },
   ]);
+});
+
+test('#742 findDanglingTier3Links flags links that resolve through a symlink out of the skill', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  const outside = path.join(sb.root, 'outside');
+  write(path.join(outside, 'real.md'), 'outside');
+  const dir = path.join(sb.root, 'skill');
+  fs.mkdirSync(dir, { recursive: true });
+  write(path.join(dir, 'scripts', 'inside.sh'), 'ok');
+  const linked =
+    trySymlink(outside, path.join(dir, 'references'), 'junction') &&
+    trySymlink(path.join(outside, 'real.md'), path.join(dir, 'scripts', 'file-link.sh'), 'file');
+  if (!linked) {
+    t.skip('symlinks are not available on this host');
+    return;
+  }
+  const body = '[a](references/real.md)\n[b](scripts/file-link.sh)\n[c](scripts/inside.sh)';
+  assert.deepEqual(
+    findDanglingTier3Links(body, dir).map((r) => [r.link, r.reason]),
+    [
+      ['references/real.md', 'outside-skill'],
+      ['scripts/file-link.sh', 'outside-skill'],
+    ]
+  );
 });
 
 // ── Budget ────────────────────────────────────────────────────────────────
@@ -401,6 +450,13 @@ test('#742 lint: Cursor alwaysApply without globs and startup skill imports are 
   assert.equal(lint([], { requireCursorGlobs: false, allowStartupSkillImports: true }).length, 0);
 });
 
+test('#742 lint: an incomplete workspace scan is an error, never a clean result', () => {
+  const items = lintSkillDisclosure({ skills: [], scanTruncatedAt: 1024 });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].key, 'skill-budget:scan-incomplete');
+  assert.equal(summarizeSkillLint(items).exitCode, 1);
+});
+
 test('#742 summarizeSkillLint exit codes: errors fail, warnings fail only with strict', () => {
   assert.deepEqual(summarizeSkillLint([]), { total: 0, errors: 0, warnings: 0, info: 0, ok: true, exitCode: 0 });
   assert.equal(summarizeSkillLint([{ severity: 'warn' }]).exitCode, 0);
@@ -442,7 +498,9 @@ test('#742 collectWorkspaceSkills maps repo skill roots to harnesses and stays r
   const linkedOut = trySymlink(path.dirname(homeSkill), path.join(sb.cwd, '.claude', 'skills', 'home-skill'), 'junction');
   const linkedIn = trySymlink(path.join(sb.cwd, '.agents', 'skills', 'shared'), path.join(sb.cwd, '.claude', 'skills', 'shared'), 'junction');
 
-  const got = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd] });
+  const res = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd] });
+  assert.equal(res.truncated, false);
+  const got = res.skills;
   const byName = Object.fromEntries(got.map((s) => [s.name, s]));
   assert.deepEqual(byName['claude-only'].harnessIds, ['claude', 'opencode']);
   assert.deepEqual(byName.cur.harnessIds, ['cursor']);
@@ -579,17 +637,25 @@ test('#742 CLI: hm skills --budget --json reports per-harness tiers from an isol
   writeSkill(path.join(sb.homeDir, '.claude', 'skills'), 'auto');
   writeSkill(path.join(sb.homeDir, '.claude', 'skills'), 'manual', { extraFm: 'disable-model-invocation: true\n' });
   writeSkill(path.join(sb.cwd, '.codex', 'skills'), 'repo-codex');
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'both');
+  fs.mkdirSync(path.join(sb.cwd, '.cursor', 'skills'), { recursive: true });
+  const bothLinked = trySymlink(path.join(sb.cwd, '.claude', 'skills', 'both'), path.join(sb.cwd, '.cursor', 'skills', 'both'), 'junction');
   const res = runHm(['skills', '--budget', '--json'], sb);
   assert.equal(res.status, 0, res.stderr);
   const out = JSON.parse(res.stdout);
   const claude = out.harnesses.find((h) => h.harnessId === 'claude');
-  assert.equal(claude.alwaysLoaded.skillCount, 1);
+  assert.equal(claude.alwaysLoaded.skillCount, 2, "auto (home) + both (repo)");
   assert.equal(claude.onDemand.disabledSkillCount, 1);
   assert.ok(claude.alwaysLoaded.rulesTokens > 0);
   assert.ok(out.harnesses.some((h) => h.harnessId === 'codex' && h.alwaysLoaded.skillCount === 1));
   const auto = out.skills.find((s) => s.name === 'auto');
   assert.equal(auto.path, '~/.claude/skills/auto/SKILL.md', 'home paths are shown as ~/');
   assert.ok(auto.tier1.estimatedTokens > 0);
+  if (bothLinked) {
+    const both = out.skills.filter((s) => s.name === 'both');
+    assert.equal(both.length, 1, 'one record per real SKILL.md');
+    assert.ok(both[0].harnessIds.includes('claude') && both[0].harnessIds.includes('cursor'), both[0].harnessIds.join(','));
+  }
 
   const text = runHm(['skills', '--budget'], sb);
   assert.equal(text.status, 0, text.stderr);

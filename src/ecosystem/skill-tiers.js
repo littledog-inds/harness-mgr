@@ -20,7 +20,7 @@ const MAX_TIER3_FILE_READ_BYTES = 512 * 1024;
 const MAX_TIER3_TOTAL_READ_BYTES = 2 * 1024 * 1024;
 const MAX_REFERENCE_LINKS = 64;
 const MAX_REFERENCE_SPEC_LEN = 512;
-const MAX_WORKSPACE_SKILLS = 256;
+const MAX_WORKSPACE_SKILLS = 1024;
 
 // Same semantics as `countRuleLines` / `estimateRuleTokens` in rules.js. Kept local so `scanSkills`
 // (which imports this module) does not load the rules scanner (#269 startup-scan budget).
@@ -70,9 +70,21 @@ export const WORKSPACE_SKILL_ROOTS = Object.freeze([
  * @param {string} text
  * @returns {TierSize}
  */
+/**
+ * Count Unicode code points, not UTF-16 code units, so an emoji counts as one character.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+export function countChars(text) {
+  let n = 0;
+  for (const _ of typeof text === 'string' ? text : '') n++;
+  return n;
+}
+
 function measureText(text) {
   const bytes = Buffer.byteLength(text, 'utf8');
-  return { chars: text.length, bytes, lines: countRuleLines(text), estimatedTokens: estimateRuleTokens(bytes) };
+  return { chars: countChars(text), bytes, lines: countRuleLines(text), estimatedTokens: estimateRuleTokens(bytes) };
 }
 
 /**
@@ -169,18 +181,23 @@ export function extractTier3Links(body, firstLine = 1) {
   const seen = new Set();
   if (typeof body !== 'string' || !body) return out;
   const lines = body.split(/\r?\n/);
-  /** @type {string | null} */
+  /** @type {string | null} opening fence delimiter (``` or ~~~, 3+ chars) */
   let fence = null;
   for (let li = 0; li < lines.length && out.length < MAX_REFERENCE_LINKS; li++) {
     const line = lines[li];
     const trimmed = line.trimStart();
-    const fenceMatch = trimmed.startsWith('```') ? '```' : trimmed.startsWith('~~~') ? '~~~' : null;
-    if (fenceMatch) {
-      if (fence === null) fence = fenceMatch;
-      else if (fence === fenceMatch) fence = null;
+    const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmed);
+    if (fence === null) {
+      if (fenceMatch) {
+        fence = fenceMatch[0];
+        continue;
+      }
+    } else {
+      // CommonMark: a closing fence uses the same character, is at least as long, and has nothing after it.
+      const delim = fenceMatch ? fenceMatch[0] : '';
+      if (delim && delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
       continue;
     }
-    if (fence !== null) continue;
     for (const dir of TIER3_DIRS) {
       const needle = `${dir}/`;
       let from = 0;
@@ -231,14 +248,12 @@ export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
       out.push({ link, line, reason: 'outside-skill' });
       continue;
     }
-    const st = lstatSafe(target);
-    if (!st) {
+    // Resolve every component: a linked `references/` directory or file must still land inside the skill.
+    const res = resolveLocalPathSafe(target, { rejectProtectedAuth: false });
+    if (!res.ok || !res.path) {
       out.push({ link, line, reason: 'missing' });
-      continue;
-    }
-    if (st.isSymbolicLink()) {
-      const res = resolveLocalPathSafe(target, { rejectProtectedAuth: false });
-      if (!res.ok) out.push({ link, line, reason: 'missing' });
+    } else if (!isPathInsideDir(res.path, skillRealDir)) {
+      out.push({ link, line, reason: 'outside-skill' });
     }
   }
   return out;
@@ -382,15 +397,17 @@ export function measureSkillFile(skillFile, { fallbackName, containmentRoots = n
 
 /**
  * Collect repository skills from the workspace skill roots. Repo-only: a skill whose real path
- * leaves `containmentRoots` (for example a link into the home directory) is skipped.
+ * leaves `containmentRoots` (for example a link into the home directory) is skipped. `truncated`
+ * is true when the skill cap stopped the scan, so callers never report an incomplete scan as clean.
  *
  * @param {{ cwd: string, containmentRoots?: string[] }} opts
- * @returns {SkillCopy[]}
+ * @returns {{ skills: SkillCopy[], truncated: boolean, limit: number }}
  */
 export function collectWorkspaceSkills({ cwd, containmentRoots }) {
   /** @type {SkillCopy[]} */
   const out = [];
-  if (typeof cwd !== 'string' || !cwd.trim()) return out;
+  const done = (truncated = false) => ({ skills: out, truncated, limit: MAX_WORKSPACE_SKILLS });
+  if (typeof cwd !== 'string' || !cwd.trim()) return done();
   const roots = Array.isArray(containmentRoots) && containmentRoots.length > 0 ? containmentRoots : [path.resolve(cwd)];
   /** @type {Map<string, SkillCopy>} */
   const byReal = new Map();
@@ -407,7 +424,6 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
     }
     dirents.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of dirents) {
-      if (out.length >= MAX_WORKSPACE_SKILLS) return out;
       if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
       const skillFile = path.join(dir, ent.name, 'SKILL.md');
       const measured = measureSkillFile(skillFile, { fallbackName: ent.name, containmentRoots: roots });
@@ -418,6 +434,7 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
         for (const id of root.harnessIds) if (!existing.harnessIds.includes(id)) existing.harnessIds.push(id);
         continue;
       }
+      if (out.length >= MAX_WORKSPACE_SKILLS) return done(true);
       const copy = {
         name: measured.name,
         scope: root.label,
@@ -429,7 +446,7 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
       out.push(copy);
     }
   }
-  return out;
+  return done();
 }
 
 /**
