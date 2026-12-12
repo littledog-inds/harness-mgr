@@ -664,9 +664,17 @@ test('#305 live TUI: session overrides clear cleanly, invalid HM_THEME falls bac
     syncSettingsModalHarnesses(ctl.state.settingsModal, ctl.state.harnesses);
     assert.equal(ctl.state.settingsModal.subSelected, 1);
 
+    async function escapeTo(expectedMode) {
+      tty.stdin.write('\x1b');
+      // Both the input demuxer and readline buffer a lone Escape before dispatch.
+      const deadline = Date.now() + 5000;
+      const mode = () => ctl.state.settingsModal === null ? null : ctl.state.settingsModal.mode;
+      while (mode() !== expectedMode && Date.now() < deadline) await waitTick();
+      assert.equal(mode(), expectedMode, 'Escape must reach the expected Preferences state');
+    }
+
     // Exit pin picker -> go to Appearance -> toggle mouse (clears --no-mouse) and cycle icons (clears HM_ICONS)
-    await sendKey(tty.stdin, '\x1b', 80); // back to main (allow ESC demux flush)
-    assert.equal(ctl.state.settingsModal.mode, 'main');
+    await escapeTo('main');
     ctl.state.settingsModal.categoryIdx = SETTINGS_CATEGORIES.findIndex((cat) => cat.id === 'appearance');
     ctl.state.settingsModal.selected = 4; // mouse
     await sendKey(tty.stdin, '\r');
@@ -680,8 +688,7 @@ test('#305 live TUI: session overrides clear cleanly, invalid HM_THEME falls bac
     assert.notEqual(getIconMode(), 'ascii', 'Changing icons in Preferences must override HM_ICONS live');
 
     // Close Preferences, simulate external CLI edit to config.json, then reopen Preferences
-    await sendKey(tty.stdin, '\x1b', 80);
-    assert.equal(ctl.state.settingsModal, null);
+    await escapeTo(null);
 
     mock.setConfig({
       theme: 'nord',
@@ -707,7 +714,7 @@ test('#305 live TUI: session overrides clear cleanly, invalid HM_THEME falls bac
     assert.equal(ctl.state.harnesses.find((h) => h.id === 'codex')?.ignored, true);
 
     // Externally unpin claude and add a brand-new custom theme, then reopen Preferences
-    await sendKey(tty.stdin, '\x1b', 80);
+    await escapeTo(null);
     const customThemesDir = path.join(ISOLATED_CONFIG, 'themes');
     fs.mkdirSync(customThemesDir, { recursive: true });
     fs.writeFileSync(
