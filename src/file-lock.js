@@ -3,16 +3,39 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
-import { IS_WIN } from './platform.js';
-import { sleepSyncMs } from './fs-safe.js';
+import { isHardLinkUnavailable, linkOrMoveNoReplaceAsync, publishNoReplace } from './publish-no-replace.js';
+
+const IS_WIN = process.platform === 'win32';
 
 const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
+// Worker threads share a PID but have separate event loops and module instances.
+const localWriterTokens = new Set();
 // Backoff stays short: a waiter that sleeps long keeps losing the lock to a writer in a tight loop.
 const LOCK_MAX_DELAY_MS = 32;
 // Windows reports these for a file that is being deleted, renamed over, or briefly held by a scanner.
 const WIN_TRANSIENT_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const WIN_IO_RETRY_DELAYS_MS = [5, 10, 20, 40, 80, 160];
+
+/**
+ * Block the thread for `ms` milliseconds. Non-positive and non-finite values return at once.
+ *
+ * @param {number} ms
+ */
+export function sleepSyncMs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  try {
+    const sab = new SharedArrayBuffer(4);
+    const view = new Int32Array(sab);
+    Atomics.wait(view, 0, 0, Math.trunc(ms));
+  } catch {
+    // Fallback if SharedArrayBuffer is unavailable in a restricted runtime
+    const end = Date.now() + Math.trunc(ms);
+    while (Date.now() < end) {
+      // bounded short wait
+    }
+  }
+}
 
 function readPidNamespace() {
   try {
@@ -48,39 +71,47 @@ function isOwnerAlive(token) {
   }
 }
 
+// Read only an ordinary directory entry. Never follow a replaced lock on Windows,
+// where O_NOFOLLOW is unavailable, or block on a FIFO during release.
+function readLockRecord(lockPath) {
+  const C = fs.constants;
+  const fd = fs.openSync(lockPath, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
+  try {
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > 256n) return null;
+    const sameEntry = () => {
+      const entry = fs.lstatSync(lockPath, { bigint: true });
+      return entry.isFile() && entry.dev === st.dev && entry.ino === st.ino;
+    };
+    if (!C.O_NOFOLLOW && !sameEntry()) return null;
+    const bytes = Buffer.alloc(257);
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    if (BigInt(length) !== st.size) return null;
+    if (!sameEntry()) return null;
+    return { token: bytes.toString('utf8', 0, length), ino: st.ino, dev: st.dev, mtimeMs: Number(st.mtimeMs) };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // A lock is stale when the process that wrote its token is gone, or (pid unknown or reused) when it is old.
 // Age, identity, and token are read from ONE descriptor, so they always describe the same lock file.
 // Returns `{ token, ino }` for a stale lock, or `null` while the lock is live.
-function readStaleLock(lockPath, { requireDeadOwner = false } = {}) {
-  const C = fs.constants;
-  // O_NONBLOCK: a FIFO planted at the lock path must not block the open past the wait deadline.
-  const fd = fs.openSync(lockPath, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
+function readStaleLock(lockPath, { requireDeadOwner = false } = {}, record = readLockRecord(lockPath)) {
+  if (!record) return null;
+  const { token } = record;
+  // Strict locks can only be reclaimed after this scope's owner exits.
+  if (requireDeadOwner && !(Number.parseInt(token, 10) > 0 && token.split('.')[2] === OWNER_SCOPE)) return null;
+  if (Date.now() - record.mtimeMs > LOCK_STALE_MS && !(requireDeadOwner && isOwnerAlive(token))) return record;
+  const ownerPid = Number.parseInt(token, 10);
+  if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
   try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > 256) return null;
-    const token = fs.readFileSync(fd, 'utf8');
-    const stale = { token, ino: st.ino };
-    // Strict locks are published with their owner already in them; without one, nothing proves it is gone.
-    // Likewise one from another host, container, or tool: only this scope's pids can be checked.
-    if (requireDeadOwner && !(Number.parseInt(token, 10) > 0 && token.split('.')[2] === OWNER_SCOPE)) return null;
-    if (Date.now() - st.mtimeMs > LOCK_STALE_MS && !(requireDeadOwner && isOwnerAlive(token))) return stale;
-    const ownerPid = Number.parseInt(token, 10);
-    if (!Number.isInteger(ownerPid) || ownerPid <= 0 || ownerPid === process.pid) return null;
-    try {
-      process.kill(ownerPid, 0);
-      return null;
-    } catch (err) {
-      // The owner may have released and exited after the token was read; the path then holds no lock, or
-      // another writer's. A dead owner cannot release any more, so an unchanged file is truly abandoned.
-      if (err?.code !== 'ESRCH') return null;
-      // lstat never follows or opens the path; a missing path throws and the caller keeps waiting.
-      // BigInt ids: 64-bit file ids rounded to a Number can collide.
-      const held = fs.fstatSync(fd, { bigint: true });
-      const current = fs.lstatSync(lockPath, { bigint: true });
-      return current.ino === held.ino && current.dev === held.dev ? stale : null;
-    }
-  } finally {
-    fs.closeSync(fd);
+    process.kill(ownerPid, 0);
+    return null;
+  } catch (err) {
+    if (err?.code !== 'ESRCH') return null;
+    const current = fs.lstatSync(lockPath, { bigint: true });
+    return current.ino === record.ino && current.dev === record.dev ? record : null;
   }
 }
 
@@ -92,14 +123,8 @@ function removeStaleLock(lockPath, stale, ownToken) {
   fs.renameSync(lockPath, aside);
   let isSameLock = false;
   try {
-    // One descriptor for identity and token: no check-then-read window on the moved file.
-    const C = fs.constants;
-    const fd = fs.openSync(aside, C.O_RDONLY | (C.O_NOFOLLOW ?? 0) | (C.O_NONBLOCK ?? 0));
-    try {
-      isSameLock = fs.fstatSync(fd).ino === stale.ino && fs.readFileSync(fd, 'utf8') === stale.token;
-    } finally {
-      fs.closeSync(fd);
-    }
+    const moved = readLockRecord(aside);
+    isSameLock = moved?.ino === stale.ino && moved?.token === stale.token;
   } catch {}
   if (!isSameLock) {
     try {
@@ -115,26 +140,41 @@ function removeStaleLock(lockPath, stale, ownToken) {
   return isSameLock;
 }
 
-// Filesystems without hard links report one of these.
-const NO_HARDLINK_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL']);
+function sameDraft(entry, opened) {
+  return entry?.isFile() && opened && entry.dev === opened.dev && entry.ino === opened.ino;
+}
 
-// Create `lockPath` exclusively with `token` in it. `atomic` links a finished file into place, so no
-// reader ever sees the lock without its owner.
+// A strict lock publishes the completed owner record with one no-replace operation. A reader
+// must never see an ownerless strict lock, even if the process dies during publication.
 function createLock(lockPath, token, atomic) {
   if (atomic) {
     const draft = `${lockPath}.${token}.tmp`;
-    fs.writeFileSync(draft, token, { flag: 'wx', mode: 0o600 });
+    const fd = fs.openSync(draft, 'wx', 0o600);
+    let opened;
     try {
-      fs.linkSync(draft, lockPath);
-      return;
-    } catch (err) {
-      if (!NO_HARDLINK_CODES.has(err?.code)) throw err;
-    } finally {
-      // Best effort: the lock is already published, so a leftover draft must not disown it.
       try {
-        fs.rmSync(draft, { force: true });
+        fs.writeFileSync(fd, token);
+      } finally {
+        // exFAT assigns the final inode when the first bytes allocate a cluster.
+        try { opened = fs.fstatSync(fd, { bigint: true }); } catch {}
+        fs.closeSync(fd);
+      }
+      try {
+        fs.linkSync(draft, lockPath);
+      } catch (err) {
+        if (!isHardLinkUnavailable(err?.code)) throw err;
+        // A no-replace move cannot publish over an existing name. Avoid a synchronous helper while busy.
+        if (fs.lstatSync(lockPath, { throwIfNoEntry: false })) {
+          throw Object.assign(new Error('Lock already exists'), { code: 'EEXIST' });
+        }
+        publishNoReplace(draft, lockPath);
+      }
+    } finally {
+      try {
+        if (sameDraft(fs.lstatSync(draft, { bigint: true, throwIfNoEntry: false }), opened)) fs.unlinkSync(draft);
       } catch {}
     }
+    return;
   }
   const C = fs.constants;
   const fd = fs.openSync(lockPath, C.O_CREAT | C.O_EXCL | C.O_WRONLY, 0o600);
@@ -150,11 +190,17 @@ function createLock(lockPath, token, atomic) {
 
 // Claim the right to recover `lockPath`. A guard whose owner died is never removed by a rival (two could
 // then delete each other's); the next generation is claimed instead. Returns the guards to clean up.
-function claimRecoveryGuard(lockPath) {
+function* recoveryGuards(lockPath) {
   const guards = [];
   for (let generation = 0; generation < 8; generation++) {
     const guard = `${lockPath}.recover${generation || ''}`;
     guards.push(guard);
+    yield { guard, guards };
+  }
+}
+
+function claimRecoveryGuard(lockPath) {
+  for (const { guard, guards } of recoveryGuards(lockPath)) {
     try {
       createLock(guard, `${process.pid}.guard.${OWNER_SCOPE}`, true);
       return guards;
@@ -167,8 +213,7 @@ function claimRecoveryGuard(lockPath) {
 
 // For locks that must never be shared: only the holder of the recovery guard may delete a stale lock, and
 // it re-checks first, so a live lock is never moved.
-function recoverExclusively(lockPath) {
-  const guards = claimRecoveryGuard(lockPath);
+function reclaimWithGuards(lockPath, guards) {
   if (!guards) return false;
   try {
     if (!readStaleLock(lockPath, { requireDeadOwner: true })) return false;
@@ -204,12 +249,15 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
   for (let attempt = 0; ; attempt++) {
     try {
       createLock(lockPath, token, requireDeadOwner);
+      localWriterTokens.add(token);
       return () => {
         try {
           retryWinTransient(() => {
-            if (fs.readFileSync(lockPath, 'utf8') === token) fs.unlinkSync(lockPath);
+            if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
           }, isWin);
-        } catch {}
+        } catch {} finally {
+          localWriterTokens.delete(token);
+        }
       };
     } catch (err) {
       if (err?.code !== 'EEXIST' && !(isWin && WIN_TRANSIENT_CODES.has(err?.code))) {
@@ -218,8 +266,11 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
         return null;
       }
       try {
-        const stale = readStaleLock(lockPath, { requireDeadOwner });
-        if (stale && (requireDeadOwner ? recoverExclusively(lockPath) : removeStaleLock(lockPath, stale, token))) continue;
+        const record = readLockRecord(lockPath);
+        // Only this event loop is unable to release a lock while it waits synchronously.
+        if (record && localWriterTokens.has(record.token)) return null;
+        const stale = readStaleLock(lockPath, { requireDeadOwner }, record);
+        if (stale && (requireDeadOwner ? reclaimWithGuards(lockPath, claimRecoveryGuard(lockPath)) : removeStaleLock(lockPath, stale, token))) continue;
       } catch {}
       const remaining = deadline - performance.now();
       if (remaining <= 0) return null;
@@ -228,4 +279,74 @@ export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_
       sleepSyncMs(Math.min(remaining, Math.ceil(delay * (0.5 + Math.random()))));
     }
   }
+}
+
+// Publish the full owner record before any competing process can observe this strict lock.
+async function createStrictLockAsync(lockPath, token) {
+  const draft = `${lockPath}.${token}.tmp`;
+  const handle = await fs.promises.open(draft, 'wx', 0o600);
+  let opened;
+  try {
+    try {
+      await handle.writeFile(token);
+    } finally {
+      try { opened = await handle.stat({ bigint: true }); } catch {}
+      await handle.close();
+    }
+    await linkOrMoveNoReplaceAsync(draft, lockPath);
+  } finally {
+    try {
+      if (sameDraft(await fs.promises.lstat(draft, { bigint: true }), opened)) await fs.promises.unlink(draft);
+    } catch {}
+  }
+}
+
+async function reclaimStrictLockAsync(lockPath) {
+  if (!readStaleLock(lockPath, { requireDeadOwner: true })) return false;
+  for (const { guard, guards } of recoveryGuards(lockPath)) {
+    try {
+      await createStrictLockAsync(guard, `${process.pid}.guard.${OWNER_SCOPE}`);
+    } catch (err) {
+      if (err?.code !== 'EEXIST' || !readStaleLock(guard, { requireDeadOwner: true })) return false;
+      continue;
+    }
+    return reclaimWithGuards(lockPath, guards);
+  }
+  return false;
+}
+
+/** Try a strict lock without blocking the event loop on native publication or Windows backoff. */
+export async function tryStrictWriterLockAsync(lockPath) {
+  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
+  // The lock may already be visible while the publisher awaits draft cleanup.
+  localWriterTokens.add(token);
+  let acquired = false;
+  try {
+    do {
+      try {
+        await createStrictLockAsync(lockPath, token);
+        acquired = true;
+      } catch (err) {
+        if (err?.code !== 'EEXIST' && !(IS_WIN && WIN_TRANSIENT_CODES.has(err?.code))) throw err;
+        if (!await reclaimStrictLockAsync(lockPath).catch(() => false)) return null;
+      }
+    } while (!acquired);
+  } finally {
+    if (!acquired) localWriterTokens.delete(token);
+  }
+  return async () => {
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          if (readLockRecord(lockPath)?.token === token) fs.unlinkSync(lockPath);
+          return;
+        } catch (err) {
+          if (!IS_WIN || !WIN_TRANSIENT_CODES.has(err?.code) || attempt >= WIN_IO_RETRY_DELAYS_MS.length) return;
+          await new Promise(resolve => setTimeout(resolve, WIN_IO_RETRY_DELAYS_MS[attempt]));
+        }
+      }
+    } finally {
+      localWriterTokens.delete(token);
+    }
+  };
 }

@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { execCapture, parseVersionString } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
@@ -6,7 +6,7 @@ import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
-import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
+import { hasCacheWipeOccurred, readCacheWipeMarker, readRegularFileNoFollowSafe, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
 
 const CACHE_DIR = getCacheDir();
 const WSL_CACHE_FILE = path.join(CACHE_DIR, 'wsl-cache.json');
@@ -262,11 +262,9 @@ export function parseWslOpenCodeLspConfig(rawText) {
   }
 }
 
-export function loadWslCache(cacheFileOrOpts) {
-  const targetFile = resolveCacheFile(cacheFileOrOpts);
+function parseWslCache(raw) {
   try {
-    if (!fs.existsSync(targetFile)) return {};
-    const parsed = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const normalized = {};
     for (const [distro, entry] of Object.entries(parsed)) {
@@ -288,6 +286,11 @@ export function loadWslCache(cacheFileOrOpts) {
   }
 }
 
+export function loadWslCache(cacheFileOrOpts) {
+  const read = readRegularFileNoFollowSafe(resolveCacheFile(cacheFileOrOpts), { maxBytes: Infinity });
+  return read.status === 'ok' ? parseWslCache(read.raw) : {};
+}
+
 /**
  * @feature config-writes
  * @boundary Atomically writes the WSL distro inventory cache file.
@@ -295,7 +298,9 @@ export function loadWslCache(cacheFileOrOpts) {
 export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
   if (!distroName || !scanResult?.scanned || scanResult.complete === false) return;
   const targetFile = resolveCacheFile(cacheFileOrOpts);
-  const cache = loadWslCache(targetFile);
+  const read = readRegularFileNoFollowSafe(targetFile, { maxBytes: Infinity });
+  if (read.status !== 'ok' && read.status !== 'missing') return;
+  const cache = read.status === 'ok' ? parseWslCache(read.raw) : {};
   cache[distroName] = {
     distro: distroName,
     scanned: true,
@@ -309,6 +314,7 @@ export function saveWslDistroCache(distroName, scanResult, cacheFileOrOpts) {
     writeFileAtomic(targetFile, JSON.stringify(cache, null, 2) + '\n', {
       mode: 0o600,
       tmpPrefix: '.wsl-cache',
+      expectedHash: read.status === 'ok' ? crypto.createHash('sha256').update(read.bytes).digest('hex') : null,
     });
   } catch {}
 }

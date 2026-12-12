@@ -26,9 +26,8 @@ function silenceFilePath(opts) {
   return path.join(path.dirname(getConfigPath(opts)), 'path-check.json');
 }
 
-function readSilenced(opts) {
+function parseSilenced(raw) {
   try {
-    const { raw } = readRegularFileNoFollowSafe(silenceFilePath(opts), { maxBytes: 8192 });
     const list = JSON.parse(String(raw))?.silenced;
     return Array.isArray(list) ? list.filter((f) => typeof f === 'string') : [];
   } catch {
@@ -37,7 +36,8 @@ function readSilenced(opts) {
 }
 
 export function isPathCheckSilenced(fingerprint, opts = {}) {
-  return readSilenced(opts).includes(fingerprint);
+  const read = readRegularFileNoFollowSafe(silenceFilePath(opts));
+  return read.status === 'ok' && parseSilenced(read.raw).includes(fingerprint);
 }
 
 /**
@@ -49,8 +49,16 @@ export function isPathCheckSilenced(fingerprint, opts = {}) {
  */
 export function silencePathCheck(fingerprint, opts = {}) {
   try {
-    const silenced = [...readSilenced(opts).filter((f) => f !== fingerprint), fingerprint].slice(-MAX_SILENCED);
-    writeFileAtomic(silenceFilePath(opts), `${JSON.stringify({ silenced }, null, 2)}\n`, { mode: 0o600 });
+    const file = silenceFilePath(opts);
+    const read = readRegularFileNoFollowSafe(file);
+    if (read.status !== 'missing' && (read.status !== 'ok' || read.truncated)) {
+      return { ok: false, error: 'Could not safely read path-check.json.' };
+    }
+    const silenced = [...parseSilenced(read.raw).filter((f) => f !== fingerprint), fingerprint].slice(-MAX_SILENCED);
+    writeFileAtomic(file, `${JSON.stringify({ silenced }, null, 2)}\n`, {
+      mode: 0o600,
+      expectedHash: read.status === 'ok' ? crypto.createHash('sha256').update(read.bytes).digest('hex') : null,
+    });
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };

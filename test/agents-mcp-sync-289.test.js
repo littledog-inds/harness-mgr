@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -1750,7 +1750,7 @@ test('#289 review R3 P2-16: under the commit lock, a baseline-only target is rec
       '  try {',
       '    return realOpenSync.call(this, p, ...rest);',
       '  } catch (err) {',
-      "    if (err && err.code === 'EEXIST' && p === lockPath) {",
+      "    if (err && err.code === 'EEXIST' && require('node:path').basename(String(p)) === '.sync-baselines.json.lock') {",
       "      try { fs.writeFileSync(process.env.HM_TEST_LOCK_WAIT_MARKER, 'waiting'); } catch {}",
       '    }',
       '    throw err;',
@@ -2057,7 +2057,7 @@ test('#289 review R4 P1-6: a planned creation never replaces a file that appears
   assert.equal(fs.readFileSync(raced, 'utf8'), 'other process\n');
   assert.deepEqual(leftovers(), []);
 
-  // Same race on a filesystem without hard links (exclusive-open fallback).
+  // A filesystem without hard links must never expose a partially written creation.
   const racedNoLink = path.join(project, 'raced-nolink.json');
   linkMock.mock.mockImplementation((_src, dst) => {
     fs.writeFileSync(dst, 'other process\n', 'utf8');
@@ -2069,9 +2069,18 @@ test('#289 review R4 P1-6: a planned creation never replaces a file that appears
   linkMock.mock.mockImplementation(() => {
     throw Object.assign(new Error('EPERM: operation not permitted, link'), { code: 'EPERM' });
   });
-  const createdNoLink = writeManagedFileAtomic(project, path.join(project, 'nolink.json'), 'ours\n', { expectedHash: null });
-  assert.equal(createdNoLink.ok, true, createdNoLink.error);
-  assert.equal(fs.readFileSync(path.join(project, 'nolink.json'), 'utf8'), 'ours\n');
+  // A Node-only installation has neither hard links on this volume nor a native helper.
+  // The real native fallback has its own capability-gated publication and collision tests.
+  const helper = t.mock.method(childProcess, 'spawnSync', () => ({
+    error: Object.assign(new Error('missing helper'), { code: 'ENOENT' }),
+    status: null,
+  }));
+  const noLink = path.join(project, 'nolink.json');
+  const unavailable = writeManagedFileAtomic(project, noLink, 'ours\n', { expectedHash: null });
+  assert.equal(unavailable.code, 'ENOTSUP');
+  assert.equal(fs.existsSync(noLink), false);
+  assert.deepEqual(leftovers(), []);
+  helper.mock.restore();
   linkMock.mock.restore();
 
   // No race: the file is created with the requested mode, and a second creation is refused.

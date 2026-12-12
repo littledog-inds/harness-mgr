@@ -1064,6 +1064,7 @@ async function applyHookCrlfFix(plan, opts = {}) {
   try {
     writeFileAtomic(read.path, outBuf, {
       mode: preserveMode,
+      expectedHash: read.sha256,
       platform,
       tmpPrefix: '.hm-hook-lf',
     });
@@ -1541,7 +1542,7 @@ async function applyPathHygieneFix(plan, opts = {}) {
       null,
       2
     ) + '\n';
-    writeFileAtomic(backupPath, backupPayload, { mode: 0o600, platform, tmpPrefix: '.hm-path-bak' });
+    writeFileAtomic(backupPath, backupPayload, { mode: 0o600, platform, tmpPrefix: '.hm-path-bak', expectedHash: null });
 
     const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind);
     if (writeRes && writeRes.ok === false) {
@@ -3379,6 +3380,7 @@ async function applyMcpWindowsFix(plan, opts = {}) {
       mode: 0o600,
       platform,
       tmpPrefix: '.hm-mcp-fix',
+      expectedHash: pre.read.sha256,
     });
     return {
       ...plan,
@@ -3787,7 +3789,7 @@ async function applySkillDuplicateFix(plan, opts = {}) {
           null,
           2
         ) + '\n',
-        { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak' }
+        { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak', expectedHash: null }
       );
     } catch (err) {
       return {
@@ -4545,7 +4547,7 @@ async function applyStateBloatFix(plan, opts = {}) {
         null,
         2
       ) + '\n',
-      { mode: 0o600, platform, tmpPrefix: '.hm-prune-bak' }
+      { mode: 0o600, platform, tmpPrefix: '.hm-prune-bak', expectedHash: null }
     );
   } catch (err) {
     return {
