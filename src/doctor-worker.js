@@ -10,6 +10,7 @@ import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js'
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import { collectHookHealthItems } from './doctor/hook-health.js';
 import { collectDesktopCliItems } from './desktop-cli-companions.js';
+import { collectStatuslineDoctorItems } from './statusline/doctor.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -432,6 +433,8 @@ export function computeInMemoryDoctorDiagnostics({
     }
 
     items.push(...collectHookHealthItems(ecosystem.hooks).items);
+
+    items.push(...collectStatuslineDoctorItems(ecosystem.statuslines));
 
     for (const sk of ecosystem.skills || []) {
       if (!sk || typeof sk !== 'object') continue;

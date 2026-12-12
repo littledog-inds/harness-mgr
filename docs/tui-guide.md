@@ -29,7 +29,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 1. `Installed` (`1`): Detected AI coding CLIs, companion desktop apps, and (on Windows) a `WSL` filter pill that reads stopped distros without waking `vmmemWSL`. Supports batch selection (`b` / `*` / `B`), in-app updates, deduplication, and native doctor runs.
 2. `Discover` (`2`): 3-pane browser for the offline-first 116-entry catalog across CLIs, Apps, Utilities, MCP servers, Skill packs, and LSPs, organized with sub-category accordions (`c`/`C`), filtered to your active platform/WSL environment with `NEW`, `Trending`, and `Works with` labels.
 3. `Doctor` (`3`): Diagnostics across configs, MCP quoting, instruction files, `.gitignore` leaks, shadowed `hm` installs, auth overrides, duplicate installs, architecture mismatches, cache bloat, and plaintext secrets, tagged by fixability tier (`[auto]`, `[diff]`, `[manual]`) with one-key repairs (`f`/`F`) and redacted report copy (`c`). A `[manual]` finding has no automatic fix: `v` opens a redacted preview of the file with numbered remediation steps, and `a` (Ask Agent) hands that redacted bundle to an installed coding agent.
-4. `Ecosystem` (`4`): Inspects MCP servers (including grouped sync matrix `G`), installed agent skills (version drift and diff viewer `v`), hooks/plugins, LSPs, configs/auth, and global/workspace rules.
+4. `Ecosystem` (`4`): Inspects MCP servers (including grouped sync matrix `G`), installed agent skills (version drift and diff viewer `v`), hooks/plugins, statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), LSPs, configs/auth, and global/workspace rules.
 
 ## Modals and overlays
 

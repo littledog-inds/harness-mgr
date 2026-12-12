@@ -1187,15 +1187,16 @@ export async function cmdDoctor(rawCtx) {
   const hookDiagItems = (diagnostics.items || []).filter(
     (it) =>
       it.kind === 'hook-broken' ||
+      it.kind === 'statusline-broken' ||
       it.kind === 'hook-crlf' ||
       it.kind === 'hook-hygiene' ||
       it.kind === 'hook-duplicate'
   );
   if (hookDiagItems.length > 0) {
     issueCount += hookDiagItems.length;
-    const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken').length;
+    const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken' || it.kind === 'statusline-broken').length;
     console.log(
-      `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook issue(s):`
+      `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook/statusline issue(s):`
     );
     for (const it of hookDiagItems) {
       const tierBadge = getFixTierBadge(getItemFixTier(it));

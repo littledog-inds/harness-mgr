@@ -37,6 +37,7 @@ import {
   redactStructuredConfigText,
 } from './structured-redaction.js';
 import { getAppVersion } from './app-version.js';
+import { listStatuslineScriptPaths } from './statusline/scan.js';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -1506,6 +1507,19 @@ function codexProfileFiles(opts, name) {
   return dir ? [path.join(dir, name)] : [];
 }
 
+/**
+ * Local script files that statusline commands reference (#667). Never throws: a scan problem
+ * only means no statusline script is added.
+ */
+function statuslineScriptTargets(homeDir, hasExplicitHome, opts) {
+  if (opts.skipStatuslineScripts) return [];
+  try {
+    return listStatuslineScriptPaths({ homeDir, env: hasExplicitHome ? {} : process.env, cwd: null });
+  } catch {
+    return [];
+  }
+}
+
 /** A path we may not look at is a missed capture; only a missing one is nothing to back up. */
 function noteInaccessible(skipped, filePath, err) {
   if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') skipped.push({ path: filePath, reason: 'read-error' });
@@ -1649,6 +1663,7 @@ export function discoverBackupTargetsDetailed(opts = {}) {
 
   // 1. hm config + custom themes
   addFileIfExists(path.join(configDir, 'config.json'), 'hm-config');
+  addFileIfExists(path.join(configDir, 'statusline.json'), 'hm-config');
   addDirFiles(path.join(configDir, 'themes'), 'hm-themes', false);
 
   // 2. Harness configs & global MCP/LSP configs
@@ -1663,6 +1678,7 @@ export function discoverBackupTargetsDetailed(opts = {}) {
       path.join(d, 'opencode.json'),
       path.join(d, 'opencode.jsonc'),
       path.join(d, 'tui.json'),
+      path.join(d, 'cli.json'),
     ]),
     path.join(homeDir, '.gemini', 'settings.json'),
     path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
@@ -1743,6 +1759,12 @@ export function discoverBackupTargetsDetailed(opts = {}) {
   ];
   for (const d of hookDirs) {
     addDirFiles(d, 'hooks', false);
+  }
+
+  // 4b. Local scripts referenced by statusline commands (#667); allowed roots and secret
+  // exclusions apply through addFileIfExists like every other target.
+  for (const f of statuslineScriptTargets(homeDir, hasExplicitHome, opts)) {
+    addFileIfExists(f, 'statusline');
   }
 
   // 5. Global skill directories
@@ -1982,6 +2004,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
 
   // 1. hm config + custom themes
   await addFileIfExistsAsync(path.join(configDir, 'config.json'), 'hm-config');
+  await addFileIfExistsAsync(path.join(configDir, 'statusline.json'), 'hm-config');
   await addDirFilesAsync(path.join(configDir, 'themes'), 'hm-themes', false);
   if (signal?.aborted) return { targets: discovered, skipped };
 
@@ -1997,6 +2020,7 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
       path.join(d, 'opencode.json'),
       path.join(d, 'opencode.jsonc'),
       path.join(d, 'tui.json'),
+      path.join(d, 'cli.json'),
     ]),
     path.join(homeDir, '.gemini', 'settings.json'),
     path.join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
@@ -2081,6 +2105,11 @@ export async function discoverBackupTargetsDetailedAsync(opts = {}) {
   for (const d of hookDirs) {
     await addDirFilesAsync(d, 'hooks', false);
     if (signal?.aborted) return { targets: discovered, skipped };
+  }
+
+  // 4b. Local scripts referenced by statusline commands (#667)
+  for (const f of statuslineScriptTargets(homeDir, hasExplicitHome, opts)) {
+    await addFileIfExistsAsync(f, 'statusline');
   }
 
   // 5. Global skill directories
@@ -3039,7 +3068,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
     const discovery = discoverBackupTargetsDetailed(opts);
     for (const sk of discovery.skipped) skipped.push(sk);
     for (const d of discovery.targets) {
-      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null });
+      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
     }
   }
 
@@ -3169,6 +3198,8 @@ function createBackupSnapshotUnlocked(dirs, opts = {}) {
         sizeBytes: read.sizeBytes,
         mode: read.mode,
         mtimeMs: read.mtimeMs,
+        // Discovery category (e.g. `statusline`, `harness-config`) for structured restore/export (#664, #667).
+        ...(item.category ? { category: item.category } : {}),
       });
     }
 
@@ -3421,7 +3452,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
     }
     for (const sk of discovery.skipped) skipped.push(sk);
     for (const d of discovery.targets) {
-      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null });
+      candidateQueue.push({ path: d.path, groupDir: d.groupDir || null, category: d.category || null });
     }
   }
 
@@ -3577,6 +3608,8 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}) {
         sizeBytes: read.sizeBytes,
         mode: read.mode,
         mtimeMs: read.mtimeMs,
+        // Discovery category (e.g. `statusline`, `harness-config`) for structured restore/export (#664, #667).
+        ...(item.category ? { category: item.category } : {}),
       });
     }
 

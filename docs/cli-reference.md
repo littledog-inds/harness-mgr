@@ -164,6 +164,7 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
 | `hm rules sync [--cwd <dir>] [--source <path>] [--targets <list>\|--all] [--prune] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Write a canonical `AGENTS.md` into the instruction file of each installed CLI (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
 | `hm hooks [--json]` | `plugins` | List hooks, plugins, custom commands, and agent configs for Claude Code, Codex, Cursor, Gemini CLI, Hermes, Antigravity, and OpenCode. Flags broken hooks: missing scripts, commands not on `PATH`, and unset variables |
+| `hm statusline [sync\|render] [--preset <minimal\|standard\|full>] [--segments <list>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|overwrite>] [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--plain\|--json]` | `statuslines` | List statusline settings across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes, sync one canonical statusline, or render it for Claude Code (see [Syncing statuslines](#syncing-statuslines)) |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
 | `hm registry <status\|update> [--json]` | | Inspect cached Discover registry metadata or force-refresh from remote |
 | `hm install <id> [-n\|--dry-run] [-y\|--yes] [-f\|--force] [--json] [--desktop\|--no-desktop] [--harnesses <list>\|--all-harnesses\|--no-configure\|--no-link] [--strategy <link\|copy>]` | | Install a platform-compatible CLI, utility, MCP server, skill pack, or LSP from the allowlisted catalog (`-n`/`--dry-run` previews the command without executing; exits `1` with a `"not supported on"` diagnostic on `stderr` for incompatible platforms). After a harness, utility, or LSP install, hm checks that the executable exists, probes its version, and checks `PATH`: an exit-0 install that leaves no executable exits `1`, and an off-`PATH` install prints the bin directory and the `PATH` fix. `--json` adds `verified`, `binaryPath`, `version`, and `onPath`. On Linux and WSL without Homebrew, a core utility (for example `util-gh`, `util-go`, `util-git`, `util-jq`, `util-ripgrep`) installs through the system package manager (`apt-get`, `dnf`, `pacman`, or `apk`) before any `go install` or `cargo install` source build. hm runs it as root or through `sudo -n`; when sudo needs a password, the install fails and hm prints the `sudo` command to run yourself. An item that is already installed is skipped; `-f`/`--force` reinstalls it. A desktop app is checked with a fresh desktop scan after the install. An app with no installer on the platform (the registry lists it in `manualPlatforms`) prints its download page; on a terminal, hm then offers to rescan, and otherwise the next `hm install <id>` rescans and reports it as installed |. For an MCP server, it also registers the server in harness MCP configs (see [Installing MCP servers into harnesses](#installing-mcp-servers-into-harnesses)); `--force` also replaces an existing MCP entry. For an LSP, it also wires the server into OpenCode and Claude Code (see [Wiring language servers into harnesses](#wiring-language-servers-into-harnesses)), also when the server was already installed |
@@ -313,6 +314,36 @@ hm rules sync --dry-run
 hm rules sync --targets claude,gemini,cursor
 hm rules sync --targets claude,codex --prune --dry-run
 hm mcp sync --targets gemini,codex,cursor --on-drift keep-local
+```
+
+### Syncing statuslines
+
+`hm statusline` lists the statusline settings of each detected CLI. Claude Code shows the `statusLine` and `subagentStatusLine` commands, global and workspace. The other CLIs show one setting each:
+
+| Target ID | File | Setting |
+|---|---|---|
+| `claude` | `~/.claude/settings.json` | `statusLine` command |
+| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME`) | `[tui] status_line` items |
+| `gemini` | `~/.gemini/settings.json` | `ui.footer.items` |
+| `opencode` | `~/.config/opencode/cli.json` | `mini.footer` (`show` or `hide`) |
+| `hermes` | `~/.hermes/config.yaml` | `display.status_bar.fields` |
+
+`hm doctor` reports a `statusline-broken` finding when a Claude Code statusline command names a script that is missing or not executable, a command that is not on `PATH`, or when a Codex `status_line_provider` names an MCP server that is not configured. `hm backup create` captures the local scripts that statusline commands reference (category `statusline`), inside the allowed backup roots and with the usual secret exclusions.
+
+`hm statusline sync` writes one canonical statusline into each detected CLI. The canonical definition is an ordered list of segments: `model`, `context`, `git-branch`, `cwd`, `tokens`, and `cost`. It comes from `--segments <list>`, then `--preset <minimal|standard|full>`, then a `--source <path>` JSON file, then the saved `<configDir>/statusline.json`, then the `standard` preset (`model,context,git-branch,cwd`). A sync saves the definition it used to `statusline.json` (mode `0600`).
+
+- Claude Code gets `hm statusline render --segments <list>` as its command, which prints the line from the JSON that Claude Code sends on stdin. Set `"command"` in `statusline.json` to keep your own command instead.
+- A CLI with no native item for a segment skips that segment and the sync reports it. OpenCode's footer is not configurable per segment, so `hm` only turns it on or off.
+- `--targets <list>` limits the sync. `-n`/`--dry-run` shows a redacted diff and writes nothing.
+- A statusline that `hm` did not write, or one you edited after the last sync, is drift. The sync stops before it changes anything unless you pass `--on-drift keep-local` (skip those CLIs) or `--on-drift overwrite`.
+- Other changes need `--yes` or one `[y/N]` answer in a terminal. Without either, a non-interactive run exits `2` (`CONFIRMATION_REQUIRED`).
+- `hm` takes a pre-mutation backup snapshot before the first write, then rewrites only the statusline key, atomically, with mode `0600`. It refuses a target that is a symlink and a JSON file with comments.
+
+```bash
+hm statusline
+hm statusline sync --dry-run
+hm statusline sync --preset full --targets claude,codex,gemini --yes
+echo '{"model":{"display_name":"Opus"}}' | hm statusline render --segments model,cwd
 ```
 
 ### Resolving skill drift

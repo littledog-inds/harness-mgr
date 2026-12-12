@@ -319,6 +319,8 @@ function doctorKindBadge(item) {
       return theme.warn(`${icons.warn} lsp`);
     case 'hook-broken':
       return theme.err(c.bold(`${icons.error} hook`));
+    case 'statusline-broken':
+      return theme.err(c.bold(`${icons.error} stat`));
     case 'hook-crlf':
     case 'hook-hygiene':
       return theme.warn(`${icons.warn} hook`);
@@ -863,9 +865,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
         ? `${theme.keyCap('f')} ${theme.accent2('auto-fix (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
         : `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
     );
-  } else if (kind === 'hook-broken' || kind === 'hook-crlf' || kind === 'hook-hygiene') {
-    const isBrokenHook = kind === 'hook-broken';
-    const hookTag = isBrokenHook
+  } else if (kind === 'hook-broken' || kind === 'statusline-broken' || kind === 'hook-crlf' || kind === 'hook-hygiene') {
+    const isBrokenHook = kind === 'hook-broken' || kind === 'statusline-broken';
+    const hookTag = kind === 'statusline-broken'
+      ? '· broken statusline'
+      : isBrokenHook
       ? '· broken hook'
       : kind === 'hook-crlf'
         ? '· CRLF shebang'

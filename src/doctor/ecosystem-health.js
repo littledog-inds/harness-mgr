@@ -9,6 +9,7 @@ import { collectWindowsMcpIssues } from './mcp.js';
 import { collectHookHygieneIssues } from './hooks.js';
 import { collectLspUnwiredItems } from './lsp-unwired.js';
 import { collectHookHealthItems } from './hook-health.js';
+import { collectStatuslineDoctorItems } from '../statusline/doctor.js';
 
 /**
  * Inspect ecosystem scan results for broken MCP servers, Windows MCP hygiene,
@@ -227,6 +228,8 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
   const hookHygiene = collectHookHygieneIssues(ecosystem, opts);
   hookHygieneIssues.push(...hookHygiene.issues);
   items.push(...hookHygiene.items);
+
+  items.push(...collectStatuslineDoctorItems(ecosystem.statuslines));
 
   return {
     items,

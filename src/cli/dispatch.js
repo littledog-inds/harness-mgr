@@ -44,6 +44,7 @@ import {
   loadErrors,
   loadRemote,
   loadCompletion,
+  loadStatusline,
   loadTui,
 } from './command-loaders.js';
 
@@ -133,7 +134,11 @@ export function analyzeStartup(parsed) {
 
   const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
   const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
-  const isReadOnlyCommand = ['bug-report', 'workspace', 'shell'].includes(resolvedCmdName) && !isMetaHelpOrVersion;
+  // `hm statusline` (list) and `hm statusline render` only read; render runs on every Claude Code statusline refresh.
+  const isStatuslineReadOnly =
+    resolvedCmdName === 'statusline' && String(positional[0] || '').toLowerCase() !== 'sync';
+  const isReadOnlyCommand =
+    (['bug-report', 'workspace', 'shell'].includes(resolvedCmdName) || isStatuslineReadOnly) && !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
@@ -176,7 +181,7 @@ export function analyzeStartup(parsed) {
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
           (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix') || flags.has('--fix-path'))) ||
-          ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills') &&
+          ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills' || resolvedCmdName === 'statusline') &&
             typeof positional[0] === 'string' &&
             positional[0].toLowerCase() === 'sync'))));
 
@@ -410,6 +415,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'lsp': await (await loadEcosystem()).cmdLsp(ctx); break;
     case 'rules': await (await loadEcosystem()).cmdRules(ctx); break;
     case 'hooks': await (await loadEcosystem()).cmdHooks(ctx); break;
+    case 'statusline': await (await loadStatusline()).cmdStatusline(ctx); break;
     case 'sessions':
       if (ctx.flags.has('--usage') || ctx.flags.has('--days')) await (await loadEcosystem()).cmdUsage(ctx);
       else await (await loadStatus()).cmdSessions(ctx);

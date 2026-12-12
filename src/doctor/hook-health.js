@@ -36,6 +36,7 @@ export function collectHookHealthItems(hooks) {
 
   for (const h of hooks || []) {
     if (!h || typeof h !== 'object') continue;
+    if (h.kind === 'statusline') continue; // Reported separately by collectStatuslineDoctorItems.
     if (h.enabled === false || h.disabled === true || h.status === 'disabled') continue;
     const harnessLabel = h.harness || h.harnessId || 'unknown';
     if (h.broken || h.status === 'broken') {

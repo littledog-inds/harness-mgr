@@ -16,6 +16,7 @@ import { scanHooksAndPlugins } from './ecosystem/hooks.js';
 import { resolveHermesHome } from './ecosystem/hooks-hermes.js';
 import { scanSkills } from './ecosystem/skills.js';
 import { scanLsps } from './ecosystem/lsps.js';
+import { scanStatuslines } from './statusline/scan.js';
 
 export {
   isProtectedAuthFile,
@@ -35,6 +36,7 @@ export {
 } from './ecosystem/mcp.js';
 export { scanRulesFiles } from './ecosystem/rules.js';
 export { scanHooksAndPlugins } from './ecosystem/hooks.js';
+export { scanStatuslines } from './statusline/scan.js';
 export { parseSkillFrontmatter, resolveSkillByQuery } from './ecosystem/skills.js';
 export {
   buildTrustedLspBinDirsSet,
@@ -93,7 +95,21 @@ export function scanEcosystem(opts = {}) {
   // 6. Read-only, secret-redacted harness hooks, plugins, custom commands, agents & statuslines (#83)
   const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd, hermesHome, ...(opts.env ? { env: opts.env } : {}) });
 
-  return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
+  // 7. Statuslines across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes (#667)
+  let statuslines = [];
+  try {
+    statuslines = scanStatuslines({
+      ...(opts.homeDir ? { homeDir: home } : {}),
+      cwd: opts.cwd,
+      hermesHome,
+      ...(opts.pathEnv !== undefined ? { pathEnv: opts.pathEnv } : {}),
+      ...(opts.pathExt ? { pathExt: opts.pathExt } : {}),
+    });
+  } catch {
+    statuslines = [];
+  }
+
+  return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks, statuslines };
 }
 
 const ECOSYSTEM_WORKER_URL = new URL('./ecosystem-worker.js', import.meta.url);

@@ -437,7 +437,7 @@ export const isKnownBackupHarness = (id) =>
   Object.hasOwn(HARNESS_PATH_SEGMENTS, String(id || '').toLowerCase().split('-')[0]);
 
 function selectHarnessTargets(found, harnessIds, opts) {
-  const all = found.targets.filter((t) => ['harness-config', 'rules', 'hooks'].includes(t.category)).map((t) => t.path);
+  const all = found.targets.filter((t) => ['harness-config', 'rules', 'hooks', 'statusline'].includes(t.category)).map((t) => t.path);
   // An existing config outside the allowed roots stays excluded, but it is a missed capture.
   const failures = found.skipped.filter((s) => CAPTURE_FAILURES.has(s.reason) || s.reason === 'outside-root');
   const ids = harnessIds.map((id) => String(id || '').toLowerCase().split('-')[0]);
