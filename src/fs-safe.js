@@ -34,15 +34,32 @@ function writeConflict() {
 
 /** Hash the bytes of one regular file. Only a missing entry returns null. */
 export function readFileHash(filePath, fsOps = fs) {
+  // Reject special files before open: even a nonblocking read-only open can wake a FIFO writer.
   const entry = fsOps.lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
   if (!entry) return null;
   if (!entry.isFile()) throw writeConflict();
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  return hashFileSnapshot(filePath, entry, fsOps);
+}
+
+/**
+ * @param {string} filePath
+ * @param {{dev: bigint, ino: bigint, ctimeNs: bigint, size: bigint}} entry
+ * @param {typeof fs} fsOps
+ */
+function hashFileSnapshot(filePath, entry, fsOps) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) |
+    (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
   let fd;
   try {
-    fd = fsOps.openSync(filePath, flags);
+    fd = fsOps.openSync(filePath, flags, 0o600);
     const opened = fsOps.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) throw writeConflict();
+    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino ||
+        opened.ctimeNs !== entry.ctimeNs || opened.size !== entry.size) throw writeConflict();
+    // Windows can follow a link on open. Check the leaf against the descriptor before reading.
+    if (!fs.constants.O_NOFOLLOW) {
+      const leaf = fsOps.lstatSync(filePath, { bigint: true });
+      if (!leaf.isFile() || leaf.dev !== opened.dev || leaf.ino !== opened.ino) throw writeConflict();
+    }
     const hash = crypto.createHash('sha256');
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let count;
@@ -53,7 +70,7 @@ export function readFileHash(filePath, fsOps = fs) {
       hash.update(chunk.subarray(0, count));
     }
     const current = fsOps.lstatSync(filePath, { bigint: true });
-    if (size !== opened.size || current.dev !== opened.dev || current.ino !== opened.ino ||
+    if (size !== opened.size || !current.isFile() || current.dev !== opened.dev || current.ino !== opened.ino ||
         current.ctimeNs !== opened.ctimeNs || current.size !== opened.size) throw writeConflict();
     return hash.digest('hex');
   } catch (err) {

@@ -13,6 +13,57 @@ function target(t) {
   return path.join(dir, 'state.json');
 }
 
+test('hashing rejects a special file before open', t => {
+  const file = target(t);
+  let attempted = false;
+  const fsOps = {
+    ...fs,
+    lstatSync: () => ({ isFile: () => false }),
+    openSync() { attempted = true; },
+  };
+  assert.throws(() => readFileHash(file, fsOps), { code: 'ECONFLICT' });
+  assert.equal(attempted, false);
+});
+
+test('hashing reports a conflict if the path disappears after open', t => {
+  const file = target(t);
+  assert.equal(readFileHash(file), null);
+  fs.writeFileSync(file, 'original');
+  let opened;
+  let closed;
+  const fsOps = {
+    ...fs,
+    openSync(...args) {
+      opened = fs.openSync(...args);
+      return opened;
+    },
+    lstatSync(...args) {
+      if (opened === undefined) return fs.lstatSync(...args);
+      throw Object.assign(new Error('entry disappeared'), { code: 'ENOENT' });
+    },
+    closeSync(fd) {
+      fs.closeSync(fd);
+      closed = fd;
+    },
+  };
+  assert.throws(() => readFileHash(file, fsOps), { code: 'ECONFLICT' });
+  assert.equal(typeof opened, 'number');
+  assert.equal(closed, opened);
+});
+
+test('hashing rejects an in-place edit between the initial stat and open', t => {
+  const file = target(t);
+  fs.writeFileSync(file, 'old');
+  const fsOps = {
+    ...fs,
+    openSync(...args) {
+      fs.appendFileSync(file, ' edit');
+      return fs.openSync(...args);
+    },
+  };
+  assert.throws(() => readFileHash(file, fsOps), { code: 'ECONFLICT' });
+});
+
 test('two writers cannot both commit from the same original bytes', t => {
   const file = target(t);
   const initial = '{"value":0}\n';
