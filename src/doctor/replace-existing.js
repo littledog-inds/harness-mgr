@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
+import { runWindowsFileOperation } from '../windows-file-operation.js';
 
 const exchange = `
 import ctypes, os, sys
@@ -20,14 +20,8 @@ sys.exit(1 if result else 0)
 function replaceKeepingOriginal(source, target, backup) {
   let result;
   if (process.platform === 'win32') {
-    const systemRoot = resolveAuthoritativeWindowsSystemRoot();
-    if (!systemRoot) throw new Error('System PowerShell is unavailable for safe replacement.');
-    const exe = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    result = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command',
-      "$ErrorActionPreference = 'Stop'; [IO.File]::Replace($env:HM_NEW, $env:HM_TARGET, $env:HM_OLD)"], {
-      env: { SystemRoot: systemRoot, HM_NEW: source, HM_TARGET: target, HM_OLD: backup },
-      cwd: path.dirname(exe), windowsHide: true, timeout: 10000,
-    });
+    result = runWindowsFileOperation('[IO.File]::Replace($env:HM_NEW, $env:HM_TARGET, $env:HM_OLD)',
+      { HM_NEW: source, HM_TARGET: target, HM_OLD: backup });
   } else {
     const candidates = process.platform === 'darwin'
       ? ['/Library/Developer/CommandLineTools/usr/bin/python3', '/Applications/Xcode.app/Contents/Developer/usr/bin/python3',
