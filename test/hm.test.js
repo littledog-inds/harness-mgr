@@ -3985,6 +3985,8 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
       'harnessName',
       'path',
       'sizeBytes',
+      // #595: node-eol / node-outdated items project manager, upgrade commands and reinstall hint.
+      'nodeUpgrade',
     ]);
     assert.ok(parsedDoc.items.length > 0, 'Expected diagnostic items in hm doctor --json');
     assert.ok(
