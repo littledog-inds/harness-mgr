@@ -4,6 +4,12 @@ import { getInputSource } from '../../remote/capability.js';
 import { IS_WIN } from '../../platform.js';
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { attachProcessInfo } from '../../processes.js';
+import {
+  activateActionMenuEntry,
+  closeMoreOptions,
+  getActionMenuEntries,
+  openMoreOptions,
+} from '../action-menu-model.js';
 import { scrubRedactedCopyText } from '../render.js';
 
 // Live Processes & RAM modal
@@ -229,8 +235,24 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
   const { state, runtime, core } = ctx;
   const { render } = core;
   const menu = state.actionMenu;
-  if (key?.name === 'escape' || str === 'q') {
+  const inMore = Boolean(menu.assembled) && menu.view === 'more';
+  const entries = getActionMenuEntries(menu);
+  const last = Math.max(0, entries.length - 1);
+  const close = () => {
     state.actionMenu = null;
+  };
+  // `Esc` / `←` inside `More options` go back one level with focus on `More options ▸` (#751).
+  if (inMore && (key?.name === 'escape' || isLeftKey(key) || str === 'h')) {
+    closeMoreOptions(menu);
+    render();
+    return true;
+  }
+  if (key?.name === 'escape' || str === 'q') {
+    close();
+    render();
+    return true;
+  }
+  if (!inMore && (str === 'm' || isRightKey(key)) && openMoreOptions(menu)) {
     render();
     return true;
   }
@@ -240,7 +262,7 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
     return true;
   }
   if (isDownKey(key) || isRightKey(key) || str === 'j') {
-    menu.selected = Math.min(menu.actions.length - 1, menu.selected + 1);
+    menu.selected = Math.min(last, menu.selected + 1);
     render();
     return true;
   }
@@ -250,12 +272,12 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
     return true;
   }
   if (key?.name === 'pagedown') {
-    menu.selected = Math.min(menu.actions.length - 1, menu.selected + 6);
+    menu.selected = Math.min(last, menu.selected + 6);
     render();
     return true;
   }
   if (key?.name === 'tab') {
-    menu.selected = (menu.selected + (key.shift ? menu.actions.length - 1 : 1)) % menu.actions.length;
+    if (entries.length > 0) menu.selected = (menu.selected + (key.shift ? entries.length - 1 : 1)) % entries.length;
     render();
     return true;
   }
@@ -265,19 +287,17 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
     return true;
   }
   if (key?.name === 'end') {
-    menu.selected = menu.actions.length - 1;
+    menu.selected = last;
     render();
     return true;
   }
   if (str && /^[1-9]$/.test(str)) {
     const idx = Number(str) - 1;
-    if (idx < menu.actions.length) {
+    if (idx < entries.length) {
       const visibleItems = Array.isArray(runtime.lastHitMap?.modalItems) ? runtime.lastHitMap.modalItems : [];
       const isVisible = visibleItems.length === 0 || visibleItems.some((m) => m.idx === idx);
       if (isVisible) {
-        const chosen = menu.actions[idx];
-        state.actionMenu = null;
-        await chosen.run();
+        await activateActionMenuEntry(menu, idx, { close, render });
       } else {
         menu.selected = idx;
         render();
@@ -286,9 +306,7 @@ export async function handleActionMenuModalKeypress(ctx, str, key) {
     return true;
   }
   if (isEnterKey(key, str) || key?.name === 'space') {
-    const chosen = menu.actions[menu.selected];
-    state.actionMenu = null;
-    if (chosen) await chosen.run();
+    if (!(await activateActionMenuEntry(menu, menu.selected, { close, render }))) close();
     return true;
   }
   return true;
