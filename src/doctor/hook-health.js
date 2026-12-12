@@ -85,9 +85,10 @@ export function collectHookHealthItems(hooks) {
 
     let group = duplicateHookGroups.get(groupKey);
     if (!group) {
-      group = { representative: h, harnessLabel, locations: new Map() };
+      group = { representative: h, harnessLabel, locations: new Map(), editRefs: [] };
       duplicateHookGroups.set(groupKey, group);
     }
+    if (h.editRef) group.editRefs.push(h.editRef);
     const ownNorm = h.path ? normalizeFsPath(h.path) : null;
     for (const [norm, rawPath] of locMap.entries()) {
       const prev = group.locations.get(norm);
@@ -123,6 +124,9 @@ export function collectHookHealthItems(hooks) {
       paths,
       sizeBytes: 0,
       hook: { ...h, paths },
+      ...(sameFile && group.editRefs.length === locations[0].count &&
+        group.editRefs.every((ref) => ref.signature === group.editRefs[0].signature)
+        ? { duplicateRefs: group.editRefs } : {}),
       actions: primaryPath ? ['open-config', 'preview'] : [],
     });
   }

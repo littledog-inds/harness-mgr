@@ -12,6 +12,17 @@ import {
   sanitizeDisplayUrl,
 } from './shared.js';
 
+// Keep the original hook and its enclosing matcher settings private. An edit must
+// match both at the recorded position, even if the file changed since the scan.
+export function hookEditRef(entryIndex, hookIndex, entry, hook) {
+  const context = hookIndex === null ? null : Object.fromEntries(Object.entries(entry).filter(([key]) => key !== 'hooks'));
+  const identity = JSON.stringify([context, hook], (_key, value) =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+      : value);
+  return { entryIndex, hookIndex, signature: hashTextNormalized(identity) };
+}
+
 const NOT_BROKEN = Object.freeze({ broken: false, issue: null });
 
 /**
@@ -40,7 +51,7 @@ export function collectSettingsHooks({
     if (reservedKeys && reservedKeys.has(event)) continue;
     const list = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
     let idx = 0;
-    for (const entry of list) {
+    for (const [entryIndex, entry] of list.entries()) {
       if (!entry) continue;
       if (typeof entry === 'string') {
         const enabled = !disableAll;
@@ -49,6 +60,7 @@ export function collectSettingsHooks({
           {
             id: `hook:${harness}:${scope}:${event}:${++idx}`,
             kind: 'hook',
+            editRef: hookEditRef(entryIndex, null, entry, entry),
             type: 'command',
             harness,
             name: event,
@@ -68,7 +80,7 @@ export function collectSettingsHooks({
       if (typeof entry !== 'object') continue;
       const matcher = typeof entry.matcher === 'string' && entry.matcher.trim() ? entry.matcher.trim() : null;
       const nestedHooks = Array.isArray(entry.hooks) ? entry.hooks : [entry];
-      for (const h of nestedHooks) {
+      for (const [i, h] of nestedHooks.entries()) {
         if (!h) continue;
         const hookName = typeof h === 'object' && typeof h.name === 'string' ? h.name.trim() : '';
         const enabled =
@@ -93,6 +105,7 @@ export function collectSettingsHooks({
             {
               id: `hook:${harness}:${scope}:${event}:${matcher || 'any'}:${++idx}`,
               kind: 'hook',
+              editRef: hookEditRef(entryIndex, Array.isArray(entry.hooks) ? i : null, entry, h),
               type: hookType,
               harness,
               name: matcher ? `${event} (${matcher})` : event,
@@ -120,6 +133,7 @@ export function collectSettingsHooks({
           {
             id: `hook:${harness}:${scope}:${event}:${matcher || 'any'}:${++idx}`,
             kind: 'hook',
+            editRef: hookEditRef(entryIndex, Array.isArray(entry.hooks) ? i : null, entry, h),
             type: hookType,
             harness,
             name: matcher ? `${event} (${matcher})` : event,
@@ -166,6 +180,25 @@ export function mergeSettingsEnv(layers) {
 
 const GEMINI_RESERVED_HOOK_KEYS = new Set(['enabled', 'disabled', 'notifications']);
 
+export function geminiHookEnablement(layers) {
+  let enabledAll = true;
+  let disableAllHooks = false;
+  const disabledNames = new Set();
+  for (const layer of layers) {
+    const obj = layer.obj;
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    if (typeof obj.disableAllHooks === 'boolean') disableAllHooks = obj.disableAllHooks;
+    for (const cfg of [obj.hooks, obj.hooksConfig]) {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      if (typeof cfg.enabled === 'boolean') enabledAll = cfg.enabled;
+      if (Array.isArray(cfg.disabled)) {
+        for (const n of cfg.disabled) if (typeof n === 'string' && n.trim()) disabledNames.add(n.trim());
+      }
+    }
+  }
+  return { enabledAll: enabledAll && !disableAllHooks, disabledNames };
+}
+
 /**
  * Gemini CLI hooks: `~/.gemini/settings.json` and `<cwd>/.gemini/settings.json`.
  * Honors `hooksConfig.enabled` / `hooksConfig.disabled` and the legacy `hooks.enabled` / `hooks.disabled` keys.
@@ -179,19 +212,7 @@ export function scanGeminiHooks({ home, workDir, hasDistinctWorkspace, ctx, push
     ...(hasDistinctWorkspace ? [{ path: path.join(workDir, '.gemini', 'settings.json'), scope: 'Workspace' }] : []),
   ].map((layer) => ({ ...layer, obj: readJsonBoundedSafe(layer.path) }));
 
-  let enabledAll = true;
-  const disabledNames = new Set();
-  for (const layer of layers) {
-    const obj = layer.obj;
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
-    for (const cfg of [obj.hooks, obj.hooksConfig]) {
-      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
-      if (typeof cfg.enabled === 'boolean') enabledAll = cfg.enabled;
-      if (Array.isArray(cfg.disabled)) {
-        for (const n of cfg.disabled) if (typeof n === 'string' && n.trim()) disabledNames.add(n.trim());
-      }
-    }
-  }
+  const { enabledAll, disabledNames } = geminiHookEnablement(layers);
 
   const geminiDir = path.join(home, '.gemini');
   const geminiCtx = withHookVars(ctx, { GEMINI_SESSION_ID: null, GEMINI_CWD: null });

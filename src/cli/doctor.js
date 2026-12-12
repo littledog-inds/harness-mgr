@@ -547,7 +547,7 @@ export async function cmdDoctor(rawCtx) {
         key: item.key ?? null,
         kind: item.kind ?? null,
         fixTier: item.fixTier || getItemFixTier(item),
-        fixTierBadge: getFixTierBadge(item.fixTier || getItemFixTier(item)),
+        fixTierBadge: item.kind === 'path-pending-restart' ? '[info]' : getFixTierBadge(item.fixTier || getItemFixTier(item)),
         severity: item.severity ?? null,
         title: item.title ?? null,
         subtitle: item.subtitle ?? null,
@@ -776,7 +776,7 @@ export async function cmdDoctor(rawCtx) {
   let issueCount = 0;
   const pendingPath = (diagnostics.items || []).filter((it) => it.kind === 'path-pending-restart');
   for (const item of pendingPath) {
-    logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[PATH]')} ${cleanSingleLine(item.title)}: ` });
+    logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[info] [PATH]')} ${cleanSingleLine(item.title)}: ` });
   }
 
   for (const h of harnesses) {
@@ -1843,7 +1843,7 @@ export async function runDoctorFixCli(
     key: p.key ?? null,
     kind: p.kind ?? null,
     fixTier: p.fixTier ?? getItemFixTier(p),
-    fixTierBadge: getFixTierBadge(p.fixTier ?? getItemFixTier(p)),
+    fixTierBadge: p.kind === 'path-pending-restart' ? '[info]' : getFixTierBadge(p.fixTier ?? getItemFixTier(p)),
     title: p.title ?? null,
     status: p.status ?? null,
     targetPath: p.targetPath ?? null,
@@ -2014,7 +2014,10 @@ export async function runDoctorFixCli(
     };
     console.log(`\n${c.bold(c.cyan('Harness Doctor — Fix Plan (Dry Run)'))}`);
     console.log(`${c.gray(dividerLine(cols))}\n`);
-    const manualSkipped = planBundle.skipped.filter((s) => s.fixTier === FIX_TIERS.MANUAL_GUIDED);
+    const manualSkipped = planBundle.skipped.filter((s) => s.fixTier === FIX_TIERS.MANUAL_GUIDED && s.kind !== 'path-pending-restart');
+    for (const finding of planBundle.skipped.filter((s) => s.kind === 'path-pending-restart')) {
+      printWrapped(cleanSingleLine(redactDoctorText(finding.reason)), { prefix: '[info] ' });
+    }
     const otherSkipped = planBundle.skipped.filter((s) => s.fixTier !== FIX_TIERS.MANUAL_GUIDED);
     const dash = getIconMode() === 'ascii' ? '--' : '—';
     // Manual findings carry user-controlled names (e.g. a broken MCP server name holding a credential):

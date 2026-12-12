@@ -65,7 +65,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     await confirmApplyDoctorItemFix(item);
     return true;
   }
-  if (str === 'f' && (item?.kind === 'arch' || item?.kind === 'arch-mismatch') && item.harness) {
+  if (str === 'f' && (item?.kind === 'arch' || item?.kind === 'arch-mismatch') && item.harness?.fixArchAction?.isCheckOnly) {
     confirmFixArch(item.harness);
     return true;
   }

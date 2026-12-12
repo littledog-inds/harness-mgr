@@ -12,6 +12,7 @@ import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
   isFixableWinTomlBackslashItem,
   isItemAutoFixable,
+  promotedTier,
 } from '../doctor-fixers.js';
 import { formatDiskFootprint, hasPrunableHarnessCache } from '../sessions.js';
 import { formatBytes, runDedupeRemovalPlan } from '../updater.js';
@@ -1000,6 +1001,9 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'doctor') {
       title = item.title;
       subtitle = item.detail || item.kind;
+      if (promotedTier(item)) {
+        actions.push({ label: 'Preview Doctor fix', hint: '[f] confirm', run: () => confirmApplyDoctorItemFix(item) });
+      }
       if (item.kind === 'config-syntax' && item.path) {
         if (isFixableWinTomlBackslashItem(item)) {
           actions.push({
@@ -1300,7 +1304,7 @@ export function createActionMenuController({ state, services, core, actions }) {
               : confirmAddDirToPath(item.addPathDir, item.title),
         });
       }
-      if ((item.kind === 'arch' || item.kind === 'arch-mismatch') && item.harness?.fixArchAction?.cmd) {
+      if ((item.kind === 'arch' || item.kind === 'arch-mismatch') && item.harness?.fixArchAction?.isCheckOnly && item.harness.fixArchAction.cmd) {
         actions.push({
           label: item.harness.fixArchAction.available
             ? `Reinstall native ${item.harness.hostArch} build`

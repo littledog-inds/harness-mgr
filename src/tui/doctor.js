@@ -28,6 +28,7 @@ import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
   getFixTierForKind,
   getItemFixTier,
+  promotedTier,
   getFixTierBadge,
   getFixTierLabel,
   isFixableWinTomlBackslashItem,
@@ -124,7 +125,7 @@ function getFallbackDoctorItems(state) {
       items.push({
         key: `arch:${h.id}`,
         kind: 'arch',
-        fixTier: getFixTierForKind('arch'),
+        fixTier: getItemFixTier({ kind: 'arch', harness: h }),
         severity: isIncompatible ? 'error' : 'warn',
         title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
         subtitle: isIncompatible
@@ -270,6 +271,7 @@ function resolveItemFixTier(item) {
 }
 
 function doctorFixTierBadge(item) {
+  if (item?.kind === 'path-pending-restart') return theme.info('[info]');
   const tier = resolveItemFixTier(item);
   const badge = getFixTierBadge(tier);
   if (tier === FIX_TIERS.SAFE_AUTO) return theme.ok(badge);
@@ -719,7 +721,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   const item = selectedItem;
   const kind = item.kind;
   const itemTier = resolveItemFixTier(item);
-  const tierSummaryValue = `${doctorFixTierBadge(item)} ${theme.subtle(getFixTierLabel(itemTier))}`;
+  const informational = kind === 'path-pending-restart';
+  const tierSummaryValue = informational ? theme.info('Informational') : `${doctorFixTierBadge(item)} ${theme.subtle(getFixTierLabel(itemTier))}`;
   const actionRows = [];
 
   if (kind === 'config-syntax') {
@@ -1037,7 +1040,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     pushWrapped(content, item.detail, innerW, theme.subtle);
     if (item.harness?.fixArchAction) {
       content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
-      if (item.harness.fixArchAction.cmd) {
+      if (isItemAutoFixable(item) || item.harness.fixArchAction.isCheckOnly) {
         actionRows.push(
           `${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`
         );
@@ -1269,7 +1272,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       content.push('');
       pushWrapped(content, item.detail, innerW, theme.subtle);
     }
-    if (itemTier === FIX_TIERS.MANUAL_GUIDED) {
+    if (!informational && itemTier === FIX_TIERS.MANUAL_GUIDED) {
       if (item.path && TIER3_FILE_BACKED_PREVIEW_KINDS.has(kind)) {
         actionRows.push(
           `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
@@ -1280,6 +1283,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
   }
 
+  if (promotedTier(item) && !actionRows.some((row) => row.includes(theme.keyCap('f')))) {
+    actionRows.unshift(`${theme.keyCap('f')} ${theme.accent2('preview fix')}`);
+  }
+
   // Surface canonical Fix Tier row on every inspected Doctor item
   if (content.length >= 2) {
     content.splice(2, 0, kvRow('Fix Tier', tierSummaryValue, innerW));
@@ -1288,7 +1295,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   }
 
   // Surface concise redacted next steps for Tier 3 (manual-guided) diagnostics
-  if (itemTier === FIX_TIERS.MANUAL_GUIDED) {
+  if (!informational && itemTier === FIX_TIERS.MANUAL_GUIDED) {
     const nextSteps = buildTier3RemediationSteps(item);
     if (nextSteps.length > 0) {
       content.push('');

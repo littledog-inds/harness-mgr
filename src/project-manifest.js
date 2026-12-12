@@ -3,10 +3,12 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { ROOT_INSTRUCTIONS } from './doctor/dangling-links.js';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { normalizeFsPath } from './platform.js';
+import { missingMcpSyncSpec, readProjectMcpSource } from './sync/mcp-sync.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { redactSensitiveOutput } from './redaction.js';
@@ -204,7 +206,7 @@ function compareNumericIdentifiers(a, b) {
  * @param {unknown} b
  * @returns {-1 | 0 | 1 | null}
  */
-function compareSemverSafe(a, b) {
+export function compareSemverSafe(a, b) {
   const pa = parseSemverLoose(a);
   const pb = parseSemverLoose(b);
   if (!pa || !pb) return null;
@@ -1137,7 +1139,7 @@ function localPathForms(raw) {
  * @param {{ cwd: string, projectRoot: string, gitRoot?: string | null }} opts
  * @returns {Set<string>}
  */
-function buildActiveProjectDirs({ cwd, projectRoot, gitRoot = null }) {
+export function buildActiveProjectDirs({ cwd, projectRoot, gitRoot = null }) {
   /** @type {Set<string>} */
   const dirs = new Set();
   const cwdForms = localPathForms(cwd);
@@ -1257,6 +1259,10 @@ export function collectManifestMcpCandidates({ repoMcpServers = [], ecosystemMcp
     });
   }
   return out;
+}
+
+export function manifestMcpRequirementKey(req) {
+  return `project-mcp-missing:${hashKey(`${req.name.toLowerCase()}|${req.scope}|${req.harnesses.join(',')}`)}`;
 }
 
 /**
@@ -1555,8 +1561,8 @@ export function evaluateProjectManifest({
   const skippedUserMcpNames = [];
   /** @type {string[]} */
   const incompleteUserMcpNames = [];
+  let canonicalSource;
   for (const req of manifest.mcp) {
-    const targetName = req.name.toLowerCase();
     const matched = isManifestMcpRequirementSatisfied(req, combinedMcps);
 
     if (matched) {
@@ -1588,9 +1594,14 @@ export function evaluateProjectManifest({
     const remediation = req.scope === 'project'
       ? `Add MCP server "${req.name}" to .mcp.json (or project harness config) and re-run \`hm doctor --project\`.`
       : `Configure MCP server "${req.name}"${scopeHint}${harnessHint} in .mcp.json or your user harness config, or browse with \`hm discover mcp\`.`;
+    if (canonicalSource === undefined && ['any', 'project'].includes(req.scope)) {
+      canonicalSource = readProjectMcpSource(projectRoot);
+    }
+    const syncSpec = missingMcpSyncSpec(projectRoot, req, canonicalSource, Array.isArray(repoMcpServers) ? repoMcpServers : []);
     items.push({
-      key: `project-mcp-missing:${hashKey(`${targetName}|${req.scope}|${req.harnesses.join(',')}`)}`,
+      key: manifestMcpRequirementKey(req),
       kind: 'project-mcp-missing',
+      canSyncMcp: Boolean(syncSpec),
       severity,
       title: `Required MCP server "${req.name}" is not configured${scopeHint}${harnessHint}`,
       subtitle: req.optional ? 'optional in hm.json' : 'required by hm.json',
@@ -1677,6 +1688,10 @@ export function evaluateProjectManifest({
         harness: null,
         path: absInstr,
         relPath: relInstr,
+        missingInstructionSibling: ROOT_INSTRUCTIONS.includes(relInstr) &&
+          resolved.reason === 'not-found' && !lstatSafe(absInstr) &&
+          ROOT_INSTRUCTIONS.some((name) =>
+            name !== relInstr && lstatSafe(path.join(projectRoot, name))?.isFile()),
         line: 1,
         sizeBytes: 0,
       });

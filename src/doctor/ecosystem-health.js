@@ -1,5 +1,6 @@
 // Doctor submodule: ecosystem-health.js
 
+import { fixableInstructionLink } from './dangling-links.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
@@ -148,6 +149,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         harness: null,
         path: linkPath,
         symlinkTarget: dl.symlinkTarget || null,
+        danglingInstructionLink: !isLoop && fixableInstructionLink(linkPath, opts),
         sizeBytes: 0,
         skill: sk,
         actions: ['open-config'],

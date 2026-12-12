@@ -1,6 +1,7 @@
 // Doctor submodule: hooks.js
 
 import path from 'node:path';
+import { geminiHookEnablement, hookEditRef } from '../ecosystem/hooks-settings.js';
 import { normalizeFsPath } from '../platform.js';
 import { lstatSafe } from '../fs-safe.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
@@ -355,7 +356,7 @@ function hasExplicitHookTimeout(entry, parentEntry = null) {
   return false;
 }
 
-function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disableAllHooks }) {
+function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disableAllHooks, disabledNames = null }) {
   const records = [];
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return records;
   if (disableAllHooks || !obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)) return records;
@@ -364,7 +365,7 @@ function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disable
   for (const [event, rawEntries] of Object.entries(obj.hooks)) {
     const list = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
     let idx = 0;
-    for (const entry of list) {
+    for (const [entryIndex, entry] of list.entries()) {
       if (!entry) continue;
       if (typeof entry === 'string') {
         records.push({
@@ -385,9 +386,11 @@ function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disable
       if (typeof entry !== 'object') continue;
       const matcher = typeof entry.matcher === 'string' && entry.matcher.trim() ? entry.matcher.trim() : null;
       const nested = Array.isArray(entry.hooks) ? entry.hooks : [entry];
-      for (const h of nested) {
+      for (const [i, h] of nested.entries()) {
         if (!h) continue;
+        const hookName = typeof h.name === 'string' ? h.name.trim() : '';
         const enabled =
+          !disabledNames?.has(hookName) &&
           entry.enabled !== false &&
           entry.disabled !== true &&
           (typeof h !== 'object' || (h.enabled !== false && h.disabled !== true));
@@ -407,6 +410,9 @@ function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disable
             entry.background === true
         );
         records.push({
+          ...(typeof h === 'object' && ![h, entry].some((o) =>
+            ['timeout', 'timeoutMs', 'timeoutSeconds', 'timeout_ms'].some((key) => Object.hasOwn(o, key)))
+            ? { editRef: hookEditRef(entryIndex, Array.isArray(entry.hooks) ? i : null, entry, h) } : {}),
           id: `hook:${harness}:${scope}:${normSettingsPath}:${event}:${matcher || 'any'}:${++idx}`,
           harness,
           event,
@@ -450,7 +456,7 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
             { path: path.join(cwd, '.claude', 'settings.local.json'), scope: 'Workspace' },
           ]
         : []),
-    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, false) }));
+    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, true) }));
 
     let claudeDisableAll = false;
     for (const layer of claudeLayers) {
@@ -477,25 +483,19 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
     const geminiLayers = [
       ...(homeDir ? [{ path: path.join(homeDir, '.gemini', 'settings.json'), scope: 'Global' }] : []),
       ...(hasDistinctWorkspace ? [{ path: path.join(cwd, '.gemini', 'settings.json'), scope: 'Workspace' }] : []),
-    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, false) }));
+    ].map((layer) => ({ ...layer, obj: readJsonFileBoundedSafe(layer.path, true) }));
 
-    let geminiDisableAll = false;
-    for (const layer of geminiLayers) {
-      if (layer.obj) {
-        parsedSettingsPaths.add(normalizeFsPath(layer.path));
-        if (typeof layer.obj.disableAllHooks === 'boolean') {
-          geminiDisableAll = layer.obj.disableAllHooks;
-        }
-      }
-    }
+    const { enabledAll, disabledNames } = geminiHookEnablement(geminiLayers);
     for (const layer of geminiLayers) {
       if (!layer.obj) continue;
+      parsedSettingsPaths.add(normalizeFsPath(layer.path));
       hookRecords.push(
         ...extractSettingsHookRecords(layer.obj, {
           harness: 'gemini',
           settingsPath: layer.path,
           scope: layer.scope,
-          disableAllHooks: geminiDisableAll,
+          disableAllHooks: !enabledAll,
+          disabledNames,
         })
       );
     }
@@ -555,6 +555,7 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
       name: h.name,
       scope: h.scope,
       path: h.path,
+      ...(h.editRef ? { editRef: h.editRef } : {}),
       hasTimeout: h.hasTimeout,
       isAsync: h.isAsync,
       enabled: h.enabled,
