@@ -126,5 +126,6 @@ export function createTuiActions({ state, runtime, services, core }) {
     launchHarnessItem: actions.launchHarnessItem,
     openAboutModal: actions.openAboutModal,
     runAboutAction: actions.runAboutAction,
+    openAboutLink: actions.openAboutLink,
   };
 }

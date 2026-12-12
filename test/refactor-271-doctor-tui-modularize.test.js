@@ -155,6 +155,7 @@ const EXPECTED_ACTION_KEYS = [
   'launchHarnessItem',
   'openAboutModal',
   'runAboutAction',
+  'openAboutLink',
 ];
 
 const DOCTOR_SUBMODULE_HOME = {

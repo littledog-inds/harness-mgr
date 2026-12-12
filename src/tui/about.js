@@ -11,6 +11,9 @@ import {
   getIconMode,
   getUiGlyphs,
   getTheme,
+  formatOsc8Link,
+  isColorEnabled,
+  isTruecolorEnabled,
   renderBox,
   sanitizeText,
   segmentGraphemes,
@@ -20,6 +23,7 @@ import {
 import { getAppVersion, getRepoRoot } from '../app-version.js';
 import { IS_WIN, IS_WSL, WSL_DISTRO, getCacheDir, getConfigDir, getPlatformLabel } from '../platform.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
+import { ABOUT_LOGO_WIDTH, renderAboutLogo } from './about-logo.js';
 
 let cachedPkg = null;
 
@@ -45,7 +49,62 @@ export function getPackageLinks(pkg = readPackageJson()) {
     repo,
     homepage: String(pkg.homepage || repo),
     issues: String(pkg.bugs?.url || (repo ? `${repo}/issues` : '')),
+    org: githubOrgUrl(repo),
   };
+}
+
+/** `https://github.com/<owner>` for a GitHub repository URL, else ''. @param {string} repo */
+function githubOrgUrl(repo) {
+  const safe = toSafeHttpsUrl(repo);
+  if (!safe) return '';
+  const u = new URL(safe);
+  const owner = u.pathname.split('/')[1] || '';
+  return u.hostname === 'github.com' && /^[A-Za-z0-9-]{1,39}$/.test(owner) ? `https://github.com/${owner}` : '';
+}
+
+/**
+ * Normalized `https:` URL, or null. Rejects other schemes, embedded credentials, whitespace and
+ * control characters, so a tampered `package.json` cannot hand the opener a local path or a flag.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+export function toSafeHttpsUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > 2048 || /[\x00-\x20\x7f-\x9f]/.test(raw)) return null;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return null;
+  return u.href;
+}
+
+/** Link rows in display and `Tab` order; `info` field name for each. */
+export const ABOUT_LINK_DEFS = Object.freeze([
+  { id: 'repo', label: 'Repo', field: 'repo' },
+  { id: 'docs', label: 'Docs', field: 'homepage' },
+  { id: 'issues', label: 'Issues', field: 'issues' },
+  { id: 'org', label: 'Org', field: 'org' },
+]);
+
+/**
+ * The About links with their validated URL (`null` when the value is not a safe `https:` URL).
+ * @param {Record<string, any>} info
+ * @returns {Array<{ id: string, label: string, text: string, url: string | null }>}
+ */
+export function getAboutLinks(info) {
+  return ABOUT_LINK_DEFS.map(({ id, label, field }) => {
+    const text = String(info?.[field] ?? '');
+    return { id, label, text, url: toSafeHttpsUrl(text) };
+  }).filter((l) => l.text);
+}
+
+/** Ids of the links that `Tab` and a click can open. @param {Record<string, any>} info */
+export function getFocusableAboutLinkIds(info) {
+  return getAboutLinks(info)
+    .filter((l) => l.url)
+    .map((l) => l.id);
 }
 
 function resolveConfigDir() {
@@ -146,6 +205,7 @@ export function formatAboutClipboardText(info, selfUpdate) {
     `Repository: ${info.repo}`,
     `Docs: ${info.homepage}`,
     `Issues: ${info.issues}`,
+    ...(info.org ? [`Org: ${info.org}`] : []),
   ].join('\n');
 }
 
@@ -165,43 +225,89 @@ function wrapValue(value, width) {
   return out;
 }
 
+/** Terminal width at which the portrait sits beside the details. */
+export const ABOUT_SIDE_BY_SIDE_MIN_COLS = 68;
+/** Below this width the portrait collapses to a one-line wordmark. */
+export const ABOUT_LOGO_MIN_COLS = 64;
+
+/**
+ * @typedef {{ row: number, col: number, width: number, id: string, url: string }} AboutLinkHit
+ *   `row`/`col` are 0-based offsets inside the rendered box (border included).
+ * @typedef {{ maxScroll?: number, scroll?: number, listH?: number, links?: AboutLinkHit[],
+ *   linkRows?: Record<string, number>, animated?: boolean }} AboutModalMeta
+ */
+
 /**
  * Pure About overlay renderer, bounded to `totalW x totalH`, with a single footer.
- * @param {{ info: ReturnType<typeof buildAboutInfo>, scroll?: number, checking?: boolean }} am
+ * Wide terminals show the littledog portrait beside the details; it stacks above them at
+ * `ABOUT_LOGO_MIN_COLS` and collapses to a wordmark below that.
+ * @param {{ info: ReturnType<typeof buildAboutInfo>, scroll?: number, checking?: boolean,
+ *   focusedLink?: string | null, animTick?: number }} am
  * @param {any} selfUpdate
  * @param {number} totalW
  * @param {number} totalH
- * @param {{ maxScroll?: number } | null} [meta]
+ * @param {AboutModalMeta | null} [meta] Filled with scroll limits, visible link hit boxes, and whether the logo animates.
+ * @param {{ reducedMotion?: boolean, colorDepth?: 'truecolor' | '256' }} [opts]
  */
-export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null) {
+export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null, opts = {}) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(6, Math.floor(Number(totalH) || 24));
-  const boxW = Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
+  const layout = safeW >= ABOUT_SIDE_BY_SIDE_MIN_COLS ? 'side' : safeW >= ABOUT_LOGO_MIN_COLS ? 'stacked' : 'compact';
+  const boxW =
+    layout === 'side'
+      ? Math.min(safeW, Math.max(ABOUT_SIDE_BY_SIDE_MIN_COLS, Math.min(96, safeW - 8)))
+      : Math.min(safeW, Math.max(Math.min(58, safeW), Math.min(78, safeW - 8)));
   const innerW = boxW - 2;
   const isAscii = getIconMode() === 'ascii';
+  const colorOn = isColorEnabled();
   const g = getUiGlyphs(isAscii);
   const clean = (v) => {
     const s = sanitizeText(String(v ?? ''));
     return isAscii ? s.replace(/[^\x20-\x7e]/g, '?') : s;
   };
   const info = am.info;
+  const logoMode = isAscii || !colorOn ? 'ascii' : opts.colorDepth || (isTruecolorEnabled() ? 'truecolor' : '256');
+  const animates = layout !== 'compact' && logoMode !== 'ascii' && !opts.reducedMotion;
+  const logo = layout === 'compact' ? [] : renderAboutLogo({ mode: logoMode, tick: animates ? am.animTick || 0 : 0 });
+  const logoPad = layout === 'side' ? ABOUT_LOGO_WIDTH + 2 : 0;
+  const colW = innerW - logoPad;
   const labelW = 8;
-  const valueW = innerW - labelW - 2;
+  const valueW = colW - labelW - 2;
   const field = (label, value, color = theme.text) =>
     wrapValue(clean(value), valueW).map((part, i) => ` ${theme.subtle((i ? '' : label).padEnd(labelW))}${color(part)}`);
-  const link = (label, url) => field(label, url.replace(/^https:\/\//, ''), theme.accent2);
   const heading = (text) => ` ${c.bold(theme.accent(text))}`;
   const status = describeUpdateStatus(selfUpdate, am.checking);
+  const useOsc8 = colorOn && !isAscii;
 
-  const rows = [
+  /** @type {Array<{ row: number, col: number, width: number, id: string, url: string }>} */
+  const spans = [];
+  /** @type {Record<string, number>} */
+  const linkRows = {};
+  const info0 = [
     ` ${c.bold(theme.accent(`harness-mgr (hm) v${clean(info.version)}`))}`,
-    ...wrapValue(clean(info.tagline), innerW - 2).map((l) => ` ${theme.muted(l)}`),
+    ...wrapValue(clean(info.tagline), colW - 2).map((l) => ` ${theme.muted(l)}`),
+    ...(layout === 'compact' ? [` ${theme.subtle('by littledog industries')}`] : []),
     '',
     ...field('Update', status.text, theme[status.tone]),
     ...field('License', info.license),
-    ...link('Repo', info.repo),
-    ...link('Docs', info.homepage),
-    ...link('Issues', info.issues),
+  ];
+  for (const l of getAboutLinks(info)) {
+    if (!l.url) {
+      info0.push(...field(l.label, l.text));
+      continue;
+    }
+    const focused = am.focusedLink === l.id;
+    const style = focused ? (s) => c.underline(c.bold(theme.accent(s))) : theme.accent2;
+    linkRows[l.id] = info0.length;
+    wrapValue(clean(l.text.replace(/^https:\/\//, '')), valueW).forEach((part, i) => {
+      spans.push({ row: info0.length, col: 1 + labelW, width: visibleLength(part), id: l.id, url: l.url });
+      // The focus marker takes the leading space, so focus never shifts the columns.
+      const marker = focused && !i ? theme.accent(g.right) : ' ';
+      const label = theme[focused ? 'accent' : 'subtle']((i ? '' : l.label).padEnd(labelW));
+      info0.push(`${marker}${label}${style(formatOsc8Link(part, l.url, { enabled: useOsc8 }))}`);
+    });
+  }
+  info0.push(
     '',
     heading('Runtime'),
     ...field('Node.js', info.node),
@@ -215,23 +321,49 @@ export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null) {
     ...field('Install', info.installPath),
     ...field('Config', info.configDir),
     ...field('Cache', info.cacheDir),
-    ...field('Backups', info.backupDir),
-  ];
+    ...field('Backups', info.backupDir)
+  );
+
+  let rows = info0;
+  let rowShift = 0;
+  if (layout === 'side') {
+    const blank = ' '.repeat(ABOUT_LOGO_WIDTH);
+    rows = Array.from({ length: Math.max(logo.length, info0.length) }, (_, i) => ` ${logo[i] ?? blank} ${info0[i] ?? ''}`);
+  } else if (layout === 'stacked') {
+    const lead = ' '.repeat(Math.max(0, Math.floor((innerW - ABOUT_LOGO_WIDTH) / 2)));
+    rows = [...logo.map((l) => lead + l), ...info0];
+    rowShift = logo.length;
+  }
+  for (const id of Object.keys(linkRows)) linkRows[id] += rowShift;
 
   const boxH = Math.min(safeH, rows.length + 4);
   const listH = Math.max(1, boxH - 4);
   const maxScroll = Math.max(0, rows.length - listH);
   const scroll = Math.max(0, Math.min(Math.floor(Number(am.scroll) || 0), maxScroll));
-  if (meta) meta.maxScroll = maxScroll;
+  if (meta) {
+    meta.maxScroll = maxScroll;
+    meta.scroll = scroll;
+    meta.listH = listH;
+    meta.linkRows = linkRows;
+    // Box row 0 is the top border; content row i sits on box row 1 + i - scroll.
+    meta.links = spans
+      .map((s) => ({ ...s, row: s.row + rowShift }))
+      .filter((s) => s.row >= scroll && s.row < scroll + listH)
+      .map((s) => ({ ...s, row: 1 + s.row - scroll, col: 1 + s.col + logoPad }));
+    // Animate only while some portrait row is on screen.
+    meta.animated = animates && scroll < logo.length;
+  }
 
   const content = rows.slice(scroll, scroll + listH);
   while (content.length < listH) content.push('');
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   const key = (k, label) => `${theme.keyCap(k)} ${theme.subtle(label)}`;
   const scrollKey = maxScroll > 0 ? [theme.keyCap(g.arrowsUD)] : [];
+  const linkKey = am.focusedLink ? key('Enter', 'open') : key('Tab', 'links');
   const footers = [
-    [key('c', 'copy'), key('u', 'update'), key('o', 'homepage'), key('w', "what's new"), key('Esc', 'close'), ...scrollKey],
-    [key('c', 'copy'), key('u', 'update'), key('o', 'web'), key('w', 'news'), key('Esc', 'close'), ...scrollKey],
+    [key('c', 'copy'), key('u', 'update'), key('o', 'homepage'), key('w', "what's new"), linkKey, key('Esc', 'close'), ...scrollKey],
+    [key('c', 'copy'), key('u', 'update'), key('o', 'web'), key('w', 'news'), linkKey, key('Esc', 'close'), ...scrollKey],
+    [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), linkKey, theme.keyCap('Esc')],
     [key('c', 'copy'), key('u', 'upd'), key('o', 'web'), key('w', 'new'), theme.keyCap('Esc')],
   ].map((parts) => ` ${parts.join(' ')}`);
   content.push(truncateVisible(footers.find((f) => visibleLength(f) <= innerW) || footers.at(-1), innerW));
