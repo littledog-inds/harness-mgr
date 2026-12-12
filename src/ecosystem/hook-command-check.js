@@ -477,8 +477,21 @@ function isPathLike(token) {
 }
 
 // Runner families that exit with an error when the script operand is an empty string.
-// (python3 '' can run `__main__.py` from the working directory, so python is not listed.)
 const EMPTY_OPERAND_FAILS = new Set(['shell']);
+
+/**
+ * True when a shell option cluster such as `-es` holds `-s`. zsh takes an attached value
+ * (`-oshwordsplit`), so its scan stops at a value-taking flag; bash and sh take the next word.
+ */
+function shellClusterHasStdinFlag(arg, shellBase) {
+  if (!/^-[A-Za-z]+$/.test(arg) || SHELL_SINGLE_DASH_LONG_OPTS.has(arg.toLowerCase())) return false;
+  for (let k = 1; k < arg.length; k++) {
+    if (arg[k] === 's') return true;
+    // `-o shwordsplit` / `-oshwordsplit`: the rest of the token is the option's value.
+    if (shellBase === 'zsh' && RUNNER_VALUE_FLAGS.shell.has(`-${arg[k]}`)) return false;
+  }
+  return false;
+}
 
 const HAS_VAR_RE = /\$\{?[A-Za-z_]|%[A-Za-z_][A-Za-z0-9_]*%/;
 
@@ -512,7 +525,7 @@ function uniqueDirs(dirs) {
 /**
  * @param {Array<{ text: string, quoted: boolean }>} words
  */
-function findRunnerScriptArg(words, startIdx, runnerFamily, expand) {
+function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase = '') {
   const valueFlags = runnerFamily ? RUNNER_VALUE_FLAGS[runnerFamily] : null;
   for (let j = startIdx; j < words.length; j++) {
     const raw = words[j].text;
@@ -522,7 +535,9 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand) {
     if (words[j].quoted && HAS_VAR_RE.test(raw)) {
       const exp = expand(raw);
       if (!exp.unset.length && !exp.dynamic) arg = exp.value;
-      // An empty operand fails in sh/bash/python (`sh ""` exits 127), but node, perl and ruby read stdin.
+      // An empty operand fails in sh/bash (`sh ""` exits 127). node, perl and ruby read the program
+      // from stdin, and python3 '' runs a `__main__.py` it finds through the cwd or PYTHONPATH, so
+      // those stay unknown.
       if (!arg) return { inline: false, script: EMPTY_OPERAND_FAILS.has(runnerFamily) ? raw : null };
     }
     if (!arg) continue;
@@ -537,7 +552,7 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand) {
     }
     if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') continue;
     // `sh -s args`: commands come from stdin and every operand is a positional argument.
-    if (runnerFamily === 'shell' && /^-[A-Za-z]*s[A-Za-z]*$/.test(arg) && !SHELL_SINGLE_DASH_LONG_OPTS.has(arg.toLowerCase())) {
+    if (runnerFamily === 'shell' && shellClusterHasStdinFlag(arg, runnerBase)) {
       return { inline: true, script: null };
     }
     if (arg.startsWith('-') || (runnerFamily === 'shell' && (arg === '+o' || arg === '+O'))) {
@@ -637,7 +652,7 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
     if (firstIsPath && isAbsolutePathAnyPlatform(first) && !isRemoteOrWslUncPath(first) && !statSafe(first)) {
       return { broken: true, issue: `Missing hook command: ${redactHookDisplayText(restoreLiterals(firstRaw))}` };
     }
-    const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase), expand);
+    const found = findRunnerScriptArg(words, idx + 1, getRunnerFamily(firstBase), expand, firstBase);
     if (found.inline) return OK;
     candidateScript = found.script;
   } else if (firstIsPath) {

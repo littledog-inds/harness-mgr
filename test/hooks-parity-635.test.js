@@ -849,8 +849,8 @@ test('#635 review 4: empty quoted script operands are checked; folding keeps bre
     for (const runner of ['sh']) {
       assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: true, issue: 'Missing hook script: $EMPTY_SCRIPT' }, runner);
     }
-    // node and perl read the program from stdin, and python3 may run __main__.py from the cwd.
-    for (const runner of ['node', 'perl', 'python3']) {
+    // node and perl read the program from stdin (python3 is covered in review 6).
+    for (const runner of ['node', 'perl']) {
       assert.deepEqual(check(`${runner} "$EMPTY_SCRIPT"`), { broken: false, issue: null }, runner);
     }
   } finally {
@@ -872,6 +872,23 @@ test('#635 review 5: sh -s reads commands from stdin, so its operands are not sc
     // Single-dash long options that contain an "s" are not -s.
     assert.equal(check('bash -posix ./missing.sh').broken, true);
     assert.equal(check('sh -e ./missing.sh').broken, true);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 6: zsh -o values are not stdin mode; bash -os is; python3 "" stays unknown', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh', 'bash', 'python3']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY: '', OPT: 'errexit' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.equal(check('zsh -oshwordsplit ./missing.sh').broken, true);
+    assert.equal(check('zsh -o shwordsplit ./missing.sh').broken, true);
+    // bash takes the -o value from the next word, so -s in the same cluster still selects stdin.
+    assert.deepEqual(check('bash -os "$OPT" ./missing.sh'), { broken: false, issue: null });
+    // python3 '' may run __main__.py found through the cwd or PYTHONPATH: unknown, not broken.
+    assert.deepEqual(check('python3 "$EMPTY"'), { broken: false, issue: null });
   } finally {
     rmTemp(root);
   }
