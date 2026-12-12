@@ -4,7 +4,7 @@
 // TZ=Pacific/Chatham, and (with --long-path) a path past the Windows MAX_PATH limit.
 // Zero runtime dependencies; Node >=20 ESM; shell: false.
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +51,7 @@ export function parseArgs(argv) {
   return opts;
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.error) {
     process.stderr.write(`${opts.error}\n${HELP}\n`);
@@ -69,30 +69,39 @@ function main() {
   // Canonical path: several checks compare real paths.
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(hostileRootParent(), '.hm-hostile-')));
   let status = 0;
-  // A listener keeps Ctrl-C or SIGTERM from killing this process before `finally` removes the root.
-  // The suite gets the terminal's SIGINT itself; the loop stops when it exits non-zero.
-  const onSignal = () => {
-    status = 1;
+  /** @type {import('node:child_process').ChildProcess | null} */
+  let child = null;
+  /** @type {NodeJS.Signals | null} */
+  let interrupted = null;
+  // Ctrl-C or SIGTERM: pass the signal to the running suite, start no other suite, and still remove the root.
+  const onSignal = (/** @type {NodeJS.Signals} */ signal) => {
+    interrupted = signal;
+    child?.kill(signal);
   };
   process.on('SIGINT', onSignal).on('SIGTERM', onSignal);
   try {
     for (const name of opts.suites) {
+      if (interrupted) break;
       const suite = SUITES[name];
       const { home, base, env } = createHostileHome(path.join(root, name), { longPath: opts.longPath, hostileTmp: suite.hostileTmp });
       if (opts.longPath && base.length <= WINDOWS_MAX_PATH) {
         process.stderr.write(`Long-path base is only ${base.length} characters.\n`);
-        return 1;
+        status = 1;
+        break;
       }
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
-      const res = spawnSync(process.execPath, suite.args, {
-        cwd: REPO_ROOT,
-        env: hostileChildEnv(process.env, env),
-        stdio: 'inherit',
-        shell: false,
-        timeout: SUITE_TIMEOUT_MS,
+      const proc = spawn(process.execPath, suite.args, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
+      child = proc;
+      const timer = setTimeout(() => proc.kill('SIGKILL'), SUITE_TIMEOUT_MS);
+      const res = await new Promise((resolve) => {
+        proc.once('error', (error) => resolve({ error, code: null, signal: null }));
+        proc.once('close', (code, signal) => resolve({ error: null, code, signal }));
       });
-      if (res.error || res.status !== 0) {
-        process.stderr.write(`hostile suite "${name}" failed (${res.error?.message ?? `exit ${res.status}`}).\n`);
+      clearTimeout(timer);
+      child = null;
+      if (res.error || res.code !== 0 || interrupted) {
+        const why = res.error?.message ?? (res.signal ? `signal ${res.signal}` : interrupted ? `interrupted by ${interrupted}` : `exit ${res.code}`);
+        process.stderr.write(`hostile suite "${name}" failed (${why}).\n`);
         status = 1;
         break;
       }
@@ -105,5 +114,5 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = main();
+  process.exitCode = await main();
 }
