@@ -3,8 +3,14 @@ name: AI Issue Triage (GitHub Models)
 on:
   issues:
     types: [opened]
-  issue_comment: # zizmor: ignore[dangerous-triggers] job is gated to OWNER/MEMBER; no PR code runs
+  issue_comment: # zizmor: ignore[dangerous-triggers] only trusted issue commenters can request triage; no PR code runs
     types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Number of the open issue to triage
+        type: number
+        required: true
 
 permissions:
   contents: read
@@ -12,23 +18,26 @@ permissions:
   models: read
 
 concurrency:
-  group: ai-triage-${{ github.repository }}-${{ github.event.issue.number }}
+  group: ai-triage-${{ github.repository }}-${{ github.event.issue.number || inputs.issue_number }}
   cancel-in-progress: false
 
 jobs:
   triage:
+    # Match the pinned helper's trusted login and its stable GitHub account ID.
     if: >-
-      (github.event_name == 'issues' &&
-       github.event.issue.pull_request == null &&
-       (github.event.issue.author_association == 'OWNER' || github.event.issue.author_association == 'MEMBER')) ||
-      (github.event_name == 'issue_comment' &&
-       github.event.issue.pull_request == null &&
-       (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER') &&
-       (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))
+      (github.event_name == 'workflow_dispatch' && inputs.issue_number >= 1 && !contains(inputs.issue_number, '.')) ||
+      (github.event.issue.pull_request == null &&
+       ((github.event_name == 'issues' &&
+         (github.event.issue.author_association == 'OWNER' || github.event.issue.author_association == 'MEMBER' ||
+          (github.event.issue.user.login == 'ookla-ariel-ride' && github.event.issue.user.id == 42082417))) ||
+        (github.event_name == 'issue_comment' &&
+         (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
+          (github.event.comment.user.login == 'ookla-ariel-ride' && github.event.comment.user.id == 42082417)) &&
+         (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
     uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # v1.0.0
     with:
-      issue_number: ${{ format('{0}', github.event.issue.number) }}
+      issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
       helper_ref: '04139e31c3d689a395083ef5592f3eb6a9a1d1ea'
       model: 'openai/gpt-4.1-mini'
-      trigger_mode: ${{ github.event_name == 'issue_comment' && 'command' || 'opened' }}
+      trigger_mode: ${{ github.event_name == 'issues' && 'opened' || 'command' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
