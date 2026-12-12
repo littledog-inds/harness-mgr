@@ -1140,6 +1140,7 @@ export function extractSignificantParagraphs(text) {
  *       truncated: boolean,
  *       deprecated: boolean,
  *       alwaysApply?: boolean,
+ *       globs?: string[],
  *       importedFrom?: string | null,
  *     }>,
  *     totalFiles: number,
@@ -1292,7 +1293,7 @@ export function auditRulesBudget({
    * @param {{
    *   harnessId: string,
    *   harness: string,
-   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, allowedRoots?: string[] }>,
+   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], allowedRoots?: string[] }>,
    *   followImports?: boolean,
    *   conditionalMdcCount?: number,
    *   conditionalRuleCount?: number,
@@ -1306,7 +1307,7 @@ export function auditRulesBudget({
     const expandedMinHop = new Map();
 
     /**
-     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, importedFrom?: string | null, allowedRoots?: string[] }} item
+     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], importedFrom?: string | null, allowedRoots?: string[] }} item
      * @param {number} hop
      */
     const addFile = (item, hop) => {
@@ -1337,6 +1338,7 @@ export function auditRulesBudget({
           truncated: readRes.truncated,
           deprecated: Boolean(item.deprecated),
           ...(typeof item.alwaysApply === 'boolean' ? { alwaysApply: item.alwaysApply } : {}),
+          ...(Array.isArray(item.globs) ? { globs: item.globs } : {}),
           ...(item.importedFrom ? { importedFrom: item.importedFrom } : {}),
         };
         chainFiles.push(rec);
@@ -1659,6 +1661,7 @@ export function auditRulesBudget({
           scope: 'workspace',
           format: 'cursor-mdc',
           alwaysApply: true,
+          globs: fm.globs,
         });
       } else {
         conditionalMdcCount++;

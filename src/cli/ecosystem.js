@@ -1635,7 +1635,7 @@ const SKILL_SYNC_INCOMPLETE = new Set(['failed', 'partial', 'needs-source']);
  */
 function validateSkillsSyncArgs(ctx) {
   const { flags, positional } = ctx;
-  for (const f of ['--plain', '--diff']) {
+  for (const f of ['--plain', '--diff', '--budget', '--strict', '--cwd']) {
     if (flags.has(f)) {
       throw new CliError(`Conflicting option \`${f}\` cannot be used with \`hm skills sync\`.`, {
         exitCode: 2,
@@ -1972,6 +1972,34 @@ export async function cmdSkills(ctx) {
         hint: `Run \`hm skills sync ${f === '--all' ? '' : '<name> '}${f}\` or \`hm skills --help\`.`,
       });
     }
+  }
+  const sub = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : '';
+  const isLint = sub === 'lint';
+  if (flags.has('--strict') && !isLint) {
+    throw new CliError('Option `--strict` is only valid with `hm skills lint`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Run `hm skills lint --strict`.',
+    });
+  }
+  if (flags.has('--budget') && (isLint || flags.has('--diff'))) {
+    throw new CliError(`Option \`--budget\` cannot be combined with ${isLint ? '`hm skills lint`' : '`--diff`'}.`, {
+      exitCode: 2,
+      code: 'CONFLICTING_OPTIONS',
+      hint: 'Run `hm skills --budget` or `hm skills lint` separately.',
+    });
+  }
+  if (flags.has('--cwd') && !isLint && !flags.has('--budget')) {
+    throw new CliError('Option `--cwd` is only valid with `hm skills --budget` or `hm skills lint`.', {
+      exitCode: 2,
+      code: 'INVALID_OPTION',
+      hint: 'Run `hm skills lint --cwd <dir>` or `hm skills --budget --cwd <dir>`.',
+    });
+  }
+  if (isLint || flags.has('--budget')) {
+    const targetCwd = resolveValidatedCliCwd(flags, ctx.cliCwd);
+    const { cmdSkillsBudget, cmdSkillsLint } = await import('./skills-budget.js');
+    return isLint ? cmdSkillsLint(ctx, targetCwd) : cmdSkillsBudget(ctx, targetCwd);
   }
   const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
   const skills = scanSkills();

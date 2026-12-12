@@ -5,6 +5,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
+import { attachSkillDisclosure, collectWorkspaceSkills } from '../ecosystem/skill-tiers.js';
+import {
+  computeSkillContextBudget,
+  lintSkillDisclosure,
+  resolveSkillLimits,
+  skillCopiesFromScan,
+} from '../ecosystem/skill-budget.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from '../project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from '../project-manifest.js';
 import { redactSensitiveOutput } from '../redaction.js';
@@ -498,6 +505,8 @@ export function runDoctorDiagnostics({
     items.push(it);
   }
 
+  /** @type {ReturnType<typeof discoverProjectManifest> | null} */
+  let manifestDiscoveryCache = null;
   // 3c. Startup rules budget, deprecated .cursorrules, duplicate paragraphs & Git .gitignore leaks (#288)
   if (effectiveCwd) {
     const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
@@ -523,24 +532,47 @@ export function runDoctorDiagnostics({
         actions: ['preview', 'open-config'],
       });
     }
-    for (const h of rulesBudget.harnesses) {
-      if (h.status === 'ok') continue;
+    // #742: per-harness startup budget = rules chain + auto-invocable skill descriptions.
+    // Measure clones so the shared ecosystem skill records stay unchanged.
+    const scannedSkills = (Array.isArray(ecosystem?.skills) ? ecosystem.skills : []).map((sk) => ({
+      ...sk,
+      copyHashes: (Array.isArray(sk?.copyHashes) ? sk.copyHashes : []).map((cp) => ({ ...cp })),
+    }));
+    attachSkillDisclosure(scannedSkills);
+    let skillCopies = skillCopiesFromScan(scannedSkills);
+    if (!effectiveHomeDir || normalizeFsPath(effectiveCwd) !== normalizeFsPath(effectiveHomeDir)) {
+      skillCopies = skillCopies.concat(collectWorkspaceSkills({ cwd: effectiveCwd, containmentRoots: [effectiveCwd] }));
+    }
+    const skillBudget = computeSkillContextBudget({ rulesBudget, skills: skillCopies });
+    const rulesByHarness = new Map(rulesBudget.harnesses.map((h) => [h.harnessId, h]));
+    for (const sh of skillBudget.harnesses) {
+      if (sh.status === 'ok') continue;
+      const h = rulesByHarness.get(sh.harnessId) || { totalFiles: 0, totalLines: 0, totalBytes: 0, files: [] };
       const primary = h.files[0];
-      const k = `instruction-size:startup-budget:${h.harnessId}`;
+      const k = `instruction-size:startup-budget:${sh.harnessId}`;
       if (existingKeys.has(k)) continue;
       existingKeys.add(k);
+      const total = sh.alwaysLoaded.totalTokens;
+      const skillTok = sh.alwaysLoaded.skillDescriptionTokens;
       items.push({
         key: k,
         kind: 'instruction-size',
-        severity: h.status === 'error' ? 'error' : 'warn',
-        title: `Startup instruction budget high for ${h.harness} (~${h.estimatedTokens} tokens)`,
-        subtitle: `${h.totalFiles} file(s) · ~${h.estimatedTokens} tok`,
-        detail: `${h.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${formatBytes(h.totalBytes)}, ~${h.estimatedTokens} tokens). Run \`hm rules --budget\` to inspect.`,
-        harness: h.harnessId,
+        severity: sh.status === 'error' ? 'error' : 'warn',
+        title: `Startup instruction budget high for ${sh.harness} (~${total} tokens)`,
+        subtitle: `${h.totalFiles} file(s)${skillTok > 0 ? ` + ${sh.alwaysLoaded.skillCount} skill(s)` : ''} · ~${total} tok`,
+        detail: `${sh.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${formatBytes(h.totalBytes)}, ~${sh.alwaysLoaded.rulesTokens} tokens)${skillTok > 0 ? `, plus ${sh.alwaysLoaded.skillCount} auto-invocable skill description(s) (~${skillTok} tokens)` : ''}. Run \`hm rules --budget\` or \`hm skills --budget\` to inspect.`,
+        harness: sh.harnessId,
         path: primary?.path || null,
         sizeBytes: h.totalBytes,
         actions: primary?.path ? ['preview', 'open-config'] : [],
       });
+    }
+    manifestDiscoveryCache = discoverProjectManifest(effectiveCwd, { platform });
+    const skillLimits = resolveSkillLimits(manifestDiscoveryCache.valid ? manifestDiscoveryCache.manifest?.skills : null);
+    for (const it of lintSkillDisclosure({ skills: skillCopies, rulesBudget, budget: skillBudget, limits: skillLimits })) {
+      if (existingKeys.has(it.key)) continue;
+      existingKeys.add(it.key);
+      items.push({ ...it, sizeBytes: 0, actions: it.path ? ['preview', 'open-config'] : [] });
     }
     for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
       const k = `instruction-hygiene:duplicate-paragraph:${dup.hash}`;
@@ -567,7 +599,7 @@ export function runDoctorDiagnostics({
   // 3d. Optional project manifest (`hm.json`) validation (#298)
   let projectManifest = null;
   if (effectiveCwd) {
-    const manifestDiscovery = discoverProjectManifest(effectiveCwd, { platform });
+    const manifestDiscovery = manifestDiscoveryCache || discoverProjectManifest(effectiveCwd, { platform });
     if (manifestDiscovery.found) {
       const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
       const repoMcps = collectRepoMcpServersInChain(effectiveCwd, {

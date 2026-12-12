@@ -160,6 +160,8 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm mcp sync [--cwd <dir>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Copy MCP server definitions from a canonical file to each CLI's project config (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
 | `hm mcp-server [--allow-write]` | | Start a secret-redacted stdio MCP server; read-only unless `--allow-write` is passed (see [MCP server](#mcp-server)) |
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
+| `hm skills --budget [--cwd <dir>] [--plain\|--json]` | | Show each harness's Always-Loaded context (startup rules, Cursor `alwaysApply: true` rules, `@import`s, and auto-invocable skill descriptions) against its On-Demand context (`SKILL.md` bodies, `references/`, `scripts/`), with the top offenders (see [Skill context budget and lint](#skill-context-budget-and-lint)) |
+| `hm skills lint [--ci] [--strict] [--cwd <dir>] [--plain\|--json]` | | Lint the repository's skills and startup rules for progressive disclosure; exits `1` on errors, and on warnings with `--strict` |
 | `hm skills sync <name\|--all> [--strategy <link\|copy>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Replace drifted copies of a skill with a link to, or a copy of, one canonical copy (see [Resolving skill drift](#resolving-skill-drift)) |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
@@ -377,6 +379,27 @@ A skill whose copies in `~/.agents/skills`, `~/.claude/skills`, Antigravity, or 
 hm skills sync --all --dry-run
 hm skills sync superpowers --yes
 hm skills sync superpowers --source claude --strategy copy --yes
+```
+
+### Skill context budget and lint
+
+Harnesses load skills in three tiers. Tier 1 is the frontmatter `name` and `description`, which a harness loads at startup for every auto-invocable skill. Tier 2 is the `SKILL.md` body, which loads when the skill runs. Tier 3 is the files under `references/` and `scripts/`, which load only when the body asks for them.
+
+- `hm skills --budget` adds Tier 1 to each harness's startup rules (the `hm rules --budget` chain) and reports the sum as Always-Loaded. Skills with `disable-model-invocation: true` are left out, and skills scoped with `paths:` count as On-Demand. Token counts are estimates (bytes / 4). `--json` reports `{ schemaVersion, thresholds, totals, harnesses[], skills[] }`. Each harness has `alwaysLoaded`, `onDemand`, and `topOffenders`, and each skill has `tier1`, `tier2`, `tier3`, and `danglingReferences`.
+- `hm skills lint` reads only the repository: the skills under `.claude/skills`, `.agents/skills`, `.codex/skills`, `.gemini/skills`, `.opencode/skills`, and `.cursor/skills`, and the repository's startup rules. It never reads the home directory. `hm doctor --project` runs the same checks, and `hm doctor` runs them on every skill it finds.
+
+| Finding | Severity | Trigger |
+|---|---|---|
+| `skill-budget` | error / warn | A description over the agentskills.io maximum of 1,024 characters (error) or over `maxDescriptionChars` (warn). Total Tier 1 tokens for one harness over `maxDiscoveryTokens`. A body over `maxBodyLines` lines with no `references/` files. |
+| `skill-eager-load` | warn | A Cursor rule with `alwaysApply: true` and no `globs`. A startup `@import` that pulls in a `SKILL.md` or a skill's `references/` or `scripts/` file. |
+| `skill-broken-reference` | error | A `references/` or `scripts/` link in a `SKILL.md` body (outside code fences) that names a missing file or leaves the skill directory. |
+
+Set the limits in the [`hm.json`](./configuration.md#project-manifest-hmjson) `skills` field. `hm skills lint` exits `0` when it finds no errors, `1` on errors, and `1` on warnings too with `--strict`. A usage error exits `2`.
+
+```sh
+hm skills --budget
+hm skills lint --ci --strict
+hm doctor --project --ci --format github
 ```
 
 ### MCP server

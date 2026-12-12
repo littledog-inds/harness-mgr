@@ -43,6 +43,8 @@ import {
 import { resolveEffectiveRules } from './rules-effective.js';
 import { JSON_SCHEMA_VERSION } from './json-contracts.js';
 import { buildDuplicateParagraphFinding } from './doctor/duplicate-paragraph.js';
+import { collectWorkspaceSkills } from './ecosystem/skill-tiers.js';
+import { computeSkillContextBudget, lintSkillDisclosure, resolveSkillLimits } from './ecosystem/skill-budget.js';
 
 const SCANNER_MOD_URL = new URL('./scanner.js', import.meta.url);
 const MCP_MOD_URL = new URL('./ecosystem/mcp.js', import.meta.url);
@@ -78,6 +80,9 @@ const PROJECT_KIND_RANK = {
   'instruction-hygiene': 10,
   'instruction-shadowing': 11,
   'instruction-size': 12,
+  'skill-broken-reference': 12,
+  'skill-budget': 12,
+  'skill-eager-load': 12,
   'host-check-skipped': 13,
 };
 
@@ -2117,19 +2122,31 @@ export async function runProjectDoctorAudit({
     });
   }
 
-  // 1b. Startup token budget thresholds
-  for (const h of budget.harnesses) {
-    if (h.status === 'ok') continue;
+  // 1b. Startup token budget thresholds: rules chain + auto-invocable repo skill descriptions (#742)
+  const skillCopies = collectWorkspaceSkills({ cwd: absCwd, containmentRoots });
+  const skillBudget = computeSkillContextBudget({
+    rulesBudget: budget,
+    skills: skillCopies,
+    tokenWarnThreshold: DEFAULT_STARTUP_TOKEN_WARN,
+    tokenErrorThreshold: DEFAULT_STARTUP_TOKEN_ERROR,
+  });
+  const rulesByHarness = new Map(budget.harnesses.map((h) => [h.harnessId, h]));
+  for (const sh of skillBudget.harnesses) {
+    if (sh.status === 'ok') continue;
+    const h = rulesByHarness.get(sh.harnessId) || { totalFiles: 0, totalLines: 0, totalBytes: 0, files: [] };
     const primaryFile = h.files[0];
     const rel = primaryFile ? toPosixRelPath(primaryFile.path, absCwd) : null;
+    const total = sh.alwaysLoaded.totalTokens;
+    const skillTok = sh.alwaysLoaded.skillDescriptionTokens;
+    const skillNote = skillTok > 0 ? `, plus ${sh.alwaysLoaded.skillCount} auto-invocable skill description(s) (~${skillTok} tokens)` : '';
     pushItem({
-      key: `instruction-size:startup-budget:${h.harnessId}`,
+      key: `instruction-size:startup-budget:${sh.harnessId}`,
       kind: 'instruction-size',
-      severity: h.status === 'error' ? 'error' : 'warn',
-      title: `Startup instruction budget high for ${h.harness} (~${h.estimatedTokens} tokens)`,
-      subtitle: `${h.totalFiles} file(s) · ~${h.estimatedTokens} tok`,
-      detail: `${h.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${h.totalBytes} bytes, ~${h.estimatedTokens} tokens), exceeding the ${h.status === 'error' ? DEFAULT_STARTUP_TOKEN_ERROR : DEFAULT_STARTUP_TOKEN_WARN} token budget threshold.`,
-      harness: h.harnessId,
+      severity: sh.status === 'error' ? 'error' : 'warn',
+      title: `Startup instruction budget high for ${sh.harness} (~${total} tokens)`,
+      subtitle: `${h.totalFiles} file(s)${skillTok > 0 ? ` + ${sh.alwaysLoaded.skillCount} skill(s)` : ''} · ~${total} tok`,
+      detail: `${sh.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${h.totalBytes} bytes, ~${sh.alwaysLoaded.rulesTokens} tokens)${skillNote}, exceeding the ${sh.status === 'error' ? DEFAULT_STARTUP_TOKEN_ERROR : DEFAULT_STARTUP_TOKEN_WARN} token budget threshold.`,
+      harness: sh.harnessId,
       path: primaryFile?.path || null,
       relPath: rel,
       line: 1,
@@ -3057,6 +3074,19 @@ export async function runProjectDoctorAudit({
   // Host harness & user-HOME MCP scans run ONLY with explicit caller opt-in (`includeHost: true`)
   // or when pre-scanned `harnesses` / `mcpServers` are explicitly supplied by the caller.
   const manifestDiscovery = discoverProjectManifest(absCwd, { gitRoot: repoInfo.gitRoot, platform });
+
+  // Progressive-disclosure lint (#742): `skill-budget`, `skill-eager-load`, `skill-broken-reference`,
+  // with `hm.json` `skills` limits when the manifest is valid.
+  const skillLimits = resolveSkillLimits(manifestDiscovery.valid ? manifestDiscovery.manifest?.skills : null);
+  for (const it of lintSkillDisclosure({
+    skills: skillCopies,
+    rulesBudget: budget,
+    budget: skillBudget,
+    limits: skillLimits,
+    displayPath: (p) => toPosixRelPath(p, absCwd),
+  })) {
+    pushItem({ ...it, relPath: it.path ? toPosixRelPath(it.path, absCwd) : null, sizeBytes: 0 });
+  }
   let projectManifestEval = {
     found: false,
     valid: true,
@@ -3239,6 +3269,8 @@ export async function runProjectDoctorAudit({
     },
     items,
     budget,
+    skillBudget,
+    skillLimits,
     gitignore,
     projectManifest: {
       found: projectManifestEval.found,
@@ -3610,6 +3642,26 @@ export function formatProjectAuditJson(audit) {
         message: rStr(d.message),
       })),
     },
+    ...(audit.skillBudget
+      ? {
+          skillBudget: {
+            thresholds: audit.skillBudget.thresholds,
+            totals: audit.skillBudget.totals,
+            limits: audit.skillLimits || null,
+            harnesses: audit.skillBudget.harnesses.map((h) => ({
+              ...h,
+              alwaysLoaded: {
+                ...h.alwaysLoaded,
+                skillImports: h.alwaysLoaded.skillImports.map((f) => ({ ...f, path: rStr(toPosixRelPath(f.path, audit.cwd)), fileName: rStr(f.fileName) })),
+              },
+              topOffenders: {
+                alwaysLoaded: h.topOffenders.alwaysLoaded.map((o) => ({ ...o, name: rStr(o.name), path: o.path ? rStr(toPosixRelPath(o.path, audit.cwd)) : null })),
+                onDemand: h.topOffenders.onDemand.map((o) => ({ ...o, name: rStr(o.name), path: o.path ? rStr(toPosixRelPath(o.path, audit.cwd)) : null })),
+              },
+            })),
+          },
+        }
+      : {}),
     gitignore: {
       isGitRepo: audit.gitignore.isGitRepo,
       usedFallback: audit.gitignore.usedFallback,

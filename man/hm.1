@@ -173,7 +173,7 @@ Preserve ANSI escape codes in `hm remote screen` output
 Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)
 .TP
 .B \-\-budget
-Audit startup instruction context budget, token estimates, and duplicate paragraphs
+Audit startup context budget and token estimates: duplicate paragraphs for `hm rules`; Always\-Loaded vs. On\-Demand skill and rule totals per harness for `hm skills`
 .TP
 .B \-\-bug\-report
 Generate a strictly redacted GitHub bug report draft from Doctor diagnostics
@@ -398,7 +398,7 @@ Terminate a specific WSL distro or shut down WSL2
 How `hm skills sync` replaces a drifted copy, and how `hm install <skill\-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)
 .TP
 .B \-\-strict
-Fail with exit code 1 on warnings as well as errors in CI/project doctor mode
+Fail with exit code 1 on warnings as well as errors in CI/project doctor mode and `hm skills lint`
 .TP
 .B \-\-tab
 Wait until the remote TUI switches to <tab>
@@ -1068,16 +1068,24 @@ List shell startup profiles with PATH and AI env summaries, backup drift, and re
 .br
 \ \ hm shell \-\-diff ~/.zshrc
 .TP
-.B hm skills [sync <name>|sync \-\-all] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
-List installed agent skills, diff multi\-copy overrides across scopes, or sync drifted copies to one canonical copy
+.B hm skills [sync <name>|sync \-\-all|lint] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies to one canonical copy, show the startup vs. on\-demand context budget, or lint progressive disclosure
 .br
-\fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
+\fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm skills
 .br
 \ \ hm skills \-\-plain
+.br
+\ \ hm skills \-\-budget
+.br
+\ \ hm skills \-\-budget \-\-json
+.br
+\ \ hm skills lint \-\-ci
+.br
+\ \ hm skills lint \-\-strict \-\-cwd .
 .br
 \ \ hm skills \-\-diff superpowers
 .br

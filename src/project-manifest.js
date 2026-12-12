@@ -38,11 +38,15 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   'instructions',
   'canonicalInstructions',
   'rules',
+  'skills',
 ]);
 const ALLOWED_HARNESS_OBJ_KEYS = new Set(['id', 'minVersion', 'optional']);
 const ALLOWED_HARNESS_MAP_VAL_KEYS = new Set(['minVersion', 'optional']);
 const ALLOWED_MCP_OBJ_KEYS = new Set(['name', 'scope', 'harness', 'optional']);
 const ALLOWED_RULES_KEYS = new Set(['maxChars', 'maxLines', 'maxTokens', 'requireCanonical']);
+/** `skills` limits for the #742 progressive-disclosure lint: numeric limit -> inclusive maximum. */
+const SKILLS_NUMERIC_LIMITS = Object.freeze({ maxDescriptionChars: 100_000, maxDiscoveryTokens: 2_500_000, maxBodyLines: 100_000 });
+const SKILLS_BOOLEAN_KEYS = Object.freeze(['requireCursorGlobs', 'allowStartupSkillImports']);
 const VALID_MCP_SCOPES = new Set(['any', 'project', 'user', 'global']);
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -77,6 +81,17 @@ const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
  */
 
 /**
+ * Partial `skills` limits; unset keys use the lint defaults. A numeric limit of `false` disables its check.
+ * @typedef {{
+ *   maxDescriptionChars?: number | false,
+ *   maxDiscoveryTokens?: number | false,
+ *   maxBodyLines?: number | false,
+ *   requireCursorGlobs?: boolean,
+ *   allowStartupSkillImports?: boolean,
+ * }} ManifestSkillsConfig
+ */
+
+/**
  * @typedef {{
  *   schemaVersion: number,
  *   name: string | null,
@@ -85,6 +100,7 @@ const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
  *   mcp: ManifestMcpReq[],
  *   instructions: string[],
  *   rules: ManifestRulesConfig,
+ *   skills: ManifestSkillsConfig,
  * }} NormalizedProjectManifest
  */
 
@@ -784,6 +800,31 @@ export function validateProjectManifest(rawTextOrObj, opts = {}) {
     }
   }
 
+  // skills progressive-disclosure limits (#742)
+  /** @type {ManifestSkillsConfig} */
+  const skills = {};
+  if (parsed.skills !== undefined) {
+    if (!isPlainObject(parsed.skills)) {
+      errors.push('Field "skills" must be an object.');
+    } else {
+      const sObj = parsed.skills;
+      for (const k of Object.keys(sObj)) {
+        const v = sObj[k];
+        if (Object.prototype.hasOwnProperty.call(SKILLS_NUMERIC_LIMITS, k)) {
+          const max = SKILLS_NUMERIC_LIMITS[k];
+          if (v === null) continue;
+          if (v === false || (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= max)) skills[k] = v;
+          else errors.push(`Field "skills.${k}" must be a positive integer (1..${max}) or false.`);
+        } else if (SKILLS_BOOLEAN_KEYS.includes(k)) {
+          if (typeof v === 'boolean') skills[k] = v;
+          else errors.push(`Field "skills.${k}" must be a boolean.`);
+        } else {
+          errors.push(`Unknown property "${safeErrorToken(k)}" in "skills".`);
+        }
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { valid: false, errors: redactErrorList(errors), errorLine, manifest: null };
   }
@@ -800,6 +841,7 @@ export function validateProjectManifest(rawTextOrObj, opts = {}) {
       mcp: mcpList,
       instructions,
       rules,
+      skills,
     },
   };
 }
