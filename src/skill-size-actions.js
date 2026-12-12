@@ -41,7 +41,7 @@ function checkRoot(root, allowMissing = false) {
       if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('Unsafe skill directory.');
     }
   }
-  const expected = path.join(fs.realpathSync(root.anchor), relative);
+  const expected = path.join(fs.realpathSync.native(root.anchor), relative);
   if (!same(realpathSafe(root.dir), expected)) throw new Error('Skill root changed or uses an indirect directory.');
 }
 
@@ -138,7 +138,9 @@ export async function actOnLargeSkill(action, id, alternative = null, opts = {})
   };
   const preview = { action, skill: id, dryRun, footprint: sk.footprint, backupId: null, ok: true };
   const snapshot = async (paths) => {
-    const saved = await (opts.snapshot || snapshotBeforeMutation)(`skill-${action}`, paths, { homeDir, signal: opts.signal,
+    // The scanner expands Windows short paths. Use the same physical home for
+    // backup eligibility while retaining the managed roots used by the plan.
+    const saved = await (opts.snapshot || snapshotBeforeMutation)(`skill-${action}`, paths, { homeDir: fs.realpathSync.native(homeDir), signal: opts.signal,
       extraAllowedRoots: rootsFor(context).map((r) => r.dir) });
     opts.signal?.throwIfAborted();
     if (!saved.ok || !saved.backupId) throw new Error('Pre-mutation backup failed. The skill action stopped.');

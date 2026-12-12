@@ -94,7 +94,7 @@ test('CLI replacement previews and backs up canonical files, named aliases and m
   assert.ok(done.backupId);
   assert.equal(fs.existsSync(sb.src), false);
   assert.equal(fs.lstatSync(path.join(claude, 'alias'), { throwIfNoEntry: false }), undefined);
-  for (const dir of [claude, codex]) assert.equal(fs.realpathSync(path.join(dir, 'safe-refactor')), sb.lean);
+  for (const dir of [claude, codex]) assert.equal(fs.realpathSync.native(path.join(dir, 'safe-refactor')), fs.realpathSync.native(sb.lean));
   assert.equal(fs.readFileSync(foreignLock, 'utf8'), foreignRecord);
   assert.deepEqual(JSON.parse(fs.readFileSync(lock)), { skills: { other: { version: '2' } } });
   if (process.platform !== 'win32') assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
@@ -118,13 +118,14 @@ test('backup failures, conflicting destinations, and content changes preserve th
 
 test('CLI keep persists across scans and applies only to the chosen skill', (t) => {
   const sb = sandbox(t);
-  const kept = keptFile(sb.homeDir, path.join(sb.src, 'SKILL.md'));
+  const kept = keptFile(sb.homeDir, fs.realpathSync.native(path.join(sb.src, 'SKILL.md')));
   const finding = sb.cli('doctor', '--json').json().items.find((it) => it.kind === 'skill-overlap');
   assert.equal(finding.footprint.lines, 505);
   assert.equal(finding.alternatives[0].id, 'safe-refactor');
   assert.equal(sb.cli('skills', 'keep', 'refactor', '--dry-run', '--json').json().dryRun, true);
   assert.equal(fs.existsSync(kept), false);
   assert.ok(sb.cli('skills', 'keep', 'refactor', '--yes', '--json').json().backupId);
+  assert.equal(fs.readFileSync(kept, 'utf8'), 'keep\n');
   const rows = sb.cli('skills', '--json').json();
   assert.equal(largeSkillFinding(rows.find((r) => r.id === 'refactor')), null);
   assert.equal(sb.cli('doctor', '--json').json().items.some((it) =>
@@ -162,7 +163,7 @@ test('catalog choice installs the full skill before replacing harness links', as
   });
   assert.equal(result.ok, true);
   assert.equal(fs.existsSync(sb.src), false);
-  assert.equal(fs.realpathSync(path.join(claude, 'tdd')), path.join(sb.root, 'tdd'));
+  assert.equal(fs.realpathSync.native(path.join(claude, 'tdd')), fs.realpathSync.native(path.join(sb.root, 'tdd')));
   assert.equal(fs.readFileSync(path.join(claude, 'tdd', 'notes', 'tips.md'), 'utf8'), 'Test first.\n');
 });
 
