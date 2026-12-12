@@ -55,6 +55,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 | [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the chaos lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Chaos lifecycle QA](#chaos-lifecycle-qa)) | `npm run test:chaos:lifecycle -- --seed-range 0:199` |
+| [`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) | Every 6 hours (:41), manual | Fresh random downlevel chaos rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Downlevel chaos QA](#downlevel-chaos-qa)) | `npm run test:chaos:downlevel -- --rounds 6 --steps 14` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
@@ -114,6 +115,38 @@ npm run test:chaos:lifecycle -- --seed 7 --steps 20
 npm run test:chaos:lifecycle -- --seed-range 0:49 --out /tmp/chaos
 npm run test:chaos:lifecycle -- --replay /tmp/chaos/seed-7/tape.json
 npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
+```
+
+## Downlevel chaos QA
+
+`npm run test:chaos:downlevel` (`scripts/chaos-downlevel-qa.mjs`) builds on the chaos lifecycle sandbox and shims. Each round takes a fresh seed and builds a new sandbox from scratch:
+
+- **Downlevel seed**: 2 to 6 harnesses (mostly `claude`, `codex`, `opencode`, `hermes`, `gemini`, `cursor`, and `pi`) plus up to 2 utilities, MCP servers, and LSPs, each installed at a random version below the target (`9.8.7`) through the same install command hm would run. hm's version cache says the target is the latest version. Up to 2 skills get 2 or 3 copies at different versions across `~/.agents`, `~/.claude`, `~/.codex`, and `~/.gemini/antigravity`. User rules, a hook, a user skill, and a `keep-me` MCP server in each harness config are planted too.
+- **Package-manager profile**: `apt-only` (Linux, no `brew`), `linuxbrew`, `brew` (macOS), `winget-only` and `winget-dev` (Windows), `npm-only`, or `polyglot`. Package managers outside the profile disappear after seeding. When the host still has one in a directory the sandbox `PATH` needs (Node's own directory, `/usr/bin`, `System32`), a stub that exits 127 takes its place, so the round models a present but broken manager and never runs the host copy. hm turns off `apt`, `dnf`, `pacman`, `apk`, and Homebrew (on `PATH` or not) in a sandbox, so a missing manager must lead to a fallback or an honest failure. The `brew` and `linuxbrew` profiles therefore do not exercise real Homebrew installs; they differ from `apt-only` only in which other managers exist.
+- **Walk**: batch updates (`hm update --all`), one-at-a-time updates (`hm update <id>` for each seeded harness in a shuffled order), or both, mixed with `hm status`, `hm discover`, `hm doctor`, `hm doctor --fix`, `hm skills sync --all`, `hm install`, `hm install --force` (the update path for utilities, MCP servers, and LSPs), `hm uninstall`, `hm backup create`, and undo (`hm backup restore` of the latest snapshot; hm has no `undo` command).
+
+After every step the runner checks the chaos lifecycle invariants (exit codes, valid JSON, no stack traces, no leaks, host unchanged), plus:
+
+- An update hm reports as successful moved the harness from its seeded version to the target, not a no-op, a wrong version, or a lost install. The harness stays on `PATH` with no new shadowed copy. `hm update --all` skips no outdated harness. A reported failure did not secretly succeed.
+- A reinstalled or installed command is on `PATH` once and answers `--version` with the target.
+- User files are byte-identical, and the `keep-me` MCP server is still in the Claude, Codex, and Gemini configs.
+- An update of a harness whose configs exist (Claude, Codex, Gemini), and an install that changed a harness config, recorded a #259 pre-mutation snapshot.
+- After `hm skills sync --all`, every copy of a drifted skill matches the highest version.
+
+Only items the round seeded or installed itself are uninstalled or force-reinstalled for real; any other item gets a `--dry-run`. If `hm status` sees an installed harness outside the sandbox, the update step is not run and the round fails with `host-harness-visible`. When no planned harness can be seeded on a platform, the round seeds the first seedable of `codex`, `gemini`, and `pi` instead.
+
+At the end of every round, pass or fail, the runner stops every child process and deletes the sandbox. A leftover sandbox fails the round. A failing walk is shrunk into `tape.json`, and the round writes `failures.json` with redacted details. `--rounds infinite` runs rounds until Ctrl+C; the first Ctrl+C finishes and tears down the current round, and a second one deletes the sandbox and exits.
+
+`--file-bugs` files GitHub issues for the failures. A failure's fingerprint hashes the invariant id, item kind, command, normalized error text, and platform; its family key is the same hash without the platform. For each family, the filer looks for an open issue that carries the family marker. If none exists, it files a `type: bug`, `triage: needed` issue assigned to the owner, with the OS, seed, replay command, shrunk steps, and redacted diagnostics, at most 3 new issues per run (`--max-issues`). If one exists, it comments only when this platform's fingerprint is not on the issue yet. Bodies go to `gh` on stdin. Tokens, home and sandbox paths, the user name, and the hostname are redacted. `--dry-run-bugs` prints the payloads and posts nothing.
+
+[`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) runs 6 rounds per leg every 6 hours on ubuntu, macOS, Windows, and a `node:26-bookworm-slim` container with the `apt-only` profile. Each leg uploads its tapes and failure records. The `file-bugs` job then files issues from all legs at once, with `issues: write` only in that job.
+
+```sh
+npm run test:chaos:downlevel -- --seed 7 --steps 20
+npm run test:chaos:downlevel -- --rounds infinite --out /tmp/downlevel
+npm run test:chaos:downlevel -- --rounds 20 --profile npm-only --file-bugs --dry-run-bugs
+npm run test:chaos:downlevel -- --replay /tmp/downlevel/seed-7/tape.json
+npm run test:chaos:downlevel -- --file-bugs-from ./artifacts --dry-run-bugs
 ```
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.

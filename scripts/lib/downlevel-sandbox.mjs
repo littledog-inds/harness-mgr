@@ -1,0 +1,271 @@
+// Sandbox seeding for the downlevel chaos QA runner (#680), on top of the chaos lifecycle sandbox
+// (#630). A round builds a fresh sandbox, installs every planned harness and ecosystem item at its
+// downlevel version through the fake package managers (the same install commands hm itself would
+// run), pins "latest" to the target version in hm's version cache, drops the package managers the
+// profile does not have, plants drifted skill copies and user files, and is destroyed at the end.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { HARNESS_CATALOG } from '../../src/catalog.js';
+import { getWinPathExts, writeFileAtomic } from '../../src/fs-safe.js';
+import { resolveStandaloneInstallerCommand } from '../../src/utilities.js';
+import { writeVersionCache } from '../../src/versions.js';
+import { SHIM_RUNTIME, buildShimPackages, createChaosSandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './chaos-sandbox.mjs';
+import { classifyCommand } from './chaos-shim-runtime.mjs';
+import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
+
+const IS_WIN = process.platform === 'win32';
+// npm harnesses every platform can seed, tried in order when no planned harness could be.
+const FALLBACK_HARNESSES = Object.freeze(['codex', 'gemini', 'pi']);
+const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 });
+
+/** The #630 sandbox for a downlevel plan: online, fast shims, no preinstalled harness launchers. */
+export function createDownlevelSandbox(plan, { parent } = {}) {
+  const e = plan.env;
+  const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none' };
+  const sb = createChaosSandbox(row, parent ? { parent } : {});
+  liveSandboxes.add(sb.top);
+  return sb;
+}
+
+// Sandboxes not yet destroyed, so an abort (second Ctrl+C) can still delete them.
+const liveSandboxes = new Set();
+
+/** Delete every sandbox this process created and has not destroyed yet. */
+export async function destroyAllSandboxes() {
+  await shutdownChildren();
+  for (const top of liveSandboxes) fs.rmSync(top, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  liveSandboxes.clear();
+}
+
+/** Run one fake package manager directly through the shim runtime (no shell, no .cmd wrapper). */
+const runPm = (sb, argv) => runIn(sb, process.execPath, [SHIM_RUNTIME, 'pm', ...argv], { timeoutMs: 60_000 });
+
+function setPins(sb, pins) {
+  const config = JSON.parse(fs.readFileSync(sb.shimConfig, 'utf8'));
+  if (pins) config.pins = pins;
+  else delete config.pins;
+  writePrivate(sb.shimConfig, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+/** SKILL.md text that depends on the name and version only, so equal versions are equal files. */
+export const skillText = (name, version) => `---\nname: ${name}\ndescription: Downlevel chaos drift fixture.\nversion: ${version}\n---\n\n# ${name} ${version}\n`;
+
+/**
+ * Seed the sandbox for `plan`. Items whose install does not run through a fake package manager on
+ * this platform are returned in `skipped` with the reason, never silently dropped.
+ *
+ * @param {any} sb sandbox from createDownlevelSandbox
+ * @param {any} plan
+ * @param {any[]} discovered `hm discover --limit all --json` from the same sandbox
+ */
+export async function seedEnvironment(sb, plan, discovered) {
+  const { packages, runnable } = buildShimPackages(discovered, classifyCommand);
+  writeShimConfig(sb, packages);
+  const specs = new Map(Object.values(packages).map((p) => [p.id, p]));
+  const byId = new Map((Array.isArray(discovered) ? discovered : []).map((x) => [x.id, x]));
+  const wanted = [...plan.harnesses.map((h) => ({ ...h, kind: 'harness' })), ...plan.items];
+  // If no planned harness can be seeded on this platform (Windows PowerShell installers, say), the
+  // first seedable npm harness stands in, so a round never passes with nothing to update.
+  const fallbacks = FALLBACK_HARNESSES.filter((id) => !wanted.some((w) => w.id === id)).map((id) => ({ id, from: plan.harnesses[0]?.from || '1.0.0', kind: 'harness', fallback: true }));
+  setPins(sb, Object.fromEntries([...wanted, ...fallbacks].map((w) => [w.id, w.from])));
+  const seeded = [];
+  const skipped = [];
+  const seedOne = async (w) => {
+    const item = byId.get(w.id);
+    const argv = installArgv(item?.defaultInstall || item?.install);
+    const cls = argv && classifyCommand(argv[0], argv.slice(1));
+    if (!item || !argv || !cls || cls.op !== 'install' || !specs.has(w.id)) {
+      skipped.push({ id: w.id, reason: item ? 'install not modelled on this platform' : 'not in the catalog on this platform' });
+      return false;
+    }
+    const r = await runPm(sb, argv);
+    if (r.code !== 0) {
+      skipped.push({ id: w.id, reason: `seed install exited ${r.code}` });
+      return false;
+    }
+    seeded.push({ id: w.id, kind: w.kind, from: w.from, pm: argv[0], bins: specs.get(w.id).bins || [], ...(w.fallback ? { fallback: true } : {}) });
+    return true;
+  };
+  for (const w of wanted.filter((x) => x.kind === 'harness')) await seedOne(w);
+  if (!seeded.length) {
+    for (const f of fallbacks) if (await seedOne(f)) break;
+    if (!seeded.length) throw new Error('setup: could not seed any downlevel harness');
+  }
+  for (const w of wanted.filter((x) => x.kind !== 'harness')) await seedOne(w);
+  setPins(sb, null);
+
+  // hm reads "latest" from its version cache when the registry is unreachable (the sandbox proxy
+  // is dead), so every harness source resolves to the target version.
+  const cache = {};
+  const ts = Date.now();
+  for (const h of HARNESS_CATALOG) {
+    const s = h.latestSource;
+    const key = s && s.type !== 'none' ? s.pkg || s.repo : null;
+    if (key) cache[`${s.type}:${key}`] = { version: TARGET_VERSION, ts };
+  }
+  writeVersionCache(cache, { cacheDir: sb.hmConfig });
+
+  // The profile's package managers stay; the others vanish, as if uninstalled after the seed.
+  const keep = new Set(PM_PROFILES[plan.env.profile].pms);
+  const blocked = [];
+  for (const name of fs.readdirSync(sb.shims)) {
+    const pm = name.replace(/\.cmd$/i, '');
+    if (keep.has(pm)) continue;
+    fs.rmSync(path.join(sb.shims, name), { force: true });
+    // A host copy of a dropped manager (Node's own dir, /usr/bin, System32) must never run: it gets
+    // a stub that fails like a missing command instead.
+    if (hostResolves(sb, pm)) {
+      writeBlockedStub(sb.shims, pm);
+      blocked.push(pm);
+    }
+  }
+
+  for (const sk of plan.skills || []) {
+    for (const c of sk.copies) writePrivate(path.join(sb.home, ...c.scope.split('/'), sk.name, 'SKILL.md'), skillText(sk.name, c.version));
+  }
+  const userFiles = seedUserFiles(sb);
+  return { seeded, skipped, specs, runnable, userFiles, blocked };
+}
+
+/** Check PATH and the standalone installer's fallback directories for a host command. */
+export function hostResolves(sb, name) {
+  const exts = IS_WIN ? ['.com', ...getWinPathExts(sb.env.PATHEXT)] : [''];
+  const dirs = sb.env.PATH.split(path.delimiter).filter((d) => path.isAbsolute(d) && !d.startsWith(sb.top + path.sep));
+  if (dirs.some((d) => exts.some((ext) => {
+    try {
+      return fs.statSync(path.join(d, name + ext)).isFile();
+    } catch {
+      return false;
+    }
+  }))) return true;
+  // Standalone installers can also resolve through well-known directories absent from PATH.
+  const result = resolveStandaloneInstallerCommand(name, {
+    env: sb.env, pathEnv: dirs.join(path.delimiter), homeDir: sb.home, cwd: sb.work, tmpDir: sb.tmp,
+  });
+  return result.ok && !fs.realpathSync(result.path).startsWith(sb.top + path.sep);
+}
+
+/** A launcher for `pm` that fails like a missing command (exit 127) and runs nothing else. */
+export function writeBlockedStub(dir, pm) {
+  const msg = `${pm}: not available in this package-manager profile (downlevel chaos)`;
+  const file = path.join(dir, IS_WIN ? `${pm}.cmd` : pm);
+  const text = IS_WIN ? `@echo off\r\necho ${msg} 1>&2\r\nexit /b 127\r\n` : `#!/bin/sh\necho '${msg}' >&2\nexit 127\n`;
+  writeFileAtomic(file, text, { mode: 0o700 });
+  return file;
+}
+
+/** Rules, hooks, and a user skill hm must never touch. Returns their paths by label. */
+export function seedUserFiles(sb) {
+  const files = {
+    '~/.claude/CLAUDE.md': path.join(sb.home, '.claude', 'CLAUDE.md'),
+    '~/.claude/hooks/user-hook.sh': path.join(sb.home, '.claude', 'hooks', 'user-hook.sh'),
+    'CODEX_HOME/AGENTS.md': path.join(sb.codexHome, 'AGENTS.md'),
+    '~/.gemini/GEMINI.md': path.join(sb.home, '.gemini', 'GEMINI.md'),
+    '~/.claude/skills/user-keep/SKILL.md': path.join(sb.home, '.claude', 'skills', 'user-keep', 'SKILL.md'),
+  };
+  for (const [label, file] of Object.entries(files)) writePrivate(file, `# user file ${label}\nDo not touch (#680).\n`);
+  return files;
+}
+
+/** sha256 per labelled file, or `absent`. */
+export function digestFiles(files) {
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [label, file] of Object.entries(files)) {
+    try {
+      out[label] = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    } catch {
+      out[label] = 'absent';
+    }
+  }
+  return out;
+}
+
+/** Raw text of the three harness configs that carry the user's `keep-me` MCP server. */
+export function readMcpConfigs(sb) {
+  const read = (f) => {
+    try {
+      return fs.readFileSync(f, 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  return { claude: read(sb.configs.claude), codex: read(sb.configs.codex), gemini: read(sb.configs.gemini) };
+}
+
+/** Config digests: did a command change any harness config? */
+export const configDigest = (sb) => JSON.stringify(digestFiles({ c: sb.configs.claude, s: sb.configs.claudeSettings, x: sb.configs.codex, g: sb.configs.gemini }));
+
+/** Each drifted skill's copies as they are on disk now (`text: null` when missing). */
+export function readSkillCopies(sb, skill) {
+  return {
+    name: skill.name,
+    copies: skill.copies.map((c) => {
+      try {
+        return { scope: c.scope, version: c.version, text: fs.readFileSync(path.join(sb.home, ...c.scope.split('/'), skill.name, 'SKILL.md'), 'utf8') };
+      } catch {
+        return { scope: c.scope, version: c.version, text: null };
+      }
+    }),
+  };
+}
+
+// Only the fixture package manager can record an install. Recheck its files before each mutation.
+export function ownsInstall(sb, item) {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(sb.chaos, 'shim-installed.json'), 'utf8'));
+    return Object.values(state).some((rec) => rec?.id === item && rec.files?.length > 0 &&
+      rec.files.every((file) => fs.realpathSync(file).startsWith(sb.top + path.sep)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How many sandbox PATH directories hold `bin`, and what the first one says to `--version`.
+ * Only sandbox directories count, so a host copy in /usr/bin never looks like a dual install.
+ */
+export async function probeBin(sb, bin) {
+  // Count real installs but probe the launcher the sandbox will actually run.
+  const dirs = sb.env.PATH.split(path.delimiter).filter((d) => d.startsWith(sb.top + path.sep));
+  const hits = dirs.map((d) => path.join(d, IS_WIN ? `${bin}.cmd` : bin)).filter((f) => {
+    try {
+      return fs.realpathSync(f).startsWith(sb.top + path.sep) && fs.statSync(f).isFile() && fs.statSync(f).size > 0;
+    } catch {
+      return false;
+    }
+  });
+  const count = hits.filter((f) => path.dirname(f) !== sb.shims).length;
+  if (!count) return { count: 0, version: null };
+  // Use a fixed working directory and a restricted basename. No directory or user text enters cmd syntax.
+  let r;
+  if (IS_WIN) {
+    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(bin)) return { count, version: null };
+    const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+    r = await runIn({ ...sb, work: path.dirname(hits[0]) }, cmd, ['/d', '/v:off', '/c', `.\\${bin}.cmd`, '--version'], { timeoutMs: 20_000 });
+  } else {
+    r = await runIn(sb, hits[0], ['--version'], { timeoutMs: 20_000 });
+  }
+  if (r.code !== 0 || r.timedOut) return { count, version: null };
+  const m = /\b(\d+\.\d+\.\d+)\b/.exec(r.stdout);
+  return { count, version: m ? m[1] : null };
+}
+
+/**
+ * Destroy the sandbox: stop every child it started, delete the tree, and report whether anything
+ * survived (zero state may carry over into the next round).
+ *
+ * @returns {{ ok: boolean, residue: string | null }}
+ */
+export function destroySandbox(sb) {
+  stopAllChildren();
+  try {
+    fs.rmSync(sb.top, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {}
+  if (fs.existsSync(sb.top)) return { ok: false, residue: '<sandbox>' };
+  liveSandboxes.delete(sb.top);
+  return { ok: true, residue: null };
+}
