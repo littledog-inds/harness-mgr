@@ -66,13 +66,24 @@ test('#636 clean: scanLeftoverArtifacts lists leftovers in grok/opencode/herdr/p
   const rels = ['.grok/bin/grok.old', '.opencode/bin/opencode.old.1', '.herdr/herdr.old', '.pi/agent/bin/pi.broken-20260101'];
   for (const r of rels) put(home, r, 'x');
   put(home, '.pi/agent/bin/keep.txt', 'x');
+  put(home, '.herdr/config.toml.old', 'user backup');
+  put(home, '.herdr/stale.broken-20260101/f', 'x');
   const code = "import('./src/scanner.js').then(m=>console.log(JSON.stringify(m.scanLeftoverArtifacts().map(a=>a.path))))";
-  const env = { ...process.env, HOME: home, USERPROFILE: home, HM_NO_HOST_DISCOVERY: '' };
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(root, 'xdg'),
+    APPDATA: path.join(root, 'ad'),
+    LOCALAPPDATA: path.join(root, 'lad'),
+  };
   const r = spawnSync(process.execPath, ['-e', code], { cwd: ROOT, env, encoding: 'utf8', shell: false });
   assert.equal(r.status, 0, r.stderr);
   const found = JSON.parse(r.stdout.trim().split('\n').pop());
   for (const rel of rels) assert.ok(found.includes(path.join(home, ...rel.split('/'))), `missing ${rel}`);
   assert.ok(!found.some((p) => p.endsWith('keep.txt')));
+  // ~/.herdr keeps the prefix allowlist: user backups of herdr config are not harness-owned artifacts.
+  assert.ok(!found.some((p) => p.includes('config.toml.old') || p.includes('stale.broken')));
 });
 
 test('#636 config-syntax: agy/pi/grok/cursor targets are present', () => {
