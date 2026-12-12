@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -151,10 +151,6 @@ function createMockTty({ cols = 120, rows = 34 } = {}) {
 
   const signalTarget = new EventEmitter();
   return { stdin, stdout, signalTarget, exitFn: () => {} };
-}
-
-function flush(ms = 25) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 // ── #160: Broken-hook false positives & missed broken hooks ──
@@ -921,21 +917,7 @@ test('#172: hm skills --diff and TUI diff view compare symlinked SKILL.md via re
     // 4. TUI diff view handles symlinked SKILL.md cleanly and preserves original paths
     const eco = scanEcosystem({ homeDir, cwd, pathEnv: '' });
     const tty = createMockTty({ cols: 120, rows: 34 });
-    const services = {
-      scanHostHarnesses: async () => ({ harnesses: [], artifacts: [] }),
-      scanHostHarnessesFast: async () => ({ harnesses: [], artifacts: [] }),
-      scanInstalledUtilitiesAsync: async () => [],
-      scanDesktopApps: () => ({ all: [], installed: [] }),
-      scanRunningProcesses: () => ({ byHarness: new Map(), byApp: new Map(), processes: [], wslVm: null }),
-      attachDiskFootprints: () => {},
-      scanEcosystem: () => eco,
-      checkLatestVersions: async () => ({}),
-      checkUtilityLatestVersions: async () => ({}),
-      checkSelfUpdate: async () => ({ updateAvailable: false }),
-      listWslDistros: async () => ({ available: false, distros: [] }),
-      loadWslCache: () => ({}),
-      refreshRemoteRegistry: async () => ({ ok: false }),
-    };
+    const frames = new EventEmitter();
     let ctl = null;
     try {
       ctl = await runTui({
@@ -945,19 +927,20 @@ test('#172: hm skills --diff and TUI diff view compare symlinked SKILL.md via re
         exitFn: tty.exitFn,
         env: { HM_NO_WELCOME: '1' },
         escapeCodeTimeout: 10,
-        services,
+        skipInitialRefresh: true,
+        initialState: { ecosystem: eco },
+        onFrame: () => {
+          if (ctl?.state.diffModal) frames.emit('diff');
+        },
       });
-      const deadline = Date.now() + 5000;
-      while ((ctl.state.loading || !(ctl.state.ecosystem?.skills?.length > 0)) && Date.now() < deadline) {
-        await flush(20);
-      }
       ctl.state.tab = 0;
       ctl.state.tabFilter.installed = 'skill';
       ctl.state.selected[0] = 0;
       ctl.render();
 
+      const diffPainted = once(frames, 'diff', { signal: AbortSignal.timeout(10_000) });
       tty.stdin.write('v');
-      await flush(40);
+      await diffPainted;
 
       assert.ok(ctl.state.diffModal, 'Pressing v on symlinked multi-copy skill must open diffModal');
       assert.equal(ctl.state.diffModal.diffResult?.ok, true, 'TUI diffModal must read symlinked SKILL.md cleanly');
