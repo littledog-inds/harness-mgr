@@ -173,6 +173,7 @@ export function analyzeStartup(parsed) {
     (!cmd ||
       (resolvedCmdName !== null &&
         (SIGNAL_AWARE_COMMANDS.has(resolvedCmdName) ||
+          (resolvedCmdName === 'skills' && ['remove', 'replace', 'keep'].includes(positional[0])) ||
           (resolvedCmdName === 'doctor' && (flags.has('--live') || flags.has('--fix') || flags.has('--fix-path'))) ||
           ((resolvedCmdName === 'rules' || resolvedCmdName === 'mcp' || resolvedCmdName === 'skills') &&
             typeof positional[0] === 'string' &&

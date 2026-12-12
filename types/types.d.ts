@@ -326,6 +326,32 @@ export type SkillCopyRecord = {
     updatedAt?: string;
 };
 export type SkillRecord = {
+    footprint?: {
+        lines: number;
+        bytes: number;
+        tokens: number;
+        capped: boolean;
+        bloated: boolean;
+        provenance: string;
+    } | null;
+    alternatives?: {
+        id: string;
+        name: string;
+        kind: 'installed' | 'catalog';
+        lines: number;
+        bytes: number;
+    }[];
+    largeCopies?: {
+        id: string;
+        selector: string;
+        scope: string;
+        path: string;
+        footprint: NonNullable<SkillRecord['footprint']>;
+        alternatives?: SkillRecord['alternatives'];
+        keptLarge?: boolean;
+    }[];
+    keptLarge?: boolean;
+    skillCategory?: string | null;
     id: string;
     name: string;
     description: string;
@@ -1054,6 +1080,11 @@ export type CliJsonValidationResult = {
 /**
  * Discovered agent skill with deduplication, override, and provenance metadata.
  * @typedef {Object} SkillRecord
+ * @property {{lines: number, bytes: number, tokens: number, capped: boolean, bloated: boolean, provenance: string} | null} [footprint]
+ * @property {{id: string, name: string, kind: 'installed' | 'catalog', lines: number, bytes: number}[]} [alternatives]
+ * @property {{id: string, selector: string, scope: string, path: string, footprint: NonNullable<SkillRecord['footprint']>, alternatives?: SkillRecord['alternatives'], keptLarge?: boolean}[]} [largeCopies]
+ * @property {boolean} [keptLarge]
+ * @property {string | null} [skillCategory]
  * @property {string} id
  * @property {string} name
  * @property {string} description

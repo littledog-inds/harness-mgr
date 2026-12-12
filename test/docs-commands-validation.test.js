@@ -195,7 +195,7 @@ const FETCH_STUB = `globalThis.fetch = async (input) => {
 };
 `;
 
-function createSandbox(stubUrl) {
+function createSandbox(stubUrl, command = '') {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-docs-cmds-'));
   const dirs = Object.fromEntries(
     ['home', 'config', 'cache', 'backups', 'dotfiles', 'xdg-config', 'xdg-cache', 'appdata', 'localappdata', 'work', 'bin', 'tmp'].map((d) => {
@@ -204,6 +204,13 @@ function createSandbox(stubUrl) {
       return [d, p];
     })
   );
+  if (/^hm skills (?:remove|replace) refactor\b/.test(command)) {
+    for (const [name, count] of [['refactor', 501], ['safe-refactor', 10]]) {
+      const dir = path.join(dirs.home, '.agents', 'skills', name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Refactor modules\n---\n${'Review code.\n'.repeat(count)}`);
+    }
+  }
   fs.writeFileSync(
     path.join(dirs.config, 'config.json'),
     JSON.stringify({ detectDesktopApps: false, offlineMode: true, registryUrl: 'https://127.0.0.1:1/catalog/registry.json' }),
@@ -313,7 +320,7 @@ test('#598 safe documented hm commands run live in an isolated offline sandbox',
     const queue = [...live];
     const worker = async () => {
       for (let command = queue.shift(); command !== undefined; command = queue.shift()) {
-        const sandbox = createSandbox(stubUrl);
+        const sandbox = createSandbox(stubUrl, command);
         // A shell expands `~/` before hm sees it; spawn without a shell does not, so expand to the sandbox HOME.
         const argv = tokenize(command).slice(1).map((a) => (a.startsWith('~/') ? path.join(sandbox.env.HOME, a.slice(2)) : a));
         try {

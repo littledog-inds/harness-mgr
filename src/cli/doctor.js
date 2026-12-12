@@ -556,6 +556,7 @@ export async function cmdDoctor(rawCtx) {
         harnessName: harnessObj?.name || null,
         path: item.path || null,
         sizeBytes: item.sizeBytes ?? null,
+        ...(item.largeSkill ? { footprint: item.skill.footprint, alternatives: item.skill.alternatives } : {}),
         ...(Array.isArray(item.cleanupCommands)
           ? {
               cleanupCommands: item.cleanupCommands.map((cmd) => ({
@@ -1229,6 +1230,7 @@ export async function cmdDoctor(rawCtx) {
   const ruleDiagItems = (diagnostics.items || []).filter(
     (it) =>
       it.kind === 'instruction-shadowing' ||
+      it.largeSkill ||
       it.kind === 'instruction-size' ||
       it.kind === 'instruction-hygiene'
   );

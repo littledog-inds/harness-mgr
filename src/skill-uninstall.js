@@ -82,11 +82,11 @@ export function normalizeSkillSource(raw) {
 }
 
 /** Each lock file that exists, with its parsed skills map (name -> record). Unparseable files are reported. */
-function readLockFiles(opts) {
+function readLockFiles(opts, directories = null) {
   const agents = path.dirname(agentsSkillsDir(opts));
   const out = [];
   const seen = new Set();
-  for (const dir of [agents, path.join(agents, 'skills')]) {
+  for (const dir of directories || [agents, path.join(agents, 'skills')]) {
     for (const file of LOCK_FILE_NAMES) {
       const abs = path.join(dir, file);
       const key = normalizeFsPath(abs);
@@ -178,7 +178,6 @@ export function planSkillUninstall(names, opts = {}) {
   const root = agentsSkillsDir(opts);
   const rootReal = realOrNull(root);
   const safe = names.filter(isSafeSkillName);
-  const lower = new Set(safe.map((n) => n.toLowerCase()));
   const skills = safe.map((name) => {
     const canonical = path.join(root, name);
     const st = lstatOrNull(canonical);
@@ -206,9 +205,17 @@ export function planSkillUninstall(names, opts = {}) {
     }
     return { name, canonical: kind === 'dir' || kind === 'link' ? { path: canonical, kind } : null, links, kept, locked: false };
   });
+  const { lockFiles, errors } = planSkillLockRemoval(safe, opts);
+  const locked = new Set(lockFiles.flatMap((l) => l.names.map((n) => n.toLowerCase())));
+  for (const s of skills) s.locked = locked.has(s.name.toLowerCase());
+  return { home, skills, lockFiles, errors };
+}
+
+export function planSkillLockRemoval(names, opts, directories = null) {
+  const lower = new Set(names.map((n) => n.toLowerCase()));
   const lockFiles = [];
   const errors = [];
-  for (const lock of readLockFiles(opts)) {
+  for (const lock of readLockFiles(opts, directories)) {
     if (lock.error) {
       if (lock.entries.length === 0 && lock.doc === null) errors.push({ path: lock.absPath, reason: lock.error });
       continue;
@@ -218,9 +225,7 @@ export function planSkillUninstall(names, opts = {}) {
     const removed = lock.entries.filter((e) => lower.has(e.name.toLowerCase())).map((e) => e.name);
     lockFiles.push({ absPath: lock.absPath, names: removed, content: `${JSON.stringify(next, null, 2)}\n`, expectedHash: lock.sha256, doc: lock.doc });
   }
-  const locked = new Set(lockFiles.flatMap((l) => l.names.map((n) => n.toLowerCase())));
-  for (const s of skills) s.locked = locked.has(s.name.toLowerCase());
-  return { home, skills, lockFiles, errors };
+  return { lockFiles, errors };
 }
 
 /** True when the plan removes anything. */
@@ -251,7 +256,7 @@ export function publicSkillPlan(plan, results = null) {
  * @feature config-writes
  * @boundary Deletes ~/.agents/skills/<name> trees and the harness skill links that point at them, and rewrites ~/.agents/.skill-lock.json atomically with mode 0600, after one pre-mutation backup; separate copies and foreign links are kept.
  * @param {ReturnType<typeof planSkillUninstall>} plan
- * @param {{ snapshot: (paths: string[]) => Promise<string | null>, signal?: AbortSignal | null }} opts
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, signal?: AbortSignal | null, checkParents?: () => void }} opts
  */
 export async function applySkillUninstallPlan(plan, opts) {
   const { treeIdentity, removeListedTree } = await import('./auto-backup.js');
@@ -270,6 +275,7 @@ export async function applySkillUninstallPlan(plan, opts) {
     const listed = [];
     const now = await treeIdentity(p, listed);
     if (!now || now !== before.get(p)) throw Object.assign(new Error(`${t(p)} changed after the backup; kept it`), { code: 'ECHANGED' });
+    opts.checkParents?.();
     removeListedTree(listed);
   };
   for (const s of plan.skills) {
@@ -291,11 +297,11 @@ export async function applySkillUninstallPlan(plan, opts) {
   const failedNames = new Set(plan.skills.filter((s) => status.get(s.name) === 'error').map((s) => s.name.toLowerCase()));
   const nameOf = new Map(plan.skills.map((s) => [s.name.toLowerCase(), s.name]));
   for (const lock of plan.lockFiles) {
-    const drop = lock.names.filter((n) => !failedNames.has(n.toLowerCase()));
+    const drop = lock.names.filter((n) => !failedNames.has((lock.owner || n).toLowerCase()));
     if (drop.length === 0) continue;
     const next = drop.length === lock.names.length ? null : withoutLockNames(lock.doc, new Set(drop.map((n) => n.toLowerCase())));
     const content = next ? `${JSON.stringify(next, null, 2)}\n` : lock.content;
-    const res = writeManagedFileAtomic(plan.home, lock.absPath, content, {
+    const res = writeManagedFileAtomic(lock.anchor || plan.home, lock.absPath, content, {
       expectedHash: lock.expectedHash,
       mode: 0o600,
       preserveMode: false,
