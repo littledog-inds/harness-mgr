@@ -108,11 +108,11 @@ async function listStatuslines(ctx) {
   console.log(`  ${c.gray('Run `hm statusline sync --dry-run` to preview a cross-harness sync.')}\n`);
 }
 
-function renderSyncResult(result) {
+function renderSyncResult(result, { compact = false } = {}) {
   const cols = resolveCliColumns();
   console.log(`\n${c.bold(c.cyan(result.dryRun ? 'Statusline Sync (dry-run)' : 'Statusline Sync'))}`);
   console.log(c.gray(dividerLine(cols)));
-  if (result.canonical) {
+  if (result.canonical && !compact) {
     const origin = { preset: 'preset', segments: '--segments', source: '--source', saved: 'saved canonical', default: 'default preset' }[result.canonical.origin] || result.canonical.origin;
     console.log(`  ${c.bold('Canonical:')} ${cleanSingleLine(result.canonical.segments.join(', '))} ${c.gray(`(${origin}${result.canonical.preset ? ` ${result.canonical.preset}` : ''})`)}`);
   }
@@ -125,7 +125,10 @@ function renderSyncResult(result) {
   for (const op of result.operations || []) {
     const action = op.appliedAction || op.status;
     console.log(`  ${badges[action] || c.gray(`[${action}]`)} ${c.bold(cleanSingleLine(op.label))} ${c.gray(cleanSingleLine(op.relPath))}`);
-    const notes = [op.reason, ...(op.unsupportedSegments?.length ? [`No native equivalent for: ${op.unsupportedSegments.join(', ')}`] : []), ...(op.warnings || [])];
+    // After a confirmed prompt the preview already showed the notes; only the outcome is new.
+    const notes = compact
+      ? [op.status === 'error' ? op.reason : null]
+      : [op.reason, ...(op.unsupportedSegments?.length ? [`No native equivalent for: ${op.unsupportedSegments.join(', ')}`] : []), ...(op.warnings || [])];
     for (const note of notes.filter(Boolean)) {
       for (const line of wrapIndentedText(cleanSingleLine(note), cols, { indent: 6, continuationIndent: 6, style: c.gray })) console.log(line);
     }
@@ -178,6 +181,15 @@ async function syncCmd(ctx) {
     const preview = await syncStatuslines({ ...opts, dryRun: true });
     if (preview.canonical) renderSyncResult(preview);
     if (!preview.ok && preview.code !== 'SYNC_ERRORS') return finish(preview, jsonMode);
+    const drifted = (preview.operations || []).filter((o) => o.status === 'drift');
+    if (drifted.length > 0 && !opts.onDrift) {
+      // Fail closed before asking: a "yes" must never be followed by a DRIFT_CONFLICT.
+      throw new CliError(`${drifted.length} target(s) have a statusline that hm did not write: ${drifted.map((o) => cleanSingleLine(o.label)).join(', ')}. Nothing was changed.`, {
+        exitCode: 1,
+        code: 'DRIFT_CONFLICT',
+        hint: 'Re-run with `--on-drift overwrite` to replace them, or `--on-drift keep-local` to skip them.',
+      });
+    }
     const pending = (preview.operations || []).filter((o) => ['create', 'update', 'drift'].includes(o.status));
     if (pending.length === 0) {
       console.log(`  ${c.gray('Nothing to sync.')}\n`);
@@ -197,7 +209,7 @@ async function syncCmd(ctx) {
   if (jsonMode) {
     console.log(JSON.stringify(result, null, 2));
   } else if (result.canonical) {
-    renderSyncResult(result);
+    renderSyncResult(result, { compact: !dryRun && !autoYes });
   }
   return finish(result, jsonMode, true);
 }
