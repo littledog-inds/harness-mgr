@@ -63,6 +63,7 @@ import {
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { ACTIVITY_LOG_FILENAME, appendActivity, clearActivityLog } from '../activity-log.js';
+import { ERROR_JOURNAL_FILENAME, clearErrorJournal } from '../error-journal.js';
 
 /** Resolved config file path for display: user data that `--ascii` prints exactly (#331). */
 function configPathText() {
@@ -282,6 +283,7 @@ export async function cmdConfig(ctx) {
     console.log(`  autoBackupEnabled: ${(cfg.autoBackupEnabled ?? true) ? c.green('on') : c.yellow('off')} ${c.gray(`(Automatic backups, at most every ${cfg.autoBackupIntervalHours ?? 24}h)`)}`);
     console.log(`  remoteControlEnabled: ${(cfg.remoteControlEnabled ?? true) ? c.green('on') : c.yellow('off')}`);
     console.log(`  activityLogEnabled:${(cfg.activityLogEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Persist redacted activity log for `hm log`)')}`);
+    console.log(`  errorJournalEnabled:${(cfg.errorJournalEnabled ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Record redacted errors locally for `hm errors`)')}`);
     console.log(`  autoSyncSkills: ${cfg.autoSyncSkills ? c.green('on') : c.yellow('off')} ${c.gray('(Relink strictly-older skill copies after a skill update)')}`);
     console.log(
       `  environmentId:     ${cfg.environmentId ? c.cyan(cfg.environmentId) : c.gray('not generated (run `hm config env-id regenerate`)')}`
@@ -914,6 +916,39 @@ export async function cmdConfig(ctx) {
     );
     if (!enabled) {
       console.log(c.gray('Existing entries are kept. Run `hm log --clear` to delete them.'));
+    }
+    return;
+  }
+
+  if (key === 'error-journal' || key === 'errorjournal' || key === 'errorjournalenabled') {
+    if (!val) {
+      throwMissingConfigArg(
+        'hm config error-journal <on|off>',
+        ['hm config error-journal on', 'hm config error-journal off'],
+        'Missing required value <on|off> for `hm config error-journal`.'
+      );
+    }
+    if (val !== 'on' && val !== 'off' && val !== 'true' && val !== 'false') {
+      reportConfigError(ctx, `Invalid error-journal setting "${cleanSingleLine(val)}". Expected \`on\` or \`off\`.`, 2, {
+        usage: 'hm config error-journal <on|off>',
+        examples: ['hm config error-journal on', 'hm config error-journal off'],
+        hint: "Run 'hm config --help' for details.",
+      });
+    }
+    const enabled = val === 'on' || val === 'true';
+    const saved = persistConfigOrFail(ctx, { errorJournalEnabled: enabled }, 'save error-journal setting');
+    if (!saved) return;
+    if (flags.has('--json')) {
+      console.log(
+        JSON.stringify({ ok: true, key: 'errorJournalEnabled', value: enabled, path: saved.path || getConfigPath() }, null, 2)
+      );
+      return;
+    }
+    console.log(
+      `Local error journal is now ${enabled ? c.green('ON') : c.yellow('OFF')} (${c.gray(cleanSingleLine(getConfigPath()))}).`
+    );
+    if (!enabled) {
+      console.log(c.gray('Existing records are kept. Run `hm errors clear` to delete them.'));
     }
     return;
   }
@@ -1561,7 +1596,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'purge') {
-    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME];
+    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME, ERROR_JOURNAL_FILENAME];
     const CONFIG_OWNED_DIRS = ['themes'];
     const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
@@ -1810,8 +1845,9 @@ export async function cmdConfig(ctx) {
 
           for (const fileName of plan.files) {
             const entryPath = path.join(dir, fileName);
-            if (fileName === ACTIVITY_LOG_FILENAME) {
-              const result = clearActivityLog({ configDir: dir, regularFileOnly: true });
+            if (fileName === ACTIVITY_LOG_FILENAME || fileName === ERROR_JOURNAL_FILENAME) {
+              const clearLog = fileName === ACTIVITY_LOG_FILENAME ? clearActivityLog : clearErrorJournal;
+              const result = clearLog({ configDir: dir, regularFileOnly: true });
               if (!result.ok) errors.push({ path: entryPath, error: result.error });
               if (result.removed) removed.push(entryPath);
               continue;
@@ -2027,7 +2063,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

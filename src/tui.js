@@ -176,6 +176,10 @@ import {
   renderFrame,
 } from './tui/render.js';
 import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
+import { createErrorInboxActions } from './tui/actions/error-inbox.js';
+import { isRecentTuiFailureToast } from './tui/actions/activity.js';
+import { loadErrorInbox } from './tui/error-inbox.js';
+import { onNewErrorRecorded, recordError } from './error-journal.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createSkillUpdateWatcher } from './tui/skill-update-drift.js';
 import { createMouseHandler } from './tui/mouse.js';
@@ -841,6 +845,11 @@ export async function runTui(opts = {}) {
     mouseEnabled: opts.mouseOverride ?? Boolean(cfg.mouse ?? true),
     appVersion,
   });
+  // Footer badge for recorded errors that are not uploaded yet (#675); every new fingerprint this process records bumps it.
+  state.errorInboxUnfiled = loadErrorInbox().unfiled;
+  const stopErrorBadge = onNewErrorRecorded(() => {
+    state.errorInboxUnfiled = (Number(state.errorInboxUnfiled) || 0) + 1;
+  });
   if (opts.initialState && typeof opts.initialState === 'object') {
     Object.assign(state, opts.initialState);
   }
@@ -1323,6 +1332,7 @@ export async function runTui(opts = {}) {
     autoBackupAbort.abort();
     cancelPendingMutations();
     const wasTuiSuspended = tuiSuspended;
+    stopErrorBadge();
     exited = true;
     tuiSuspended = false;
     handoffPending = false;
@@ -1510,6 +1520,10 @@ export async function runTui(opts = {}) {
     }
     const isSevere = entry.level === 'warn' || entry.level === 'error';
     state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
+    // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
+    if (entry.level === 'error' && !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) && !isRecentTuiFailureToast(entry.text)) {
+      recordTuiError({ message: entry.text }, 'tui-toast');
+    }
     const durationMs = isSevere ? 6000 : 4000;
     runWithInputSource('local', () => {
       toastTimer = setTimeout(() => {
@@ -1520,6 +1534,21 @@ export async function runTui(opts = {}) {
     });
     toastTimer.unref?.();
   }
+
+  // Record one TUI error in the local error journal (#675). Never throws into the event loop.
+  function recordTuiError(err, kind) {
+    try {
+      recordError(err, { kind, source: 'tui', appVersion });
+    } catch {}
+  }
+  // Upload, refresh, and dismiss go through the remote mutation gate, and issue creation uses the gated service (#675).
+  const errorInboxActions = createErrorInboxActions({
+    state,
+    render: () => render(),
+    setNotice: (level, text) => setNotice(level, text),
+    authorize: (operation) => mutationGate.authorize(operation),
+    deps: { submit: (...args) => submitBugReportViaGh(...args) },
+  });
 
   let pendingAsyncCopyFinish = null;
 
@@ -2924,6 +2953,8 @@ export async function runTui(opts = {}) {
 
     // Persist one redacted activity record per mutating Log Modal run (#255), even if the modal was dismissed early.
     const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
+    // The last stderr line explains a failure that returns no error object (#675).
+    let lastErrLine = '';
     const logModalActivity = (outcome, err = null) => {
       if (!activity) return;
       recordTuiActivity(
@@ -2932,13 +2963,18 @@ export async function runTui(opts = {}) {
           outcome,
           durationMs: Date.now() - now,
           summary: actionLabel,
-          ...(err ? { error: err?.message || String(err) } : {}),
+          ...(err
+            ? { error: err?.message || String(err) }
+            : outcome === 'failed' && lastErrLine
+              ? { error: lastErrLine }
+              : {}),
         },
         { config: state.config }
       );
     };
 
     const onLine = (line, isErr, meta = {}) => {
+      if (isErr && meta?.stream !== 'meta' && typeof line === 'string' && line.trim()) lastErrLine = line.trim();
       if (state.modal !== modal) return;
       appendLogModalLine(modal, line, isErr, meta);
       // Meta lines (command echo, cancel notices) paint at once; command output coalesces.
@@ -3624,8 +3660,11 @@ export async function runTui(opts = {}) {
       submittingAction: null,
       statusMessage: null,
       statusKind: null,
+      view: bugOpts.view === 'errors' ? 'errors' : 'report',
+      errorTabCount: loadErrorInbox().entries.length,
     };
     state.bugReportModal = bm;
+    if (bm.view === 'errors') errorInboxActions.openRecordedErrors(bm);
     render();
 
     if (!allowGh) return;
@@ -4230,6 +4269,7 @@ export async function runTui(opts = {}) {
 
   const actions = {
     ...baseActions,
+    ...errorInboxActions,
     openBugReportModal,
     openBugReportForActiveContext,
     closeBugReportModal,
@@ -4285,6 +4325,7 @@ export async function runTui(opts = {}) {
     shouldIgnoreSignal: (signal) =>
       signal === 'SIGINT' && Boolean(stdin.isTTY) && tuiSuspended && Boolean(activeHandoff?.isActive?.()),
     onFatalError: (err, kind) => {
+      recordTuiError(err, kind === 'unhandledRejection' ? 'rejection' : 'exception');
       console.error(`[hm] Fatal ${kind}:`, err);
     },
   });

@@ -1828,6 +1828,9 @@ export function buildFooter(state, width) {
   }
 
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
+  // Subtle badge while recorded errors wait for `!` > Tab > U (#675).
+  const unfiledErrors = Math.max(0, Math.floor(Number(state?.errorInboxUnfiled) || 0));
+  if (unfiledErrors > 0) pairs = [['!', `${unfiledErrors} new error${unfiledErrors === 1 ? '' : 's'}`], ...pairs];
   const fittedParts = [];
   let usedW = 1; // leading space
   for (let i = 0; i < pairs.length; i++) {

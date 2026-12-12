@@ -41,6 +41,7 @@ import {
   loadShell,
   loadLog,
   loadBugReport,
+  loadErrors,
   loadRemote,
   loadCompletion,
   loadTui,
@@ -420,6 +421,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'dotfiles': await (await loadDotfiles()).cmdDotfiles(ctx); break;
     case 'shell': await (await loadShell()).cmdShell(ctx); break;
     case 'log': await (await loadLog()).cmdLog(ctx); break;
+    case 'errors': await (await loadErrors()).cmdErrors(ctx); break;
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
     case 'self-update':

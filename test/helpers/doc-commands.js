@@ -327,7 +327,7 @@ export function validateHmCommand(command) {
 const READ_ONLY_COMMANDS = new Set([
   'status', 'check', 'doctor', 'log', 'usage', 'sessions', 'lsp', 'skills', 'hooks', 'mcp', 'rules', 'desktop',
   'ps', 'completion', 'discover', 'changelog', 'ecosystem', 'registry', 'backup', 'dotfiles', 'workspace',
-  'config', 'bug-report', 'help', 'version', 'shell',
+  'config', 'bug-report', 'errors', 'help', 'version', 'shell',
 ]);
 
 /** Subactions of read-only commands that only read. Any other subaction is a write. */
@@ -339,11 +339,13 @@ const READ_ONLY_SUBACTIONS = new Map([
   ['mcp', new Set()],
   ['rules', new Set()],
   ['skills', new Set()],
+  ['errors', new Set(['list'])],
 ]);
 
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
 const DRY_RUN_COMMANDS = new Set([
   'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup',
+  'errors',
 ]);
 
 /**
@@ -392,6 +394,7 @@ export const STATIC_ONLY_COMMAND_REASONS = Object.freeze({
   skills: 'replaces drifted skill copies',
   config: 'changes hm config',
   registry: 'replaces the Discover registry cache over the network',
+  errors: 'files GitHub issues or changes the local error journal',
 });
 
 /**

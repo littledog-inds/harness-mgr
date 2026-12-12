@@ -3202,6 +3202,13 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
+    // Earlier cases can populate the shared journal. Keep uploads in dry-run mode.
+    { command: 'errors', option: '--json', args: ['errors', '--json'], expectExit: [0], expectJson: true },
+    { command: 'errors', option: 'list --all --refresh', args: ['errors', 'list', '--all', '--refresh'], expectExit: [0] },
+    { command: 'errors', option: 'upload --dry-run --dismiss-offline --json --yes -y', args: ['errors', 'upload', '--dry-run', '--dismiss-offline', '--json', '--yes', '-y'], expectExit: [0], expectJson: true },
+    { command: 'errors', option: 'upload -n --select', args: ['errors', 'upload', '-n', '--select'], expectExit: [0] },
+    { command: 'errors', option: 'dismiss (missing id)', args: ['errors', 'dismiss'], expectExit: [2] },
+    { command: 'errors', option: 'clear --yes', args: ['errors', 'clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
     { command: 'self-update', option: '--check -f', args: ['self-update', '--check', '-f'], expectExit: [0, 1] },
     // #517: bare `hm update` is the self-update command; `--check` keeps these read-only.

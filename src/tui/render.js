@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import { BRACKETED_PASTE_OFF } from './input.js';
@@ -1370,7 +1371,10 @@ function buildFrame(state, cols, rows, hitMap) {
   } else if (topModal === 'bugReport') {
     const bgLines = getBgLines();
     const bmMeta = { maxScroll: 0, editBtnRange: null };
-    const bmLines = renderBugReportModal(renderState.bugReportModal, W, bodyH, { meta: bmMeta });
+    const bmLines =
+      renderState.bugReportModal.view === 'errors'
+        ? renderErrorInboxView(renderState.bugReportModal.errorInbox, W, bodyH, { meta: bmMeta })
+        : renderBugReportModal(renderState.bugReportModal, W, bodyH, { meta: bmMeta });
     const placement = renderCenteredOverlay(W, bodyH, bmLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {

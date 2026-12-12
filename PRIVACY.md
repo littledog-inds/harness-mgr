@@ -58,11 +58,12 @@ HM_DEBUG_NET=1 hm check            # Same live network trace via environment var
 
 ## Local Files Written
 
-`hm`-owned JSON config, cache, and state files (`config.json`, `inventory-cache.json`, `version-cache.json`, `self-update-cache.json`, `wsl-cache.json`, `registry-cache/`, `dotfiles-state.json`) are written atomically (`O_CREAT|O_EXCL` temp file + rename) with `0600` file permissions; missing parent directories inherit the process umask, while sensitive subdirectories such as `backups/` explicitly set `0700`. `activity.jsonl` appends directly with `0600` on normal writes and uses atomic temp-file replacement during log rotation:
+`hm`-owned JSON config, cache, and state files (`config.json`, `inventory-cache.json`, `version-cache.json`, `self-update-cache.json`, `wsl-cache.json`, `registry-cache/`, `dotfiles-state.json`) are written atomically (`O_CREAT|O_EXCL` temp file + rename) with `0600` file permissions; missing parent directories inherit the process umask, while sensitive subdirectories such as `backups/` explicitly set `0700`. `activity.jsonl` appends directly with `0600` on normal writes and uses atomic temp-file replacement during log rotation; `errors.jsonl` is always rewritten atomically with `0600` under a writer lock:
 
 - **Config directory** (`${XDG_CONFIG_HOME:-~/.config}/harness-mgr` on Linux, macOS, and WSL; `%LOCALAPPDATA%\harness-mgr` on Windows; overridden by `HM_CONFIG_DIR`):
   - `config.json` — saved preferences, pinned versions, ignored harnesses, and optional random Environment GUID
   - `activity.jsonl` — secret-redacted log of mutating `hm` actions (disable with `hm config activity-log off`)
+  - `errors.jsonl` — secret-redacted error journal for `hm errors`: one record per error fingerprint with its count and the GitHub issue it was filed as. Tokens, env values, credential paths, home paths, your OS user name, and the host name are removed before the record is written; stack paths keep only `src/…` or a file name. Nothing is sent until you run `hm errors upload` (or press `U` twice in the TUI `!` → `Tab` Recorded Errors tab). Disable with `hm config error-journal off`
   - `inventory-cache.json` — allowlisted display metadata for fast startup (drops commands, env vars, and secret-like strings)
   - `themes/` — user-created custom TUI themes
   - `backups/` (or `HM_BACKUP_DIR`) — local content-addressable config backups taken before destructive fixes (excludes known auth/credential files; accepted config files are stored verbatim)
@@ -86,7 +87,8 @@ HM_DEBUG_NET=1 hm check            # Same live network trace via environment var
 
 ```bash
 hm log --clear --yes               # Wipe only the local activity log (activity.jsonl)
-hm config purge --yes              # Remove config.json, themes/, activity.jsonl, and caches (takes a pre-purge backup when possible; leaves backups/ and dotfiles-state.json intact)
+hm errors clear --yes              # Wipe only the local error journal (errors.jsonl)
+hm config purge --yes              # Remove config.json, themes/, activity.jsonl, errors.jsonl, and caches (takes a pre-purge backup when possible; leaves backups/ and dotfiles-state.json intact)
 hm backup list                     # List local backup snapshots
 hm backup delete <id> --yes        # Delete specific backup snapshots (or remove <configDir>/backups)
 ```
