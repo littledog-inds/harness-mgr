@@ -1,6 +1,6 @@
 // Doctor: workspace, Codex, and Claude instruction-file checks.
 
-import { ROOT_INSTRUCTIONS, fixableInstructionLink } from './dangling-links.js';
+import { fixableInstructionLink } from './dangling-links.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -109,19 +109,6 @@ export function checkWorkspaceInstructionFiles(c) {
 
   // Diverged sibling instruction files (CLAUDE.md, AGENTS.md, GEMINI.md) in cwd
   if (cwd) {
-    for (const name of ROOT_INSTRUCTIONS) {
-      const file = path.join(cwd, name);
-      if (!lstatSafe(file)?.isSymbolicLink()) continue;
-      const resolved = resolveLocalPathSafe(file);
-      if (resolved.reason !== 'broken-symlink') continue;
-      pushItem({
-        key: `instruction-hygiene:dangling-symlink:${normalizeFsPath(file)}`,
-        kind: 'instruction-hygiene', severity: 'warn', title: `Dangling instruction symlink: ${name}`,
-        subtitle: 'broken symlink', detail: `${name} points to a missing instruction file. Remove or relink it.`,
-        harness: null, path: file, danglingInstructionLink: fixableInstructionLink(file, { cwd, homeDir }),
-        sizeBytes: 0, actions: ['open-config'],
-      });
-    }
     const siblingSpecs = [
       {
         name: 'CLAUDE.md',
