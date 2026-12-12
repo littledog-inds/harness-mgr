@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
+import { rmTemp } from './helpers/rm-temp.js';
 import { publishNoReplace } from '../src/publish-no-replace.js';
 import { acquireWriterLock, OWNER_SCOPE } from '../src/file-lock.js';
 import { writeManagedFileAtomic } from '../src/sync/drift-store.js';
@@ -13,26 +14,45 @@ import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js
 const nativePlatform = ['darwin', 'linux', 'win32'].includes(process.platform);
 const run = promisify(execFile);
 
-// Probe the installed interpreter and native symbol independently of the production helper.
-function supportsNativeMove() {
+// Check the native operation on the same volume as the test fixtures, independently of production.
+function probeNativeMove(dir) {
   const probe = (cmd, args, opts = {}) => childProcess.spawnSync(cmd, args, {
-    cwd: '/', env: {}, stdio: 'ignore', timeout: 15_000, ...opts,
+    cwd: dir, env: {}, shell: false, stdio: 'ignore', timeout: 15_000, ...opts,
   }).status === 0;
   if (process.platform === 'linux') {
-    return probe('/usr/bin/python3', ['-I', '-S', '-c', "import ctypes; ctypes.CDLL(None).renameat2"]);
+    return probe('/usr/bin/python3', ['-I', '-S', '-c',
+      "import ctypes, sys; sys.exit(ctypes.CDLL(None).renameat2(-100, b'source', -100, b'target', 1) != 0)"]);
   }
   if (process.platform === 'darwin') {
-    return probe('/usr/bin/ruby', ['--disable=gems', '-rfiddle', '-e', "Fiddle::Handle::DEFAULT['renamex_np']"]);
+    return probe('/usr/bin/ruby', ['--disable=gems', '-rfiddle/import', '-e',
+      `module Lib
+  extend Fiddle::Importer
+  dlload Fiddle::Handle::DEFAULT
+  extern 'int renamex_np(char*, char*, int)'
+end
+exit(Lib.renamex_np('source', 'target', 4).zero?)`]);
   }
   if (process.platform === 'win32') {
     const root = resolveAuthoritativeWindowsSystemRoot();
     if (!root) return false;
-    const dir = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0');
-    return probe(path.join(dir, 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
-      'if (-not [IO.File].GetMethod("Move", [type[]]@([string],[string]))) { exit 1 }'],
-    { cwd: dir, env: { SystemRoot: root, windir: root } });
+    const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    return probe(exe, ['-NoProfile', '-NonInteractive', '-Command',
+      "$ErrorActionPreference = 'Stop'; [IO.File]::Move($env:HM_PROBE_SOURCE, $env:HM_PROBE_TARGET)"],
+    { cwd: path.dirname(exe), env: { SystemRoot: root, windir: root,
+      HM_PROBE_SOURCE: path.join(dir, 'source'), HM_PROBE_TARGET: path.join(dir, 'target') } });
   }
   return false;
+}
+
+function supportsNativeMove() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-probe-move-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'source'), 'probe', { mode: 0o600, flag: 'wx' });
+    return probeNativeMove(dir) && !fs.existsSync(path.join(dir, 'source')) &&
+      fs.readFileSync(path.join(dir, 'target'), 'utf8') === 'probe';
+  } finally {
+    rmTemp(dir);
+  }
 }
 
 const nativeMove = supportsNativeMove();
@@ -40,11 +60,19 @@ const needsNativeMove = nativeMove ? false : 'the system helper or its no-replac
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-noreplace-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const tmp = path.join(dir, "stage [$x] 'é'");
   const dest = path.join(dir, "dest; $x 'é'");
+  t.after(() => {
+    // exFAT on macOS lists decomposed names and AppleDouble companions. Unlink the
+    // original names first so the filesystem also removes their metadata.
+    for (const file of [tmp, dest]) {
+      const entry = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (entry && !entry.isDirectory()) fs.unlinkSync(file);
+    }
+    rmTemp(dir);
+  });
   fs.writeFileSync(tmp, 'complete\n', { mode: 0o600 });
-  return { dir, tmp, dest };
+  return { dir, tmp, dest, initialEntries: fs.readdirSync(dir).sort() };
 }
 
 test('#657: native no-replace move publishes complete bytes and consumes the temp', { skip: needsNativeMove }, (t) => {
@@ -133,7 +161,7 @@ function unsupportedLink() {
 }
 
 test('#657: sync creation on a volume without hard links honors native helper availability', (t) => {
-  const { dir, dest, tmp } = fixture(t);
+  const { dir, dest, initialEntries } = fixture(t);
   t.mock.method(fs, 'linkSync', unsupportedLink);
   const res = writeManagedFileAtomic(dir, dest, 'complete rules\n', { expectedHash: null });
   if (nativeMove) {
@@ -141,30 +169,30 @@ test('#657: sync creation on a volume without hard links honors native helper av
     assert.equal(fs.readFileSync(dest, 'utf8'), 'complete rules\n');
   } else {
     assert.equal(res.code, 'ENOTSUP');
-    assert.deepEqual(fs.readdirSync(dir), [path.basename(tmp)]);
+    assert.deepEqual(fs.readdirSync(dir).sort(), initialEntries);
   }
 });
 
 test('#657: strict lock creation fails cleanly on an unsupported volume', (t) => {
-  const { dir, tmp } = fixture(t);
+  const { dir, initialEntries } = fixture(t);
   const lock = path.join(dir, 'config.json.lock');
   t.mock.method(fs, 'linkSync', unsupportedLink);
   t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: 'ENOTSUP' }));
   assert.throws(() => acquireWriterLock(lock, { waitMs: 0, requireDeadOwner: true }), { code: 'ENOTSUP' });
-  assert.deepEqual(fs.readdirSync(dir), [path.basename(tmp)]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), initialEntries);
 });
 
-test('#657: a Node-only host refuses a strict lock when hard links fail', {
-  skip: nativeMove ? 'the native move helper is available' : false,
+test('#657: a host without native publication refuses a strict lock when hard links fail', {
+  skip: nativeMove ? 'the volume supports native publication' : false,
 }, (t) => {
-  const { dir, tmp } = fixture(t);
+  const { dir, initialEntries } = fixture(t);
   t.mock.method(fs, 'linkSync', unsupportedLink);
   assert.throws(() => acquireWriterLock(path.join(dir, 'missing.lock'), { waitMs: 0, requireDeadOwner: true }), { code: 'ENOTSUP' });
-  assert.deepEqual(fs.readdirSync(dir), [path.basename(tmp)]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), initialEntries);
 });
 
 test('#657: native lock publication leaves a complete owner recoverable after SIGKILL', { skip: needsNativeMove }, (t) => {
-  const { dir, tmp } = fixture(t);
+  const { dir, initialEntries } = fixture(t);
   const lock = path.join(dir, 'config.json.lock');
   const url = new URL('../src/file-lock.js', import.meta.url);
   const child = childProcess.spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -193,5 +221,5 @@ test('#657: native lock publication leaves a complete owner recoverable after SI
   assert.equal(typeof release, 'function');
   assert.equal(acquireWriterLock(lock, { ...opts, waitMs: 0 }), null, 'a living owner remains exclusive');
   release();
-  assert.deepEqual(fs.readdirSync(dir), [path.basename(tmp)]);
+  assert.deepEqual(fs.readdirSync(dir).sort(), initialEntries);
 });

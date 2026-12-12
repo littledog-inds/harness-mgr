@@ -7,7 +7,8 @@ import { rmTemp } from './helpers/rm-temp.js';
 import { exportDotfiles, linkDotfiles, unlinkDotfiles } from '../src/dotfiles.js';
 import { applyDoctorFix, planDoctorFix, applySkillDriftResolutions, planSkillDriftResolution } from '../src/doctor-fixers.js';
 import { scanSkills } from '../src/ecosystem/skills.js';
-import { getRegistryCacheFilePath, readCachedRemoteRegistry, refreshRemoteRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
+import { lockWriteTarget } from '../src/atomic-stage.js';
+import { getActiveRegistry, getRegistryCacheFilePath, readCachedRemoteRegistry, refreshRemoteRegistry, writeCachedRemoteRegistry } from '../src/registry.js';
 
 function sandbox(t) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-contention-')));
@@ -264,6 +265,52 @@ function startRegistryRefresh(cacheDir, id) {
   };
 }
 
+test('#657 a busy registry commit lock keeps the fetched data in memory until a retry can save it', async (t) => {
+  const cacheDir = registrySandbox(t);
+  const file = getRegistryCacheFilePath(registryUrl, cacheDir);
+  assert.ok(writeCachedRemoteRegistry(registry('seed'), registryUrl, 1, cacheDir));
+  const original = fs.readFileSync(file, 'utf8');
+  const release = lockWriteTarget(file);
+  try {
+    const result = await startRegistryRefresh(cacheDir, 'fetched')();
+    assert.equal(result.ok, true);
+    assert.equal(result.cacheBusy, true);
+    assert.equal(result.cached, false);
+    assert.equal(result.persisted, false);
+    assert.ok(!result.stale);
+    assert.ok(result.registry.utilities.some(item => item.id === 'fetched'));
+    assert.equal(result.status.cacheFile, null);
+    assert.ok(getActiveRegistry({ registryUrl, cacheDir }).utilities.some(item => item.id === 'fetched'));
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+  } finally {
+    release();
+  }
+  assert.equal((await startRegistryRefresh(cacheDir, 'fetched')()).persisted, true);
+  assert.equal(readCachedRemoteRegistry(registryUrl, cacheDir).data.utilities[0].id, 'fetched');
+});
+
+test('#657 registry refresh recognizes a competing record even when its commit lock stays busy', async (t) => {
+  const cacheDir = registrySandbox(t);
+  const file = getRegistryCacheFilePath(registryUrl, cacheDir);
+  assert.ok(writeCachedRemoteRegistry(registry('seed'), registryUrl, 1, cacheDir));
+  const external = JSON.parse(fs.readFileSync(file, 'utf8'));
+  external.data.utilities[0].id = 'external';
+  const bytes = JSON.stringify(external);
+  const edited = editDuringWrite(t, '.' + path.basename(file).slice(0, 12) + '.', () => write(file, bytes));
+  const release = lockWriteTarget(file);
+  try {
+    const result = await startRegistryRefresh(cacheDir, 'fetched')();
+    edited();
+    assert.equal(result.stale, true);
+    assert.equal(result.persisted, false);
+    assert.ok(!result.cacheBusy);
+    assert.ok(result.registry.utilities.some(item => item.id === 'external'));
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+  } finally {
+    release();
+  }
+});
+
 for (const first of ['older', 'newer']) {
   test(`#657 overlapping registry refreshes keep the newer request when the ${first} finishes first`, async (t) => {
     const cacheDir = registrySandbox(t);
@@ -301,6 +348,20 @@ test('#657 a newer refresh preserves an outside edit to the older refresh result
   assert.equal(result.persisted, false);
   assert.equal(fs.readFileSync(cachePath, 'utf8'), bytes);
   assert.equal(result.registry.utilities.find((item) => item.id === 'older')?.name, 'Outside edit');
+});
+
+test('#657 registry refresh reports no cached result after concurrent removal', async (t) => {
+  const cacheDir = registrySandbox(t);
+  assert.ok(writeCachedRemoteRegistry(registry('seed'), registryUrl, 1, cacheDir));
+  const finish = startRegistryRefresh(cacheDir, 'fetched');
+  const file = getRegistryCacheFilePath(registryUrl, cacheDir);
+  fs.unlinkSync(file);
+  const result = await finish();
+  assert.equal(result.stale, true);
+  assert.equal(result.cached, false);
+  assert.equal(result.persisted, false);
+  assert.ok(!result.registry.utilities.some(item => item.id === 'fetched'));
+  assert.equal(fs.existsSync(file), false);
 });
 
 test('#657 directory export scans each destination directory for abandoned stages once', t => {

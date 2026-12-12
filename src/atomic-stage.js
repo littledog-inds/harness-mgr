@@ -6,18 +6,113 @@ import childProcess, { spawnSync } from 'node:child_process';
 import { acquireWriterLock, OWNER_SCOPE } from './file-lock.js';
 import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
 
+const WRITE_LOCK = '.hm-write-directory.lock';
+// The strict owner protocol also uses these names beside its lock.
+const LOCK_SUFFIX = /^(?:\.recover[1-7]?)?(?:\.[1-9]\d*\.(?:[0-9a-f]{16}|guard)\.ns-[0-9a-f]{12}\.(?:tmp|stale))?$/;
+// SMB can expose a custom 8.3 alias even when the client is not Windows.
+function mayAliasWriteLock(destPath) {
+  const leaf = path.basename(destPath).split(':', 1)[0].replace(/[. ]+$/g, '');
+  return /^[^.]{1,8}(?:\.[^.]{1,3})?$/.test(leaf);
+}
+
+// Linux UAPI superblock magic for ext2/3/4, tmpfs, ramfs, Btrfs and XFS.
+// Network, layered and unknown filesystems must still check actual aliases.
+const POSIX_FILESYSTEMS = new Set([0xef53, 0x01021994, 0x858458f6, 0x9123683e, 0x58465342]);
+let macDataDev;
+function onLocalPosix(dir, entry) {
+  if (entry.nlink !== 1n) return false;
+  try {
+    if (process.platform === 'linux') return POSIX_FILESYSTEMS.has(fs.statfsSync(dir).type);
+    if (process.platform === 'darwin') {
+      macDataDev ??= fs.statSync('/System/Volumes/Data', { bigint: true }).dev;
+      return macDataDev === entry.dev;
+    }
+  } catch {}
+  return false;
+}
+
+function reservedLockError() {
+  return Object.assign(new Error('This path is reserved for the atomic write lock.'), { code: 'EINVAL', reason: 'reserved-lock' });
+}
+
+function isWriteLockName(part) {
+  // Other systems can share this directory. Reserve equivalent case/Unicode forms,
+  // DOS trailing dots/spaces, and NTFS alternate stream names on every writer.
+  const name = part.normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .toUpperCase().toLowerCase().split(':', 1)[0].replace(/[. ]+$/g, '');
+  return name.startsWith(WRITE_LOCK) && LOCK_SUFFIX.test(name.slice(WRITE_LOCK.length));
+}
+
+export function isWriteLockPath(destPath) {
+  return path.resolve(destPath).split(path.sep).some(isWriteLockName);
+}
+
+export function assertAtomicDestination(destPath) {
+  if (isWriteLockPath(destPath)) throw reservedLockError();
+}
+
+// A spelling that resembles a short name can also be a legitimate user file. Compare the
+// filesystem's actual entry, including on mounts where realpath preserves the alias spelling.
+export function checkAtomicAlias(destPath) {
+  if (!mayAliasWriteLock(destPath)) return 'ordinary';
+  const entry = fs.lstatSync(destPath, { bigint: true, throwIfNoEntry: false });
+  if (!entry) return 'missing';
+  const dir = path.dirname(destPath);
+  if (onLocalPosix(dir, entry)) return 'ordinary';
+  const existing = name => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
+  rejectSameEntry(entry, existing(writeTargetLockPath(destPath)));
+  if (process.platform === 'win32' && !entry.isSymbolicLink()) {
+    assertAtomicDestination(fs.realpathSync.native(destPath));
+  } else {
+    for (const name of fs.readdirSync(dir)) {
+      if (isWriteLockName(name)) rejectSameEntry(entry, existing(path.join(dir, name)));
+    }
+  }
+  return 'exists';
+}
+
+function rejectSameEntry(entry, candidate) {
+  if (candidate && candidate.dev === entry.dev && candidate.ino === entry.ino) throw reservedLockError();
+}
+
+export async function checkAtomicAliasAsync(destPath) {
+  if (!mayAliasWriteLock(destPath)) return 'ordinary';
+  const existing = async name => {
+    try { return await fs.promises.lstat(name, { bigint: true }); }
+    catch (err) { if (err?.code === 'ENOENT') return null; throw err; }
+  };
+  const entry = await existing(destPath);
+  if (!entry) return 'missing';
+  const dir = path.dirname(destPath);
+  if (entry.nlink === 1n && process.platform === 'linux') {
+    const volume = await fs.promises.statfs(dir).catch(() => null);
+    if (POSIX_FILESYSTEMS.has(volume?.type)) return 'ordinary';
+  }
+  if (process.platform === 'darwin' && onLocalPosix(dir, entry)) return 'ordinary';
+  rejectSameEntry(entry, await existing(writeTargetLockPath(destPath)));
+  if (process.platform === 'win32' && !entry.isSymbolicLink()) {
+    assertAtomicDestination(await fs.promises.realpath(destPath));
+  } else {
+    for (const name of await fs.promises.readdir(dir)) {
+      if (isWriteLockName(name)) rejectSameEntry(entry, await existing(path.join(dir, name)));
+    }
+  }
+  return 'exists';
+}
+
 export function writeTargetLockPath(destPath) {
   // Linux realpath can preserve the supplied spelling on case-insensitive mounts. One
   // final check/rename lock per directory covers case, Unicode and short-name aliases,
   // including clients that access the same volume through different operating systems.
-  return path.join(path.dirname(destPath), '.hm-write-directory.lock');
+  return path.join(path.dirname(destPath), WRITE_LOCK);
 }
 
 export function lockWriteTarget(destPath, opts = {}) {
+  assertAtomicDestination(destPath);
   const entry = fs.lstatSync(destPath, { throwIfNoEntry: false });
   if (!entry?.isFile()) throw Object.assign(new Error('Target is no longer a regular file.'), { code: 'ECONFLICT' });
   const release = acquireWriterLock(writeTargetLockPath(destPath), { ...opts, requireDeadOwner: true });
-  if (!release) throw Object.assign(new Error('Another writer is committing this file. Retry the operation.'), { code: 'ECONFLICT' });
+  if (!release) throw Object.assign(new Error('Another writer is committing this file. Retry the operation.'), { code: 'ECONFLICT', reason: 'lock-busy' });
   return release;
 }
 

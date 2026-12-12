@@ -69,6 +69,7 @@ export const MAX_REGISTRY_BYTES = 512 * 1024;
 const MAX_CACHED_REGISTRIES = 16;
 // Cached JSON includes default fields and indentation omitted from the wire payload.
 const MAX_CACHE_RECORD_BYTES = 8 * MAX_REGISTRY_BYTES;
+const CACHE_WRITE_BUSY = Symbol('registry-cache-write-busy');
 const MAX_REDIRECTS = 3;
 
 // In-memory cache of freshly fetched remote registries keyed by (cacheDir, validated HTTPS URL)
@@ -1264,7 +1265,8 @@ export function writeCachedRemoteRegistry(data, url, fetchedAtOrOpts = Date.now(
   return typeof persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg) === 'string';
 }
 
-// Return the hash of the exact bytes published, null for a conflict, or false for unavailable storage.
+// A hash identifies a successful write. A busy lock can leave the observed cache intact.
+// Null means a competing record superseded this one; false means persistence was unavailable.
 function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, refreshHash = undefined) {
   const canonical = safeHttpsUrl(url);
   if (!canonical) return false;
@@ -1294,7 +1296,7 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
     fs.mkdirSync(dir, { recursive: true });
     const read = readRegistryCacheFile(destFile);
     const expectedHash = registryCacheHash(read);
-    if (expectedHash === undefined) return refreshHash === undefined ? false : null;
+    if (expectedHash === undefined) return read.status === 'error' || refreshHash === undefined ? false : null;
     if (refreshHash !== undefined && refreshHash !== expectedHash) return null;
     const prev = readPerUrlCacheFile(canonical, cacheDir, read);
     if (prev && prev.fetchedAt > fetchedAt) return null;
@@ -1311,7 +1313,11 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
     pruneRegistryCacheDir(dir, destFile);
     return createHash('sha256').update(payload).digest('hex');
   } catch (err) {
-    return err?.code === 'ECONFLICT' ? null : false;
+    if (err?.code !== 'ECONFLICT' || refreshHash === undefined) return false;
+    // Check this entry against the fetch's baseline even when the writer only reported a busy lock.
+    const current = readRegistryCacheFile(destFile);
+    if (current.status !== 'error' && registryCacheHash(current) !== refreshHash) return null;
+    return err.reason === 'lock-busy' ? CACHE_WRITE_BUSY : false;
   }
 }
 
@@ -1708,7 +1714,7 @@ export async function refreshRemoteRegistry({
         wipeMarker: readCrossProcessWipeMarker(cacheDir),
         fromMemory: true,
       });
-      return { written };
+      return { written, cacheBusy: writtenHash === CACHE_WRITE_BUSY };
     }, {
       busyValue: { locked: true },
       onBusy: (reason) => ({ locked: true, error: reason }),
@@ -1756,7 +1762,7 @@ export async function refreshRemoteRegistry({
       const currentReg = getActiveRegistry({ registryUrl: targetUrl, cacheDir });
       return {
         ok: true,
-        cached: true,
+        cached: currentReg.source === 'remote-cached',
         stale: true,
         persisted: false,
         registry: currentReg,
@@ -1769,6 +1775,7 @@ export async function refreshRemoteRegistry({
       ok: true,
       cached: false,
       persisted: Boolean(commitRes.written),
+      ...(commitRes.cacheBusy ? { cacheBusy: true } : {}),
       registry: merged,
       diff: diffRegistries(beforeRegistry, merged),
       status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
