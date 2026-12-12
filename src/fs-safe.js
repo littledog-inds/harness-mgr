@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-import { assertAtomicDestination, checkAtomicAlias, isKnownPosixDirectory, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
+import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
 
@@ -132,13 +132,11 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       fsOps.mkdirSync(dir, { recursive: true });
     }
 
-    // mkdir can expose a new volume, but a competing publication cannot change our original observation.
-    const createOnly = opts.expectedHash === null ||
-      (opts.expectedHash === undefined && alias === 'missing' && !isKnownPosixDirectory(dir));
-
     if (opts.expectedHash !== undefined) reapAbandonedStages(dir, prefix, fsOps, opts.stageIndex);
     fd = fsOps.openSync(tmpPath, writeFlags, safeMode);
     createdTmp = true;
+    const createOnly = opts.expectedHash === null ||
+      (opts.expectedHash === undefined && alias === 'missing' && !stageHasPosixNames(fd));
 
     let offset = 0;
     while (offset < buf.length) {

@@ -30,11 +30,24 @@ function canCheckVolume(entry) {
   return (process.platform === 'darwin' || process.platform === 'linux') && (!entry || entry.nlink === 1n);
 }
 
-export function isKnownPosixDirectory(dir) {
+function isKnownPosixVolume(file) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
   try {
     if (process.platform === 'darwin') macDataType ??= fs.statfsSync(MAC_DATA).type;
-    return knownPosixType(fs.statfsSync(dir).type);
+    return knownPosixType(fs.statfsSync(file).type);
+  } catch {
+    return false;
+  }
+}
+
+// Look up the open stage without resolving the caller's parent path again.
+// Linux procfs follows the descriptor. Darwin volfs addresses the inode on its volume.
+export function stageHasPosixNames(fd) {
+  if (process.platform === 'linux') return isKnownPosixVolume(`/proc/self/fd/${fd}`);
+  if (process.platform !== 'darwin') return false;
+  try {
+    const { dev, ino } = fs.fstatSync(fd, { bigint: true });
+    return isKnownPosixVolume(`/.vol/${dev}/${ino}`);
   } catch {
     return false;
   }
@@ -68,7 +81,7 @@ export function checkAtomicAlias(destPath) {
   // The synchronous writer checks the parent volume after mkdir. Preserve initial absence here.
   if (!entry) return 'missing';
   const dir = path.dirname(destPath);
-  if (entry.nlink === 1n && isKnownPosixDirectory(dir)) return 'ordinary';
+  if (entry.nlink === 1n && isKnownPosixVolume(dir)) return 'ordinary';
   const existing = name => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
   rejectSameEntry(entry, existing(writeTargetLockPath(destPath)));
   if (process.platform === 'win32' && !entry.isSymbolicLink()) {
