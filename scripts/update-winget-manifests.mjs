@@ -137,6 +137,14 @@ export function assertValidNestedRelativeExe(raw) {
   return raw;
 }
 
+// Published releases before v2.15 have only the manual portable assets.
+// Include v2.15 prereleases in the new layout.
+function getInstallerFilename(version, arch) {
+  const [major, minor] = assertValidSemver(version).split('.').map(Number);
+  const channel = major > 2 || (major === 2 && minor >= 15) ? 'winget' : 'win';
+  return getWinZipFilename(version, arch, channel);
+}
+
 /**
  * Build the canonical GitHub Release `.zip` URL for a Windows architecture.
  *
@@ -148,7 +156,7 @@ export function assertValidNestedRelativeExe(raw) {
 export function buildInstallerUrl(version, arch, repoSlug = DEFAULT_REPO_SLUG) {
   const safeVersion = assertValidSemver(version, 'version');
   const safeRepo = assertValidRepoSlug(repoSlug);
-  const filename = getWinZipFilename(safeVersion, arch);
+  const filename = getInstallerFilename(safeVersion, arch);
   return `https://github.com/${safeRepo}/releases/download/v${safeVersion}/${filename}`;
 }
 
@@ -210,7 +218,7 @@ export function assertValidInstallerUrl(raw, { version, repoSlug, expectedZipNam
 
 /**
  * Parse a `SHA256SUMS.txt` file and extract the uppercase SHA-256 digests for the
- * Windows x64 and arm64 portable zip assets matching `version`.
+ * WinGet installer assets matching `version`.
  *
  * @param {string} checksumsText
  * @param {string} version
@@ -218,8 +226,8 @@ export function assertValidInstallerUrl(raw, { version, repoSlug, expectedZipNam
  */
 export function parseChecksumsForWinZips(checksumsText, version) {
   const safeVersion = assertValidSemver(version, 'version');
-  const x64Name = getWinZipFilename(safeVersion, 'x64');
-  const arm64Name = getWinZipFilename(safeVersion, 'arm64');
+  const x64Name = getInstallerFilename(safeVersion, 'x64');
+  const arm64Name = getInstallerFilename(safeVersion, 'arm64');
 
   const lines = String(checksumsText || '')
     .replace(/\r\n/g, '\n')
@@ -289,8 +297,8 @@ export function renderWingetManifests(options) {
     options.nestedRelativeFilePath === undefined ? 'hm.exe' : options.nestedRelativeFilePath
   );
 
-  const expectedX64Name = getWinZipFilename(version, 'x64');
-  const expectedArm64Name = getWinZipFilename(version, 'arm64');
+  const expectedX64Name = getInstallerFilename(version, 'x64');
+  const expectedArm64Name = getInstallerFilename(version, 'arm64');
 
   const x64Url =
     options.x64Url === undefined
@@ -486,12 +494,12 @@ export function formatUsage() {
     'Options:',
     '  --version <X.Y.Z>           Release semver version (default: package.json version)',
     '  --release-date <YYYY-MM-DD> Release ISO date (default: CHANGELOG.md top entry or UTC today)',
-    '  --sha256-x64 <64-hex>       SHA-256 hex digest for win-x64 zip',
-    '  --sha256-arm64 <64-hex>     SHA-256 hex digest for win-arm64 zip',
+    '  --sha256-x64 <64-hex>       SHA-256 hex digest for the x64 installer zip',
+    '  --sha256-arm64 <64-hex>     SHA-256 hex digest for the arm64 installer zip',
     '  --checksums <path>          Read x64 and arm64 SHA-256 digests from SHA256SUMS.txt',
     '  --repo <owner/repo>         GitHub repository slug (default: from package.json)',
-    '  --x64-url <https://...>     Override win-x64 GitHub Release URL',
-    '  --arm64-url <https://...>   Override win-arm64 GitHub Release URL',
+    '  --x64-url <https://...>     Override x64 GitHub Release URL',
+    '  --arm64-url <https://...>   Override arm64 GitHub Release URL',
     '  --out-dir <path>            Output directory (default: packaging/winget/manifests)',
     '  --check                     Verify manifests in --out-dir match rendered output without writing',
     '  -h, --help                  Show this help message',

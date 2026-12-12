@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
+import { writeFileAtomic } from '../src/fs-safe.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -133,12 +134,14 @@ export function assertValidWinArch(raw) {
  *
  * @param {string} version
  * @param {'x64' | 'arm64'} arch
+ * @param {'win' | 'winget'} [channel]
  * @returns {string}
  */
-export function getWinZipFilename(version, arch) {
+export function getWinZipFilename(version, arch, channel = 'win') {
   const safeVersion = assertValidVersion(version);
   const safeArch = assertValidWinArch(arch);
-  return `harness-mgr-v${safeVersion}-win-${safeArch}.zip`;
+  if (channel !== 'win' && channel !== 'winget') throw new Error('Invalid Windows zip channel.');
+  return `harness-mgr-v${safeVersion}-${channel}-${safeArch}.zip`;
 }
 
 /**
@@ -572,6 +575,7 @@ function readRegularFileNoFollow(absPath, refusal) {
  *   launcherExePath?: string | null,
  *   launcherExeX64Path?: string | null,
  *   launcherExeArm64Path?: string | null,
+ *   includeWinget?: boolean,
  *   writeChecksumsPath?: string | null,
  * }} [options]
  */
@@ -616,6 +620,9 @@ export function buildWindowsPortableZips(options = {}) {
   const launcherBufByArch = { x64: null, arm64: null };
   for (const arch of arches) {
     const rawLauncherPath = launcherPathByArch[arch];
+    if (!rawLauncherPath && options.includeWinget) {
+      throw new Error(`WinGet zip requires a native ${arch} launcher.`);
+    }
     if (!rawLauncherPath) continue;
     const absExe = path.resolve(rawLauncherPath);
     const exeBuf = readRegularFileNoFollow(
@@ -654,20 +661,23 @@ export function buildWindowsPortableZips(options = {}) {
     const zipBuffer = createDeterministicZip(archEntries);
     const sha256 = crypto.createHash('sha256').update(zipBuffer).digest('hex');
     const sha256Upper = sha256.toUpperCase();
-    const filename = getWinZipFilename(version, arch);
-    const outPath = path.join(outDir, filename);
-    fs.writeFileSync(outPath, zipBuffer);
-    artifacts.push({
-      arch,
-      version,
-      filename,
-      outPath,
-      sha256,
-      sha256Upper,
-      bytes: zipBuffer.length,
-      entryCount: archEntries.length,
-      hasNativeExe: Boolean(launcherBufByArch[arch]),
-    });
+    const filenames = [getWinZipFilename(version, arch)];
+    if (options.includeWinget) filenames.push(getWinZipFilename(version, arch, 'winget'));
+    for (const filename of filenames) {
+      const outPath = path.join(outDir, filename);
+      writeFileAtomic(outPath, zipBuffer);
+      artifacts.push({
+        arch,
+        version,
+        filename,
+        outPath,
+        sha256,
+        sha256Upper,
+        bytes: zipBuffer.length,
+        entryCount: archEntries.length,
+        hasNativeExe: Boolean(launcherBufByArch[arch]),
+      });
+    }
   }
 
   let checksumsPath = null;
@@ -675,7 +685,7 @@ export function buildWindowsPortableZips(options = {}) {
     checksumsPath = path.resolve(options.writeChecksumsPath);
     fs.mkdirSync(path.dirname(checksumsPath), { recursive: true });
     const lines = artifacts.map((art) => `${art.sha256}  ${art.filename}`);
-    fs.writeFileSync(checksumsPath, `${lines.join('\n')}\n`, 'utf8');
+    writeFileAtomic(checksumsPath, `${lines.join('\n')}\n`);
   }
 
   return {
@@ -700,6 +710,7 @@ export function formatUsage() {
     '  --launcher-exe <path>          Native hm.exe launcher (requires single --arch x64|arm64)',
     '  --launcher-exe-x64 <path>      Native x64 PE hm.exe launcher for win-x64 zip',
     '  --launcher-exe-arm64 <path>    Native arm64 PE hm.exe launcher for win-arm64 zip',
+    '  --include-winget               Also write dedicated WinGet zips (requires native launchers)',
     '  --write-checksums <path>       Write SHA256SUMS-format checksum file for built zips',
     '  --json                         Print machine-readable JSON summary',
     '  -h, --help                     Show this help message',
@@ -720,6 +731,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     launcherExe: null,
     launcherExeX64: null,
     launcherExeArm64: null,
+    includeWinget: false,
     writeChecksums: null,
     json: false,
     help: false,
@@ -740,6 +752,10 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') {
       opts.help = true;
+      continue;
+    }
+    if (arg === '--include-winget') {
+      opts.includeWinget = true;
       continue;
     }
     if (arg === '--json') {
@@ -787,6 +803,7 @@ function main() {
       launcherExePath: cli.launcherExe ?? undefined,
       launcherExeX64Path: cli.launcherExeX64 ?? undefined,
       launcherExeArm64Path: cli.launcherExeArm64 ?? undefined,
+      includeWinget: cli.includeWinget,
       writeChecksumsPath: cli.writeChecksums ?? undefined,
     });
   } catch (err) {

@@ -245,6 +245,7 @@ test('#253: buildWindowsPortableZips enforces version match, PE arch validation,
       arch: 'all',
       launcherExeX64Path: x64ExePath,
       launcherExeArm64Path: arm64ExePath,
+      includeWinget: true,
       writeChecksumsPath: checksumsOut,
     });
     const run2 = buildWindowsPortableZips({
@@ -256,7 +257,16 @@ test('#253: buildWindowsPortableZips enforces version match, PE arch validation,
     });
 
     assert.equal(run1.version, pkg.version);
-    assert.equal(run1.artifacts.length, SUPPORTED_WIN_ARCHES.length);
+    assert.equal(run1.artifacts.length, 2 * SUPPORTED_WIN_ARCHES.length);
+    const sums = fs.readFileSync(checksumsOut, 'utf8').trimEnd().split('\n');
+    for (const arch of SUPPORTED_WIN_ARCHES) {
+      const portable = run1.artifacts.find((a) => a.filename === `harness-mgr-v${pkg.version}-win-${arch}.zip`);
+      const winget = run1.artifacts.find((a) => a.filename === `harness-mgr-v${pkg.version}-winget-${arch}.zip`);
+      assert.deepEqual(fs.readFileSync(winget.outPath), fs.readFileSync(portable.outPath));
+      const digest = crypto.createHash('sha256').update(fs.readFileSync(winget.outPath)).digest('hex');
+      assert.ok(sums.includes(`${digest}  ${winget.filename}`));
+      assert.ok(sums.includes(`${digest}  ${portable.filename}`));
+    }
     assert.ok(fs.existsSync(checksumsOut), '--write-checksums must write SHA256SUMS.txt');
 
     const x64Run1 = run1.artifacts.find((a) => a.arch === 'x64');
@@ -962,6 +972,10 @@ test('#253: tracked packaging/winget/manifests stay honest templates for pre-ZIP
     );
   }
 
+  for (const arch of SUPPORTED_WIN_ARCHES) {
+    assert.ok(installerContent.includes(`/v${pkg.version}/harness-mgr-v${pkg.version}-winget-${arch}.zip`));
+  }
+
   const syncRes = checkVersionSync({
     pkgVersion: pkg.version,
     changelogText,
@@ -1005,32 +1019,30 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));
   assert.ok(releaseYml.includes('win_x64_zip_name: ${{ steps.pack.outputs.win_x64_zip_name }}'));
   assert.ok(releaseYml.includes('win_x64_zip_sha256: ${{ steps.pack.outputs.win_x64_zip_sha256 }}'));
-  assert.ok(releaseYml.includes('win_arm64_zip_name: ${{ steps.pack.outputs.win_arm64_zip_name }}'));
-  assert.ok(releaseYml.includes('win_arm64_zip_sha256: ${{ steps.pack.outputs.win_arm64_zip_sha256 }}'));
+  for (const arch of SUPPORTED_WIN_ARCHES) {
+    assert.ok(releaseYml.includes(`winget_${arch}_zip_sha256: \${{ steps.pack.outputs.winget_${arch}_zip_sha256 }}`));
+    assert.ok(releaseYml.includes(`WINGET_${arch.toUpperCase()}_ZIP_NAME="harness-mgr-v\${PKG_VERSION}-winget-${arch}.zip"`));
+  }
   assert.ok(releaseYml.includes('WIN_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-x64.zip"'));
   assert.ok(releaseYml.includes('WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"'));
-  assert.ok(releaseYml.includes('sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt'));
+  assert.match(releaseYml, /node scripts\/build-windows-zip\.mjs \\\s+--include-winget \\\s+--write-checksums dist\/SHA256SUMS\.txt/);
+  assert.ok(releaseYml.includes('sha256sum "$TARBALL_NAME" >> SHA256SUMS.txt'));
 
   // Build provenance attestation includes both Windows zips and SHA256SUMS.txt
   const attestIdx = releaseYml.indexOf('uses: actions/attest-build-provenance@');
   assert.notEqual(attestIdx, -1);
-  const attestBlock = releaseYml.slice(attestIdx, attestIdx + 400);
+  const attestBlock = releaseYml.slice(attestIdx, releaseYml.indexOf('      - name:', attestIdx));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.tarball_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_x64_zip_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_arm64_zip_path }}'));
+  assert.ok(attestBlock.includes('${{ steps.pack.outputs.winget_x64_zip_path }}'));
+  assert.ok(attestBlock.includes('${{ steps.pack.outputs.winget_arm64_zip_path }}'));
   assert.ok(attestBlock.includes('dist/SHA256SUMS.txt'));
 
-  // Release upload includes both Windows zips in both create and recovery paths
-  assert.ok(
-    releaseYml.includes(
-      'for local_file in "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "dist/SHA256SUMS.txt"; do'
-    )
-  );
-  assert.ok(
-    releaseYml.includes(
-      'args=(release create "$RELEASE_TAG" "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt'
-    )
-  );
+  // The same explicit asset list feeds release creation and recovery.
+  assert.ok(releaseYml.includes('assets=("$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "$WINGET_X64_ZIP_PATH" "$WINGET_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)'));
+  assert.ok(releaseYml.includes('for local_file in "${assets[@]}"; do'));
+  assert.ok(releaseYml.includes('args=(release create "$RELEASE_TAG" "${assets[@]}"'));
 
   // Post-release Windows verification checks hm.exe and hm.ps1 (no hm.cmd) and runs winget validate
   const verifyStepIdx = releaseYml.indexOf('- name: Verify Windows portable zip and validate WinGet manifests');
@@ -1063,6 +1075,14 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(wingetJobBlock.includes('validate --manifest $manifestDir'));
   assert.ok(wingetJobBlock.includes('Microsoft.WingetCreate'));
   assert.ok(wingetJobBlock.includes('submit `'));
+
+  for (const step of [verifyStepBlock, wingetJobBlock]) {
+    for (const arch of SUPPORTED_WIN_ARCHES) {
+      const envName = `WINGET_${arch.toUpperCase()}_ZIP_SHA256`;
+      assert.ok(step.includes(`${envName}: \${{ needs.release.outputs.winget_${arch}_zip_sha256 }}`));
+      assert.ok(step.includes(`--sha256-${arch} $env:${envName}`));
+    }
+  }
 
   // CodeQL safety: zero `${{` interpolations inside any `run:` block in launcherJobBlock, verifyStepBlock, or winget-publish
   for (const scriptBody of [

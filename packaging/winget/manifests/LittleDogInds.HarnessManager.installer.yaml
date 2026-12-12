@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 # TEMPLATE MANIFEST: the tracked copy keeps <SHA256_PLACEHOLDER> because the digests exist
 # only after a release is published. scripts/update-winget-manifests.mjs renders the real
-# manifests from the published release's SHA256SUMS.txt.
+# manifests from the published release's SHA256SUMS.txt. The URLs below show the v2.15+
+# layout. Earlier published versions use -win- assets.
 
 PackageIdentifier: LittleDogInds.HarnessManager
 PackageVersion: 2.13.0
@@ -24,11 +25,11 @@ Commands:
 ReleaseDate: 2026-12-11
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.13.0/harness-mgr-v2.13.0-win-x64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.13.0/harness-mgr-v2.13.0-winget-x64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
   - Architecture: arm64
     MinimumOSVersion: 10.0.22621.0
-    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.13.0/harness-mgr-v2.13.0-win-arm64.zip
+    InstallerUrl: https://github.com/littledog-inds/harness-mgr/releases/download/v2.13.0/harness-mgr-v2.13.0-winget-arm64.zip
     InstallerSha256: <SHA256_PLACEHOLDER>
 ManifestType: installer
 ManifestVersion: 1.6.0

@@ -101,6 +101,8 @@ Add flags after `bash "$s"`:
 
 Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP holds a native `hm.exe` launcher and needs Node.js `>= 20` on `PATH`. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
 
+Starting with `v2.15.0`, WinGet uses `harness-mgr-v<version>-winget-x64.zip` or `harness-mgr-v<version>-winget-arm64.zip`. Each matches the portable ZIP for its architecture. GitHub counts downloads for each filename separately. These counts include automated install checks. Harness Manager sends no telemetry.
+
 ## From source
 
 ```bash
