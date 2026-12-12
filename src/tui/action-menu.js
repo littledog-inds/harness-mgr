@@ -166,7 +166,7 @@ export function createActionMenuController({ state, services, core, actions }) {
   const runOwnedUpdate = async (target, onLine, signal) => {
     const resolver = services.resolveStandaloneInstallerCommand || resolveStandaloneInstallerCommand;
     const safe = resolveUpdateTargetOutsideCheckout(target, (item) => resolveInstallItemOutsideCheckout(item, { resolver }));
-    if (!safe.ok) {
+    if (safe.ok === false) {
       onLine(safe.error, true);
       return { ok: false, code: null, error: safe.error };
     }

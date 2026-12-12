@@ -870,7 +870,7 @@ async function runUpdateCommand(ctx, deps = null) {
           : import('../utilities.js').then((m) => m.resolveInstallItemOutsideCheckout),
       ]);
       const safe = resolveUpdateTargetOutsideCheckout(harness, resolveOutside);
-      if (!safe.ok) {
+      if (safe.ok === false) {
         if (!isJson) console.error(cErr.red(`${cleanSingleLine(harness.name || harness.id)}: ${sanitizeCliErrorText(safe.error)}`));
         return { ok: false, code: null, error: safe.error };
       }
