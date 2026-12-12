@@ -420,8 +420,8 @@ export const COMMAND_SPECS = [
     name: 'update',
     aliases: ['upgrade'],
     group: 'Core',
-    summary: 'Update hm itself (no argument), one harness, or all outdated harnesses',
-    usage: 'hm update [self|hm|<id>|--all] [--check|--apply] [--force|-f] [--yes|-y] [--json]',
+    summary: 'Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated',
+    usage: 'hm update [self|hm|<id>|<kind>:<id>|--all] [--check|--apply] [--force|-f] [--yes|-y] [--json]',
     // dispatch.js narrows these per route: harness updates accept only --all and --json.
     allowedFlags: ['--all', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     subactions: ['self', 'hm'],
@@ -433,6 +433,8 @@ export const COMMAND_SPECS = [
       'hm update --all',
       'hm update --all -q',
       'hm update opencode --json',
+      'hm update lsp:pyright',
+      'hm update app:claude-desktop --json',
     ],
   },
   {

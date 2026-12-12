@@ -26,6 +26,13 @@ const STUBS = {
       onLine('STUB-SELF-UPDATE-APPLIED', false);
       return { ok: true, updated: true };
     }`,
+  // Utilities, servers and apps (#632) are out of scope here: keep the host scan out of this routing test.
+  'update-target-scan.js': `
+    export async function scanExtraUpdateTargets() { return { targets: [], failedKinds: [], uncheckedKinds: [] }; }
+    export const normalizeExtraScan = (r) => r;
+    export const matchExtraUpdateTargets = () => [];
+    export const isAutoUpdatable = () => false;
+    export const isManualUpdate = () => false;`,
   'scanner.js': `
     export async function scanHostHarnesses() {
       return { harnesses: [{ id: 'fake', name: 'Fake', installed: true, installedVersion: '1.0.0', latestVersion: '2.0.0', updateStatus: 'outdated', updateAction: { cmd: 'fake', args: ['update'], label: 'fake update' } }] };

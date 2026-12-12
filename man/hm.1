@@ -191,8 +191,8 @@ Refresh local scans and upstream versions (all, one <id>, \-\-local, \-\-version
 .br
 \ \ hm refresh \-\-all \-\-wsl
 .TP
-.B hm update [self|hm|<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
-Update hm itself (no argument), one harness, or all outdated harnesses
+.B hm update [self|hm|<id>|<kind>:<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
+Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated
 .br
 \fBAliases:\fR upgrade
 .br
@@ -213,6 +213,10 @@ Update hm itself (no argument), one harness, or all outdated harnesses
 \ \ hm update \-\-all \-q
 .br
 \ \ hm update opencode \-\-json
+.br
+\ \ hm update lsp:pyright
+.br
+\ \ hm update app:claude\-desktop \-\-json
 .TP
 .B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix

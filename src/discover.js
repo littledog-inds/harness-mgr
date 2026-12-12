@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platform.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
+import { classifyInstallActionPlatform, resolveHarnessInstallSpec } from './install-spec.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
 import { registryAppDesktopId } from './desktop-registry.js';
 import {
@@ -1178,20 +1179,6 @@ function hasInstallerSpec(spec) {
   return false;
 }
 
-function classifyInstallActionPlatform(spec) {
-  const cmd = typeof spec === 'string' ? spec : spec?.cmd;
-  if (typeof cmd !== 'string' || !cmd.trim()) return null;
-  const base = path.basename(cmd.trim()).toLowerCase().replace(/\.exe$/, '');
-  if (base === 'winget' || base === 'pwsh' || base === 'powershell' || base === 'cmd') return 'win32';
-  if (base === 'brew') {
-    const args = Array.isArray(spec?.args) ? spec.args : [];
-    return args.includes('--cask') ? 'darwin' : 'unix';
-  }
-  if (base === 'bash' || base === 'sh') return 'unix';
-  if (base === 'flatpak') return 'linux';
-  return 'generic';
-}
-
 const BUILTIN_HARNESS_ID_SET = new Set(HARNESS_CATALOG.map((h) => h.id.toLowerCase()));
 
 function getCommandEligiblePlatforms(spec) {
@@ -1309,6 +1296,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
   // Resolve Homebrew executable lazily at most once per Discover catalog rebuild
   let cachedBrewResolved = false;
   let cachedBrewCmd = null;
+  const getHostBrewCmd = () => {
+    if (!cachedBrewResolved) {
+      cachedBrewResolved = true;
+      cachedBrewCmd = IS_WIN ? null : resolveHomebrewExecutable();
+    }
+    return cachedBrewCmd;
+  };
   const resolveInstall = (entry, kind) => {
     if (hasExplicitEnv || !hostProbes) {
       return resolveRegistryInstallAction(entry, kind, { platform: runtimeEnv.platform });
@@ -1321,11 +1315,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         entry?.install?.cmd === 'brew' ||
         entry?.installWin?.cmd === 'brew');
     if (!needsBrew) return resolveRegistryInstallAction(entry, kind);
-    if (!cachedBrewResolved) {
-      cachedBrewResolved = true;
-      cachedBrewCmd = resolveHomebrewExecutable();
-    }
-    return resolveRegistryInstallAction(entry, kind, { brewCmd: cachedBrewCmd });
+    return resolveRegistryInstallAction(entry, kind, { brewCmd: getHostBrewCmd() });
   };
 
   const resolveHarnessDiscoverInstall = (h, regMeta, isUserCustom) => {
@@ -1342,25 +1332,16 @@ export function buildDiscoverCatalog(state, opts = {}) {
     }
     const cur = h.defaultInstall || null;
     if (runtimeEnv.platform === 'win32') return cur;
-    const curKind = classifyInstallActionPlatform(cur);
-    if (curKind !== 'win32') return cur;
-    if (!isUserCustom && runtimeEnv.platform === 'darwin' && regMeta?.installMac) {
+    if (!isUserCustom && runtimeEnv.platform === 'darwin' && regMeta?.installMac && classifyInstallActionPlatform(cur) === 'win32') {
       return resolveInstall(regMeta, 'harness');
     }
-    // A built-in macOS installer (e.g. agy's Homebrew cask) wins over the shell script, but only when
-    // Homebrew is present: without it, fall through to the script installer instead of "See homepage".
-    if (!isUserCustom && runtimeEnv.platform === 'darwin' && h.installMac) {
-      const macAction = resolveInstall({ installMac: h.installMac }, 'harness');
-      if (macAction?.cmd) return macAction;
-    }
-    if (typeof h.wslInstall === 'string' && h.wslInstall.trim()) {
-      const cmdStr = h.wslInstall.trim();
-      return { label: cmdStr, cmd: 'bash', args: ['-lc', cmdStr] };
-    }
-    if (Array.isArray(h.npmPackages) && typeof h.npmPackages[0] === 'string' && h.npmPackages[0].trim()) {
-      const pkg = h.npmPackages[0].trim();
-      return { label: `npm install -g ${pkg}@latest`, cmd: 'npm', args: ['install', '-g', `${pkg}@latest`] };
-    }
+    // Same resolver as the scanner (#632): `installMac` (e.g. agy's Homebrew cask) only when Homebrew is
+    // present, then a `defaultInstall` that runs here, then `wslInstall`, then the first npm package.
+    const spec = resolveHarnessInstallSpec(h, {
+      platform: runtimeEnv.platform,
+      brewCmd: hasExplicitEnv || !hostProbes ? 'brew' : getHostBrewCmd(),
+    });
+    if (spec?.cmd) return spec;
     return isUserCustom ? resolveInstall(h, 'harness') : resolveInstall(regMeta || h, 'harness');
   };
 

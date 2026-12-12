@@ -1187,6 +1187,9 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     );
     content.push(pathRow('Path', item.harness.activePath, innerW));
     content.push(kvRow('Update', theme.accent2(sanitizeText(item.harness.updateLabel || 'Manual')), innerW));
+    if (!item.harness.updateLabel && item.harness.updateNote) {
+      content.push(kvRow('Note', theme.muted(sanitizeText(item.harness.updateNote)), innerW));
+    }
     if (!isPopup) {
       content.push('');
       content.push(fitActionHints([{ key: 'u', label: 'update in WSL', short: 'update' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
