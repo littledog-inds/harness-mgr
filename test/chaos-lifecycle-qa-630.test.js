@@ -393,6 +393,17 @@ test('#630 shims: npm install lays the package out like npm and the program runs
   assert.deepEqual(log.map((e) => [e.pm, e.args[0], e.outcome]), [['npm', 'install', 0], ['npm', 'uninstall', 0]]);
 });
 
+test('#630 shims: npm bin aliases use identical code and report their own names', async (t) => {
+  const s = shimSandbox(t, { 'npm:demo-cli': { id: 'util-demo', kind: 'utility', bins: ['first', 'second'] } });
+  const install = await s.pm('npm', ['install', '-g', 'demo-cli']);
+  assert.equal(install.code, 0, install.stderr);
+  const binDir = path.join(npmRootOf(s.prefix), 'demo-cli', 'bin');
+  assert.deepEqual(fs.readFileSync(path.join(binDir, 'first.js')), fs.readFileSync(path.join(binDir, 'second.js')));
+  for (const name of ['first', 'second']) {
+    assert.equal((await runNpmBin(s, 'demo-cli', name, [])).stdout.trim(), `${name} 9.8.7 (chaos fixture)`);
+  }
+});
+
 test('#630 shims: seeded faults (noop, exit1, offpath, partial, slow) change the install', async (t) => {
   const s = shimSandbox(t, PACKAGES);
   const launcher = binPath(s.npmBin, 'demo');

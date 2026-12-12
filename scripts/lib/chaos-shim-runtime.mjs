@@ -18,7 +18,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const IS_WIN = process.platform === 'win32';
 const EXIT_UNSUPPORTED = 127;
@@ -292,6 +292,13 @@ function installKey(key, pm, state) {
   return 0;
 }
 
+// Every npm bin runs the same code. Package-specific values live in the manifest.
+const NPM_BIN_PROGRAM = `#!/usr/bin/env node
+const { kind, version } = require('../package.json');
+const name = require('node:path').basename(__filename, '.js');
+import('../chaos-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]));
+`;
+
 /**
  * Lay a package out the way npm does: the program is a JS file inside
  * `<prefix>/lib/node_modules/<pkg>/bin/`, and the bin directory holds a symlink to it (POSIX) or an
@@ -300,18 +307,21 @@ function installKey(key, pm, state) {
  *
  * @returns {string[]} paths to remove on uninstall
  */
-export function installNpmPackage(pkg, spec, { node, runtime, kind, version, binDir, partial = false }) {
+export function installNpmPackage(pkg, spec, { node, kind, version, binDir, partial = false }) {
   const pkgDir = path.join(npmRoot(process.env.npm_config_prefix || ''), ...pkg.split('/'));
   const bin = Object.fromEntries((spec.bins || []).map((n) => [n, `bin/${n}.js`]));
-  writePrivate(path.join(pkgDir, 'package.json'), partial ? '{"name":' : `${JSON.stringify({ name: pkg, version, bin }, null, 2)}\n`);
+  const manifest = { name: pkg, type: 'commonjs', kind, version, bin };
+  writePrivate(path.join(pkgDir, 'package.json'), partial ? '{"name":' : `${JSON.stringify(manifest, null, 2)}\n`);
+  if (!partial && spec.bins?.length) {
+    writePrivate(path.join(pkgDir, 'chaos-runtime.mjs'), fs.readFileSync(fileURLToPath(import.meta.url)));
+  }
   const files = [pkgDir];
   for (const name of spec.bins || []) {
     const program = path.join(pkgDir, 'bin', `${name}.js`);
     if (partial) {
       fs.rmSync(program, { force: true });
     } else {
-      const body = `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(runtime).href)}).then((m) => m.main(['bin', ${JSON.stringify(kind)}, ${JSON.stringify(name)}, ${JSON.stringify(version)}, ...process.argv.slice(2)]));\n`;
-      writePrivate(program, body, 0o700);
+      writePrivate(program, NPM_BIN_PROGRAM, 0o700);
     }
     fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
     if (IS_WIN) {
