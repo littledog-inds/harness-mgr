@@ -13,7 +13,7 @@ import {
 } from '../src/backup.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
-function fixture(t) {
+function fixture(t, { precedingFiles = [] } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-backup-558-')));
   t.after(() => rmTemp(root));
   const homeDir = path.join(root, 'home');
@@ -22,12 +22,15 @@ function fixture(t) {
   const opts = { homeDir, configDir: path.join(homeDir, 'config'), backupDir };
   const target = path.join(homeDir, 'preferences');
   fs.writeFileSync(target, 'saved', { mode: 0o600 });
-  const created = createBackupSnapshot({ ...opts, targets: [target] });
+  const firstTargets = precedingFiles.map(name => path.join(homeDir, name));
+  for (const file of firstTargets) fs.writeFileSync(file, 'saved first', { mode: 0o600 });
+  const created = createBackupSnapshot({ ...opts, targets: [...firstTargets, target] });
   assert.equal(created.ok, true, created.error);
   const { snapshot } = created;
-  const blob = path.join(backupDir, 'blobs', `${snapshot.entries[0].sha256}.gz`);
+  assert.deepEqual(snapshot.entries.map(entry => entry.path), [...firstTargets, target]);
+  const blob = path.join(backupDir, 'blobs', `${snapshot.entries.at(-1).sha256}.gz`);
   const manifest = path.join(backupDir, 'snapshots', `${snapshot.id}.json`);
-  return { opts, target, snapshot, blob, manifest };
+  return { opts, target, firstTargets, snapshot, blob, manifest };
 }
 
 for (const [label, create, diff, restore] of [
@@ -35,7 +38,10 @@ for (const [label, create, diff, restore] of [
   ['async', createBackupSnapshotAsync, diffBackupSnapshotAsync, restoreBackupSnapshotAsync],
 ]) {
   test(`${label} diff and restore reject corrupt blobs before changing live files`, async t => {
-    const { opts, target, snapshot, blob, manifest } = fixture(t);
+    const { opts, target, firstTargets: [first], snapshot, blob, manifest } = fixture(t, {
+      precedingFiles: ['first-preferences'],
+    });
+    fs.writeFileSync(first, 'keep first');
     fs.writeFileSync(target, 'keep live');
     for (const [content, expected] of [
       [null, /missing or unreadable/i],
@@ -53,6 +59,7 @@ for (const [label, create, diff, restore] of [
       assert.equal(result.code, 'ECORRUPT');
       assert.equal(result.corruptedPath, target);
       assert.match(result.error, expected);
+      assert.equal(fs.readFileSync(first, 'utf8'), 'keep first');
       assert.equal(fs.readFileSync(target, 'utf8'), 'keep live');
       assert.deepEqual(fs.readdirSync(path.dirname(manifest)), [path.basename(manifest)]);
     }

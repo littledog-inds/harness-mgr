@@ -505,10 +505,10 @@ export function parseLcovReport(lcovText, repoRoot = REPO_ROOT) {
       linesFound,
       linesHit,
       linesUncovered: Math.max(0, linesFound - linesHit),
-      linesPct: calcPct(linesHit, linesFound),
+      linesPct: acc.lf !== null || acc.lineHits.size > 0 ? calcPct(linesHit, linesFound) : null,
       branchesFound,
       branchesHit,
-      branchesPct: calcPct(branchesHit, branchesFound),
+      branchesPct: acc.brf !== null || acc.branchHits.size > 0 ? calcPct(branchesHit, branchesFound) : null,
       functionsFound,
       functionsHit,
       functionsPct: calcPct(functionsHit, functionsFound),
@@ -758,7 +758,7 @@ export function parseCliArgs(argv) {
 }
 
 function formatPct(value) {
-  return `${value.toFixed(2)}%`;
+  return Number.isFinite(value) ? `${value.toFixed(2)}%` : 'n/a';
 }
 
 export function formatCoverageTable(report) {

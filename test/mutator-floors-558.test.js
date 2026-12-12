@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
-import { checkModuleFloors, DEFAULT_MODULE_FLOORS } from '../scripts/check-coverage.mjs';
+import { checkModuleFloors, DEFAULT_MODULE_FLOORS, parseLcovReport } from '../scripts/check-coverage.mjs';
 
 const mutators = ['backup', 'auto-backup', 'updater', 'self-update', 'dotfiles', 'config', 'fs-safe'];
 
@@ -35,4 +38,24 @@ test('missing modules and missing metrics fail only their configured checks', ()
     'src/backup.js lines 50.00% < 80.00%',
     'src/backup.js missing branches coverage',
   ]);
+});
+
+test('LCOV distinguishes absent metrics from explicit zero totals and detailed hit records', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-floor-558-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = 'src/backup.js';
+  fs.mkdirSync(path.join(root, 'src'));
+  fs.writeFileSync(path.join(root, file), 'export const x = 1;\n');
+  const floors = { [file]: { lines: 80, branches: 75 } };
+  for (const [records, expected] of [
+    [['DA:1,1'], [`${file} missing branches coverage`]],
+    [['BRF:0', 'BRH:0'], [`${file} missing lines coverage`]],
+    [['DA:1,1', 'BRF:0', 'BRH:0'], []],
+    [['DA:1,1', 'BRDA:1,0,0,1'], []],
+    [['DA:1,1', 'BRDA:1,0,0,0'], [`${file} branches 0.00% < 75.00%`]],
+  ]) {
+    const lcov = [`SF:${file}`, ...records, 'end_of_record'].join('\n');
+    const { files } = parseLcovReport(lcov, root);
+    assert.deepEqual(checkModuleFloors(files, floors).failures, expected);
+  }
 });
