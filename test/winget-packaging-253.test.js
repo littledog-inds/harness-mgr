@@ -973,7 +973,7 @@ test('#253: tracked packaging/winget/manifests stay honest templates for pre-ZIP
   }
 
   for (const arch of SUPPORTED_WIN_ARCHES) {
-    assert.ok(installerContent.includes(`/v${pkg.version}/harness-mgr-v${pkg.version}-winget-${arch}.zip`));
+    assert.ok(installerContent.includes(`InstallerUrl: ${buildInstallerUrl(pkg.version, arch)}\n`));
   }
 
   const syncRes = checkVersionSync({
@@ -1025,8 +1025,11 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   }
   assert.ok(releaseYml.includes('WIN_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-x64.zip"'));
   assert.ok(releaseYml.includes('WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"'));
-  assert.match(releaseYml, /node scripts\/build-windows-zip\.mjs \\\s+--include-winget \\\s+--write-checksums dist\/SHA256SUMS\.txt/);
-  assert.ok(releaseYml.includes('sha256sum "$TARBALL_NAME" >> SHA256SUMS.txt'));
+  assert.match(releaseYml, /node scripts\/build-windows-zip\.mjs \\\s+--include-winget/);
+  const checksumInputs = releaseYml.slice(releaseYml.indexOf('(cd dist && sha256sum "$TARBALL_NAME"'), releaseYml.indexOf(' > SHA256SUMS.txt)'));
+  for (const asset of ['TARBALL_NAME', 'WIN_X64_ZIP_NAME', 'WIN_ARM64_ZIP_NAME', 'WINGET_X64_ZIP_NAME', 'WINGET_ARM64_ZIP_NAME']) {
+    assert.ok(checksumInputs.includes(`"$${asset}"`));
+  }
 
   // Build provenance attestation includes both Windows zips and SHA256SUMS.txt
   const attestIdx = releaseYml.indexOf('uses: actions/attest-build-provenance@');

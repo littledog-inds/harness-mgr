@@ -381,7 +381,6 @@ jobs:
 
           node scripts/build-windows-zip.mjs \
             --include-winget \
-            --write-checksums dist/SHA256SUMS.txt \
             --version "$PKG_VERSION" \
             --arch all \
             --out-dir dist \
@@ -394,7 +393,8 @@ jobs:
           WINGET_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-winget-x64.zip"
           WINGET_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-winget-arm64.zip"
 
-          (cd dist && sha256sum "$TARBALL_NAME" >> SHA256SUMS.txt)
+          (cd dist && sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" \
+            "$WINGET_X64_ZIP_NAME" "$WINGET_ARM64_ZIP_NAME" > SHA256SUMS.txt)
           TARBALL_SHA256="$(awk -v f="$TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           WIN_X64_ZIP_SHA256="$(awk -v f="$WIN_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           WINGET_X64_ZIP_SHA256="$(awk -v f="$WINGET_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
