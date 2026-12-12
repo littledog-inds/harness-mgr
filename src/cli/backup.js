@@ -268,6 +268,14 @@ async function runBackupCommand(ctx) {
         )
       );
     }
+    const blobErrors = Array.isArray(res.blobScanErrors) ? res.blobScanErrors : [];
+    if (blobErrors.length > 0) {
+      console.error(
+        cErr.yellow(
+          `Warning: ${blobErrors.length} backup blob(s) could not be read; store size is incomplete (first: ${cleanSingleLine(`${blobErrors[0]?.code || ''} ${blobErrors[0]?.path || ''}`.trim() || 'unknown error')}).`
+        )
+      );
+    }
     console.log('');
     return;
   }

@@ -58,8 +58,12 @@ function isIdentPart(ch) {
   return isIdentStart(ch) || (ch >= '0' && ch <= '9');
 }
 
+const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
 function canStartRegex(prevToken) {
   if (!prevToken) return true;
+  // `if (x) /re/.test(s)`: a slash after a control-statement condition starts a regex.
+  if (prevToken.type === 'punct' && prevToken.value === ')') return prevToken.control === true;
   if (prevToken.type === 'ident') return REGEX_PREV_KEYWORDS.has(prevToken.value);
   if (prevToken.type === 'punct') return REGEX_PREV_PUNCT.has(prevToken.value);
   return false;
@@ -78,6 +82,8 @@ function canStartRegex(prevToken) {
 export function tokenizeJs(src, { keepComments = false } = {}) {
   const tokens = [];
   let lastCode = null;
+  // One entry per open `(`: true when it opens an if/while/for/with condition.
+  const parenStack = [];
   const push = (tok) => {
     tokens.push(tok);
     if (tok.type !== 'comment') lastCode = tok;
@@ -285,7 +291,10 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
       continue;
     }
 
-    push({ type: 'punct', value: ch, line });
+    if (ch === '(') parenStack.push(lastCode?.type === 'ident' && CONTROL_KEYWORDS.has(lastCode.value));
+    const tok = { type: 'punct', value: ch, line };
+    if (ch === ')' && parenStack.pop()) tok.control = true;
+    push(tok);
     i++;
   }
 

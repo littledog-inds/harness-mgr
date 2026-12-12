@@ -4281,9 +4281,9 @@ export function removeEmptiedParentDirs(rootDir, deletedFilePaths, platform = pr
   // Deepest directories first so newly emptied children allow emptying their parent
   const sorted = [...candidateDirs].sort((a, b) => b.length - a.length);
   for (const d of sorted) {
-    const lst = lstatSafe(d);
-    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) continue;
     try {
+      const lst = fs.lstatSync(d);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) continue;
       const rem = fs.readdirSync(d);
       if (rem.length === 0) fs.rmdirSync(d);
     } catch (err) {

@@ -26,7 +26,6 @@ import { isMissingPathError, rethrowUnlessMissing } from '../src/fs-safe.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const IS_WIN = process.platform === 'win32';
 
 const lines = (src) => findUnexplainedEmptyCatches(src).map((h) => h.line);
 const errnoError = (code) => Object.assign(new Error(`${code}: injected`), { code });
@@ -40,6 +39,11 @@ test('#557 scanner: flags unexplained empty catch blocks', () => {
   assert.deepEqual(lines('try { a(); } catch {}\n// later\n'), [1]);
   // A regex literal holding `}` and `catch` text must not confuse the scanner.
   assert.deepEqual(lines('const r = /}\\s*catch\\s*{}/;\ntry { a(); } catch {}'), [2]);
+  // A regex right after a control-statement condition, holding a quote, must not open a string.
+  assert.deepEqual(lines('if (ok) /"/.test(s);\ntry { a(); } catch {}'), [2]);
+  assert.deepEqual(lines('while (i--) /\'/.exec(s);\ntry { a(); } catch {}'), [2]);
+  // Division after an ordinary call stays division.
+  assert.deepEqual(lines('const q = f(x) / 2; const z = "\'";\ntry { a(); } catch {}'), [2]);
 });
 
 test('#557 scanner: accepts explained, non-empty, and non-block catches', () => {
@@ -298,26 +302,29 @@ test('#557 backup restore: fsync unsupported by the filesystem (ENOTSUP) still r
   }
 });
 
-test('#557 backup prune: an unreadable stale temp file is reported (POSIX permissions)', { skip: IS_WIN || process.getuid?.() === 0 }, () => {
+test('#557 backup prune: EACCES removing a stale temp file is reported with its exact path', (t) => {
   const sb = createSandbox();
-  const storeDir = getBackupStoreDir(sb.opts);
   try {
     snapshotTwice(sb);
-    const snapshotsDir = path.join(storeDir, 'snapshots');
-    fs.chmodSync(snapshotsDir, 0o300); // writable and searchable, but not listable: readdir fails EACCES
+    const storeDir = getBackupStoreDir(sb.opts);
+    const stale = path.join(storeDir, `.hm-tmp.${process.pid}.1700000000000.0123456789ab.tmp`);
+    fs.writeFileSync(stale, 'partial');
+    const old = new Date(Date.now() - 60 * 60_000);
+    fs.utimesSync(stale, old, old);
+    const realUnlink = fs.unlinkSync;
+    t.mock.method(fs, 'unlinkSync', (p, ...rest) => {
+      if (String(p) === stale) throw errnoError('EACCES');
+      return realUnlink.call(fs, p, ...rest);
+    });
     const res = pruneBackupStore({ ...sb.opts, maxSnapshots: 5 });
-    fs.chmodSync(snapshotsDir, 0o700);
-    // The manifest scan reports first; either way the EACCES must surface, never read as "empty".
-    assert.ok(
-      res.ok === false || res.gcErrors?.some((e) => e.code === 'EACCES'),
-      JSON.stringify({ ok: res.ok, code: res.code, gcErrors: res.gcErrors })
+    assert.equal(res.ok, true);
+    assert.deepEqual(
+      res.gcErrors.map((e) => [e.path, e.code]),
+      [[stale, 'EACCES']]
     );
+    assert.match(res.warning, /first: EACCES /);
+    assert.equal(fs.existsSync(stale), true);
   } finally {
-    try {
-      fs.chmodSync(path.join(storeDir, 'snapshots'), 0o700);
-    } catch {
-      // the store may not exist if the snapshot step failed; cleanup below handles the rest
-    }
     rmTemp(sb.root);
   }
 });
