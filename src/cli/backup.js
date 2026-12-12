@@ -239,6 +239,14 @@ async function runBackupCommand(ctx) {
       console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res, scanErrors }, null, 2));
       return;
     }
+    const blobErrors = Array.isArray(res.blobScanErrors) ? res.blobScanErrors : [];
+    if (blobErrors.length > 0) {
+      console.error(
+        cErr.yellow(
+          `Warning: ${blobErrors.length} blob scan error(s); the store size is incomplete (first: ${cleanSingleLine(`${blobErrors[0]?.code || ''} ${blobErrors[0]?.path || ''}`.trim() || 'unknown error')}).`
+        )
+      );
+    }
     if (res.snapshots.length === 0) {
       if (scanErrors.length > 0) {
         throw new CliError(
@@ -265,14 +273,6 @@ async function runBackupCommand(ctx) {
       console.error(
         cErr.yellow(
           `Warning: ${scanErrors.length} unreadable/corrupt snapshot manifest(s) skipped (first: ${cleanSingleLine(scanErrors[0]?.error || scanErrors[0]?.path || 'unknown error')}).`
-        )
-      );
-    }
-    const blobErrors = Array.isArray(res.blobScanErrors) ? res.blobScanErrors : [];
-    if (blobErrors.length > 0) {
-      console.error(
-        cErr.yellow(
-          `Warning: ${blobErrors.length} backup blob(s) could not be read; store size is incomplete (first: ${cleanSingleLine(`${blobErrors[0]?.code || ''} ${blobErrors[0]?.path || ''}`.trim() || 'unknown error')}).`
         )
       );
     }
