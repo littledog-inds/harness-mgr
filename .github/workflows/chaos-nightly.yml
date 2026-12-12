@@ -1,0 +1,81 @@
+name: Chaos Lifecycle Nightly
+
+# Seeded chaos lifecycle QA (#630) at breadth: 200 seeds per OS every night. The seed window moves
+# each day, so consecutive nights walk new plans; a failing seed is shrunk and its replay tape is
+# uploaded. Reproduce one locally with:
+#   node scripts/chaos-lifecycle-qa.mjs --replay <seed-N>/tape.json
+
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'First seed (leave blank for the daily window)'
+        required: false
+        default: ''
+        type: string
+      count:
+        description: 'Number of seeds (1-1000)'
+        required: false
+        default: '200'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    name: Chaos lifecycle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Run the seed window
+        shell: bash
+        env:
+          INPUT_START: ${{ inputs.start }}
+          INPUT_COUNT: ${{ inputs.count }}
+        run: |
+          set -euo pipefail
+          count="${INPUT_COUNT:-200}"
+          case "${count}" in (''|*[!0-9]*) echo "::error::count must be a number"; exit 2 ;; esac
+          if [ "${count}" -lt 1 ] || [ "${count}" -gt 1000 ]; then echo "::error::count must be 1-1000"; exit 2; fi
+          start="${INPUT_START:-}"
+          if [ -z "${start}" ]; then
+            # A new window of seeds every day, wrapping well inside the 32-bit seed space.
+            start=$(( ( $(date -u +%s) / 86400 * count ) % 4000000000 ))
+          fi
+          case "${start}" in (*[!0-9]*) echo "::error::start must be a number"; exit 2 ;; esac
+          end=$(( start + count - 1 ))
+          echo "Seeds ${start}..${end}"
+          npm run test:chaos:lifecycle -- --seed-range "${start}:${end}" --out "${RUNNER_TEMP}/chaos"
+
+      - name: Upload failing replay tapes and reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-lifecycle-tapes-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/chaos/**/tape.json
+            ${{ runner.temp }}/chaos/**/report.json
+          if-no-files-found: ignore
+          retention-days: 30

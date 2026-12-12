@@ -388,6 +388,24 @@ test('CODEX_HOME profiles are backed up for codex', (t) => {
   assert.ok(harnessBackupTargets(['codex'], { ...s.opts, codexHome: path.dirname(alt) }).includes(alt));
 });
 
+test('#630: a CODEX_HOME outside HOME is captured and restored, not skipped as outside-root', async (t) => {
+  const s = sandbox(t);
+  const codexHome = path.join(s.root, 'codex elsewhere');
+  fs.mkdirSync(codexHome, { recursive: true });
+  const cfg = path.join(codexHome, 'config.toml');
+  fs.writeFileSync(cfg, 'model = "a"\n');
+  const opts = { ...s.opts, codexHome };
+  const { createBackupSnapshot, restoreBackupSnapshot } = await import('../src/backup.js');
+  const snap = createBackupSnapshot(opts);
+  assert.equal(snap.ok, true);
+  assert.ok(!snap.snapshot.skipped.some((e) => e.path === cfg), JSON.stringify(snap.snapshot.skipped));
+  assert.ok(snap.snapshot.entries.some((e) => e.path === cfg));
+  fs.writeFileSync(cfg, 'model = "a"\r\n');
+  const res = await restoreBackupSnapshot(snap.snapshot.id, { ...opts, yes: true });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(fs.readFileSync(cfg, 'utf8'), 'model = "a"\n');
+});
+
 test('TUI cleanup keeps and reports an artifact it cannot verify', { skip: cannotUsePermissions }, async (t) => {
   const s = sandbox(t);
   sandboxEnv(t, s);

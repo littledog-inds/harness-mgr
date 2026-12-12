@@ -58,8 +58,8 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e]'));
-  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e']) {
+  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle]'));
+  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
@@ -68,6 +68,8 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
   assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"'));
   assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"'));
+  // #630: the pinned chaos seeds run on every event and are never skipped.
+  assert.ok(block.includes('check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" 0'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then compat_skip=1; fi'));
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));

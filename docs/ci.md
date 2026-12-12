@@ -53,6 +53,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
+| [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the chaos lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Chaos lifecycle QA](#chaos-lifecycle-qa)) | `npm run test:chaos:lifecycle -- --seed-range 0:199` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
@@ -79,6 +80,36 @@ The same events also run `npm run test:e2e:lifecycle` (`scripts/e2e-lifecycle-sm
 - Every run: a backup was listed, npm fetched only the fixture packages, no host harness config, skill, or npm file changed, and no output names the real home directory, user name, hostname, or the planted secret.
 
 `npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
+
+## Chaos lifecycle QA
+
+`npm run test:chaos:lifecycle` (`scripts/chaos-lifecycle-qa.mjs`) runs a seeded random walk of `hm install`, `hm mcp sync`, verify, fault injection, `hm doctor`, `hm doctor --fix`, `hm update`, `hm skills sync`, `hm uninstall`, `hm backup create`, and `hm backup restore` in a throwaway sandbox. It never changes the host and never uses the network.
+
+One seed fixes the whole plan:
+
+- **Environment**: one row of a pairwise covering array over `NO_COLOR`, `TERM=dumb`, `LANG=C`, spaces or Unicode in the sandbox path, a custom npm prefix, a custom `CODEX_HOME`, custom XDG dirs, `HM_OFFLINE=1`, slow package managers, and the targeted harnesses. 20 consecutive seeds cover every pair of values.
+- **Items**: a stratified sample of harnesses, MCP servers, skills, LSPs, utilities, and desktop apps. Consecutive seeds step through each catalog list, so 32 consecutive seeds cover every catalog entry.
+- **Walk**: the actions and their faults, drawn from separate random streams (`scripts/lib/rng.mjs`), so a new dimension never changes an existing seed's plan.
+
+The runner writes the plan to `plan.json` with its hash before the first step. The same seed always gives the same hash. `npm`, `npx`, `uv`, `pipx`, `cargo`, `go`, `brew`, `winget`, `rustup`, `curl`, and `bash -c` are shims on the sandbox `PATH`. They install working fixture programs: a `--version` CLI, a stdio JSON-RPC MCP server, or an LSP server that answers `initialize`. A seeded fault changes an install: exit 0 without installing, install off `PATH`, exit 1, a partial write, or a slow install. Items whose install would need a real `brew` or `winget` run only as a dry run (`--dry-run`).
+
+After every step, the runner checks:
+
+- Every `hm` exit code is 0, 1, or 2, every `--json` output parses, and no output has a stack trace.
+- The host manifest is unchanged: content hash and mtime of the real `~/.claude`, `~/.codex`, `~/.gemini`, and `~/.agents` files, and the real npm global prefix.
+- No output names the real home directory, user name, or hostname, or the planted canary token.
+- The step matched the model. An install that should work is verified and on `PATH`. A faulted or offline install is not reported as a success. An uninstall removes the command. `hm discover` and the MCP `hm_discover` tool agree with each other and with `PATH`. Installed MCP servers and LSP servers answer their handshakes. Two `hm doctor --json` runs agree. After `hm doctor --fix`, no Tier 1 or 2 finding is left, and a second fix applies nothing. `hm backup restore` brings back the harness configs byte for byte.
+
+`FAULT_ORACLE` (`scripts/lib/chaos-oracle.mjs`) injects config damage: truncated JSON, a trailing comma, a BOM, CRLF line endings, an invalid TOML backslash escape, a read-only config, a deleted or off-`PATH` binary, a dangling skill link, a duplicate hook, and a stale backup-store lock. A failing walk is shrunk with delta debugging to the shortest walk that still fails, and written as `tape.json`. Replay it with `--replay <tape.json>`. `KNOWN_GAPS` lists hm gaps that have a tracking issue; the runner reports them as `gap` lines and does not fail on them.
+
+The `chaos-lifecycle` job in `ci.yml` runs seeds 1, 2, and 3 on every pull request, merge group, and push to `main`, and `CI Gate` needs it to pass. It also runs one seed equal to the PR number (the run number outside pull requests) that reports without blocking. [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) runs a new window of 200 seeds every night on ubuntu, macOS, and Windows.
+
+```sh
+npm run test:chaos:lifecycle -- --seed 7 --steps 20
+npm run test:chaos:lifecycle -- --seed-range 0:49 --out /tmp/chaos
+npm run test:chaos:lifecycle -- --replay /tmp/chaos/seed-7/tape.json
+npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
+```
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 

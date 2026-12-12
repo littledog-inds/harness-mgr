@@ -432,11 +432,57 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Seeded chaos lifecycle QA (#630): 3 pinned seeds gate the merge; one rotating seed (the PR number,
+  # else the run number) explores a new walk on every PR and reports without blocking.
+  chaos-lifecycle:
+    name: Chaos lifecycle QA (seeded)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Run pinned seeds
+        shell: bash
+        run: npm run test:chaos:lifecycle -- --seed 1 --seed 2 --seed 3 --out "${RUNNER_TEMP}/chaos/pinned"
+
+      - name: Run rotating seed
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          seed="${PR_NUMBER:-${RUN_NUMBER}}"
+          case "${seed}" in (''|*[!0-9]*) echo "::error::bad rotating seed"; exit 2 ;; esac
+          npm run test:chaos:lifecycle -- --seed "${seed}" --out "${RUNNER_TEMP}/chaos/rotating"
+
+      - name: Upload chaos plans, reports, and failing replay tapes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-lifecycle-pr
+          path: ${{ runner.temp }}/chaos
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The single required check. A skipped result passes only for main-only jobs on pull_request / merge_group.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e]
+    needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle]
     runs-on: ubuntu-slim
 
     steps:
@@ -450,6 +496,7 @@ jobs:
           RESULT_TEST_NODE20_COMPAT: ${{ needs.test-node20-compat.result }}
           RESULT_TEST_NODE_LTS: ${{ needs.test-node-lts.result }}
           RESULT_FULL_E2E: ${{ needs.full-e2e.result }}
+          RESULT_CHAOS_LIFECYCLE: ${{ needs.chaos-lifecycle.result }}
         run: |
           set -euo pipefail
           failed=0
@@ -472,4 +519,5 @@ jobs:
           check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"
           check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"
           check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"
+          check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" 0
           exit "${failed}"

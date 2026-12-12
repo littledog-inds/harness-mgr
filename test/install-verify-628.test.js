@@ -273,6 +273,31 @@ test('#628: an already-installed utility, LSP, or harness is skipped unless --fo
   assert.equal(JSON.parse(forcedHarness.stdout).verified, true);
 });
 
+test('#630: a listed-installed utility with no working executable is reinstalled, not skipped', async (t) => {
+  const pathDir = tempDir(t, 'hm-630-path-');
+  const env = { PATH: pathDir };
+  // A partial npm install left the package record but no executable: Discover says installed.
+  let planted = null;
+  const install = async () => {
+    planted = plantExe(pathDir, 'demo');
+    return { ok: true, code: 0 };
+  };
+  const r = await runInstall(['util-demo', '--json'], { items: [utility({ alreadyInstalled: true })], env, install });
+  assert.deepEqual(r.calls, ['util-demo']);
+  assert.equal(r.exitCode, 0);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.skipped, undefined);
+  assert.equal(out.verified, true);
+  assert.equal(out.binaryPath, planted);
+
+  // The installer still leaves nothing behind: the reinstall fails honestly instead of skipping.
+  const empty = tempDir(t, 'hm-630-empty-');
+  const broken = await runInstall(['util-demo', '--json'], { items: [utility({ alreadyInstalled: true })], env: { PATH: empty } });
+  assert.deepEqual(broken.calls, ['util-demo']);
+  assert.equal(broken.exitCode, 1);
+  assert.equal(JSON.parse(broken.stdout).code, 'INSTALL_VERIFICATION_FAILED');
+});
+
 test('#628: the hm binary accepts --force for install', (t) => {
   const home = tempDir(t, 'hm-628-home-');
   const res = spawnSync(process.execPath, [BIN_PATH, 'install', '--help'], {

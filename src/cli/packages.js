@@ -1701,20 +1701,23 @@ async function runInstallCommand(ctx, deps = null) {
   const { isVerifiableInstallKind, verifyInstalledTarget } = await import('./install-verify.js');
   const skipKind = target.discoverKind === 'app' || isVerifiableInstallKind(target);
   // Scanned harness candidates carry `installed`; Discover items carry `alreadyInstalled` (#628).
-  if (!force && skipKind && (target.alreadyInstalled || (target.installed === true && !target.shimOnly))) {
+  const listedInstalled = !force && skipKind && (target.alreadyInstalled || (target.installed === true && !target.shimOnly));
+  // Report what is already there: the scan's own path/version, else a fresh lookup + version probe.
+  let found = null;
+  if (listedInstalled && target.discoverKind !== 'app') {
+    found = target.activePath
+      ? { binaryPath: target.activePath, version: target.installedVersion || null, onPath: target.inPath !== false }
+      : await verifyInstalledTarget(target, {
+          ...(deps?.env !== undefined ? { env: deps.env } : {}),
+          ...(Array.isArray(deps?.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
+          ...(deps?.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
+          signal,
+        });
+  }
+  // A package record without a working executable (a partial or broken install, #630) is not
+  // installed: run the installer again instead of reporting a skip as success.
+  if (listedInstalled && found?.verified !== false) {
     ctx.activity?.skip();
-    // Report what is already there: the scan's own path/version, else a fresh lookup + version probe.
-    const found =
-      target.discoverKind === 'app'
-        ? null
-        : target.activePath
-          ? { binaryPath: target.activePath, version: target.installedVersion || null, onPath: target.inPath !== false }
-          : await verifyInstalledTarget(target, {
-              ...(deps?.env !== undefined ? { env: deps.env } : {}),
-              ...(Array.isArray(deps?.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
-              ...(deps?.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
-              signal,
-            });
     const manager = target.packageManager || target.source || null;
     const version = found?.version && found.version !== 'unknown' ? found.version : null;
     if (!isJson && !quiet) {
