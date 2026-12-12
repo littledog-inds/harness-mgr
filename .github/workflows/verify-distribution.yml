@@ -264,9 +264,12 @@ jobs:
             $expected = $env:EXPECT_VERSION
             $showArgs += @('--version', $expected)
           }
+          # 0x8A150014 APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: the package is not published yet.
+          $notFound = -1978335212
           & $winget @showArgs
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "::notice::LittleDogInds.HarnessManager $expected is not in the winget catalog yet (exit $LASTEXITCODE). The microsoft/winget-pkgs PR may still be open; skipping the live install."
+          if ($LASTEXITCODE -eq $notFound) {
+            Write-Host "::notice::LittleDogInds.HarnessManager $expected is not in the winget catalog yet. The microsoft/winget-pkgs PR may still be open; skipping the live install."
             exit 0
           }
+          if ($LASTEXITCODE -ne 0) { throw "winget show exited with code $LASTEXITCODE, which is not a not-found result" }
           ./scripts/verify-winget-install.ps1 -Source catalog -ExpectedVersion $expected

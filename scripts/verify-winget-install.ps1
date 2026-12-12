@@ -7,8 +7,9 @@
 #   -Source catalog [-ExpectedVersion <X.Y.Z>]
 #       winget install --id from the live winget source.
 #
-# Both then check hm --version and hm doctor --json, run winget uninstall, and
-# check that the hm command alias is gone.
+# Both then check that hm.exe is on PATH, check hm --version and hm doctor --json,
+# run winget uninstall, and check that the hm command alias is gone.
+# LocalManifestFiles is turned back off afterwards if this script turned it on.
 param(
   [Parameter(Mandatory = $true)][ValidateSet('manifest', 'catalog')][string]$Source,
   [string]$ManifestDir = '',
@@ -43,6 +44,38 @@ function Find-HmExe {
   return $null
 }
 
+# True when $Dir is on the process PATH or the persisted User or Machine PATH, so a
+# new shell can run `hm`. winget updates the User PATH, not this process.
+function Test-OnPath {
+  param([Parameter(Mandatory = $true)][string]$Dir)
+  $want = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\', '/')
+  $sources = @($env:PATH, [Environment]::GetEnvironmentVariable('Path', 'User'), [Environment]::GetEnvironmentVariable('Path', 'Machine'))
+  foreach ($source in $sources) {
+    if (-not $source) { continue }
+    foreach ($entry in $source.Split([System.IO.Path]::PathSeparator)) {
+      if (-not $entry.Trim()) { continue }
+      try {
+        $full = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($entry.Trim())).TrimEnd('\', '/')
+      } catch {
+        continue
+      }
+      if ($full -ieq $want) { return $true }
+    }
+  }
+  return $false
+}
+
+# winget settings export reports the machine-wide LocalManifestFiles admin setting.
+function Get-LocalManifestsEnabled {
+  $json = (& $wingetExe settings export | Out-String)
+  if ($LASTEXITCODE -ne 0) { throw "winget settings export exited with code $LASTEXITCODE" }
+  try {
+    return [bool](($json | ConvertFrom-Json).adminSettings.LocalManifestFiles)
+  } catch {
+    return $false
+  }
+}
+
 $winget = (Get-Command winget -ErrorAction SilentlyContinue)
 if ($null -eq $winget) { throw 'winget CLI is not available on this runner.' }
 $wingetExe = $winget.Source
@@ -61,7 +94,6 @@ if ($Source -eq 'manifest') {
   }
   if (-not $ExpectedVersion) { throw '-ExpectedVersion is required with -Source manifest.' }
   Invoke-Native $wingetExe @('validate', '--manifest', $ManifestDir)
-  Invoke-Native $wingetExe @('settings', '--enable', 'LocalManifestFiles')
   $installArgs = @('install', '--manifest', $ManifestDir, '--silent') + $agree
 } else {
   $installArgs = @('install', '--id', $PackageId, '--exact', '--source', 'winget', '--silent') + $agree
@@ -71,13 +103,22 @@ if ($Source -eq 'manifest') {
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('hm-winget-verify-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $installed = $false
+$restoreLocalManifests = $false
 try {
+  if ($Source -eq 'manifest' -and -not (Get-LocalManifestsEnabled)) {
+    # Turn the machine-wide setting back off in finally, so a persistent host keeps its policy.
+    $restoreLocalManifests = $true
+    Invoke-Native $wingetExe @('settings', '--enable', 'LocalManifestFiles')
+  }
   Write-Host "winget $($installArgs -join ' ')"
   $installed = $true
   Invoke-Native $wingetExe $installArgs
 
   $hm = Find-HmExe
   if ($null -eq $hm) { throw "winget install did not expose hm.exe under $env:LOCALAPPDATA\Microsoft\WinGet" }
+  if (-not (Test-OnPath (Split-Path -Parent $hm))) {
+    throw "winget installed $hm, but its folder is not on PATH, so users cannot run hm"
+  }
   $versionOut = (& $hm --version | Out-String)
   if ($LASTEXITCODE -ne 0) { throw "hm --version exited with code $LASTEXITCODE" }
   $versionArgs = @($check, 'check-version', "--actual=$versionOut")
@@ -97,6 +138,10 @@ try {
 } finally {
   if ($installed) {
     & $wingetExe uninstall --id $PackageId --exact --silent --accept-source-agreements --disable-interactivity | Out-Null
+  }
+  if ($restoreLocalManifests) {
+    & $wingetExe settings --disable LocalManifestFiles | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host "::warning::winget settings --disable LocalManifestFiles exited with code $LASTEXITCODE" }
   }
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

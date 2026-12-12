@@ -284,7 +284,7 @@ export function parseCliArgs(argv) {
   if (!command || command === '-h' || command === '--help') {
     return { command: null, options, help: true, error: null };
   }
-  const allowed = COMMAND_FLAGS[command];
+  const allowed = Object.hasOwn(COMMAND_FLAGS, command) ? COMMAND_FLAGS[command] : undefined;
   if (!allowed) return { command, options, help: false, error: `Unknown command "${command}".` };
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];

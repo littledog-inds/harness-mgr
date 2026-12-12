@@ -161,6 +161,9 @@ test('#764: parseCliArgs validates commands, options, and required values', () =
   assert.equal(parseCliArgs(['--help']).help, true);
   assert.equal(parseCliArgs(['check-json', '--help']).help, true);
   assert.match(parseCliArgs(['nope']).error, /Unknown command/);
+  for (const inherited of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    assert.match(parseCliArgs([inherited]).error, /Unknown command/, inherited);
+  }
   assert.match(parseCliArgs(['check-json', '--kind', 'doctor']).error, /--file/);
   assert.match(parseCliArgs(['check-json', '--kind', 'doctor', '--file']).error, /requires a value/);
   assert.match(parseCliArgs(['check-json', '--sums', 'x']).error, /Unknown option "--sums"/);
@@ -396,7 +399,7 @@ case "$1" in
   list) [ -e "$state/installed" ] ;;
   info) printf '{"formulae":[{"versions":{"stable":"%s"}}],"casks":[]}' "$FAKE_TAP_VERSION" ;;
   install)
-    mkdir -p "$state/prefix/bin"
+    mkdir -p "$state/prefix/bin" "$state/root/bin"
     cat > "$state/prefix/bin/hm" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
@@ -405,11 +408,14 @@ case "$1" in
 esac
 EOF
     chmod +x "$state/prefix/bin/hm"
+    [ "\${FAKE_BREW_NO_LINK:-0}" = 1 ] || ln -sf "$state/prefix/bin/hm" "$state/root/bin/hm"
     touch "$state/installed" ;;
   test) exit "\${FAKE_BREW_TEST_RC:-0}" ;;
-  --prefix) echo "$state/prefix" ;;
+  --prefix) echo "$state/root" ;;
   uninstall)
-    [ "\${FAKE_BREW_KEEP:-0}" = 1 ] || rm -rf "$state/prefix/bin/hm" "$state/installed" ;;
+    [ "\${FAKE_BREW_KEEP:-0}" = 1 ] && exit 0
+    rm -rf "$state/prefix/bin/hm" "$state/installed"
+    [ "\${FAKE_BREW_DANGLING:-0}" = 1 ] || rm -f "$state/root/bin/hm" ;;
   *) exit 64 ;;
 esac
 `
@@ -467,6 +473,19 @@ test('#764: verify-brew-install.sh installs, tests, checks hm, and uninstalls', 
     assert.equal(already.status, 1);
     assert.match(already.stderr, /already installed/);
     fs.rmSync(path.join(state, 'installed'));
+    fs.rmSync(path.join(state, 'root', 'bin', 'hm'));
+
+    // A keg that Homebrew did not link into $(brew --prefix)/bin fails, and cleanup still uninstalls.
+    const unlinked = run(['littledog-inds/tap/harness-mgr', '2.13.0'], { FAKE_BREW_NO_LINK: '1' });
+    assert.equal(unlinked.status, 1);
+    assert.match(unlinked.stderr, /did not link/);
+    assert.equal(fs.existsSync(path.join(state, 'installed')), false);
+
+    // A dangling public link after uninstall fails.
+    const dangling = run(['littledog-inds/tap/harness-mgr', '2.13.0'], { FAKE_BREW_DANGLING: '1' });
+    assert.equal(dangling.status, 1);
+    assert.match(dangling.stderr, /left .* behind/);
+    fs.rmSync(path.join(state, 'root', 'bin', 'hm'));
 
     const unqualified = run(['harness-mgr', '2.13.0']);
     assert.equal(unqualified.status, 2);
@@ -556,7 +575,13 @@ links=${JSON.stringify(links)}
 case "$1" in
   --version) echo v1.11.0 ;;
   validate) [ -d "$3" ] ;;
-  settings) touch ${JSON.stringify(path.join(root, 'local-enabled'))} ;;
+  settings)
+    flag=${JSON.stringify(path.join(root, 'local-enabled'))}
+    case "$2" in
+      export) if [ -e "$flag" ]; then echo '{"adminSettings":{"LocalManifestFiles":true}}'; else echo '{"adminSettings":{"LocalManifestFiles":false}}'; fi ;;
+      --enable) touch "$flag" ;;
+      --disable) rm -f "$flag" ;;
+    esac ;;
   install)
     if [ "$2" = "--manifest" ] && [ ! -e ${JSON.stringify(path.join(root, 'local-enabled'))} ]; then exit 3; fi
     mkdir -p "$links"
@@ -572,7 +597,7 @@ esac
     const run = (args, extra = {}) =>
       spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, ...args], {
         encoding: 'utf8',
-        env: fakeEnv(bin, { LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0', ...extra }),
+        env: fakeEnv(`${bin}${path.delimiter}${links}`, { LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0', ...extra }),
       });
     const calls = () => fs.readFileSync(log, 'utf8');
 
@@ -580,8 +605,25 @@ esac
     assert.equal(manifest.status, 0, manifest.stderr + manifest.stdout);
     assert.match(manifest.stdout, /WinGet manifest install verified: LittleDogInds\.HarnessManager hm v2\.13\.0/);
     const seq = calls().split('\n').filter(Boolean);
-    assert.deepEqual(seq.map((l) => l.split(' ')[1]), ['--version', 'validate', 'settings', 'install', 'uninstall']);
+    assert.deepEqual(seq.map((l) => l.split(' ').slice(1, 3).join(' ')), [
+      '--version',
+      'validate --manifest',
+      'settings export',
+      'settings --enable',
+      'install --manifest',
+      'uninstall --id',
+      'settings --disable',
+    ]);
     assert.match(calls(), /^winget settings --enable LocalManifestFiles$/m);
+    assert.equal(fs.existsSync(path.join(root, 'local-enabled')), false, 'LocalManifestFiles must be turned back off');
+
+    // Already enabled on the host: leave it enabled.
+    fs.writeFileSync(path.join(root, 'local-enabled'), '');
+    fs.rmSync(log);
+    assert.equal(run(['-Source', 'manifest', '-ManifestDir', manifests, '-ExpectedVersion', '2.13.0']).status, 0);
+    assert.doesNotMatch(calls(), /settings --(enable|disable)/);
+    assert.equal(fs.existsSync(path.join(root, 'local-enabled')), true);
+    fs.rmSync(path.join(root, 'local-enabled'));
     assert.match(calls(), /^winget install --manifest \S+ --silent --accept-package-agreements --accept-source-agreements --disable-interactivity$/m);
     assert.match(calls(), /^winget uninstall --id LittleDogInds\.HarnessManager --exact --silent/m);
     assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false);
@@ -605,6 +647,15 @@ esac
     assert.notEqual(run(['-Source', 'manifest', '-ExpectedVersion', '2.13.0']).status, 0);
     assert.notEqual(run(['-Source', 'manifest', '-ManifestDir', manifests]).status, 0);
     assert.notEqual(run(['-Source', 'nope']).status, 0);
+
+    // hm.exe exists but its folder is not on any PATH: users cannot run hm.
+    const offPath = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, '-Source', 'catalog'], {
+      encoding: 'utf8',
+      env: fakeEnv(bin, { LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0' }),
+    });
+    assert.notEqual(offPath.status, 0);
+    assert.match(offPath.stdout + offPath.stderr, /not on PATH/);
+    assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false, 'cleanup must uninstall');
 
     const keep = run(['-Source', 'catalog'], { FAKE_WINGET_KEEP: '1' });
     assert.notEqual(keep.status, 0);
@@ -699,6 +750,7 @@ test('#764: verify-distribution.yml covers npm, Homebrew, portable zip, and WinG
   assert.ok(win.includes('./scripts/verify-winget-install.ps1 -Source manifest'));
   assert.ok(win.includes("@('show', '--id', 'LittleDogInds.HarnessManager', '--exact'"));
   assert.ok(win.includes('::notice::'));
+  assert.ok(win.includes('$notFound = -1978335212'), 'only a not-found result may skip the live install');
   assert.ok(win.includes('./scripts/verify-winget-install.ps1 -Source catalog'));
 
   // Every job respects the mode input.
@@ -711,6 +763,7 @@ test('#764: verify-winget-install.ps1 runs the real winget commands the issue na
   const ps1 = read('scripts', 'verify-winget-install.ps1');
   assert.ok(ps1.includes("@('validate', '--manifest', $ManifestDir)"));
   assert.ok(ps1.includes("@('settings', '--enable', 'LocalManifestFiles')"));
+  assert.ok(ps1.includes('settings --disable LocalManifestFiles'));
   assert.ok(ps1.includes("@('install', '--manifest', $ManifestDir, '--silent') + $agree"));
   assert.ok(ps1.includes("'--accept-package-agreements', '--accept-source-agreements'"));
   assert.ok(ps1.includes("@('uninstall', '--id', $PackageId, '--exact', '--silent'"));

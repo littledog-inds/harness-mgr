@@ -5,8 +5,9 @@
 # Usage: scripts/verify-brew-install.sh <tap/name/formula> [expected-version]
 #
 # Installs the formula, runs `brew test`, checks `hm --version` and
-# `hm doctor --json` in a throwaway HOME, then runs `brew uninstall` and checks
-# that the hm binary is gone. When expected-version is omitted, the formula's
+# `hm doctor --json` in a throwaway HOME through the public $(brew --prefix)/bin/hm
+# link, then runs `brew uninstall` and checks that the link (even a dangling one)
+# and the keg are gone. When expected-version is omitted, the formula's
 # stable version from `brew info --json=v2` is the expected version.
 set -euo pipefail
 
@@ -46,7 +47,12 @@ installed=1
 brew install --formula "$formula"
 brew test "$formula"
 
-hm_bin="$(brew --prefix "$short_name")/bin/hm"
+# Check the public link users run, not the keg path.
+hm_bin="$(brew --prefix)/bin/hm"
+if [ ! -x "$hm_bin" ]; then
+  echo "::error::brew install ${formula} did not link ${hm_bin}." >&2
+  exit 1
+fi
 version_out="$("$hm_bin" --version)"
 node "$check" check-version --expected "$expected" --actual "$version_out"
 
@@ -57,7 +63,7 @@ node "$check" check-json --kind doctor --file "${work}/doctor.json"
 
 brew uninstall --formula "$short_name"
 installed=0
-if [ -e "$hm_bin" ] || brew list --formula "$short_name" >/dev/null 2>&1; then
+if [ -e "$hm_bin" ] || [ -L "$hm_bin" ] || brew list --formula "$short_name" >/dev/null 2>&1; then
   echo "::error::brew uninstall ${short_name} left ${hm_bin} or the keg behind." >&2
   exit 1
 fi
