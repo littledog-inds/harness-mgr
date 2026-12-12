@@ -69,7 +69,7 @@
     "src/tui/keypress/run-modal.js": 1,
     "src/tui/lists.js": 1,
     "src/tui/state.js": 1,
-    "src/utilities.js": 29,
+    "src/utilities.js": 26,
     "src/versions.js": 1,
     "src/workspace-layout.js": 1,
     "src/wsl.js": 1
