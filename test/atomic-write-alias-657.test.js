@@ -31,9 +31,13 @@ function supportsTestLinks(t, file) {
 }
 
 function localTestVolume(dir) {
-  const type = fs.statfsSync(dir).type;
-  if (process.platform === 'linux') return [0xef53, 0x01021994, 0x9123683e, 0x58465342].includes(type);
-  return process.platform === 'darwin' && type === fs.statfsSync('/System/Volumes/Data').type;
+  try {
+    const type = fs.statfsSync(dir).type;
+    if (process.platform === 'linux') return [0xef53, 0x01021994, 0x9123683e, 0x58465342].includes(type);
+    return process.platform === 'darwin' && type === fs.statfsSync('/System/Volumes/Data').type;
+  } catch {
+    return false;
+  }
 }
 
 function checkSharedLock(file, alias) {
@@ -166,7 +170,7 @@ test('a missing short name on an unknown filesystem preserves a competing public
   const { dir } = fixture(t);
   const alias = path.join(dir, 'HM-WRI~1.LOC');
   const statfs = fs.statfsSync;
-  t.mock.method(fs, 'statfsSync', (...args) => args[0] === dir ? { type: 0 } : statfs(...args));
+  t.mock.method(fs, 'statfsSync', (file, ...args) => file === '/System/Volumes/Data' ? statfs(file, ...args) : { type: 0 });
   const fsOps = { ...fs, linkSync(_from, to) {
     fs.writeFileSync(to, 'competing publication', { flag: 'wx' });
     throw Object.assign(new Error('Destination exists'), { code: 'EEXIST' });
@@ -178,7 +182,7 @@ test('a missing short name on an unknown filesystem preserves a competing public
 test('a short name published during mkdir survives when the resulting filesystem is unknown', t => {
   const { dir } = fixture(t);
   const statfs = fs.statfsSync;
-  const posixType = process.platform === 'darwin' ? statfs('/System/Volumes/Data').type : 0xef53;
+  const posixType = 0xef53;
   let currentType;
   t.mock.method(fs, 'statfsSync', (file, ...args) =>
     file === '/System/Volumes/Data' ? statfs(file, ...args) : { type: currentType });
@@ -195,6 +199,23 @@ test('a short name published during mkdir survives when the resulting filesystem
     assert.throws(() => writeFileAtomic(dest, 'ours', { fsOps }), { code: 'ECONFLICT' });
     assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
   }
+});
+
+test('a missing short name uses the volume of the open stage even when the parent changes after mkdir', t => {
+  const { dir } = fixture(t);
+  const dest = path.join(dir, 'FILE.TXT');
+  const statfs = fs.statfsSync;
+  let stageOpen = false;
+  t.mock.method(fs, 'statfsSync', (file, ...args) =>
+    stageOpen && file !== '/System/Volumes/Data' ? { type: 0 } : statfs(file, ...args));
+  const fsOps = { ...fs, openSync(...args) {
+    const fd = fs.openSync(...args);
+    stageOpen = true;
+    fs.writeFileSync(dest, 'competing publication', { flag: 'wx', mode: 0o600 });
+    return fd;
+  } };
+  assert.throws(() => writeFileAtomic(dest, 'ours', { fsOps }), { code: 'ECONFLICT' });
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
 });
 
 test('a missing short name on a local POSIX volume retains unconditional replacement', async t => {
