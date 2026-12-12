@@ -2,6 +2,7 @@
 // Reads only bounded stdin and the repository's HEAD file; never spawns a process.
 
 import fs from 'node:fs';
+import { readStatuslineFile } from './read-file.js';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeSegments } from './model.js';
@@ -19,29 +20,10 @@ export function sanitizeStatuslineText(value, max = 120) {
 }
 
 function readSmallFile(filePath, max) {
-  const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
-  const nonBlock = typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0;
-  let fd = null;
   try {
-    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow | nonBlock);
-    const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > max) return null;
-    if (!noFollow) {
-      const lst = fs.lstatSync(filePath);
-      if (lst.isSymbolicLink() || !lst.isFile() || lst.dev !== st.dev || lst.ino !== st.ino) return null;
-    }
-    const buf = Buffer.alloc(max + 1);
-    let len = 0;
-    for (let n; len < buf.length && (n = fs.readSync(fd, buf, len, buf.length - len, null)) > 0; ) len += n;
-    return len > max ? null : buf.toString('utf8', 0, len);
+    return readStatuslineFile(filePath, max);
   } catch {
     return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-    }
   }
 }
 

@@ -31,6 +31,7 @@ import {
 } from '../src/statusline/native.js';
 import { listStatuslineScriptPaths, resolveStatuslineLocations, scanStatuslines } from '../src/statusline/scan.js';
 import { resolveStatuslineSyncTargets, syncStatuslines } from '../src/statusline/sync.js';
+import { readStatuslineFile } from '../src/statusline/read-file.js';
 import { readGitBranch, readStatuslineStdin, renderStatusline, renderStatuslineFromStdin, sanitizeStatuslineText } from '../src/statusline/render.js';
 import { collectStatuslineDoctorItems } from '../src/statusline/doctor.js';
 import { checkEcosystemHealth } from '../src/doctor/ecosystem-health.js';
@@ -116,6 +117,12 @@ test('#667 model: an unreadable canonical file still exists', { skip: IS_WIN || 
   const sb = sandbox(t);
   const file = path.join(sb.root, 'private.json');
   fs.writeFileSync(file, '{}', { mode: 0 });
+  try {
+    fs.accessSync(file, fs.constants.R_OK);
+    return t.skip('The filesystem permits reads of mode 000 files');
+  } catch (err) {
+    if (err.code !== 'EACCES') throw err;
+  }
   const result = readCanonicalStatuslineFile(file);
   assert.equal(result.ok, false);
   assert.equal(result.exists, true);
@@ -133,6 +140,10 @@ test('#667 model: refuses a canonical symlink even when its target is missing', 
     if (IS_WIN && err.code === 'EPERM') return t.skip('Windows did not grant file symlink permission');
     throw err;
   }
+  const open = t.mock.method(fs, 'openSync');
+  assert.throws(() => readStatuslineFile(link, 1024, 0), { code: 'EINVAL' });
+  assert.equal(open.mock.callCount(), 0);
+  open.mock.restore();
   assert.equal(readCanonicalStatuslineFile(link).ok, false);
   fs.unlinkSync(real);
   assert.equal(resolveCanonicalStatusline({ sourcePath: link }).code, 'SOURCE_INVALID');
