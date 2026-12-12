@@ -2984,6 +2984,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
 
   const allowedRoots = getAllowedBackupRoots(opts);
 
+  const entries = [...recoveryLinks];
   const candidateQueue = [];
   const skipped = [];
   if (Array.isArray(opts.targets)) {
@@ -3032,7 +3033,6 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [...recoveryLinks];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
@@ -3369,6 +3369,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
     return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
   }
 
+  const entries = [...recoveryLinks];
   const candidateQueue = [];
   const skipped = [];
   if (Array.isArray(opts.targets)) {
@@ -3426,7 +3427,6 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
 
   const seenPaths = new Set();
   const groupBytes = new Map();
-  const entries = [...recoveryLinks];
   const uniqueBlobSizes = new Map();
   const stagedNewBlobPaths = [];
   let deduplicatedCount = 0;
