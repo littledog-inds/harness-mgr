@@ -5,7 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskkillExe } from './updater.js';
 import { captureSubprocess } from './subprocess.js';
 import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
-import { IS_WIN, IS_MAC, resolveWindowsExplorerExe } from './platform.js';
+import { IS_WIN, IS_MAC, IS_WSL, resolveWindowsExplorerExe } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
 import { attachCliCompanions, isCliCompanion, withCliCompanions } from './desktop-cli-companions.js';
 import { mergeRegistryDesktopApps } from './desktop-registry.js';
 
@@ -1357,9 +1358,11 @@ async function scanLinuxDesktopEntriesAsync(opts = {}) {
   return signal?.aborted ? [] : entries;
 }
 
-function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs) {
+function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs, opts = {}) {
   if (!cmdName || typeof cmdName !== 'string') return null;
-  const dirs = String(pathEnv || '').split(':').filter(Boolean);
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  // WSL: skip Windows `/mnt/<drive>` interop dirs (slow 9P stats, Windows host binaries).
+  const dirs = String(pathEnv || '').split(':').filter((d) => d && !isWslInteropDir(d, { isWsl }));
   for (const dir of dirs) {
     try {
       const p = path.posix.join(dir, cmdName);
@@ -1609,8 +1612,8 @@ async function scanLinuxDesktopApps(opts = {}) {
   if (signal?.aborted) return createAbortedDesktopResult();
 
   const pathEnv = opts.pathEnv !== undefined ? opts.pathEnv : process.env.PATH || '';
-  const hasGtkLaunch = Boolean(resolveLinuxCommandOnPath('gtk-launch', pathEnv, fsOps));
-  const hasGio = Boolean(resolveLinuxCommandOnPath('gio', pathEnv, fsOps));
+  const hasGtkLaunch = Boolean(resolveLinuxCommandOnPath('gtk-launch', pathEnv, fsOps, { isWsl: opts.isWsl }));
+  const hasGio = Boolean(resolveLinuxCommandOnPath('gio', pathEnv, fsOps, { isWsl: opts.isWsl }));
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
 
   const apps = [];

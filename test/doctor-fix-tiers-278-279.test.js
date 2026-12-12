@@ -106,6 +106,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
     'workspace-approval',
     'arch',
     'hm-cloud-git',
+    'hm-wsl-interop',
     'auth',
     'auth-conflict',
     'auth-override',
