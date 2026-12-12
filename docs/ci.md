@@ -42,6 +42,7 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
+| [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, or the job's own files, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the UX gallery, fleet contact sheet, and remote soak on 3 OSes, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
@@ -112,6 +113,29 @@ npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
 ```
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
+
+## Upstream harness acceptance
+
+[`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) runs `npm run test:e2e:upstream -- --install` (`scripts/upstream-harness-acceptance.mjs`) on ubuntu, macOS, and Windows. The script installs the latest `@anthropic-ai/claude-code`, `@openai/codex`, `@google/gemini-cli`, and `opencode-ai` into a throwaway sandbox (its own `HOME`, `CODEX_HOME`, XDG dirs, npm prefix, and an allowlisted environment with no credentials). npm runs with `--ignore-scripts`; the script then runs only the `node <file>` postinstall of Claude Code and OpenCode, which places their native binaries. It starts every harness without a shell: a Node bin runs under the current Node, a native bin runs directly.
+
+In the sandbox, `hm` writes the configs:
+
+1. `hm doctor --fix mcp-windows --yes` escapes the unescaped Windows backslashes in a seeded `~/.codex/config.toml`.
+2. `hm install mcp-context7 --harnesses claude,codex,gemini,opencode --yes` adds a server to each user config (a loopback registry serves the fixture package, as in `test:e2e:lifecycle`). On Windows, `hm` must report each harness `unsupported` (npm `.cmd` shim).
+3. `hm mcp sync --targets claude,codex,gemini,opencode --yes` writes a stdio server with `${VAR}` env references and an HTTP server with a bearer header reference to each project config.
+
+Then each real harness lists its MCP servers. These commands work without a login; the report records it per command:
+
+| Harness | Command | Scope |
+| --- | --- | --- |
+| Claude Code | `claude mcp list` | `~/.claude.json` and the project `.mcp.json` |
+| Codex CLI | `codex mcp list --json` | `CODEX_HOME=~/.codex`, then `CODEX_HOME=<project>/.codex`, because Codex loads a project `.codex/config.toml` only for trusted projects |
+| Gemini CLI | `gemini mcp list` | `~/.gemini/settings.json` and the project `.gemini/settings.json` |
+| OpenCode | `opencode mcp list` | `~/.config/opencode/opencode.json` and the project `opencode.json` |
+
+The run fails when a list command exits non-zero, prints a config error (Claude `[Error]` or `Skipped — invalid`, Gemini `Invalid configuration in`, OpenCode `Configuration is invalid`), asks for a login, times out, leaves out a server, or shows a server without its command, URL, or env reference (Codex JSON must keep `env_vars` and `bearer_token_env_var`). Before `hm` writes anything, each harness must list the seeded server, and Codex must reject the seeded invalid TOML, which proves the gate fails on a rejected config. The run also fails when a config holds the planted secret, a host harness config changes, or `hm` output names the real home directory, user name, or hostname.
+
+The job writes a Markdown table to the run summary and uploads the JSON report (`upstream-acceptance-<os>`). To run it locally, use `npm run test:e2e:upstream` (installs the harnesses, needs the network), `npm run test:e2e:upstream -- --harness-prefix <npm-prefix>` (harness packages already installed under that prefix), or `npm run test:e2e:upstream -- --from-path` (harness executables on `PATH`; configs still stay in the sandbox). `--only codex,gemini` limits the harnesses.
 
 ## Code coverage upload
 The `coverage-report` job (ubuntu, Node 26) runs `npm run test:coverage -- --cobertura coverage/cobertura.xml`. `scripts/check-coverage.mjs` converts Node's LCOV output to Cobertura XML with no dependencies. The `coverage-upload` job sends that file to GitHub Code Quality with [`actions/upload-code-coverage`](https://github.com/actions/upload-code-coverage), pinned to a commit SHA, with `language: JavaScript` and `label: code-coverage/node-test`.
