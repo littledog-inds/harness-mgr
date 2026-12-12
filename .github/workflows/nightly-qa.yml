@@ -16,6 +16,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    uses: ./.github/workflows/hostile-env.yml
+
   qa-scripts:
     name: QA scripts (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

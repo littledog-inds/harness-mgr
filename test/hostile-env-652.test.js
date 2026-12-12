@@ -23,7 +23,7 @@ import { CHECKS, METACHAR_ARGS, parseArgs as parsePrepublishArgs } from '../scri
 import { rmTemp } from './helpers/rm-temp.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8');
+const read = (...parts) => fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
 
 function withTemp(fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-test-652-'));
@@ -118,8 +118,6 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   assert.equal(scripts['test:hostile'], 'node ./scripts/hostile-env-run.mjs');
   assert.equal(scripts['test:prepublish'], 'node ./scripts/prepublish-e2e.mjs');
   const ci = read('.github', 'workflows', 'ci.yml');
-  assert.match(ci, /\n {2}hostile-env:\n/);
-  assert.ok(ci.includes("args: '--long-path'"));
   assert.match(ci, /needs: \[[^\]]*hostile-env[^\]]*\]/);
   assert.ok(ci.includes('check hostile-env "${RESULT_HOSTILE_ENV}" 0'));
   const release = read('.github', 'workflows', 'release.yml');
@@ -127,6 +125,35 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e\]/);
   const docs = read('docs', 'ci.md');
   assert.ok(docs.includes('npm run test:hostile') && docs.includes('npm run test:prepublish'));
+});
+
+test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in the merge queue', () => {
+  const workflow = (name) => read('.github', 'workflows', name);
+  const ci = workflow('ci.yml');
+  const nightly = workflow('nightly-qa.yml');
+  const hostile = workflow('hostile-env.yml');
+  assert.match(ci, /\n  push:\n    branches: \[main\]/);
+  assert.match(ci, /\n  pull_request:\n/);
+  assert.match(ci, /\n  merge_group:\n    types: \[checks_requested\]/);
+  assert.match(nightly, /\n  schedule:\n    - cron:/);
+  for (const caller of [ci, nightly]) {
+    assert.match(caller, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
+  }
+  assert.match(hostile, /\n  workflow_call:\n/);
+  assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
+  assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));
+  assert.ok(hostile.includes('npm run test:hostile -- "${HOSTILE_ARGS}"'));
+  assert.match(hostile, /npm run test:hostile\n/);
+  const matrix = hostile.match(/include: >-\s+\$\{\{ fromJSON\(github\.event_name == 'merge_group'\s+&& '([^']+)'\s+\|\| '([^']+)'\) \}\}/);
+  assert.ok(matrix, 'select the include list before Actions allocates runners');
+  const ubuntu = { name: 'ubuntu', os: 'ubuntu-latest', args: '' };
+  assert.deepEqual(JSON.parse(matrix[1]), [ubuntu]);
+  assert.deepEqual(JSON.parse(matrix[2]), [
+    ubuntu,
+    { name: 'macos', os: 'macos-latest', args: '' },
+    { name: 'windows', os: 'windows-latest', args: '' },
+    { name: 'windows long path', os: 'windows-latest', args: '--long-path' },
+  ]);
 });
 
 test('#652: a hook under a home with $, quotes, and spaces still gets its CRLF shebang check', () => {
