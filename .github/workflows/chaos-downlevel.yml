@@ -1,4 +1,4 @@
-name: Downlevel Chaos QA
+name: QAos Monkey Downlevel
 
 # Continuous downlevel chaos QA (#680). Every 6 hours, each leg runs fresh random seeds: a brand-new
 # sandbox per round with outdated harnesses, utilities, MCP servers, LSPs, and drifted skills under a
@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   chaos:
-    name: Downlevel chaos (${{ matrix.label }})
+    name: QAos Monkey downlevel (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -89,7 +89,7 @@ jobs:
           retention-days: 30
 
   chaos-container:
-    name: Downlevel chaos (linux container, no brew)
+    name: QAos Monkey downlevel (linux container, no brew)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     container:

@@ -1,4 +1,4 @@
-name: Chaos Lifecycle Nightly
+name: QAos Monkey Nightly
 
 # Seeded chaos lifecycle QA (#630) at breadth: 200 seeds per OS every night. The seed window moves
 # each day, so consecutive nights walk new plans; a failing seed is shrunk and its replay tape is
@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   chaos:
-    name: Chaos lifecycle (${{ matrix.os }})
+    name: QAos Monkey lifecycle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
