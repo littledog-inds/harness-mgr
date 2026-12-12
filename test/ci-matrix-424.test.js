@@ -37,6 +37,17 @@ test('#424: Windows Node 22 runs in 2 shards with WinGet validation on shard 1',
   assert.ok(flat(block).includes('- name: Validate WinGet manifests (Windows) if: matrix.shard == 1 '));
 });
 
+test('#758: only Windows PR shard 2 runs the sandbox install/uninstall suite', () => {
+  const steps = jobBlock('test-windows').split('\n      - name: ');
+  const lifecycle = steps.filter((step) => step.includes('npm run test:e2e:lifecycle'));
+  assert.equal(lifecycle.length, 1, 'the Windows job must run the lifecycle suite exactly once');
+  const [, ...settings] = lifecycle[0].trimEnd().split('\n');
+  assert.deepEqual(settings.map((line) => line.trim()), [
+    "if: github.event_name == 'pull_request' && matrix.shard == 2",
+    'run: npm run test:e2e:lifecycle',
+  ]);
+});
+
 test('#424: main keeps Node 20 on macOS and Windows', () => {
   const block = jobBlock('test-node20-compat');
   assert.ok(block.includes("if: github.event_name != 'pull_request'"));
@@ -87,10 +98,10 @@ const LIVE_SUITES = [
   'npm run test:e2e:live -- --sandbox --live-mutate',
 ];
 
-test('#469: full-e2e runs the live suites on all 3 OSes for every non-PR event', () => {
+test('#469: full-e2e runs the live suites on all 3 OSes on main pushes and manual runs', () => {
   assert.match(ciYml, /\n {2}workflow_dispatch:\n/);
   const block = jobBlock('full-e2e');
-  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
+  assert.ok(block.includes("    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'\n"));
   assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
   assert.match(block, /node-version: '(?:22|24|26)'/);
   assert.match(block, CHECKOUT_WITHOUT_CREDENTIALS);
