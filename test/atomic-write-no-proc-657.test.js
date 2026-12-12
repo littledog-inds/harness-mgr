@@ -1,34 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { stageHasPosixNames } from '../src/atomic-stage.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { rmTemp } from './helpers/rm-temp.js';
-
-function canRunVolumeHelper(dir) {
-  if (!path.isAbsolute(process.execPath)) return false;
-  const fd = fs.openSync(path.join(dir, 'probe'), 'wx', 0o600);
-  try {
-    const device = fs.fstatSync(fd, { bigint: true }).dev.toString();
-    const probe = spawnSync(process.execPath, ['--input-type=commonjs', '-e', `
-      const fs = require('node:fs');
-      const cwd = fs.statSync('.', { bigint: true });
-      const file = fs.fstatSync(3, { bigint: true });
-      console.log(cwd.dev.toString(), file.dev.toString(), fs.statfsSync('.').type);
-    `], {
-      cwd: dir, env: {}, shell: false, stdio: ['ignore', 'pipe', 'ignore', fd], encoding: 'utf8',
-      timeout: 3000, killSignal: 'SIGKILL', maxBuffer: 1024,
-    });
-    return !probe.error && probe.status === 0 && probe.stdout.trim() === `${device} ${device} ${0x01021994}`;
-  } catch (err) {
-    if (['ERR_ACCESS_DENIED', 'EACCES', 'EPERM'].includes(err.code)) return false;
-    throw err;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
 
 test('Linux uses the available volume check for an unconditional tmpfs write without procfs', {
   skip: process.platform !== 'linux',
@@ -40,7 +18,9 @@ test('Linux uses the available volume check for an unconditional tmpfs write wit
   try {
     dir = fs.mkdtempSync(path.join(shm, 'hm-657-no-proc-'));
   } catch (err) {
-    if (err.code === 'EROFS' || err.code === 'EACCES') return t.skip('Requires a writable shared-memory directory');
+    if (['EROFS', 'EACCES', 'EPERM', 'ERR_ACCESS_DENIED'].includes(err.code)) {
+      return t.skip('Requires a writable shared-memory directory');
+    }
     throw err;
   }
   t.after(() => rmTemp(dir));
@@ -61,11 +41,25 @@ test('Linux uses the available volume check for an unconditional tmpfs write wit
     return fs.writeSync(...args);
   } };
   const publish = () => writeFileAtomic(dest, 'last writer', { fsOps });
-  if (canRunVolumeHelper(dir)) {
-    publish();
+  // Observe the helper used by this write. A separate probe can time out under a different load.
+  const helper = t.mock.method(childProcess, 'spawnSync');
+  syncBuiltinESMExports();
+  t.after(() => {
+    helper.mock.restore();
+    syncBuiltinESMExports();
+  });
+  let publishError;
+  try { publish(); } catch (err) { publishError = err; }
+  const calls = helper.mock.calls;
+  assert.equal(calls.length, path.isAbsolute(process.execPath) ? 1 : 0);
+  const actual = calls[0]?.result;
+  if (actual && !actual.error && !actual.signal) {
+    assert.equal(actual.status, 0, 'the volume helper exited unsuccessfully');
+    assert.equal(actual.stdout.trim(), String(0x01021994), 'the inherited file is on the fixture tmpfs');
+    assert.ifError(publishError);
     assert.equal(fs.readFileSync(dest, 'utf8'), 'last writer');
   } else {
-    assert.throws(publish, { code: 'ECONFLICT' });
+    assert.equal(publishError?.code, 'ECONFLICT');
     assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
   }
 
@@ -75,4 +69,11 @@ test('Linux uses the available volume check for an unconditional tmpfs write wit
     try { assert.equal(stageHasPosixNames(fd, '/dev'), false); }
     finally { fs.closeSync(fd); }
   }
+
+  fs.unlinkSync(dest);
+  const callsBeforeDenial = helper.mock.callCount();
+  helper.mock.mockImplementation(() => { throw Object.assign(new Error('Child execution denied'), { code: 'EPERM' }); });
+  assert.throws(publish, { code: 'ECONFLICT' });
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
+  assert.equal(helper.mock.callCount() - callsBeforeDenial, path.isAbsolute(process.execPath) ? 1 : 0);
 });
