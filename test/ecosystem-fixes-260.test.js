@@ -225,7 +225,10 @@ test('#160: global $CLAUDE_PROJECT_DIR hooks stay unverified when absent, combin
       })
     );
 
-    const hooks = scanHooksAndPlugins({ homeDir, cwd });
+    // Hermetic PATH (#635): runners resolve against stubs, not whatever the host has installed.
+    const stubBin = path.join(root, 'stub-bin');
+    for (const name of ['bash', 'sh', 'python3', 'node', 'ruby', 'perl', 'pwsh']) makeFakeExecutable(stubBin, name);
+    const hooks = scanHooksAndPlugins({ homeDir, cwd, env: { PATH: stubBin, PATHEXT: '.CMD;.EXE' } });
     const byEvent = (scope, event) => hooks.find((h) => h.scope === scope && h.event === event);
 
     // Global $CLAUDE_PROJECT_DIR hooks (unquoted, braced, quoted, runner+quoted): unverified, not broken

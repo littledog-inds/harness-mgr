@@ -8,6 +8,7 @@ import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
 import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js';
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
+import { collectHookHealthItems } from './doctor/hook-health.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -426,93 +427,7 @@ export function computeInMemoryDoctorDiagnostics({
       }
     }
 
-    const duplicateHookGroups = new Map();
-    for (const h of ecosystem.hooks || []) {
-      if (!h || typeof h !== 'object') continue;
-      if (h.enabled === false || h.disabled === true || h.status === 'disabled') continue;
-      const isBroken = Boolean(h.broken || h.status === 'broken');
-      if (isBroken) {
-        const harnessLabel = h.harness || h.harnessId || 'unknown';
-        const issueText = h.issue || 'Hook script is missing, invalid, or not executable.';
-        items.push({
-          key: `hook-broken:${h.id || `${harnessLabel}:${h.name}`}`,
-          kind: 'hook-broken',
-          severity: 'error',
-          title: `Hook ${h.name || h.event || 'unnamed'} (${harnessLabel})`,
-          subtitle: /not executable/i.test(issueText)
-            ? 'not executable'
-            : /invalid|parse|json|toml/i.test(issueText)
-              ? 'invalid config'
-              : 'broken hook',
-          detail: `${issueText}${h.command ? ` — ${h.command}` : ''}`,
-          harness: harnessLabel,
-          path: h.path || null,
-          sizeBytes: 0,
-          hook: h,
-          actions: h.path ? ['open-config', 'preview'] : [],
-        });
-      } else if (h.duplicateStatus === 'identical' && Array.isArray(h.paths) && h.paths.length > 1) {
-        const harnessLabel = h.harness || h.harnessId || 'unknown';
-        const locMap = new Map();
-        for (const rawP of [...h.paths, ...(h.path ? [h.path] : [])]) {
-          if (typeof rawP !== 'string' || !rawP) continue;
-          const norm = normalizeFsPath(rawP);
-          if (!norm || locMap.has(norm)) continue;
-          locMap.set(norm, rawP);
-        }
-        if (locMap.size <= 1) continue;
-
-        const hashes = Array.isArray(h.copyHashes)
-          ? [...new Set(h.copyHashes.map((c) => c?.hash).filter((x) => typeof x === 'string' && x.length > 0))].sort()
-          : [];
-        const contentSig =
-          hashes.length > 0
-            ? `hash:${hashes.join(',')}`
-            : typeof h.command === 'string' && h.command
-              ? `cmd:${h.command}`
-              : '';
-        const sortedNormPaths = [...locMap.keys()].sort().join('\0');
-        const groupKey = `${harnessLabel}\0${h.kind || 'hook'}\0${h.event || ''}\0${String(h.name || '').toLowerCase()}\0${contentSig}\0${sortedNormPaths}`;
-
-        let group = duplicateHookGroups.get(groupKey);
-        if (!group) {
-          group = { representative: h, harnessLabel, locations: new Map() };
-          duplicateHookGroups.set(groupKey, group);
-        }
-        for (const [norm, rawP] of locMap.entries()) {
-          if (!group.locations.has(norm)) group.locations.set(norm, rawP);
-        }
-      }
-    }
-
-    const usedHookDupKeys = new Set();
-    for (const group of duplicateHookGroups.values()) {
-      const h = group.representative;
-      const locations = [...group.locations.values()];
-      if (locations.length <= 1) continue;
-      const primaryPath = h.path || locations[0] || null;
-      const baseKey = `hook-dup:${h.id || `${group.harnessLabel}:${h.name}`}`;
-      let key = baseKey;
-      let suffix = 2;
-      while (usedHookDupKeys.has(key)) {
-        key = `${baseKey}:${suffix++}`;
-      }
-      usedHookDupKeys.add(key);
-      items.push({
-        key,
-        kind: 'hook-duplicate',
-        severity: 'warn',
-        title: `Hook ${h.name || h.event || 'unnamed'} (identical duplicate)`,
-        subtitle: 'identical',
-        detail: `Identical hook defined in ${locations.length} locations (${locations.join(', ')}).`,
-        harness: group.harnessLabel,
-        path: primaryPath,
-        paths: locations,
-        sizeBytes: 0,
-        hook: { ...h, paths: locations },
-        actions: primaryPath ? ['open-config', 'preview'] : [],
-      });
-    }
+    items.push(...collectHookHealthItems(ecosystem.hooks).items);
 
     for (const sk of ecosystem.skills || []) {
       if (!sk || typeof sk !== 'object') continue;

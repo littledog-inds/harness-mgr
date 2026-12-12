@@ -1604,6 +1604,24 @@ export function pushSkillProvenanceFields(content, sk, innerW) {
 /**
  * Right Inspector Panel showing rich contextual details for the selected Ecosystem item.
  */
+/**
+ * One-line duplicate summary for a hook row (#635), or null when the hook is unique.
+ *
+ * @param {any} h
+ * @returns {string | null}
+ */
+export function formatHookDuplicateNote(h) {
+  if (!h || typeof h !== 'object') return null;
+  const parts = [];
+  if (Number.isInteger(h.sameFileDuplicates) && h.sameFileDuplicates > 1) {
+    parts.push(`defined ${h.sameFileDuplicates} times in this file`);
+  }
+  if (h.duplicateStatus === 'identical' && Array.isArray(h.paths) && h.paths.length > 1) {
+    parts.push(`identical copy in ${h.paths.length} config files`);
+  }
+  return parts.length ? parts.join('; ') : null;
+}
+
 export function buildEcosystemInspectorPanel(state, selectedItem, width, height, hitMap = null, opts = {}) {
   const isPopup = Boolean(opts?.isPopup);
   const w = Math.max(10, width);
@@ -2091,6 +2109,10 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
       content.push(kvRow('Event', theme.accent(sanitizeText(h.event)), innerW));
     }
     content.push(kvRow('Enabled', h.enabled === false ? theme.muted('disabled') : theme.ok('enabled'), innerW));
+    const dupNote = formatHookDuplicateNote(h);
+    if (dupNote) {
+      pushWrappedField(content, 'Duplicate', dupNote, innerW, theme.warn);
+    }
     if (h.command) {
       pushWrappedField(content, 'Command', h.command, innerW, h.broken ? theme.err : theme.subtle);
     }

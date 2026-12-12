@@ -86,7 +86,7 @@ export function scanEcosystem(opts = {}) {
   const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: opts.cwd });
 
   // 6. Read-only, secret-redacted harness hooks, plugins, custom commands, agents & statuslines (#83)
-  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd });
+  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd, hermesHome, ...(opts.env ? { env: opts.env } : {}) });
 
   return { configs, mcpServers, mcpGroups, skills, lsps, rules, hooks };
 }

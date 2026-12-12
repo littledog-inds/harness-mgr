@@ -1,0 +1,187 @@
+/**
+ * Hermes Agent hooks (#635): shell hooks under the top-level `hooks:` key of
+ * `<hermes home>/config.yaml`, and gateway hook directories under `<hermes home>/hooks/<name>/`.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { detectBrokenHookScript, withHookVars } from './hook-command-check.js';
+import {
+  MAX_ECO_READ_BYTES,
+  hashTextNormalized,
+  readEcosystemFileBoundedSafe,
+  redactHookDisplayText,
+  statSafe,
+  stripYamlScalar,
+} from './shared.js';
+
+const YAML_KEY_RE = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/;
+
+function applyHermesHookProp(hook, text) {
+  const m = text.match(YAML_KEY_RE);
+  if (!m) return;
+  const key = m[1];
+  const val = stripYamlScalar(m[2]);
+  if (val === null) return;
+  if (key === 'command') hook.command = val;
+  else if (key === 'matcher') hook.matcher = val;
+  else if (key === 'timeout') hook.timeout = Number.isFinite(Number(val)) ? Number(val) : null;
+  else if (key === 'enabled' && /^(?:true|false)$/i.test(val)) hook.enabled = val.toLowerCase() === 'true';
+  else if (key === 'disabled' && /^(?:true|false)$/i.test(val)) hook.enabled = val.toLowerCase() !== 'true';
+}
+
+/**
+ * Line-based parser for the Hermes `hooks:` block:
+ *
+ * ```yaml
+ * hooks:
+ *   pre_tool_call:
+ *     - matcher: "terminal"
+ *       command: "~/.hermes/agent-hooks/guard.sh"
+ *       timeout: 10
+ * ```
+ *
+ * Plain scalar list items (`- ./hook.sh`) are read as the command. Nested mappings are ignored.
+ *
+ * @param {string} text
+ * @returns {Array<{ event: string, command: string, matcher: string | null, timeout: number | null, enabled: boolean, line: number }>}
+ */
+export function parseHermesHooksYaml(text) {
+  /** @type {any[]} */
+  const hooks = [];
+  if (typeof text !== 'string' || !text) return hooks;
+  const lines = text.split(/\r?\n/);
+  let inBlock = false;
+  let eventIndent = null;
+  let event = null;
+  let itemIndent = null;
+  let propIndent = null;
+  let current = null;
+  const flush = () => {
+    if (current && typeof current.command === 'string' && current.command.trim()) hooks.push(current);
+    current = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+
+    if (indent === 0) {
+      flush();
+      inBlock = /^hooks\s*:\s*(?:#.*)?$/.test(trimmed);
+      eventIndent = null;
+      event = null;
+      continue;
+    }
+    if (!inBlock) continue;
+
+    if (eventIndent === null) eventIndent = indent;
+    const dash = trimmed.match(/^-(?:\s+|$)/);
+    // YAML allows a list at the same indent as its key (`  pre_tool_call:\n  - command: x`).
+    const isItem = Boolean(dash && event && indent >= eventIndent && (itemIndent === null || indent === itemIndent));
+    if (!isItem && indent <= eventIndent) {
+      flush();
+      const m = trimmed.match(/^["']?([A-Za-z0-9_.-]+)["']?\s*:\s*(?:#.*)?$/);
+      event = m ? m[1] : null;
+      itemIndent = null;
+      continue;
+    }
+    if (!event) continue;
+
+    if (isItem && dash) {
+      itemIndent = indent;
+      flush();
+      current = { event, command: null, matcher: null, timeout: null, enabled: true, line: i + 1 };
+      propIndent = indent + dash[0].length;
+      const rest = trimmed.slice(dash[0].length).trim();
+      if (rest) {
+        if (YAML_KEY_RE.test(rest)) applyHermesHookProp(current, rest);
+        else current.command = stripYamlScalar(rest);
+      }
+      continue;
+    }
+    if (current && indent === propIndent) applyHermesHookProp(current, trimmed);
+  }
+  flush();
+  return hooks;
+}
+
+/**
+ * @param {{ home: string, workDir: string, hermesHome: string, ctx: any,
+ *   pushItem: (entry: object, rawSig?: string | null) => void }} params
+ */
+export function scanHermesHooks({ home, workDir, hermesHome, ctx, pushItem }) {
+  const hermesCtx = withHookVars(ctx, { HERMES_HOME: hermesHome });
+  for (const cfgName of ['config.yaml', 'config.yml']) {
+    const cfgPath = path.join(hermesHome, cfgName);
+    const read = readEcosystemFileBoundedSafe(cfgPath, MAX_ECO_READ_BYTES);
+    if (!read.ok) continue;
+    const idxByEvent = new Map();
+    for (const h of parseHermesHooksYaml(read.text)) {
+      const idx = (idxByEvent.get(h.event) || 0) + 1;
+      idxByEvent.set(h.event, idx);
+      const check = h.enabled
+        ? detectBrokenHookScript(h.command, {
+            homeDir: home,
+            baseDir: hermesHome,
+            workDir,
+            scope: 'Global',
+            extraBaseDirs: [home],
+            ctx: hermesCtx,
+          })
+        : { broken: false, issue: null };
+      pushItem(
+        {
+          id: `hook:hermes:Global:${h.event}:${h.matcher || 'any'}:${idx}`,
+          kind: 'hook',
+          type: 'command',
+          harness: 'hermes',
+          name: h.matcher ? `${h.event} (${h.matcher})` : h.event,
+          event: h.event,
+          matcher: h.matcher,
+          scope: 'Global',
+          path: cfgPath,
+          command: redactHookDisplayText(h.command),
+          ...(h.timeout !== null ? { timeout: h.timeout } : {}),
+          enabled: h.enabled,
+          broken: check.broken,
+          issue: check.issue,
+        },
+        hashTextNormalized(`hermes:hook:${h.event}:${h.matcher || ''}:${h.timeout ?? ''}:${h.enabled}:${h.command}`)
+      );
+    }
+    // Hermes reads config.yaml first; config.yml is only a fallback.
+    break;
+  }
+
+  // Gateway hooks: one directory per hook with a HOOK.yaml manifest.
+  const hooksDir = path.join(hermesHome, 'hooks');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(hooksDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.name || entry.name.startsWith('.') || !entry.isDirectory()) continue;
+    const manifest = ['HOOK.yaml', 'HOOK.yml']
+      .map((n) => path.join(hooksDir, entry.name, n))
+      .find((p) => statSafe(p)?.isFile());
+    if (!manifest) continue;
+    pushItem({
+      id: `hook:hermes:file:${entry.name}`,
+      kind: 'hook',
+      harness: 'hermes',
+      name: entry.name,
+      event: 'gateway-hook',
+      scope: 'Global',
+      path: manifest,
+      command: null,
+      enabled: true,
+      broken: false,
+      issue: null,
+      _fileBacked: true,
+    });
+  }
+}
