@@ -66,8 +66,16 @@ function removalFor(sk, opts) {
       if (!same(resolveLocalPathSafe(p, { rejectProtectedAuth: true }).path, physical)) continue;
       checkRoot(root);
       if (root.id !== 'claude-plugin') {
-        const dirs = [root.dir, path.dirname(root.dir)];
-        if (root.id.startsWith('workspace-')) dirs.push(root.anchor);
+        // A lock inside a skills directory owns its own entries. Ancestor
+        // locks can be shared: only the canonical name owns those records.
+        const dirs = [root.dir];
+        if (entry.name === path.basename(physical)) {
+          const parent = path.dirname(root.dir);
+          const sharesName = roots.some((r) => r.dir !== root.dir && same(path.dirname(r.dir), parent) &&
+            stat(path.join(r.dir, entry.name)) && !same(realpathSafe(path.join(r.dir, entry.name)), physical));
+          if (!sharesName) dirs.push(parent);
+          if (root.id === 'workspace-agents') dirs.push(root.anchor);
+        }
         for (const dir of dirs) {
           if (!lockDirs.has(dir)) lockDirs.set(dir, { names: [], anchor: root.anchor });
           lockDirs.get(dir).names.push(entry.name);

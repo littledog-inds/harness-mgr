@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fetchWithNetPolicy } from './net.js';
-import { loadBundledRegistry, readResponseTextLimited } from './registry.js';
+import { loadBundledRegistry, readResponseBytesLimited } from './registry.js';
 import { leanCatalog } from './skill-overlap.js';
 import { assertSafeProjectPath, writeManagedFileAtomic } from './sync/drift-store.js';
 
@@ -21,11 +21,12 @@ export async function fetchCatalogSkill(id, signal, fetchFn = undefined) {
       purpose: 'Catalog skill replacement', maxBytes: 512 * 1024, fetchFn,
     });
     if (!response.ok) throw new Error('Catalog download failed.');
-    const body = await readResponseTextLimited(response);
-    if (!body.ok || createHash('sha256').update(body.text).digest('hex') !== sha256) {
+    const body = await readResponseBytesLimited(response);
+    if (!body.ok || createHash('sha256').update(body.bytes).digest('hex') !== sha256) {
       throw new Error('Catalog file failed its integrity check.');
     }
-    files.push({ name, text: body.text, mode: executable ? 0o700 : 0o600 });
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body.bytes);
+    files.push({ name, text, mode: executable ? 0o700 : 0o600 });
   }
   files.push({ name: '.hm-catalog.json', text: JSON.stringify({ id, revision: pin.revision }) + '\n', mode: 0o600 });
   return files;
