@@ -1045,7 +1045,7 @@ test('#362 R1 #2: blocks npm uninstall when HM_CONFIG_DIR resolves inside npm pa
 });
 
 // ── 12. Codex R1 #3 & #6: Overlap-skipped omits destructive manualCommands; separate brew prefixes allowed ──
-test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninstall commands from overlap-skipped guidance', async () => {
+test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninstall commands from overlap-skipped guidance', async (t) => {
   const armKeg = {
     execPath: '/opt/homebrew/bin/hm',
     binDir: '/opt/homebrew/bin',
@@ -1073,6 +1073,15 @@ test('#362 R1 #3 & #6: compares Homebrew prefixes and strips destructive uninsta
     version: '2.8.0',
     shims: ['/opt/homebrew/Cellar/harness-mgr/2.8.0/bin/hm'],
   };
+
+  // The kept launcher and entry exist in this scenario, regardless of the Homebrew version on the host.
+  const fixtureEntry = createFakeHmPackage(makeTempDir(t), { version: armKeg.version, mode: 'homebrew' });
+  for (const method of ['lstatSync', 'statSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (target, ...args) =>
+      original(target === armKeg.execPath || target === armKeg.entryPath ? fixtureEntry : target, ...args)
+    );
+  }
 
   const mockDeriveBrew = (entry) => {
     const dir = String(entry.installDir || '');
