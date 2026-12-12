@@ -26,6 +26,7 @@ import { createKeypressHandler } from '../src/tui/keypress.js';
 import { createTuiActions } from '../src/tui/actions.js';
 import { buildEcosystemActionMenu, buildEcosystemInspectorPanel, ECOSYSTEM_SECTIONS, getEcosystemItems } from '../src/tui/ecosystem.js';
 import { buildShellProfileRows } from '../src/tui/shell-profiles.js';
+import { createActionMenuController } from '../src/tui/action-menu.js';
 import { renderFrame } from '../src/tui/render.js';
 import { stripAnsi } from '../src/ansi.js';
 import { listBackupSnapshots, restoreBackupSnapshot } from '../src/backup.js';
@@ -170,6 +171,13 @@ test('#668 mask: pathological input stays linear (no regex blowup)', () => {
   const t0 = Date.now();
   collectAssignments(many);
   assert.ok(Date.now() - t0 < 3000);
+  // Regression for CodeQL ReDoS witness on fish `set` flag parsing.
+  const fishEvil = `set ${'--\t-'.repeat(5000)}!`;
+  const t1 = Date.now();
+  collectAssignments(fishEvil);
+  assert.ok(Date.now() - t1 < 1000, 'fish set flag scan must stay linear');
+  // End-of-options `--` still masks the following variable.
+  assert.match(maskShellSecrets(`set -gx -- OPENAI_API_KEY ${FAKE_KEY}\n`), /OPENAI_API_KEY \[REDACTED\]/);
 });
 
 test('#668 env name classification', () => {
@@ -210,9 +218,9 @@ test('#668 discovery: POSIX locations cover the seven documented profiles', () =
   const macLocs = listShellProfileLocations({ home: '/Users/tester', platform: 'darwin' });
   assert.equal(macLocs.length, 7);
   const xdg = listShellProfileLocations({ home: '/home/tester', platform: 'linux', xdgConfigHome: '/home/tester/xdg' });
-  assert.equal(xdg.find((l) => l.id === 'fish').path, path.join('/home/tester/xdg', 'fish', 'config.fish'));
+  assert.equal(xdg.find((l) => l.id === 'fish').path, '/home/tester/xdg/fish/config.fish');
   const relativeXdg = listShellProfileLocations({ home: '/home/tester', platform: 'linux', xdgConfigHome: 'relative/xdg' });
-  assert.equal(relativeXdg.find((l) => l.id === 'fish').path, path.join('/home/tester', '.config', 'fish', 'config.fish'), 'relative XDG_CONFIG_HOME is ignored');
+  assert.equal(relativeXdg.find((l) => l.id === 'fish').path, '/home/tester/.config/fish/config.fish', 'relative XDG_CONFIG_HOME is ignored');
 });
 
 test('#668 discovery: Windows lists PowerShell 7 and Windows PowerShell profiles (plus OneDrive when set)', () => {
@@ -647,6 +655,29 @@ test('#668 TUI action menu: Enter offers preview, diff, history and restore', ()
   assert.deepEqual(calls, ['preview', 'diff', 'history', 'restore', 'copy']);
   const noBackup = buildEcosystemActionMenu(buildShellProfileRows([fakeProfile({ drift: { status: 'not-backed-up' } })])[0], {});
   assert.ok(!noBackup.actions.some((a) => a.id === 'restore'), 'restore needs a backup');
+});
+
+test('#668 TUI action menu controller: diff, history and restore reach the shell actions', async () => {
+  const state = createInitialTuiState({ loading: false });
+  state.tab = 2;
+  state.tempRevealedTab = 'ecosystem';
+  state.tabFilter.ecosystem = 'shell';
+  state.shellProfiles = [fakeProfile()];
+  const calls = [];
+  const controller = createActionMenuController({
+    state,
+    services: { loadConfig: () => state.config },
+    core: { setNotice: () => {}, render: () => {}, getActiveSelectionIdx: () => 0 },
+    actions: {
+      shellProfileDiff: async (row) => calls.push(['diff', row.kind]),
+      shellProfileHistory: async (row) => calls.push(['history', row.kind]),
+      shellProfileRestore: async (row) => calls.push(['restore', row.kind]),
+    },
+  });
+  controller.openActionMenu();
+  assert.ok(state.actionMenu, 'Enter opens the action menu');
+  for (const id of ['diff', 'history', 'restore']) await state.actionMenu.actions.find((a) => a.id === id).run();
+  assert.deepEqual(calls, [['diff', 'shell'], ['history', 'shell'], ['restore', 'shell']]);
 });
 
 /** Real TUI keypress + action controllers pointed at a sandbox home and config directory. */

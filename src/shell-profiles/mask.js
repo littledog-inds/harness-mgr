@@ -176,7 +176,9 @@ function isCommentLine(text, idx) {
 }
 
 const POSIX_ASSIGN_RE = /(?<=^|[\s;&|({])([A-Za-z_][A-Za-z0-9_]*)(\+?)=/gm;
-const FISH_SET_RE = /(?<=^|[\s;&|({])set[ \t]+((?:--?[A-Za-z-]+[ \t]+)*)([A-Za-z_][A-Za-z0-9_]*)(?=[ \t\r\n;]|$)/gm;
+const FISH_SET_RE = /(?<=^|[\s;&|({])set(?=[ \t])/gm;
+const FISH_FLAG_RE = /^-(?:-[A-Za-z][A-Za-z-]*|[A-Za-z]+)$/;
+const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FISH_ADD_PATH_RE = /(?<=^|[\s;&|({])fish_add_path(?=[ \t])/gm;
 const PS_ENV_ASSIGN_RE = /\$\{?env:([A-Za-z_][A-Za-z0-9_]*)\}?[ \t]*(\+?)=[ \t]*/gi;
 const PS_SET_ENV_VAR_RE = /SetEnvironmentVariable\(\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1\s*,\s*/gi;
@@ -206,9 +208,41 @@ export function collectAssignments(text) {
 
   FISH_SET_RE.lastIndex = 0;
   while ((m = FISH_SET_RE.exec(src)) !== null) {
-    const flags = m[1] || '';
-    if (/(?:^|\s)(?:-[A-Za-z]*[eq][A-Za-z]*|--erase|--query)(?=\s|$)/.test(flags)) continue;
     let j = m.index + m[0].length;
+    let skip = false;
+    let append = false;
+    let name = '';
+    while (j < n) {
+      while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
+      if (j >= n || src[j] === '\n' || src[j] === '\r' || src[j] === ';' || src[j] === '#') break;
+      let k = j;
+      while (k < n && src[k] !== ' ' && src[k] !== '\t' && src[k] !== '\n' && src[k] !== '\r' && src[k] !== ';') k++;
+      const tok = src.slice(j, k);
+      j = k;
+      if (tok === '--') {
+        while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
+        if (j < n && src[j] !== '\n' && src[j] !== '\r' && src[j] !== ';' && src[j] !== '#') {
+          let nk = j;
+          while (nk < n && src[nk] !== ' ' && src[nk] !== '\t' && src[nk] !== '\n' && src[nk] !== '\r' && src[nk] !== ';') nk++;
+          const cand = src.slice(j, nk);
+          if (IDENT_RE.test(cand)) {
+            name = cand;
+            j = nk;
+          }
+        }
+        break;
+      }
+      if (tok[0] === '-') {
+        if (!FISH_FLAG_RE.test(tok)) break;
+        const short = tok[1] !== '-';
+        if (tok === '--erase' || tok === '--query' || (short && (tok.includes('e') || tok.includes('q')))) skip = true;
+        if (tok === '--append' || (short && tok.includes('a'))) append = true;
+        continue;
+      }
+      if (IDENT_RE.test(tok)) name = tok;
+      break;
+    }
+    if (skip || !name) continue;
     while (j < n && (src[j] === ' ' || src[j] === '\t')) j++;
     if (j >= n || src[j] === '\n' || src[j] === '\r' || src[j] === ';') continue;
     const start = j;
@@ -222,8 +256,8 @@ export function collectAssignments(text) {
       j = w;
     }
     if (end > start) {
-      out.push({ kind: 'fish', name: m[2], append: /(?:^|\s)-[A-Za-z]*a|--append/.test(flags), start, end, head: m.index });
-      if (isSensitiveEnvName(m[2])) FISH_SET_RE.lastIndex = Math.max(FISH_SET_RE.lastIndex, end);
+      out.push({ kind: 'fish', name, append, start, end, head: m.index });
+      if (isSensitiveEnvName(name)) FISH_SET_RE.lastIndex = Math.max(FISH_SET_RE.lastIndex, end);
     }
   }
 

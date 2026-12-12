@@ -33,7 +33,7 @@ const WINDOWS_SPECS = [
  */
 export function listShellProfileLocations(opts = {}) {
   const platform = opts.platform || process.platform;
-  const pathMod = platform === 'win32' ? path.win32 : path;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const home = pathMod.resolve(opts.home || os.homedir());
   const out = [];
   if (platform === 'win32') {
@@ -58,9 +58,9 @@ export function listShellProfileLocations(opts = {}) {
     }
     return out;
   }
-  const xdg = typeof opts.xdgConfigHome === 'string' && path.isAbsolute(opts.xdgConfigHome) ? opts.xdgConfigHome : null;
+  const xdg = typeof opts.xdgConfigHome === 'string' && pathMod.isAbsolute(opts.xdgConfigHome) ? opts.xdgConfigHome : null;
   for (const spec of POSIX_SPECS) {
-    const base = spec.id === 'fish' && xdg ? path.join(xdg, 'fish', 'config.fish') : path.join(home, ...spec.rel);
+    const base = spec.id === 'fish' && xdg ? pathMod.join(xdg, 'fish', 'config.fish') : pathMod.join(home, ...spec.rel);
     out.push({ id: spec.id, name: spec.rel.join('/'), shell: spec.shell, path: base });
   }
   return out;
@@ -68,7 +68,7 @@ export function listShellProfileLocations(opts = {}) {
 
 /** Collapse the home directory to `~` for display. */
 export function displayShellPath(p, home = os.homedir(), platform = process.platform) {
-  const pathMod = platform === 'win32' ? path.win32 : path;
+  const pathMod = platform === 'win32' ? path.win32 : path.posix;
   const norm = String(p);
   const h = pathMod.resolve(home);
   if (norm === h) return '~';
@@ -123,7 +123,7 @@ export function sha256Hex(buf) {
 export function scanShellProfiles(opts = {}) {
   const env = opts.env || process.env;
   const platform = opts.platform || process.platform;
-  const home = (platform === 'win32' ? path.win32 : path).resolve(opts.home || os.homedir());
+  const home = (platform === 'win32' ? path.win32 : path.posix).resolve(opts.home || os.homedir());
   const locations = listShellProfileLocations({
     ...opts,
     home,
@@ -192,16 +192,17 @@ export function resolveShellProfile(profiles, selector, opts = {}) {
   const raw = typeof selector === 'string' ? selector.trim() : '';
   if (!raw || raw.includes('\0')) return { ok: false, code: 'EINVAL', error: 'Shell profile name or path cannot be empty' };
   const win = (opts.platform || process.platform) === 'win32';
+  const pathMod = win ? path.win32 : path.posix;
   const norm = (s) => (win ? String(s).replace(/\//g, '\\').toLowerCase() : String(s));
   const home = opts.home || os.homedir();
-  const expanded = raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? path.join(home, raw.slice(1)) : raw;
+  const expanded = raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') ? pathMod.join(home, raw.slice(1)) : raw;
   const wanted = norm(expanded);
   const lowered = raw.toLowerCase();
   const strip = (s) => s.toLowerCase().replace(/^\./, '');
   const tiers = [
     (p) => norm(p.path) === wanted,
     (p) => p.id === lowered || p.name.toLowerCase() === lowered,
-    (p) => strip(p.name) === strip(raw) || strip(path.basename(p.path)) === strip(raw),
+    (p) => strip(p.name) === strip(raw) || strip(pathMod.basename(p.path)) === strip(raw),
   ];
   for (const match of tiers) {
     const hits = profiles.filter(match);
