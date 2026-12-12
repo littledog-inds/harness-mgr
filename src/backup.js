@@ -276,6 +276,10 @@ function getAllowedBackupRoots(opts = {}) {
     }
   }
 
+  // An overriding CODEX_HOME may live outside HOME; its profile files are backup targets, so the
+  // directory itself must be an allowed root (#630).
+  addRoot(localCodexHome(opts));
+
   if (Array.isArray(opts?.extraAllowedRoots)) {
     for (const extra of opts.extraAllowedRoots) addRoot(extra);
   }

@@ -6,6 +6,7 @@ import { redactSecretsText } from '../../src/redaction.js';
 import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
 import { HOME_PATH_RE } from '../../src/remote/ansi-render.js';
 import { MAX_TAPE_EVENTS, TAPE_SCHEMA_VERSION } from '../../src/remote/recorder.js';
+import { createRng } from './rng.mjs';
 
 export const BASE_SIZE = Object.freeze({ cols: 110, rows: 32 });
 
@@ -17,17 +18,6 @@ const MODAL_OPENERS = ['?', ',', 't', ':', 'ctrl+k', 'enter', 'N', 'M', 'B', '!'
 const FILTER_CHARS = [...'aceiklorstx0-.'];
 export const MOUSE_ACTIONS = ['click', 'right-click', 'scroll-up', 'scroll-down'];
 const SIZES = [[40, 12], [59, 17], [60, 18], [80, 24], [110, 32], [140, 40], [200, 60], [300, 120]];
-
-/** mulberry32: small, seedable, and identical on every platform. */
-function createRng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), a | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /**
  * Build the whole action sequence up front, so it depends on the seed alone and a shorter run is a

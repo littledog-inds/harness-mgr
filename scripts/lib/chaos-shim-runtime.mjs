@@ -1,0 +1,508 @@
+#!/usr/bin/env node
+// Fake package managers and fake installed binaries for the chaos lifecycle runner (#630).
+//
+//   node chaos-shim-runtime.mjs pm <npm|npx|uv|pipx|cargo|go|brew|winget|rustup|curl|bash> [args...]
+//   node chaos-shim-runtime.mjs bin <kind> <name> <version> [args...]
+//
+// `pm` mode stands in for a package manager: it maps the package named on the command line to a
+// catalog item (via `HM_CHAOS_SHIM_CONFIG`), writes a working launcher for the item's command into
+// the sandbox bin directory of that package manager, and records it. A seeded fault for the item
+// (`HM_CHAOS_SHIM_FAULTS`) changes that: exit 0 without installing, install off PATH, exit 1, a
+// partial write, or a slow install. `bash -c` / `bash -lc` only accepts the simple shapes hm uses
+// (`npm install -g x`, `uv tool install x`, `curl -fsSL <url> | sh`); anything else exits 127, so the
+// shim never runs a real shell.
+//
+// `bin` mode is the installed program: `--version` prints the fixture version, an MCP server answers
+// JSON-RPC 2.0 `initialize` / `tools/list` on stdio, and a language server answers LSP `initialize`.
+// Node built-ins only; no child processes.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const IS_WIN = process.platform === 'win32';
+const EXIT_UNSUPPORTED = 127;
+
+const readJson = (file, fallback) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+};
+
+/** Atomic private write: temp file in the same directory, then rename. */
+function writePrivate(file, text, mode = 0o600) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, text, { mode, flag: 'wx' });
+  fs.renameSync(tmp, file);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Quote one word for a POSIX `sh` script. */
+export const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Split a simple shell command line into words. Single and double quotes are honored; `$`, `` ` ``,
+ * `<`, `>`, `(`, `)`, `*`, `?` and newlines outside single quotes make the line unsupported (null).
+ *
+ * @param {string} line
+ * @returns {string[] | null}
+ */
+export function splitWords(line) {
+  const words = [];
+  let cur = '';
+  let has = false;
+  let quote = '';
+  for (const ch of String(line)) {
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (/[$`<>()*?\n\\]/.test(ch)) return null;
+    if (quote === '"') {
+      if (ch === '"') quote = '';
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || cur) words.push(cur);
+      cur = '';
+      has = false;
+    } else {
+      cur += ch;
+      has = true;
+    }
+  }
+  if (quote) return null;
+  if (has || cur) words.push(cur);
+  return words;
+}
+
+/**
+ * The commands a `bash -c` string runs, as argv arrays; `null` when the string is not one of the
+ * simple shapes the shim accepts. `set -o pipefail;` is dropped; `a && b` and `a; b` run in order;
+ * `curl ... <url> | sh` (or `| bash`) becomes `['curl', <url>]`.
+ *
+ * @param {string} script
+ * @returns {string[][] | null}
+ */
+export function parseShellScript(script) {
+  const text = String(script).replace(/^\s*set -o pipefail\s*;\s*/, '');
+  const out = [];
+  for (const part of text.split(/\s*(?:&&|;)\s*/)) {
+    if (!part.trim()) continue;
+    const pipe = part.split('|');
+    if (pipe.length === 2) {
+      const left = splitWords(pipe[0]);
+      const right = splitWords(pipe[1]);
+      const url = left?.find((w) => w.startsWith("https://"));
+      if (!left || left[0] !== 'curl' || !url || !right || right.length !== 1 || !/^(?:ba)?sh$/.test(right[0])) return null;
+      out.push(['curl', url]);
+      continue;
+    }
+    if (pipe.length !== 1) return null;
+    const words = splitWords(part);
+    if (!words || words.length === 0) return null;
+    out.push(words);
+  }
+  return out.length ? out : null;
+}
+
+/** `@scope/name@1.2.3` -> `@scope/name`; `name@latest` -> `name`; `mod/path@latest` -> `mod/path`. */
+export function stripVersion(spec) {
+  const s = String(spec);
+  const at = s.lastIndexOf('@');
+  return at > 0 ? s.slice(0, at) : s;
+}
+
+/**
+ * What a package-manager command line asks for: `{ op, keys }` with `op` one of `install`,
+ * `uninstall`, `query`, and keys like `npm:ccusage`; `null` for a command the shim does not model.
+ *
+ * @param {string} pm
+ * @param {string[]} args
+ * @returns {{ op: 'install' | 'uninstall' | 'query', keys: string[], query?: string } | null}
+ */
+export function classifyCommand(pm, args) {
+  const positional = (list) => list.filter((a) => !a.startsWith('-'));
+  const [sub, ...rest] = args;
+  switch (pm) {
+    case 'npm': {
+      if (!sub || sub === '--version' || sub === '-v') return { op: 'query', keys: [], query: 'version' };
+      if (['root', 'prefix', 'ls', 'list', 'view', 'config', 'outdated'].includes(sub)) return { op: 'query', keys: [], query: sub };
+      const pkgs = positional(rest).map(stripVersion);
+      if (['install', 'i', 'add', 'update', 'up', 'upgrade'].includes(sub)) return { op: 'install', keys: pkgs.map((p) => `npm:${p}`) };
+      if (['uninstall', 'un', 'rm', 'remove', 'r'].includes(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `npm:${p}`) };
+      return null;
+    }
+    case 'npx': {
+      const i = args.indexOf('skills');
+      const cmd = i >= 0 ? args[i + 1] : '';
+      const src = i >= 0 ? args[i + 2] : '';
+      const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(String(src || ''))?.[1] || String(src || '');
+      if (cmd === 'add') return { op: 'install', keys: [`skills:${repo}`] };
+      if (cmd === 'remove' || cmd === 'rm') return { op: 'uninstall', keys: positional(args.slice(i + 2)).map((s) => `skill:${s}`) };
+      return null;
+    }
+    case 'uv':
+    case 'pipx': {
+      const words = pm === 'uv' ? (sub === 'tool' ? rest : []) : args;
+      const [verb, ...pkgArgs] = words;
+      const pkgs = positional(pkgArgs).map((p) => p.split(/[=<>[]/)[0]);
+      if (verb === 'install' || verb === 'upgrade') return { op: 'install', keys: pkgs.map((p) => `${pm}:${p}`) };
+      if (verb === 'uninstall') return { op: 'uninstall', keys: pkgs.map((p) => `${pm}:${p}`) };
+      if (sub === '--version' || verb === 'list') return { op: 'query', keys: [], query: 'version' };
+      return null;
+    }
+    case 'cargo':
+    case 'go':
+    case 'brew':
+    case 'winget': {
+      if (sub === '--version' || sub === 'version' || sub === 'list') return { op: 'query', keys: [], query: 'version' };
+      const named = pm === 'winget' ? [rest[rest.indexOf('--id') + 1]].filter((v) => rest.includes('--id') && v) : positional(rest).map(stripVersion);
+      if (['install', 'upgrade'].includes(sub)) return { op: 'install', keys: named.map((p) => `${pm}:${p}`) };
+      if (['uninstall', 'remove'].includes(sub)) return { op: 'uninstall', keys: named.map((p) => `${pm}:${p}`) };
+      return null;
+    }
+    case 'rustup':
+      if (sub === 'component' && rest[0] === 'add') return { op: 'install', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
+      if (sub === 'component' && rest[0] === 'remove') return { op: 'uninstall', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
+      return null;
+    case 'curl': {
+      const url = args.find((a) => a.startsWith("https://"));
+      return url ? { op: 'install', keys: [`curl:${url}`] } : null;
+    }
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Launchers
+
+/**
+ * Write a launcher for `name` into `dir` that runs this file in `bin` mode.
+ *
+ * @returns {string} the launcher path
+ */
+export function writeLauncher(dir, name, { node, runtime, kind, version, empty = false }) {
+  const file = path.join(dir, IS_WIN ? `${name}.cmd` : name);
+  let text = '';
+  if (!empty) {
+    text = IS_WIN
+      ? `@echo off\r\n"${node}" "${runtime}" bin ${kind} ${name} ${version} %*\r\n`
+      : `#!/bin/sh\nexec ${shQuote(node)} ${shQuote(runtime)} bin ${shQuote(kind)} ${shQuote(name)} ${shQuote(version)} "$@"\n`;
+  }
+  writePrivate(file, text, empty ? 0o600 : 0o700);
+  return file;
+}
+
+/** Write one launcher per package-manager name that runs this file in `pm` mode. */
+export function writePmShims(dir, names, { node, runtime }) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return names.map((pm) => {
+    const file = path.join(dir, IS_WIN ? `${pm}.cmd` : pm);
+    const text = IS_WIN
+      ? `@echo off\r\n"${node}" "${runtime}" pm ${pm} %*\r\n`
+      : `#!/bin/sh\nexec ${shQuote(node)} ${shQuote(runtime)} pm ${shQuote(pm)} "$@"\n`;
+    writePrivate(file, text, 0o700);
+    return file;
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// pm mode
+
+function loadShimState() {
+  const configFile = process.env.HM_CHAOS_SHIM_CONFIG;
+  if (!configFile || !path.isAbsolute(configFile)) return null;
+  const config = readJson(configFile, null);
+  if (!config || typeof config !== 'object') return null;
+  const faults = readJson(process.env.HM_CHAOS_SHIM_FAULTS || path.join(path.dirname(configFile), 'shim-faults.json'), {});
+  const installedFile = path.join(path.dirname(configFile), 'shim-installed.json');
+  return { config, faults: faults && typeof faults === 'object' ? faults : {}, installedFile, installed: readJson(installedFile, {}) };
+}
+
+function logCall(state, pm, args, outcome) {
+  if (!state?.config?.callLog) return;
+  try {
+    fs.appendFileSync(state.config.callLog, `${JSON.stringify({ pm, args, outcome })}\n`, { mode: 0o600 });
+  } catch {}
+}
+
+const npmRoot = (prefix) => (IS_WIN ? path.join(prefix, 'node_modules') : path.join(prefix, 'lib', 'node_modules'));
+
+function answerQuery(pm, query, state, args) {
+  const prefix = process.env.npm_config_prefix || '';
+  if (query === 'root') return `${npmRoot(prefix)}\n`;
+  if (query === 'prefix') return `${prefix}\n`;
+  if (query === 'config') return args.includes('prefix') ? `${prefix}\n` : '\n';
+  if (query === 'ls' || query === 'list') {
+    const deps = {};
+    for (const [key, rec] of Object.entries(state.installed)) {
+      if (key.startsWith('npm:')) deps[key.slice(4)] = { version: rec.version };
+    }
+    return args.includes('--json') ? `${JSON.stringify({ dependencies: deps }, null, 2)}\n` : `${Object.keys(deps).join('\n')}\n`;
+  }
+  if (query === 'view') return `${state.config.version}\n`;
+  if (query === 'outdated') return args.includes('--json') ? '{}\n' : '';
+  return `${pm} ${state.config.pmVersion || '10.9.0'}\n`;
+}
+
+function installKey(key, pm, state) {
+  const spec = state.config.packages?.[key];
+  const version = state.config.version;
+  if (!spec) {
+    // A dependency named next to the real package (`typescript` beside its language server).
+    if (pm === 'npm') {
+      const pkg = key.slice(4);
+      writePrivate(path.join(npmRoot(process.env.npm_config_prefix || ''), ...pkg.split('/'), 'package.json'), `${JSON.stringify({ name: pkg, version })}\n`);
+      state.installed[key] = { id: null, version, files: [] };
+      return 0;
+    }
+    process.stderr.write(`${pm}: no such package in the chaos fixture catalog: ${key.slice(pm.length + 1)}\n`);
+    return 1;
+  }
+  const fault = state.faults[spec.id] || null;
+  if (fault === 'noop') return 0;
+  if (fault === 'exit1') {
+    process.stderr.write(`${pm}: chaos fault: install of ${spec.id} failed\n`);
+    return 1;
+  }
+  const normalDir = state.config.binDirs?.[pm] || state.config.binDirs?.default;
+  const binDir = fault === 'offpath' ? state.config.offPathDir : normalDir;
+  // Off PATH means off PATH: a launcher an earlier (partial) install left behind must not survive.
+  if (fault === 'offpath') for (const name of spec.bins || []) for (const n of [name, `${name}.cmd`]) fs.rmSync(path.join(normalDir, n), { force: true });
+  const files = [];
+  const opts = { node: state.config.node, runtime: state.config.runtime, kind: spec.kind, version };
+  if (pm === 'npm') {
+    files.push(...installNpmPackage(key.slice(4), spec, { ...opts, binDir, partial: fault === 'partial' }));
+  } else {
+    for (const name of spec.bins || []) files.push(writeLauncher(binDir, name, { ...opts, empty: fault === 'partial' }));
+  }
+  if (spec.kind === 'skill' && pm === 'npx') files.push(...installSkills(spec, state));
+  state.installed[key] = { id: spec.id, version, files };
+  return 0;
+}
+
+// Every npm bin runs the same code. Package-specific values live in the manifest.
+const NPM_BIN_PROGRAM = `#!/usr/bin/env node
+const { kind, version } = require('../package.json');
+const name = require('node:path').basename(__filename, '.js');
+import('../chaos-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]));
+`;
+
+/**
+ * Lay a package out the way npm does: the program is a JS file inside
+ * `<prefix>/lib/node_modules/<pkg>/bin/`, and the bin directory holds a symlink to it (POSIX) or an
+ * npm-style `.cmd` wrapper (Windows), so hm can trace the command back to its package. A partial
+ * write leaves a truncated package.json and a link to a program that was never written.
+ *
+ * @returns {string[]} paths to remove on uninstall
+ */
+export function installNpmPackage(pkg, spec, { node, kind, version, binDir, partial = false }) {
+  const pkgDir = path.join(npmRoot(process.env.npm_config_prefix || ''), ...pkg.split('/'));
+  const bin = Object.fromEntries((spec.bins || []).map((n) => [n, `bin/${n}.js`]));
+  const manifest = { name: pkg, type: 'commonjs', kind, version, bin };
+  writePrivate(path.join(pkgDir, 'package.json'), partial ? '{"name":' : `${JSON.stringify(manifest, null, 2)}\n`);
+  if (!partial && spec.bins?.length) {
+    writePrivate(path.join(pkgDir, 'chaos-runtime.mjs'), fs.readFileSync(fileURLToPath(import.meta.url)));
+  }
+  const files = [pkgDir];
+  for (const name of spec.bins || []) {
+    const program = path.join(pkgDir, 'bin', `${name}.js`);
+    if (partial) {
+      fs.rmSync(program, { force: true });
+    } else {
+      writePrivate(program, NPM_BIN_PROGRAM, 0o700);
+    }
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    if (IS_WIN) {
+      const rel = path.relative(binDir, program);
+      const cmd = path.join(binDir, `${name}.cmd`);
+      writePrivate(cmd, `@ECHO off\r\nSETLOCAL\r\n"${node}" "%~dp0\\${rel}" %*\r\n`, 0o700);
+      files.push(cmd);
+    } else {
+      const link = path.join(binDir, name);
+      fs.rmSync(link, { force: true });
+      fs.symlinkSync(path.relative(binDir, program), link);
+      files.push(link);
+    }
+  }
+  return files;
+}
+
+function installSkills(spec, state) {
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const agents = path.join(home, '.agents');
+  const lockPath = path.join(agents, '.skill-lock.json');
+  const lock = readJson(lockPath, { version: 3, skills: {} });
+  if (!lock.skills || typeof lock.skills !== 'object') lock.skills = {};
+  const now = new Date(0).toISOString();
+  const files = [];
+  for (const name of spec.skills || []) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) continue;
+    const dir = path.join(agents, 'skills', name);
+    writePrivate(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Chaos lifecycle fixture skill.\nversion: ${state.config.skillVersion || '1.0.0'}\n---\n\n# ${name}\n`);
+    lock.skills[name] = { source: spec.repo || '', sourceType: 'github', sourceUrl: spec.repo ? `https://github.com/${spec.repo}` : '', skillPath: `skills/${name}/SKILL.md`, version: state.config.skillVersion || '1.0.0', installedAt: now, updatedAt: now };
+    files.push(dir);
+  }
+  writePrivate(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+  return files;
+}
+
+function uninstallKey(key, state) {
+  const rec = state.installed[key];
+  if (!rec) return 0;
+  for (const f of rec.files || []) fs.rmSync(f, { recursive: true, force: true });
+  delete state.installed[key];
+  return 0;
+}
+
+async function runPm(pm, args, state) {
+  if (pm === 'bash') {
+    const flag = args.findIndex((a) => a === '-c' || a === '-lc' || a === '-cl');
+    const cmds = flag >= 0 ? parseShellScript(args[flag + 1] || '') : null;
+    if (!cmds) {
+      process.stderr.write('bash: chaos shim only runs simple package-manager commands\n');
+      return EXIT_UNSUPPORTED;
+    }
+    for (const [sub, ...rest] of cmds) {
+      const code = await runPm(sub, rest, state);
+      if (code !== 0) return code;
+    }
+    return 0;
+  }
+  const cls = classifyCommand(pm, args);
+  if (!cls) {
+    process.stderr.write(`${pm}: chaos shim does not model: ${args.slice(0, 3).join(' ')}\n`);
+    logCall(state, pm, args, 'unsupported');
+    return EXIT_UNSUPPORTED;
+  }
+  if (cls.op === 'query') {
+    process.stdout.write(answerQuery(pm, cls.query, state, args));
+    return 0;
+  }
+  const slow = cls.keys.map((k) => state.config.packages?.[k]?.id).some((id) => id && state.faults[id] === 'slow');
+  if (slow) await sleep(Number(state.config.slowMs) || 1500);
+  let code = 0;
+  for (const key of cls.keys) {
+    const c = cls.op === 'install' ? installKey(key, pm, state) : uninstallKey(key, state);
+    if (c !== 0) code = c;
+  }
+  writePrivate(state.installedFile, `${JSON.stringify(state.installed, null, 2)}\n`);
+  logCall(state, pm, args, code);
+  return code;
+}
+
+// ---------------------------------------------------------------------------------------------
+// bin mode
+
+function serveMcp(name, version) {
+  let buf = '';
+  const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
+  process.stdin.setEncoding('utf8').on('data', (d) => {
+    buf += d;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg?.id === undefined) continue;
+      if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: msg.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name, version } } });
+      else if (msg.method === 'tools/list') send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'chaos_ping', description: 'Fixture tool.', inputSchema: { type: 'object' } }] } });
+      else send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
+function serveLsp(name, version) {
+  let buf = Buffer.alloc(0);
+  const send = (m) => {
+    const body = Buffer.from(JSON.stringify(m), 'utf8');
+    process.stdout.write(`Content-Length: ${body.length}\r\n\r\n`);
+    process.stdout.write(body);
+  };
+  process.stdin.on('data', (d) => {
+    buf = Buffer.concat([buf, d]);
+    for (;;) {
+      const head = buf.indexOf('\r\n\r\n');
+      if (head < 0) return;
+      const len = Number(/Content-Length:\s*(\d+)/i.exec(buf.subarray(0, head).toString('ascii'))?.[1]);
+      if (!Number.isFinite(len) || buf.length < head + 4 + len) return;
+      let msg = null;
+      try {
+        msg = JSON.parse(buf.subarray(head + 4, head + 4 + len).toString('utf8'));
+      } catch {}
+      buf = buf.subarray(head + 4 + len);
+      if (msg?.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { capabilities: { hoverProvider: true }, serverInfo: { name, version } } });
+      else if (msg?.method === 'shutdown') send({ jsonrpc: '2.0', id: msg.id, result: null });
+      else if (msg?.method === 'exit') process.exit(0);
+    }
+  });
+  process.stdin.on('end', () => process.exit(0));
+}
+
+function runBin(kind, name, version, args) {
+  if (args.some((a) => ['--version', '-v', '-V', 'version'].includes(a))) {
+    process.stdout.write(`${version}\n`);
+    return;
+  }
+  if (kind === 'mcp') return serveMcp(name, version);
+  if (kind === 'lsp' && (args.length === 0 || args.includes('--stdio') || args.includes('serve') || args.includes('server'))) return serveLsp(name, version);
+  process.stdout.write(`${name} ${version} (chaos fixture)\n`);
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export async function main(argv = process.argv.slice(2)) {
+  const [mode, ...rest] = argv;
+  if (mode === 'bin') {
+    const [kind, name, version, ...args] = rest;
+    runBin(kind, name, version, args);
+    return null;
+  }
+  if (mode === 'pm') {
+    const state = loadShimState();
+    if (!state) {
+      process.stderr.write('chaos shim: HM_CHAOS_SHIM_CONFIG is missing or unreadable\n');
+      return EXIT_UNSUPPORTED;
+    }
+    const [pm, ...args] = rest;
+    return runPm(pm, args, state);
+  }
+  process.stderr.write('usage: chaos-shim-runtime.mjs <pm|bin> ...\n');
+  return 2;
+}
+
+const realOf = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.meta.url))) {
+  main().then(
+    (code) => {
+      if (code !== null) process.exitCode = code;
+    },
+    (err) => {
+      process.stderr.write(`chaos shim crashed: ${err?.message || err}\n`);
+      process.exitCode = 1;
+    }
+  );
+}
