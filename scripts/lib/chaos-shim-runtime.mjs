@@ -128,16 +128,28 @@ export function stripVersion(spec) {
  *
  * @param {string} pm
  * @param {string[]} args
+ * @param {string} [npmPrefix] fixture prefix allowed for npm mutations
  * @returns {{ op: 'install' | 'uninstall' | 'query', keys: string[], query?: string } | null}
  */
-export function classifyCommand(pm, args) {
+export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_prefix) {
   const positional = (list) => list.filter((a) => !a.startsWith('-'));
   const [sub, ...rest] = args;
   switch (pm) {
     case 'npm': {
       if (!sub || sub === '--version' || sub === '-v') return { op: 'query', keys: [], query: 'version' };
       if (['root', 'prefix', 'ls', 'list', 'view', 'config', 'outdated'].includes(sub)) return { op: 'query', keys: [], query: sub };
-      const pkgs = positional(rest).map(stripVersion);
+      const pkgs = [];
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i];
+        if (arg === '--prefix' || arg.startsWith('--prefix=')) {
+          const prefix = arg === '--prefix' ? rest[++i] : arg.slice('--prefix='.length);
+          if (!prefix || !npmPrefix || !path.isAbsolute(prefix) || path.relative(npmPrefix, prefix) !== '') return null;
+        } else if (!arg.startsWith('-')) {
+          const pkg = stripVersion(arg);
+          if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(pkg)) return null;
+          pkgs.push(pkg);
+        }
+      }
       if (['install', 'i', 'add', 'update', 'up', 'upgrade'].includes(sub)) return { op: 'install', keys: pkgs.map((p) => `npm:${p}`) };
       if (['uninstall', 'un', 'rm', 'remove', 'r'].includes(sub)) return { op: 'uninstall', keys: pkgs.map((p) => `npm:${p}`) };
       return null;
@@ -253,12 +265,14 @@ function answerQuery(pm, query, state, args) {
   }
   if (query === 'view') return `${state.config.version}\n`;
   if (query === 'outdated') return args.includes('--json') ? '{}\n' : '';
-  return `${pm} ${state.config.pmVersion || '10.9.0'}\n`;
+  const installed = Object.entries(state.installed).find(([key]) => state.config.packages?.[key]?.bins?.includes(pm));
+  return `${pm} ${installed?.[1].version || state.config.pmVersion || '10.9.0'}\n`;
 }
 
 function installKey(key, pm, state) {
   const spec = state.config.packages?.[key];
-  const version = state.config.version;
+  // A pinned (downlevel) version the seeder asked for (#680), else the fixture version.
+  const version = (spec && state.config.pins?.[spec.id]) || state.config.version;
   if (!spec) {
     // A dependency named next to the real package (`typescript` beside its language server).
     if (pm === 'npm') {
@@ -293,10 +307,13 @@ function installKey(key, pm, state) {
 }
 
 // Every npm bin runs the same code. Package-specific values live in the manifest.
-const NPM_BIN_PROGRAM = `#!/usr/bin/env node
+// POSIX execs this as a shell launcher, while Node treats the exec line as a comment.
+const NPM_BIN_PROGRAM = `#!/bin/sh
+':' //; exec ${shQuote(process.execPath)} "$0" "$@"
 const { kind, version } = require('../package.json');
 const name = require('node:path').basename(__filename, '.js');
-import('../chaos-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]));
+import('../chaos-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]))
+  .then((code) => { if (typeof code === 'number') process.exitCode = code; });
 `;
 
 /**
@@ -313,6 +330,7 @@ export function installNpmPackage(pkg, spec, { node, kind, version, binDir, part
   const manifest = { name: pkg, type: 'commonjs', kind, version, bin };
   writePrivate(path.join(pkgDir, 'package.json'), partial ? '{"name":' : `${JSON.stringify(manifest, null, 2)}\n`);
   if (!partial && spec.bins?.length) {
+    if (/[\r\n\u2028\u2029]/.test(process.execPath)) throw new Error('unsupported newline in Node executable path');
     writePrivate(path.join(pkgDir, 'chaos-runtime.mjs'), fs.readFileSync(fileURLToPath(import.meta.url)));
   }
   const files = [pkgDir];
@@ -456,11 +474,50 @@ function serveLsp(name, version) {
   process.stdin.on('end', () => process.exit(0));
 }
 
+/**
+ * A native self-updater (`claude update`, `opencode upgrade`, `hermes update`; #680): rewrite the
+ * first launcher for `name` found on PATH inside the sandbox bin directories at the fixture version,
+ * the way a real self-updater replaces its own binary. npm-linked programs (symlinks) are left to npm.
+ * A `noop` shim fault for the item makes the update exit 0 without changing anything.
+ *
+ * @returns {number} exit code
+ */
+function selfUpdate(name, version) {
+  const state = loadShimState();
+  if (!state) return EXIT_UNSUPPORTED;
+  const target = state.config.version;
+  const spec = Object.values(state.config.packages || {}).find((p) => (p?.bins || []).includes(name));
+  if (spec && state.faults[spec.id] === 'noop') {
+    process.stdout.write(`${name} is up to date (${version})\n`);
+    return 0;
+  }
+  const allowed = new Set(Object.values(state.config.binDirs || {}).map((d) => path.resolve(String(d))));
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir || !allowed.has(path.resolve(dir))) continue;
+    const file = path.join(dir, IS_WIN ? `${name}.cmd` : name);
+    let st;
+    try {
+      st = fs.lstatSync(file);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) break;
+    writeLauncher(dir, name, { node: state.config.node, runtime: state.config.runtime, kind: 'harness', version: target });
+    for (const rec of Object.values(state.installed)) if (spec && rec?.id === spec.id) rec.version = target;
+    writePrivate(state.installedFile, `${JSON.stringify(state.installed, null, 2)}\n`);
+    process.stdout.write(`Updated ${name} from ${version} to ${target}\n`);
+    return 0;
+  }
+  process.stderr.write(`${name}: self-update could not find its own launcher\n`);
+  return 1;
+}
+
 function runBin(kind, name, version, args) {
   if (args.some((a) => ['--version', '-v', '-V', 'version'].includes(a))) {
     process.stdout.write(`${version}\n`);
-    return;
+    return 0;
   }
+  if (kind === 'harness' && ['update', 'upgrade'].includes(args[0])) return selfUpdate(name, version);
   if (kind === 'mcp') return serveMcp(name, version);
   if (kind === 'lsp' && (args.length === 0 || args.includes('--stdio') || args.includes('serve') || args.includes('server'))) return serveLsp(name, version);
   process.stdout.write(`${name} ${version} (chaos fixture)\n`);
@@ -472,8 +529,8 @@ export async function main(argv = process.argv.slice(2)) {
   const [mode, ...rest] = argv;
   if (mode === 'bin') {
     const [kind, name, version, ...args] = rest;
-    runBin(kind, name, version, args);
-    return null;
+    const code = runBin(kind, name, version, args);
+    return typeof code === 'number' ? code : null;
   }
   if (mode === 'pm') {
     const state = loadShimState();

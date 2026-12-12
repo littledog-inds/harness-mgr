@@ -58,6 +58,7 @@
     "test:e2e:lifecycle": "node ./scripts/e2e-lifecycle-smoke.mjs",
     "test:e2e:upstream": "node ./scripts/upstream-harness-acceptance.mjs",
     "test:chaos:lifecycle": "node ./scripts/chaos-lifecycle-qa.mjs",
+    "test:chaos:downlevel": "node ./scripts/chaos-downlevel-qa.mjs",
     "test:cli:matrix": "node ./scripts/cli-matrix.mjs",
     "test:hostile": "node ./scripts/hostile-env-run.mjs",
     "test:prepublish": "node ./scripts/prepublish-e2e.mjs",

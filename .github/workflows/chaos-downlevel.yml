@@ -1,0 +1,164 @@
+name: Downlevel Chaos QA
+
+# Continuous downlevel chaos QA (#680). Every 6 hours, each leg runs fresh random seeds: a brand-new
+# sandbox per round with outdated harnesses, utilities, MCP servers, LSPs, and drifted skills under a
+# random package-manager profile, random batch / one-at-a-time hm updates mixed with other hm
+# commands, invariant checks after every step, and teardown of the sandbox. The Linux container leg
+# has no Homebrew (apt-only profile). Failing rounds upload a shrunk replay tape; the file-bugs job
+# then files deduplicated GitHub issues (at most 3 new ones per run). Reproduce one locally with:
+#   node scripts/chaos-downlevel-qa.mjs --replay <seed-N>/tape.json
+
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 'Rounds per leg (1-50)'
+        required: false
+        default: '6'
+        type: string
+      steps:
+        description: 'Walk steps per round (1-60)'
+        required: false
+        default: '14'
+        type: string
+      file_bugs:
+        description: 'File deduplicated GitHub issues for failures'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  chaos:
+    name: Downlevel chaos (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux
+          - os: macos-latest
+            label: darwin
+          - os: windows-latest
+            label: win32
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Run downlevel chaos rounds
+        shell: bash
+        env:
+          INPUT_ROUNDS: ${{ inputs.rounds }}
+          INPUT_STEPS: ${{ inputs.steps }}
+          LEG: ${{ matrix.label }}
+        # A failed round fails this step; the tapes upload anyway.
+        run: |
+          set -euo pipefail
+          rounds="${INPUT_ROUNDS:-6}"
+          steps="${INPUT_STEPS:-14}"
+          case "${rounds}" in (''|*[!0-9]*) echo "::error::rounds must be 1-50"; exit 2 ;; esac
+          case "${steps}" in (''|*[!0-9]*) echo "::error::steps must be 1-60"; exit 2 ;; esac
+          if [ "${rounds}" -lt 1 ] || [ "${rounds}" -gt 50 ]; then echo "::error::rounds must be 1-50"; exit 2; fi
+          if [ "${steps}" -lt 1 ] || [ "${steps}" -gt 60 ]; then echo "::error::steps must be 1-60"; exit 2; fi
+          node scripts/chaos-downlevel-qa.mjs --rounds "${rounds}" --steps "${steps}" --platform-label "${LEG}" --out "${RUNNER_TEMP}/downlevel"
+
+      - name: Upload replay tapes and failure records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: downlevel-chaos-${{ matrix.label }}
+          path: ${{ runner.temp }}/downlevel
+          if-no-files-found: ignore
+          retention-days: 30
+
+  chaos-container:
+    name: Downlevel chaos (linux container, no brew)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    container:
+      # Debian with Node 26 and no Linuxbrew: the apt-only profile (#639 fallbacks).
+      image: node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run downlevel chaos rounds
+        shell: bash
+        env:
+          INPUT_ROUNDS: ${{ inputs.rounds }}
+          INPUT_STEPS: ${{ inputs.steps }}
+          LEG: linux-container
+        # runner.temp names a host path inside container jobs, so the output stays in the workspace.
+        run: |
+          set -euo pipefail
+          rounds="${INPUT_ROUNDS:-6}"
+          steps="${INPUT_STEPS:-14}"
+          case "${rounds}" in (''|*[!0-9]*) echo "::error::rounds must be 1-50"; exit 2 ;; esac
+          case "${steps}" in (''|*[!0-9]*) echo "::error::steps must be 1-60"; exit 2 ;; esac
+          if [ "${rounds}" -lt 1 ] || [ "${rounds}" -gt 50 ]; then echo "::error::rounds must be 1-50"; exit 2; fi
+          if [ "${steps}" -lt 1 ] || [ "${steps}" -gt 60 ]; then echo "::error::steps must be 1-60"; exit 2; fi
+          node scripts/chaos-downlevel-qa.mjs --rounds "${rounds}" --steps "${steps}" --platform-label "${LEG}" --profile apt-only --out downlevel-out
+
+      - name: Upload replay tapes and failure records
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: downlevel-chaos-linux-container
+          path: downlevel-out
+          if-no-files-found: ignore
+          retention-days: 30
+
+  file-bugs:
+    name: File deduplicated bug issues
+    needs: [chaos, chaos-container]
+    if: ${{ always() && (github.event_name == 'schedule' || inputs.file_bugs) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Download failure records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: downlevel-chaos-*
+          path: ${{ runner.temp }}/downlevel-all
+
+      - name: File or link issues (at most 3 new per run)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORTS: ${{ runner.temp }}/downlevel-all
+        run: |
+          set -euo pipefail
+          if [ ! -d "${REPORTS}" ]; then echo "No failure records."; exit 0; fi
+          node scripts/chaos-downlevel-qa.mjs --file-bugs-from "${REPORTS}" --repo "${GITHUB_REPOSITORY}" --max-issues 3

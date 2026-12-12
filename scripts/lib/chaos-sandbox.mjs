@@ -236,6 +236,18 @@ export function setShimFaults(sandbox, faults) {
 // Child processes
 
 const liveChildren = new Set();
+let shuttingDown = false;
+
+// Allow hm's signal handler to cancel any installer in a separate process group.
+export async function shutdownChildren() {
+  shuttingDown = true;
+  await Promise.all([...liveChildren].map((child) => new Promise((resolve) => {
+    const timer = setTimeout(() => killTree(child), 5000);
+    child.once('close', () => { clearTimeout(timer); resolve(undefined); });
+    if (IS_WIN) killTree(child);
+    else child.kill('SIGTERM');
+  })));
+}
 
 function killTree(child) {
   if (!child?.pid) return;
@@ -262,6 +274,7 @@ export function stopAllChildren() {
  * @returns {Promise<{ args: string[], code: number | null, stdout: string, stderr: string, json: any, timedOut: boolean, ms: number }>}
  */
 export function runIn(sandbox, command, args, { timeoutMs = 90_000, input = null } = {}) {
+  if (shuttingDown) return Promise.reject(new Error('chaos sandbox is shutting down'));
   return new Promise((resolve) => {
     const started = Date.now();
     let stdout = '';
