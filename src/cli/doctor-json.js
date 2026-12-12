@@ -88,6 +88,7 @@ export function buildDoctorJsonPayload(diagnostics) {
       harnessName: harnessObj?.name || null,
       path: item.path || null,
       sizeBytes: item.sizeBytes ?? null,
+      ...(item.largeSkill ? { footprint: item.skill.footprint, alternatives: item.skill.alternatives } : {}),
       ...(Array.isArray(item.cleanupCommands)
         ? {
             cleanupCommands: item.cleanupCommands.map((cmd) => ({

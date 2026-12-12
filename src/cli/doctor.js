@@ -1087,6 +1087,7 @@ export async function cmdDoctor(rawCtx) {
   const ruleDiagItems = (diagnostics.items || []).filter(
     (it) =>
       it.kind === 'instruction-shadowing' ||
+      it.largeSkill ||
       it.kind === 'instruction-size' ||
       it.kind === 'instruction-hygiene'
   );

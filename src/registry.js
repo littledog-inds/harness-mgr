@@ -1453,7 +1453,7 @@ export function getRegistryStatus({ registryUrl = null, cacheDir = null } = {}) 
   };
 }
 
-async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
+export async function readResponseTextLimited(res, maxBytes = MAX_REGISTRY_BYTES) {
   const lenHdr = res.headers?.get?.('content-length');
   if (lenHdr !== null && lenHdr !== undefined) {
     const declared = Number(lenHdr);

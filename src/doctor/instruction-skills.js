@@ -2,6 +2,7 @@
 
 import { fixableInstructionLink } from './dangling-links.js';
 import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
+import { largeInstallations } from '../skill-overlap.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -307,7 +308,7 @@ function formatLinkedScopesSuffix(linkedAliases) {
   return ` Also linked from: ${shown.join(', ')}${tail}.`;
 }
 
-function inspectCanonicalSkillFile(entry, c, skillAllowedRoots) {
+function inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported) {
   const { pushItem, readFileCached, checkCorruptNul, checkCollapsedMarkdown } = c;
   const { canonicalPath, normCanonical, linkedAliases } = entry;
 
@@ -386,6 +387,7 @@ function inspectCanonicalSkillFile(entry, c, skillAllowedRoots) {
   }
 
   if (!fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES) {
+    if (reported?.has(normCanonical)) return;
     const lineCountStr = readRes.lineCountCapped ? `${fm.bodyLines}+ body lines` : `${fm.bodyLines} body lines`;
     const capSuffix = readRes.lineCountCapped ? ' (line count capped at 4 MiB scan limit)' : '';
     pushItem({
@@ -491,7 +493,9 @@ export function checkSkillDirectories(c) {
   const skillAllowedRoots = buildSkillAllowedRoots(allowedRoots, xdgConfigHome);
 
   // Also include any regular SKILL.md paths reported by ecosystem scan (if inside allowed roots)
+  const reported = new Set();
   for (const sk of Array.isArray(opts.ecosystem?.skills) ? opts.ecosystem.skills : []) {
+    for (const copy of largeInstallations(sk)) reported.add(normalizeFsPath(copy.copyHashes[0].realPath));
     const skPaths = Array.isArray(sk?.paths) ? sk.paths : sk?.path ? [sk.path] : [];
     for (const p of skPaths) {
       if (typeof p === 'string' && path.basename(p) === 'SKILL.md' && isWithinAnyRoot(p, skillAllowedRoots)) {
@@ -509,6 +513,6 @@ export function checkSkillDirectories(c) {
     rootAliasPairs
   );
   for (const entry of canonicalSkillEntries) {
-    inspectCanonicalSkillFile(entry, c, skillAllowedRoots);
+    inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported);
   }
 }

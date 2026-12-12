@@ -1,3 +1,4 @@
+import { skillSizeActions } from './skill-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -389,6 +390,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       return;
     }
 
+    const sizeActions = () => skillSizeActions(item.largeSkill ? { ...item.skill, largeCopies: [] } : item.skill, { state, render, runInModal, refreshAll, setNotice, authorizeMutation: services.authorizeMutation });
     if (tabId === 'ecosystem') {
       const menu = buildEcosystemActionMenu(item, {
         onPreview: (target) => previewEcosystemItem(target),
@@ -417,7 +419,10 @@ export function createActionMenuController({ state, services, core, actions }) {
         onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
         onResolveSkillDrift: typeof openSkillDriftModal === 'function' ? (it) => openSkillDriftModal(it) : undefined,
       });
-      if (menu && menu.actions.length > 0) showItemActionMenu(tabId, item, menu);
+      if (menu && menu.actions.length > 0) {
+        menu.actions.unshift(...sizeActions());
+        showItemActionMenu(tabId, item, menu);
+      }
       return;
     }
 
@@ -768,6 +773,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.itemKind === 'skill' || item.itemKind === 'mcp' || item.itemKind === 'lsp') {
+        actions.push(...sizeActions());
         const ecoPreviewItem = buildInstalledEcoPreviewItem(item);
         const skDup = item.itemKind === 'skill' ? resolveSkillDuplicateStatus(item) : null;
         const hasMultiCopies = item.itemKind === 'skill' && getMultiCopyEntries(ecoPreviewItem).length >= 2;
@@ -1029,6 +1035,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (promotedTier(item)) {
         actions.push({ label: 'Preview Doctor fix', hint: '[f] confirm', run: () => confirmApplyDoctorItemFix(item) });
       }
+      if (item.largeSkill) actions.push(...sizeActions());
       if (item.kind === 'config-syntax' && item.path) {
         if (isFixableWinTomlBackslashItem(item)) {
           actions.push({
