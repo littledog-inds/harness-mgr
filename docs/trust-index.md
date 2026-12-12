@@ -9,14 +9,14 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 256 across 89 source files and 8 active domains
+- **Annotated entrypoints:** 257 across 90 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
 | Domain | Entrypoints | Files | Scope |
 | --- | ---: | ---: | --- |
 | [`network`](#network) | 21 | 12 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
-| [`subprocess`](#subprocess) | 72 | 36 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
+| [`subprocess`](#subprocess) | 73 | 37 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 21 | 10 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
 | [`backup-store`](#backup-store) | 11 | 7 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
 | [`config-writes`](#config-writes) | 99 | 45 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
@@ -61,7 +61,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `fetchReleaseNotes` | [src/versions.js#L1705](../src/versions.js#L1705) | Fetches latest harness release notes from GitHub Releases, raw GitHub CHANGELOG.md, npm, or PyPI and caches sanitized non-error summaries in version-cache.json. |
 
 <a id="subprocess"></a>
-## `subprocess` — Subprocess Execution (72)
+## `subprocess` — Subprocess Execution (73)
 
 Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers.
 
@@ -92,6 +92,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `applyLspBrokenFix` | [src/doctor-fixers.js#L5270](../src/doctor-fixers.js#L5270) | Repairs a broken LSP: rewrites a configured command after a strict backup, or runs the planned prerequisite and catalog installers, then rescans. |
 | `executeHmShadowedFixLocked` | [src/doctor-fixers.js#L7301](../src/doctor-fixers.js#L7301) | Deletes shadowed hm install files and directories after confirmation-time safety checks.; Runs package-manager or elevated removal commands with shell: false for shadowed hm installs. |
 | `applyNpmAllowScriptsFix` | [src/doctor-fixers.js#L7775](../src/doctor-fixers.js#L7775) | Runs the planned npm configuration command to allow install scripts. |
+| `agyKeyringPresence` | [src/doctor/agy-auth.js#L28](../src/doctor/agy-auth.js#L28) | Checks Antigravity OAuth entry metadata through a bounded system tool. Discards credential store output after the presence check. |
 | `applyInstallFinding` | [src/doctor/fix-install-findings.js#L159](../src/doctor/fix-install-findings.js#L159) | Runs the rechecked catalog installer outside the checkout after a #259 settings snapshot. |
 | `execWithStdin` | [src/dotfiles.js#L5299](../src/dotfiles.js#L5299) | Spawns a command with shell: false, streams input over stdin, and enforces output, timeout, and abort limits. |
 | `probeLspBinarySync` | [src/ecosystem/lsps.js#L322](../src/ecosystem/lsps.js#L322) | Runs a detected language server binary with a version flag and a timeout. |
