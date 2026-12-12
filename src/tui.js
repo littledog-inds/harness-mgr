@@ -604,6 +604,13 @@ export async function runTui(opts = {}) {
       : typeof rawServices.scanEcosystemAsync === 'function'
         ? rawServices.scanEcosystemAsync
         : scanEcosystem;
+  // Shell profiles (#668): injected ecosystem scanners (tests, fixtures) never read the real home directory.
+  const loadShellProfiles =
+    typeof rawServices.scanShellProfiles === 'function'
+      ? rawServices.scanShellProfiles
+      : typeof rawServices.scanEcosystem === 'function' || typeof rawServices.scanEcosystemAsync === 'function'
+        ? () => []
+        : async () => (await import('./shell-profiles/index.js')).loadShellProfilesSafe();
   const hasCustomDoctorService = typeof rawServices.runDoctorDiagnostics === 'function';
   // Inventory cache (#260). When a caller injects mock scanners, the real cache services are OFF unless
   // that caller also injects them, so fixture inventory can never land in a real config directory.
@@ -2156,9 +2163,12 @@ export async function runTui(opts = {}) {
           if (!isStillValid()) return null;
           return runEcosystemScan({ signal });
         })
-        .then((eco) => {
+        .then(async (eco) => {
           if (!isStillValid() || !eco) return;
           state.ecosystem = eco;
+          const shellProfiles = await loadShellProfiles();
+          if (!isStillValid()) return;
+          state.shellProfiles = shellProfiles;
           skillUpdateWatcher.onEcosystemRefreshed(eco);
           if (inventoryGen === inventoryGeneration) inventoryLive.ecosystem = eco;
           markInventoryBucketStreamed(state, 'ecosystem');
@@ -2705,6 +2715,9 @@ export async function runTui(opts = {}) {
         const eco = await runEcosystemScan({ signal });
         if (!stillCurrent() || !eco) return undefined;
         state.ecosystem = eco;
+        const shellProfiles = await loadShellProfiles();
+        if (!stillCurrent()) return undefined;
+        state.shellProfiles = shellProfiles;
         skillUpdateWatcher.onEcosystemRefreshed(eco);
         if (inventoryGen === inventoryGeneration) inventoryLive.ecosystem = eco;
         markInventoryBucketStreamed(state, 'ecosystem');

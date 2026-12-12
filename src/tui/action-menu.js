@@ -307,6 +307,9 @@ export function createActionMenuController({ state, services, core, actions }) {
     if (tabId === 'ecosystem') {
       const menu = buildEcosystemActionMenu(item, {
         onPreview: (target) => previewEcosystemItem(target),
+        onShellDiff: (target) => actions.shellProfileDiff(target),
+        onShellHistory: (target) => actions.shellProfileHistory(target),
+        onShellRestore: (target) => actions.shellProfileRestore(target),
         onOpen: (targetPath, openOpts) => {
           openExternalTarget(targetPath, Boolean(openOpts?.reveal ?? true));
           setNotice('info', `Opened ${path.basename(targetPath)}`);

@@ -318,6 +318,7 @@ export function createInitialTuiState(overrides = {}) {
     processInfo: null,
     muxPanes: [],
     ecosystem: { configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [], hooks: [] },
+    shellProfiles: [],
     ecosystemGroupedMcp: true,
     ecosystemHideUnconfigured: false,
     ecosystemHarnessPivot: 'all',

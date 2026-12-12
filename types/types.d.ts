@@ -674,6 +674,7 @@ export type ParsedCliArgs = {
     cliThemeOverride: string | null;
     cliLimitOverride: string | null;
     cliDiffTarget: string | null;
+    cliShow: string | null;
     cliCategoryOverride: string | null;
     cliSourceDir?: string | null;
     cliViewModeOverride: 'simple' | 'full' | null;
@@ -699,6 +700,7 @@ export type CliContext = {
     cliThemeOverride: string | null;
     cliLimitOverride: string | null;
     cliDiffTarget: string | null;
+    cliShow: string | null;
     cliCategoryOverride: string | null;
     cliNote?: string | null;
     cliSourceDir?: string | null;
@@ -1342,6 +1344,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} cliThemeOverride
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
+ * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
@@ -1369,6 +1372,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} cliThemeOverride
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
+ * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliNote]
  * @property {string | null} [cliSourceDir]

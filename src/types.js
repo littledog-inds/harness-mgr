@@ -677,6 +677,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliThemeOverride
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
+ * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliSourceDir]
  * @property {'simple' | 'full' | null} cliViewModeOverride
@@ -705,6 +706,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} cliThemeOverride
  * @property {string | null} cliLimitOverride
  * @property {string | null} cliDiffTarget
+ * @property {string | null} cliShow
  * @property {string | null} cliCategoryOverride
  * @property {string | null} [cliNote]
  * @property {string | null} [cliSourceDir]

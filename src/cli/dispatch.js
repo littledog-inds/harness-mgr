@@ -38,6 +38,7 @@ import {
   loadConfig,
   loadBackup,
   loadDotfiles,
+  loadShell,
   loadLog,
   loadBugReport,
   loadRemote,
@@ -131,7 +132,7 @@ export function analyzeStartup(parsed) {
 
   const resolvedCmdName = cmd ? findCommandSpec(cmd)?.name || null : null;
   const isProjectDoctorFastPath = resolvedCmdName === 'doctor' && flags.has('--project') && !isMetaHelpOrVersion;
-  const isReadOnlyCommand = ['bug-report', 'workspace'].includes(resolvedCmdName) && !isMetaHelpOrVersion;
+  const isReadOnlyCommand = ['bug-report', 'workspace', 'shell'].includes(resolvedCmdName) && !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
@@ -417,6 +418,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'config': await (await loadConfig()).cmdConfig(ctx); break;
     case 'backup': await (await loadBackup()).cmdBackup(ctx); break;
     case 'dotfiles': await (await loadDotfiles()).cmdDotfiles(ctx); break;
+    case 'shell': await (await loadShell()).cmdShell(ctx); break;
     case 'log': await (await loadLog()).cmdLog(ctx); break;
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;

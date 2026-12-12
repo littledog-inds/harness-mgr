@@ -62,6 +62,8 @@ const SANDBOX_STATE_OUTCOMES = new Map([
   ['hm launch gemini --new-session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
   ['hm launch gemini --session --dry-run --json', 'HARNESS_NOT_INSTALLED'],
   ['hm skills --diff superpowers', 'NOT_FOUND'],
+  ['hm shell --show zshrc', 'ENOENT'],
+  ['hm shell --diff ~/.zshrc', 'ENOBACKUP'],
   ['hm workspace up --dry-run', 'HARNESS_NOT_INSTALLED'],
 ]);
 

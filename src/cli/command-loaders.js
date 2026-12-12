@@ -15,3 +15,4 @@ export const loadBugReport = () => import(/** @type {string} */ ('./bug-report.j
 export const loadRemote = () => import(/** @type {string} */ ('./remote.js'));
 export const loadCompletion = () => import(/** @type {string} */ ('./completion.js'));
 export const loadTui = () => import(/** @type {string} */ ('../tui.js'));
+export const loadShell = () => import(/** @type {string} */ ('./shell.js'));
