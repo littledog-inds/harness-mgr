@@ -18,6 +18,24 @@ function fixture(t) {
   return { dir, file };
 }
 
+function supportsTestLinks(t, file) {
+  const probe = file + '.probe';
+  try { fs.linkSync(file, probe); }
+  catch (err) {
+    if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EACCES', 'EINVAL', 'UNKNOWN'].includes(err.code)) throw err;
+    t.skip('The temporary volume cannot create the hard links used by this fixture');
+    return false;
+  }
+  fs.unlinkSync(probe);
+  return true;
+}
+
+function localTestVolume(dir) {
+  const type = fs.statfsSync(dir).type;
+  if (process.platform === 'linux') return [0xef53, 0x01021994, 0x9123683e, 0x58465342].includes(type);
+  return process.platform === 'darwin' && type === fs.statfsSync('/System/Volumes/Data').type;
+}
+
 function checkSharedLock(file, alias) {
   const release = lockWriteTarget(file);
   try {
@@ -144,27 +162,58 @@ test('sync and async restore refuse a snapshot that would create a commit lock',
   }
 });
 
-test('an initially missing alias cannot replace a lock that appears before publication', t => {
-  const { dir, file } = fixture(t);
+test('a missing short name on an unknown filesystem preserves a competing publication', t => {
+  const { dir } = fixture(t);
   const alias = path.join(dir, 'HM-WRI~1.LOC');
-  const slot = writeTargetLockPath(file);
-  let release;
-  let token;
-  const fsOps = { ...fs, linkSync(from, to) {
-    release = lockWriteTarget(file);
-    token = fs.readFileSync(slot, 'utf8');
-    if (!fs.existsSync(alias)) fs.linkSync(slot, alias);
-    return fs.linkSync(from, to);
+  const statfs = fs.statfsSync;
+  t.mock.method(fs, 'statfsSync', (...args) => args[0] === dir ? { type: 0 } : statfs(...args));
+  const fsOps = { ...fs, linkSync(_from, to) {
+    fs.writeFileSync(to, 'competing publication', { flag: 'wx' });
+    throw Object.assign(new Error('Destination exists'), { code: 'EEXIST' });
   } };
-  try {
-    assert.throws(() => writeFileAtomic(alias, 'unconditional output', { fsOps }), { code: 'ECONFLICT' });
-    assert.equal(typeof release, 'function');
-    assert.equal(fs.readFileSync(slot, 'utf8'), token);
-  } finally { release?.(); }
+  assert.throws(() => writeFileAtomic(alias, 'unconditional output', { fsOps }), { code: 'ECONFLICT' });
+  assert.equal(fs.readFileSync(alias, 'utf8'), 'competing publication');
+});
+
+test('a short name published during mkdir survives when the resulting filesystem is unknown', t => {
+  const { dir } = fixture(t);
+  const statfs = fs.statfsSync;
+  const posixType = process.platform === 'darwin' ? statfs('/System/Volumes/Data').type : 0xef53;
+  let currentType;
+  t.mock.method(fs, 'statfsSync', (file, ...args) =>
+    file === '/System/Volumes/Data' ? statfs(file, ...args) : { type: currentType });
+  for (const [parent, name, initialType] of [
+    [dir, 'FILE.TXT', 0], [path.join(dir, 'new'), 'FILE.TXT', 0], [dir, 'OTHER.TXT', posixType],
+  ]) {
+    currentType = initialType;
+    const dest = path.join(parent, name);
+    const fsOps = { ...fs, mkdirSync(folder, opts) {
+      fs.mkdirSync(folder, opts);
+      currentType = 0;
+      fs.writeFileSync(dest, 'competing publication', { flag: 'wx', mode: 0o600 });
+    } };
+    assert.throws(() => writeFileAtomic(dest, 'ours', { fsOps }), { code: 'ECONFLICT' });
+    assert.equal(fs.readFileSync(dest, 'utf8'), 'competing publication');
+  }
+});
+
+test('a missing short name on a local POSIX volume retains unconditional replacement', async t => {
+  const { dir } = fixture(t);
+  if (!localTestVolume(dir)) return t.skip('Requires a local APFS or Linux POSIX volume');
+  const dest = path.join(dir, 'new', 'FILE.TXT');
+  const fsOps = { ...fs, writeSync(...args) {
+    fs.writeFileSync(dest, 'competing publication', { flag: 'wx' });
+    return fs.writeSync(...args);
+  } };
+  writeFileAtomic(dest, 'last write', { fsOps });
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'last write');
+  fs.unlinkSync(dest);
+  assert.equal(await checkAtomicAliasAsync(dest), 'ordinary');
 });
 
 test('a custom 8.3 alias resolves to the occupied lock on any client OS', async t => {
   const { dir, file } = fixture(t);
+  if (!supportsTestLinks(t, file)) return;
   const slot = writeTargetLockPath(file);
   const release = lockWriteTarget(file);
   try {
@@ -183,6 +232,7 @@ test('an unconditional short-name overwrite needs no read permission for the old
   skip: process.platform === 'win32' || process.getuid?.() === 0,
 }, t => {
   const { dir, file } = fixture(t);
+  if (!supportsTestLinks(t, file)) return;
   const dest = path.join(dir, 'OWNER.LCK');
   const original = path.join(dir, 'original');
   fs.writeFileSync(dest, 'private', { mode: 0o000 });
@@ -204,10 +254,7 @@ test('ordinary short names on a local volume permit replacement in an unlistable
   skip: process.platform === 'win32' || process.getuid?.() === 0,
 }, t => {
   const { dir } = fixture(t);
-  const testedVolume = process.platform === 'linux'
-    ? fs.statfsSync(dir).type === 0x01021994 // Linux tmpfs
-    : process.platform === 'darwin' && fs.statSync(dir).dev === fs.statSync('/System/Volumes/Data').dev;
-  if (!testedVolume) return t.skip('Requires a local macOS data volume or Linux tmpfs');
+  if (!localTestVolume(dir)) return t.skip('Requires a local APFS or Linux POSIX volume');
   const dest = path.join(dir, 'FILE.TXT');
   fs.writeFileSync(dest, 'private', { mode: 0o000 });
   fs.chmodSync(dir, 0o300);
