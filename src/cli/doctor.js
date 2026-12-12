@@ -365,6 +365,10 @@ export async function cmdDoctor(rawCtx) {
       }
       ecosystem = scanEcosystem({
         installedHarnesses: harnesses,
+        // #631: run trusted catalog LSP binaries' version flag so a broken one (a rustup proxy without
+        // its component) is reported; bounded so a slow server cannot stall Doctor.
+        probeLspVersions: true,
+        probeDeadlineMs: Date.now() + 5000,
         ...(dryRunRegistry ? { registry: dryRunRegistry } : {}),
         ...(targetCwd ? { cwd: targetCwd } : {}),
       });
@@ -1152,6 +1156,18 @@ export async function cmdDoctor(rawCtx) {
       if (it.addPathDir) {
         logPath('Dir:', it.addPathDir, c.cyan);
       }
+    }
+    console.log('');
+  }
+
+  const unwiredLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-unwired');
+  if (unwiredLspItems.length > 0) {
+    issueCount += unwiredLspItems.length;
+    console.log(`  ${c.bold(c.yellow('[LSP WIRING]'))} ${unwiredLspItems.length} installed LSP(s) not wired into a harness:`);
+    for (const it of unwiredLspItems) {
+      logWrapped(detailVerbatim(it), {
+        prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
+      });
     }
     console.log('');
   }

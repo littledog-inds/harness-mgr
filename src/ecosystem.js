@@ -64,7 +64,7 @@ export function scanEcosystem(opts = {}) {
     registry: opts.registry,
     pathEnv: opts.pathEnv,
     pathExt: opts.pathExt,
-    opencodeConfigPath: opts.opencodeConfigPath || path.join(home, '.config', 'opencode', 'opencode.json'),
+    ...(opts.opencodeConfigPath ? { opencodeConfigPath: opts.opencodeConfigPath } : {}),
     homeDir: home,
     cwd: opts.cwd,
     allowCwdPath: opts.allowCwdPath,

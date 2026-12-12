@@ -633,7 +633,8 @@ test('#279: lsp-broken and toolchain resolve catalog install commands and suppor
     title: 'LSP TypeScript LSP',
     lsp: { id: 'lsp-typescript', name: 'TypeScript LSP', command: 'typescript-language-server' },
   };
-  const lspPlan = await planDoctorFix(lspItem, { platform: 'win32' });
+  // #631: the plan checks that the installer (npm) exists; this test simulates win32 on any host.
+  const lspPlan = await planDoctorFix(lspItem, { platform: 'win32', resolveInstallerCommand: () => ({ ok: true }) });
   assert.equal(lspPlan.ok, true);
   assert.equal(lspPlan.status, 'planned');
   assert.equal(lspPlan.fixTier, 'confirm-with-diff');

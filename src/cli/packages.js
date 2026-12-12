@@ -1461,8 +1461,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       }
     }
   }
-  // #613/#617: register an MCP server, or link the skills, only after the package installed. Skill
-  // links come before the #584 drift check, so it reports only the drift that is left.
+  // #613/#617/#631: register an MCP server or LSP, or link the skills, only after the package installed.
+  // Skill links come before the #584 drift check, so it reports only the drift that is left.
   const after = ok && typeof deps.afterInstall === 'function' ? await deps.afterInstall() : null;
   const skillDrift = ok ? await reportPostSkillUpdate(skillSnapshot, { isJson, quiet, ...deps.skillDrift }) : null;
   if (after && !after.ok) ok = false;
@@ -1501,7 +1501,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                 error:
                   verifyError ||
                   (after && !after.ok
-                    ? after.error || 'Package installed, but a harness MCP config was not updated'
+                    ? after.error || `Package installed, but a harness ${after.key === 'lsp' ? 'LSP' : 'MCP'} config was not updated`
                     : res?.error || `Install failed (exit code ${res?.code ?? 1})`),
                 ...(nativeHint ? { hint: nativeHint } : {}),
               }),
@@ -1674,6 +1674,10 @@ async function runInstallCommand(ctx, deps = null) {
   skillCli.checkSkillInstallFlags(ctx, target);
   const skillDeps = { installedHarnessIds: mcpDeps.installedHarnessIds, dryRun, ...deps?.skillInstall };
   const skillSelection = skillCli.isSkillInstallTarget(target) ? await skillCli.selectSkillHarnesses(ctx, target, skillDeps) : null;
+  // #631: wire a language server into OpenCode / Claude Code after it installs.
+  const lspCli = deps?.lspInstallCli || (await import('./lsp-install.js'));
+  const lspDeps = { installedHarnessIds: mcpDeps.installedHarnessIds, dryRun, ...deps?.lspInstall };
+  const lspSelection = lspCli.isLspInstallTarget(target) ? await lspCli.selectLspHarnesses(ctx, target, lspDeps) : null;
   if (dryRun) {
     const prereq = detectMissingInstallPrerequisite(target.defaultInstall, {
       registry: activeRegistry,
@@ -1703,6 +1707,7 @@ async function runInstallCommand(ctx, deps = null) {
               : null,
             ...(mcpSelection ? { mcp: mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
             ...(skillPreview ? { skillLinks: skillPreview } : {}),
+            ...(lspSelection ? { lsp: lspCli.previewLspInstall(ctx, target, lspSelection, lspDeps) } : {}),
           },
           null,
           2
@@ -1725,6 +1730,7 @@ async function runInstallCommand(ctx, deps = null) {
     }
     if (mcpSelection) mcpCli.previewMcpInstall(ctx, target, mcpSelection, mcpDeps);
     if (skillSelection) await skillCli.previewSkillInstall(ctx, target, skillSelection, skillDeps);
+    if (lspSelection) lspCli.previewLspInstall(ctx, target, lspSelection, lspDeps);
     return;
   }
   const force = flags.has('--force') || flags.has('-f');
@@ -1747,11 +1753,24 @@ async function runInstallCommand(ctx, deps = null) {
             });
     const manager = target.packageManager || target.source || null;
     const version = found?.version && found.version !== 'unknown' ? found.version : null;
+    if (!isJson && !quiet) {
+      const details = [found?.binaryPath, manager, version ? `v${version}` : null]
+        .filter(Boolean)
+        .map((s) => cleanSingleLine(String(s)))
+        .join(', ');
+      console.log(
+        c.green(`${cleanSingleLine(target.name || target.id)} is already installed${details ? ` (${details})` : ''}.`)
+      );
+      console.log(`Skipped. Run ${c.bold(`hm install ${cleanSingleLine(target.id)} --force`)} to reinstall.`);
+    }
+    // #631: an installed language server is still wired into harnesses that miss it.
+    const lspAfter = lspSelection ? await lspCli.configureLspAfterInstall(ctx, target, lspSelection, lspDeps) : null;
+    if (lspAfter && !lspAfter.ok) process.exitCode = 1;
     if (isJson) {
       console.log(
         JSON.stringify(
           {
-            ok: true,
+            ok: lspAfter ? lspAfter.ok : true,
             id: target.id,
             name: target.name,
             alreadyInstalled: true,
@@ -1762,22 +1781,13 @@ async function runInstallCommand(ctx, deps = null) {
             hasBlockedInstallScripts: false,
             blockedInstallScripts: [],
             remediationCommands: [],
+            ...(lspAfter ? { lsp: lspAfter.value } : {}),
+            ...(lspAfter && !lspAfter.ok ? { error: 'Server is installed, but a harness LSP config was not updated' } : {}),
           },
           null,
           2
         )
       );
-      return;
-    }
-    if (!quiet) {
-      const details = [found?.binaryPath, manager, version ? `v${version}` : null]
-        .filter(Boolean)
-        .map((s) => cleanSingleLine(String(s)))
-        .join(', ');
-      console.log(
-        c.green(`${cleanSingleLine(target.name || target.id)} is already installed${details ? ` (${details})` : ''}.`)
-      );
-      console.log(`Skipped. Run ${c.bold(`hm install ${cleanSingleLine(target.id)} --force`)} to reinstall.`);
     }
     return;
   }
@@ -1788,6 +1798,9 @@ async function runInstallCommand(ctx, deps = null) {
     ...deps,
     ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
     ...(skillSelection ? { afterInstall: () => skillCli.linkSkillsAfterInstall(ctx, target, skillSelection, skillDeps) } : {}),
+    ...(lspSelection
+      ? { afterInstall: async () => ({ ...(await lspCli.configureLspAfterInstall(ctx, target, lspSelection, lspDeps)), key: 'lsp' }) }
+      : {}),
     registry: activeRegistry,
   });
 }

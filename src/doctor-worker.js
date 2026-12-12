@@ -394,8 +394,10 @@ export function computeInMemoryDoctorDiagnostics({
           kind: 'lsp-broken',
           severity: 'error',
           title: `LSP ${l.name}`,
-          subtitle: 'missing bin',
-          detail: `Configured LSP binary (${l.command || l.name}) is missing or not executable (${l.source || 'config'}).`,
+          subtitle: l.healthError ? 'failed health check' : 'missing bin',
+          detail: l.healthError
+            ? `${l.command || l.name} is installed but its version check failed (${l.healthError}).`
+            : `Configured LSP binary (${l.command || l.name}) is missing or not executable (${l.source || 'config'}).`,
           harness: Array.isArray(l.configuredIn) && l.configuredIn[0] ? l.configuredIn[0] : null,
           path: l.configPath || l.path || null,
           sizeBytes: 0,

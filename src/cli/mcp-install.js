@@ -25,15 +25,15 @@ function usageError(message, hint) {
   return new CliError(message, { exitCode: 2, code: 'INVALID_OPTION', hint });
 }
 
-/** Reject harness-selection flags that conflict, or that target an item that is not an MCP server or skill. */
+/** Reject harness-selection flags that conflict, or that target an item that is not an MCP server, skill, or LSP. */
 export function checkMcpInstallFlags(ctx, target) {
   const used = SELECTION_FLAGS.filter((f) => ctx.flags.has(f));
   if (used.length > 1) {
     throw usageError(`${used.join(' and ')} cannot be combined.`, 'Pick one of --harnesses <list>, --all-harnesses or --no-configure.');
   }
-  // #617: skill items take the same harness selection (see ./skill-install.js).
-  if (used.length === 1 && !isMcpInstallTarget(target) && (target?.discoverKind || target?._kind) !== 'skill') {
-    throw usageError(`${used[0]} applies only to MCP server and skill items.`, "Run 'hm discover mcp' or 'hm discover skills' to list their IDs.");
+  // #617/#631: skill and language server items take the same harness selection (./skill-install.js, ./lsp-install.js).
+  if (used.length === 1 && !isMcpInstallTarget(target) && !['skill', 'lsp'].includes(target?.discoverKind || target?._kind)) {
+    throw usageError(`${used[0]} applies only to MCP server, skill, and language server (LSP) items.`, "Run 'hm discover mcp', 'hm discover skills', or 'hm discover lsp' to list their IDs.");
   }
 }
 

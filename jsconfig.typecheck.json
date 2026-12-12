@@ -79,6 +79,7 @@
     "src/doctor/path-check.js",
     "src/doctor/install-inspect.js",
     "src/doctor/installs.js",
+    "src/doctor/lsp-unwired.js",
     "src/doctor/instruction-checks.js",
     "src/doctor/instruction-context.js",
     "src/doctor/instruction-files.js",
