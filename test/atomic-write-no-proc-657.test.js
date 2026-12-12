@@ -45,13 +45,18 @@ test('Linux uses the available volume check for an unconditional tmpfs write wit
   const helper = t.mock.method(childProcess, 'spawnSync');
   syncBuiltinESMExports();
   t.after(() => {
-    helper.mock.restore();
+    t.mock.restoreAll();
     syncBuiltinESMExports();
   });
   let publishError;
   try { publish(); } catch (err) { publishError = err; }
   const calls = helper.mock.calls;
   assert.equal(calls.length, path.isAbsolute(process.execPath) ? 1 : 0);
+  if (calls.length) {
+    const [exe, , options] = calls[0].arguments;
+    assert.equal(exe, process.execPath);
+    assert.equal(options.cwd, dir);
+  }
   const actual = calls[0]?.result;
   if (actual && !actual.error && !actual.signal) {
     assert.equal(actual.status, 0, 'the volume helper exited unsuccessfully');
