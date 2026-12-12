@@ -479,16 +479,27 @@ function isPathLike(token) {
 // Runner families that exit with an error when the script operand is an empty string.
 const EMPTY_OPERAND_FAILS = new Set(['shell']);
 
+// zsh option names (case and underscores ignored) that read commands from stdin, like `-s`.
+const ZSH_STDIN_OPTION_NAMES = new Set(['stdin', 'shinstdin']);
+
+function isZshStdinOptionName(name) {
+  return typeof name === 'string' && ZSH_STDIN_OPTION_NAMES.has(name.toLowerCase().replaceAll('_', ''));
+}
+
 /**
- * True when a shell option cluster such as `-es` holds `-s`. zsh takes an attached value
- * (`-oshwordsplit`), so its scan stops at a value-taking flag; bash and sh take the next word.
+ * True when a shell option cluster selects stdin mode: `-s` (also in clusters such as `-es`),
+ * or for zsh a named option: `-ostdin` (attached value) or `-o stdin` (`nextWord`).
+ * zsh's only value-taking short flag is `-o`, which takes the rest of the token when attached.
+ * bash and sh take `-o` / `-O` values from the next word, so the rest of their cluster still counts.
  */
-function shellClusterHasStdinFlag(arg, shellBase) {
-  if (!/^-[A-Za-z]+$/.test(arg) || SHELL_SINGLE_DASH_LONG_OPTS.has(arg.toLowerCase())) return false;
+function shellClusterHasStdinFlag(arg, shellBase, nextWord) {
+  if (!/^-[A-Za-z][A-Za-z_]*$/.test(arg) || SHELL_SINGLE_DASH_LONG_OPTS.has(arg.toLowerCase())) return false;
   for (let k = 1; k < arg.length; k++) {
     if (arg[k] === 's') return true;
-    // `-o shwordsplit` / `-oshwordsplit`: the rest of the token is the option's value.
-    if (shellBase === 'zsh' && RUNNER_VALUE_FLAGS.shell.has(`-${arg[k]}`)) return false;
+    if (shellBase === 'zsh' && arg[k] === 'o') {
+      const attached = arg.slice(k + 1);
+      return isZshStdinOptionName(attached || nextWord);
+    }
   }
   return false;
 }
@@ -552,7 +563,7 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase =
     }
     if ((runnerFamily === 'bun' || runnerFamily === 'deno') && lowerArg === 'run') continue;
     // `sh -s args`: commands come from stdin and every operand is a positional argument.
-    if (runnerFamily === 'shell' && shellClusterHasStdinFlag(arg, runnerBase)) {
+    if (runnerFamily === 'shell' && shellClusterHasStdinFlag(arg, runnerBase, words[j + 1]?.text)) {
       return { inline: true, script: null };
     }
     if (arg.startsWith('-') || (runnerFamily === 'shell' && (arg === '+o' || arg === '+O'))) {

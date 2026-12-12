@@ -885,6 +885,10 @@ test('#635 review 6: zsh -o values are not stdin mode; bash -os is; python3 "" s
     const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
     assert.equal(check('zsh -oshwordsplit ./missing.sh').broken, true);
     assert.equal(check('zsh -o shwordsplit ./missing.sh').broken, true);
+    // zsh named stdin options and -O (no value) followed by -s select stdin mode.
+    for (const cmd of ['zsh -ostdin ./missing.sh', 'zsh -oSH_IN_STDIN ./missing.sh', 'zsh -o shinstdin ./missing.sh', 'zsh -Os ./missing.sh']) {
+      assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+    }
     // bash takes the -o value from the next word, so -s in the same cluster still selects stdin.
     assert.deepEqual(check('bash -os "$OPT" ./missing.sh'), { broken: false, issue: null });
     // python3 '' may run __main__.py found through the cwd or PYTHONPATH: unknown, not broken.
