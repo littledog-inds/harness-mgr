@@ -161,6 +161,8 @@ test('#583 skills sync without --yes in a non-interactive run exits 2 and change
 test('#583 skills sync --yes (link) replaces the stale copy with a link to ~/.agents', (t) => {
   const sb = makeSandbox(t);
   seedNewerAgents(sb);
+  const older = snapshotTree(claudeDir(sb, 'alpha'));
+  const canonical = snapshotTree(agentsDir(sb, 'alpha'));
   const { code, json, stderr } = runJson(sb, ['skills', 'sync', 'alpha', '--yes']);
   assert.equal(code, 0, stderr);
   assert.equal(skillOf(json, 'alpha').status, 'applied');
@@ -169,6 +171,13 @@ test('#583 skills sync --yes (link) replaces the stale copy with a link to ~/.ag
   assert.equal(lst.isSymbolicLink(), true, IS_WIN ? 'expected a directory junction' : 'expected a symlink');
   assert.equal(fs.realpathSync.native(claudeDir(sb, 'alpha')), fs.realpathSync.native(agentsDir(sb, 'alpha')));
   assert.match(fs.readFileSync(path.join(claudeDir(sb, 'alpha'), 'SKILL.md'), 'utf8'), /new body/);
+
+  // #708 seed 300: restore the actual safety snapshot created by skills sync.
+  const restored = runJson(sb, ['backup', 'restore', json.backupId, '--yes']);
+  assert.equal(restored.code, 0, restored.stderr);
+  assert.ok(fs.lstatSync(claudeDir(sb, 'alpha')).isDirectory());
+  assert.deepEqual(snapshotTree(claudeDir(sb, 'alpha')), older);
+  assert.deepEqual(snapshotTree(agentsDir(sb, 'alpha')), canonical);
 });
 
 test('#583 skills sync --strategy copy mirrors every file and leaves no staging dirs', (t) => {

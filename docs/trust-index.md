@@ -9,7 +9,7 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 
 ## Summary
 
-- **Annotated entrypoints:** 232 across 72 source files and 8 active domains
+- **Annotated entrypoints:** 234 across 74 source files and 8 active domains
 - **Schema domains:** 9 (`network`, `subprocess`, `secret-redaction`, `backup-store`, `config-writes`, `wsl-probe`, `self-update`, `remote-control`, `telemetry`)
 - **Verification command:** `npm run trust:check` (regenerate after boundary edits with `npm run trust:generate`)
 
@@ -18,8 +18,8 @@ This index maps every JSDoc-annotated security-boundary entrypoint across `bin/`
 | [`network`](#network) | 20 | 11 | Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and API metadata probes. |
 | [`subprocess`](#subprocess) | 63 | 30 | Shell-free child process spawning, process-tree teardown, live streaming commands, and browser/CLI launchers. |
 | [`secret-redaction`](#secret-redaction) | 21 | 10 | Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers, and config diff secrets. |
-| [`backup-store`](#backup-store) | 8 | 3 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
-| [`config-writes`](#config-writes) | 88 | 35 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
+| [`backup-store`](#backup-store) | 9 | 4 | Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports. |
+| [`config-writes`](#config-writes) | 89 | 36 | Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup. |
 | [`wsl-probe`](#wsl-probe) | 10 | 4 | Read-only WSL distro enumeration, batched Linux inventory probes, and explicit distro termination/shutdown. |
 | [`self-update`](#self-update) | 3 | 1 | Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs. |
 | [`remote-control`](#remote-control) | 19 | 13 | Opt-in local IPC and HTTP(S) TUI debug server, constant-time bearer auth, headless spawning, and client RPC. |
@@ -139,7 +139,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | --- | --- | --- |
 | `redactActivityText` | [src/activity-log.js#L71](../src/activity-log.js#L71) | Redacts secrets, bearer tokens, API keys, URL credentials, environment assignments, and credential-file paths from every activity-log field before it is persisted or displayed. |
 | `sanitizeActivityEntry` | [src/activity-log.js#L114](../src/activity-log.js#L114) | Allow-lists the activity-log schema and redacts summary, targets, error, and command fields so no unvetted key or raw value is written to or rendered from activity.jsonl. |
-| `isProtectedBackupAuthPath` | [src/backup.js#L331](../src/backup.js#L331) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `isProtectedBackupAuthPath` | [src/backup.js#L333](../src/backup.js#L333) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
 | `redactErrorText` | [src/error-journal.js#L127](../src/error-journal.js#L127) | Redacts tokens, env values, credential-file paths, home paths, the OS user name, and the host name from error text before it is written to errors.jsonl or sent in a GitHub issue. |
 | `sanitizeErrorEntry` | [src/error-journal.js#L290](../src/error-journal.js#L290) | Allow-lists the error-journal schema and re-redacts every text field on read and write so no unvetted key or raw value is stored in or rendered from errors.jsonl. |
 | `buildErrorIssueDraft` | [src/error-upload.js#L73](../src/error-upload.js#L73) | Builds GitHub issue text only from already-redacted error-journal fields, re-redacting each field and neutralizing @-mentions and code fences. |
@@ -160,23 +160,24 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
 
 <a id="backup-store"></a>
-## `backup-store` — Backup Store (8)
+## `backup-store` — Backup Store (9)
 
 Content-addressable config snapshots, auth-file exclusions, atomic restores, deletion, and local exports.
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `runAutoBackup` | [src/auto-backup.js#L293](../src/auto-backup.js#L293) | Takes change-detected background snapshots without blocking, writing nothing when watched files are unchanged. |
-| `isProtectedBackupAuthPath` | [src/backup.js#L331](../src/backup.js#L331) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
-| `createBackupSnapshot` | [src/backup.js#L3316](../src/backup.js#L3316) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
-| `restoreBackupSnapshot` | [src/backup.js#L4827](../src/backup.js#L4827) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
-| `deleteBackupSnapshot` | [src/backup.js#L5228](../src/backup.js#L5228) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
-| `exportBackupSnapshot` | [src/backup.js#L5432](../src/backup.js#L5432) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
-| `importBackupSnapshot` | [src/backup.js#L5645](../src/backup.js#L5645) | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
+| `runRestoreWorker` | [src/backup-restore-worker.js#L18](../src/backup-restore-worker.js#L18) | Starts the packaged restore worker with shell disabled and a restricted environment. Snapshot contents travel through stdin. |
+| `isProtectedBackupAuthPath` | [src/backup.js#L333](../src/backup.js#L333) | Identifies protected credential, auth, and private key paths excluded from backup snapshots and restores. |
+| `createBackupSnapshot` | [src/backup.js#L3270](../src/backup.js#L3270) | Captures an atomic content-addressable snapshot of eligible local configs under a store lock while excluding protected auth/credential files. |
+| `restoreBackupSnapshot` | [src/backup.js#L4786](../src/backup.js#L4786) | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
+| `deleteBackupSnapshot` | [src/backup.js#L5083](../src/backup.js#L5083) | Validates snapshot IDs, rejects symlink targets, deletes snapshot metadata under store lock, and garbage-collects unreferenced blobs. |
+| `exportBackupSnapshot` | [src/backup.js#L5287](../src/backup.js#L5287) | Exports snapshot contents to a validated local directory while rejecting UNC/root/home/symlink-escape destinations. |
+| `importBackupSnapshot` | [src/backup.js#L5500](../src/backup.js#L5500) | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
 | `cmdBackup` | [src/cli/backup.js#L116](../src/cli/backup.js#L116) | Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards. |
 
 <a id="config-writes"></a>
-## `config-writes` — Config & File Writes (88)
+## `config-writes` — Config & File Writes (89)
 
 Atomic file persistence, config.json mutations, symlink-safe remediation writes, and controlled cleanup.
 
@@ -186,7 +187,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L290](../src/activity-log.js#L290) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L363](../src/activity-log.js#L363) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L416](../src/activity-log.js#L416) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `restoreBackupSnapshot` | [src/backup.js#L4827](../src/backup.js#L4827) | Restores snapshot files atomically with pre-restore safety backup, path-escape/symlink validation, and auth-file exclusion. |
+| `applyRestore` | [src/backup-restore-io.js#L85](../src/backup-restore-io.js#L85) | Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication. |
+| `restoreBackupSnapshot` | [src/backup.js#L4786](../src/backup.js#L4786) | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L123](../src/cli/config.js#L123) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L141](../src/cli/config.js#L141) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
@@ -230,9 +232,9 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `patchErrorEntries` | [src/error-journal.js#L601](../src/error-journal.js#L601) | Updates the state and linked GitHub issue fields of existing errors.jsonl records through the locked atomic rewrite. |
 | `clearErrorJournal` | [src/error-journal.js#L623](../src/error-journal.js#L623) | Deletes <configDir>/errors.jsonl with unlink (never following a symlink) for the explicit hm errors clear command, under the writer lock. |
 | `acquireWriterLock` | [src/file-lock.js#L200](../src/file-lock.js#L200) | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
-| `writeFileAtomic` | [src/fs-safe.js#L68](../src/fs-safe.js#L68) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `tryCreateLockFile` | [src/fs-safe.js#L412](../src/fs-safe.js#L412) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
-| `releaseFileLock` | [src/fs-safe.js#L448](../src/fs-safe.js#L448) | Removes a PID lockfile only when its owner record matches this process and token. |
+| `writeFileAtomic` | [src/fs-safe.js#L70](../src/fs-safe.js#L70) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
+| `tryCreateLockFile` | [src/fs-safe.js#L434](../src/fs-safe.js#L434) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `releaseFileLock` | [src/fs-safe.js#L470](../src/fs-safe.js#L470) | Removes a PID lockfile only when its owner record matches this process and token. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |

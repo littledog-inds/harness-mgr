@@ -456,6 +456,8 @@ async function runBackupCommand(ctx) {
     if (res.dryRun) {
       if (!quiet) {
         console.log(c.cyan(`Dry run — would restore ${res.restored.length} file(s) from snapshot ${id}:`));
+        const links = new Set(res.restored.map(item => item.detachLink).filter(Boolean));
+        for (const link of links) console.log(`  [detach link] ${asciiVerbatim(cleanSingleLine(link))}`);
         for (const item of res.restored) {
           console.log(`  [${item.action}] ${asciiVerbatim(cleanSingleLine(item.path))} (${formatBytes(item.sizeBytes)})`);
         }

@@ -902,7 +902,7 @@ test('#199 core: symlink guards, store byte-cap pruning, and export tamper detec
     const outsideTarget = writeFileEnsure(path.join(sb.outsideDir, 'ext.txt'), 'secret-outside\n', 'utf8');
     const authTarget = writeFileEnsure(path.join(sb.homeDir, '.claude', '.credentials.json'), '{"t":"x"}\n', 'utf8');
 
-    // Create snapshot of targetA, then test symlink overwrite refusal on restore
+    // Snapshot the regular file before replacing it with a link.
     const snap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets: [targetA] });
     assert.equal(snap.ok, true);
 
@@ -931,12 +931,13 @@ test('#199 core: symlink guards, store byte-cap pruning, and export tamper detec
       assert.ok(symSnap.snapshot.skipped.some((s) => s.path === escapeLink && s.reason === 'outside-root'));
       assert.ok(symSnap.snapshot.skipped.some((s) => s.path === authLink && s.reason === 'protected-auth'));
 
-      // Replace targetA on disk with a symlink -> restore MUST refuse to overwrite symlink
+      // Restore replaces the link without changing its outside-root target.
       fs.unlinkSync(targetA);
       fs.symlinkSync(outsideTarget, targetA, 'file');
-      const refused = restoreBackupSnapshot(snap.snapshot.id, sb.opts);
-      assert.equal(refused.ok, false);
-      assert.equal(refused.code, 'EACCES');
+      const restored = restoreBackupSnapshot(snap.snapshot.id, sb.opts);
+      assert.equal(restored.ok, true, restored.error);
+      assert.ok(fs.lstatSync(targetA).isFile());
+      assert.equal(fs.readFileSync(targetA, 'utf8'), 'a'.repeat(1200) + '\n');
       assert.equal(fs.readFileSync(outsideTarget, 'utf8'), 'secret-outside\n');
     }
 
@@ -1845,7 +1846,7 @@ test('#199 round-2 tui (M12, M15, M16, M17): diff refresh after restore, sanitiz
   }
 });
 
-test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolation, reclaim guard, manifest entry validation, absolute selector, GC ownership, partial restore, no orphan pre-restore, hook discovery, async lock, POSIX backslash export', async () => {
+test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolation, reclaim guard, manifest entry validation, absolute selector, GC ownership, partial restore, no orphan pre-restore, hook discovery, async lock, POSIX backslash export', async (t) => {
   // H1: createSandbox unsets ambient HM_BACKUP_DIR
   const prevBackupEnv = process.env.HM_BACKUP_DIR;
   process.env.HM_BACKUP_DIR = path.join(os.tmpdir(), 'ambient-should-not-leak');
@@ -1959,30 +1960,27 @@ test('#199 round-3 core (H1, H2, H3, H4, H6, M9, M10, M11, M12, M16): env isolat
     const multiSnap = createBackupSnapshot({ ...sb.opts, trigger: 'manual', targets: [f1, nestedFile] });
     assert.equal(multiSnap.ok, true);
     fs.writeFileSync(f1, '{"theme":"edited"}\n', 'utf8');
-    const isPosixNonRoot = !IS_WIN && typeof process.getuid === 'function' && process.getuid() !== 0;
-    try {
-      if (isPosixNonRoot) {
-        // Remove part2.json and make nestedDir read-only (0o555) so Pass 1 sees ENOENT and Pass 3 fails on write with EACCES after f1 restores
-        fs.unlinkSync(nestedFile);
-        fs.chmodSync(nestedDir, 0o555);
-      } else {
-        // On Windows, replace nestedDir with a regular file so Pass 1 sees ENOENT and Pass 3 mkdirSync fails after f1 restores
-        fs.rmSync(nestedDir, { recursive: true, force: true });
-        fs.writeFileSync(nestedDir, 'blocking-file', 'utf8');
+    // A new file appears after preflight, when the safety snapshot is published.
+    fs.unlinkSync(nestedFile);
+    const rename = fs.renameSync;
+    const publish = t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to);
+      if (path.dirname(to) === path.join(getBackupStoreDir(sb.opts), 'snapshots')) {
+        fs.writeFileSync(nestedFile, 'keep concurrent file', { flag: 'wx' });
       }
+    });
+    try {
       const partialRes = restoreBackupSnapshot(multiSnap.snapshot.id, sb.opts);
       assert.equal(partialRes.ok, false);
       assert.equal(partialRes.failedPath, nestedFile);
+      assert.equal(partialRes.code, 'EEXIST');
+      assert.equal(fs.readFileSync(nestedFile, 'utf8'), 'keep concurrent file');
       assert.ok(Array.isArray(partialRes.restored) && partialRes.restored.length === 1);
       assert.equal(partialRes.restored[0].path, f1);
       assert.ok(partialRes.preRestoreSnapshotId, 'Partial restore failure must include preRestoreSnapshotId');
       assert.equal(partialRes.preRestoreBackupId, partialRes.preRestoreSnapshotId);
     } finally {
-      if (isPosixNonRoot) {
-        try { fs.chmodSync(nestedDir, 0o700); } catch {}
-      } else {
-        try { fs.unlinkSync(nestedDir); } catch {}
-      }
+      publish.mock.restore();
     }
 
     // M11: Global hook/command discovery includes OpenCode command/ & agent/, Cursor hooks.json, Antigravity hooks.json
