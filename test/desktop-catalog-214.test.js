@@ -616,6 +616,7 @@ test('#214: Linux scanDesktopApps detects Ghostty and Superlogical Rex via .desk
       catalog: subset,
       fs: scopedFs,
       pathEnv: '/mock-bin',
+      isWsl: false,
     });
 
     assert.equal(res.installed.length, 2);

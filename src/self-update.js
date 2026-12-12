@@ -944,7 +944,7 @@ export function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCm
 }
 
 /** @param {Record<string, any>} ctx */
-function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, opts = {} }) {
+export function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, opts = {} }) {
   if (typeof opts.npmBin === 'string' && opts.npmBin.trim()) {
     return opts.npmBin.trim();
   }

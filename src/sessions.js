@@ -3,7 +3,8 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { IS_WIN, IS_MAC } from './platform.js';
+import { IS_WIN, IS_MAC, IS_WSL } from './platform.js';
+import { isWslInteropDir, resolveWslPathEntry } from './inventory-cache.js';
 import {
   buildSafeCmdBatchArgs,
   formatBytes,
@@ -1294,7 +1295,7 @@ export const LINUX_TERMINAL_CANDIDATES = [
   'xterm',
 ];
 
-function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps = fs) {
+function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps = fs, opts = {}) {
   if (!cmdName || typeof cmdName !== 'string') return null;
   if (cmdName.includes('/')) {
     try {
@@ -1305,7 +1306,13 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
     } catch {}
     return null;
   }
-  const dirs = String(pathEnv || '').split(':').filter(Boolean);
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  // WSL: skip Windows `/mnt/<drive>` interop dirs (slow 9P stats, Windows host binaries).
+  const dirs = String(pathEnv || '')
+    .split(':')
+    .filter(Boolean)
+    .map((d) => (isWsl ? resolveWslPathEntry(d, opts.cwd) : d))
+    .filter((d) => d !== null && !isWslInteropDir(d, { isWsl }));
   for (const dir of dirs) {
     try {
       const candidate = path.posix.join(dir, cmdName);
@@ -1356,7 +1363,7 @@ export function detectLinuxTerminalEmulator(opts = {}) {
   }
   const pathEnv = env.PATH || '';
   for (const name of LINUX_TERMINAL_CANDIDATES) {
-    const resolved = resolvePosixExecutable(name, pathEnv, fsOps);
+    const resolved = resolvePosixExecutable(name, pathEnv, fsOps, { isWsl: opts.isWsl, cwd: opts.cwd });
     if (resolved) {
       return { name, path: resolved };
     }

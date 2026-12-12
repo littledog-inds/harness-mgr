@@ -442,7 +442,12 @@ function isAbsolutePathForPlatform(p, platform) {
   return path.posix.isAbsolute(p) || (process.platform === 'win32' && path.win32.isAbsolute(p));
 }
 
-function getRuntimePathDirs(opts = {}, platform = process.platform) {
+/**
+ * @param {Record<string, any>} [opts]
+ * @param {string} [platform]
+ * @param {{ firstInteropAt: number | null }} [meta] Receives the index in the kept list where the first skipped WSL `/mnt` dir sat.
+ */
+function getRuntimePathDirs(opts = {}, platform = process.platform, meta = { firstInteropAt: null }) {
   let rawDirs = [];
   if (Array.isArray(opts?.pathDirs)) {
     rawDirs = opts.pathDirs;
@@ -465,7 +470,11 @@ function getRuntimePathDirs(opts = {}, platform = process.platform) {
     const cleaned = raw.replace(/^"|"$/g, '').trim();
     if (!cleaned || !isAbsolutePathForPlatform(cleaned, platform)) continue;
     const dir = nativePathEntry(cleaned, isWsl);
-    if (dir) dirs.push(dir);
+    if (!dir) {
+      if (meta.firstInteropAt === null) meta.firstInteropAt = dirs.length;
+      continue;
+    }
+    dirs.push(dir);
   }
   return dirs;
 }
@@ -744,18 +753,24 @@ function resolveRuntimeExecutableArch(runtimeName, opts = {}) {
     return { runtimePath: null, runtimeArch: null, inspected: false };
   }
   const platform = opts?.platform || process.platform;
-  const dirs = getRuntimePathDirs(opts, platform);
+  const meta = { firstInteropAt: /** @type {number | null} */ (null) };
+  const dirs = getRuntimePathDirs(opts, platform, meta);
   const candidates =
     platform === 'win32' && !runtimeName.toLowerCase().endsWith('.exe')
       ? [`${runtimeName}.exe`, runtimeName]
       : [runtimeName];
 
-  for (const dir of dirs) {
+  for (const [index, dir] of dirs.entries()) {
     const pathMod = platform !== 'win32' && dir.startsWith('/') ? path.posix : path;
     for (const name of candidates) {
       const candidatePath = pathMod.join(dir, name);
       const probed = inspectRuntimeBinaryAtPath(candidatePath, platform, opts);
       if (probed.found) {
+        // A skipped WSL `/mnt` dir sat ahead of this match. The shell may run a Windows binary from it, and
+        // we never touch /mnt to find out, so report the runtime as unknown rather than the wrong one.
+        if (meta.firstInteropAt !== null && index >= meta.firstInteropAt) {
+          return { runtimePath: null, runtimeArch: null, inspected: false };
+        }
         // Stop at the first executable match on PATH (matching /usr/bin/env resolution semantics)
         // so a shell shim wrapper never falls through to a shadowed binary later on PATH.
         return {

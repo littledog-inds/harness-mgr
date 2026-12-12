@@ -12,8 +12,24 @@ import { buildCleanupCommandsForInstall } from './install-cleanup.js';
 const HM_PATH_COMMANDS = Object.freeze(['hm', 'harness-mgr']);
 
 /**
+ * True when `p` looks like the `hm` entry script or shim, not any script that embeds the library.
+ * A dev checkout is matched by its `bin/hm.js` under the repo root.
+ *
+ * @param {unknown} p
+ */
+export function isHmEntryPath(p) {
+  if (typeof p !== 'string' || !p) return false;
+  const posix = p.replace(/\\/g, '/');
+  const base = path.posix.basename(posix);
+  if (base === 'hm' || base === 'harness-mgr') return true;
+  if (base === 'hm.js' && path.posix.basename(path.posix.dirname(posix)) === 'bin') return true;
+  return false;
+}
+
+/**
  * Build the Doctor item for a WSL shell that runs the Windows-hosted `hm` (`/mnt/<drive>/.../hm`)
- * instead of a native Linux install. Returns null outside WSL or for a native path.
+ * instead of a native Linux install. Returns null outside WSL, for a native path, or when `execPath`
+ * is not the `hm` entry (a library caller's own script).
  *
  * @param {unknown} execPath Resolved `hm` entry path (normally `process.argv[1]`).
  * @param {{ isWsl?: boolean, installs?: Array<{ execPath: string, entryPath?: string, installDir?: string, stale: boolean }> }} [opts]
@@ -21,6 +37,7 @@ const HM_PATH_COMMANDS = Object.freeze(['hm', 'harness-mgr']);
 export function detectWslInteropHm(execPath, opts = {}) {
   const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
   if (!isWsl || typeof execPath !== 'string' || !execPath.startsWith('/')) return null;
+  if (!isHmEntryPath(execPath)) return null;
   if (!isWslInteropDir(path.posix.normalize(execPath), { isWsl })) return null;
   const nativeInstall = opts.installs?.find((install) => {
     if (install.stale) return false;
@@ -35,7 +52,7 @@ export function detectWslInteropHm(execPath, opts = {}) {
     title: 'hm runs from the Windows install through WSL interop',
     subtitle: 'Windows-hosted hm',
     detail: nativeInstall
-      ? `Run the native hm at ${nativeInstall}, or move its directory ahead of the Windows drive in PATH.`
+      ? `This hm lives on a Windows drive and shadows the native hm at ${nativeInstall}. Scans cross the slow /mnt boundary and can see Windows host tools. Run the native copy, or move the native hm directory ahead of the /mnt entries in PATH.`
       : `This hm lives on a Windows drive. Scans cross the slow /mnt boundary and can see Windows host tools. Install a native copy inside WSL (with a WSL-native npm, not one under /mnt) using: npm i -g harness-mgr`,
     harness: null,
     path: execPath,
