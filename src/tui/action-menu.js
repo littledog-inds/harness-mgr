@@ -23,6 +23,7 @@ import {
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
 import { getTabId, resolveRefreshTarget } from './state.js';
+import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import {
   hasSkillDoctorDiagnostic,
@@ -202,7 +203,13 @@ export function createActionMenuController({ state, services, core, actions }) {
   /** Enter-menu twin of the `X` key (#690); `confirmUninstallItem` still refuses unsupported rows. */
   function buildUninstallAction(item) {
     if (typeof confirmUninstallItem !== 'function' || !canOfferUninstall(item)) return null;
-    return { id: 'uninstall', label: 'Uninstall', hint: '[X] backup first', run: () => confirmUninstallItem(item) };
+    return {
+      id: 'uninstall',
+      label: 'Uninstall',
+      hint: '[X] backup first',
+      destructive: true,
+      run: () => confirmUninstallItem(item),
+    };
   }
 
   function openEcosystemItemTarget(item) {
@@ -254,8 +261,80 @@ export function createActionMenuController({ state, services, core, actions }) {
       id: 'refresh-item',
       label: `Refresh ${target.name}`,
       hint: '[r]',
+      tier: 'more',
       run: () => core.refreshTarget(target),
     };
+  }
+
+  /**
+   * Tab-scope actions shared by every Enter menu (#751), mirroring the `:` Command Palette. They live in
+   * the `Tab` section of `More options` (or fill the primary rows when no item is selected).
+   * @param {string} tabId
+   * @param {any} item Selected row, or null for the empty-tab menu.
+   */
+  function buildTabActions(tabId, item) {
+    const tabActions = [];
+    if (tabId === 'doctor') {
+      if (getBatchNativeDoctorTargets(state.harnesses).length > 0) {
+        tabActions.push({
+          id: 'tab:run-all-doctors',
+          label: 'Run all installed native doctors',
+          hint: '[B]',
+          scope: 'tab',
+          run: () => runBatchNativeDoctors(),
+        });
+      }
+      tabActions.push({
+        id: 'tab:copy-doctor-report',
+        label: 'Copy redacted Doctor report',
+        hint: '[c]',
+        scope: 'tab',
+        run: () => copyRedactedDoctorReport(),
+      });
+    }
+    if (typeof openBackupsModal === 'function') {
+      tabActions.push({ id: 'tab:backups', label: 'Backups & Restore', scope: 'tab', run: () => openBackupsModal() });
+    }
+    if (typeof openBugReportModal === 'function') {
+      tabActions.push({
+        id: 'tab:report-issue',
+        label: 'Report issue / Send diagnostics',
+        hint: '[!]',
+        scope: 'tab',
+        run: () =>
+          openBugReportModal(
+            tabId === 'doctor'
+              ? {
+                  contextKind: 'doctor',
+                  ...(item ? { item } : {}),
+                  doctorDiagnostics: state.doctorDiagnostics,
+                  includeDiagnostics: true,
+                }
+              : { contextKind: 'item', item, tabId, includeDiagnostics: true }
+          ),
+      });
+    }
+    return tabActions;
+  }
+
+  /**
+   * One assembly path for every tab's item menu: item actions, then the shared item utilities
+   * (Uninstall, Refresh) and the tab actions, capped to the primary rows plus `More options ▸`.
+   */
+  function showItemActionMenu(tabId, item, { title, subtitle, actions: itemActions }) {
+    const withUninstall = tabId === 'installed' || tabId === 'discover' || tabId === 'ecosystem';
+    state.actionMenu = assembleActionMenu({
+      title,
+      subtitle,
+      tab: tabId,
+      actions: [
+        ...itemActions,
+        withUninstall ? buildUninstallAction(item) : null,
+        buildRefreshAction(item, tabId),
+        ...buildTabActions(tabId, item),
+      ],
+    });
+    render();
   }
 
   function openActionMenu() {
@@ -266,39 +345,12 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (tabId === 'installed' && !state.detectDesktopApps && state.tabFilter?.installed === 'app') {
         toggleDesktopDetection();
       } else if (tabId === 'doctor') {
-        const docActions = [];
-        if (getBatchNativeDoctorTargets(state.harnesses).length > 0) {
-          docActions.push({
-            label: 'Run all installed native doctors',
-            hint: '[B]',
-            run: () => runBatchNativeDoctors(),
-          });
-        }
-        docActions.push({
-          label: 'Copy redacted Doctor report',
-          hint: '[c] Markdown',
-          run: () => copyRedactedDoctorReport(),
+        state.actionMenu = assembleActionMenu({
+          title: 'Doctor Actions',
+          subtitle: 'Global diagnostic actions',
+          tab: tabId,
+          actions: buildTabActions(tabId, null),
         });
-        if (typeof openBackupsModal === 'function') {
-          docActions.push({
-            label: 'Backups & Restore',
-            hint: 'snapshots',
-            run: () => openBackupsModal(),
-          });
-        }
-        if (typeof openBugReportModal === 'function') {
-          docActions.push({
-            label: 'Report issue / Send diagnostics',
-            hint: '[!] GitHub',
-            run: () =>
-              openBugReportModal({
-                contextKind: 'doctor',
-                doctorDiagnostics: state.doctorDiagnostics,
-                includeDiagnostics: true,
-              }),
-          });
-        }
-        state.actionMenu = { title: 'Doctor Actions', subtitle: 'Global diagnostic actions', actions: docActions, selected: 0 };
         render();
       }
       return;
@@ -329,36 +381,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         onRemoveSkillCopy: (skillFilePath, it) => confirmRemoveSkillCopy(skillFilePath, it),
         onResolveSkillDrift: typeof openSkillDriftModal === 'function' ? (it) => openSkillDriftModal(it) : undefined,
       });
-      if (menu && menu.actions.length > 0) {
-        const ecoUninstall = buildUninstallAction(item);
-        if (ecoUninstall) menu.actions.push(ecoUninstall);
-        const ecoRefresh = buildRefreshAction(item, tabId);
-        if (ecoRefresh) menu.actions.push(ecoRefresh);
-        if (typeof openBackupsModal === 'function') {
-          menu.actions.push({
-            id: 'backups',
-            label: 'Backups & Restore',
-            hint: 'snapshots',
-            run: () => openBackupsModal(),
-          });
-        }
-        if (typeof openBugReportModal === 'function') {
-          menu.actions.push({
-            id: 'report-bug',
-            label: 'Report issue / Send diagnostics',
-            hint: '[!] GitHub',
-            run: () =>
-              openBugReportModal({
-                contextKind: 'item',
-                item,
-                tabId: 'ecosystem',
-                includeDiagnostics: true,
-              }),
-          });
-        }
-        state.actionMenu = menu;
-        render();
-      }
+      if (menu && menu.actions.length > 0) showItemActionMenu(tabId, item, menu);
       return;
     }
 
@@ -378,11 +401,15 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: `Terminate ${item.distro.name}`,
           hint: '[S] free RAM',
+          destructive: true,
+          tier: 'primary',
           run: () => confirmStopWsl(item.distro),
         });
         actions.push({
           label: 'Shut down entire WSL2 VM',
           hint: 'wsl --shutdown',
+          scope: 'tab',
+          destructive: true,
           run: () => confirmStopWsl(null),
         });
       }
@@ -412,7 +439,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.harness.activePath) {
         actions.push({
           label: 'Copy WSL binary path',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(item.harness.activePath, {
               onResult: (ok) => {
@@ -441,7 +468,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (l.path) {
         actions.push({
           label: 'Copy WSL LSP binary path',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(l.path, {
               onResult: (ok) => {
@@ -476,7 +503,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.installPath) {
         actions.push({
           label: 'Copy install path',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(item.installPath, {
               onResult: (ok) => {
@@ -489,6 +516,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
             hint: path.dirname(item.installPath),
+            tier: 'more',
             run: () => {
               if (openExternalTarget(item.installPath, true) !== false) setNotice('info', `Opened folder for ${item.name}`);
               else setNotice('warn', `Could not open folder for ${item.name}`);
@@ -499,7 +527,8 @@ export function createActionMenuController({ state, services, core, actions }) {
       }
       actions.push({
         label: 'Hide desktop apps (disable detection)',
-        hint: 'toggle [a]',
+        hint: '[a]',
+        scope: 'tab',
         run: () => toggleDesktopDetection(),
       });
     } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
@@ -720,7 +749,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         if (skDup === 'override' && ecoPreviewItem.skill && typeof openSkillDriftModal === 'function') {
           actions.push({
             label: 'Resolve skill drift (link, copy or keep)',
-            hint: 'confirm',
+            rank: 0,
             run: () => openSkillDriftModal(ecoPreviewItem),
           });
         }
@@ -736,6 +765,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Copy path',
           hint: item.activePath,
+          tier: 'more',
           run: () => {
             copyTextToClipboard(item.activePath, {
               onResult: (ok) => setNotice(ok ? 'ok' : 'warn', ok ? `Copied path for ${item.name}` : 'Clipboard unavailable'),
@@ -747,6 +777,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Open homepage',
           hint: item.homepage,
+          tier: 'more',
           run: () => {
             if (openExternalTarget(item.homepage) !== false) {
               setNotice('info', `Opened ${item.homepage}`);
@@ -829,6 +860,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       actions.push({
         label: 'Browse recent sessions',
         hint: 'resume in new tab',
+        rank: 2,
         run: () => openSessionsMenu(item),
       });
       if (hasPrunableHarnessCache(item)) {
@@ -843,6 +875,8 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: `Clear cache (${cacheLabel})`,
           hint: `${item.cacheDirs.length} cache dir(s)`,
+          tier: 'more',
+          destructive: true,
           run: () => confirmPruneHarnessCache(item),
         });
       }
@@ -851,6 +885,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           ? `Unpin version (currently v${item.pinnedVersion})`
           : `Pin current version (v${item.installedVersion || '?'})`,
         hint: 'config.json',
+        tier: 'more',
         run: async () => {
           const curCfg = loadConfig();
           const pins = { ...curCfg.pinnedVersions };
@@ -875,6 +910,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: `Launch ${item.desktopApp.name}`,
           hint: `v${item.desktopApp.version || '?'}`,
+          tier: 'more',
           run: () => {
             const res = launchDesktopApp(item.desktopApp);
             state.statusMessage = res.ok ? `Launched ${item.desktopApp.name}` : `Launch failed: ${res.error}`;
@@ -885,7 +921,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.activePath) {
         actions.push({
           label: 'Copy binary path',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(item.activePath, {
               onResult: (ok) => {
@@ -897,6 +933,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: IS_WIN ? 'Open folder in Explorer' : 'Open folder',
           hint: path.dirname(item.activePath),
+          tier: 'more',
           run: () => {
             if (openExternalTarget(item.activePath, true) !== false) setNotice('info', `Opened folder for ${item.name}`);
             else setNotice('warn', `Could not open folder for ${item.name}`);
@@ -907,7 +944,8 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (!state.detectDesktopApps) {
         actions.push({
           label: 'Show companion desktop apps',
-          hint: 'toggle [a]',
+          hint: '[a]',
+          scope: 'tab',
           run: () => toggleDesktopDetection(),
         });
       }
@@ -969,7 +1007,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.defaultInstall?.label) {
         actions.push({
           label: 'Copy install command',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(item.defaultInstall.label, {
               onResult: (ok) => {
@@ -983,6 +1021,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Open homepage in browser',
           hint: item.homepage,
+          tier: 'more',
           run: () => {
             if (openExternalTarget(item.homepage) !== false) {
               state.statusMessage = `Opened ${item.homepage}`;
@@ -1013,6 +1052,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Open config file location',
           hint: `[o] ${path.basename(item.path)}`,
+          tier: 'more',
           run: () => {
             openExternalTarget(item.path, true);
             setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1055,6 +1095,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Open MCP config location',
           hint: `[o] ${path.basename(item.path)}`,
+          tier: 'more',
           run: () => {
             openExternalTarget(item.path, true);
             setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1074,6 +1115,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Deduplicate: strip the project copy, keep global',
             hint: 'confirm',
+            rank: 2,
             run: () => confirmApplyDoctorItemFix(item, { dupStrip: 'project' }),
           });
         }
@@ -1081,6 +1123,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Consolidate identical global files with a symlink',
             hint: 'confirm',
+            rank: 2,
             run: () => confirmApplyDoctorItemFix(item, { dupMode: 'symlink' }),
           });
         }
@@ -1088,6 +1131,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Delete redundant CLAUDE.md (Claude reads AGENTS.md)',
             hint: 'confirm',
+            destructive: true,
             run: () =>
               confirmApplyDoctorItemFix(item, {
                 dupMode: 'delete-claude',
@@ -1107,6 +1151,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Resolve skill drift (link, copy or keep)',
           hint: '[f]',
+          rank: 0,
           run: () => openSkillDriftModal(item),
         });
       }
@@ -1119,6 +1164,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Remove duplicate skill copy (with backup)',
           hint: 'confirm',
+          destructive: true,
           run: () => confirmApplyDoctorItemFix(item, { skillMode: 'remove' }),
         });
         if (item.path) {
@@ -1141,6 +1187,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: IS_WIN ? 'Open state folder in Explorer' : 'Open state folder',
             hint: '[o]',
+            tier: 'more',
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1159,6 +1206,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: IS_WIN ? 'Open active hm folder in Explorer' : 'Open active hm folder',
             hint: '[o]',
+            tier: 'more',
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1179,6 +1227,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Open wrapper package.json',
             hint: `[o] ${path.basename(item.path)}`,
+            tier: 'more',
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1209,6 +1258,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Open MCP config location',
             hint: `[o] ${path.basename(item.path)}`,
+            tier: 'more',
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1231,6 +1281,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Install missing LSP in Discover',
           hint: '[i]',
+          rank: 2,
           run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
         });
         const lspConfigPath = item.lsp?.configPath || item.configPath || null;
@@ -1245,6 +1296,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Open LSP config location',
             hint: `[o] ${path.basename(item.path)}`,
+            tier: 'more',
             run: () => {
               openExternalTarget(item.path, true);
               setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1321,6 +1373,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: IS_WIN ? 'Open data folder in Explorer' : 'Open data folder',
           hint: '[o]',
+          tier: 'more',
           run: () => {
             openExternalTarget(item.path, true);
             setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1349,6 +1402,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Remove this duplicate copy',
             hint: item.duplicate.removeAction.label,
+            destructive: true,
             run: () => {
               const dup = item.duplicate;
               state.confirm = {
@@ -1379,6 +1433,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Run native doctor',
           hint: item.harness.doctorAction.label,
+          rank: 2,
           run: () =>
             runInModal(`Running ${item.harness.doctorAction.label}`, (onLine, signal) =>
               runNativeDoctor(item.harness, onLine, { signal }),
@@ -1390,6 +1445,10 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Delete this artifact',
           hint: formatBytes(item.artifact.sizeBytes),
+          // Deleting is the whole fix for an artifact row, so it stays a primary (confirm-gated) action.
+          tier: 'primary',
+          rank: 0,
+          destructive: true,
           run: () => {
             const art = item.artifact;
             state.confirm = {
@@ -1425,6 +1484,7 @@ export function createActionMenuController({ state, services, core, actions }) {
         actions.push({
           label: 'Open config file location',
           hint: `[o] ${path.basename(item.path)}`,
+          tier: 'more',
           run: () => {
             openExternalTarget(item.path, true);
             setNotice('info', `Opened ${path.basename(item.path)}`);
@@ -1443,7 +1503,7 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (copyTarget) {
         actions.push({
           label: 'Copy path',
-          hint: 'clipboard',
+          tier: 'more',
           run: () => {
             copyTextToClipboard(copyTarget, {
               onResult: (ok) => {
@@ -1453,56 +1513,11 @@ export function createActionMenuController({ state, services, core, actions }) {
           },
         });
       }
-      if (getBatchNativeDoctorTargets(state.harnesses).length > 0) {
-        actions.push({
-          label: 'Run all installed native doctors',
-          hint: '[B]',
-          run: () => runBatchNativeDoctors(),
-        });
-      }
-      actions.push({
-        label: 'Copy redacted Doctor report',
-        hint: '[c] Markdown',
-        run: () => copyRedactedDoctorReport(),
-      });
-      if (typeof openBackupsModal === 'function') {
-        actions.push({
-          label: 'Backups & Restore',
-          hint: 'snapshots',
-          run: () => openBackupsModal(),
-        });
-      }
     }
 
-    const uninstallAction = tabId === 'installed' || tabId === 'discover' ? buildUninstallAction(item) : null;
-    if (uninstallAction) actions.push(uninstallAction);
-    if (actions.length === 0) return;
-    const refreshAction = buildRefreshAction(item, tabId);
-    if (refreshAction) actions.push(refreshAction);
-    if (typeof openBugReportModal === 'function') {
-      actions.push({
-        label: 'Report issue / Send diagnostics',
-        hint: '[!] GitHub',
-        run: () =>
-          openBugReportModal(
-            tabId === 'doctor'
-              ? {
-                  contextKind: 'doctor',
-                  item,
-                  doctorDiagnostics: state.doctorDiagnostics,
-                  includeDiagnostics: true,
-                }
-              : {
-                  contextKind: 'item',
-                  item,
-                  tabId,
-                  includeDiagnostics: true,
-                }
-          ),
-      });
-    }
-    state.actionMenu = { title, subtitle, actions, selected: 0 };
-    render();
+    // Installed/Discover rows with no item action (but an Uninstall) still get a menu; Doctor always does.
+    if (actions.length === 0 && tabId !== 'doctor' && !buildUninstallAction(item)) return;
+    showItemActionMenu(tabId, item, { title, subtitle, actions });
   }
 
   async function confirmDedupeSelection(pk) {
