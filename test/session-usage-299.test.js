@@ -25,6 +25,7 @@ import {
 } from '../src/session-usage.js';
 import { COMMAND_SPECS } from '../src/cli/shared.js';
 import { rmTemp } from './helpers/rm-temp.js';
+import { typecheckedFiles } from './helpers/typecheck-coverage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_ROOT = path.resolve(path.dirname(__filename), '..');
@@ -605,8 +606,7 @@ test('#299: `usage` is registered in COMMAND_SPECS, the dispatcher, help, and th
   assert.match(man, /hm usage \[id\] \[\\-\\-days <N>\] \[\\-\\-plain\|\\-\\-json\]/);
   assert.match(man, /hm sessions \[id\] \[\\-\\-usage/);
 
-  const typecheck = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'jsconfig.typecheck.json'), 'utf8'));
-  assert.ok(typecheck.include.includes('src/session-usage.js'));
+  assert.ok(typecheckedFiles(REPO_ROOT).has('src/session-usage.js'));
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-usage-299-help-'));
   t.after(() => rmTemp(home));

@@ -125,7 +125,7 @@ export function persistConfigOrFail(ctx, patch, actionDesc) {
     console.error(cErr.yellow(`Warning: pre-config backup failed: ${cleanSingleLine(backup.error)}`));
   }
   const res = saveConfigSafe(patch);
-  recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok ? null : res.error);
+  recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok === true ? null : res.error);
   if (!res.ok) {
     reportConfigWriteFailure(ctx, res, actionDesc);
     return null;
@@ -1530,7 +1530,7 @@ export async function cmdConfig(ctx) {
       }
     }
     const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
-    recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok ? null : res.error, 'reset');
+    recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok === true ? null : res.error, 'reset');
     if (!res.ok) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);
       return;

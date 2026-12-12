@@ -203,6 +203,18 @@ export const REMOTE_SERVER_LIMITS = Object.freeze({
   maxWaitsPerConnection: 4,
 });
 
+/**
+ * Error carrying the HTTP status (and optional machine code) the RPC layer sends back.
+ *
+ * @param {number} statusCode
+ * @param {string} message
+ * @param {string} [code]
+ * @returns {Error & { statusCode: number, code?: string }}
+ */
+function httpStatusError(statusCode, message, code) {
+  return Object.assign(new Error(message), code ? { statusCode, code } : { statusCode });
+}
+
 /** Request ids are echoed back, so only short scalars are accepted. */
 function safeRequestId(id) {
   if (typeof id === 'string') return id.length <= 64 ? id : null;
@@ -252,9 +264,7 @@ function readHttpBody(req, maxBytes = MAX_REMOTE_PAYLOAD_BYTES) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        const err = new Error('Payload too large');
-        err.statusCode = 413;
-        finish(err);
+        finish(httpStatusError(413, 'Payload too large'));
         req.destroy();
         return;
       }
@@ -296,12 +306,60 @@ export function acceptHttpConnection(sock, { insecureLan = false, perIp, activeS
 }
 
 /**
+ * Live TUI hooks the remote server drives. Optional members are probes a test bridge may omit.
+ *
+ * @typedef {object} RemoteBridge
+ * @property {any} state - Live TUI state (read for payloads, never replaced).
+ * @property {() => string} getLastFrame
+ * @property {() => any} [getLastFrameModal]
+ * @property {() => any} getLastHitMap
+ * @property {() => { cols: number, rows: number }} getDims
+ * @property {() => (number | null)} [getFirstPaintMs]
+ * @property {() => number} getPaletteLength
+ * @property {() => (() => (number | null))} [armPaintProbe]
+ * @property {() => number} [getDenialCount]
+ * @property {() => { code?: string, operation?: string, error?: string }} [getLastDenial]
+ * @property {(seq: string) => Promise<void>} injectInput
+ * @property {(cols: number, rows: number) => void} resize
+ * @property {() => void} render
+ * @property {(force?: boolean) => (Promise<unknown> | void)} refreshAll
+ * @property {() => any} collectLiveDiagnostics
+ * @property {(idx: number) => void} selectItem
+ * @property {(tabId: string) => void} resetSelection
+ * @property {(name: string) => boolean} openModal
+ * @property {(target: string | number) => boolean} selectTab - Tab id or 1-based tab number.
+ * @property {(code?: number) => void} exit
+ */
+
+/**
+ * @typedef {object} RemoteServerOptions
+ * @property {Record<string, string | undefined>} [env]
+ * @property {boolean} [ipc] - IPC endpoint (default on; `false` disables it).
+ * @property {boolean} [http]
+ * @property {boolean} [lan]
+ * @property {string} [listen]
+ * @property {string} [tlsCert]
+ * @property {string} [tlsKey]
+ * @property {boolean} [allowInsecureLan]
+ * @property {boolean} [readonly]
+ * @property {boolean} [allowMutations]
+ * @property {number} [ttlMs]
+ * @property {number} [maxTtlMs]
+ * @property {number} [idleTtlMs]
+ * @property {string} [token]
+ * @property {boolean} [headless]
+ * @property {string} [launchNonce]
+ * @property {boolean} [writeSessionFile]
+ * @property {(reason?: string) => void} [onShutdown]
+ * @property {string} [sessionDir]
+ * @property {string} [cacheDir]
+ */
+
+/**
  * Start an opt-in debug remote control server attached to a live TUI controller bridge.
  *
- * @param {object} bridge - Live TUI hooks (`state`, `getLastFrame`, `getLastFrameModal`, `getLastHitMap`, `getDims`,
- *   `injectInput`, `resize`, `render`, `refreshAll`, `collectLiveDiagnostics`, `openModal`,
- *   `selectTab`, `selectItem`, `exit`)
- * @param {object} [opts]
+ * @param {RemoteBridge} bridge - Live TUI hooks.
+ * @param {RemoteServerOptions} [opts]
  * @feature remote-control
  * @feature network
  * @boundary Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs.
@@ -909,19 +967,14 @@ export async function startRemoteControlServer(bridge, opts = {}) {
   async function dispatchRpc(methodRaw, params = {}, conn = {}) {
     const method = String(methodRaw || '').trim().toLowerCase();
     if (!method) {
-      const err = new Error('Missing RPC method');
-      err.statusCode = 400;
-      throw err;
+      throw httpStatusError(400, 'Missing RPC method');
     }
     // Checked again here: the request may have authenticated before its body finished arriving.
     if (closed || isRevoked() || isExpired()) {
       throw Object.assign(new Error('Remote control was closed'), { statusCode: 403, code: 'REMOTE_CLOSED' });
     }
     if (readonly && !READONLY_ALLOWED_METHODS.has(method)) {
-      const err = new Error(`Remote control is in read-only mode (method "${method}" is blocked)`);
-      err.statusCode = 403;
-      err.code = 'READONLY_MODE';
-      throw err;
+      throw httpStatusError(403, `Remote control is in read-only mode (method "${method}" is blocked)`, 'READONLY_MODE');
     }
 
     if (!RECORDED_METHODS.has(method)) return runRpc(method, params, [], conn);
@@ -934,7 +987,8 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       const denials = bridge.getDenialCount?.() ?? 0;
       result = await runRpc(method, params, textEntry, conn);
       if ((bridge.getDenialCount?.() ?? 0) > denials) {
-        const { code, operation, error } = bridge.getLastDenial();
+        // A bridge that counts denials without exposing details still reports the block.
+        const { code, operation, error } = bridge.getLastDenial?.() ?? {};
         result = { ...result, blocked: { code, operation, error } };
       }
     } finally {
@@ -969,18 +1023,17 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         const spec = params.key ?? params.value;
         const seq = encodeKeySpec(String(spec ?? ''));
         if (!seq) {
-          const err = new Error(`Unknown key spec "${spec}"`);
-          err.statusCode = 400;
-          throw err;
+          throw httpStatusError(400, `Unknown key spec "${spec}"`);
         }
         // `ifSeq`: send only if no other input arrived since generation `ifSeq` and no text field is open.
         if (params.ifSeq !== undefined) {
           // This request is already counted.
           if (params.ifSeq !== inputGeneration - 1 || inputsInFlight > 1 || isTakingText(bridge.state)) {
-            const err = new Error('Key not sent: the session received other input or has a text field open');
-            err.statusCode = 409;
-            err.code = 'INPUT_CONFLICT';
-            throw err;
+            throw httpStatusError(
+              409,
+              'Key not sent: the session received other input or has a text field open',
+              'INPUT_CONFLICT'
+            );
           }
         }
         textEntry.push(isTakingText(bridge.state));
@@ -991,18 +1044,14 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       case 'keys': {
         const list = Array.isArray(params.keys) ? params.keys : [];
         if (list.length === 0 || list.length > 64) {
-          const err = new Error('keys requires an array of 1..64 key specs');
-          err.statusCode = 400;
-          throw err;
+          throw httpStatusError(400, 'keys requires an array of 1..64 key specs');
         }
         const rawDelay = Math.max(0, Math.min(2000, Math.floor(Number(params.delayMs) || 15)));
         const delayTicks = rawDelay > 0 ? Math.max(1, Math.min(134, Math.round(rawDelay / 15))) : 0;
         for (const k of list) {
           const seq = encodeKeySpec(String(k ?? ''));
           if (!seq) {
-            const err = new Error(`Unknown key spec "${k}"`);
-            err.statusCode = 400;
-            throw err;
+            throw httpStatusError(400, `Unknown key spec "${k}"`);
           }
           textEntry.push(isTakingText(bridge.state));
           await injectWhileOpen(seq);
@@ -1015,9 +1064,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       case 'type': {
         const text = String(params.text ?? '');
         if (!text) {
-          const err = new Error('type requires non-empty text');
-          err.statusCode = 400;
-          throw err;
+          throw httpStatusError(400, 'type requires non-empty text');
         }
         await injectWhileOpen(text);
         return { typedLength: text.length };
@@ -1080,9 +1127,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         });
       }
       default: {
-        const err = new Error(`Unknown RPC method "${method}"`);
-        err.statusCode = 400;
-        throw err;
+        throw httpStatusError(400, `Unknown RPC method "${method}"`);
       }
     }
   }
@@ -1192,7 +1237,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
     };
 
     ipcServer.maxConnections = REMOTE_SERVER_LIMITS.maxConnections;
-    await new Promise((resolve, reject) => {
+    await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
       ipcServer.once('error', reject);
       ipcServer.listen(ipcEndpoint, () => {
         ipcServer.removeListener('error', reject);
@@ -1353,7 +1398,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       acceptHttpConnection(sock, { insecureLan, perIp, activeSockets });
     });
 
-    await new Promise((resolve, reject) => {
+    await new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
       httpServer.once('error', reject);
       httpServer.listen(parsedListen.port, parsedListen.host, () => {
         httpServer.removeListener('error', reject);

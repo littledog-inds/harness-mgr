@@ -27,15 +27,14 @@ function createVirtualTty({ cols = 120, rows = 34 } = {}) {
   stdin.isTTY = true;
   stdin.setRawMode = () => stdin;
 
-  const stdout = new EventEmitter();
-  stdout.isTTY = true;
-  stdout.columns = safeCols;
-  stdout.rows = safeRows;
-  stdout.write = () => true;
+  const stdout = Object.assign(new EventEmitter(), {
+    isTTY: true,
+    columns: safeCols,
+    rows: safeRows,
+    write: () => true,
+  });
 
-  const stderr = new EventEmitter();
-  stderr.isTTY = false;
-  stderr.write = () => true;
+  const stderr = Object.assign(new EventEmitter(), { isTTY: false, write: () => true });
 
   return { stdin, stdout, stderr };
 }
@@ -179,10 +178,8 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
 
   const signal = opts.signal || null;
   const makeAbortError = () => {
-    const err = new Error('Operation cancelled');
+    const err = Object.assign(new Error('Operation cancelled'), { code: 'ABORT_ERR', exitCode: 130 });
     err.name = 'AbortError';
-    err.code = 'ABORT_ERR';
-    err.exitCode = 130;
     return err;
   };
   if (signal?.aborted) {

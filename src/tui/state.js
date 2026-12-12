@@ -374,6 +374,7 @@ export function createInitialTuiState(overrides = {}) {
     picker: null,
     actionMenu: null,
     showHelp: false,
+    helpScroll: 0,
     remoteControl: null,
     inventoryRefreshing: false,
     inventoryStale: false,

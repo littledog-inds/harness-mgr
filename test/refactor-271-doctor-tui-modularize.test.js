@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expandTsconfigPattern, typecheckedFiles } from './helpers/typecheck-coverage.js';
 
 import * as doctor from '../src/doctor.js';
 import { createTuiActions } from '../src/tui/actions.js';
@@ -396,6 +397,7 @@ test('#271: the dispatcher routes filter input, modals, and global keys in the o
 
 test('#271: jsconfig.typecheck.json type-checks every new doctor and TUI submodule', () => {
   const tcConfig = JSON.parse(readRel('jsconfig.typecheck.json'));
+  const checked = typecheckedFiles(REPO_ROOT, tcConfig);
   const expected = [
     'src/doctor.js',
     ...listJs('src/doctor'),
@@ -404,9 +406,9 @@ test('#271: jsconfig.typecheck.json type-checks every new doctor and TUI submodu
     'src/tui/keypress.js',
     ...listJs('src/tui/keypress'),
   ];
-  for (const rel of expected) assert.ok(tcConfig.include.includes(rel), `jsconfig.typecheck.json must include ${rel}`);
+  for (const rel of expected) assert.ok(checked.has(rel), `jsconfig.typecheck.json must include ${rel}`);
   for (const rel of tcConfig.include) {
-    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `jsconfig.typecheck.json includes missing file ${rel}`);
+    assert.ok(expandTsconfigPattern(REPO_ROOT, rel).length > 0, `jsconfig.typecheck.json includes missing file ${rel}`);
   }
 });
 

@@ -1203,7 +1203,7 @@ test('#361 R2 #9: Bug Report TUI [I] resolves prerequisite executable before ste
     };
 
     try {
-      ctl.state.registry = customRegistry;
+      ctl.state.latestRemoteRegistry = customRegistry;
       stdin.write('!'); // Open Bug Report modal
       await waitFor(
         () => ctl.state.bugReportModal && ctl.state.bugReportModal.ghStatus === 'unavailable',

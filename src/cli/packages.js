@@ -1271,7 +1271,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       runStep: async (item, { env: stepEnv, step }) => {
         const env = stepEnv === process.env && deps.env === undefined ? undefined : stepEnv;
         const safe = await resolveOutsideCheckout(item, env);
-        if (!safe.ok) {
+        if (safe.ok === false) {
           throw new CliError(`Refused to install prerequisite ${step.name} (${step.id}): ${safe.error}`, {
             exitCode: 1,
             code: 'PREREQUISITE_INSTALL_FAILED',
@@ -1350,7 +1350,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   let step2Refusal = null;
   {
     const safeStep2 = await resolveOutsideCheckout(step2Target, step2Env !== undefined ? step2Env : deps.env);
-    if (!safeStep2.ok) {
+    if (safeStep2.ok === false) {
       step2Refusal = `Refused to install ${target.name}: ${safeStep2.error}`;
       onLine(step2Refusal, true);
     } else {

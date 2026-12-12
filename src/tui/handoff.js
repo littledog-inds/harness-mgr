@@ -1374,6 +1374,7 @@ function wrapWindowsFallbackSpawnError(fallbackErr, fallbackContext) {
   if (details.length === 0) return baseErr;
 
   const baseMsg = baseErr.message || `Failed to launch ${fallbackContext?.cmd || 'process'}`;
+  /** @type {Error & { jobFallbackReason?: string, jobWin32Error?: number, jobHelperError?: unknown }} */
   const wrapped = new Error(`${baseMsg} (original Windows Job launcher failure: ${details.join('; ')})`, {
     cause: baseErr,
   });

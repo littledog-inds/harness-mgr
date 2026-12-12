@@ -22,7 +22,7 @@ const hasExited = (child) => child.exitCode !== null || child.signalCode !== nul
  */
 export async function endChild(child) {
   if (!child || hasExited(child)) return;
-  await new Promise((resolve) => {
+  await new Promise(/** @param {(value?: any) => void} resolve */ (resolve) => {
     const force = setTimeout(() => child.kill('SIGKILL'), EXIT_GRACE_MS);
     const giveUp = setTimeout(resolve, EXIT_GRACE_MS * 2);
     child.once('exit', () => {

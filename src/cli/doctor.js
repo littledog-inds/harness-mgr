@@ -1768,6 +1768,15 @@ export async function cmdDoctor(rawCtx) {
   setCiExitCodeIfNeeded();
 }
 
+/**
+ * Run `hm doctor --fix`: plan, confirm, apply, and report the selected fixes.
+ *
+ * @param {any} ctx
+ * @param {{ diagnostics: any, effectiveFormat: string, targetCwd: string, kindFilter?: string | null,
+ *   safeOnly?: boolean, dryRun?: boolean, assumeYes?: boolean, signal?: AbortSignal | null,
+ *   isTrustedStaleLockPath?: (p: string) => boolean, formatBytes?: (n: number) => string,
+ *   runCommand?: Function, unlinkFile?: Function, removeDir?: Function }} opts
+ */
 export async function runDoctorFixCli(
   ctx,
   {
@@ -2184,7 +2193,9 @@ export async function runDoctorFixCli(
   const tier2Plans = [...planBundle.tier2, ...interactiveHmFromSkipped];
 
   const applied = [];
+  /** @type {Record<string, any>[]} */
   const skipped = remainingSkippedPlans.map((p) => projectNonExecutedPlanRecord(p));
+  /** @type {Record<string, any>[]} */
   const failed = planBundle.failed.map((p) => projectNonExecutedPlanRecord(p));
   const backupIds = [];
   let totalFreedBytes = 0;

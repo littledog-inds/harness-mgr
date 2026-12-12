@@ -68,6 +68,7 @@ const isPrintableKey = (key) => [...key].length === 1 || key.toLowerCase() === '
  * @param {string} type RPC method
  * @param {Record<string, any>} params
  * @param {{ textEntry?: boolean[] }} [opts] per key: was the TUI taking free text when it arrived?
+ * @returns {Record<string, unknown>}
  * @feature remote-control
  * @feature secret-redaction
  * @boundary Redacts remote input on ingest: typed/pasted text is dropped, keys entered into text fields are masked, and action values are secret- and home-path-redacted.

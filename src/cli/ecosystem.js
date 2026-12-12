@@ -1724,7 +1724,7 @@ async function cmdSkillsSync(ctx) {
       if (p.status === 'planned') {
         planned.push({ plan: p, index });
         records.push(skillSyncRecord(sk.name, 'planned', p, { includeDiff: dryRun }));
-      } else if (p.status === 'skipped' && p.needsSource) {
+      } else if (p.status === 'skipped' && 'needsSource' in p && p.needsSource) {
         ambiguous.push({ sk, plan: p, index });
         records.push(skillSyncRecord(sk.name, 'needs-source', p, { includeDiff: dryRun, hint: needsSourceHint(sk.name, p) }));
       } else {

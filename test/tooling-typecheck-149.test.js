@@ -15,6 +15,7 @@ import {
   runTypecheck,
 } from '../scripts/typecheck.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
+import { typecheckedFiles } from './helpers/typecheck-coverage.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -90,7 +91,7 @@ test('#149: jsconfig.json and jsconfig.typecheck.json are valid and package.json
   assert.equal(tcConfig.compilerOptions?.checkJs, true);
   assert.deepEqual(tcConfig.compilerOptions?.types, []);
   assert.ok(Array.isArray(tcConfig.include) && tcConfig.include.includes('types/node-runtime.d.ts'));
-  assert.ok(tcConfig.include.includes('src/types.js'));
+  assert.ok(typecheckedFiles(REPO_ROOT, tcConfig).has('src/types.js'));
   assert.ok(tcConfig.include.includes('scripts/typecheck.mjs'));
 
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));

@@ -1673,3 +1673,22 @@ test('#495 Preferences exposes Remote Control toggle row in Advanced category', 
   assert.equal(rowOff.displayValue, 'OFF');
   assert.equal(rowOff.modified, true);
 });
+
+test('#484 a bridge that counts denials without a detail hook still reports the block', async () => {
+  let denials = 0;
+  const bridge = fakeBridge({
+    injectInput: async () => {
+      denials++;
+    },
+    getDenialCount: () => denials,
+  });
+  await withServer(
+    {},
+    async (srv) => {
+      const res = await callRemote({ transport: 'ipc', ipcEndpoint: srv.ipcEndpoint, token: srv.token }, 'keys', { keys: ['down'] });
+      assert.equal(denials, 1);
+      assert.deepEqual(res.blocked, {});
+    },
+    bridge
+  );
+});
