@@ -7,11 +7,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { spawnSync } from 'node:child_process';
+import { runWindowsFileOperation } from './windows-file-operation.js';
 import { AUTH_DIR_SEGMENTS, EXCLUDED_DIR_SEGMENTS, excludedBackupPathReason, isProtectedBackupAuthPath } from './backup-path-rules.js';
 export { isProtectedBackupAuthPath };
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
-import { IS_WIN, resolveAuthoritativeWindowsSystemRoot, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
+import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation } from './backup-created-file.js';
 import { sanitizeText } from './text.js';
 import { extraHarnessConfigFiles, extraHarnessRuleFiles } from './backup-extra-targets.js';
@@ -4524,16 +4524,22 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
 // Node's Windows lstat identifies a link, but cannot distinguish a junction, a directory
 // symlink and a file symlink. Capture the reparse type before removing a dangling link.
 function windowsBackupLinkType(file) {
-  const systemRoot = resolveAuthoritativeWindowsSystemRoot();
-  if (!systemRoot) return null;
-  const exe = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = "$i = Get-Item -Force -LiteralPath $env:HM_BACKUP_LINK -ErrorAction Stop; " +
-    "if ($i.LinkType -eq 'Junction') { 'junction' } elseif ($i.LinkType -eq 'SymbolicLink') { " +
-    "if ($i.Attributes -band [IO.FileAttributes]::Directory) { 'dir' } else { 'file' } }";
-  const res = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    cwd: path.win32.dirname(exe), shell: false, windowsHide: true, timeout: 5000, maxBuffer: 1024, encoding: 'utf8',
-    env: { SystemRoot: systemRoot, HM_BACKUP_LINK: file },
-  });
+  // Get-Item loads PowerShell modules and can stall under a headless account.
+  // Read the attributes of the link itself, including when its target is absent.
+  const script = `
+    if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage') {
+      $attrs = [IO.File]::GetAttributes($env:HM_BACKUP_LINK)
+      if (-not ($attrs -band [IO.FileAttributes]::ReparsePoint)) { exit 1 }
+      if (-not ($attrs -band [IO.FileAttributes]::Directory)) { 'file'; exit 0 }
+      $kind = [IO.DirectoryInfo]::new($env:HM_BACKUP_LINK).LinkType
+    } else {
+      $item = Get-Item -Force -LiteralPath $env:HM_BACKUP_LINK
+      $kind = $item.LinkType
+      if ($kind -eq 'SymbolicLink' -and -not ($item.Attributes -band [IO.FileAttributes]::Directory)) { 'file'; exit 0 }
+    }
+    if ($kind -eq 'Junction') { 'junction' }
+    elseif ($kind -eq 'SymbolicLink') { 'dir' }`;
+  const res = runWindowsFileOperation(script, { HM_BACKUP_LINK: file });
   const type = res.stdout?.trim();
   return res.status === 0 && ['junction', 'file', 'dir'].includes(type) ? type : null;
 }

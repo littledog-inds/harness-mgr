@@ -2,6 +2,7 @@
 // Move that name aside first. Only unlink the entry inside the private directory.
 import fs from 'node:fs';
 import path from 'node:path';
+import { runWindowsFileOperation } from './windows-file-operation.js';
 
 /**
  * @param {string} file
@@ -20,8 +21,8 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
     const source = path.join(parent, path.basename(file));
     dir = fs.mkdtempSync(path.join(parent, '.hm-restore-'));
     held = path.join(dir, 'original');
-    // A real directory cannot replace this file, even if it appears at source
-    // after the caller checked it. Never retry the rename with an empty slot.
+    // POSIX refuses to rename a directory over this file. Windows can move
+    // the directory, so recovery must also handle that case without clobbering.
     const fd = fs.openSync(held, 'wx', 0o600);
     try {
       sentinel = fs.fstatSync(fd);
@@ -48,11 +49,18 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
         // Use the captured parent, even if a caller's directory alias moved.
         const source = path.join(path.dirname(dir), path.basename(file));
         const type = fs.lstatSync(held);
-        if (type.isFile()) fs.linkSync(held, source);
-        else if (!type.isSymbolicLink() || !recoverLink?.(held, source)) {
-          throw new Error('Keep the entry in the private directory.');
+        if (process.platform === 'win32' && type.isDirectory()) {
+          // Directory.Move refuses an occupied destination. Never replace a later save.
+          const restored = runWindowsFileOperation('[IO.Directory]::Move($env:HM_HELD, $env:HM_SOURCE)',
+            { HM_HELD: held, HM_SOURCE: source });
+          if (restored.status !== 0) throw new Error('Keep the directory in the private directory.');
+        } else {
+          if (type.isFile()) fs.linkSync(held, source);
+          else if (!type.isSymbolicLink() || !recoverLink?.(held, source)) {
+            throw new Error('Keep the entry in the private directory.');
+          }
+          fs.unlinkSync(held);
         }
-        fs.unlinkSync(held);
         captured = false;
         error = 'Removal stopped. The original path retains the captured entry.';
       } catch {

@@ -6,10 +6,11 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { discoverProjectManifest, evaluateProjectManifest } from '../src/project-manifest.js';
+import { resolveTrustedSystem32Exe } from '../src/remote/win-security.js';
 import { runProjectDoctorAudit } from '../src/project-audit.js';
 import { checkInstructionAndRulesHygiene } from '../src/doctor/instructions.js';
 import { applyDoctorFix, getItemFixTier, planDoctorFix } from '../src/doctor-fixers.js';
-import { restoreBackupSnapshot, restoreBackupSnapshotAsync } from '../src/backup.js';
+import { getBackupSnapshot, restoreBackupSnapshot, restoreBackupSnapshotAsync } from '../src/backup.js';
 
 function sandbox(t) {
   const homeDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-633-instructions-')));
@@ -179,10 +180,10 @@ test('missing file rejects stale source, new destination, ambiguous siblings, an
   assert.equal((await planDoctorFix({ ...item, path: path.join(sb.cwd, '.git', 'config') }, sb.opts)).status, 'skipped');
 });
 
-function linkOrSkip(t, file, raw) {
+function linkOrSkip(t, file, raw, type = 'file') {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
-    fs.symlinkSync(raw, file, 'file');
+    fs.symlinkSync(raw, file, type);
     return true;
   } catch (err) {
     if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err;
@@ -216,13 +217,40 @@ for (const [folder, restore] of [['.claude/rules', restoreBackupSnapshot], ['.ag
     const dry = await restore(done.backupId, { ...restoreOpts, dryRun: true });
     assert.equal(dry.ok, true, dry.error);
     assert.ok(!fs.lstatSync(link, { throwIfNoEntry: false }));
-    fs.writeFileSync(link, 'Someone created a file');
+    const occupant = sb.write('occupant', 'Someone created a file');
+    fs.linkSync(occupant, link);
     assert.equal((await restore(done.backupId, restoreOpts)).ok, false);
-    assert.equal(fs.readFileSync(link, 'utf8'), 'Someone created a file');
+    assert.equal(fs.readFileSync(occupant, 'utf8'), 'Someone created a file');
+    assert.equal(fs.lstatSync(link, { bigint: true }).ino, fs.statSync(occupant, { bigint: true }).ino);
     fs.unlinkSync(link);
     const actual = await restore(done.backupId, restoreOpts);
     assert.equal(actual.ok, true, actual.error);
     assert.equal(fs.readlinkSync(link), raw);
+  });
+}
+
+for (const type of ['dir', 'junction']) {
+  test(`Windows restores a dangling ${type} with its original type`, { skip: process.platform !== 'win32' }, async (t) => {
+    const sb = sandbox(t);
+    const file = path.join(sb.cwd, '.agents', 'skills', 'gone');
+    const target = path.join(path.dirname(file), 'missing');
+    if (!linkOrSkip(t, file, type === 'junction' ? target : 'missing', type)) return;
+    const raw = fs.readlinkSync(file);
+    const item = sb.issues().find((x) => x.path === file && x.danglingInstructionLink);
+    const plan = await planDoctorFix(item, sb.opts);
+    const done = await applyDoctorFix(plan, sb.opts);
+    assert.equal(done.status, 'applied', done.error);
+    const backup = getBackupSnapshot(done.backupId, sb.opts);
+    assert.ok(backup.ok, backup.error);
+    assert.equal(backup.snapshot.entries[0].restoreLinkType, type);
+    const restored = restoreBackupSnapshot(done.backupId, sb.opts);
+    assert.ok(restored.ok, restored.error);
+    assert.equal(fs.readlinkSync(file), raw);
+    const tag = spawnSync(resolveTrustedSystem32Exe('fsutil.exe'), ['reparsepoint', 'query', file], { encoding: 'utf8' });
+    assert.equal(tag.status, 0, tag.stderr || tag.stdout);
+    assert.match(tag.stdout, type === 'junction' ? /0xa0000003/i : /0xa000000c/i);
+    fs.mkdirSync(target);
+    assert.ok(fs.statSync(file).isDirectory());
   });
 }
 
