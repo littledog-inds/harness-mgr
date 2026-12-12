@@ -496,9 +496,15 @@ const NO_SCRIPT = Object.freeze({ inline: false, script: null });
 /** @type {ScriptArgResult} */
 const UNKNOWN = Object.freeze({ inline: true, script: null });
 
+// An unquoted expansion that is empty: the shell drops the word entirely.
+const VANISHED = Symbol('vanished');
+
 /**
  * Resolve one shell word as the shell sees it, so `"$MODE"` or `$MODE` may be an option.
- * Returns `undefined` when the value cannot be known statically.
+ * Returns `undefined` when the value cannot be known statically, and `VANISHED` when the word
+ * disappears.
+ *
+ * @returns {string | null | undefined | typeof VANISHED}
  */
 function resolveShellWord(word, expand) {
   if (!word) return null;
@@ -511,7 +517,8 @@ function resolveShellWord(word, expand) {
     return word.quoted ? '' : undefined;
   }
   // Inside a longer word (`$UNSET/run.sh`) the shape still decides; the caller reports the unset name.
-  // An unquoted expansion with spaces splits into several words.
+  // An unquoted expansion that is empty vanishes, and one with spaces splits into several words.
+  if (!word.quoted && exp.value === '') return VANISHED;
   if (!word.quoted && /\s/.test(exp.value)) return undefined;
   return exp.value;
 }
@@ -551,10 +558,13 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
 
   for (let j = startIdx; j < words.length; j++) {
     const value = resolveShellWord(words[j], expand);
-    if (value === undefined) return UNKNOWN;
+    if (value === VANISHED) continue;
+    if (value === undefined || value === null) return UNKNOWN;
     // `--` and a lone `-` end the options: the next word is the script, whatever its name.
     if (value === '--' || value === '-') {
       if (j + 1 >= words.length || stdin || unknown) return stdin || unknown ? UNKNOWN : NO_SCRIPT;
+      const next = resolveShellWord(words[j + 1], expand);
+      if (next === undefined || next === VANISHED) return UNKNOWN;
       return { inline: false, script: words[j + 1].text };
     }
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
@@ -581,7 +591,7 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
       } else if (ch === 'o' || (!isZsh && ch === 'O')) {
         const nameWord = words[j + 1 + takeNext];
         const name = resolveShellWord(nameWord, expand);
-        if (name === undefined) return UNKNOWN;
+        if (name === undefined || name === VANISHED) return UNKNOWN;
         if (ch === 'o' && name && !isZsh && !BASH_SET_O_NAMES.has(name)) {
           // `bash -onoclobber ./x.sh`: bash reads `./x.sh` as the option name and exits.
           return { inline: false, script: null, invalidOption: nameWord.text };
@@ -773,6 +783,10 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   if (isRemoteOrWslUncPath(expanded)) return OK;
 
   const displayScript = redactHookDisplayText(restoreLiterals(candidateScript));
+  // sh/bash/zsh also search PATH for a script operand without a slash.
+  const shellSearchesPath = !invokedDirectly && getRunnerFamily(firstBase) === 'shell' && !isPathLike(expanded);
+  const missingScript = (issue) =>
+    shellSearchesPath && expanded && check.commandExists(expanded, lookupVars, runDir) !== false ? OK : { broken: true, issue };
   let resolved;
   if (isAbsolutePathAnyPlatform(expanded)) {
     resolved = expanded;
@@ -785,10 +799,7 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
       return Boolean(s && s.isFile());
     });
     if (!found) {
-      return {
-        broken: true,
-        issue: `Missing hook script: ${displayScript} (relative path not found in the project or hook config directory)`,
-      };
+      return missingScript(`Missing hook script: ${displayScript} (relative path not found in the project or hook config directory)`);
     }
     resolved = found;
   } else {
@@ -807,5 +818,5 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
     return OK;
   }
   if (scope === 'Global' && referencesProjectDir) return OK;
-  return { broken: true, issue: `Missing hook script: ${displayScript}` };
+  return missingScript(`Missing hook script: ${displayScript}`);
 }

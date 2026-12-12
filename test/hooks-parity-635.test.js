@@ -938,3 +938,21 @@ test('#635 review 8: -- and - end options; shell-specific stdin forms stay unkno
     rmTemp(root);
   }
 });
+
+test('#635 review 9: shells search PATH for slashless scripts; empty unquoted expansions vanish', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['bash', 'sh', 'on-path-script']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY: '' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.deepEqual(check('bash -- on-path-script'), { broken: false, issue: null });
+    assert.deepEqual(check('bash on-path-script.sh'), { broken: true, issue: 'Missing hook script: on-path-script.sh' });
+    assert.equal(check('sh -- missinghook').broken, true);
+    assert.deepEqual(check('sh -- $HM_635_UNSET'), { broken: false, issue: null });
+    // The empty unquoted word vanishes, so ./missing.sh is the script.
+    assert.deepEqual(check('sh $EMPTY ./missing.sh'), { broken: true, issue: 'Missing hook script: ./missing.sh' });
+    assert.equal(check('sh "$EMPTY"').broken, true, 'a quoted empty word is still an operand');
+  } finally {
+    rmTemp(root);
+  }
+});
