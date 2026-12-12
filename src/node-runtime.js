@@ -457,7 +457,7 @@ function ltsView(cache, status, extra = {}) {
  * @param {{ cacheDir?: string | null, force?: boolean, offline?: boolean, env?: Record<string, string | undefined>,
  *   timeoutMs?: number, signal?: AbortSignal | null, fetchFn?: typeof fetch, now?: number, skipCacheWrite?: boolean }} [opts]
  * @feature network
- * @boundary Fetches https://nodejs.org/dist/index.json via fetchWithNetPolicy (honors --offline and --timeout) at most once per 24 h and caches only the Active LTS summary.
+ * @boundary Fetches https://nodejs.org/dist/index.json via fetchWithNetPolicy (honors --offline and --timeout) and reuses a cached copy for 24 h; the cache holds the Active LTS summary and the latest version per major.
  */
 export async function getNodeLtsInfo(opts = {}) {
   const now = Number.isFinite(opts.now) ? Number(opts.now) : Date.now();
