@@ -968,12 +968,14 @@ jobs:
 
             $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
             if ($null -eq $wingetCmd) {
-              Write-Host '::warning::winget CLI not available on runner; skipping winget validate.'
-            } else {
-              & $wingetCmd.Source validate --manifest $manifestDir
-              if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
-              Write-Host "WinGet manifests validated for v$($env:PKG_VERSION)."
+              throw 'winget CLI is required to validate and install the WinGet manifests.'
             }
+            & $wingetCmd.Source validate --manifest $manifestDir
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
+            Write-Host "WinGet manifests validated for v$($env:PKG_VERSION)."
+
+            # Real winget install --manifest of the released zip (#764), before winget-publish submits it.
+            & .\scripts\verify-winget-install.ps1 -Source manifest -ManifestDir $manifestDir -ExpectedVersion $env:PKG_VERSION
           } finally {
             Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
           }
@@ -1234,3 +1236,69 @@ jobs:
 
           echo "::error::Failed to push formula update for v${PKG_VERSION} to ${TAP_REPO} after 3 attempts."
           exit 1
+
+  homebrew-verify:
+    name: Verify Homebrew install (macos-latest)
+    needs: [release, homebrew-bump]
+    if: needs.release.outputs.prerelease != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      NO_COLOR: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Checkout exact event commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: brew install the released tarball through a generated formula
+        env:
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+          TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}
+          TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/hm-brew-release"
+          mkdir -p "$work"
+          node scripts/generate-homebrew-formula.mjs \
+            --version "$PKG_VERSION" \
+            --repo "$GH_REPO" \
+            --tarball "$TARBALL_NAME" \
+            --sha256 "$TARBALL_SHA256" \
+            --out "${work}/harness-mgr.rb"
+          ruby -c "${work}/harness-mgr.rb"
+          brew tap-new --no-git hm-verify/release
+          trap 'brew untap hm-verify/release >/dev/null 2>&1 || true' EXIT
+          formula_dir="$(brew --repository hm-verify/release)/Formula"
+          mkdir -p "$formula_dir"
+          cp "${work}/harness-mgr.rb" "${formula_dir}/harness-mgr.rb"
+          bash scripts/verify-brew-install.sh hm-verify/release/harness-mgr "$PKG_VERSION"
+
+      - name: brew install from the live tap after homebrew-bump
+        env:
+          PKG_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          brew tap littledog-inds/tap
+          trap 'brew untap littledog-inds/tap >/dev/null 2>&1 || true' EXIT
+          brew info --json=v2 littledog-inds/tap/harness-mgr > "${RUNNER_TEMP}/tap-info.json"
+          tap_version="$(node scripts/verify-distribution.mjs brew-version --file "${RUNNER_TEMP}/tap-info.json")"
+          if [ "$tap_version" != "$PKG_VERSION" ]; then
+            echo "::warning::littledog-inds/tap has v${tap_version}, not v${PKG_VERSION}: homebrew-bump did not update it (check HOMEBREW_TAP_TOKEN). Skipping the live tap install."
+            exit 0
+          fi
+          bash scripts/verify-brew-install.sh littledog-inds/tap/harness-mgr "$PKG_VERSION"

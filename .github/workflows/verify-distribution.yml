@@ -1,0 +1,272 @@
+name: Verify distribution installs
+
+# Installs harness-mgr through every distribution channel on real runners and
+# checks hm --version and hm doctor --json after each install (#764):
+#   - npm on ubuntu, macOS, and Windows (published registry version and packed HEAD)
+#   - Homebrew on macOS (live tap and a formula generated for the packed HEAD tarball)
+#   - the Windows portable zip, winget install --manifest, and the live WinGet catalog
+# Shared steps live in scripts/verify-*-install.* and scripts/verify-distribution.mjs.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published version to check (X.Y.Z), or "latest"'
+        required: false
+        default: latest
+        type: string
+      mode:
+        description: 'published (registry, tap, and Release assets), packed (npm pack of this commit), or both'
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - published
+          - packed
+  schedule:
+    - cron: '43 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NO_COLOR: '1'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_ANALYTICS: '1'
+  HOMEBREW_NO_ENV_HINTS: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+jobs:
+  resolve:
+    name: Resolve version and mode
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      published: ${{ steps.resolve.outputs.published }}
+      packed: ${{ steps.resolve.outputs.packed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: Validate inputs
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          version="$(node scripts/verify-distribution.mjs resolve-version --input "${INPUT_VERSION:-latest}")"
+          case "${INPUT_MODE:-both}" in
+            both) published=true; packed=true ;;
+            published) published=true; packed=false ;;
+            packed) published=false; packed=true ;;
+            *) echo "::error::Unknown mode '${INPUT_MODE}'."; exit 1 ;;
+          esac
+          {
+            echo "version=${version}"
+            echo "published=${published}"
+            echo "packed=${packed}"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=${version} published=${published} packed=${packed}"
+
+  npm:
+    name: npm (${{ matrix.os }})
+    needs: resolve
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: Verify published npm install -g harness-mgr
+        if: needs.resolve.outputs.published == 'true'
+        shell: pwsh
+        env:
+          NPM_VERSION: ${{ needs.resolve.outputs.version }}
+        run: ./scripts/verify-npm-install.ps1 -Package "harness-mgr@$env:NPM_VERSION"
+
+      - name: Verify packed HEAD tarball install
+        if: needs.resolve.outputs.packed == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'hm-npm-pack'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          $packJson = Join-Path $dest 'pack.json'
+          npm pack --json --pack-destination $dest | Set-Content -LiteralPath $packJson -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw "npm pack exited with code $LASTEXITCODE" }
+          $name = (node scripts/verify-distribution.mjs pack-filename --file $packJson | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'npm pack did not report one tarball' }
+          $version = (node -p "require('./package.json').version" | Out-String).Trim()
+          ./scripts/verify-npm-install.ps1 -Package (Join-Path $dest $name) -ExpectedVersion $version
+
+  homebrew:
+    name: Homebrew (macos-latest)
+    needs: resolve
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: Verify live tap install (brew tap littledog-inds/tap)
+        if: needs.resolve.outputs.published == 'true'
+        env:
+          EXPECT_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          brew tap littledog-inds/tap
+          trap 'brew untap littledog-inds/tap >/dev/null 2>&1 || true' EXIT
+          brew info --json=v2 littledog-inds/tap/harness-mgr > "${RUNNER_TEMP}/tap-info.json"
+          tap_version="$(node scripts/verify-distribution.mjs brew-version --file "${RUNNER_TEMP}/tap-info.json")"
+          if [ "$EXPECT_VERSION" != "latest" ] && [ "$EXPECT_VERSION" != "$tap_version" ]; then
+            echo "::notice::littledog-inds/tap has v${tap_version}, not v${EXPECT_VERSION}. A tap holds one version, so this checks v${tap_version}."
+          fi
+          bash scripts/verify-brew-install.sh littledog-inds/tap/harness-mgr "$tap_version"
+
+      - name: Verify pre-release formula for the packed HEAD tarball
+        if: needs.resolve.outputs.packed == 'true'
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/hm-brew-pack"
+          mkdir -p "$work"
+          npm pack --json --pack-destination "$work" > "${work}/pack.json"
+          tarball="${work}/$(node scripts/verify-distribution.mjs pack-filename --file "${work}/pack.json")"
+          version="$(node -p "require('./package.json').version")"
+          node scripts/generate-homebrew-formula.mjs --version "$version" --local-tarball "$tarball" --out "${work}/harness-mgr.rb"
+          ruby -c "${work}/harness-mgr.rb"
+          brew tap-new --no-git hm-verify/local
+          trap 'brew untap hm-verify/local >/dev/null 2>&1 || true' EXIT
+          formula_dir="$(brew --repository hm-verify/local)/Formula"
+          mkdir -p "$formula_dir"
+          cp "${work}/harness-mgr.rb" "${formula_dir}/harness-mgr.rb"
+          bash scripts/verify-brew-install.sh hm-verify/local/harness-mgr "$version"
+
+  windows:
+    name: Windows portable zip and WinGet (windows-latest)
+    needs: resolve
+    if: needs.resolve.outputs.published == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: '26'
+
+      - name: Verify portable zip from the GitHub Release
+        id: zip
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECT_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECT_VERSION -eq 'latest') {
+            $tag = (gh release view --repo $env:GH_REPO --json tagName --jq .tagName | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot read the latest GitHub Release' }
+          } else {
+            $tag = "v$($env:EXPECT_VERSION)"
+          }
+          $version = (node scripts/verify-distribution.mjs resolve-version --input $tag | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -eq 'latest') { throw "Release tag '$tag' is not a semver tag" }
+          $zipName = (node scripts/verify-distribution.mjs win-zip-name --version $version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot build the portable zip name' }
+
+          $work = Join-Path $env:RUNNER_TEMP 'hm-release'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          gh release download $tag --repo $env:GH_REPO --pattern $zipName --pattern SHA256SUMS.txt --dir $work --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Cannot download $zipName and SHA256SUMS.txt from $tag" }
+          $zip = Join-Path $work $zipName
+          $sums = Join-Path $work 'SHA256SUMS.txt'
+          node scripts/verify-distribution.mjs check-sha256 --file $zip --sums $sums
+          if ($LASTEXITCODE -ne 0) { throw "SHA-256 check failed for $zipName" }
+
+          $portable = Join-Path $work 'portable'
+          Expand-Archive -LiteralPath $zip -DestinationPath $portable -Force
+          $hm = Join-Path $portable 'hm.exe'
+          $versionOut = (& $hm --version | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "hm.exe --version exited with code $LASTEXITCODE" }
+          node scripts/verify-distribution.mjs check-version --expected $version "--actual=$versionOut"
+          if ($LASTEXITCODE -ne 0) { throw 'hm.exe --version check failed' }
+          $doctor = Join-Path $work 'doctor.json'
+          & $hm doctor --json | Set-Content -LiteralPath $doctor -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw "hm.exe doctor --json exited with code $LASTEXITCODE" }
+          node scripts/verify-distribution.mjs check-json --kind doctor --file $doctor
+          if ($LASTEXITCODE -ne 0) { throw 'hm.exe doctor --json check failed' }
+          Write-Host "Portable zip verified: $zipName"
+          "version=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          "sums=$sums" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Verify winget install --manifest from rendered manifests
+        shell: pwsh
+        env:
+          GH_REPO: ${{ github.repository }}
+          PKG_VERSION: ${{ steps.zip.outputs.version }}
+          SUMS_PATH: ${{ steps.zip.outputs.sums }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestDir = Join-Path $env:RUNNER_TEMP 'hm-winget-manifests'
+          node scripts/update-winget-manifests.mjs --version $env:PKG_VERSION --repo $env:GH_REPO --checksums $env:SUMS_PATH --out-dir $manifestDir
+          if ($LASTEXITCODE -ne 0) { throw "update-winget-manifests.mjs exited with code $LASTEXITCODE" }
+          ./scripts/verify-winget-install.ps1 -Source manifest -ManifestDir $manifestDir -ExpectedVersion $env:PKG_VERSION
+
+      - name: Verify live WinGet catalog install (notice until published)
+        shell: pwsh
+        env:
+          EXPECT_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $winget = (Get-Command winget -ErrorAction Stop).Source
+          $showArgs = @('show', '--id', 'LittleDogInds.HarnessManager', '--exact', '--source', 'winget', '--accept-source-agreements', '--disable-interactivity')
+          $expected = ''
+          if ($env:EXPECT_VERSION -ne 'latest') {
+            $expected = $env:EXPECT_VERSION
+            $showArgs += @('--version', $expected)
+          }
+          & $winget @showArgs
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::notice::LittleDogInds.HarnessManager $expected is not in the winget catalog yet (exit $LASTEXITCODE). The microsoft/winget-pkgs PR may still be open; skipping the live install."
+            exit 0
+          }
+          ./scripts/verify-winget-install.ps1 -Source catalog -ExpectedVersion $expected
