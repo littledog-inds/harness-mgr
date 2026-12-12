@@ -871,7 +871,7 @@ export async function applySkillDriftPlans(plans, opts, io) {
           backedUpFileCount: files.eligible.length,
           manifestOnlyFiles: files.manifestOnly,
         };
-        writeFileAtomic(manifestPath, JSON.stringify(body, null, 2) + '\n', { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak' });
+        writeFileAtomic(manifestPath, JSON.stringify(body, null, 2) + '\n', { mode: 0o600, platform, tmpPrefix: '.hm-skill-bak', expectedHash: null });
         batchWarnings.push(`${files.manifestOnly.length} binary or oversized skill file(s) recorded manifest-only (${path.basename(manifestPath)})`);
       } catch (err) {
         for (const r of ready) fail(r.plan, `Failed to write the skill sync manifest (no files changed): ${err?.message || err}`);

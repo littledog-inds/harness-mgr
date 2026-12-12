@@ -486,7 +486,7 @@ export async function applyDuplicateParagraphFix(plan, opts, io) {
   try {
     for (const e of plan.edits) {
       if (e.type === 'write') {
-        writeFileAtomic(e.path, e.afterText, { mode: e.mode, platform: opts.platform, tmpPrefix: '.hm-dedupe-para' });
+        writeFileAtomic(e.path, e.afterText, { mode: e.mode, platform: opts.platform, tmpPrefix: '.hm-dedupe-para', expectedHash: e.beforeSha256 });
       } else if (e.type === 'delete') {
         fs.unlinkSync(e.path);
       } else {

@@ -120,12 +120,12 @@ let autoBackup = null;
  * @feature config-writes
  * @boundary Persists CLI config mutations via saveConfigSafe and reports structured write failures.
  */
-export function persistConfigOrFail(ctx, patch, actionDesc) {
+export function persistConfigOrFail(ctx, patch, actionDesc, expectedFields = undefined) {
   const backup = autoBackup?.snapshotBeforeMutationSync('config', autoBackup.hmConfigTargets());
   if (backup && !backup.ok) {
     console.error(cErr.yellow(`Warning: pre-config backup failed: ${cleanSingleLine(backup.error)}`));
   }
-  const res = saveConfigSafe(patch);
+  const res = saveConfigSafe(patch, { expectedFields });
   recordConfigActivity(res.ok ? 'ok' : 'failed', Object.keys(patch || {}), res.ok === true ? null : res.error);
   if (!res.ok) {
     reportConfigWriteFailure(ctx, res, actionDesc);
@@ -1187,7 +1187,7 @@ export async function cmdConfig(ctx) {
     const pins = { ...cfg.pinnedVersions };
     if (ver.toLowerCase() === 'off' || ver.toLowerCase() === 'none') {
       delete pins[id];
-      const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `unpin "${cleanSingleLine(id)}"`);
+      const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `unpin "${cleanSingleLine(id)}"`, { pinnedVersions: cfg.pinnedVersions });
       if (!saved) return;
       if (flags.has('--json')) {
         console.log(
@@ -1209,7 +1209,7 @@ export async function cmdConfig(ctx) {
       logWrite(`Unpinned ${c.cyan(cleanSingleLine(id))}.`);
     } else {
       pins[id] = ver;
-      const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `pin "${cleanSingleLine(id)}"`);
+      const saved = persistConfigOrFail(ctx, { pinnedVersions: pins }, `pin "${cleanSingleLine(id)}"`, { pinnedVersions: cfg.pinnedVersions });
       if (!saved) return;
       const savedPins = saved.config?.pinnedVersions;
       const persistedVer =
@@ -1264,7 +1264,7 @@ export async function cmdConfig(ctx) {
     const next = enable
       ? [...new Set([...existing, id])]
       : existing.filter((x) => x !== id);
-    const saved = persistConfigOrFail(ctx, { ignoredHarnesses: next }, `update ignoredHarnesses for "${id}"`);
+    const saved = persistConfigOrFail(ctx, { ignoredHarnesses: next }, `update ignoredHarnesses for "${id}"`, { ignoredHarnesses: cfg.ignoredHarnesses });
     if (!saved) return;
     if (flags.has('--json')) {
       console.log(
@@ -1337,7 +1337,7 @@ export async function cmdConfig(ctx) {
         hint: "Run 'hm config --help' for details.",
       });
     }
-    const saved = persistConfigOrFail(ctx, { pinnedSkillOverrides: next }, 'update pinnedSkillOverrides');
+    const saved = persistConfigOrFail(ctx, { pinnedSkillOverrides: next }, 'update pinnedSkillOverrides', { pinnedSkillOverrides: current });
     if (!saved) return;
     if (flags.has('--json')) {
       console.log(
@@ -1544,6 +1544,7 @@ export async function cmdConfig(ctx) {
     }
     let backupId = null;
     const resetBackupTarget = resolveExistingConfigFile(cfgPath);
+    let expectedHash = resetBackupTarget ? undefined : null;
     if (resetBackupTarget) {
       const { createPreMutationBackup } = await import('../backup.js');
       const snap = createPreMutationBackup('config-reset', [resetBackupTarget], {
@@ -1552,7 +1553,9 @@ export async function cmdConfig(ctx) {
         requiredPaths: [resetBackupTarget],
         fileTargets: [resetBackupTarget],
       });
-      if (snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file')) {
+      const entry = snap?.ok && snap.snapshot?.entries?.find((e) => e.kind === 'file');
+      if (entry) {
+        expectedHash = entry.sha256;
         backupId = snap.snapshot.id;
       } else if (!flags.has('--force') && !flags.has('-f')) {
         recordConfigActivity('failed', [], 'pre-mutation backup failed', 'reset');
@@ -1564,7 +1567,7 @@ export async function cmdConfig(ctx) {
         });
       }
     }
-    const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() });
+    const res = replaceConfigSafe({ ...DEFAULT_CONFIG, lastSeenVersion: getAppVersion() }, { expectedHash });
     recordConfigActivity(res.ok ? 'ok' : 'failed', [], res.ok === true ? null : res.error, 'reset');
     if (!res.ok) {
       reportConfigWriteFailure(ctx, res, 'reset configuration', cfgPath);

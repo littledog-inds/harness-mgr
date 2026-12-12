@@ -2645,16 +2645,17 @@ function handlePinPickerKey(sm, str, key, callbacks, opts = {}) {
   const item = items[selIdx];
 
   if (isEnterKey(key, str) || isSpaceKey(key, str)) {
-    const nextPinned = { ...sm.configSnapshot.pinnedVersions };
+    const previousPins = sm.configSnapshot.pinnedVersions;
+    const nextPinned = { ...previousPins };
     if (nextPinned[item.id]) {
       delete nextPinned[item.id];
       sm.configSnapshot.pinnedVersions = nextPinned;
-      callbacks?.onSavePatch?.({ pinnedVersions: nextPinned });
+      callbacks?.onSavePatch?.({ pinnedVersions: nextPinned }, { pinnedVersions: previousPins });
       callbacks?.onNotice?.('ok', `Unpinned ${item.name}`);
     } else if (item.installedVersion && item.installedVersion !== 'unknown' && item.installedVersion !== '—') {
       nextPinned[item.id] = item.installedVersion;
       sm.configSnapshot.pinnedVersions = nextPinned;
-      callbacks?.onSavePatch?.({ pinnedVersions: nextPinned });
+      callbacks?.onSavePatch?.({ pinnedVersions: nextPinned }, { pinnedVersions: previousPins });
       callbacks?.onNotice?.('ok', `Pinned ${item.name} at v${item.installedVersion}`);
     } else {
       callbacks?.onNotice?.('warn', `${item.name} has no detected installed version to pin`);
@@ -2710,7 +2711,8 @@ function handleIgnorePickerKey(sm, str, key, callbacks, opts = {}) {
   const item = items[selIdx];
 
   if (isEnterKey(key, str) || isSpaceKey(key, str)) {
-    const normalizedCurrent = normalizeIgnoredList(sm.configSnapshot.ignoredHarnesses);
+    const previousIgnored = sm.configSnapshot.ignoredHarnesses;
+    const normalizedCurrent = normalizeIgnoredList(previousIgnored);
     const targetNorm = String(item.id || '').trim().toLowerCase();
     const exists = normalizedCurrent.includes(targetNorm);
     const nextIgnored = exists
@@ -2719,7 +2721,7 @@ function handleIgnorePickerKey(sm, str, key, callbacks, opts = {}) {
         ? [...normalizedCurrent, targetNorm]
         : normalizedCurrent;
     sm.configSnapshot.ignoredHarnesses = nextIgnored;
-    callbacks?.onSavePatch?.({ ignoredHarnesses: nextIgnored });
+    callbacks?.onSavePatch?.({ ignoredHarnesses: nextIgnored }, { ignoredHarnesses: previousIgnored });
     callbacks?.onNotice?.('ok', exists ? `Unignored ${item.name}` : `Ignored ${item.name}`);
     return true;
   }
@@ -3265,7 +3267,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
  * @param {string | undefined} str
  * @param {import('node:readline').Key | undefined} key
  * @param {{
- *   onSavePatch?: (patch: Record<string, unknown>) => void,
+ *   onSavePatch?: (patch: Record<string, unknown>, expectedFields?: Record<string, unknown>) => void,
  *   onOpenThemeSelector?: () => void,
  *   onOpenConfigFile?: () => void,
  *   onOpenWelcome?: () => void,

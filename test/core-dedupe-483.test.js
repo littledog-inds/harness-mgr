@@ -230,12 +230,12 @@ test('release never removes a lock that another owner replaced', (t) => {
   assert.equal(fs.readFileSync(lockPath, 'utf8'), other);
 });
 
-test('sleep, pid-liveness, and lock primitives are defined only in fs-safe.js', () => {
-  const offenders = listSources().filter(
-    (rel) =>
-      rel !== 'src/fs-safe.js' &&
-      /^(export )?function (sleepSyncMs|isPidAlive\w*|acquireFileLock|releaseOwnedLock)\b/m.test(read(rel))
-  );
+test('sleep and filesystem lock primitives each have a single implementation', () => {
+  const sources = listSources();
+  const sleepOwners = sources.filter(rel => /^(export )?function sleepSyncMs\b/m.test(read(rel)));
+  assert.deepEqual(sleepOwners, ['src/file-lock.js']);
+  const offenders = sources.filter(rel => rel !== 'src/fs-safe.js' &&
+    /^(export )?function (isPidAlive\w*|acquireFileLock|releaseOwnedLock)\b/m.test(read(rel)));
   assert.deepEqual(offenders, []);
 });
 

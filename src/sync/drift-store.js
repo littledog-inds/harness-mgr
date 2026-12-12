@@ -344,6 +344,7 @@ export function readFileUtf8Safe(filePath, opts = {}) {
  *   code: string | null,
  *   error: string | null,
  *   schemaVersion: number,
+ *   expectedHash?: string | null,
  *   filePath: string,
  *   entries: Record<string, {
  *     path: string,
@@ -375,6 +376,7 @@ export function loadSyncBaselines(opts = {}) {
   if (!read.exists) {
     return {
       ok: true,
+      expectedHash: null,
       code: null,
       error: null,
       schemaVersion: SYNC_BASELINES_SCHEMA_VERSION,
@@ -428,6 +430,7 @@ export function loadSyncBaselines(opts = {}) {
   }
   return {
     ok: true,
+    expectedHash: read.sha256,
     code: null,
     error: null,
     schemaVersion: SYNC_BASELINES_SCHEMA_VERSION,
@@ -606,6 +609,8 @@ function withBaselinesLock(filePath, fn) {
 
   try {
     return { ok: true, value: fn() };
+  } catch (err) {
+    return { ok: false, error: err?.message || String(err) };
   } finally {
     lock.release();
   }
@@ -693,6 +698,7 @@ export function updateSyncBaselines(updates, opts = {}) {
       return { ok: false, filePath, error: ser.error || 'Baseline store exceeds size cap' };
     }
     writeFileAtomic(filePath, ser.payload, {
+      expectedHash: fresh.expectedHash,
       mode: 0o600,
       mkdir: true,
       fsync: true,
@@ -715,10 +721,14 @@ export function updateSyncBaselines(updates, opts = {}) {
   return lockRes.value || { ok: true, filePath };
 }
 
+// A frozen store can still contain editable entries. Keep its last successful revision here.
+/** @type {WeakMap<object, string>} */
+const readOnlyStoreHashes = new WeakMap();
+
 /**
  * Persist a full sync baseline store atomically with `0600` permissions and size cap enforcement.
  *
- * @param {{ schemaVersion?: number, filePath?: string, entries: Record<string, any> }} store
+ * @param {{ schemaVersion?: number, expectedHash?: string | null, filePath?: string, entries: Record<string, any> }} store
  * @param {{ baselinesPath?: string, configDir?: string }} [opts]
  * @returns {{ ok: boolean, filePath: string, error?: string }}
  * @feature config-writes
@@ -735,12 +745,23 @@ export function saveSyncBaselines(store, opts = {}) {
     if (!ser.ok || ser.payload === null) {
       return { ok: false, filePath, error: ser.error || 'Baseline store exceeds size cap' };
     }
+    const expectedHash = readOnlyStoreHashes.get(store) ?? store.expectedHash;
     writeFileAtomic(filePath, ser.payload, {
+      expectedHash,
       mode: 0o600,
       mkdir: true,
       fsync: true,
       tmpPrefix: '.hm-sync-baselines',
     });
+    // Hash our payload: a separate writer could replace the file before a readback.
+    if (expectedHash !== undefined) {
+      const publishedHash = sha256Hex(ser.payload);
+      if (Object.getOwnPropertyDescriptor(store, 'expectedHash')?.writable) {
+        store.expectedHash = publishedHash;
+      } else {
+        readOnlyStoreHashes.set(store, publishedHash);
+      }
+    }
     return { ok: true, filePath };
   });
   if (!lockRes.ok) {
@@ -935,70 +956,6 @@ export function verifyExpectedFileState(filePath, expectedHash) {
   return { ok: true, mode: cur.mode, code: null, error: null };
 }
 
-const LINK_UNSUPPORTED_CODES = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EACCES', 'EINVAL', 'UNKNOWN']);
-
-/**
- * Create `absTarget` with `content` and NEVER replace an existing file. The content is written to a
- * temp file in the same directory and published with `link()`, which fails with `EEXIST` when the
- * target exists (complete content, no replace). On a filesystem without hard links the target is
- * opened with `O_CREAT | O_EXCL` instead. `EEXIST` is reported as `CONCURRENT_MODIFICATION`.
- *
- * @param {string} absTarget
- * @param {string} content
- * @param {number} mode
- * @param {string} tmpPrefix
- * @returns {{ ok: boolean, code: string | null, error?: string }}
- * @feature config-writes
- * @boundary Creates a managed file without ever replacing an existing one.
- */
-function createFileNoReplace(absTarget, content, mode, tmpPrefix) {
-  const exclFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY;
-  const safeMode = (mode & 0o777) || 0o600;
-  const dir = path.dirname(absTarget);
-  const prefix = String(tmpPrefix || '.hm-sync').replace(/[^A-Za-z0-9._-]/g, '') || '.hm-sync';
-  const tmpPath = path.join(dir, `${prefix}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`);
-  const existsError = {
-    ok: false,
-    code: 'CONCURRENT_MODIFICATION',
-    error: `Refusing write: file appeared on disk after sync plan was computed (${absTarget}).`,
-  };
-  /** @param {string} filePath */
-  const writeExclusive = (filePath) => {
-    const fd = fs.openSync(filePath, exclFlags, safeMode);
-    try {
-      fs.writeFileSync(fd, content, 'utf8');
-      if (!IS_WIN) fs.fchmodSync(fd, safeMode);
-      fs.fsyncSync(fd);
-    } catch (err) {
-      try { fs.closeSync(fd); } catch {}
-      try { fs.unlinkSync(filePath); } catch {}
-      throw err;
-    }
-    fs.closeSync(fd);
-  };
-
-  fs.mkdirSync(dir, { recursive: true });
-  writeExclusive(tmpPath);
-  try {
-    try {
-      fs.linkSync(tmpPath, absTarget);
-      return { ok: true, code: null };
-    } catch (err) {
-      if (err?.code === 'EEXIST') return existsError;
-      if (!LINK_UNSUPPORTED_CODES.has(err?.code)) throw err;
-    }
-    try {
-      writeExclusive(absTarget);
-      return { ok: true, code: null };
-    } catch (err) {
-      if (err?.code === 'EEXIST') return existsError;
-      throw err;
-    }
-  } finally {
-    try { fs.unlinkSync(tmpPath); } catch {}
-  }
-}
-
 /**
  * Safely create parent directories inside `projectRoot` (without following symlinks escaping root),
  * optionally re-verify expected file hash/absence, preserve existing POSIX file permissions,
@@ -1060,16 +1017,8 @@ export function writeManagedFileAtomic(projectRoot, targetPath, content, opts = 
       opts.preserveMode !== false && existingMode !== null && existingMode > 0
         ? existingMode
         : fallbackMode;
-    if (opts.expectedHash === null) {
-      // A planned CREATION never replaces: the absence check above and a rename are not one atomic
-      // step, so a file that another process creates in between would be overwritten with no backup.
-      const created = createFileNoReplace(absTarget, content, effectiveMode, opts.tmpPrefix || '.hm-sync');
-      if (!created.ok) {
-        return { ok: false, absPath: absTarget, sha256: null, code: created.code, error: created.error };
-      }
-      return { ok: true, absPath: absTarget, sha256: sha256Hex(content), code: null };
-    }
     writeFileAtomic(absTarget, content, {
+      expectedHash: opts.expectedHash,
       mode: effectiveMode,
       mkdir: true,
       fsync: true,
@@ -1077,7 +1026,7 @@ export function writeManagedFileAtomic(projectRoot, targetPath, content, opts = 
     });
     return { ok: true, absPath: absTarget, sha256: sha256Hex(content), code: null };
   } catch (err) {
-    return { ok: false, absPath: absTarget, sha256: null, code: err?.code || 'EIO', error: err?.message || String(err) };
+    return { ok: false, absPath: absTarget, sha256: null, code: err?.code === 'ECONFLICT' ? 'CONCURRENT_MODIFICATION' : err?.code || 'EIO', error: err?.message || String(err) };
   }
 }
 

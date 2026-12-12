@@ -439,7 +439,7 @@ export function createSettingsActions(ctx) {
     /** Shown with any other notice: nothing may hide that there is no backup. */
     let backupWarning = null;
     const callbacks = {
-      onSavePatch: (patch) => {
+      onSavePatch: (patch, expectedFields = undefined) => {
         lastSaveFailed = false;
         customNoticeOverride = null;
         backupWarning = null;
@@ -452,7 +452,7 @@ export function createSettingsActions(ctx) {
           sessionBackup.then(
             () => {
               const result = services.snapshotSettingsSession(session);
-              callbacks.onSavePatch(patch);
+              callbacks.onSavePatch(patch, expectedFields);
               if (!lastSaveFailed) warnIfSessionBackupFailed(result);
             },
             (err) => setNotice('warn', `Setting not saved: backup helper failed to load (${err?.message || err})`)
@@ -462,7 +462,7 @@ export function createSettingsActions(ctx) {
         if (sessionBackup && !sessionBackup.ok) {
           backupWarning = `Settings saved, but the pre-session backup failed: ${sessionBackup.error}`;
         }
-        const res = persistConfig(patch);
+        const res = persistConfig(patch, expectedFields);
         if (!res?.ok) {
           lastSaveFailed = true;
           if (state.settingsModal) {
@@ -592,10 +592,13 @@ export function createSettingsActions(ctx) {
         lastSaveFailed = false;
         backupWarning = null;
         customNoticeOverride = null;
-        const extractBackupId = (snap) =>
-          snap?.ok && snap.snapshot?.entries?.some((e) => e.kind === 'file') && snap.snapshot?.id
-            ? snap.snapshot.id
-            : null;
+        let expectedHash;
+        const extractBackupId = (snap) => {
+          const entry = snap?.ok && snap.snapshot?.entries?.find((e) => e.kind === 'file');
+          if (!entry || !snap.snapshot.id) return null;
+          expectedHash = entry.sha256;
+          return snap.snapshot.id;
+        };
         let backupRequired = false;
         // The window that confirmed, not whichever is open when an async backup finishes.
         const resetSession = state.settingsModal || state;
@@ -617,7 +620,7 @@ export function createSettingsActions(ctx) {
           }
           resetBlockedFor = null;
           const resetConfig = { ...DEFAULT_CONFIG, lastSeenVersion: state.appVersion };
-          const res = replacePersistedConfig(resetConfig);
+          const res = replacePersistedConfig(resetConfig, expectedHash);
           if (!res?.ok) {
             lastSaveFailed = true;
             if (state.settingsModal) {
@@ -680,6 +683,7 @@ export function createSettingsActions(ctx) {
           try {
             const cfgPath = getConfigPath();
             const resetBackupTarget = resolveExistingConfigFile(cfgPath);
+            if (!resetBackupTarget) expectedHash = null;
             if (resetBackupTarget) {
               backupRequired = true;
               const snapOrPromise = backupFn('config-reset', [resetBackupTarget], {
