@@ -160,10 +160,11 @@ export function writeTargetLockPath(destPath) {
   return path.join(path.dirname(destPath), WRITE_LOCK);
 }
 
-export function lockWriteTarget(destPath, opts = {}) {
+/** @param {string} destPath @param {{ requireFile?: boolean, isWin?: boolean, waitMs?: number }} [opts] */
+export function lockWriteTarget(destPath, { requireFile = true, ...opts } = {}) {
   assertAtomicDestination(destPath);
   const entry = fs.lstatSync(destPath, { throwIfNoEntry: false });
-  if (!entry?.isFile()) throw Object.assign(new Error('Target is no longer a regular file.'), { code: 'ECONFLICT' });
+  if (requireFile && !entry?.isFile()) throw Object.assign(new Error('Target is no longer a regular file.'), { code: 'ECONFLICT' });
   const release = acquireWriterLock(writeTargetLockPath(destPath), { ...opts, requireDeadOwner: true });
   if (!release) throw Object.assign(new Error('Another writer is committing this file. Retry the operation.'), { code: 'ECONFLICT', reason: 'lock-busy' });
   return release;

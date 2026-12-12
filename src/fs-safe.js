@@ -193,7 +193,8 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     fd = null;
 
     if (typeof opts.expectedHash === 'string' || (!createOnly && alias === 'exists')) {
-      release = lockWriteTarget(destPath, { isWin });
+      // An exclusive publisher never renames over the target: a restore replaces a moved-aside link.
+      release = lockWriteTarget(destPath, { isWin, requireFile: !opts.publishExclusive });
     }
     let attempt = 0;
     while (true) {

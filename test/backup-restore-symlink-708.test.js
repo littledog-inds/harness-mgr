@@ -206,6 +206,31 @@ test('#708 a failed leaf publication puts the original link back', t => {
   }
 });
 
+test('#657 a writer that replaced the link keeps its file at the destination', t => {
+  const { opts, copy, canonical } = fixture(t);
+  const file = path.join(copy, 'SKILL.md');
+  fs.symlinkSync(canonical, file, directoryLink);
+  const request = { ...inspectRestorePath(opts.homeDir, file), mode: 0o600 };
+  const savedCwd = process.cwd();
+  process.chdir(request.anchor.path);
+  try {
+    const rename = fs.renameSync;
+    t.mock.method(fs, 'renameSync', (from, to) => {
+      if (path.basename(to) === 'original') {
+        fs.unlinkSync(from);
+        fs.writeFileSync(from, 'writer');
+      }
+      return rename(from, to);
+    });
+    assert.throws(() => applyRestore(request, Buffer.from('snapshot')), { code: 'ECONFLICT' });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'writer');
+    assert.ok(fs.lstatSync(file).isFile());
+    assert.deepEqual(fs.readdirSync(copy).filter(name => !name.startsWith('.hm-write')), ['SKILL.md']);
+  } finally {
+    process.chdir(savedCwd);
+  }
+});
+
 test('#708 detachment checks the parent identity as well as the link', t => {
   const { opts, base, copy, canonical } = fixture(t);
   const link = path.join(copy, 'link');

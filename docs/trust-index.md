@@ -68,8 +68,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- | --- |
 | `getHostArch` | [src/arch.js#L18](../src/arch.js#L18) | Runs a short host command to detect the true OS architecture under emulation. |
 | `linuxStageWithoutProc` | [src/atomic-stage.js#L53](../src/atomic-stage.js#L53) | Without Linux procfs, checks an inherited stage descriptor using the current Node executable and a fixed script. |
-| `readWindowsSid` | [src/atomic-stage.js#L192](../src/atomic-stage.js#L192) | Runs whoami.exe from the kernel-reported System32 directory to read the current Windows account SID. |
-| `stagePrefixAsync` | [src/atomic-stage.js#L210](../src/atomic-stage.js#L210) | Resolves the Windows account SID asynchronously before staging an async restore. |
+| `readWindowsSid` | [src/atomic-stage.js#L193](../src/atomic-stage.js#L193) | Runs whoami.exe from the kernel-reported System32 directory to read the current Windows account SID. |
+| `stagePrefixAsync` | [src/atomic-stage.js#L211](../src/atomic-stage.js#L211) | Resolves the Windows account SID asynchronously before staging an async restore. |
 | `runCommandAsync` | [src/bug-report.js#L1327](../src/bug-report.js#L1327) | Spawns the resolved gh executable with shell: false, a scrubbed handoff environment (GitHub tokens dropped unless allowed), a timeout, and an abort signal. |
 | `submitBugReportViaGh` | [src/bug-report.js#L1549](../src/bug-report.js#L1549) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
 | `openBugReportInBrowser` | [src/bug-report.js#L1638](../src/bug-report.js#L1638) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
@@ -192,8 +192,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `appendActivity` | [src/activity-log.js#L290](../src/activity-log.js#L290) | Appends one redacted JSON line to <configDir>/activity.jsonl through a single O_APPEND\|O_NOFOLLOW descriptor (0600), and while holding an O_EXCL writer lock atomically rewrites the file when it would exceed 500 entries or 512 KiB; writes nothing when activityLogEnabled is false. |
 | `readActivityLog` | [src/activity-log.js#L363](../src/activity-log.js#L363) | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 | `clearActivityLog` | [src/activity-log.js#L416](../src/activity-log.js#L416) | Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records. |
-| `reapAbandonedStages` | [src/atomic-stage.js#L267](../src/atomic-stage.js#L267) | Removes sibling temp files for the same destination after their local writer exits. |
-| `applyRestore` | [src/backup-restore-io.js#L94](../src/backup-restore-io.js#L94) | Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication. |
+| `reapAbandonedStages` | [src/atomic-stage.js#L268](../src/atomic-stage.js#L268) | Removes sibling temp files for the same destination after their local writer exits. |
+| `applyRestore` | [src/backup-restore-io.js#L103](../src/backup-restore-io.js#L103) | Writes relative to a pinned parent directory. Rechecks link identity before replacement and live file contents before atomic publication. |
 | `restoreBackupSnapshot` | [src/backup.js#L4904](../src/backup.js#L4904) | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
 | `resolveSafeSavePath` | [src/cli/bug-report.js#L39](../src/cli/bug-report.js#L39) | Validates local output paths for hm bug-report --save, rejecting UNC/WSL paths, directories, and symlinked files or parent directories. |
 | `persistConfigOrFail` | [src/cli/config.js#L123](../src/cli/config.js#L123) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
@@ -240,8 +240,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `clearErrorJournal` | [src/error-journal.js#L623](../src/error-journal.js#L623) | Deletes <configDir>/errors.jsonl with unlink (never following a symlink) for the explicit hm errors clear command, under the writer lock. |
 | `acquireWriterLock` | [src/file-lock.js#L245](../src/file-lock.js#L245) | Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT\|O_EXCL, deleting only a lock it owns or has verified as abandoned. |
 | `writeFileAtomic` | [src/fs-safe.js#L115](../src/fs-safe.js#L115) | Atomically writes files via exclusive sibling temp files (O_CREAT\|O_EXCL), explicit POSIX mode 0600, fsync, and bounded Windows rename retries. |
-| `tryCreateLockFile` | [src/fs-safe.js#L543](../src/fs-safe.js#L543) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
-| `releaseFileLock` | [src/fs-safe.js#L579](../src/fs-safe.js#L579) | Removes a PID lockfile only when its owner record matches this process and token. |
+| `tryCreateLockFile` | [src/fs-safe.js#L544](../src/fs-safe.js#L544) | Creates an exclusive 0600 PID lockfile and removes it again if the owner record cannot be written. |
+| `releaseFileLock` | [src/fs-safe.js#L580](../src/fs-safe.js#L580) | Removes a PID lockfile only when its owner record matches this process and token. |
 | `loadInventoryCache` | [src/inventory-cache.js#L363](../src/inventory-cache.js#L363) | Reads `<configDir>/inventory-cache.json` through a single O_NOFOLLOW file descriptor (fstat-checked regular file, owner match, 2 MB cap) and re-applies the display-field allowlist to the parsed content. |
 | `saveInventoryCache` | [src/inventory-cache.js#L411](../src/inventory-cache.js#L411) | Writes allowlisted inventory display metadata to `<configDir>/inventory-cache.json` via an exclusive temp file, mode 0600, fsync, and atomic rename; refuses to write when any key or value looks sensitive. |
 | `invalidateInventoryCache` | [src/inventory-cache.js#L453](../src/inventory-cache.js#L453) | Unlinks `<configDir>/inventory-cache.json`, or atomically rewrites it (mode 0600) without the invalidated buckets or item IDs. |
