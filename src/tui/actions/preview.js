@@ -36,7 +36,7 @@ export function createPreviewActions(ctx) {
   function inspectMultiCopyEntries(item) {
     if (!item || typeof item !== 'object') return { copies: [], rejected: [] };
     // Never diff raw structured config files backing hooks/plugins (must stay behind allowlisted preview)
-    if (item.kind === 'hook') return { copies: [], rejected: [] };
+    if (item.kind === 'hook' || item.kind === 'statusline') return { copies: [], rejected: [] };
     const src = item.skill || item.rule || item;
     if (Array.isArray(src?.copyHashes) && src.copyHashes.length >= 2) {
       const valid = [];

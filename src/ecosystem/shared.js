@@ -1301,6 +1301,7 @@ export function createEmptyEcosystemResult() {
     lsps: [],
     rules: [],
     hooks: [],
+    statuslines: [],
   };
 }
 

@@ -215,6 +215,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'mcp-context-cost': 'manual-guided',
   'mcp-live-skipped': 'manual-guided',
   'hook-broken': 'manual-guided',
+  'statusline-broken': 'manual-guided',
   'hook-hygiene': 'manual-guided',
   'hook-duplicate': 'manual-guided',
   'instruction-hygiene': 'manual-guided',

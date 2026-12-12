@@ -1037,7 +1037,7 @@ test('review #8: CLI hm doctor and hm doctor --json render config warnings, hook
     windowsHide: true,
   });
   assert.match(humanOut, /\[CONFIG\].*config syntax warning/i);
-  assert.match(humanOut, /\[HOOKS\].*hook issue/i);
+  assert.match(humanOut, /\[HOOKS\].*hook\/statusline issue/i);
   assert.match(humanOut, /CRLF shebang/i);
   if (process.platform === 'win32') {
     assert.match(humanOut, /\[MCP\].*Windows MCP warning/i);

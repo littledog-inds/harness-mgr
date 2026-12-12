@@ -234,6 +234,8 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--days', metavar: '<N>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--repo', metavar: '<dir>', kind: 'dir' }),
   Object.freeze({ flag: '--show', metavar: '<name|path>', kind: 'string' }),
+  Object.freeze({ flag: '--preset', metavar: '<minimal|standard|full>', kind: 'enum', values: Object.freeze(['minimal', 'standard', 'full']) }),
+  Object.freeze({ flag: '--segments', metavar: '<list>', kind: 'string' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -376,6 +378,8 @@ export const FLAG_DESCRIPTIONS = {
   '--source': 'Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)',
   '--strategy': 'How `hm skills sync` replaces a drifted copy, and how `hm install <skill-id>` adds a skill to a harness: a link to the canonical copy (symlink, or a directory junction on Windows) or a full copy (<link|copy>)',
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
+  '--preset': 'Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|full>)',
+  '--segments': 'Comma-separated statusline segments for `hm statusline sync` or `render`: model, context, git-branch, cwd, tokens, cost (<list>)',
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>); `hm rules sync` defaults to installed harnesses',
   '--prune': 'On `hm rules sync`, remove previously synced targets that this run no longer selects (needs `--targets` or `--all`; unmodified copies are backed up, then deleted; their baselines are dropped)',
@@ -666,6 +670,23 @@ export const COMMAND_SPECS = [
     allowedFlags: ['--plain', '--json'],
     maxPositionals: 0,
     examples: ['hm hooks', 'hm hooks --plain', 'hm hooks --json'],
+  },
+  {
+    name: 'statusline',
+    aliases: ['statuslines'],
+    group: 'Ecosystem',
+    summary: 'List harness statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), sync one canonical statusline across them, or render it for Claude Code',
+    usage: 'hm statusline [sync|render] [--preset <minimal|standard|full>] [--segments <list>] [--source <path>] [--targets <list>] [--on-drift <keep-local|overwrite>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--preset', '--segments', '--source', '--targets', '--on-drift', '--cwd', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync', 'render'],
+    examples: [
+      'hm statusline',
+      'hm statusline --json',
+      'hm statusline sync --dry-run',
+      'hm statusline sync --preset full --yes',
+      'hm statusline sync --segments model,context,git-branch --targets claude,codex',
+      'hm statusline render --segments model,context,cwd',
+    ],
   },
   {
     name: 'sessions',
@@ -1033,6 +1054,8 @@ export function parseCliArgs(argv) {
   let cliSourceDir = null;
   let cliTargets = null;
   let cliHarnesses = null;
+  let cliPreset = null;
+  let cliSegments = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -1378,7 +1401,9 @@ export function parseCliArgs(argv) {
       a === '--targets' ||
       a === '--harnesses' ||
       a === '--repo' ||
-      a === '--show'
+      a === '--show' ||
+      a === '--preset' ||
+      a === '--segments'
     ) {
       flags.add(a);
       const next = rawArgs[i + 1];
@@ -1424,8 +1449,10 @@ export function parseCliArgs(argv) {
       else if (a === '--targets') cliTargets = val;
       else if (a === '--harnesses') cliHarnesses = val;
       else if (a === '--show') cliShow = val;
+      else if (a === '--preset') cliPreset = val;
+      else if (a === '--segments') cliSegments = val;
     } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo|show)=/.test(a)
+      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo|show|preset|segments)=/.test(a)
     ) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
@@ -1466,6 +1493,8 @@ export function parseCliArgs(argv) {
       else if (keyName === '--targets') cliTargets = val;
       else if (keyName === '--harnesses') cliHarnesses = val;
       else if (keyName === '--show') cliShow = val;
+      else if (keyName === '--preset') cliPreset = val;
+      else if (keyName === '--segments') cliSegments = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -1544,6 +1573,8 @@ export function parseCliArgs(argv) {
     cliSourceDir,
     cliTargets,
     cliHarnesses,
+    cliPreset,
+    cliSegments,
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -1648,6 +1679,17 @@ export function validateStartupOptions(parsed) {
           hint: 'Example: `hm rules sync --on-drift keep-local` or `hm mcp sync --on-drift overwrite`.',
         }
       );
+    }
+  }
+  const rawPreset = /** @type {any} */ (parsed).cliPreset;
+  if (rawPreset !== null && rawPreset !== undefined) {
+    const normPreset = String(rawPreset).trim().toLowerCase();
+    if (normPreset !== 'minimal' && normPreset !== 'standard' && normPreset !== 'full') {
+      return new CliError(`Invalid \`--preset\` value "${cleanSingleLine(rawPreset)}". Expected \`minimal\`, \`standard\`, or \`full\`.`, {
+        exitCode: 2,
+        code: 'INVALID_OPTION',
+        hint: 'Example: `hm statusline sync --preset standard --dry-run`.',
+      });
     }
   }
   const rawStrategy = /** @type {any} */ (parsed).cliStrategy;
@@ -1791,6 +1833,8 @@ export function createCliContext(
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
+    cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
+    cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,
@@ -3807,6 +3851,7 @@ const HELP_COMMAND_SIGNATURES = {
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
   hooks: 'hm hooks [--plain|--json]',
+  statusline: 'hm statusline [sync|render] [--preset <name>] [--dry-run|-n]',
   desktop: 'hm desktop [--plain|--json]',
   ps: 'hm ps [--plain|--json]',
   sessions: 'hm sessions [id] [--usage] [--plain|--json]',

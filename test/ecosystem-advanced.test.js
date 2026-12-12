@@ -629,7 +629,10 @@ test('#83 ecosystem: scanHooksAndPlugins inspects multi-harness hooks/plugins/co
 
     const state = { ecosystem: eco, tabFilter: { ecosystem: 'hook' }, tabSort: { ecosystem: 'type' } };
     const hookRows = getEcosystemItems(state);
-    assert.equal(hookRows.length, hooks.length);
+    // Statuslines moved to their own Statuslines section (#667).
+    assert.equal(hookRows.length, hooks.filter((h) => h.kind !== 'statusline').length);
+    const statuslineRows = getEcosystemItems({ ...state, tabFilter: { ecosystem: 'statusline' } });
+    assert.ok(statuslineRows.some((r) => r.kind === 'statusline' && r.harnessId === 'claude' && r.name === 'statusLine'));
 
     const issueRows = getEcosystemItems({ ...state, tabFilter: { ecosystem: 'issues' } });
     assert.ok(issueRows.some((r) => r.kind === 'hook' && r.hasIssue), 'Broken hooks must appear in Issues section');

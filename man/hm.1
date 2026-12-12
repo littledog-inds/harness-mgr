@@ -556,6 +556,27 @@ List detected harness hooks, plugins, custom commands, and agent configs
 .br
 \ \ hm hooks \-\-json
 .TP
+.B hm statusline [sync|render] [\-\-preset <minimal|standard|full>] [\-\-segments <list>] [\-\-source <path>] [\-\-targets <list>] [\-\-on\-drift <keep\-local|overwrite>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List harness statuslines (Claude Code, Codex, Gemini CLI, OpenCode, Hermes), sync one canonical statusline across them, or render it for Claude Code
+.br
+\fBAliases:\fR statuslines
+.br
+\fBOptions:\fR \-\-preset (Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|full>)); \-\-segments (Comma\-separated statusline segments for `hm statusline sync` or `render`: model, context, git\-branch, cwd, tokens, cost (<list>)); \-\-source (Sync source: canonical source file for agents/mcp sync, the portable agent dotfiles repository directory for hm dotfiles, or the winning skill scope (agents, claude, antigravity, hermes) or skill directory for `hm skills sync` (<path>)); \-\-targets (Comma\-separated list of target harnesses to sync (<list>)); \-\-on\-drift (Drift resolution policy when a managed target has local edits (<keep\-local|pull|overwrite>)); \-\-cwd (Target repository/workspace directory (<dir>)); \-\-dry\-run (Preview actions without making changes); \-n (Preview actions without making changes (alias for \-\-dry\-run)); \-\-yes (Confirm non\-interactively without prompting); \-y (Confirm non\-interactively without prompting); \-\-plain (Output stable, uncolored, non\-truncating tab\-separated records (1 record per line) for shell pipelines); \-\-json (Output machine\-readable JSON to stdout)
+.br
+\fBExamples:\fR
+.br
+\ \ hm statusline
+.br
+\ \ hm statusline \-\-json
+.br
+\ \ hm statusline sync \-\-dry\-run
+.br
+\ \ hm statusline sync \-\-preset full \-\-yes
+.br
+\ \ hm statusline sync \-\-segments model,context,git\-branch \-\-targets claude,codex
+.br
+\ \ hm statusline render \-\-segments model,context,cwd
+.TP
 .B hm sessions [id] [\-\-usage [\-\-days <N>]] [\-\-plain|\-\-json]
 List recent local sessions across harnesses with resume commands
 .br
