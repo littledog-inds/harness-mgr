@@ -36,9 +36,14 @@ test('#658: nightly workflow runs on a schedule and manual dispatch with read-on
 });
 
 test('#658: every nightly job drops checkout credentials and pins actions to a SHA', () => {
-  const uses = [...nightly.matchAll(/uses: (\S+)/g)].map((m) => m[1]);
+  const hostile = read('.github', 'workflows', 'hostile-env.yml');
+  const uses = [...(nightly + hostile).matchAll(/uses: (\S+)/g)].map((m) => m[1]);
   assert.ok(uses.length >= 9);
-  for (const ref of uses) assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned`);
+  for (const ref of uses) {
+    if (ref === './.github/workflows/hostile-env.yml') continue; // Same commit as the caller.
+    assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned`);
+  }
+  assert.match(flat(hostile), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/);
   for (const id of ['qa-scripts', 'windows-coverage', 'flake-detector']) {
     assert.match(job(id), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/, id);
   }
