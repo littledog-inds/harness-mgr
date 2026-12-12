@@ -631,6 +631,19 @@ export async function runTui(opts = {}) {
   const loadInventoryCacheSvc = inventoryService('loadInventoryCache', loadInventoryCache);
   const saveInventoryCacheSvc = inventoryService('saveInventoryCache', saveInventoryCache);
   const invalidateInventoryCacheSvc = inventoryService('invalidateInventoryCache', invalidateInventoryCache);
+  // #595: Node.js runtime findings read the host Node.js and may fetch the release index. A caller
+  // that injects any host scanner or Doctor mock gets no runtime report unless it injects this too.
+  const hostScanMocked =
+    inventoryScansInjected ||
+    ['scanRunningProcesses', 'listWslDistros', 'scanWslDistro', 'runDoctorDiagnostics'].some(
+      (name) => typeof rawServices[name] === 'function'
+    );
+  const resolveNodeRuntimeSvc =
+    typeof rawServices.resolveNodeRuntime === 'function'
+      ? rawServices.resolveNodeRuntime
+      : hostScanMocked
+        ? async () => null
+        : (/** @type {any} */ o) => import('./node-runtime.js').then((m) => m.resolveNodeRuntime(o));
   // Local-only refresh (#266) reads upstream versions from version-cache.json. A caller that injects a mock
   // version checker gets a no-op unless it injects this too, so fixtures never read the real cache.
   const hydrateFromVersionCache =
@@ -2071,12 +2084,19 @@ export async function runTui(opts = {}) {
     if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
     const runner = await ensureDoctorRunner();
     if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
+    // #595: Node.js EOL / Active LTS findings (cached LTS metadata, else one bounded fetch). The
+    // synchronous distro package-owner queries run in the Doctor worker, never on the render thread.
+    const nodeRuntime = await Promise.resolve()
+      .then(() => resolveNodeRuntimeSvc({ signal, env, osPkgResolver: null }))
+      .catch(() => null);
+    if (exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
     const { stale, diagnostics } = await runner.run({
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
+      nodeRuntime,
       signal,
     });
     if (stale || !diagnostics || exited || signal?.aborted || !refreshTracker.isCurrent(reqId)) return;
