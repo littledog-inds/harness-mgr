@@ -148,6 +148,31 @@ test('#757: checkWorkflowLint skips when disabled, when no workflows exist, and 
   }
 });
 
+test('#757: an unreadable .github/workflows fails lint instead of skipping', { skip: (IS_WIN || process.getuid?.() === 0) && 'POSIX permissions as non-root' }, () => {
+  const tmp = makeTempDir();
+  const dir = makeWorkflowRepo(tmp);
+  try {
+    fs.chmodSync(dir, 0o000);
+    const res = checkWorkflowLint({ repoRoot: tmp, resolveTool: () => assert.fail('must not resolve'), spawn: () => assert.fail('must not spawn') });
+    assert.equal(res.ok, false);
+    assert.equal(res.errors.length, 2);
+    assert.match(res.errors[0], /^actionlint: \.github\/workflows: cannot read directory \(EACCES/);
+    assert.match(formatWorkflowToolStatus(res.tools[0]), /FAIL \(\.github\/workflows\)/);
+    // A file where the directory should be counts as no workflows.
+    fs.chmodSync(dir, 0o755);
+    rmTemp(path.join(tmp, '.github'));
+    fs.writeFileSync(path.join(tmp, '.github'), '');
+    assert.ok(checkWorkflowLint({ repoRoot: tmp, requireWorkflowLint: true }).tools.every((t) => t.skipReason === 'no-workflows'));
+  } finally {
+    try {
+      fs.chmodSync(dir, 0o755);
+    } catch {
+      // already removed
+    }
+    rmTemp(tmp);
+  }
+});
+
 test('#757: checkWorkflowLint runs both tools with safe spawn options and fails on findings', () => {
   const tmp = makeTempDir();
   try {
@@ -348,6 +373,7 @@ test('#757: file-system-race flags CodeQL check-then-use shapes', () => {
   assert.deepEqual(rulesAt('if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true });', 'file-system-race'), [1]);
   assert.deepEqual(rulesAt('fs.existsSync(path.join(a, b)) && fs.unlinkSync(path.join(a, b));', 'file-system-race'), [1]);
   assert.deepEqual(rulesAt('if (!fs.existsSync(lock)) return;\nfs.unlinkSync(lock);', 'file-system-race'), [2]);
+  assert.deepEqual(rulesAt('if (!fs.existsSync(lock)) {\n  warn();\n  continue;\n}\nfs.unlinkSync(lock);', 'file-system-race'), [5]);
 });
 
 test('#757: file-system-race stays quiet where CodeQL does', () => {
@@ -372,6 +398,10 @@ test('#757: file-system-race stays quiet where CodeQL does', () => {
     'fs.statSync(p);\np = other;\nfs.writeFileSync(p, d);',
     // Catch that does not always leave.
     "try {\n  fd = fs.openSync(lock, 'wx');\n} catch (err) {\n  if (err.code !== 'EEXIST') return refuse(err);\n}\nraw = fs.readFileSync(lock, 'utf8');",
+    // The delete runs whether or not the check passed: outside the guarded body.
+    'if (fs.existsSync(p)) log(p);\nfs.rmSync(p, { force: true });',
+    'if (fs.existsSync(p)) {\n  log(p);\n}\nfs.rmSync(p, { force: true });',
+    'if (!fs.existsSync(p)) {\n  if (x) return;\n}\nfs.unlinkSync(p);',
     // Exists asserted in a test, then cleanup: not a guard.
     'assert.equal(fs.existsSync(rec), true);\nfs.unlinkSync(rec);',
     // Exists followed by non-destructive reads or listings.
@@ -472,6 +502,8 @@ test('#757: unanchored-alternation mirrors CodeQL misleading anchor precedence',
   assert.deepEqual(rulesAt('const re = /^usr|bin/;', 'unanchored-alternation'), [1]);
   assert.deepEqual(rulesAt("const re = new RegExp('^usr|bin');", 'unanchored-alternation'), [1]);
   assert.deepEqual(rulesAt("s.replace(/^usr|bin/g, '');", 'unanchored-alternation'), []);
+  assert.deepEqual(rulesAt("s.replace(new RegExp('^usr|bin'), '');", 'unanchored-alternation'), []);
+  assert.deepEqual(rulesAt("s.replace(RegExp('^usr|bin', 'g'), '');", 'unanchored-alternation'), []);
 });
 
 test('#757: nested-quantifier flags ambiguous repeats and leaves separated repeats alone', () => {
@@ -517,8 +549,10 @@ test('#757: hm-lint-ignore suppresses one rule on its line (or the next, from a 
     'const c = /(c+)+/; // hm-lint-ignore[unanchored-alternation] wrong rule',
     'const d = /(d+)+/; // hm-lint-ignore[nested-quantifier]',
     'const e = /(e+)+/;',
+    "log('hm-lint-ignore[nested-quantifier] inside a string', /(f+)+/);",
+    "const g = /(g+)+/; const u = 'http://x'; // hm-lint-ignore[nested-quantifier] after a URL string",
   ].join('\n');
-  assert.deepEqual(rulesAt(src, 'nested-quantifier'), [4, 5, 6]);
+  assert.deepEqual(rulesAt(src, 'nested-quantifier'), [4, 5, 6, 7]);
 });
 
 test('#757: checkCodeqlPatterns reports file:line diagnostics with repo-relative POSIX paths', () => {

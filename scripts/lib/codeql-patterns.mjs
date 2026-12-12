@@ -176,6 +176,49 @@ function exprKey(arg) {
 // Rules
 // ---------------------------------------------------------------------------
 
+const EXIT_KEYWORDS = new Set(['return', 'continue', 'break', 'throw']);
+
+/**
+ * True when the block `{ ... }` from `open` to `close` always leaves the enclosing flow: it holds a
+ * top-level `return`/`continue`/`break`/`throw` statement (not one nested in an `if`).
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} open
+ * @param {number} close
+ * @returns {boolean}
+ */
+function blockExits(tokens, open, close) {
+  let depth = 0;
+  for (let k = open + 1; k < close; k++) {
+    const t = tokens[k];
+    if (t.type === 'punct' && ['(', '[', '{', '${'].includes(t.value)) depth++;
+    else if (t.type === 'punct' && [')', ']', '}'].includes(t.value)) depth--;
+    else if (depth === 0 && t.type === 'ident' && EXIT_KEYWORDS.has(t.value)) {
+      if (k === open + 1 || isPunct(tokens[k - 1], ';') || isPunct(tokens[k - 1], '}')) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Last token index guarded by an `if (...)` condition that closes at `condClose`: its body, or
+ * every later token when the body always exits (`if (!existsSync(p)) return;`).
+ *
+ * @param {JsToken[]} tokens
+ * @param {number} condClose
+ * @returns {number}
+ */
+function ifGuardEnd(tokens, condClose) {
+  if (isPunct(tokens[condClose + 1], '{')) {
+    const bodyClose = matchClose(tokens, condClose + 1);
+    if (bodyClose < 0) return -1;
+    return blockExits(tokens, condClose + 1, bodyClose) ? Number.POSITIVE_INFINITY : bodyClose;
+  }
+  const first = tokens[condClose + 1];
+  if (first?.type === 'ident' && EXIT_KEYWORDS.has(first.value)) return Number.POSITIVE_INFINITY;
+  return statementEnd(tokens, condClose + 1);
+}
+
 /**
  * When the block closed at `close` is a `try { }` whose `catch` leaves the enclosing flow
  * unconditionally (return/continue/break/throw), code after the try statement only runs after the try body
@@ -195,19 +238,7 @@ function tryStatementEndIfCatchExits(tokens, close) {
   if (!isPunct(tokens[bodyOpen], '{')) return -1;
   const bodyClose = matchClose(tokens, bodyOpen);
   if (bodyClose < 0) return -1;
-  // Only an unconditional exit counts: a top-level `return`/`continue`/`break`/`throw` statement.
-  let depth = 0;
-  let exits = false;
-  for (let k = bodyOpen + 1; k < bodyClose && !exits; k++) {
-    const t = tokens[k];
-    if (t.type === 'punct' && ['(', '[', '{', '${'].includes(t.value)) depth++;
-    else if (t.type === 'punct' && [')', ']', '}'].includes(t.value)) depth--;
-    else if (depth === 0 && t.type === 'ident' && ['return', 'continue', 'break', 'throw'].includes(t.value)) {
-      const prev = tokens[k - 1];
-      exits = k === bodyOpen + 1 || isPunct(prev, ';') || isPunct(prev, '}');
-    }
-  }
-  if (!exits) return -1;
+  if (!blockExits(tokens, bodyOpen, bodyClose)) return -1;
   if (tokens[bodyClose + 1]?.type === 'ident' && tokens[bodyClose + 1].value === 'finally' && isPunct(tokens[bodyClose + 2], '{')) {
     return matchClose(tokens, bodyClose + 2);
   }
@@ -245,7 +276,7 @@ function findFileSystemRaces(tokens, calls) {
     const plainValue = check.args[0].every((t) => t.type !== 'punct' || t.value === '.');
     const singleIdent = check.args[0].length === 1 && check.args[0][0].type === 'ident' ? check.args[0][0].value : null;
 
-    const { end: regionEnd, guard } = checkContext(tokens, check.index, check.close);
+    const { end: regionEnd, guardEnd } = checkContext(tokens, check.index, check.close);
     const limit = regionEnd < 0 ? tokens.length : regionEnd;
     let depth = 0;
     for (let j = check.close + 1; j < limit; j++) {
@@ -277,7 +308,7 @@ function findFileSystemRaces(tokens, calls) {
       const use = byIndex.get(j);
       if (!use || exprKey(use.args[0]) !== key) continue;
       const codeqlHit = plainValue && CODEQL_USES.has(use.name) && !(isExists && READS.has(use.name));
-      const destructiveHit = isExists && guard && EXISTS_DESTRUCTIVE_USES.has(use.name);
+      const destructiveHit = isExists && j <= guardEnd && EXISTS_DESTRUCTIVE_USES.has(use.name);
       if (!codeqlHit && !destructiveHit) continue;
       out.push({
         line: use.line,
@@ -317,18 +348,20 @@ function statementEnd(tokens, from) {
  *   - evaluated conditionally (after `?`, `:`, `&&`, `||`, `??`, `=>`): the rest of the statement,
  *     or only the guarded body when the check sits in an `if (...)` / `while (...)` condition.
  *
- * `guard` is true when the check's result decides whether later code runs: it sits in an
- * `if (...)` / `while (...)` condition or is followed by `&&`, `||`, or `?`.
+ * `guardEnd` is the last token index whose execution the check's result decides (-1 for none):
+ * the body of the `if (...)` / `while (...)` whose condition holds the check (everything after it
+ * when that body always exits), or the rest of the expression after `check(...) &&`, `||`, `?`.
  *
  * @param {JsToken[]} tokens
  * @param {number} idx  index of the check's name token
  * @param {number} close  index of the check's closing paren
- * @returns {{ end: number, guard: boolean }}
+ * @returns {{ end: number, guardEnd: number }}
  */
 function checkContext(tokens, idx, close) {
   const after = tokens[close + 1];
-  const guard = isPunct(after, '&') || isPunct(after, '|') || (isPunct(after, '?') && !isPunct(tokens[close + 2], '.'));
-  const r = (/** @type {number} */ end, inCondition = false) => ({ end, guard: guard || inCondition });
+  const exprGuard = isPunct(after, '&') || isPunct(after, '|') || (isPunct(after, '?') && !isPunct(tokens[close + 2], '.'));
+  const exprGuardEnd = exprGuard ? statementEnd(tokens, close + 1) : -1;
+  const r = (/** @type {number} */ end, condGuardEnd = -1) => ({ end, guardEnd: Math.max(exprGuardEnd, condGuardEnd) });
   let conditional = false;
   for (let k = idx - 1; k >= 0; k--) {
     const t = tokens[k];
@@ -351,12 +384,13 @@ function checkContext(tokens, idx, close) {
     if (v === '(' || v === '[') {
       const kw = tokens[k - 1];
       if (v === '(' && kw?.type === 'ident' && (kw.value === 'if' || kw.value === 'while')) {
-        if (!conditional) return r(-1, true);
         const condClose = matchClose(tokens, k);
-        if (condClose < 0) return r(-1, true);
+        if (condClose < 0) return r(-1);
+        const guardEnd = ifGuardEnd(tokens, condClose);
+        if (!conditional) return r(-1, guardEnd);
         return r(
           isPunct(tokens[condClose + 1], '{') ? matchClose(tokens, condClose + 1) : statementEnd(tokens, condClose + 1),
-          true
+          guardEnd
         );
       }
       continue; // call arguments: keep walking outward
@@ -544,17 +578,19 @@ function findIncompleteEscaping(tokens, calls) {
 function collectRegexSources(tokens) {
   /** @type {{ line: number, body: string, usedAsReplace: boolean }[]} */
   const out = [];
+  // The pattern starting at `start` is the first argument of `.replace(` / `.replaceAll(`.
+  const isReplacePattern = (/** @type {number} */ start) =>
+    isPunct(tokens[start - 1], '(') &&
+    (tokens[start - 2]?.value === 'replace' || tokens[start - 2]?.value === 'replaceAll') &&
+    isPunct(tokens[start - 3], '.');
   for (let k = 0; k < tokens.length; k++) {
     const t = tokens[k];
     if (t.type === 'regex') {
-      const usedAsReplace =
-        isPunct(tokens[k - 1], '(') &&
-        (tokens[k - 2]?.value === 'replace' || tokens[k - 2]?.value === 'replaceAll') &&
-        isPunct(tokens[k - 3], '.');
-      out.push({ line: t.line, body: t.body ?? '', usedAsReplace });
+      out.push({ line: t.line, body: t.body ?? '', usedAsReplace: isReplacePattern(k) });
     } else if (t.type === 'ident' && t.value === 'RegExp' && isPunct(tokens[k + 1], '(') &&
                tokens[k + 2]?.type === 'string' && (isPunct(tokens[k + 3], ')') || isPunct(tokens[k + 3], ','))) {
-      out.push({ line: tokens[k + 2].line, body: tokens[k + 2].value, usedAsReplace: false });
+      const start = tokens[k - 1]?.type === 'ident' && tokens[k - 1].value === 'new' ? k - 1 : k;
+      out.push({ line: tokens[k + 2].line, body: tokens[k + 2].value, usedAsReplace: isReplacePattern(start) });
     }
   }
   return out;
@@ -571,8 +607,11 @@ function collectSuppressions(src) {
   for (let n = 0; n < lines.length; n++) {
     if (!lines[n].includes('hm-lint-ignore[')) continue;
     // A trailing comment covers its own line; a comment-only line also covers the next line.
+    // The marker must follow a comment opener, so text inside a string literal does not count.
     const commentOnly = /^\s*(?:\/\/|\/\*|\*)/.test(lines[n]);
+    const commentStart = commentOnly ? 0 : Math.min(...['//', '/*'].map((o) => lines[n].indexOf(o)).filter((i) => i >= 0));
     for (const m of lines[n].matchAll(SUPPRESS_RE)) {
+      if (!Number.isFinite(commentStart) || (m.index ?? 0) < commentStart) continue;
       for (const target of commentOnly ? [n + 1, n + 2] : [n + 1]) {
         if (!out.has(target)) out.set(target, new Set());
         out.get(target)?.add(m[1]);

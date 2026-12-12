@@ -56,17 +56,22 @@ export function formatToolFailure(res) {
 }
 
 /**
+ * Whether `.github/workflows/` holds any *.yml / *.yaml file. A missing directory means no
+ * workflows; any other read error is returned so it fails lint instead of skipping it.
+ *
  * @param {string} repoRoot
- * @returns {boolean}
+ * @returns {{ found: boolean, error: string | null }}
  */
-function hasWorkflowFiles(repoRoot) {
+function findWorkflowFiles(repoRoot) {
   let entries;
   try {
     entries = fs.readdirSync(path.join(repoRoot, WORKFLOW_DIR), { withFileTypes: true });
-  } catch {
-    return false;
+  } catch (err) {
+    const code = /** @type {{ code?: string }} */ (err)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { found: false, error: null };
+    return { found: false, error: `${WORKFLOW_DIR.split(path.sep).join('/')}: cannot read directory (${/** @type {Error} */ (err).message})` };
   }
-  return entries.some((e) => e.isFile() && /\.ya?ml$/i.test(e.name));
+  return { found: entries.some((e) => e.isFile() && /\.ya?ml$/i.test(e.name)), error: null };
 }
 
 /**
@@ -100,9 +105,12 @@ export function checkWorkflowLint(options) {
 
   /** @type {ToolResult[]} */
   let tools;
+  const workflows = options.skipWorkflowLint ? { found: false, error: null } : findWorkflowFiles(repoRoot);
   if (options.skipWorkflowLint) {
     tools = TOOLS.map((t) => toolResult(t.name, { skipped: true, skipReason: 'disabled' }));
-  } else if (!hasWorkflowFiles(repoRoot)) {
+  } else if (workflows.error) {
+    tools = TOOLS.map((t) => toolResult(t.name, { ok: false, errors: [`${t.name}: ${workflows.error}`] }));
+  } else if (!workflows.found) {
     tools = TOOLS.map((t) => toolResult(t.name, { skipped: true, skipReason: 'no-workflows' }));
   } else {
     const safeEnv = buildExternalEnv(repoRoot, env);
