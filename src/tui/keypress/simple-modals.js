@@ -106,7 +106,9 @@ export async function handleAboutModalKeypress(ctx, str, key) {
     render();
     return true;
   }
-  if (am.focusedLink && isEnterKey(key, str)) {
+  // Enter opens the focused link only while it is on screen; otherwise it closes, as with no focus.
+  const focusVisible = (runtime.lastHitMap.aboutLinkHits || []).some((h) => h.id === am.focusedLink);
+  if (am.focusedLink && focusVisible && isEnterKey(key, str)) {
     actions.openAboutLink(am.focusedLink);
     return true;
   }
