@@ -55,6 +55,8 @@ function sanitizeTmpPrefix(rawPrefix) {
  *   mode?: number,
  *   encoding?: string,
  *   mkdir?: boolean,
+ *   publishExclusive?: (staged: string, dest: string) => void,
+ *   beforePublish?: () => void,
  *   fsync?: boolean,
  *   tmpPrefix?: string,
  *   retries?: number,
@@ -97,6 +99,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
   let fd = null;
   let createdTmp = false;
   let renamed = false;
+  let cleanupError = null;
 
   try {
     if (shouldMkdir) {
@@ -139,6 +142,13 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     let attempt = 0;
     while (true) {
       try {
+        opts.beforePublish?.();
+        if (opts.publishExclusive) {
+          // Publish the complete file only if the destination is still absent.
+          // The finally block removes the staging name.
+          opts.publishExclusive(tmpPath, destPath);
+          break;
+        }
         fsOps.renameSync(tmpPath, destPath);
         renamed = true;
         break;
@@ -158,11 +168,23 @@ export function writeFileAtomic(destPath, data, opts = {}) {
       } catch {}
     }
     if (createdTmp && !renamed) {
-      try {
-        fsOps.unlinkSync(tmpPath);
-      } catch {}
+      for (let attempt = 0; ; attempt++) {
+        try {
+          fsOps.unlinkSync(tmpPath);
+          break;
+        } catch (err) {
+          if (err.code === 'ENOENT') break;
+          if (isWin && attempt < maxRetries && RETRYABLE_WIN_RENAME_CODES.has(err.code)) {
+            sleepSyncMs(retryDelays[attempt]);
+            continue;
+          }
+          cleanupError = err;
+          break;
+        }
+      }
     }
   }
+  if (cleanupError) throw cleanupError;
 }
 
 /**
