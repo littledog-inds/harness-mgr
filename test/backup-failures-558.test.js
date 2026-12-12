@@ -134,13 +134,14 @@ for (const [label, create, diff, restore] of [
   });
 
   test(`${label} restore preserves an existing directory at the destination`, async t => {
-    const { opts, target, snapshot } = fixture(t);
+    const { opts, target, snapshot, manifest } = fixture(t);
     fs.unlinkSync(target);
     fs.mkdirSync(target);
     const directory = await restore(snapshot.id, opts);
     assert.equal(directory.code, 'EACCES');
     assert.equal(directory.path, target);
     assert.equal(fs.statSync(target).isDirectory(), true);
+    assert.deepEqual(fs.readdirSync(path.dirname(manifest)), [path.basename(manifest)]);
   });
 
   test(`${label} restore preserves a live binary that cannot be backed up`, async t => {
