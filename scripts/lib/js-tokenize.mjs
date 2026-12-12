@@ -82,11 +82,15 @@ function canStartRegex(prevToken) {
 export function tokenizeJs(src, { keepComments = false } = {}) {
   const tokens = [];
   let lastCode = null;
+  let prevCode = null;
   // One entry per open `(`: true when it opens an if/while/for/with condition.
   const parenStack = [];
   const push = (tok) => {
     tokens.push(tok);
-    if (tok.type !== 'comment') lastCode = tok;
+    if (tok.type !== 'comment') {
+      prevCode = lastCode;
+      lastCode = tok;
+    }
   };
   const len = src.length;
   let i = 0;
@@ -291,7 +295,11 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
       continue;
     }
 
-    if (ch === '(') parenStack.push(lastCode?.type === 'ident' && CONTROL_KEYWORDS.has(lastCode.value));
+    if (ch === '(') {
+      // `obj.if(x)` / `obj?.for(x)` are method calls, not control statements.
+      const isMember = prevCode?.type === 'punct' && prevCode.value === '.';
+      parenStack.push(!isMember && lastCode?.type === 'ident' && CONTROL_KEYWORDS.has(lastCode.value));
+    }
     const tok = { type: 'punct', value: ch, line };
     if (ch === ')' && parenStack.pop()) tok.control = true;
     push(tok);

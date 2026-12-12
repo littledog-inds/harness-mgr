@@ -43,6 +43,9 @@ test('#557 scanner: flags unexplained empty catch blocks', () => {
   assert.deepEqual(lines('if (ok) /"/.test(s);\ntry { a(); } catch {}'), [2]);
   assert.deepEqual(lines('while (i--) /\'/.exec(s);\ntry { a(); } catch {}'), [2]);
   // Division after an ordinary call stays division.
+  // Same line on purpose: a misread regex would swallow the rest of the line, catch included.
+  assert.deepEqual(lines('const n = obj.if(x) / 2; try { f(); } catch {}'), [1]);
+  assert.deepEqual(lines('const n = obj?.for(x) / 2; try { f(); } catch {}'), [1]);
   assert.deepEqual(lines('const q = f(x) / 2; const z = "\'";\ntry { a(); } catch {}'), [2]);
 });
 
