@@ -17,7 +17,22 @@ const vscodeFork = (command, winRel = `bin/${command}.cmd`) =>
 
 /** CLI companions per DESKTOP_CATALOG id. */
 export const DESKTOP_CLI_COMPANIONS = Object.freeze({
-  vscode: [cli('code', { darwin: ['Contents/Resources/app/bin/code'], win32: ['bin/code.cmd'], linux: ['bin/code'] })],
+  // VS Code Insiders (its bundle or executable name says "Insiders") uses the command `code-insiders`; on
+  // macOS its bundle still names the launcher `bin/code` (the Homebrew cask links it as `code-insiders`).
+  vscode: [
+    cli(
+      'code',
+      { darwin: ['Contents/Resources/app/bin/code'], win32: ['bin/code.cmd'], linux: ['bin/code'] },
+      {
+        editions: [
+          {
+            match: /insiders/i,
+            ...cli('code-insiders', { darwin: ['Contents/Resources/app/bin/code'], win32: ['bin/code-insiders.cmd'], linux: ['bin/code-insiders'] }),
+          },
+        ],
+      },
+    ),
+  ],
   'cursor-ide': [vscodeFork('cursor', 'resources/app/bin/cursor.cmd')],
   'windsurf-ide': [vscodeFork('windsurf')],
   'zed-editor': [cli('zed', { darwin: ['Contents/MacOS/cli'], linux: ['../bin/zed'] }, { altCommands: ['zeditor', 'zedit', 'zed-editor'] })],
@@ -65,9 +80,11 @@ function isRunnableFile(p, platform, fsOps) {
 /** POSIX single-quote a path for a copyable shell command. */
 const shQuote = (p) => `'${String(p).replaceAll("'", `'\\''`)}'`;
 
-function remediation(command, bundledPath, platform) {
+function remediation(command, bundledPath, platform, home) {
   if (!bundledPath) return null;
   if (platform === 'win32') return `Add "${path.win32.dirname(bundledPath)}" to your user PATH, then open a new terminal.`;
+  // The launcher already sits where the link would go (Zed's `~/.local/bin/zed`): only PATH is missing.
+  if (bundledPath === path.posix.join(home, '.local', 'bin', command)) return 'Add ~/.local/bin to your PATH, then open a new terminal.';
   return `mkdir -p ~/.local/bin && ln -s ${shQuote(bundledPath)} ~/.local/bin/${command}`;
 }
 
@@ -88,8 +105,13 @@ export function detectCliCompanions(app, opts = {}) {
   const verify = typeof opts.verifyCommand === 'function' ? opts.verifyCommand : () => true;
   const base = appBaseDir(app, platform);
   const P = pathFor(platform);
+  // Only the bundle or executable name decides the edition, never a parent directory such as `/Users/insiders`.
+  const appName = app.installPath ? P.basename(String(app.installPath)) : '';
   const out = [];
-  for (const comp of companions) {
+  for (const listed of companions) {
+    // An edition of the app (VS Code Insiders) has its own command; use it for the PATH check and the fix.
+    const edition = (listed.editions || []).find((e) => e.match.test(appName));
+    const comp = edition ? { ...edition, match: undefined } : listed;
     if (!CMD_RE.test(String(comp.command || ''))) continue;
     const commands = [comp.command, ...(comp.altCommands || []).filter((c) => CMD_RE.test(String(c)))];
     let onPathAt = null;
@@ -115,7 +137,7 @@ export function detectCliCompanions(app, opts = {}) {
       onPath: Boolean(onPathAt),
       path: onPathAt,
       bundledPath,
-      hint: status === 'unwired' ? remediation(comp.command, bundledPath, platform) : null,
+      hint: status === 'unwired' ? remediation(comp.command, bundledPath, platform, home) : null,
     });
   }
   return out;

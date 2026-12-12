@@ -27,23 +27,34 @@ const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;]*m/g, '');
 const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 
 /** A fake fs: `files` (path -> mode) are runnable files, `dirs` are directories; nothing else exists. */
-function fakeFs({ files = {}, dirs = [] } = {}) {
+function fakeFs({ files = {}, dirs = [], links = {}, texts = {} } = {}) {
   const norm = (p) => String(p).replace(/\\/g, '/');
   const fileMap = new Map(Object.entries(files).map(([p, m]) => [norm(p), m]));
   const dirSet = new Set(dirs.map(norm));
+  const linkMap = new Map(Object.entries(links).map(([p, t]) => [norm(p), t]));
   const stat = (p) => {
     const k = norm(p);
-    if (fileMap.has(k)) return { isFile: () => true, isDirectory: () => false, mode: fileMap.get(k), size: 16 };
-    if (dirSet.has(k)) return { isFile: () => false, isDirectory: () => true, mode: 0o40755, size: 0 };
+    if (fileMap.has(k)) return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, mode: fileMap.get(k), size: 16 };
+    if (dirSet.has(k)) return { isFile: () => false, isDirectory: () => true, isSymbolicLink: () => false, mode: 0o40755, size: 0 };
     throw enoent();
   };
   return {
     constants: fs.constants,
-    existsSync: (p) => fileMap.has(norm(p)) || dirSet.has(norm(p)),
+    existsSync: (p) => fileMap.has(norm(p)) || dirSet.has(norm(p)) || p in texts,
     statSync: stat,
-    lstatSync: stat,
-    readdirSync: () => [],
-    readFileSync: () => {
+    lstatSync: (p) => (linkMap.has(norm(p)) ? { isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true } : stat(p)),
+    readlinkSync: (p) => {
+      if (!linkMap.has(norm(p))) throw enoent();
+      return linkMap.get(norm(p));
+    },
+    // The direct children of a directory, from every path the fake knows.
+    readdirSync: (p) => {
+      const dir = `${norm(p).replace(/\/$/, '')}/`;
+      const kids = [...linkMap.keys(), ...fileMap.keys(), ...dirSet].filter((k) => k.startsWith(dir)).map((k) => k.slice(dir.length).split('/')[0]);
+      return [...new Set(kids)];
+    },
+    readFileSync: (p) => {
+      if (norm(p) in texts) return texts[norm(p)];
       throw enoent();
     },
     realpathSync: (p) => String(p),
@@ -151,6 +162,34 @@ test('detectCliCompanions: Windows bin/*.cmd, Linux alt command names, home-rela
   const lres = detectCliCompanions(lms, { platform: 'darwin', home: '/home/u', fs: fakeFs({ files: { '/home/u/.lmstudio/bin/lms': 0o755 } }), resolveCommand: () => null });
   assert.equal(lres[0].status, 'unwired');
   assert.equal(lres[0].bundledPath, '/home/u/.lmstudio/bin/lms');
+
+  // Zed's launcher already sits at ~/.local/bin/zed: the fix is PATH, not a self-referencing `ln -s`.
+  const zlocal = { ...zed, installPath: '/home/u/.local/libexec/zed-editor' };
+  const zl = detectCliCompanions(zlocal, { platform: 'linux', home: '/home/u', fs: fakeFs({ files: { '/home/u/.local/bin/zed': 0o755 } }), resolveCommand: () => null });
+  assert.equal(zl[0].status, 'unwired');
+  assert.equal(zl[0].hint, 'Add ~/.local/bin to your PATH, then open a new terminal.');
+
+  // VS Code Insiders checks and links `code-insiders`; stable VS Code still needs `code` itself.
+  const vsc = DESKTOP_CATALOG.find((e) => e.id === 'vscode');
+  const insiders = { ...vsc, installed: true, installPath: '/Applications/Visual Studio Code - Insiders.app' };
+  // The macOS Insiders bundle names its launcher `bin/code`.
+  const insBin = '/Applications/Visual Studio Code - Insiders.app/Contents/Resources/app/bin/code';
+  const onlyInsiders = (c) => (c === 'code-insiders' ? '/usr/local/bin/code-insiders' : null);
+  const insOk = detectCliCompanions(insiders, { platform: 'darwin', fs: fakeFs({ files: { [insBin]: 0o755 } }), resolveCommand: onlyInsiders });
+  assert.equal(insOk[0].status, 'ok');
+  const insUnwired = detectCliCompanions(insiders, { platform: 'darwin', fs: fakeFs({ files: { [insBin]: 0o755 } }), resolveCommand: () => null });
+  assert.equal(insUnwired[0].command, 'code-insiders');
+  assert.equal(insUnwired[0].hint, `mkdir -p ~/.local/bin && ln -s '${insBin}' ~/.local/bin/code-insiders`);
+  // A parent directory named `insiders` does not make stable VS Code the Insiders edition.
+  const stablePath = '/Users/insiders/Applications/Visual Studio Code.app';
+  const stable = detectCliCompanions({ ...vsc, installed: true, installPath: stablePath }, { platform: 'darwin', fs: fakeFs(), resolveCommand: onlyInsiders });
+  assert.equal(stable[0].command, 'code');
+  assert.equal(stable[0].status, 'missing');
+  // The scan finds an Insiders-only install on Windows and Linux too.
+  assert.ok(vsc.exePaths.some((p) => p.endsWith('Code - Insiders.exe')));
+  const linuxIns = detectCliCompanions({ ...vsc, installed: true, installPath: '/usr/share/code-insiders/code-insiders' }, { platform: 'linux', fs: fakeFs({ files: { '/usr/share/code-insiders/bin/code-insiders': 0o755 } }), resolveCommand: () => null });
+  assert.equal(linuxIns[0].command, 'code-insiders');
+  assert.equal(linuxIns[0].status, 'unwired');
 });
 
 test('detectCliCompanions skips apps that are not installed or only headless', () => {
@@ -241,6 +280,22 @@ test('scanDesktopApps detects a registry-only app (Linux) and checks CLI compani
   assert.equal(acme.fromRegistry, true);
   assert.equal(acme.installPath, '/opt/Acme/acme');
   assert.equal(res.installed.length, 1);
+
+  // An Insiders-only Linux install is found by the scan, and its CLI check names `code-insiders`.
+  const ins = await scanDesktopApps({
+    platform: 'linux',
+    home: '/nonexistent-home-637',
+    desktopDirs: [],
+    registryApps: [],
+    fs: fakeFs({ files: { '/usr/share/code-insiders/code-insiders': 0o755, '/usr/share/code-insiders/bin/code-insiders': 0o755 } }),
+    readElfArch: () => null,
+    pathEnv: '',
+    resolveCommand: () => null,
+  });
+  const vscIns = ins.installed.find((a) => a.id === 'vscode');
+  assert.equal(vscIns?.installPath, '/usr/share/code-insiders/code-insiders');
+  assert.equal(vscIns.cliCompanions[0].command, 'code-insiders');
+  assert.equal(vscIns.cliCompanions[0].status, 'unwired');
 
   const none = await scanDesktopApps({ platform: 'linux', home: '/nonexistent-home-637', desktopDirs: [], registryApps: [], fs: fakeFs(), pathEnv: '', resolveCommand: () => null });
   assert.equal(none.installed.length, 0);
@@ -346,14 +401,49 @@ test('app install verification: a rescan finds the app by its desktop id', async
 test('app uninstall dispatches to the owning manager per platform', () => {
   const zed = regApp('app-zed');
   const mac = { id: 'zed-editor', installed: true, installPath: '/Applications/Zed.app', source: '/Applications' };
-  const listed = (paths) => () => paths;
-  const cask = resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: fakeFs({ dirs: ['/opt/homebrew/Caskroom/zed'] }), brewListCask: listed(['/Applications/Zed.app']) });
+  // Homebrew moves the declared app to its appdir and leaves `Caskroom/<token>/<version>/<source>` as a link to it.
+  const room = '/opt/homebrew/Caskroom/zed';
+  const meta = (appdir) => ({
+    [`${room}/.metadata/INSTALL_RECEIPT.json`]: JSON.stringify({ source: { version: '0.200.0' }, uninstall_artifacts: [{ app: ['Zed.app'] }] }),
+    [`${room}/.metadata/config.json`]: JSON.stringify({ default: { appdir } }),
+  });
+  const caskFs = (appdir, links = { [`${room}/0.200.0/Zed.app`]: `${appdir}/Zed.app` }, texts = meta(appdir)) =>
+    fakeFs({ dirs: [room, '/Applications/Zed.app', '/Users/u/Applications/Zed.app'], links, texts });
+  const cask = resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Applications') });
   assert.equal(cask.status, 'uninstall');
   assert.deepEqual(cask.action, { cmd: '/opt/homebrew/bin/brew', args: ['uninstall', '--cask', 'zed'], label: 'brew uninstall --cask zed' });
-  // The cask exists but owns another copy (custom --appdir): the scanned bundle is a manual removal.
-  const ambiguous = resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: fakeFs({ dirs: ['/opt/homebrew/Caskroom/zed'] }), brewListCask: listed(['/Users/u/Applications/Zed.app']) });
-  assert.equal(ambiguous.status, 'manual');
-  assert.match(ambiguous.reason, /does not list \/Applications\/Zed\.app/);
+  // The cask owns another copy (custom --appdir): name only the scanned bundle, never the cask.
+  const other = 'Homebrew cask zed did not install /Applications/Zed.app; move /Applications/Zed.app to the Trash';
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Users/u/Applications') }).reason, other);
+  // Intel Homebrew can own the scanned copy while Apple silicon Homebrew owns another one.
+  const intel = '/usr/local/Caskroom/zed';
+  const twoFs = fakeFs({
+    dirs: [room, intel, '/Applications/Zed.app', '/Users/u/Applications/Zed.app'],
+    links: { [`${room}/0.200.0/Zed.app`]: '/Users/u/Applications/Zed.app', [`${intel}/0.200.0/Zed.app`]: '/Applications/Zed.app' },
+    texts: { ...meta('/Users/u/Applications'), ...Object.fromEntries(Object.entries(meta('/Applications')).map(([k, v]) => [k.replace(room, intel), v])) },
+  });
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: twoFs }).action?.cmd, '/usr/local/bin/brew');
+  // A stale version, or a link the cask does not declare, never proves ownership.
+  const extra = { [`${room}/0.200.0/Zed.app`]: '/Users/u/Applications/Zed.app', [`${room}/0.199.0/Zed.app`]: '/Applications/Zed.app', [`${room}/0.200.0/Other.app`]: '/Applications/Zed.app' };
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Users/u/Applications', extra) }).reason, other);
+  // Ownership is unknown (an entry that is not a link, no receipt, a link that is not the declared target, or a
+  // spelling hm cannot stat): hm names the check, never the Trash or the cask.
+  const unknown = 'hm cannot read the Homebrew records of cask zed; run `brew list --cask zed` to check that it owns /Applications/Zed.app before you remove it';
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Applications', {}) }).reason, unknown);
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Applications', undefined, {}) }).reason, unknown);
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Applications', { [`${room}/0.200.0/Zed.app`]: '/tmp/Zed.app' }) }).reason, unknown);
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/applications') }).reason, unknown);
+  // File identity uses BigInt IDs: 64-bit inode numbers that differ only above 2^53 are different bundles.
+  const inoFs = (scannedIno) => {
+    const base = caskFs('/Users/u/Applications');
+    const stat = base.statSync;
+    return { ...base, statSync: (p, o) => (o?.bigint ? { ...stat(p), dev: 1n, ino: p.startsWith('/Users/') ? 2n ** 60n : scannedIno } : stat(p)) };
+  };
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: inoFs(2n ** 60n + 1n) }).reason, other);
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: inoFs(2n ** 60n) }).status, 'uninstall');
+  // `brew install --cask --appdir` records the override as `explicit.appdir`, which wins over the default.
+  const explicitMeta = { ...meta('/Applications'), [`${room}/.metadata/config.json`]: JSON.stringify({ default: { appdir: '/Users/u/Applications' }, explicit: { appdir: '/Applications' } }) };
+  assert.equal(resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: caskFs('/Applications', undefined, explicitMeta) }).status, 'uninstall');
   const dragged = resolveAppUninstallAction(zed, mac, { platform: 'darwin', fs: fakeFs() });
   assert.equal(dragged.status, 'manual');
   assert.match(dragged.reason, /not a Homebrew cask; move it to the Trash/);
@@ -364,6 +454,11 @@ test('app uninstall dispatches to the owning manager per platform', () => {
   assert.equal(resolveAppUninstallAction(zed, { ...mac, installPath: 'C:/Program Files/Zed/Zed.exe' }, { platform: 'win32', fs: fakeFs() }).action.args.at(-1), 'machine');
   assert.equal(resolveAppUninstallAction(zed, { ...mac, installPath: 'D:/Tools/Zed/Zed.exe' }, { platform: 'win32', fs: fakeFs() }).status, 'manual');
   assert.equal(resolveAppUninstallAction(regApp('app-goose-desktop'), mac, { platform: 'win32', fs: fakeFs() }).status, 'manual');
+  // VS Code Insiders is not the stable winget package: manual, never `winget uninstall Microsoft.VisualStudioCode`.
+  const ins = resolveAppUninstallAction(regApp('app-vscode'), { ...mac, installPath: 'C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe' }, { platform: 'win32', fs: fakeFs() });
+  assert.equal(ins.status, 'manual');
+  const stableWin = resolveAppUninstallAction(regApp('app-vscode'), { ...mac, installPath: 'C:\\Users\\u\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe' }, { platform: 'win32', fs: fakeFs() });
+  assert.equal(stableWin.action?.args[2], 'Microsoft.VisualStudioCode');
 
   const home = '/home/u';
   const flat = resolveAppUninstallAction(zed, { ...mac, installPath: '/home/u/.local/share/flatpak/exports/share/applications/dev.zed.Zed.desktop' }, { platform: 'linux', homeDir: home, fs: fakeFs({ dirs: ['/home/u/.local/share/flatpak/app/dev.zed.Zed'] }) });
@@ -371,6 +466,9 @@ test('app uninstall dispatches to the owning manager per platform', () => {
   // A system-wide Flatpak (no per-user app dir) needs root: manual.
   assert.equal(resolveAppUninstallAction(zed, { ...mac, installPath: '/usr/bin/zed' }, { platform: 'linux', homeDir: home, fs: fakeFs() }).status, 'manual');
   // The scan picked a different copy (/usr/bin): the user Flatpak is never removed in its place.
+  // Another edition's exported launcher (`<appId>.insiders.desktop`) is not this Flatpak.
+  const insFlat = resolveAppUninstallAction(regApp('app-vscode'), { ...mac, installPath: '/home/u/.local/share/flatpak/exports/share/applications/com.visualstudio.code.insiders.desktop' }, { platform: 'linux', homeDir: home, fs: fakeFs({ dirs: ['/home/u/.local/share/flatpak/app/com.visualstudio.code'] }) });
+  assert.equal(insFlat.status, 'manual');
   const otherCopy = resolveAppUninstallAction(regApp('app-vscode'), { ...mac, installPath: '/usr/bin/code' }, { platform: 'linux', homeDir: home, fs: fakeFs({ dirs: ['/home/u/.local/share/flatpak/app/com.visualstudio.code'] }) });
   assert.equal(otherCopy.status, 'manual');
   const snap = resolveAppUninstallAction(regApp('app-vscode'), { ...mac, installPath: '/snap/bin/code', source: 'Snap' }, { platform: 'linux', homeDir: home, fs: fakeFs() });
@@ -385,8 +483,14 @@ function appPlanOpts(home, installed) {
   return {
     homeDir: home,
     platform: 'darwin',
-    fs: fakeFs({ dirs: ['/opt/homebrew/Caskroom/claude'] }),
-    brewListCask: () => ['/Applications/Claude.app'],
+    fs: fakeFs({
+      dirs: ['/opt/homebrew/Caskroom/claude'],
+      links: { '/opt/homebrew/Caskroom/claude/1.0.0/Claude.app': '/Applications/Claude.app' },
+      texts: {
+        '/opt/homebrew/Caskroom/claude/.metadata/INSTALL_RECEIPT.json': JSON.stringify({ source: { version: '1.0.0' }, uninstall_artifacts: [{ app: ['Claude.app'] }] }),
+        '/opt/homebrew/Caskroom/claude/.metadata/config.json': JSON.stringify({ default: { appdir: '/Applications' } }),
+      },
+    }),
     scanDesktop: async () => {
       scans++;
       return { installed: typeof installed === 'function' ? installed(scans) : installed };
@@ -501,6 +605,21 @@ test('harness uninstall: the active npm package of several, Homebrew casks, wing
   const npmOpts = (real) => ({ resolveCommand: (cmd) => (cmd === 'opencode' ? '/p/bin/opencode' : null), classify: () => 'npm', realpathSync: () => real });
   const narrowed = await planUninstall({ id: 'opencode', _kind: 'cli' }, npmOpts('/p/lib/node_modules/opencode-ai/bin/opencode'));
   assert.equal(narrowed.package.action.label, 'npm uninstall -g --prefix /p opencode-ai');
+  // A project's `node_modules/.bin` on PATH is not a global install: no `--prefix <project>` guess.
+  const local = await planUninstall(
+    { id: 'gemini', _kind: 'cli' },
+    { platform: 'linux', homeDir: '/home/demo', resolveCommand: () => '/home/demo/project/node_modules/.bin/gemini', classify: () => 'npm', realpathSync: () => '/home/demo/project/node_modules/@google/gemini-cli/dist/index.js' },
+  );
+  assert.equal(local.package.status, 'manual');
+  assert.equal(local.package.action, null);
+  assert.equal(local.package.reason, '~/project/node_modules/.bin/gemini comes from the project in ~/project, not a global install; remove it there with `npm uninstall @google/gemini-cli`');
+  // A project directory named `lib` is still a project, not the global prefix above it.
+  const libProject = await planUninstall(
+    { id: 'gemini', _kind: 'cli' },
+    { platform: 'linux', homeDir: '/home/demo', resolveCommand: () => '/work/lib/node_modules/.bin/gemini', classify: () => 'npm', realpathSync: () => '/work/lib/node_modules/@google/gemini-cli/dist/index.js' },
+  );
+  assert.equal(libProject.package.action, null);
+  assert.match(libProject.package.reason, /comes from the project in \/work\/lib,/);
   // One catalog package, but another package owns the active command: manual, never a guess.
   const foreign = await planUninstall({ id: 'gemini', _kind: 'cli' }, { resolveCommand: () => '/p/bin/gemini', classify: () => 'npm', realpathSync: () => '/p/lib/node_modules/other-gemini/cli.js' });
   assert.equal(foreign.hasWork, false);

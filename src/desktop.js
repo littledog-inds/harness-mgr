@@ -136,6 +136,8 @@ export const DESKTOP_CATALOG = attachCliCompanions([
     exePaths: [
       path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code', 'Code.exe'),
       path.join(PROGRAM_FILES, 'Microsoft VS Code', 'Code.exe'),
+      path.join(LOCAL_APPDATA, 'Programs', 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
+      path.join(PROGRAM_FILES, 'Microsoft VS Code Insiders', 'Code - Insiders.exe'),
     ],
     homepage: 'https://code.visualstudio.com',
     description: 'Visual Studio Code with GitHub Copilot & agent extensions.',
@@ -973,8 +975,16 @@ const LINUX_DESKTOP_SPECS = {
   'cursor-ide': { bins: ['/usr/bin/cursor', '/opt/cursor/cursor', path.join(HOME, 'Applications', 'cursor.AppImage')], desktopRe: /cursor/i },
   'windsurf-ide': { bins: ['/usr/bin/windsurf', '/opt/Windsurf/windsurf'], desktopRe: /windsurf/i },
   vscode: {
-    bins: ['/usr/bin/code', '/usr/share/code/code', '/snap/bin/code'],
-    desktopRe: /^code\.desktop$|visual-studio-code|^com\.visualstudio\.code\.desktop$/i,
+    // Stable first, then Insiders (#637): an Insiders-only install is still VS Code.
+    bins: [
+      '/usr/bin/code',
+      '/usr/share/code/code',
+      '/snap/bin/code',
+      '/usr/bin/code-insiders',
+      '/usr/share/code-insiders/code-insiders',
+      '/snap/bin/code-insiders',
+    ],
+    desktopRe: /^code(-insiders)?\.desktop$|visual-studio-code|^com\.visualstudio\.code(\.insiders)?\.desktop$/i,
   },
   'warp-terminal': { bins: ['/usr/bin/warp-terminal', '/opt/warpdotdev/warp-terminal/warp'], desktopRe: /warp/i },
   'goose-desktop': { bins: ['/usr/bin/goose-desktop', '/opt/Goose/goose'], desktopRe: /goose/i },

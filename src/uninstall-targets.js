@@ -4,7 +4,6 @@
 
 import fs from 'node:fs';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { HARNESS_CATALOG } from './catalog.js';
 import { registryAppDesktopId } from './desktop-registry.js';
@@ -44,10 +43,10 @@ function pickInstall(entry, cmd, platform) {
   return null;
 }
 
-/** The Homebrew prefix whose `Caskroom/<token>` exists, or null. */
-function findCaskPrefix(token, fsOps, prefixes = TRUSTED_BREW_PREFIXES) {
-  if (!BREW_TOKEN_RE.test(token || '')) return null;
-  return prefixes.find((prefix) => isDir(path.posix.join(prefix, 'Caskroom', token), fsOps)) || null;
+/** The Homebrew prefixes whose `Caskroom/<token>` exists (Apple silicon and Intel Homebrew can both hold it). */
+function findCaskPrefixes(token, fsOps, prefixes = TRUSTED_BREW_PREFIXES) {
+  if (!BREW_TOKEN_RE.test(token || '')) return [];
+  return prefixes.filter((prefix) => isDir(path.posix.join(prefix, 'Caskroom', token), fsOps));
 }
 
 /** `brew uninstall --cask <token>` when `realPath` lives in that cask's Caskroom directory. */
@@ -68,27 +67,55 @@ function windowsInstallScope(app) {
 }
 
 /**
- * The `.app` paths that `brew list --cask <token>` reports, from the trusted Homebrew binary, without a
- * shell and with auto-update off. Any failure returns no paths, so the plan stays manual.
- *
- * @feature subprocess
- * @boundary Runs the read-only `brew list --cask <token>` from a trusted Homebrew prefix (shell: false, 20 s timeout, auto-update off) to check that the cask owns the detected app bundle before planning its uninstall.
+ * The app bundles that the installed cask declares. `.metadata/INSTALL_RECEIPT.json` names the installed
+ * version and its `app` artifacts, and `.metadata/config.json` names the appdir; Homebrew moves each app
+ * there and leaves a symlink to it at `<prefix>/Caskroom/<token>/<version>/<source>`. A target counts only
+ * when that link points at the declared target, so a stale version or an extra link never proves ownership.
+ * Reading these files needs no subprocess (`brew list --cask` prints Caskroom paths when stdout is a pipe).
+ * Returns null when hm cannot tell.
  */
-function caskAppPaths(brewBin, token, opts) {
-  if (typeof opts.brewListCask === 'function') return opts.brewListCask(brewBin, token) || [];
-  const res = spawnSync(brewBin, ['list', '--cask', token], {
-    shell: false,
-    encoding: 'utf8',
-    timeout: 20000,
-    maxBuffer: 1024 * 1024,
-    env: { ...process.env, HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_ANALYTICS: '1', HOMEBREW_NO_ENV_HINTS: '1' },
-  });
-  if (res.status !== 0 || typeof res.stdout !== 'string') return [];
-  // Lines look like `/Applications/Zed.app (1,234 files, 400MB)`.
-  return res.stdout
-    .split('\n')
-    .map((l) => l.trim().replace(/\s+\([^()]*\)$/, ''))
-    .filter((l) => l.startsWith('/') && /\.app$/i.test(l));
+function caskAppTargets(prefix, token, fsOps) {
+  const room = path.posix.join(prefix, 'Caskroom', token);
+  const readJson = (name) => JSON.parse(fsOps.readFileSync(path.posix.join(room, '.metadata', name), 'utf8'));
+  try {
+    const receipt = readJson('INSTALL_RECEIPT.json');
+    const ver = receipt?.source?.version;
+    // Homebrew's precedence: `--appdir` at install time, then HOMEBREW_CASK_OPTS, then the default.
+    const cfg = readJson('config.json');
+    const appdir = cfg?.explicit?.appdir ?? cfg?.env?.appdir ?? cfg?.default?.appdir;
+    if (typeof ver !== 'string' || !ver || ver.startsWith('.') || /[/\\]/.test(ver)) return null;
+    if (typeof appdir !== 'string' || !path.posix.isAbsolute(appdir)) return null;
+    const out = [];
+    for (const artifact of Array.isArray(receipt.uninstall_artifacts) ? receipt.uninstall_artifacts : []) {
+      if (!Array.isArray(artifact?.app)) continue;
+      const [src, options] = artifact.app;
+      if (typeof src !== 'string' || !src || src.split('/').includes('..')) return null;
+      const name = typeof options?.target === 'string' ? options.target : path.posix.basename(src);
+      const target = path.posix.resolve(appdir, name);
+      const link = path.posix.join(room, ver, src);
+      if (!fsOps.lstatSync(link).isSymbolicLink()) return null;
+      if (path.posix.resolve(path.posix.dirname(link), fsOps.readlinkSync(link)) !== target) return null;
+      out.push(target);
+    }
+    return out.length ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when two paths name the same bundle, false when they do not, null when hm cannot tell. */
+function sameBundle(a, b, fsOps) {
+  if (a === b) return true;
+  // Different spellings can name one bundle (a case-insensitive volume, `/System/Volumes/Data/...`, an
+  // appdir symlink): compare the file identity, and stay unknown when either path cannot be read.
+  try {
+    // BigInt IDs: 64-bit inode numbers above 2^53 would round to equal JS numbers.
+    const x = fsOps.statSync(a, { bigint: true });
+    const y = fsOps.statSync(b, { bigint: true });
+    return x.ino != null && x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -96,7 +123,7 @@ function caskAppPaths(brewBin, token, opts) {
  *
  * @param {any} item Registry/Discover app item (install actions come from it).
  * @param {any} app Scanned desktop app (installed).
- * @param {{ platform?: string, homeDir?: string, fs?: any, realpathSync?: (p: string) => string, brewPrefixes?: string[], brewListCask?: (brew: string, token: string) => string[] }} [opts]
+ * @param {{ platform?: string, homeDir?: string, fs?: any, realpathSync?: (p: string) => string, brewPrefixes?: string[] }} [opts]
  */
 export function resolveAppUninstallAction(item, app, opts = {}) {
   const platform = opts.platform || process.platform;
@@ -110,15 +137,24 @@ export function resolveAppUninstallAction(item, app, opts = {}) {
   if (platform === 'darwin') {
     const cask = pickInstall(item, 'brew', 'darwin');
     const token = cask?.args[1] === '--cask' ? cask.args[2] : null;
-    const prefix = token ? findCaskPrefix(token, fsOps, opts.brewPrefixes) : null;
-    // The cask must own the scanned bundle: `brew list --cask <token>` names the app path it installed.
-    const brewBin = prefix ? path.posix.join(prefix, 'bin', 'brew') : null;
-    const owned = brewBin && app.installPath ? caskAppPaths(brewBin, token, opts).includes(app.installPath) : false;
-    if (owned) {
-      const action = make(brewBin, ['uninstall', '--cask', token]);
-      return { ...base, status: 'uninstall', source: 'brew cask', action, reason: `runs \`${action.label}\`` };
+    const prefixes = token ? findCaskPrefixes(token, fsOps, opts.brewPrefixes) : [];
+    const want = path.posix.resolve(app.installPath || '/');
+    let unknown = false;
+    // The cask of one prefix must own the scanned bundle: its declared app target is that bundle.
+    for (const prefix of prefixes) {
+      const targets = app.installPath ? caskAppTargets(prefix, token, fsOps) : null;
+      const matches = (targets || []).map((t) => sameBundle(t, want, fsOps));
+      if (matches.includes(true)) {
+        const action = make(path.posix.join(prefix, 'bin', 'brew'), ['uninstall', '--cask', token]);
+        return { ...base, status: 'uninstall', source: 'brew cask', action, reason: `runs \`${action.label}\`` };
+      }
+      if (targets === null || matches.includes(null)) unknown = true;
     }
-    if (prefix) return manual(`Homebrew cask ${token} does not list ${shown}; remove it with \`brew uninstall --cask ${token}\` or move it to the Trash`, base);
+    if (prefixes.length && unknown) {
+      return manual(`hm cannot read the Homebrew records of cask ${token}; run \`brew list --cask ${token}\` to check that it owns ${shown || 'the app'} before you remove it`, base);
+    }
+    // The cask owns another copy: removing the cask would leave this one, so name only this bundle.
+    if (prefixes.length) return manual(`Homebrew cask ${token} did not install ${shown}; move ${shown} to the Trash`, base);
     return manual(`${shown || 'the app'} is not a Homebrew cask; move it to the Trash`, base);
   }
   if (platform === 'win32') {
@@ -126,7 +162,10 @@ export function resolveAppUninstallAction(item, app, opts = {}) {
     const id = winget?.args[2];
     // Bind winget to the scope of the detected copy, so it can never remove a copy in the other scope.
     const scope = windowsInstallScope(app);
-    if (id && WINGET_ID_RE.test(id) && scope) {
+    // An edition the scan found (VS Code Insiders) must be the package winget would remove.
+    const insiders = (v) => /insiders/i.test(String(v || ''));
+    const sameEdition = insiders(P.basename(String(app.installPath || ''))) === insiders(id);
+    if (id && WINGET_ID_RE.test(id) && scope && sameEdition) {
       const action = make('winget', ['uninstall', '--id', id, '-e', '--scope', scope]);
       return { ...base, status: 'uninstall', source: 'winget', action, reason: `runs \`${action.label}\`` };
     }
@@ -138,7 +177,7 @@ export function resolveAppUninstallAction(item, app, opts = {}) {
   // Only when the detected copy IS the per-user Flatpak (its exported launcher), so another copy is never removed.
   const flatRoot = P.join(home, '.local', 'share', 'flatpak');
   const rel = app.installPath ? P.relative(flatRoot, app.installPath) : '..';
-  const isUserFlatpakCopy = Boolean(appId) && !rel.startsWith('..') && !P.isAbsolute(rel) && P.basename(app.installPath).startsWith(`${appId}.`);
+  const isUserFlatpakCopy = Boolean(appId) && !rel.startsWith('..') && !P.isAbsolute(rel) && [`${appId}.desktop`, appId].includes(P.basename(app.installPath));
   if (appId && FLATPAK_APP_ID_RE.test(appId) && isUserFlatpakCopy && isDir(P.join(flatRoot, 'app', appId), fsOps)) {
     const action = make('flatpak', ['uninstall', '--user', '-y', appId]);
     return { ...base, status: 'uninstall', source: 'flatpak', action, reason: `runs \`${action.label}\`` };
@@ -232,8 +271,18 @@ function bindNpmPrefix(pkg, owner, activePath, opts) {
   const marker = `/node_modules/${name}/`;
   let prefix = null;
   const at = real.indexOf(marker);
+  // A project's `node_modules/.bin` on PATH is not a global install, even in a project directory named `lib`.
+  const act = String(activePath || '').replace(/\\/g, '/');
+  const binAt = act.lastIndexOf('/node_modules/.bin/');
+  const before = at > 0 ? real.slice(0, at) : '';
+  const project = binAt > 0 ? act.slice(0, binAt) : at > 0 && P !== path.win32 && !before.endsWith('/lib') ? before : null;
+  if (project) {
+    const home = path.posix.resolve(opts.homeDir || os.homedir());
+    const reason = `${pkg.path} comes from the project in ${tildify(project, home, path.posix)}, not a global install; remove it there with \`npm uninstall ${name}\``;
+    return { ...pkg, status: 'manual', action: null, reason, _reasonFinal: true };
+  }
   if (at > 0) {
-    const before = real.slice(0, at);
+    // POSIX globals live in `<prefix>/lib/node_modules`; Windows globals in `<prefix>/node_modules`.
     prefix = before.endsWith('/lib') ? before.slice(0, -4) : before;
   } else if (lines.slice(1).join('\n').replace(/\\/g, '/').includes(marker) && typeof activePath === 'string') {
     // A Windows shim names `%~dp0\node_modules\<pkg>`: the prefix is the shim's own directory.
@@ -294,7 +343,10 @@ export async function planHarnessUninstall(item, opts, planPackage) {
     const owner = `${real || ''}\n${readShimText(activePath, opts)}`;
     pkg = await planPackage(harnessPackageItem(h, owner), opts);
     if (pkg.status === 'uninstall') pkg = bindNpmPrefix(pkg, owner, activePath, opts);
-    if (pkg.status !== 'uninstall') {
+    if (pkg._reasonFinal) {
+      const { _reasonFinal, ...rest } = pkg;
+      pkg = rest;
+    } else if (pkg.status !== 'uninstall') {
       pkg = { ...pkg, reason: `hm cannot tell which of ${h.npmPackages.join(', ')} owns ${pkg.path || first.path}; remove it with \`npm uninstall -g\`` };
     }
   } else if (first.status === 'manual' && (first.source === 'user-bin' || first.source === 'PATH')) {
