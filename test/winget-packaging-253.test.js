@@ -1027,7 +1027,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(releaseYml.includes('WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"'));
   assert.match(releaseYml, /node scripts\/build-windows-zip\.mjs \\\s+--include-winget/);
   const checksumInputs = releaseYml.slice(releaseYml.indexOf('(cd dist && sha256sum "$TARBALL_NAME"'), releaseYml.indexOf(' > SHA256SUMS.txt)'));
-  for (const asset of ['TARBALL_NAME', 'WIN_X64_ZIP_NAME', 'WIN_ARM64_ZIP_NAME', 'WINGET_X64_ZIP_NAME', 'WINGET_ARM64_ZIP_NAME']) {
+  for (const asset of ['TARBALL_NAME', 'HOMEBREW_TARBALL_NAME', 'WIN_X64_ZIP_NAME', 'WIN_ARM64_ZIP_NAME', 'WINGET_X64_ZIP_NAME', 'WINGET_ARM64_ZIP_NAME']) {
     assert.ok(checksumInputs.includes(`"$${asset}"`));
   }
 
@@ -1036,6 +1036,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.notEqual(attestIdx, -1);
   const attestBlock = releaseYml.slice(attestIdx, releaseYml.indexOf('      - name:', attestIdx));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.tarball_path }}'));
+  assert.ok(attestBlock.includes('${{ steps.pack.outputs.homebrew_tarball_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_x64_zip_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.win_arm64_zip_path }}'));
   assert.ok(attestBlock.includes('${{ steps.pack.outputs.winget_x64_zip_path }}'));
@@ -1043,7 +1044,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(attestBlock.includes('dist/SHA256SUMS.txt'));
 
   // The same explicit asset list feeds release creation and recovery.
-  assert.ok(releaseYml.includes('assets=("$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "$WINGET_X64_ZIP_PATH" "$WINGET_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)'));
+  assert.ok(releaseYml.includes('assets=("$TARBALL_PATH" "$HOMEBREW_TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "$WINGET_X64_ZIP_PATH" "$WINGET_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)'));
   assert.ok(releaseYml.includes('for local_file in "${assets[@]}"; do'));
   assert.ok(releaseYml.includes('args=(release create "$RELEASE_TAG" "${assets[@]}"'));
 
