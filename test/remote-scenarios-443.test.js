@@ -538,15 +538,14 @@ test('#443 E2E: a refused browser action is not reported as opened', { timeout: 
     remote('key', 'o');
     const first = refusals();
     assert.match(first, /^Could not open http/);
-    // A second item must raise its own refusal while the first warning is still up.
-    remote('key', 'down');
-    remote('key', 'down');
+    // Use a different discover item that also has Open homepage in browser action.
     remote('key', 'down');
     remote('key', 'o');
     const second = refusals();
     assert.match(second, /^Could not open http/);
     assert.notEqual(second, first);
     const screen = remote('screen');
+    assert.match(screen, /Could not open/);
     assert.ok(screen.includes(second), `the screen does not show "${second}":\n${screen}`);
     assert.doesNotMatch(screen, /Opened http/);
   }, ['--remote-allow-mutations'])

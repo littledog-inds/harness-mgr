@@ -79,7 +79,10 @@
           "--cask",
           "cursor"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "linux"
+      ]
     },
     {
       "id": "app-vscode",
@@ -115,6 +118,17 @@
           "install",
           "--cask",
           "visual-studio-code"
+        ]
+      },
+      "installLinux": {
+        "label": "flatpak install --user -y flathub com.visualstudio.code",
+        "cmd": "flatpak",
+        "args": [
+          "install",
+          "--user",
+          "-y",
+          "flathub",
+          "com.visualstudio.code"
         ]
       }
     },
@@ -153,7 +167,10 @@
           "--cask",
           "windsurf"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "linux"
+      ]
     },
     {
       "id": "app-zed",
@@ -189,6 +206,17 @@
           "install",
           "--cask",
           "zed"
+        ]
+      },
+      "installLinux": {
+        "label": "flatpak install --user -y flathub dev.zed.Zed",
+        "cmd": "flatpak",
+        "args": [
+          "install",
+          "--user",
+          "-y",
+          "flathub",
+          "dev.zed.Zed"
         ]
       }
     },
@@ -230,7 +258,10 @@
           "--cask",
           "warp"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "linux"
+      ]
     },
     {
       "id": "app-opencode-desktop",
@@ -251,7 +282,12 @@
       "worksWith": [
         "opencode"
       ],
-      "description": "Companion desktop GUI for the open-source multi-model OpenCode coding agent."
+      "description": "Companion desktop GUI for the open-source multi-model OpenCode coding agent.",
+      "manualPlatforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-goose-desktop",
@@ -272,7 +308,12 @@
       "worksWith": [
         "goose"
       ],
-      "description": "Desktop GUI for Block's open-source local-first Goose developer agent."
+      "description": "Desktop GUI for Block's open-source local-first Goose developer agent.",
+      "manualPlatforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-antigravity",
@@ -293,7 +334,12 @@
       "worksWith": [
         "agy"
       ],
-      "description": "Google agent-first IDE paired with the Antigravity CLI (`agy`) and multi-agent workflows."
+      "description": "Google agent-first IDE paired with the Antigravity CLI (`agy`) and multi-agent workflows.",
+      "manualPlatforms": [
+        "win32",
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-lm-studio",
@@ -333,7 +379,10 @@
           "--cask",
           "lm-studio"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "linux"
+      ]
     },
     {
       "id": "app-kiro",
@@ -361,7 +410,11 @@
           "Amazon.Kiro",
           "-e"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-trae",
@@ -388,7 +441,10 @@
           "ByteDance.Trae",
           "-e"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "darwin"
+      ]
     },
     {
       "id": "app-pearai",
@@ -418,7 +474,11 @@
           "-e"
         ]
       },
-      "lastPushedAt": "2025-05-20"
+      "lastPushedAt": "2025-05-20",
+      "manualPlatforms": [
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-ollama",
@@ -460,6 +520,14 @@
           "ollama"
         ]
       },
+      "installLinux": {
+        "label": "brew install ollama",
+        "cmd": "brew",
+        "args": [
+          "install",
+          "ollama"
+        ]
+      },
       "lastPushedAt": "2026-12-07"
     },
     {
@@ -492,7 +560,21 @@
           "jan"
         ]
       },
-      "lastPushedAt": "2026-11-23"
+      "installLinux": {
+        "label": "flatpak install --user -y flathub ai.jan.Jan",
+        "cmd": "flatpak",
+        "args": [
+          "install",
+          "--user",
+          "-y",
+          "flathub",
+          "ai.jan.Jan"
+        ]
+      },
+      "lastPushedAt": "2026-11-23",
+      "manualPlatforms": [
+        "win32"
+      ]
     },
     {
       "id": "app-anythingllm",
@@ -522,7 +604,11 @@
           "-e"
         ]
       },
-      "lastPushedAt": "2026-12-06"
+      "lastPushedAt": "2026-12-06",
+      "manualPlatforms": [
+        "darwin",
+        "linux"
+      ]
     },
     {
       "id": "app-cherry-studio",
@@ -559,6 +645,17 @@
           "install",
           "--cask",
           "cherry-studio"
+        ]
+      },
+      "installLinux": {
+        "label": "flatpak install --user -y flathub com.cherry_ai.CherryStudio",
+        "cmd": "flatpak",
+        "args": [
+          "install",
+          "--user",
+          "-y",
+          "flathub",
+          "com.cherry_ai.CherryStudio"
         ]
       },
       "lastPushedAt": "2026-12-07"
@@ -630,7 +727,10 @@
           "--cask",
           "ghostty"
         ]
-      }
+      },
+      "manualPlatforms": [
+        "linux"
+      ]
     },
     {
       "id": "app-superlogical-rex",
@@ -650,7 +750,11 @@
       "worksWith": [
         "any"
       ],
-      "description": "Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents."
+      "description": "Persistent terminal and session multiplexer built on libghostty for long-running shells and AI coding agents.",
+      "manualPlatforms": [
+        "win32",
+        "darwin"
+      ]
     }
   ],
   "utilities": [

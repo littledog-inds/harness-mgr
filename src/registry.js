@@ -88,6 +88,7 @@ const ALLOWED_REMOTE_INSTALL_CMD_MAP = Object.freeze({
   rustup: 'rustup',
   go: 'go',
   brew: 'brew',
+  flatpak: 'flatpak',
 });
 const ALLOWED_REMOTE_INSTALL_CMDS = new Set(Object.keys(ALLOWED_REMOTE_INSTALL_CMD_MAP));
 const HEX_ALPHABET = '0123456789abcdef';
@@ -115,6 +116,9 @@ const GO_MOD_RE = /^[a-z0-9.-]+\/[a-z0-9._/-]+@[a-z0-9._-]+$/i;
 const GO_MOD_VER_RE = /@(?:latest|v[a-z0-9._-]+)$/i;
 const BREW_FORMULA_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[0-9][a-z0-9._-]{0,31})?$/;
 const BREW_CASK_RE = /^[a-z0-9][a-z0-9._-]{0,63}(?:@[a-z0-9._-]{1,31})?$/;
+// Flathub application id: reverse-DNS with 3-7 segments (`dev.zed.Zed`, `com.cherry_ai.CherryStudio`).
+export const FLATPAK_APP_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}(?:\.[A-Za-z0-9_-]{1,63}){2,6}$/;
+const SAFE_MAC_APP_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,62}\.app$/;
 const SAFE_SKILL_SELECTOR_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const ALLOWED_VERSION_ARG_MAP = Object.freeze({
   '--version': '--version',
@@ -417,10 +421,19 @@ function isSafeNpmRegistrySpec(spec) {
   return true;
 }
 
+/** Up to 4 safe `.app` bundle file names, or null. */
+function validateMacAppNames(raw) {
+  if (!Array.isArray(raw)) return null;
+  const names = raw
+    .slice(0, 4)
+    .filter((n) => typeof n === 'string' && SAFE_MAC_APP_NAME_RE.test(n) && !n.includes('..'));
+  return names.length ? [...new Set(names)] : null;
+}
+
 /**
  * @feature network
  * @feature subprocess
- * @boundary Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew) and derives deterministic labels.
+ * @boundary Validates remote registry install actions against an allowlisted package-manager grammar (npm, uv, cargo, winget, rustup, go, brew, flatpak) and derives deterministic labels.
  */
 export function validateInstallAction(raw) {
   if (!isPlainObject(raw)) return null;
@@ -496,6 +509,15 @@ export function validateInstallAction(raw) {
         !/\.rb$/i.test(cask) &&
         !LOCAL_ARCHIVE_RE.test(cask);
     }
+  } else if (cmd === 'flatpak') {
+    // ['install', '--user', '-y', 'flathub', appId] (#637): per-user install from Flathub only, no root.
+    valid =
+      args.length === 5 &&
+      args[0] === 'install' &&
+      args[1] === '--user' &&
+      args[2] === '-y' &&
+      args[3] === 'flathub' &&
+      isSafeToken(args[4], FLATPAK_APP_ID_RE, 128);
   }
 
   if (!valid) return null;
@@ -583,6 +605,11 @@ function validateEntry(raw, kind) {
 
   if (kind === 'app') {
     entry.desktopId = safeStr(raw.desktopId, 48) || null;
+    // #637: extra `.app` bundle names for registry-only apps, and the platforms that need a manual download.
+    const macAppNames = validateMacAppNames(raw.macAppNames);
+    if (macAppNames) entry.macAppNames = macAppNames;
+    const manualPlatforms = validatePlatforms(raw.manualPlatforms);
+    if (manualPlatforms) entry.manualPlatforms = manualPlatforms;
     entry.installWin = validateInstallAction(raw.installWin);
     entry.installMac = validateInstallAction(raw.installMac);
     entry.install = validateInstallAction(raw.install);
@@ -1113,6 +1140,10 @@ function buildCleanEntryRecord(entry, kind) {
 
   if (kind === 'app') {
     clean.desktopId = entry.desktopId ? reconstructPrintableText(entry.desktopId, 48) : null;
+    const macAppNames = validateMacAppNames(entry.macAppNames);
+    if (macAppNames) clean.macAppNames = macAppNames;
+    const manualPlatforms = validatePlatforms(entry.manualPlatforms);
+    if (manualPlatforms) clean.manualPlatforms = manualPlatforms;
     clean.installWin = buildCleanInstallRecord(entry.installWin);
     clean.installMac = buildCleanInstallRecord(entry.installMac);
     clean.install = buildCleanInstallRecord(entry.install);
@@ -1958,6 +1989,7 @@ export function resolveRegistryInstallAction(entry, kind, opts = {}) {
       }
       if (!act || typeof act !== 'object' || !act.cmd) continue;
       if (act.cmd === 'winget' && !isWin) continue;
+      if (act.cmd === 'flatpak' && !isLinux) continue;
       if (act.cmd === 'brew') {
         if (isWin) continue;
         if (!isMac && Array.isArray(act.args) && act.args.includes('--cask')) continue;

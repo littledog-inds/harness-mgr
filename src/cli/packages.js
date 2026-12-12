@@ -1411,6 +1411,12 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
         ok = false;
         verifyError = `Installer exited 0, but no '${verification.commands.join("' / '")}' executable was found on PATH or in known install directories.`;
       }
+    } else if (target.discoverKind === 'app' && typeof deps.scanDesktopApps === 'function') {
+      // #637: rescan for the app; a miss only warns, since app install layouts vary.
+      const appCli = await import('./app-install.js');
+      const v = await appCli.verifyDesktopAppInstall(target, deps.scanDesktopApps);
+      appCli.reportDesktopAppVerification(target, v, { isJson, quiet });
+      verification = { verified: v.verified, binaryPath: v.installPath, binDir: null, version: v.version, onPath: null };
     }
   }
   // #613/#617/#631: register an MCP server or LSP, or link the skills, only after the package installed.
@@ -1624,6 +1630,11 @@ async function runInstallCommand(ctx, deps = null) {
       hint: "Run 'hm discover' to see available IDs.",
     });
   }
+  // #637: an app is checked with a fresh desktop scan, also when desktop detection is off.
+  const appCli = target.discoverKind === 'app' ? await import('./app-install.js') : null;
+  // A fresh scan with the registry that resolved the target, which may be newer than the early scan.
+  const scanApps = () => scanDesktopApps({ signal, cliCompanions: false, registryApps: activeRegistry?.apps || [] });
+  if (appCli) target.alreadyInstalled = Boolean(await appCli.findInstalledDesktopApp(target, scanApps));
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
   const dryRun = isDryRun(ctx);
   const quiet = isQuietMode(ctx);
@@ -1758,10 +1769,16 @@ async function runInstallCommand(ctx, deps = null) {
     }
     return;
   }
+  if (appCli && !target.defaultInstall?.cmd) {
+    // #637: no installer to run here; point at the download and rescan after the manual install.
+    await appCli.runManualAppInstall(ctx, target, { scan: scanApps, isJson, quiet, ...deps?.appInstall });
+    return;
+  }
   await runInstallWithPrerequisiteCheck(target, ctx, {
     detectMissingInstallPrerequisite,
     resolveInstalledPrerequisiteTarget,
     installDiscoverHarness,
+    ...(appCli ? { scanDesktopApps: scanApps } : {}),
     ...deps,
     ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),
     ...(skillSelection ? { afterInstall: () => skillCli.linkSkillsAfterInstall(ctx, target, skillSelection, skillDeps) } : {}),

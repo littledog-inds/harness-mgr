@@ -506,11 +506,11 @@ export const COMMAND_SPECS = [
     name: 'uninstall',
     aliases: ['remove'],
     group: 'Core',
-    summary: 'Uninstall a catalog MCP server, skill pack or skill, utility, or LSP (backup first)',
+    summary: 'Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, or harness (backup first)',
     usage: 'hm uninstall <id> [--dry-run|-n] [--yes|-y] [--json] [--harnesses <list>] [--keep-package] [--force|-f]',
     allowedFlags: ['--dry-run', '-n', '--yes', '-y', '--json', '--harnesses', '--keep-package', '--force', '-f'],
     maxPositionals: 1,
-    examples: ['hm uninstall mcp-context7 --dry-run', 'hm uninstall mcp-context7 --harnesses codex --keep-package', 'hm remove skill-superpowers --yes', 'hm uninstall util-tokenade --json --yes', 'hm uninstall lsp-typescript -n'],
+    examples: ['hm uninstall mcp-context7 --dry-run', 'hm uninstall mcp-context7 --harnesses codex --keep-package', 'hm remove skill-superpowers --yes', 'hm uninstall util-tokenade --json --yes', 'hm uninstall lsp-typescript -n', 'hm uninstall app-zed --dry-run', 'hm uninstall gemini -n'],
   },
   {
     name: 'desktop',

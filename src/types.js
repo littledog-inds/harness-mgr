@@ -235,6 +235,22 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {DesktopLaunchAction | null} launchAction
  * @property {boolean} [headless] True when only a companion server binary is installed (no GUI app).
  * @property {DesktopCompanionBinary[]} [companions]
+ * @property {DesktopCliCompanion[]} [cliCompanions] Editor CLI commands (`code`, `zed`...) and whether PATH reaches them (#637).
+ * @property {boolean} [fromRegistry] True for an app that only the Discover registry defines (#637).
+ */
+
+/**
+ * CLI command that a desktop app bundles (#637).
+ * @typedef {Object} DesktopCliCompanion
+ * @property {string} id
+ * @property {string} name
+ * @property {'cli'} kind
+ * @property {string} command
+ * @property {'ok' | 'unwired' | 'missing'} status `unwired`: in the app bundle but not on PATH.
+ * @property {boolean} onPath
+ * @property {string | null} path
+ * @property {string | null} bundledPath
+ * @property {string | null} hint
  */
 
 /**

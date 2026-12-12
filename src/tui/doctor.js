@@ -348,6 +348,8 @@ function doctorKindBadge(item) {
     case 'arch':
     case 'arch-mismatch':
       return theme.warn(`${icons.warn} arch`);
+    case 'desktop-cli':
+      return sev === 'warn' ? theme.warn(`${icons.pathOff} cli`) : theme.muted(`${icons.avail} cli`);
     case 'state-bloat':
       if (sev === 'error') return theme.err(c.bold(`${icons.error} state`));
       if (sev === 'info') return theme.info(`${icons.avail} state`);

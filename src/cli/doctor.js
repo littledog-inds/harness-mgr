@@ -959,6 +959,17 @@ export async function cmdDoctor(rawCtx) {
     console.log('');
   }
 
+  // #637: editor CLIs (`code`, `zed`...) missing from PATH.
+  for (const it of (diagnostics.items || []).filter((x) => x.kind === 'desktop-cli')) {
+    issueCount++;
+    const badge = it.severity === 'warn' ? c.bold(c.yellow('[CLI]')) : c.bold(c.gray('[CLI]'));
+    logWrapped(cleanSingleLine(it.title), { indent: 2, continuationIndent: detailIndent, prefix: `${badge}    ` });
+    if (it.cliCompanion?.bundledPath) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.bundledPath)), { prefix: 'Found:  ', preserveWhitespace: true });
+    if (it.cliCompanion?.hint) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.hint)), { prefix: 'Fix:    ', style: c.cyan, preserveWhitespace: true });
+    else if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
+    console.log('');
+  }
+
   if (artifacts.length) {
     issueCount += artifacts.length;
     const total = artifacts.reduce((s, a) => s + (a.sizeBytes || 0), 0);

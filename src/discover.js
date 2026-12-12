@@ -6,6 +6,7 @@ import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platfor
 import { isWslInteropDir } from './inventory-cache.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
+import { registryAppDesktopId } from './desktop-registry.js';
 import {
   REGISTRY_SUB_CATEGORIES,
   SKILL_CATEGORIES,
@@ -1187,6 +1188,7 @@ function classifyInstallActionPlatform(spec) {
     return args.includes('--cask') ? 'darwin' : 'unix';
   }
   if (base === 'bash' || base === 'sh') return 'unix';
+  if (base === 'flatpak') return 'linux';
   return 'generic';
 }
 
@@ -1197,6 +1199,7 @@ function getCommandEligiblePlatforms(spec) {
   if (kind === 'win32') return ['win32'];
   if (kind === 'darwin') return ['darwin'];
   if (kind === 'unix') return ['darwin', 'linux', 'wsl'];
+  if (kind === 'linux') return ['linux'];
   return ['win32', 'darwin', 'linux', 'wsl'];
 }
 
@@ -1435,7 +1438,9 @@ export function buildDiscoverCatalog(state, opts = {}) {
         via: detectViaBadge(defaultInstall),
         addedAt: a.addedAt || null,
         isNew: isRecentlyAdded(a.addedAt),
-        alreadyInstalled: Boolean(a.desktopId && installedAppIds.has(a.desktopId)),
+        // Registry-only apps are detected under their derived desktop id (#637).
+        alreadyInstalled: Boolean(registryAppDesktopId(a) && installedAppIds.has(registryAppDesktopId(a))),
+        manualInstall: !defaultInstall?.cmd,
         key: `disc:app:${a.id}`,
       };
     })
