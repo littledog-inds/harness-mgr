@@ -1131,12 +1131,25 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else if (topModal === 'about') {
     const bgLines = getBgLines();
+    /** @type {import('./about.js').AboutModalMeta} */
     const aboutMeta = { maxScroll: 0 };
-    const modalLines = buildAboutModal(renderState.aboutModal, renderState.selfUpdate, W, bodyH, aboutMeta);
+    const modalLines = buildAboutModal(renderState.aboutModal, renderState.selfUpdate, W, bodyH, aboutMeta, {
+      reducedMotion: Boolean(getEffectiveUi(renderState).reducedMotion),
+    });
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       hitMap.aboutMaxScroll = aboutMeta.maxScroll;
+      hitMap.aboutListH = aboutMeta.listH;
+      hitMap.aboutLinkRows = aboutMeta.linkRows;
+      hitMap.aboutAnimated = Boolean(aboutMeta.animated);
+      hitMap.aboutLinkHits = (aboutMeta.links || []).map((l) => ({
+        id: l.id,
+        url: l.url,
+        row: 3 + placement.topPad + l.row,
+        startCol: placement.leftPad + 1 + l.col,
+        endCol: placement.leftPad + l.col + l.width,
+      }));
       hitMap.aboutBounds = {
         startCol: placement.leftPad + 1,
         endCol: placement.leftPad + placement.modalW,

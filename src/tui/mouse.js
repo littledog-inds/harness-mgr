@@ -96,7 +96,14 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         render();
       } else if (isLeftClick) {
         const ab = runtime.lastHitMap.aboutBounds;
-        if (!(ab && col >= ab.startCol && col <= ab.endCol && row >= ab.startRow && row <= ab.endRow)) {
+        const link = (runtime.lastHitMap.aboutLinkHits || []).find(
+          (h) => row === h.row && col >= h.startCol && col <= h.endCol
+        );
+        if (link) {
+          // Mouse reporting swallows the terminal's own link click, so the hit box opens it.
+          state.aboutModal.focusedLink = link.id;
+          actions.openAboutLink(link.id);
+        } else if (!(ab && col >= ab.startCol && col <= ab.endCol && row >= ab.startRow && row <= ab.endRow)) {
           state.aboutModal = null;
           render();
         }

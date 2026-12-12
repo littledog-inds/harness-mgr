@@ -213,6 +213,11 @@ function hasTruecolor() {
   return isColorEnabled() && ENV_TRUECOLOR;
 }
 
+/** True when stdout color is on and the terminal advertises 24-bit color. */
+export function isTruecolorEnabled() {
+  return hasTruecolor();
+}
+
 const fgRgb = (r, g, b) => (s) =>
   !isColorEnabled()
     ? String(s)

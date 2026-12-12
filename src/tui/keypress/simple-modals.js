@@ -4,6 +4,7 @@ import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.
 import { handleSettingsModalKey } from '../settings.js';
 import { handleWelcomeModalKey, buildWelcomeModal } from '../welcome.js';
 import { buildCommandPaletteItems, filterPaletteItems, handleCommandPaletteKey } from '../palette.js';
+import { getFocusableAboutLinkIds } from '../about.js';
 
 // Help overlay
 /**
@@ -69,6 +70,27 @@ export async function handleHelpModalKeypress(ctx, str, key) {
 
 // About harness-mgr overlay
 /**
+ * Move About link focus by `step` (wrapping), then scroll so the focused link is on screen.
+ * @param {Record<string, any>} am
+ * @param {Record<string, any>} hitMap Last frame's hit map (`aboutLinkRows`, `aboutListH`, `aboutMaxScroll`).
+ * @param {number} step
+ */
+function focusNextAboutLink(am, hitMap, step) {
+  const ids = getFocusableAboutLinkIds(am.info);
+  if (!ids.length) return;
+  const cur = ids.indexOf(am.focusedLink);
+  const next = cur < 0 ? (step > 0 ? 0 : ids.length - 1) : (cur + step + ids.length) % ids.length;
+  am.focusedLink = ids[next];
+  const row = hitMap?.aboutLinkRows?.[am.focusedLink];
+  const listH = Math.floor(Number(hitMap?.aboutListH) || 0);
+  if (!Number.isInteger(row) || listH < 1) return;
+  const maxScroll = Math.max(0, Math.floor(Number(hitMap.aboutMaxScroll) || 0));
+  const scroll = Math.min(maxScroll, am.scroll || 0);
+  if (row < scroll) am.scroll = row;
+  else if (row >= scroll + listH) am.scroll = Math.min(maxScroll, row - listH + 1);
+}
+
+/**
  * About modal keys.
  * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
  * @param {string} str
@@ -79,6 +101,17 @@ export async function handleAboutModalKeypress(ctx, str, key) {
   const { state, runtime, core, actions } = ctx;
   const { render } = core;
   const am = state.aboutModal;
+  if (key?.name === 'tab') {
+    focusNextAboutLink(am, runtime.lastHitMap, key.shift ? -1 : 1);
+    render();
+    return true;
+  }
+  // Enter opens the focused link only while it is on screen; otherwise it closes, as with no focus.
+  const focusVisible = (runtime.lastHitMap.aboutLinkHits || []).some((h) => h.id === am.focusedLink);
+  if (am.focusedLink && focusVisible && isEnterKey(key, str)) {
+    actions.openAboutLink(am.focusedLink);
+    return true;
+  }
   if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
     state.aboutModal = null;
     render();

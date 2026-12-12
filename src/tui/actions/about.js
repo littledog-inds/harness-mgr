@@ -1,6 +1,12 @@
 // TUI action controller: About modal (#482)
 
-import { buildAboutInfo, describeUpdateStatus, describeWslStatus, formatAboutClipboardText } from '../about.js';
+import {
+  buildAboutInfo,
+  describeUpdateStatus,
+  describeWslStatus,
+  formatAboutClipboardText,
+  getAboutLinks,
+} from '../about.js';
 import { mergeSelfUpdate } from '../state.js';
 
 /**
@@ -27,7 +33,7 @@ export function createAboutActions(ctx) {
     });
     // The WSL list streams in after startup; read it live so the modal never disagrees with the header chip.
     Object.defineProperty(info, 'wsl', { enumerable: true, get: () => describeWslStatus(state.wslInfo) });
-    state.aboutModal = { info, scroll: 0, checking };
+    state.aboutModal = { info, scroll: 0, checking, focusedLink: null, animTick: 0 };
     if (!state.selfUpdate?.installMode) {
       // self-update.js stays off the startup import path
       import('../../self-update.js')
@@ -87,8 +93,8 @@ export function createAboutActions(ctx) {
       await checkForUpdate(am);
       return;
     } else if (id === 'homepage') {
-      const ok = services.openExternalTarget(am.info.homepage);
-      setNotice(ok === false ? 'warn' : 'info', `${ok === false ? 'Could not open' : 'Opened'} ${am.info.homepage}`);
+      openAboutLink('docs');
+      return;
     } else if (id === 'whatsNew') {
       state.aboutModal = null;
       actions.openWelcomeModal('manual');
@@ -97,5 +103,24 @@ export function createAboutActions(ctx) {
     render();
   }
 
-  return { openAboutModal, runAboutAction };
+  /**
+   * Open one About link (`repo`, `docs`, `issues`, `org`) in the browser. Only a validated
+   * `https:` URL reaches `openExternalTarget`.
+   * @param {string} id
+   */
+  function openAboutLink(id) {
+    const am = state.aboutModal;
+    if (!am) return;
+    const link = getAboutLinks(am.info).find((l) => l.id === id);
+    if (!link) return;
+    if (!link.url) {
+      setNotice('warn', `Not opening ${link.label}: not an https:// link`);
+    } else {
+      const ok = services.openExternalTarget(link.url);
+      setNotice(ok === false ? 'warn' : 'info', `${ok === false ? 'Could not open' : 'Opened'} ${link.url}`);
+    }
+    render();
+  }
+
+  return { openAboutModal, runAboutAction, openAboutLink };
 }
