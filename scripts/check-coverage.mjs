@@ -10,9 +10,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+// The Windows baseline is about 90% lines and 79% branches in LCOV.
+// The Node 20 spec fallback weights branches by file length and reports about 77%.
 export const DEFAULT_THRESHOLDS = Object.freeze({
-  minLines: 60,
-  minBranches: 55,
+  minLines: 89,
+  minBranches: 76,
   minFuncs: 55,
 });
 
@@ -23,16 +25,20 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
  */
 export const ZERO_COVERAGE_ALLOWLIST = Object.freeze({});
 
-/**
- * Per-module minimum line coverage floors for core safety, parsing, and rendering modules.
- * Calibrated safely below live coverage so CI passes reliably across Windows/Linux/macOS
- * on Node 20 and Node 22 while catching meaningful regressions.
- */
-export const DEFAULT_MODULE_LINE_FLOORS = Object.freeze({
+// Mutators must clear both floors independently on every coverage run.
+const MUTATOR_FLOOR = Object.freeze({ lines: 80, branches: 75 });
+
+export const DEFAULT_MODULE_FLOORS = Object.freeze({
   'src/ansi.js': 80,
   'src/text.js': 80,
   'src/arch.js': 80,
-  'src/config.js': 70,
+  'src/auto-backup.js': MUTATOR_FLOOR,
+  'src/backup.js': MUTATOR_FLOOR,
+  'src/config.js': MUTATOR_FLOOR,
+  'src/dotfiles.js': MUTATOR_FLOOR,
+  'src/fs-safe.js': MUTATOR_FLOOR,
+  'src/self-update.js': MUTATOR_FLOOR,
+  'src/updater.js': MUTATOR_FLOOR,
   'src/doctor.js': 65,
   'src/doctor/diagnostics.js': 65,
   'src/doctor/install-inspect.js': 65,
@@ -934,9 +940,9 @@ export function checkZeroCoverageFiles(files, allowlist = ZERO_COVERAGE_ALLOWLIS
 }
 
 /**
- * Enforce per-module minimum line coverage floors for core safety/rendering modules.
+ * Check each configured metric for each module.
  */
-export function checkModuleFloors(files, floors = DEFAULT_MODULE_LINE_FLOORS) {
+export function checkModuleFloors(files, floors = DEFAULT_MODULE_FLOORS) {
   const byFile = new Map();
   for (const entry of files) {
     const key = process.platform === 'win32' ? entry.file.toLowerCase() : entry.file;
@@ -945,13 +951,21 @@ export function checkModuleFloors(files, floors = DEFAULT_MODULE_LINE_FLOORS) {
 
   const failures = [];
   const entries = Object.entries(floors || {});
-  for (const [relFile, minLinesPct] of entries) {
+  for (const [relFile, floor] of entries) {
     const key = process.platform === 'win32' ? relFile.toLowerCase() : relFile;
     const found = byFile.get(key);
-    if (!found) {
-      failures.push(`${relFile} missing from coverage report (min ${formatPct(minLinesPct)})`);
-    } else if (found.linesPct < minLinesPct) {
-      failures.push(`${relFile} lines ${formatPct(found.linesPct)} < ${formatPct(minLinesPct)}`);
+    if (!found || found.missingFromReport) {
+      failures.push(`${relFile} missing from coverage report`);
+      continue;
+    }
+    const metrics = typeof floor === 'number' ? { lines: floor } : floor;
+    for (const [metric, minimum] of Object.entries(metrics)) {
+      const actual = found[`${metric}Pct`];
+      if (!Number.isFinite(actual)) {
+        failures.push(`${relFile} missing ${metric} coverage`);
+      } else if (actual < minimum) {
+        failures.push(`${relFile} ${metric} ${formatPct(actual)} < ${formatPct(minimum)}`);
+      }
     }
   }
 
@@ -1168,7 +1182,7 @@ function main() {
 
   const thresholdResult = checkThresholds(report.totals, options);
   const zeroCoverageResult = checkZeroCoverageFiles(report.files, ZERO_COVERAGE_ALLOWLIST);
-  const moduleFloorsResult = checkModuleFloors(report.files, DEFAULT_MODULE_LINE_FLOORS);
+  const moduleFloorsResult = checkModuleFloors(report.files);
 
   const summary =
     `Lines ${formatPct(report.totals.linesPct)} (min ${formatPct(options.minLines)}), ` +
