@@ -2514,6 +2514,15 @@ function getSizeBytes(targetPath, maxDepth = 4) {
   }
 }
 
+// Harness-private bin dirs (#636): every entry is owned by one harness, so leftovers there are safe to list.
+const EXTRA_PRIVATE_BIN_DIRS = [
+  path.join(HOME, '.grok', 'bin'),
+  path.join(HOME, '.opencode', 'bin'),
+  path.join(HOME, '.pi', 'agent', 'bin'),
+];
+// ~/.herdr is also the user's config root, so it is scanned but keeps the filename-prefix allowlist.
+const EXTRA_CLEAN_DIRS = [...EXTRA_PRIVATE_BIN_DIRS, path.join(HOME, '.herdr')];
+
 /**
  * Scan known harness install directories for leftover .old / .old.* / .broken-* artifacts.
  */
@@ -2526,12 +2535,14 @@ export function scanLeftoverArtifacts(opts = {}) {
     : IS_WIN
       ? [
           path.join(HOME, '.local', 'bin'),
+          ...EXTRA_CLEAN_DIRS,
           path.join(LOCAL_APPDATA, 'agy', 'bin'),
           path.join(LOCAL_APPDATA, 'hermes'),
           path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
         ]
       : [
           path.join(HOME, '.local', 'bin'),
+          ...EXTRA_CLEAN_DIRS,
           path.join(HOME, '.hermes'),
           path.join(HOME, '.local', 'share', 'hermes'),
         ];
@@ -2555,11 +2566,13 @@ export function scanLeftoverArtifacts(opts = {}) {
   const knownPrivateDirs = new Set(
     (IS_WIN
       ? [
+          ...EXTRA_PRIVATE_BIN_DIRS,
           path.join(LOCAL_APPDATA, 'agy', 'bin'),
           path.join(LOCAL_APPDATA, 'hermes'),
           path.join(LOCAL_APPDATA, 'Programs', 'OpenAI', 'Codex', 'bin'),
         ]
       : [
+          ...EXTRA_PRIVATE_BIN_DIRS,
           path.join(HOME, '.hermes'),
           path.join(HOME, '.local', 'share', 'hermes'),
         ]

@@ -98,6 +98,14 @@ export function buildGlobalConfigTargets(home, localAppData, effectivePlatform =
     { filePath: path.join(home, '.gemini', 'settings.json'), harness: 'gemini', format: 'json', scope: 'global' },
     { filePath: path.join(codexHome || path.join(home, '.codex'), 'config.toml'), harness: 'codex', format: 'toml', scope: 'global' },
     { filePath: path.join(home, '.hermes', 'config.yaml'), harness: 'hermes', format: 'yaml', scope: 'global' },
+    { filePath: path.join(home, '.cursor', 'cli-config.json'), harness: 'cursor', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.cursor', 'hooks.json'), harness: 'cursor', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'antigravity-cli', 'settings.json'), harness: 'agy', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'antigravity-cli', 'config.json'), harness: 'agy', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'antigravity-cli', 'hooks.json'), harness: 'agy', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.gemini', 'antigravity', 'mcp_config.json'), harness: 'agy', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.pi', 'agent', 'settings.json'), harness: 'pi', format: 'json', scope: 'global' },
+    { filePath: path.join(home, '.grok', 'config.json'), harness: 'grok', format: 'json', scope: 'global' },
   ];
   if (effectivePlatform === 'win32' && localAppData) {
     const winHermesYaml = path.join(localAppData, 'hermes', 'config.yaml');
