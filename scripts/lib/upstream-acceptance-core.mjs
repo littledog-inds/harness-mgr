@@ -191,7 +191,7 @@ export function parseOpencodeMcpList(text) {
   const errors = [];
   let current = null;
   for (const line of lines(text)) {
-    if (/^Error:|Configuration is invalid/i.test(line.trim())) errors.push(line.trim());
+    if (/^(?:Error:|Configuration is invalid)/i.test(line.trim())) errors.push(line.trim());
     const head = OPENCODE_HEAD_RE.exec(line);
     if (head) {
       current = head[1];
