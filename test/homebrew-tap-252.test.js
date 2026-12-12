@@ -72,6 +72,23 @@ test('#252: generateHomebrewFormula produces deterministic, valid Homebrew Ruby 
   );
 });
 
+test('#780: the tap switches to the dedicated asset and a repeat bump is a no-op', () => {
+  for (const version of ['2.15.0', '2.15.0-rc.1']) {
+    const options = { version, sha256: SAMPLE_SHA256 };
+    const previous = generateHomebrewFormula(options);
+    const name = `harness-mgr-${version}-homebrew.tgz`;
+    const formula = generateHomebrewFormula({ ...options, tarballName: name });
+    assert.deepEqual(parseFormulaMetadata(formula), {
+      version,
+      sha256: SAMPLE_SHA256,
+      url: `https://github.com/${DEFAULT_REPO_SLUG}/releases/download/v${version}/${name}`,
+    });
+    const target = { ...options, generatedFormula: formula };
+    assert.equal(evaluateFormulaUpdate(previous, target).action, 'write');
+    assert.equal(evaluateFormulaUpdate(formula.replaceAll('\n', '\r\n'), target).action, 'noop');
+  }
+});
+
 test('#252: generateHomebrewFormula rejects invalid semver, URLs, SHA-256 digests, and Ruby injection payloads', () => {
   assert.throws(() => generateHomebrewFormula(null), /options object/i);
 
@@ -258,22 +275,23 @@ test('#252: compareSemver, parseFormulaMetadata, and evaluateFormulaUpdate enfor
 test('#252: generate-homebrew-formula CLI supports --version, --sha256, --out, --help, and clean error exits', () => {
   const tmpDir = makeTempDir();
   try {
-    const outPath = path.join(tmpDir, 'Formula', 'harness-mgr.rb');
+    const outPath = path.join(tmpDir, 'tap with spaces Ω', 'Formula', 'harness-mgr.rb');
     const scriptPath = path.join(REPO_ROOT, 'scripts', 'generate-homebrew-formula.mjs');
+    const tarballName = 'harness-mgr-2.15.0-homebrew.tgz';
 
     const okRes = spawnSync(
       process.execPath,
-      [scriptPath, '--version', '2.9.0', '--sha256', SAMPLE_SHA256, '--out', outPath],
+      [scriptPath, '--version', '2.15.0', '--tarball', tarballName, '--sha256', SAMPLE_SHA256, '--out', outPath],
       { cwd: REPO_ROOT, encoding: 'utf8', shell: false, windowsHide: true }
     );
     assert.equal(okRes.status, 0, okRes.stderr || okRes.stdout);
     const written = fs.readFileSync(outPath, 'utf8');
-    assert.equal(written, generateHomebrewFormula({ version: '2.9.0', sha256: SAMPLE_SHA256 }));
+    assert.equal(written, generateHomebrewFormula({ version: '2.15.0', sha256: SAMPLE_SHA256, tarballName }));
 
     // Stdout mode with --flag=value syntax
     const stdoutRes = spawnSync(
       process.execPath,
-      [scriptPath, '--version=2.9.0', `--sha256=${SAMPLE_SHA256}`],
+      [scriptPath, '--version=2.15.0', `--tarball=${tarballName}`, `--sha256=${SAMPLE_SHA256}`],
       { cwd: REPO_ROOT, encoding: 'utf8', shell: false, windowsHide: true }
     );
     assert.equal(stdoutRes.status, 0, stdoutRes.stderr);
@@ -393,9 +411,16 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
     'utf8'
   );
 
-  // release job exposes tarball_name and tarball_sha256 outputs
-  assert.ok(releaseYml.includes('tarball_name: ${{ steps.pack.outputs.tarball_name }}'));
-  assert.ok(releaseYml.includes('tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}'));
+  assert.ok(releaseYml.includes('HOMEBREW_TARBALL_NAME="harness-mgr-${PKG_VERSION}-homebrew.tgz"'));
+  assert.ok(releaseYml.includes('HOMEBREW_TARBALL_PATH="dist/${HOMEBREW_TARBALL_NAME}"'));
+  assert.ok(releaseYml.includes('cp -- "$TARBALL_PATH" "$HOMEBREW_TARBALL_PATH"'));
+  assert.ok(releaseYml.includes(`HOMEBREW_TARBALL_SHA256="$(awk -v f="$HOMEBREW_TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"`));
+  for (const field of ['name', 'path', 'sha256']) {
+    assert.ok(releaseYml.includes(`echo "homebrew_tarball_${field}=\${HOMEBREW_TARBALL_${field.toUpperCase()}}"`));
+  }
+  assert.ok(releaseYml.includes('homebrew_tarball_name: ${{ steps.pack.outputs.homebrew_tarball_name }}'));
+  assert.ok(releaseYml.includes('homebrew_tarball_sha256: ${{ steps.pack.outputs.homebrew_tarball_sha256 }}'));
+  assert.ok(releaseYml.includes('HOMEBREW_TARBALL_PATH: ${{ steps.pack.outputs.homebrew_tarball_path }}'));
 
   const jobIdx = releaseYml.indexOf('\n  homebrew-bump:\n');
   assert.notEqual(jobIdx, -1, 'release.yml must define homebrew-bump job');
@@ -409,10 +434,12 @@ test('#252: release.yml homebrew-bump job is guarded, retry-safe, CodeQL-safe, a
   assert.ok(jobBlock.includes('::notice::Skipping Homebrew tap formula bump:'));
   assert.ok(jobBlock.includes('GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}'));
   assert.ok(jobBlock.includes('PKG_VERSION: ${{ needs.release.outputs.version }}'));
-  assert.ok(jobBlock.includes('TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}'));
-  assert.ok(jobBlock.includes('TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}'));
+  assert.ok(jobBlock.includes('TARBALL_NAME: ${{ needs.release.outputs.homebrew_tarball_name }}'));
+  assert.ok(jobBlock.includes('TARBALL_SHA256: ${{ needs.release.outputs.homebrew_tarball_sha256 }}'));
   assert.ok(jobBlock.includes('TAP_REPO: littledog-inds/homebrew-tap'));
   assert.ok(jobBlock.includes('node scripts/generate-homebrew-formula.mjs'));
+  assert.ok(jobBlock.includes('--tarball "$TARBALL_NAME"'));
+  assert.ok(jobBlock.includes('--sha256 "$TARBALL_SHA256"'));
   assert.ok(jobBlock.includes('evaluateFormulaUpdate'));
   assert.ok(jobBlock.includes('gh auth setup-git --hostname github.com --force'));
   // Non-fast-forward retry refetches and re-evaluates without force-pushing

@@ -92,17 +92,26 @@ function checkNpmPack({ work, env }) {
 }
 
 function checkHomebrew({ work, env }) {
-  const tarball = npmPackTarball(work);
+  const version = packedVersion();
+  const name = `harness-mgr-${version}-homebrew.tgz`;
+  const tarball = path.join(work, name);
+  fs.copyFileSync(npmPackTarball(work), tarball);
   const sha256 = crypto.createHash('sha256').update(fs.readFileSync(tarball)).digest('hex');
   const formula = path.join(work, 'harness-mgr.rb');
-  expectOk(run(process.execPath, ['scripts/generate-homebrew-formula.mjs', '--version', packedVersion(), '--sha256', sha256, '--out', formula], { env }), 'generate formula');
+  expectOk(run(process.execPath, [
+    'scripts/generate-homebrew-formula.mjs', '--version', version, '--tarball', name,
+    '--sha256', sha256, '--out', formula,
+  ], { env }), 'generate formula');
+  const recipe = fs.readFileSync(formula, 'utf8');
+  const releaseUrl = `https://github.com/littledog-inds/harness-mgr/releases/download/v${version}/${name}`;
+  assert.ok(recipe.includes(`  url "${releaseUrl}"\n`));
   const ruby = run('ruby', ['-c', formula], { env });
   if (ruby.error) return 'skipped: ruby is not installed';
   expectOk(ruby, 'ruby -c formula');
   const brew = run('brew', ['--version'], { env });
   if (brew.error) return 'formula generated and syntax-checked; skipped brew (not installed)';
   // brew only installs a formula that lives in a tap, and it needs a file:// URL to stay offline.
-  const local = fs.readFileSync(formula, 'utf8').replace(/^(\s*url\s+)".*"$/m, `$1"${pathToFileURL(tarball).href}"`);
+  const local = recipe.replace(releaseUrl, () => pathToFileURL(tarball).href);
   const tapDir = path.join(work, 'tap');
   fs.mkdirSync(path.join(tapDir, 'Formula'), { recursive: true });
   fs.writeFileSync(path.join(tapDir, 'Formula', 'harness-mgr.rb'), local);

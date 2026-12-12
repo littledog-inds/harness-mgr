@@ -199,8 +199,8 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       prev_tag: ${{ steps.notes.outputs.prev_tag }}
-      tarball_name: ${{ steps.pack.outputs.tarball_name }}
-      tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
+      homebrew_tarball_name: ${{ steps.pack.outputs.homebrew_tarball_name }}
+      homebrew_tarball_sha256: ${{ steps.pack.outputs.homebrew_tarball_sha256 }}
       win_x64_zip_name: ${{ steps.pack.outputs.win_x64_zip_name }}
       win_x64_zip_sha256: ${{ steps.pack.outputs.win_x64_zip_sha256 }}
       win_arm64_zip_name: ${{ steps.pack.outputs.win_arm64_zip_name }}
@@ -357,7 +357,7 @@ jobs:
           name: windows-launchers
           path: dist/launchers
 
-      - name: Pack npm tarball, Windows portable zips, and generate SHA256SUMS
+      - name: Pack npm and Homebrew tarballs, Windows portable zips, and generate SHA256SUMS
         id: pack
         env:
           PKG_VERSION: ${{ steps.meta.outputs.version }}
@@ -372,6 +372,10 @@ jobs:
             echo "::error::Expected tarball not found at ${TARBALL_PATH}"
             exit 1
           fi
+
+          HOMEBREW_TARBALL_NAME="harness-mgr-${PKG_VERSION}-homebrew.tgz"
+          HOMEBREW_TARBALL_PATH="dist/${HOMEBREW_TARBALL_NAME}"
+          cp -- "$TARBALL_PATH" "$HOMEBREW_TARBALL_PATH"
 
           LAUNCHER_X64="dist/launchers/hm-x64.exe"
           LAUNCHER_ARM64="dist/launchers/hm-arm64.exe"
@@ -396,8 +400,8 @@ jobs:
             fi
           done
 
-          (cd dist && sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt)
-          TARBALL_SHA256="$(awk -v f="$TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          (cd dist && sha256sum "$TARBALL_NAME" "$HOMEBREW_TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt)
+          HOMEBREW_TARBALL_SHA256="$(awk -v f="$HOMEBREW_TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           WIN_X64_ZIP_SHA256="$(awk -v f="$WIN_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           WIN_ARM64_ZIP_SHA256="$(awk -v f="$WIN_ARM64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           TARBALL_SRI="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
@@ -405,7 +409,9 @@ jobs:
           {
             echo "tarball_name=${TARBALL_NAME}"
             echo "tarball_path=${TARBALL_PATH}"
-            echo "tarball_sha256=${TARBALL_SHA256}"
+            echo "homebrew_tarball_name=${HOMEBREW_TARBALL_NAME}"
+            echo "homebrew_tarball_path=${HOMEBREW_TARBALL_PATH}"
+            echo "homebrew_tarball_sha256=${HOMEBREW_TARBALL_SHA256}"
             echo "tarball_sri=${TARBALL_SRI}"
             echo "win_x64_zip_name=${WIN_X64_ZIP_NAME}"
             echo "win_x64_zip_path=${WIN_X64_ZIP_PATH}"
@@ -527,6 +533,7 @@ jobs:
         with:
           subject-path: |
             ${{ steps.pack.outputs.tarball_path }}
+            ${{ steps.pack.outputs.homebrew_tarball_path }}
             ${{ steps.pack.outputs.win_x64_zip_path }}
             ${{ steps.pack.outputs.win_arm64_zip_path }}
             dist/SHA256SUMS.txt
@@ -537,15 +544,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
-          TARBALL_NAME: ${{ steps.pack.outputs.tarball_name }}
+          HOMEBREW_TARBALL_PATH: ${{ steps.pack.outputs.homebrew_tarball_path }}
           TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
           WIN_X64_ZIP_PATH: ${{ steps.pack.outputs.win_x64_zip_path }}
           WIN_ARM64_ZIP_PATH: ${{ steps.pack.outputs.win_arm64_zip_path }}
         run: |
           set -euo pipefail
+          assets=("$TARBALL_PATH" "$HOMEBREW_TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "GitHub Release ${RELEASE_TAG} already exists; verifying existing assets before uploading..."
-            for local_file in "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "dist/SHA256SUMS.txt"; do
+            for local_file in "${assets[@]}"; do
               asset_name="$(basename "$local_file")"
               local_sha="$(sha256sum "$local_file" | awk '{print $1}')"
               existing_digest="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq ".assets[] | select(.name == \"${asset_name}\") | .digest // \"\"")"
@@ -579,7 +587,7 @@ jobs:
               gh release edit "$RELEASE_TAG" --draft=false --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --repo "$GH_REPO"
             fi
           else
-            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
+            args=(release create "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
             if [ "$IS_PRERELEASE" = "true" ]; then
               args+=(--prerelease)
             fi
@@ -1119,8 +1127,8 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PKG_VERSION: ${{ needs.release.outputs.version }}
-          TARBALL_NAME: ${{ needs.release.outputs.tarball_name }}
-          TARBALL_SHA256: ${{ needs.release.outputs.tarball_sha256 }}
+          TARBALL_NAME: ${{ needs.release.outputs.homebrew_tarball_name }}
+          TARBALL_SHA256: ${{ needs.release.outputs.homebrew_tarball_sha256 }}
           TAP_REPO: littledog-inds/homebrew-tap
         run: |
           set -euo pipefail
@@ -1129,7 +1137,7 @@ jobs:
             exit 0
           fi
           if [ -z "${PKG_VERSION:-}" ] || [ -z "${TARBALL_SHA256:-}" ] || [ -z "${TARBALL_NAME:-}" ]; then
-            echo "::error::Missing required release outputs (version, tarball_name, or tarball_sha256)."
+            echo "::error::Missing required release outputs (version, homebrew_tarball_name, or homebrew_tarball_sha256)."
             exit 1
           fi
 
