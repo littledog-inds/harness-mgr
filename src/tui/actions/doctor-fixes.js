@@ -297,6 +297,8 @@ export function createDoctorFixActions(ctx) {
       plan.installFinding ||
       plan.kind === 'lsp-broken' ||
       plan.kind === 'toolchain' ||
+      plan.kind === 'node-eol' ||
+      plan.kind === 'node-outdated' ||
       plan.kind === 'repair' ||
       (plan.kind === 'hm-shadowed' && Boolean(plan.hasStreamingCommands)) ||
       plan.kind === 'npm-allow-scripts' ||

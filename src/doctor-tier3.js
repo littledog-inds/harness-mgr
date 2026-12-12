@@ -13,6 +13,7 @@ import {
   resolveLocalPathSafe,
   stripJsoncComments,
 } from './ecosystem/shared.js';
+import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -606,6 +607,12 @@ export function buildTier3RemediationSteps(item, opts = {}) {
         'Run `npm i -g harness-mgr` in that shell to install a native Linux copy.',
         'Open a new WSL shell and run `command -v hm` to check that the path no longer starts with `/mnt/`.',
       ];
+      break;
+    }
+
+    case 'node-eol':
+    case 'node-outdated': {
+      steps = buildNodeUpgradeGuidance(item);
       break;
     }
 
