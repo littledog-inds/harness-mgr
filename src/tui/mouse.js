@@ -8,6 +8,7 @@ import {
   scrollSettingsModal,
 } from './settings.js';
 import { scrollWelcomeModal } from './welcome.js';
+import { activateActionMenuEntry, getActionMenuEntries } from './action-menu-model.js';
 import { PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { scrollBackupModal } from './backup.js';
@@ -337,13 +338,14 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     }
     if (topModal === 'actionMenu') {
       const menu = state.actionMenu;
+      const entries = getActionMenuEntries(menu);
       if (isWheelUp) {
         menu.selected = Math.max(0, menu.selected - 1);
         render();
         return;
       }
       if (isWheelDown) {
-        menu.selected = Math.min(menu.actions.length - 1, menu.selected + 1);
+        menu.selected = Math.min(Math.max(0, entries.length - 1), menu.selected + 1);
         render();
         return;
       }
@@ -351,12 +353,16 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
         const hit = (runtime.lastHitMap.modalItems || []).find(
           (it) => row >= it.rowStart && row <= it.rowEnd && col >= it.startCol && col <= it.endCol
         );
-        if (hit && menu.actions[hit.idx]) {
-          const chosen = menu.actions[hit.idx];
+        const close = () => {
           state.actionMenu = null;
-          await chosen.run();
-        } else {
-          state.actionMenu = null;
+        };
+        const onHeader = (runtime.lastHitMap.actionMenuHeaderRows || []).some(
+          (h) => row === h.row && col >= h.startCol && col <= h.endCol
+        );
+        if (!hit && onHeader) return;
+        // Clicking `More options ▸` opens the submenu; any other row runs; outside the rows closes.
+        if (!hit || !(await activateActionMenuEntry(menu, hit.idx, { close, render }))) {
+          close();
           render();
         }
       }

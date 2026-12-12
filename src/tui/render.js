@@ -1332,21 +1332,28 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
-    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2 };
+    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]), headerOffsets: /** @type {number[]} */ ([]) };
     const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
     if (hitMap) {
       const firstActionRow = 3 + placement.topPad + menuMeta.rowTop;
-      for (let i = 0; i < menuMeta.visibleCount; i++) {
+      // Section headers in `More options` (#751) are not clickable: map only the selectable rows.
+      for (const { idx, rowOffset } of menuMeta.items) {
         hitMap.modalItems.push({
-          idx: menuMeta.visibleStart + i,
-          rowStart: firstActionRow + i,
-          rowEnd: firstActionRow + i,
+          idx,
+          rowStart: firstActionRow + rowOffset,
+          rowEnd: firstActionRow + rowOffset,
           startCol: placement.leftPad + 2,
           endCol: placement.leftPad + placement.modalW - 1,
         });
       }
+      // Header rows are inside the modal: a click there must not count as an outside click.
+      hitMap.actionMenuHeaderRows = menuMeta.headerOffsets.map((off) => ({
+        row: firstActionRow + off,
+        startCol: placement.leftPad + 1,
+        endCol: placement.leftPad + placement.modalW,
+      }));
     }
   } else if (topModal === 'diff') {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };

@@ -27,6 +27,9 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
+import { normalizeAsciiChrome } from './ascii-chrome.js';
+
+export { buildActionMenuModal } from './action-menu-modal.js';
 
 /**
  * Shared internal footer for all Detail Popup variants (Installed/Discover, Doctor, Ecosystem).
@@ -68,87 +71,6 @@ export function renderCenteredOverlay(totalW, totalH, modalLines, withMeta = fal
   while (out.length < totalH) out.push('');
   const sliced = out.slice(0, totalH);
   return withMeta ? { lines: sliced, topPad, leftPad: leftPadLen, modalW, modalH, fullModalH } : sliced;
-}
-
-export function buildActionMenuModal(menu, totalW, totalH = null, meta = null) {
-  const safeW = Math.max(24, Math.floor(Number(totalW) || 80));
-  const boxW = Math.min(safeW, Math.max(Math.min(54, safeW), safeW - 12), 72);
-  const innerW = Math.max(16, boxW - 2);
-  const g = getUiGlyphs();
-  const actions = Array.isArray(menu?.actions) ? menu.actions : [];
-  const sel = actions.length > 0 ? Math.max(0, Math.min(menu.selected || 0, actions.length - 1)) : 0;
-
-  const hasSubtitle = Boolean(menu?.subtitle);
-  const headerRows = hasSubtitle ? 3 : 1; // leading blank + optional (subtitle + blank)
-  const hasMaxH = Number.isFinite(totalH) && totalH > 0;
-  const safeH = hasMaxH ? Math.max(7, Math.floor(totalH)) : null;
-  const tightFooter = safeH !== null && safeH < headerRows + 1 + 4 + 2;
-  const footerRows = tightFooter ? 3 : 4; // [blank] + rule + footer + [blank]
-  const maxVisible =
-    safeH !== null
-      ? Math.max(1, Math.min(Math.max(1, actions.length), safeH - 2 - headerRows - footerRows))
-      : Math.max(1, actions.length);
-
-  const visibleStart =
-    actions.length > maxVisible
-      ? Math.max(0, Math.min(sel - Math.floor(maxVisible / 2), actions.length - maxVisible))
-      : 0;
-  const visibleActions = actions.slice(visibleStart, visibleStart + maxVisible);
-
-  const content = [''];
-  if (hasSubtitle) {
-    content.push(' ' + truncateVisible(theme.muted(normalizeAsciiChrome(menu.subtitle, g.isAscii)), innerW - 2));
-    content.push('');
-  }
-  const rowTop = 1 + content.length; // 0-based row inside rendered box (row 0 = top border)
-  for (let i = 0; i < visibleActions.length; i++) {
-    const idx = visibleStart + i;
-    const act = visibleActions[i];
-    const isSel = idx === sel;
-    const prefix = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-    const num = theme.accent(`[${idx + 1}] `);
-    const lbl = isSel ? c.bold(theme.text(act.label)) : theme.text(act.label);
-    const hint = act.hint ? `  ${theme.muted(sanitizeText(act.hint))}` : '';
-    const line = prefix + num + lbl + hint;
-    content.push(isSel ? paintSelectedRow(line, innerW) : truncateVisible(line, innerW));
-  }
-  if (!tightFooter) content.push('');
-  content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
-  const maxNumKey = Math.min(9, Math.max(1, actions.length));
-  const numRange = maxNumKey > 1 ? `1-${maxNumKey}` : '1';
-  const footerCandidates = [
-    ` ${theme.keyCap(g.arrowsUD)} / ${theme.keyCap(numRange)} ${theme.subtle('select')}   ` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}   ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
-    ` ${theme.keyCap(g.arrowsUD)}/${theme.keyCap(numRange)} ${theme.subtle('pick')}  ` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))}  ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
-    ` ${theme.keyCap(g.arrowsUD)} ${theme.keyCap('Enter')} ${c.bold(theme.ok('Run'))} ${theme.keyCap('Esc')} ${theme.subtle('Cancel')}`,
-  ];
-  const footerLine =
-    footerCandidates.find((cand) => visibleLength(cand) <= innerW) ||
-    footerCandidates[footerCandidates.length - 1];
-  content.push(truncateVisible(footerLine, innerW));
-  content.push('');
-
-  if (meta && typeof meta === 'object') {
-    meta.visibleStart = visibleStart;
-    meta.visibleCount = visibleActions.length;
-    meta.rowTop = rowTop;
-  }
-
-  const boxH = safeH !== null ? Math.min(safeH, content.length + 2) : content.length + 2;
-  const scrollbar =
-    actions.length > maxVisible ? { offset: visibleStart, visible: maxVisible, total: actions.length } : null;
-  const rightTitle = actions.length > maxVisible ? theme.muted(`${sel + 1}/${actions.length}`) : '';
-
-  return renderBox({
-    title: c.bold(theme.accent(`Actions ${g.sep} ${normalizeAsciiChrome(menu.title, g.isAscii)}`)),
-    rightTitle,
-    width: boxW,
-    height: boxH,
-    content: content.slice(0, Math.max(1, boxH - 2)),
-    focused: true,
-    scrollbar,
-  });
 }
 
 export function buildDedupePickerModal(pk, totalW, totalH = null, meta = null) {
@@ -1794,25 +1716,6 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
     focused: true,
     scrollbar: { offset, visible: viewportH, total: totalLines },
   });
-}
-
-function normalizeAsciiChrome(str, isAscii) {
-  const safe = sanitizeText(String(str ?? ''));
-  if (!isAscii) return safe;
-  return safe
-    .replaceAll('—', '-')
-    .replaceAll('–', '-')
-    .replaceAll('·', '|')
-    .replaceAll('…', '...')
-    .replaceAll('↑', '^')
-    .replaceAll('↓', 'v')
-    .replaceAll('→', '->')
-    .replaceAll('←', '<-')
-    .replaceAll('±', '+/-')
-    .replaceAll('×', 'x')
-    .replaceAll('●', '*')
-    .replaceAll('■', '#')
-    .replaceAll('▌', '_');
 }
 
 /**
