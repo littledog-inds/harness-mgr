@@ -17,6 +17,7 @@ import {
 } from '../src/backup.js';
 import {
   runAutoBackup,
+  purgeLinkTargets,
   snapshotBeforeMutationSync,
   createSessionSnapshot,
 } from '../src/auto-backup.js';
@@ -921,6 +922,41 @@ test('purge link check matches an owned file spelled in another case', async (t)
   fs.symlinkSync(otherCase, path.join(dir, 'themes', 'a.json'));
   const plans = [{ dir, files: new Set(['inventory-cache.json']), dirs: new Set(['themes']) }];
   assert.equal(purgeLinkTargets(plans, [path.join(dir, 'themes')]).targets.length, 1);
+});
+
+test('purge distinguishes adjacent 64-bit file IDs when deciding which link targets to back up', (t) => {
+  const root = fs.realpathSync.native(sandbox(t).root);
+  const configDir = path.join(root, 'harness-mgr');
+  fs.mkdirSync(configDir);
+  const configLink = path.join(configDir, 'config.json');
+  const external = path.join(root, 'external.json');
+  const owned = path.join(configDir, 'inventory-cache.json');
+  fs.writeFileSync(external, '{}');
+  fs.writeFileSync(owned, '{}');
+  try {
+    fs.symlinkSync(external, configLink, 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(err.code)) {
+      return t.skip('file symlink creation needs Windows developer mode or privilege');
+    }
+    throw err;
+  }
+
+  // Adjacent NTFS file IDs can round to the same Number. Model both Node stat modes.
+  const firstId = 2n ** 53n;
+  const ids = new Map([[configLink, firstId], [external, firstId + 1n], [owned, firstId + 2n]]);
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (file, options) => {
+    const stat = lstat(file, options);
+    const id = ids.get(file);
+    if (id !== undefined) stat.ino = options?.bigint ? id : Number(id);
+    return stat;
+  });
+  const plans = [{ dir: configDir, files: new Set(['config.json', 'inventory-cache.json']), dirs: new Set() }];
+  assert.deepEqual(purgeLinkTargets(plans, [configLink]), { targets: [], error: null });
+  fs.unlinkSync(configLink);
+  fs.symlinkSync(owned, configLink, 'file');
+  assert.deepEqual(purgeLinkTargets(plans, [configLink]), { targets: [owned], error: null });
 });
 
 test('purge refuses a theme link to a directory it would delete', async (t) => {

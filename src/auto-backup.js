@@ -501,7 +501,8 @@ export function purgeLinkTargets(plans, roots) {
   // Compared by filesystem identity: on a case-insensitive volume the spellings can differ.
   const identity = (p) => {
     try {
-      const st = fs.lstatSync(p);
+      // NTFS file IDs can differ in bits a JavaScript Number cannot represent.
+      const st = fs.lstatSync(p, { bigint: true });
       return `${st.dev}:${st.ino}`;
     } catch {
       return null; // not present
