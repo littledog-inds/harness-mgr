@@ -361,7 +361,7 @@ export async function cmdDoctor(rawCtx) {
       let dryRunRegistry = null;
       if (isFixMode && hasDryRunFlag) {
         const { getActiveRegistry } = await import('../registry.js');
-        dryRunRegistry = getActiveRegistry({ registryUrl: cfg.registryUrl || '' });
+        dryRunRegistry = getActiveRegistry({ registryUrl: cfg.registryUrl || '', readOnly: true });
       }
       ecosystem = scanEcosystem({
         installedHarnesses: harnesses,
@@ -369,7 +369,7 @@ export async function cmdDoctor(rawCtx) {
         // its component) is reported; bounded so a slow server cannot stall Doctor.
         probeLspVersions: true,
         probeDeadlineMs: Date.now() + 5000,
-        ...(dryRunRegistry ? { registry: dryRunRegistry } : {}),
+        ...(dryRunRegistry ? { registry: dryRunRegistry, skipCacheWrite: true } : {}),
         ...(targetCwd ? { cwd: targetCwd } : {}),
       });
       throwIfAborted(signal);

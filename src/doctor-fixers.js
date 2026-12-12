@@ -5062,7 +5062,7 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
   let registry = opts.registry;
   if (!registry) {
     const regMod = await loadLazyMod('registry', REGISTRY_MOD_URL);
-    registry = regMod.getActiveRegistry();
+    registry = regMod.getActiveRegistry({ readOnly: true });
   }
   const { resolveStandaloneUtilityInstallAction } = await loadLazyMod('utilities', UTILITIES_MOD_URL);
 

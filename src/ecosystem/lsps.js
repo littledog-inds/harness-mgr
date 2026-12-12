@@ -633,7 +633,7 @@ export function scanLsps(opts = {}) {
   const sandboxGuard = sandboxRoot ? getSandboxProbeGuard(opts.env || process.env) : null;
   const inScope = (p) => !sandboxRoot || (sandboxGuard ? sandboxGuard.contains(p) : isPathInsideDir(p, sandboxRoot));
   const home = opts.homeDir || HOME;
-  const registry = opts.registry || getActiveRegistry();
+  const registry = opts.registry || getActiveRegistry({ readOnly: Boolean(opts.skipCacheWrite) });
   const pathDirs = parsePathEnvDirs(opts.pathEnv).filter(inScope);
   const pathDirSet = new Set(pathDirs.map((d) => normalizeFsPath(d)));
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
