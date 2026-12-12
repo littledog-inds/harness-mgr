@@ -425,7 +425,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     case 'instruction-shadowing': {
       steps = [
         `Preview ${pathLabel} ([v]) and compare it with sibling/ancestor instruction files (CLAUDE.md, AGENTS.md, GEMINI.md, or local overrides).`,
-        'Consolidate shared rules into one canonical instruction file (such as AGENTS.md) and link it via `@AGENTS.md` import or a symlink so harnesses do not silently skip rules.',
+        'Consolidate shared rules into one canonical instruction file (such as AGENTS.md), then run `hm rules sync --dry-run` and `hm rules sync` to generate CLAUDE.md, GEMINI.md, and the other harness files from it (or link it via `@AGENTS.md` import or a symlink) so harnesses do not silently skip rules.',
         'Move harness-specific overrides to the filename that harness reads (e.g. `CLAUDE.local.md` for Claude Code or `AGENTS.override.md` for Codex CLI).',
         'Re-run `hm doctor` to confirm no instruction files are shadowed or diverged.',
       ];
@@ -506,7 +506,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     case 'instruction-hygiene': {
       steps = [
         `Open ${pathLabel} ([o]) or preview it ([v]) to inspect the instruction/rules hygiene issue.`,
-        'Repair broken `@import` targets, remove binary/NUL corruption, migrate legacy `.cursorrules` to `.cursor/rules/*.mdc`, or deduplicate repeated paragraphs.',
+        'Repair broken `@import` targets or dangling symlinks, remove binary/NUL corruption, migrate legacy `.cursorrules` to `.cursor/rules/*.mdc`, deduplicate repeated paragraphs, or resolve managed rule drift with `hm rules sync --dry-run` then `hm rules sync --on-drift <keep-local|pull|overwrite>`.',
         'Re-run `hm doctor` to confirm clean instruction hygiene.',
       ];
       break;

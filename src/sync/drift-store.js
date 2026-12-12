@@ -16,7 +16,7 @@ import {
 } from '../fs-safe.js';
 import { computeLineDiff, renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
-import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
+import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 
 export const SYNC_BASELINES_SCHEMA_VERSION = 1;
 export const SYNC_BASELINES_FILENAME = 'sync-baselines.json';
@@ -656,15 +656,19 @@ function serializeBaselinesBounded(entries, filePath) {
  * exclusive lockfile so concurrent syncs in different projects never overwrite each other's entries.
  *
  * @param {Array<{ path: string, kind: string, targetId: string, sourcePath: string, sha256: string, updatedAt?: string, servers?: string[], managedServers?: string[], serverHashes?: Record<string, string> }>} updates
- * @param {{ baselinesPath?: string, configDir?: string, lockHeld?: boolean }} [opts] `lockHeld`: the caller
- *   already holds the lock through `withSyncCommitLock` (the lock is not re-entrant)
+ * @param {{ baselinesPath?: string, configDir?: string, lockHeld?: boolean, removePaths?: string[] }} [opts] `lockHeld`: the caller
+ *   already holds the lock through `withSyncCommitLock` (the lock is not re-entrant); `removePaths`: target
+ *   paths whose baseline entries are deleted in the same atomic write (pruned sync targets)
  * @returns {{ ok: boolean, filePath: string, error?: string }}
  * @feature config-writes
  * @boundary Atomically merges baseline updates into sync-baselines.json under the lock.
  */
 export function updateSyncBaselines(updates, opts = {}) {
   const filePath = resolveSyncBaselinesPath(opts);
-  if (!Array.isArray(updates) || updates.length === 0) {
+  const removePaths = Array.isArray(opts.removePaths)
+    ? opts.removePaths.filter((p) => typeof p === 'string' && p)
+    : [];
+  if ((!Array.isArray(updates) || updates.length === 0) && removePaths.length === 0) {
     return { ok: true, filePath };
   }
 
@@ -677,7 +681,10 @@ export function updateSyncBaselines(updates, opts = {}) {
     if (!fresh.ok) {
       return { ok: false, filePath, error: fresh.error || 'Refused to overwrite unreadable baseline store' };
     }
-    for (const u of updates) {
+    for (const p of removePaths) {
+      delete fresh.entries[normalizeBaselineKey(p)];
+    }
+    for (const u of updates || []) {
       if (!u || typeof u.path !== 'string' || !u.path) continue;
       setBaselineEntry(fresh, u.path, u);
     }
@@ -832,6 +839,18 @@ export function assertSafeProjectPath(projectRoot, candidatePath, opts = {}) {
       break;
     }
     if (lst.isSymbolicLink()) {
+      // Walk the link chain with readlink first: a hop to an SMB/WSL share is refused before
+      // realpath can contact (or hang on) the remote host.
+      if (resolveLocalPathSafe(cur, { rejectProtectedAuth: false }).reason === 'remote-unc') {
+        return {
+          ok: false,
+          absPath: null,
+          relPath: null,
+          realProjectRoot: realRoot,
+          reason: 'remote-unc',
+          error: `Refused symlink to a remote/UNC/WSL path: ${relNative.split(path.sep).join('/')}`,
+        };
+      }
       const realCur = realpathSafe(cur);
       if (!realCur || !isPathInsideDir(realCur, realRoot)) {
         return {
@@ -1253,6 +1272,7 @@ export function summarizeSyncDiff(diff) {
  * @param {{
  *   projectRoot: string,
  *   requiredPaths?: string[],
+ *   requiredHashes?: Array<{ path: string, sha256: string }>,
  *   configDir?: string,
  *   backupDir?: string,
  *   note?: string,
@@ -1308,6 +1328,18 @@ export async function createSyncPreMutationBackup(actionName, filePaths, opts) {
         uniqueExisting.push(abs);
       }
     }
+  }
+
+  // Files about to be deleted must be in the snapshot with these exact bytes, even when one is
+  // briefly absent while the backup runs (an editor's save-by-rename).
+  const requiredHashes = (Array.isArray(opts?.requiredHashes) ? opts.requiredHashes : []).filter(
+    (r) => r && typeof r.path === 'string' && r.path && typeof r.sha256 === 'string' && r.sha256
+  );
+  for (const r of requiredHashes) {
+    const abs = path.resolve(r.path);
+    const key = normalizeBaselineKey(abs);
+    seen.add(key);
+    if (!uniqueExisting.some((p) => normalizeBaselineKey(p) === key)) uniqueExisting.push(abs);
   }
 
   if (uniqueExisting.length === 0) {
@@ -1386,6 +1418,18 @@ export async function createSyncPreMutationBackup(actionName, filePaths, opts) {
         : null;
       missingRequired.push(skippedRec ? `${path.basename(reqAbs)} (${skippedRec.reason})` : path.basename(reqAbs));
     }
+  }
+
+  for (const r of requiredHashes) {
+    const keys = [normalizeBaselineKey(path.resolve(r.path))];
+    const realReq = realpathSafe(r.path);
+    if (realReq) keys.push(normalizeBaselineKey(realReq));
+    const hit = entries.some((e) => {
+      if (e?.kind !== 'file' || e.sha256 !== r.sha256 || typeof e.path !== 'string') return false;
+      const realEntry = realpathSafe(e.path);
+      return keys.includes(normalizeBaselineKey(e.path)) || (realEntry !== null && keys.includes(normalizeBaselineKey(realEntry)));
+    });
+    if (!hit && !missingRequired.includes(path.basename(r.path))) missingRequired.push(`${path.basename(r.path)} (content changed)`);
   }
 
   if (missingRequired.length > 0) {

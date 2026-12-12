@@ -3131,6 +3131,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     // Command-specific flags
     { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'rules', option: 'sync --dry-run --all --prune', args: ['rules', 'sync', '--dry-run', '--all', '--prune', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
     // #299: the usage summary reads only local session logs under the sandbox home.
     { command: 'usage', option: '--days --json', args: ['usage', '--days', '7', '--json'], expectExit: [0] },
