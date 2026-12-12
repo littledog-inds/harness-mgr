@@ -489,6 +489,22 @@ test('#733 TUI: Tab scrolls a short modal so the focused link is visible', async
   assert.ok(h.state.aboutModal.scroll <= h.runtime.lastHitMap.aboutLinkRows[ids[0]]);
 });
 
+test('#733 TUI: Enter does not open a focused link that is scrolled off screen', async () => {
+  useMode('unicode', true);
+  const h = harness({ cols: 66, rows: 18 });
+  h.actions.openAboutModal();
+  h.frame();
+  await h.key('\t', 'tab');
+  assert.equal(h.state.aboutModal.focusedLink, 'repo');
+  assert.match(stripAnsi(h.frame().lines.join('\n')), /\[Enter\] open/);
+  await h.key('', 'end');
+  assert.ok(!h.runtime.lastHitMap.aboutLinkHits.some((l) => l.id === 'repo'), 'repo is off screen');
+  assert.match(stripAnsi(h.frame().lines.join('\n')), /\[Tab\] links/, 'footer stops promising Enter open');
+  await h.key('\r', 'return');
+  assert.equal(h.calls.opened.length, 0);
+  assert.equal(h.state.aboutModal, null, 'Enter falls back to closing');
+});
+
 test('#733 TUI: [o] and link activation refuse a non-https URL', async () => {
   const h = harness();
   h.actions.openAboutModal();
@@ -502,7 +518,12 @@ test('#733 TUI: [o] and link activation refuse a non-https URL', async () => {
 
 // ---------------------------------------------------------------- cross-platform opener
 
-for (const [platform, isWsl] of [['darwin', false], ['linux', false], ['linux', true], ['win32', false]]) {
+for (const [platform, isWsl, cmd] of [
+  ['darwin', false, /^open$/],
+  ['linux', false, /^xdg-open$/],
+  ['linux', true, /^wslview$/],
+  ['win32', false, /^C:\\Windows\\explorer\.exe$/i],
+]) {
   test(`#733 opener: an About link spawns without a shell on ${platform}${isWsl ? ' (WSL)' : ''}`, () => {
     const url = toSafeHttpsUrl(fixedInfo().issues);
     assert.ok(url);
@@ -512,8 +533,9 @@ for (const [platform, isWsl] of [['darwin', false], ['linux', false], ['linux', 
       env: { SystemRoot: 'C:\\Windows', PATH: '/usr/bin' },
       fs: { statSync: () => ({ isFile: () => true, isDirectory: () => false }), existsSync: () => true },
     });
-    if (!spec) return; // the platform has no opener in this sandbox; nothing is spawned
-    assert.equal(spec.spawnOptions?.shell ?? false, false);
-    assert.ok(spec.args.includes(url) || spec.args.some((a) => String(a).includes(url)), JSON.stringify(spec.args));
+    assert.ok(spec, 'an opener is resolved');
+    assert.match(spec.cmd, cmd);
+    assert.deepEqual(spec.args, [url], 'the URL is one argv entry, never part of a command string');
+    assert.equal(spec.spawnOptions.shell, false);
   });
 }
