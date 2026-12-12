@@ -115,10 +115,10 @@ export function dedupeFailures(failures) {
 export function buildIssuePayload(f, { comment = false, secrets = [], identity = {} } = {}) {
   const r = (t, max) => redactForIssue(t, { ...identity, secrets, max });
   const clean = (t, max = 60) => r(t, max).replace(/[\r\n`]/g, ' ').trim();
-  const title = `chaos(downlevel): ${clean(f.id, 40)} on ${clean(f.kind || 'item', 20)} \`${clean(f.command || 'hm', 40)}\` (${clean(f.platform, 20)})`.slice(0, 140);
+  const title = `QAos Monkey (downlevel): ${clean(f.id, 40)} on ${clean(f.kind || 'item', 20)} \`${clean(f.command || 'hm', 40)}\` (${clean(f.platform, 20)})`.slice(0, 140);
   const steps = (Array.isArray(f.steps) ? f.steps : []).slice(0, 30).map((s, i) => `${i + 1}. \`${clean(s, 120)}\``);
   const lines = [
-    comment ? `Seen again on a new platform: **${clean(f.platform, 20)}**.` : `The downlevel chaos QA runner (#680) found an invariant failure.`,
+    comment ? `Seen again on a new platform: **${clean(f.platform, 20)}**.` : `The QAos Monkey downlevel runner (#680) found an invariant failure.`,
     '',
     `- Invariant: \`${clean(f.id, 60)}\``,
     `- Item kind: \`${clean(f.kind || 'n/a', 20)}\`${f.item ? ` (\`${clean(f.item, 60)}\`)` : ''}`,

@@ -398,7 +398,7 @@ test('#680 redaction: issue payloads never carry tokens, home or sandbox paths, 
   const f = failure({ detail, item: 'claude', os: 'Linux x64', hmVersion: '2.14.0' });
   const { title, body } = buildIssuePayload({ ...f, ...failureFingerprint(f) }, { secrets: [canary], identity: { home: '/home/zed', user: 'jdoe-private', host: 'build-box-01.internal' } });
   assert.ok(!/[\r\n]/.test(title) && title.length <= 140);
-  assert.match(title, /^chaos\(downlevel\): update-silent-noop on harness `hm update <id>` \(linux\)$/);
+  assert.match(title, /^QAos Monkey \(downlevel\): update-silent-noop on harness `hm update <id>` \(linux\)$/);
   for (const bad of [token, canary, 'alice', 'jdoe-private', 'build-box-01']) assert.ok(!body.includes(bad), `${bad} leaked into the body`);
   assert.match(body, /<!-- hm-chaos-family: [0-9a-f]{16} -->/);
   assert.match(body, /<!-- hm-chaos-fingerprint: [0-9a-f]{16} -->/);

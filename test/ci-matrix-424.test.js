@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,14 +19,31 @@ function jobBlock(id, yml = ciYml) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-test('#424: PR matrix keeps the ubuntu coverage gate and macOS Node 22', () => {
+test('#774: only pull request updates and main pushes cancel in-progress CI for the same ref', () => {
+  assert.ok(ciYml.includes('\n  push:\n    branches: [main]\n'));
+  assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}\n"));
+});
+
+test('#424, #774: Ubuntu runs coverage on every event and shares its steps with macOS Node 22', () => {
   const block = jobBlock('test');
   assert.doesNotMatch(block, /\n {4}if:/, 'test must run on every event');
   const legs = flat(block);
-  for (const leg of ["os: ubuntu-latest node-version: '20'", "os: ubuntu-latest node-version: '22'", "os: macos-latest node-version: '22'"]) {
+  for (const leg of ["os: ubuntu-latest node-version: '20'", "os: ubuntu-latest node-version: '22'"]) {
     assert.ok(legs.includes(leg), `test matrix must keep ${leg}`);
   }
+  assert.doesNotMatch(block, /macos-latest/);
+  assert.ok(block.includes('NODE_VERSION: ${{ matrix.node-version }}'));
+  assert.ok(block.includes('steps: &coverage-steps'));
+  assert.ok(block.includes('node-version: ${{ env.NODE_VERSION }}'));
   assert.ok(block.includes('run: npm run test:coverage'));
+  const macos = jobBlock('test-macos');
+  for (const line of [
+    '    name: macos-latest / Node 22',
+    "    if: github.event_name != 'merge_group'",
+    '    runs-on: macos-latest',
+    "      NODE_VERSION: '22'",
+    '    steps: *coverage-steps',
+  ]) assert.ok(macos.split('\n').includes(line), line);
   assert.ok(jobBlock('static-analysis').includes('runs-on: ubuntu-slim'));
 });
 
@@ -64,17 +82,20 @@ test('#468, #502: main runs Node 24 and 26 LTS on Ubuntu, macOS and Windows', ()
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
-test('#424: CI Gate aggregates every job and permits a skip only for main-only jobs on pull_request', () => {
+test('#424: CI Gate checks all required jobs and their skip policies', () => {
   const block = jobBlock('ci-gate');
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]'));
-  for (const id of ['static-analysis', 'test', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle', 'hostile-env']) {
+  assert.ok(block.includes('needs: [static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]'));
+  for (const id of ['static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle', 'hostile-env']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
   assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
+  assert.ok(block.includes('EVENT_NAME: ${{ github.event_name }}'));
+  assert.ok(block.includes('RESULT_TEST_MACOS: ${{ needs.test-macos.result }}'));
+  assert.ok(block.includes('check test-macos "${RESULT_TEST_MACOS}" "${merge_group_skip}"'));
   assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
   assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"'));
@@ -85,6 +106,30 @@ test('#424: CI Gate aggregates every job and permits a skip only for main-only j
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));
   assert.ok(!script.includes('${{'));
+});
+
+test('#774: CI Gate accepts a skipped macOS check only on merge groups and rejects unsuccessful results', (t) => {
+  // Git for Windows supplies Bash on the Windows runners. WSL uses the POSIX path.
+  const windows = process.platform === 'win32';
+  const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
+  if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
+
+  const block = jobBlock('ci-gate');
+  const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const env = windows ? { SystemRoot: process.env.SystemRoot } : {};
+  for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) env[key] = 'success';
+  for (const event of ['pull_request', 'push', 'merge_group', 'workflow_dispatch']) {
+    for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
+      const run = spawnSync(bash, ['--noprofile', '--norc'], {
+        input: script, encoding: 'utf8', shell: false, timeout: 5000,
+        env: { ...env, EVENT_NAME: event, RESULT_TEST_MACOS: result },
+      });
+      assert.ifError(run.error);
+      const pass = result === 'success' || (event === 'merge_group' && result === 'skipped');
+      assert.equal(run.status, pass ? 0 : 1, `${event} / ${result}: ${run.stdout}${run.stderr}`);
+      if (!pass) assert.ok(run.stdout.includes(`::error::test-macos: ${result || 'missing'}`));
+    }
+  }
 });
 
 // `persist-credentials: false` must sit inside the checkout step's own `with` block.
@@ -159,4 +204,21 @@ test('#503: distro matrix covers each package manager on a non-EOL image', () =>
     const version = pairs.find((p) => p.startsWith(`${name}:`)).slice(name.length + 1).split(' ')[0];
     assert.ok(version.localeCompare(floor, 'en', { numeric: true }) >= 0, `${name}:${version} is older than ${floor}`);
   }
+});
+
+test('#790: QAos Monkey display names brand the workflows while filenames and IDs stay plain', () => {
+  const wf = (f) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', f), 'utf8').replace(/\r\n/g, '\n');
+  const nightly = wf('chaos-nightly.yml');
+  const downlevel = wf('chaos-downlevel.yml');
+  assert.match(nightly, /^name: QAos Monkey Nightly$/m);
+  assert.match(jobBlock('chaos', nightly), /\n {4}name: QAos Monkey lifecycle \(\$\{\{ matrix\.os \}\}\)\n/);
+  assert.match(downlevel, /^name: QAos Monkey Downlevel$/m);
+  assert.match(jobBlock('chaos', downlevel), /\n {4}name: QAos Monkey downlevel \(\$\{\{ matrix\.label \}\}\)\n/);
+  assert.match(jobBlock('chaos-container', downlevel), /\n {4}name: QAos Monkey downlevel \(linux container, no brew\)\n/);
+  assert.match(jobBlock('chaos-lifecycle', ciYml), /\n {4}name: QAos Monkey lifecycle \(seeded\)\n/);
+  assert.match(jobBlock('ci-gate', ciYml), /\n {4}name: CI Gate\n/);
+  for (const text of [nightly, downlevel]) assert.doesNotMatch(text, /^\s*name: (?:Downlevel )?Chaos /im);
+  const docs = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci.md'), 'utf8');
+  assert.match(docs, /^## QAos Monkey lifecycle QA$/m);
+  assert.match(docs, /^## QAos Monkey downlevel QA$/m);
 });
