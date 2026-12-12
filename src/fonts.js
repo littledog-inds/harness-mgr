@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, IS_WSL } from './platform.js';
+import { parseJsoncSafe } from './jsonc.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -12,13 +13,6 @@ const NERD_FONT_NAME_RE = /(?:nerd\s*font|\bNF[MP]?\b|Caskaydia|MesloLG[SM]?|Hac
 const NERD_FONT_FILE_RE = /(?:NerdFont|Nerd[_ -]?Font|Caskaydia|MesloLG[SM]?.*NF|NF[MP]?[-_.])/i;
 
 let cachedDetection = null;
-
-function stripJsonComments(text) {
-  return text
-    .replace(/^\uFEFF/, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '');
-}
 
 function findWindowsTerminalSettings() {
   const candidates = [];
@@ -65,7 +59,8 @@ function inspectWindowsTerminalFont() {
   for (const file of files) {
     try {
       const raw = fs.readFileSync(file, 'utf8');
-      const parsed = JSON.parse(stripJsonComments(raw));
+      const parsed = parseJsoncSafe(raw);
+      if (!parsed) continue;
       const defaultFace = parsed?.profiles?.defaults?.font?.face || null;
       const defaultGuid = parsed?.defaultProfile || null;
       const profiles = Array.isArray(parsed?.profiles?.list) ? parsed.profiles.list : [];

@@ -141,14 +141,18 @@ test('#255 concurrency: parallel writers at the rotation boundary lose no record
   const worker = `
     const { appendActivity } = await import(${JSON.stringify(new URL('../src/activity-log.js', import.meta.url).href)});
     const [dir, tag] = process.argv.slice(1);
-    for (let i = 0; i < 40; i++) appendActivity({ action: 'install', targets: [tag + '-' + i], summary: 'w' }, { configDir: dir, enabled: true });
+    for (let i = 0; i < 40; i++) {
+      const target = tag + '-' + i;
+      const result = appendActivity({ action: 'install', targets: [target], summary: 'w' }, { configDir: dir, enabled: true });
+      if (!result.written) throw new Error(target + ': ' + JSON.stringify(result));
+    }
   `;
   const { spawn } = await import('node:child_process');
   const codes = await Promise.all(
     ['a', 'b', 'c'].map(
       (tag) =>
         new Promise((resolve) => {
-          spawn(process.execPath, ['--input-type=module', '-e', worker, dir, tag], { stdio: 'ignore' }).on('exit', resolve);
+          spawn(process.execPath, ['--input-type=module', '-e', worker, dir, tag], { stdio: ['ignore', 'ignore', 'inherit'] }).on('exit', resolve);
         })
     )
   );
@@ -201,6 +205,51 @@ function fillToCap(dir) {
   for (let i = 0; i < ACTIVITY_LOG_MAX_ENTRIES; i++) appendActivity({ action: 'update', summary: `f${i}` }, { configDir: dir, enabled: true });
 }
 const lineCount = (dir) => fs.readFileSync(logFile(dir), 'utf8').trimEnd().split('\n').length;
+
+test('#255 rotation never acknowledges a write to the log it is about to replace', (t) => {
+  const dir = makeConfigDir();
+  fillToCap(dir);
+  const opts = { configDir: dir, enabled: true, lockWaitMs: 0 };
+  const late = { action: 'install', summary: 'during rotation' };
+  const rename = fs.renameSync;
+  let during;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === logFile(dir)) during = appendActivity(late, opts);
+    return rename(from, to);
+  });
+  assert.equal(appendActivity({ action: 'update', summary: 'rotate' }, opts).written, true);
+  assert.deepEqual([during.written, during.code], [false, 'EBUSY']);
+  assert.equal(appendActivity(late, opts).written, true);
+  assert.deepEqual(readActivityLog(opts).entries.slice(-2).map((e) => e.summary), ['rotate', 'during rotation']);
+});
+
+test('#255 config purge leaves a live activity writer and its log intact', () => {
+  const dir = path.join(makeConfigDir(), 'harness-mgr');
+  fs.mkdirSync(dir);
+  const file = logFile(dir);
+  const lock = `${file}.write.lock`;
+  fs.writeFileSync(file, 'before purge\n');
+  fs.writeFileSync(lock, 'live writer');
+  const res = runHm(['config', 'purge', '--yes', '--json'], dir);
+  assert.equal(res.status, 1, res.stderr);
+  assert.ok(JSON.parse(res.stdout).errors.some((e) => e.path === file && /another hm process/.test(e.error)));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'before purge\n');
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'live writer');
+});
+
+test('#255 clearing reports lock creation errors and treats a missing directory as empty', (t) => {
+  const dir = makeConfigDir();
+  const lock = `${logFile(dir)}.lock`;
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === lock) throw Object.assign(new Error('read-only filesystem'), { code: 'EROFS' });
+    return open(file, ...args);
+  });
+  const failed = clearActivityLog({ configDir: dir });
+  assert.deepEqual([failed.ok, failed.removed, failed.code], [false, false, 'EROFS']);
+  const absent = clearActivityLog({ configDir: path.join(dir, 'absent') });
+  assert.deepEqual([absent.ok, absent.removed], [true, false]);
+});
 
 test('#475 lock: transient Windows EPERM/EBUSY/EACCES on the lock file is retried, not treated as fatal', (t) => {
   const dir = makeConfigDir();

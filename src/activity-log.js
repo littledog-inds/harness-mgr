@@ -290,6 +290,7 @@ function serializeBounded(entries) {
 export function appendActivity(rawEntry, opts = {}) {
   let fd = null;
   let releaseLock = null;
+  let releaseWrite = null;
   try {
     const entry = sanitizeActivityEntry(rawEntry, { now: opts.now });
     if (!entry) return { ok: false, written: false, reason: 'invalid-entry' };
@@ -300,6 +301,10 @@ export function appendActivity(rawEntry, opts = {}) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
     const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
     releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs, isWin });
+    // The rotation lock is optional for a plain append. Both paths must still serialize
+    // their file I/O: a rename after a fallback append could otherwise discard that record.
+    releaseWrite = acquireWriterLock(`${filePath}.write.lock`, { waitMs: opts.lockWaitMs, isWin, requireDeadOwner: true });
+    if (!releaseWrite) return { ok: false, written: false, reason: 'write-failed', code: 'EBUSY' };
     const opened = retryWinTransient(() => openActivityFd(filePath, { write: true }), isWin);
     fd = opened.fd;
 
@@ -314,7 +319,7 @@ export function appendActivity(rawEntry, opts = {}) {
       existingCount + 1 > ACTIVITY_LOG_MAX_ENTRIES ||
       nextBytes > ACTIVITY_LOG_MAX_BYTES;
 
-    // Rotate only while holding the writer lock; an unlocked writer appends and leaves rotation to the next one.
+    // A writer without the rotation lock leaves rotation to the next writer.
     if (overflow && releaseLock) {
       fs.closeSync(fd);
       fd = null;
@@ -341,6 +346,7 @@ export function appendActivity(rawEntry, opts = {}) {
         fs.closeSync(fd);
       } catch {}
     }
+    if (releaseWrite) releaseWrite();
     if (releaseLock) releaseLock();
   }
 }
@@ -402,7 +408,7 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
 /**
  * Delete the persisted log. `unlink` removes a symlink itself and never its target.
  *
- * @param {{ configDir?: string, lockWaitMs?: number }} [opts]
+ * @param {{ configDir?: string, lockWaitMs?: number, regularFileOnly?: boolean }} [opts]
  * @returns {{ ok: boolean, removed: boolean, path: string, error?: string, code?: string | null }}
  * @feature config-writes
  * @boundary Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records.
@@ -410,19 +416,23 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
 export function clearActivityLog(opts = {}) {
   const filePath = getActivityLogPath(opts);
   let releaseLock = null;
+  let releaseWrite = null;
   try {
-    if (fs.existsSync(path.dirname(filePath))) {
-      releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs });
-      if (!releaseLock && fs.existsSync(`${filePath}.lock`)) {
-        return {
-          ok: false,
-          removed: false,
-          path: filePath,
-          error: 'another hm process is writing the activity log; try again',
-          code: 'EBUSY',
-        };
-      }
+    releaseLock = acquireWriterLock(`${filePath}.lock`, { waitMs: opts.lockWaitMs, throwOnError: true });
+    if (releaseLock) {
+      releaseWrite = acquireWriterLock(`${filePath}.write.lock`, { waitMs: opts.lockWaitMs, requireDeadOwner: true });
     }
+    if (!releaseWrite) {
+      return {
+        ok: false,
+        removed: false,
+        path: filePath,
+        error: 'another hm process is writing the activity log; try again',
+        code: 'EBUSY',
+      };
+    }
+    // Config purge preserves links and non-regular entries. Explicit log --clear unlinks a link itself.
+    if (opts.regularFileOnly && !fs.lstatSync(filePath).isFile()) return { ok: true, removed: false, path: filePath };
     fs.unlinkSync(filePath);
     return { ok: true, removed: true, path: filePath };
   } catch (err) {
@@ -431,6 +441,7 @@ export function clearActivityLog(opts = {}) {
     }
     return { ok: false, removed: false, path: filePath, error: err?.message || String(err), code: err?.code || null };
   } finally {
+    if (releaseWrite) releaseWrite();
     if (releaseLock) releaseLock();
   }
 }

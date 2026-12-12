@@ -10,6 +10,7 @@ import { getWinPathExts, isPathInsideDir, lstatSafe, realpathSafe, statSafe } fr
 import { readFileBoundedSingleFd } from './diff.js';
 import { captureSubprocess, terminateChildProcess } from './subprocess.js';
 import { redactSensitiveOutput } from './redaction.js';
+import { advanceTomlMultilineState } from './toml-scan.js';
 import { resolveWindowsNpmNodeShim } from './updater.js';
 import { extractUrlString, isRemoteTransport, normalizeTransport } from './ecosystem/mcp.js';
 import {
@@ -967,61 +968,6 @@ function parseTomlInlineStringTable(rhs) {
     map[key] = val;
   }
   return { ok: true, map };
-}
-
-/**
- * Scan a TOML line outside comments to update triple-quoted multiline string state (`"""` / `'''`).
- *
- * @param {string} rawLine
- * @param {string | null} currentMultiline
- * @returns {string | null}
- */
-function advanceTomlMultilineState(rawLine, currentMultiline) {
-  let state = currentMultiline;
-  let i = 0;
-  let singleQuote = null;
-  while (i < rawLine.length) {
-    if (state) {
-      if (state === '"""' && rawLine[i] === '\\' && i + 1 < rawLine.length) {
-        i += 2;
-        continue;
-      }
-      if (rawLine.startsWith(state, i)) {
-        state = null;
-        i += 3;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (singleQuote) {
-      if (singleQuote === '"' && rawLine[i] === '\\' && i + 1 < rawLine.length) {
-        i += 2;
-        continue;
-      }
-      if (rawLine[i] === singleQuote) {
-        singleQuote = null;
-      }
-      i++;
-      continue;
-    }
-    if (rawLine[i] === '#') break;
-    if (rawLine.startsWith('"""', i)) {
-      state = '"""';
-      i += 3;
-      continue;
-    }
-    if (rawLine.startsWith("'''", i)) {
-      state = "'''";
-      i += 3;
-      continue;
-    }
-    if (rawLine[i] === '"' || rawLine[i] === "'") {
-      singleQuote = rawLine[i];
-    }
-    i++;
-  }
-  return state;
 }
 
 /**

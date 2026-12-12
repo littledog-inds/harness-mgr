@@ -32,6 +32,7 @@ import {
   redactUrlMatch,
 } from '../redaction.js';
 import { lstatSafe } from '../fs-safe.js';
+import { advanceTomlMultilineState } from '../toml-scan.js';
 
 export const DEFAULT_MCP_SOURCES = Object.freeze(['hm.mcp.json', '.mcp.json']);
 
@@ -973,81 +974,6 @@ function parseTomlHeaderLine(line) {
   if (trailing && !trailing.startsWith('#')) return null;
   const segments = parseTomlHeaderSegments(trimmed.slice(openLen, closeIdx));
   return segments.length > 0 ? { isArrayTable, segments } : null;
-}
-
-/**
- * Advance TOML multiline-string state (`null | '"""' | "'''"`) across one line,
- * respecting single-line strings, escapes, and `#` comments.
- *
- * @param {string} line
- * @param {null | '"""' | "'''"} state
- * @returns {null | '"""' | "'''"}
- */
-function advanceTomlMultilineState(line, state) {
-  let cur = state;
-  let i = 0;
-  const len = line.length;
-  while (i < len) {
-    if (cur === '"""') {
-      if (line[i] === '\\') {
-        i += 2;
-        continue;
-      }
-      if (line[i] === '"' && line[i + 1] === '"' && line[i + 2] === '"') {
-        let qCount = 3;
-        while (i + qCount < len && line[i + qCount] === '"' && qCount < 5) qCount++;
-        cur = null;
-        i += qCount;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (cur === "'''") {
-      if (line[i] === "'" && line[i + 1] === "'" && line[i + 2] === "'") {
-        let qCount = 3;
-        while (i + qCount < len && line[i + qCount] === "'" && qCount < 5) qCount++;
-        cur = null;
-        i += qCount;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    // Outside multiline string
-    const ch = line[i];
-    if (ch === '#') break;
-    if (ch === '"' && line[i + 1] === '"' && line[i + 2] === '"') {
-      cur = '"""';
-      i += 3;
-      continue;
-    }
-    if (ch === "'" && line[i + 1] === "'" && line[i + 2] === "'") {
-      cur = "'''";
-      i += 3;
-      continue;
-    }
-    if (ch === '"') {
-      i++;
-      while (i < len && line[i] !== '"') {
-        if (line[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        i++;
-      }
-      if (i < len) i++;
-      continue;
-    }
-    if (ch === "'") {
-      i++;
-      while (i < len && line[i] !== "'") i++;
-      if (i < len) i++;
-      continue;
-    }
-    i++;
-  }
-  return cur;
 }
 
 /**

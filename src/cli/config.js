@@ -62,7 +62,7 @@ import {
 } from './shared.js';
 import { isQuietMode } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
-import { ACTIVITY_LOG_FILENAME, appendActivity } from '../activity-log.js';
+import { ACTIVITY_LOG_FILENAME, appendActivity, clearActivityLog } from '../activity-log.js';
 
 /** Resolved config file path for display: user data that `--ascii` prints exactly (#331). */
 function configPathText() {
@@ -1561,7 +1561,7 @@ export async function cmdConfig(ctx) {
   }
 
   if (key === 'purge') {
-    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME, `${ACTIVITY_LOG_FILENAME}.lock`];
+    const CONFIG_OWNED_FILES = ['config.json', 'inventory-cache.json', ACTIVITY_LOG_FILENAME];
     const CONFIG_OWNED_DIRS = ['themes'];
     const CACHE_OWNED_FILES = ['version-cache.json', 'self-update-cache.json', 'wsl-cache.json', 'registry-cache.json'];
     const CACHE_OWNED_DIRS = ['registry-cache'];
@@ -1810,6 +1810,12 @@ export async function cmdConfig(ctx) {
 
           for (const fileName of plan.files) {
             const entryPath = path.join(dir, fileName);
+            if (fileName === ACTIVITY_LOG_FILENAME) {
+              const result = clearActivityLog({ configDir: dir, regularFileOnly: true });
+              if (!result.ok) errors.push({ path: entryPath, error: result.error });
+              if (result.removed) removed.push(entryPath);
+              continue;
+            }
             try {
               const st = fs.lstatSync(entryPath);
               if ((fileName === 'config.json' || fileName === 'inventory-cache.json') && st.isSymbolicLink()) {
