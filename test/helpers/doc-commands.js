@@ -219,6 +219,25 @@ export function knownItemIds() {
   return ids;
 }
 
+/** Ids `hm update <kind>:<id>` accepts for one kind: the registry id and the id without its kind prefix. */
+function updateKindIds(kind) {
+  const reg = loadBundledRegistry() || {};
+  const ids = new Set();
+  const addAll = (list, prefix) => {
+    for (const e of Array.isArray(list) ? list : []) {
+      if (!e?.id) continue;
+      ids.add(e.id);
+      if (e.id.startsWith(prefix)) ids.add(e.id.slice(prefix.length));
+      if (e.desktopId) ids.add(e.desktopId);
+    }
+  };
+  if (kind === 'harness') for (const h of getEffectiveCatalog()) ids.add(h.id);
+  if (kind === 'utility' || kind === 'util') addAll(reg.utilities, 'util-');
+  if (kind === 'lsp') addAll(reg.lsps, 'lsp-');
+  if (kind === 'app' || kind === 'desktop') addAll(reg.apps, 'app-');
+  return ids;
+}
+
 /** Commands whose first operand is a catalog `<id>` rather than a subaction. */
 export const ID_OPERAND_COMMANDS = new Set([
   'update', 'repair', 'refresh', 'doctor', 'dedupe', 'changelog', 'launch', 'sessions', 'usage', 'install',
@@ -244,6 +263,14 @@ function checkOperand(spec, operand, flags = new Set()) {
   }
   if (spec.subactions?.includes(operand)) return;
   if (ID_OPERAND_COMMANDS.has(spec.name)) {
+    // `hm update <kind>:<id>` (#632): the kind prefix names a utility, language server, or app.
+    const kindMatch = spec.name === 'update' ? operand.match(/^(harness|utility|util|lsp|app|desktop):(.+)$/) : null;
+    if (kindMatch) {
+      if (!updateKindIds(kindMatch[1]).has(kindMatch[2])) {
+        throw usageError('UNKNOWN_ID', `\`hm update\`: "${kindMatch[2]}" is not a ${kindMatch[1]} id`);
+      }
+      return;
+    }
     if (!knownItemIds().has(operand)) throw usageError('UNKNOWN_ID', `\`hm ${spec.name}\`: "${operand}" is not a catalog id`);
     return;
   }

@@ -207,7 +207,7 @@ Several instruction files can apply to one CLI, and some replace others. `hm rul
 
 While the TUI runs, `hm` also takes a snapshot when watched files changed and the last automatic one is older than `autoBackupIntervalHours`. Restore is never automatic.
 
-`hm` also takes a snapshot before `hm update` (including the self-update), `hm repair`, `hm clean` and `hm dedupe`, and before the matching TUI actions. A batch (`hm update --all`, `hm repair --all`, TUI Update All or Update Selected, or a bulk dedupe) takes one snapshot for the whole batch, and `hm doctor --fix` takes one for all its repairs and one for all its duplicate removals, so a batch does not push older snapshots out of retention. A self-update (`hm update`) and an update with no command to run take no snapshot when nothing would change.
+`hm` also takes a snapshot before `hm update` (including the self-update), `hm repair`, `hm clean` and `hm dedupe`, and before the matching TUI actions. A batch (`hm update --all`, `hm repair --all`, TUI Update All or Update Selected, or a bulk dedupe) takes one snapshot for the whole batch, and `hm doctor --fix` takes one for all its repairs and one for all its duplicate removals, so a batch does not push older snapshots out of retention. A self-update (`hm update`) and an update with no command to run take no snapshot when nothing would change. Updates of utilities, language servers, and desktop apps change no harness config, so they take no snapshot.
 
 The same applies to these TUI and Doctor actions:
 

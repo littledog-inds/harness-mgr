@@ -1,0 +1,33 @@
+/**
+ * `hm update` target ids (#632): `<id>` or `<kind>:<id>` for harnesses, utilities, language servers,
+ * and desktop apps. Dependency-free, so the CLI can parse an id before loading any scanner.
+ */
+export const UPDATE_TARGET_KINDS = Object.freeze(['harness', 'utility', 'lsp', 'app']);
+
+const KIND_ALIASES = Object.freeze({ harness: 'harness', utility: 'utility', util: 'utility', lsp: 'lsp', app: 'app', desktop: 'app' });
+
+/**
+ * Split `lsp:pyright` style ids. A bare id has `kind: null` (any kind may match).
+ * @param {string} raw
+ * @returns {{ kind: string|null, id: string }}
+ */
+export function parseUpdateTargetId(raw) {
+  const text = String(raw || '').trim().toLowerCase();
+  const m = text.match(/^([a-z]+):(.+)$/);
+  if (m && KIND_ALIASES[m[1]]) return { kind: KIND_ALIASES[m[1]], id: m[2].trim() };
+  return { kind: null, id: text };
+}
+
+/** Ids a user may type for an item: its id, the id without an `lsp-`/`util-`/`app-` prefix, and its command. */
+export function updateTargetAliases(item) {
+  const out = new Set();
+  const add = (v) => {
+    if (typeof v === 'string' && v.trim()) out.add(v.trim().toLowerCase());
+  };
+  add(item?.id);
+  if (typeof item?.id === 'string') add(item.id.replace(/^(?:lsp|util|app)-/i, ''));
+  add(item?.registryId);
+  add(item?.command);
+  for (const c of Array.isArray(item?.commands) ? item.commands : []) add(c);
+  return out;
+}

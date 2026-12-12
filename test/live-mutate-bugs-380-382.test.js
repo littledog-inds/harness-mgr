@@ -69,8 +69,9 @@ test('#380 refresh reports the failing harness and preserves installed, catalog 
     return { status: res.status, output: json ? JSON.parse(res.stdout) : res.stdout };
   }
 
-  // Factory's droid is a native binary; the unscoped npm package "droid" is unrelated.
-  assert.deepEqual(getHarnessById('droid').latestSource, { type: 'none' });
+  // Factory's droid is a native binary versioned by Factory's scoped npm package (#632); the unscoped
+  // npm package "droid" has a different original owner and must not be the source.
+  assert.deepEqual(getHarnessById('droid').latestSource, { type: 'npm', pkg: '@factory/cli' });
   const clean = refresh('none');
   assert.equal(clean.status, 0, JSON.stringify(clean.output));
   assert.equal(clean.output.harnesses.failedChecks, 0);

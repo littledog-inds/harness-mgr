@@ -40,7 +40,7 @@ Run `hm help <command>` or `man hm` for offline help.
 
 - Detects 18 coding CLIs and 24 companion desktop apps, flags duplicates, off-`PATH` binaries, and `x64` binaries on `arm64` hosts, and removes extra copies with `hm dedupe`.
 - `hm doctor` checks JSON, TOML, and YAML configs, Windows MCP quoting, shadowed instruction files (`CLAUDE.md` vs `AGENTS.md`), plaintext secrets (values never printed), and cache bloat. `hm doctor --live` probes MCP servers and auth; `hm doctor --project --ci` gates pull requests.
-- `hm update` routes each CLI through the package manager that installed it, and backs up configs first.
+- `hm update` routes each CLI, utility, language server, and desktop app through the package manager that installed it (in WSL too). Harness updates back up configs first.
 - `hm rules sync` shares one `AGENTS.md`, `hm mcp sync` copies MCP servers between CLIs without copying secrets, and `hm skills sync` fixes skill drift. An [`hm.json`](./docs/configuration.md#project-manifest-hmjson) manifest declares what a repository expects.
 - `hm launch claude` health-checks a CLI and opens it in a `rex`, `tmux`, or `herdr` pane; `hm workspace up` opens a whole layout.
 

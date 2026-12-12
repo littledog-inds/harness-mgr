@@ -4,6 +4,7 @@ import { execCapture, parseVersionString } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
+import { buildWslUpdate, classifyWslInstall } from './wsl-update.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
 import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeFileAtomic } from './fs-safe.js';
@@ -277,7 +278,15 @@ export function loadWslCache(cacheFileOrOpts) {
       normalized[distro] = {
         ...entry,
         distro: entry.distro || distro,
-        harnesses: Array.isArray(entry.harnesses) ? entry.harnesses : [],
+        // Rows cached before #632 carry the catalog installer as `updateLabel` and no resolved target, so
+        // the owner is unknown: withhold the update until a rescan resolves it.
+        harnesses: Array.isArray(entry.harnesses)
+          ? entry.harnesses.map((h) =>
+              h && typeof h === 'object' && !h.updateOwner
+                ? { ...h, updateOwner: 'unknown', updateLabel: null, updateNote: 'Rescan this distro to find the update command.' }
+                : h
+            )
+          : [],
         lsps: hasLspsArray ? entry.lsps : [],
         lspsScanned,
       };
@@ -473,11 +482,13 @@ export function buildWslProbeScript(opts = {}) {
     `for cmd in ${harnessCmds.join(' ')}; do`,
     '  p=$(find_native_bin "$cmd" "$orig_path" || find_native_bin "$cmd" "$extra_paths" || true)',
     '  if [ -n "$p" ]; then',
+    // 4th field (#632): the resolved target names the owning package manager for updates.
+    '    r=$(readlink -f -- "$p" 2>/dev/null | tr "\\r\\n\\t" "   " || true)',
     ...(offline
-      ? ['    printf "%s\\t%s\\t\\n" "$cmd" "$p"']
+      ? ['    printf "%s\\t%s\\t\\t%s\\n" "$cmd" "$p" "$r"']
       : [
           '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
-          '    printf "%s\\t%s\\t%s\\n" "$cmd" "$p" "$v"',
+          '    printf "%s\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$v" "$r"',
         ]),
     '  fi',
     'done',
@@ -768,6 +779,18 @@ export function parseWslLspProbeOutput(rawOutput, distroName = '', opts = {}) {
   return parseLspLinesAndOpenCode(lspLines, opencodeLines, distroName, opts);
 }
 
+/** Update fields for a WSL harness row (#632): the owning manager's command, or null with a note. */
+function wslUpdateFields(entry, hit) {
+  const owner = classifyWslInstall(hit.path, hit.realPath || '');
+  const upd = buildWslUpdate(entry, owner, { path: hit.path, version: hit.version });
+  return {
+    ...(hit.realPath ? { realPath: hit.realPath } : {}),
+    updateOwner: upd.owner,
+    updateLabel: upd.label,
+    ...(upd.note ? { updateNote: upd.note } : {}),
+  };
+}
+
 /**
  * Pure parser for full batched WSL probe output returning `{ harnesses, lsps, complete }`.
  * Backward-compatible with legacy unsectioned harness-only probe output.
@@ -777,11 +800,14 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
 
   const foundByCmd = new Map();
   for (const line of harnessLines) {
-    const [cmd, binPath, rawVer] = line.split('\t');
-    if (cmd && binPath && !WIN_MNT_PATH_RE.test(binPath.trim())) {
+    const [cmd, binPath, rawVer, rawReal] = line.split('\t');
+    const realPath = typeof rawReal === 'string' && rawReal.trim().startsWith('/') ? rawReal.trim() : null;
+    // A Linux link into a Windows mount is a Windows binary: never a WSL harness to update (#632).
+    if (cmd && binPath && !WIN_MNT_PATH_RE.test(binPath.trim()) && !(realPath && WIN_MNT_PATH_RE.test(realPath))) {
       foundByCmd.set(cmd.trim(), {
         command: cmd.trim(),
         path: binPath.trim(),
+        realPath,
         version: parseVersionString(rawVer) || 'unknown',
         raw: (rawVer || '').trim(),
       });
@@ -801,7 +827,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
           activePath: hit.path,
           installedVersion: hit.version,
           source: `WSL (${distroName})`,
-          updateLabel: entry.wslInstall || `${cmd} update`,
+          ...wslUpdateFields(entry, hit),
         });
         break;
       }
