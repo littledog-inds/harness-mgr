@@ -79,12 +79,13 @@ function removeBlocks(text, blocks) {
 }
 
 /** Insert `@spec` at the top of the body (after BOM and YAML frontmatter). */
-function prependImport(text, spec, finalNewline) {
+export function prependImport(text, spec, finalNewline) {
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const head = /^﻿?(?:---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$))?/.exec(text)[0];
+  const head = /^\uFEFF?(?:---[ \t]*\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\r?\n|$))?/.exec(text)[0];
+  const header = head.trim() && !head.endsWith('\n') ? head + eol : head;
   const body = text.slice(head.length).replace(/^(?:[ \t]*\r?\n)+/, '');
-  if (body.trim()) return `${head}@${spec}${eol}${eol}${body}`;
-  return `${head}@${spec}${finalNewline ? eol : ''}`;
+  if (body.trim()) return `${header}@${spec}${eol}${eol}${body}`;
+  return `${header}@${spec}${finalNewline ? eol : ''}`;
 }
 
 function importsFile(file, targetPath) {

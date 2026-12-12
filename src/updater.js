@@ -2683,7 +2683,8 @@ export async function fixHarnessArch(harness, onLine = () => {}, opts = {}) {
   }
   onLine(`=== ${act.isCheckOnly ? 'Checking upstream update' : `Reinstalling native ${harness.hostArch}`} for ${harness.name} ===`, false);
   return runStreamingCommand(act.cmd, act.args || [], {
-    cwd: act.cwd,
+    cwd: opts.cwd ?? act.cwd,
+    env: opts.env,
     onLine,
     signal: opts.signal,
   });

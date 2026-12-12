@@ -1,5 +1,6 @@
 // Doctor: skill directory and SKILL.md checks.
 
+import { fixableInstructionLink } from './dangling-links.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
@@ -96,6 +97,7 @@ export function checkSkillDirectories(c) {
         harness: null,
         path: ds.filePath,
         symlinkTarget: displayTarget,
+        danglingInstructionLink: !isLoop && fixableInstructionLink(ds.filePath, { cwd, homeDir }),
         sizeBytes: 0,
         actions: ['open-config'],
       });

@@ -300,3 +300,22 @@ export function jsoncAstToPlain(node) {
   }
   return node.value;
 }
+/** Parse JSONC and reject ambiguous objects before an edit uses their values. */
+export function parseUniqueJsoncWithSpans(text) {
+  const root = parseJsoncWithSpans(text);
+  const visit = [root];
+  while (visit.length) {
+    const node = visit.pop();
+    if (node.type === 'object') {
+      const keys = new Set();
+      for (const p of node.props) {
+        if (keys.has(p.key)) throw new Error('Duplicate JSON key');
+        keys.add(p.key);
+        visit.push(p.valNode);
+      }
+    } else if (node.type === 'array') {
+      for (const child of node.items) visit.push(child);
+    }
+  }
+  return root;
+}
