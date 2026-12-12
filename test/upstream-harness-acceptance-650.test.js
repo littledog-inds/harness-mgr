@@ -94,6 +94,8 @@ const OPENCODE_OK = `\x1b[0m
 │
 └  2 server(s)
 `;
+// Windows CI: clack's ASCII fallback glyphs.
+const OPENCODE_WIN = `T  MCP Servers\r\n|\r\n•  ✗ keep-me failed\r\n|      MCP error -32000: Connection closed\r\n|      node keep.js\r\n|\r\n•  ✗ hm-acc-http failed\r\n|      SSE error: ECONNREFUSED\r\n|      http://127.0.0.1:9/hm-acceptance\r\n|\r\n—  2 server(s)\r\n`;
 const OPENCODE_INVALID = `Error: Configuration is invalid at /tmp/sandbox/home/.config/opencode/opencode.json
 ↳ Expected array, got "node x.js" mcp.bad.command
 `;
@@ -145,6 +147,12 @@ test('#650: opencode parser strips ANSI, joins detail lines, and flags an invali
   assert.match(ok.servers.get('hm-acc-http'), /http:\/\/127\.0\.0\.1:9\/hm-acceptance/);
   assert.ok(!ok.servers.get('hm-acc-stdio').includes('\x1b'));
   assert.equal(parseOpencodeMcpList(OPENCODE_INVALID).errors.length, 1);
+  const win = parseOpencodeMcpList(OPENCODE_WIN);
+  assert.deepEqual([...win.servers.keys()], ['keep-me', 'hm-acc-http']);
+  assert.match(win.servers.get('keep-me'), /node keep\.js/);
+  assert.match(win.servers.get('hm-acc-http'), /hm-acceptance/);
+  assert.ok(!win.servers.has('MCP'), 'the ASCII start line is not a server');
+  assert.deepEqual(win.errors, []);
 });
 
 test('#650: evaluateListing gives ok, dropped, mismatched, rejected, login-required, and timeout verdicts', () => {

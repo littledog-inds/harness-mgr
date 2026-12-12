@@ -173,6 +173,13 @@ export function parseGeminiMcpList(text) {
   return { servers, errors };
 }
 
+// OpenCode draws with @clack/prompts, which falls back to ASCII on consoles without Unicode
+// (Windows CI): `┌`/`T` starts, `│`/`|` continues, `└`/`—` ends, and a log line starts with `●`/`•`
+// (or another clack step symbol) followed by two spaces.
+const OPENCODE_HEAD_RE = /^[●•◆◇■▲*!xo]\s{2,}(?:[^\w\s]+\s+)?(\S+)(?:\s+(.*))?$/;
+const OPENCODE_DETAIL_RE = /^[│|]\s+(\S.*)$/;
+const OPENCODE_EDGE_RE = /^(?:[┌└—]|T\s{2})/;
+
 /**
  * `opencode mcp list`: `●  <glyph> name status` lines, each followed by `│  detail` lines (error,
  * then the command or URL). A bad config prints `Error: Configuration is invalid ...` and exits 1.
@@ -185,17 +192,17 @@ export function parseOpencodeMcpList(text) {
   let current = null;
   for (const line of lines(text)) {
     if (/^Error:|Configuration is invalid/i.test(line.trim())) errors.push(line.trim());
-    const head = /^●\s+(?:[^\w\s]+\s+)?([^\s]+)(?:\s+(.*))?$/.exec(line);
+    const head = OPENCODE_HEAD_RE.exec(line);
     if (head) {
       current = head[1];
       servers.set(current, (head[2] || '').trim());
       continue;
     }
-    if (/^[└┌]/.test(line)) {
+    if (OPENCODE_EDGE_RE.test(line)) {
       current = null;
       continue;
     }
-    const detail = /^│\s+(\S.*)$/.exec(line);
+    const detail = OPENCODE_DETAIL_RE.exec(line);
     if (current && detail) servers.set(current, `${servers.get(current)}\n${detail[1].trim()}`.trim());
   }
   return { servers, errors };
