@@ -3357,19 +3357,20 @@
     },
     {
       "id": "skill-vitest",
-      "name": "Vitest Testing Skills",
-      "vendor": "Vitest",
+      "name": "Vitest Testing Skill",
+      "vendor": "Anthony Fu",
       "category": "Testing Skill",
       "subCategory": "testing",
       "skillCategory": "testing",
       "popularRank": 22,
-      "stars": 2400,
+      "stars": 6144,
       "addedAt": "2026-12-07",
       "skillIds": [
         "vitest"
       ],
-      "skillRepo": "vitest-dev/vitest-skills",
-      "homepage": "https://github.com/vitest-dev/vitest-skills",
+      "skillRepo": "antfu/skills",
+      "skillSelector": "vitest",
+      "homepage": "https://github.com/antfu/skills",
       "platforms": [
         "win32",
         "darwin",
@@ -3379,7 +3380,8 @@
       "worksWith": [
         "skills-agents"
       ],
-      "description": "Official Vitest agent skills for unit testing, mocking, snapshot patterns, and fast TypeScript TDD workflows."
+      "description": "A guide to writing Vitest tests, mocking modules, checking snapshots, and measuring coverage.",
+      "lastPushedAt": "2026-12-09"
     },
     {
       "id": "skill-playwright-qa",
