@@ -67,6 +67,7 @@ test('marketplace and git copies retain their origin with or without frontmatter
   const sb = sandbox(t);
   const plug = skill(path.join(sb.homeDir, '.claude', 'plugins', 'cache', 'example', 'skills'), 'plugin', 510);
   link(plug, path.join(sb.homeDir, '.claude', 'skills', 'plugin'));
+  write(path.join(sb.homeDir, '.agents', '.skill-lock.json'), JSON.stringify({ skills: { refactor: {} } }));
   write(path.join(sb.src, '.git', 'HEAD'), 'abcdef0123456789abcdef0123456789abcdef01\n');
   const rows = sb.scan();
   assert.equal(rows.find((r) => r.id === 'plugin').footprint.provenance, 'marketplace/plugin');
@@ -79,6 +80,9 @@ test('CLI replacement previews and backs up canonical files, named aliases and m
   const codex = path.join(sb.homeDir, '.codex', 'skills');
   link(sb.src, path.join(claude, 'alias'));
   link(sb.src, path.join(codex, 'refactor'));
+  const foreignLock = path.join(sb.homeDir, '.claude', '.skill-lock.json');
+  const foreignRecord = JSON.stringify({ skills: { alias: { source: 'example/other' } } });
+  write(foreignLock, foreignRecord);
   const lock = path.join(sb.homeDir, '.agents', '.skill-lock.json');
   write(lock, JSON.stringify({ skills: { refactor: { version: '1' }, other: { version: '2' } } }));
   const cmd = ['skills', 'replace', 'refactor', 'safe-refactor', '--json'];
@@ -91,6 +95,7 @@ test('CLI replacement previews and backs up canonical files, named aliases and m
   assert.equal(fs.existsSync(sb.src), false);
   assert.equal(fs.lstatSync(path.join(claude, 'alias'), { throwIfNoEntry: false }), undefined);
   for (const dir of [claude, codex]) assert.equal(fs.realpathSync(path.join(dir, 'safe-refactor')), sb.lean);
+  assert.equal(fs.readFileSync(foreignLock, 'utf8'), foreignRecord);
   assert.deepEqual(JSON.parse(fs.readFileSync(lock)), { skills: { other: { version: '2' } } });
   if (process.platform !== 'win32') assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
 });

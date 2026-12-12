@@ -178,7 +178,6 @@ function pickLockProvenance(record) {
  */
 function rankLockRecord(rec) {
   if (rec.lockVersion || rec.provenance.commit) return 4;
-  if (!rec.lockSource && !Object.keys(rec.provenance).length) return -1;
   return (rec.provenance.skillFolderHash ? 2 : 0) + (rec.lockSource ? 1 : 0);
 }
 
@@ -215,6 +214,7 @@ function readSkillsLockMap(candidateDirs) {
                 ? val.sourceUrl.trim()
                 : null;
         const lockSource = rawSource ? sanitizeDisplayUrl(rawSource) : null;
+        if (!lockVersion && !lockSource && Object.keys(provenance).length === 0) return;
         const next = { lockVersion, lockSource, provenance };
         const prev = lockMap.get(key);
         // The most specific record is taken whole, so source and revision never come from two installs.
@@ -644,7 +644,7 @@ export function scanSkills(params = {}) {
     // #617: `hm install skill-*` links skills into these harness roots too, so `hm skills` must see them.
     { scope: 'Codex (~/.codex)', dir: path.join(home, '.codex', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'Gemini (~/.gemini)', dir: path.join(home, '.gemini', 'skills'), anchor: home, isWorkspace: false },
-    { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skill'), anchor: home, isWorkspace: false },
+    { scope: 'OpenCode (~/.config/opencode/skill)', dir: path.join(home, '.config', 'opencode', 'skill'), anchor: home, isWorkspace: false },
     { scope: 'Cursor (~/.cursor)', dir: path.join(home, '.cursor', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skills'), anchor: home, isWorkspace: false },
   ];
