@@ -65,7 +65,11 @@ export function replaceExisting(temp, target, matchesPreview, matchesNew) {
     failure = err;
     // A failed OS call may already have moved a file. Only discard our own
     // staged bytes. Preserve all other entries for manual recovery.
-    if (linked && fs.existsSync(staged) && matchesNew(staged)) fs.unlinkSync(staged);
+    try {
+      if (linked && matchesNew(staged)) fs.unlinkSync(staged);
+    } catch (cleanupErr) {
+      if (cleanupErr.code !== 'ENOENT') throw cleanupErr;
+    }
   }
   try { fs.rmdirSync(dir); } catch (err) {
     if (err.code !== 'ENOENT') throw new Error(`Replacement stopped. Check ${path.basename(dir)} beside the file for retained entries.`);
