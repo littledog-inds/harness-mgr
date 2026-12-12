@@ -942,7 +942,9 @@ test('#635 review 8: -- and - end options; shell-specific stdin forms stay unkno
 test('#635 review 9: shells search PATH for slashless scripts; empty unquoted expansions vanish', () => {
   const { root, homeDir, cwd, binDir } = makeSandbox();
   try {
-    makeStubs(binDir, ['bash', 'sh', 'on-path-script']);
+    makeStubs(binDir, ['bash', 'sh', 'zsh']);
+    // An exact, non-executable file name: bash reads it, and PATHEXT does not apply.
+    writeFileEnsure(path.join(binDir, 'on-path-script'), 'echo hi\n');
     const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY: '' }) });
     const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
     assert.deepEqual(check('bash -- on-path-script'), { broken: false, issue: null });
@@ -952,6 +954,22 @@ test('#635 review 9: shells search PATH for slashless scripts; empty unquoted ex
     // The empty unquoted word vanishes, so ./missing.sh is the script.
     assert.deepEqual(check('sh $EMPTY ./missing.sh'), { broken: true, issue: 'Missing hook script: ./missing.sh' });
     assert.equal(check('sh "$EMPTY"').broken, true, 'a quoted empty word is still an operand');
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#635 review 10: zsh does not search PATH for scripts; vanished words are skipped after -- and in option values', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['bash', 'sh', 'zsh']);
+    writeFileEnsure(path.join(binDir, 'hook.sh'), 'echo hi\n');
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { EMPTY: '' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    assert.deepEqual(check('bash -- hook.sh'), { broken: false, issue: null });
+    assert.equal(check('zsh -- hook.sh').broken, true);
+    assert.equal(check('sh -- $EMPTY ./missing.sh').issue, 'Missing hook script: ./missing.sh');
+    assert.equal(check('bash -o $EMPTY errexit ./missing.sh').issue, 'Missing hook script: ./missing.sh');
   } finally {
     rmTemp(root);
   }

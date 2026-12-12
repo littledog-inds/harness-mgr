@@ -423,7 +423,22 @@ export function createHookCheckContext({ homeDir, workDir = null, env = null }) 
     vars.CLAUDE_PROJECT_DIR = workDir;
     vars.GEMINI_PROJECT_DIR = workDir;
   }
-  return { homeDir, workDir, env: effEnv, vars, commandExists };
+  /**
+   * Exact-name file lookup on PATH, as bash and sh do for a slashless script operand
+   * (the file must be readable, not executable, and PATHEXT does not apply).
+   *
+   * @returns {boolean | null} null when the answer is unknown
+   */
+  const fileOnPath = (name, vars = null, runDir = null) => {
+    const pathOverride = vars ? lookupEnv(vars, 'PATH') : undefined;
+    if (pathOverride === null) return null;
+    const pathEnv = pathOverride ?? lookupEnv(effEnv, 'PATH');
+    if (typeof pathEnv !== 'string' || !pathEnv.trim()) return null;
+    const { native, interop, unknown } = parseHookPathDirs(pathEnv, runDir);
+    const hit = [...native, ...interop].some((dir) => statSafe(path.join(dir, name))?.isFile());
+    return hit ? true : unknown ? null : false;
+  };
+  return { homeDir, workDir, env: effEnv, vars, commandExists, fileOnPath };
 }
 
 /**
@@ -562,10 +577,12 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
     if (value === undefined || value === null) return UNKNOWN;
     // `--` and a lone `-` end the options: the next word is the script, whatever its name.
     if (value === '--' || value === '-') {
-      if (j + 1 >= words.length || stdin || unknown) return stdin || unknown ? UNKNOWN : NO_SCRIPT;
-      const next = resolveShellWord(words[j + 1], expand);
-      if (next === undefined || next === VANISHED) return UNKNOWN;
-      return { inline: false, script: words[j + 1].text };
+      if (stdin || unknown) return UNKNOWN;
+      let k = j + 1;
+      while (k < words.length && resolveShellWord(words[k], expand) === VANISHED) k++;
+      if (k >= words.length) return NO_SCRIPT;
+      if (resolveShellWord(words[k], expand) === undefined) return UNKNOWN;
+      return { inline: false, script: words[k].text };
     }
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
     if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
@@ -589,7 +606,9 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
         applyNamedOption(value.slice(k + 1), on);
         break;
       } else if (ch === 'o' || (!isZsh && ch === 'O')) {
-        const nameWord = words[j + 1 + takeNext];
+        let nameIdx = j + 1 + takeNext;
+        while (nameIdx < words.length && resolveShellWord(words[nameIdx], expand) === VANISHED) nameIdx++;
+        const nameWord = words[nameIdx];
         const name = resolveShellWord(nameWord, expand);
         if (name === undefined || name === VANISHED) return UNKNOWN;
         if (ch === 'o' && name && !isZsh && !BASH_SET_O_NAMES.has(name)) {
@@ -597,7 +616,7 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
           return { inline: false, script: null, invalidOption: nameWord.text };
         }
         if (ch === 'o' && name) applyNamedOption(name, on);
-        takeNext++;
+        takeNext = nameIdx - j;
       }
     }
     j += takeNext;
@@ -783,10 +802,12 @@ export function detectBrokenHookScript(rawCommand, { homeDir, baseDir, workDir, 
   if (isRemoteOrWslUncPath(expanded)) return OK;
 
   const displayScript = redactHookDisplayText(restoreLiterals(candidateScript));
-  // sh/bash/zsh also search PATH for a script operand without a slash.
-  const shellSearchesPath = !invokedDirectly && getRunnerFamily(firstBase) === 'shell' && !isPathLike(expanded);
+  // bash and sh also search PATH for a script operand without a slash (zsh only with PATH_SCRIPT,
+  // which is off by default).
+  const shellSearchesPath =
+    !invokedDirectly && getRunnerFamily(firstBase) === 'shell' && !/^zsh(?:\.exe)?$/.test(firstBase) && !isPathLike(expanded);
   const missingScript = (issue) =>
-    shellSearchesPath && expanded && check.commandExists(expanded, lookupVars, runDir) !== false ? OK : { broken: true, issue };
+    shellSearchesPath && expanded && check.fileOnPath(expanded, lookupVars, runDir) !== false ? OK : { broken: true, issue };
   let resolved;
   if (isAbsolutePathAnyPlatform(expanded)) {
     resolved = expanded;
