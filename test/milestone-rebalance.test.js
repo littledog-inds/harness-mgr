@@ -67,6 +67,11 @@ describe('milestone-planner: config & classification', () => {
 
   it('rejects invalid budget config', () => {
     assert.throws(() => loadBudgetConfig('{bad json'), /Invalid/i);
+    assert.throws(() => loadBudgetConfig('["not a budget"]'), /Invalid/i);
+    assert.throws(() => loadBudgetConfig({ model: { anthropic: 'local config text' } }), /model\.anthropic/);
+    assert.throws(() => loadBudgetConfig({ model: { githubModels: 'owner/model\nextra text' } }), /model\.githubModels/);
+    const model = { anthropic: 'claude-test-1', githubModels: 'owner/alternate-model' };
+    assert.deepEqual(loadBudgetConfig({ model }).model, model);
     assert.throws(() => loadBudgetConfig({ defaultMaxPoints: 0 }), /defaultMaxPoints/i);
     assert.throws(() => loadBudgetConfig({ maxNewMilestonesPerRun: -1 }), /maxNewMilestonesPerRun/i);
   });
@@ -411,6 +416,16 @@ describe('milestone-planner: LLM validation, sanitization & live apply re-check'
     assert.equal(/[\x00-\x1f\x7f]/.test(llmInput.issues[0].title), false);
   });
 
+  it('limits outgoing milestone names to open milestones and release candidates', () => {
+    const config = loadBudgetConfig({ backlogMilestone: 'local backlog', frozenMilestones: ['v3.0.0', 'private note', 'v2.16.0'] });
+    const state = { issues: [], milestones: [mkMilestone(1, 'v3.0.0'), mkMilestone(3, 'v2.15.0')] };
+    const input = buildLlmInput(state, config);
+    assert.equal(input.backlogMilestone, null);
+    assert.deepEqual(input.frozenMilestones, ['v3.0.0', 'v2.16.0']);
+    state.milestones.push(mkMilestone(2, 'local backlog'));
+    assert.equal(buildLlmInput(state, config).backlogMilestone, 'local backlog');
+  });
+
   it('renders deterministic proposal markdown with embedded plan and re-validates live on apply', () => {
     const cfg = loadBudgetConfig(fs.readFileSync(BUDGET_PATH, 'utf8'));
     const state = {
@@ -498,7 +513,7 @@ describe('milestone-rebalance runner: CLI & dual-backend LLM', () => {
     );
     assert.equal(res.provider, 'anthropic');
     assert.equal(calls.length, 1);
-    assert.ok(calls[0].url.includes('api.anthropic.com'));
+    assert.equal(calls[0].url, 'https://api.anthropic.com/v1/messages');
     assert.equal(res.proposal.newMilestones[0].title, 'v2.20.0');
   });
 
@@ -506,7 +521,7 @@ describe('milestone-rebalance runner: CLI & dual-backend LLM', () => {
     const calls = [];
     const mockFetch = async (url, init) => {
       calls.push({ url, init });
-      if (url.includes('api.anthropic.com')) {
+      if (url === 'https://api.anthropic.com/v1/messages') {
         return jsonResponse({ error: 'overloaded' }, 529);
       }
       const body = JSON.parse(init.body);
@@ -522,7 +537,7 @@ describe('milestone-rebalance runner: CLI & dual-backend LLM', () => {
     );
     assert.equal(res.provider, 'github-models');
     assert.equal(calls.length, 2);
-    assert.ok(calls[1].url.includes('models.github.ai'));
+    assert.equal(calls[1].url, 'https://models.github.ai/inference/chat/completions');
   });
 
   it('falls back to deterministic when GitHub Models returns plain-text OK or non-200', async () => {
@@ -558,7 +573,7 @@ describe('milestone-rebalance runner: GitHub orchestration modes', () => {
       const method = (init.method || 'GET').toUpperCase();
       const body = init.body ? JSON.parse(init.body) : null;
 
-      if (url.includes('models.github.ai')) {
+      if (url === 'https://models.github.ai/inference/chat/completions') {
         return jsonResponse({ message: 'disabled in test' }, 403);
       }
       if (url.endsWith('/graphql')) {

@@ -32,6 +32,15 @@ export const DEFAULT_BUDGET_CONFIG = Object.freeze({
   }),
 });
 
+// Only provider identifiers belong in the outbound model field.
+function modelId(provider, pattern, value = DEFAULT_BUDGET_CONFIG.model[provider]) {
+  const match = typeof value === 'string' && pattern.exec(value);
+  if (!match || match[0] !== value) {
+    throw new Error(`Invalid budget config: model.${provider} must be a model ID`);
+  }
+  return match[0];
+}
+
 /**
  * Validate and normalize `.github/milestone-budget.json`.
  *
@@ -45,22 +54,28 @@ export function loadBudgetConfig(rawJson) {
     } catch (err) {
       throw new Error(`Invalid milestone budget JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
-  } else if (rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson)) {
-    parsed = rawJson;
   } else {
+    parsed = rawJson;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Invalid milestone budget config: expected JSON string or object');
   }
 
+  const overrides = Object.keys(DEFAULT_BUDGET_CONFIG).filter((key) => Object.hasOwn(parsed, key));
   const merged = {
     ...DEFAULT_BUDGET_CONFIG,
-    ...parsed,
+    ...Object.fromEntries(overrides.map((key) => [key, parsed[key]])),
     effortPoints: {
       ...DEFAULT_BUDGET_CONFIG.effortPoints,
       ...(parsed.effortPoints && typeof parsed.effortPoints === 'object' ? parsed.effortPoints : {}),
     },
     model: {
-      ...DEFAULT_BUDGET_CONFIG.model,
-      ...(parsed.model && typeof parsed.model === 'object' ? parsed.model : {}),
+      anthropic: modelId('anthropic', /^claude-[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/, parsed.model?.anthropic),
+      githubModels: modelId(
+        'githubModels',
+        /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/,
+        parsed.model?.githubModels,
+      ),
     },
   };
 
@@ -89,10 +104,6 @@ export function loadBudgetConfig(rawJson) {
       throw new Error(`Invalid budget config: ${key} must be a non-empty string`);
     }
   }
-  if (typeof merged.model.anthropic !== 'string' || typeof merged.model.githubModels !== 'string') {
-    throw new Error('Invalid budget config: model.anthropic and model.githubModels must be strings');
-  }
-
   return merged;
 }
 
@@ -1602,9 +1613,11 @@ export function buildLlmInput(state, config = DEFAULT_BUDGET_CONFIG) {
     dependsOn: ctx.graph.parents.get(meta.number) || [],
   }));
 
+  const openTitles = ctx.openMilestones.map(milestoneTitleOf);
+  const planningTitles = new Set([...openTitles, ...nextCandidateMilestones]);
   return {
-    backlogMilestone: config.backlogMilestone,
-    frozenMilestones: config.frozenMilestones,
+    backlogMilestone: openTitles.find((title) => title === config.backlogMilestone) ?? null,
+    frozenMilestones: [...planningTitles].filter((title) => config.frozenMilestones.includes(title)),
     nextCandidateMilestones,
     limits: {
       defaultMaxPoints: config.defaultMaxPoints,
