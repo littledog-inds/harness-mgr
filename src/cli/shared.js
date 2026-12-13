@@ -3215,7 +3215,6 @@ export function resolvePagerCommand(env = process.env, opts = {}) {
   const repoRoot = opts.repoRoot || DEFAULT_REPO_ROOT;
   const maxGitDepth = typeof opts.maxGitDepth === 'number' && opts.maxGitDepth > 0 ? opts.maxGitDepth : 4096;
   const resolveBinary = typeof opts.resolveBinary === 'function' ? opts.resolveBinary : null;
-  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
 
   const hasExplicitPager = Boolean(env && Object.prototype.hasOwnProperty.call(env, 'PAGER') && env.PAGER !== undefined);
   if (hasExplicitPager) {
@@ -3223,13 +3222,13 @@ export function resolvePagerCommand(env = process.env, opts = {}) {
     if (rawPager.trim() === '') return null;
     const tokens = splitPagerCommandString(rawPager);
     if (!tokens) return null;
-    const resolvedCmd = resolveSafePagerExecutable(tokens[0], env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl });
+    const resolvedCmd = resolveSafePagerExecutable(tokens[0], env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl: opts.isWsl });
     if (!resolvedCmd) return null;
     return { command: resolvedCmd, args: tokens.slice(1) };
   }
 
   if (platform === 'win32') return null;
-  const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl });
+  const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl: opts.isWsl });
   return defaultLess ? { command: defaultLess, args: ['-FIRX'] } : null;
 }
 
