@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { getCacheWipeLockPath, readCacheWipeMarker, withCacheWipeLock, writeCacheWipeMarker } from '../src/fs-safe.js';
+import { windowsCoordParent } from '../src/windows-coord-parent.js';
 import { resolveTrustedSystem32Exe } from '../src/remote/win-security.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -35,7 +36,7 @@ function withEnv(home, tmp, fn) {
 
 function setup(t) {
   const base = windows ? os.userInfo().homedir : os.tmpdir();
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(base, 'hm-826-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(base, 'hm-826-')));
   t.after(() => {
     for (const d of ['parent', 'home']) {
       try { fs.chmodSync(path.join(root, d), 0o700); } catch { /* already gone */ }
@@ -184,6 +185,8 @@ test('Windows uses the OS profile when the cache parent and environment name wri
   let profile = s.home;
   t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
   withEnv(s.tmp, s.tmp, () => {
+    // Surface the native ACL error if the runner rejects this newly created private profile.
+    assert.equal(windowsCoordParent(coordName, true), profile);
     const lock = getCacheWipeLockPath(s.target, { create: true });
     assert.equal(path.dirname(lock), path.join(profile, coordName));
     const epoch = writeCacheWipeMarker(s.target);
@@ -197,6 +200,23 @@ test('Windows uses the OS profile when the cache parent and environment name wri
     assert.equal(readCacheWipeMarker(s.target), null);
     assert.equal(writeCacheWipeMarker(s.target), null);
   });
+});
+
+test('Windows checks the ancestry of short profile names and returns the canonical lock path', { skip: !windows }, t => {
+  const s = setup(t);
+  const long = path.join(s.home, 'LongAccountProfileName');
+  fs.mkdirSync(long);
+  const cmd = resolveTrustedSystem32Exe('cmd.exe');
+  const short = execFileSync(cmd, ['/d', '/u', '/c', 'for %I in (LongAccountProfileName) do @echo %~sI'], {
+    cwd: s.home, shell: false, windowsHide: true, timeout: 5000,
+  }).toString('utf16le').trim();
+  if (short.toLowerCase() === long.toLowerCase()) return t.skip('8.3 names are disabled on this volume');
+  t.mock.method(os, 'userInfo', () => ({ homedir: short }));
+  assert.equal(getCacheWipeLockPath(s.target), null);
+  assert.equal(fs.existsSync(path.join(long, coordName)), false);
+  assert.equal(path.dirname(getCacheWipeLockPath(s.target, { create: true })), path.join(long, coordName));
+  assert.ok(writeCacheWipeMarker(s.target));
+  assert.ok(readCacheWipeMarker(s.target));
 });
 
 test('POSIX treats a foreign-owned ancestor as unavailable even with mode 0700', { skip: windows }, t => {
