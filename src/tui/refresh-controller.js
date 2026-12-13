@@ -1,0 +1,801 @@
+import {
+  createAsyncRequestTracker,
+  applyConfigPinsAndIgnores,
+  patchInventoryBucket,
+  harnessRowSignature,
+  markBucketFresh,
+  markInventoryBucketStreamed,
+  mergeSelfUpdate,
+  oldestLatestCheckedAt,
+  summarizeManualRefreshNotice,
+  getTabId,
+  resolveRefreshTarget,
+  redactUrlsInNoticeText,
+} from './state.js';
+import { attachDesktopApps } from '../desktop.js';
+import { attachProcessInfo } from '../processes.js';
+import { loadDoctorWorkerModule } from './default-services.js';
+import { setMaxListeners } from 'node:events';
+
+export class RefreshController {
+  /** @param {import('./session.js').TuiSession} session */
+  constructor(session) {
+    this.session = session;
+    this.refreshTracker = createAsyncRequestTracker();
+    this.bgHydrationTracker = createAsyncRequestTracker();
+    this.releaseNotesTracker = createAsyncRequestTracker();
+    this.wslScanTracker = createAsyncRequestTracker();
+    // Shared monotonic registry-fetch generation tracker between refreshAll() and refreshDiscoverCatalog()
+    this.catalogTracker = createAsyncRequestTracker();
+    this.desktopToggleTracker = createAsyncRequestTracker();
+    this.refreshAbortController = null;
+    this.bgHydrationController = null;
+    /** @type {Promise<unknown>} */
+    this.bgHydrationPromise = Promise.resolve();
+    this.activeRefreshPromise = null;
+    // In-flight targeted refreshes (#266). A full refresh or exit aborts them: its scan covers their rows.
+    this.targetRefreshControllers = new Set();
+    this.yieldToEventLoop = (signal) =>
+      new Promise(
+        /** @param {(value?: any) => void} resolve */ (resolve) => {
+          if (session.lifecycle.exited || signal?.aborted) {
+            resolve();
+            return;
+          }
+          const handle = setImmediate(() => {
+            if (signal) {
+              try {
+                signal.removeEventListener?.('abort', onAbort);
+              } catch {
+                /* The settled operation no longer depends on this listener. */
+              }
+            }
+            resolve();
+          });
+          const onAbort = () => {
+            clearImmediate(handle);
+            resolve();
+          };
+          signal?.addEventListener?.('abort', onAbort, { once: true });
+        }
+      );
+  }
+
+  cancelRefreshAbort = () => {
+    if (this.refreshAbortController) {
+      try {
+        this.refreshAbortController.abort();
+      } catch {
+        /* Continue cleanup even if a cancellation listener fails. */
+      }
+      this.refreshAbortController = null;
+    }
+    for (const ctrl of this.targetRefreshControllers) {
+      try {
+        ctrl.abort();
+      } catch {
+        /* Continue cleanup even if a cancellation listener fails. */
+      }
+    }
+    this.targetRefreshControllers.clear();
+  };
+
+  cancelBackgroundHydration = () => {
+    const { inventory } = this.session;
+    this.bgHydrationTracker.invalidate();
+    inventory.doctorRunner?.cancel();
+    if (this.bgHydrationController) {
+      try {
+        this.bgHydrationController.abort();
+      } catch {
+        /* Continue cleanup even if a cancellation listener fails. */
+      }
+      this.bgHydrationController = null;
+    }
+  };
+
+  streamHostInventory = async ({ isRefreshCurrent, bypassCaches, inventoryGen, signal }) => {
+    const { state, inventory, settings, screen } = this.session;
+    const { scanHostHarnesses, loadConfig, listWslDistros, scanInstalledUtilitiesAsync } = this.session.services;
+    let harnesses = null;
+    const harnessTask = Promise.resolve(
+      bypassCaches ? scanHostHarnesses({ bypassVersionCache: true }) : scanHostHarnesses()
+    ).then(async (res) => {
+      if (!isRefreshCurrent()) return;
+      if (!Array.isArray(res?.harnesses)) throw new Error('host scan returned no harness list');
+      const scanned = res.harnesses;
+      if (state.detectDesktopApps && state.desktopInfo) {
+        attachDesktopApps(scanned, state.desktopInfo);
+      } else {
+        attachDesktopApps(scanned, null);
+      }
+      if (state.processInfo) {
+        attachProcessInfo(scanned, state.detectDesktopApps ? state.desktopInfo : null, state.processInfo);
+      }
+      const latestRefreshCfg = loadConfig();
+      applyConfigPinsAndIgnores(scanned, latestRefreshCfg);
+      if (state.config && typeof state.config === 'object') {
+        state.config = {
+          ...state.config,
+          pinnedVersions: latestRefreshCfg.pinnedVersions,
+          ignoredHarnesses: latestRefreshCfg.ignoredHarnesses,
+        };
+      }
+      // Harness rows carry attached desktop/process objects: compare the scan identity only and always take the live rows.
+      harnesses = patchInventoryBucket(state, 'harnesses', state.harnesses, scanned, {
+        signatureOf: harnessRowSignature,
+        reuseUnchanged: false,
+      }).items;
+      state.harnesses = harnesses;
+      markBucketFresh(state, 'local');
+      inventory.refreshInventoryStale();
+      if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.harnesses = harnesses;
+      state.artifacts = Array.isArray(res?.artifacts) ? res.artifacts : [];
+      if (state.settingsModal) {
+        inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
+      }
+      await loadDoctorWorkerModule();
+      if (!isRefreshCurrent()) return;
+      inventory.recomputeDoctorDiagnostics();
+      // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
+      settings.rebuildDiscoverCatalog();
+      state.loading = false;
+      screen.render();
+    });
+    const wslListTask = Promise.resolve(listWslDistros({ signal })).then((wslInfo) => {
+      if (!isRefreshCurrent()) return;
+      state.wslInfo = wslInfo;
+      markInventoryBucketStreamed(state, 'wsl');
+      screen.render();
+    });
+    const utilityTask = Promise.resolve(
+      scanInstalledUtilitiesAsync({
+        registry: state.latestRemoteRegistry || undefined,
+        probeVersions: true,
+        signal,
+        ...(bypassCaches ? { useVersionCache: false } : {}),
+      })
+    ).then((utilities) => {
+      if (!isRefreshCurrent()) return;
+      if (!Array.isArray(utilities)) throw new Error('utility scan returned no list');
+      state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, utilities).items;
+      if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.utilities = state.utilities;
+      inventory.refreshInventoryStale();
+      settings.rebuildDiscoverCatalog();
+      screen.render();
+    });
+    await Promise.all([harnessTask, wslListTask, utilityTask]);
+    return harnesses;
+  };
+
+  refreshUpstream = async ({ localOnly, catalogGen, forceOnline, signal, reqId, footprintTask, inventoryGen }) => {
+    const { hydrateFromVersionCache, state, env, lifecycle, inventory, settings } = this.session;
+    const {
+      loadConfig,
+      checkUtilityLatestVersions,
+      checkLatestVersions,
+      checkSelfUpdate,
+      refreshRemoteRegistry,
+      scanInstalledUtilitiesAsync,
+    } = this.session.services;
+    const activeCfg = loadConfig();
+    const shouldRefreshCatalog = !localOnly && this.catalogTracker.isCurrent(catalogGen);
+    let regRes = null;
+    let regError = null;
+    if (localOnly) {
+      // Zero network: upstream versions come from version-cache.json, the registry and self-update stay as they are.
+      hydrateFromVersionCache(state.harnesses);
+      await Promise.all([footprintTask, checkUtilityLatestVersions(state.utilities, { cacheOnly: true })]);
+    }
+    await Promise.all(
+      localOnly
+        ? []
+        : [
+            footprintTask,
+            checkLatestVersions(state.harnesses, { force: forceOnline, env }),
+            checkUtilityLatestVersions(state.utilities, { force: forceOnline, env }),
+            checkSelfUpdate({ force: forceOnline, env }).then((su) => {
+              if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId))
+                state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
+            }),
+            shouldRefreshCatalog
+              ? refreshRemoteRegistry({ force: forceOnline, registryUrl: activeCfg.registryUrl || undefined, env })
+                  .then((r) => {
+                    regRes = r;
+                  })
+                  .catch((err) => {
+                    regError = err;
+                  })
+              : Promise.resolve(),
+          ]
+    );
+    if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+    if (!localOnly) {
+      markInventoryBucketStreamed(state, 'versions');
+      const hasFreshVersion = state.harnesses.some((h) => h?.latestCheckStatus === 'fresh');
+      const hasOfflineVersion = state.harnesses.some((h) => h?.latestCheckStatus === 'offline');
+      if (hasFreshVersion) {
+        markBucketFresh(state, 'versions', forceOnline ? Date.now() : oldestLatestCheckedAt(state.harnesses));
+      } else if (!hasOfflineVersion) {
+        markBucketFresh(state, 'versions', oldestLatestCheckedAt(state.harnesses));
+      }
+    }
+    const postCheckCfg = loadConfig();
+    applyConfigPinsAndIgnores(state.harnesses, postCheckCfg);
+    if (state.config && typeof state.config === 'object') {
+      state.config = {
+        ...state.config,
+        pinnedVersions: postCheckCfg.pinnedVersions,
+        ignoredHarnesses: postCheckCfg.ignoredHarnesses,
+      };
+    }
+    if (state.settingsModal) {
+      inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
+    }
+    if (shouldRefreshCatalog && this.catalogTracker.isCurrent(catalogGen)) {
+      if (regRes?.registry) {
+        state.latestRemoteRegistry = regRes.registry;
+        if (regRes.ok && !regRes.cached) {
+          const refreshedUtils = await scanInstalledUtilitiesAsync({
+            registry: regRes.registry,
+            installedHarnesses: state.harnesses,
+            probeVersions: true,
+            env,
+            signal,
+          });
+          if (
+            lifecycle.exited ||
+            signal.aborted ||
+            !this.refreshTracker.isCurrent(reqId) ||
+            !this.catalogTracker.isCurrent(catalogGen)
+          )
+            return;
+          await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env });
+          if (
+            lifecycle.exited ||
+            signal.aborted ||
+            !this.refreshTracker.isCurrent(reqId) ||
+            !this.catalogTracker.isCurrent(catalogGen)
+          )
+            return;
+          state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, refreshedUtils).items;
+          if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.utilities = state.utilities;
+        }
+      }
+      settings.rebuildDiscoverCatalog();
+    }
+    return { regRes, regError };
+  };
+
+  async scanRunningDistros(wslProbeTargets, signal, isRefreshCurrent) {
+    const { scanWslDistro } = this.session.services;
+    const WSL_PROBE_CONCURRENCY = 2;
+    let nextIdx = 0;
+    const workerCount = Math.min(WSL_PROBE_CONCURRENCY, wslProbeTargets.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (nextIdx < wslProbeTargets.length) {
+          if (!isRefreshCurrent()) return;
+          const d = wslProbeTargets[nextIdx++];
+          const res = await scanWslDistro(d.name, { signal });
+          if (!isRefreshCurrent()) return;
+          this.session.state.wslScans.set(d.name, res);
+        }
+      })
+    );
+  }
+
+  /**
+   * @param {boolean} [forceOnline]
+   * @param {{ deferBackgroundScans?: boolean, suppressRefreshNotice?: boolean, scope?: string, bypassCaches?: boolean }} [refreshOpts]
+   */
+  refreshAll = async (forceOnline = false, refreshOpts = {}) => {
+    const { inventory, state, screen, lifecycle, settings, notices } = this.session;
+    const { scanHostHarnessesFast, loadConfig, attachDiskFootprints } = this.session.services;
+    let runPromise;
+    runPromise = (async () => {
+      const deferBackgroundScans = Boolean(
+        refreshOpts && typeof refreshOpts === 'object' && refreshOpts.deferBackgroundScans
+      );
+      const suppressRefreshNotice = Boolean(
+        refreshOpts && typeof refreshOpts === 'object' && refreshOpts.suppressRefreshNotice
+      );
+      // Tiered scopes (#266): `scope: 'local'` never opens a socket; `bypassCaches` drops every cache first.
+      const localOnly =
+        !forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.scope === 'local');
+      const bypassCaches =
+        forceOnline && Boolean(refreshOpts && typeof refreshOpts === 'object' && refreshOpts.bypassCaches);
+      const reqId = this.refreshTracker.next();
+      const catalogGen = this.catalogTracker.next();
+      if (bypassCaches) inventory.invalidateInventory();
+      const inventoryGen = inventory.inventoryGeneration;
+      const startWipeMarker = inventory.readInventoryWipeMarker();
+      inventory.doctorFsReady = false;
+      this.cancelRefreshAbort();
+      this.cancelBackgroundHydration();
+      const refreshCtrl = new AbortController();
+      try {
+        setMaxListeners(0, refreshCtrl.signal);
+      } catch {
+        /* The default listener limit only affects warnings. */
+      }
+      this.refreshAbortController = refreshCtrl;
+      const { signal } = refreshCtrl;
+      let resolveHostReady = null;
+      const hostReadyPromise = new Promise((resolve) => {
+        resolveHostReady = resolve;
+      });
+      const markHostReady = () => {
+        if (resolveHostReady) {
+          const fn = resolveHostReady;
+          resolveHostReady = null;
+          fn();
+        }
+      };
+      state.catalogGen = catalogGen;
+      state.loading = state.harnesses.length === 0;
+      screen.beginBusy(
+        bypassCaches
+          ? 'Refreshing everything (bypassing caches)…'
+          : forceOnline
+            ? 'Refreshing online versions…'
+            : localOnly
+              ? 'Scanning local host…'
+              : 'Scanning harnesses…'
+      );
+      screen.render();
+
+      try {
+        if (!forceOnline && state.harnesses.length === 0) {
+          const fast = await scanHostHarnessesFast().catch(() => null);
+          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+          if (fast && Array.isArray(fast.harnesses)) {
+            applyConfigPinsAndIgnores(fast.harnesses, loadConfig());
+            state.harnesses = fast.harnesses;
+            state.artifacts = Array.isArray(fast.artifacts) ? fast.artifacts : [];
+            if (state.settingsModal) {
+              inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
+            }
+            await loadDoctorWorkerModule();
+            if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+            state.loading = false;
+            inventory.recomputeDoctorDiagnostics();
+            settings.rebuildDiscoverCatalog();
+            state.statusMessage = 'Refreshing versions…';
+            screen.render();
+          }
+        }
+
+        // Hydrate desktop apps, running processes, full ecosystem, and off-thread Doctor asynchronously
+        // past Frame 1 so initial interactivity and keypress handling are never blocked.
+        const bgPromise = inventory.scheduleBackgroundHydration(reqId, hostReadyPromise, startWipeMarker);
+
+        // Stream each discovery bucket into the UI as it resolves (#260): no bucket waits for the slowest scanner.
+        const isRefreshCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.isCurrent(reqId);
+        const harnesses = await this.streamHostInventory({ isRefreshCurrent, bypassCaches, inventoryGen, signal });
+        if (!isRefreshCurrent() || !harnesses) return;
+
+        if (!state.detectDesktopApps) {
+          state.desktopInfo = { apps: [], installed: [], appxAvailable: false };
+        }
+        state.loading = false;
+        state.statusMessage = localOnly ? 'Reading cached versions…' : 'Checking latest versions…';
+        screen.render();
+
+        const footprintTask = Promise.resolve()
+          .then(() => attachDiskFootprints(harnesses, { signal }))
+          .then(() => {
+            if (!lifecycle.exited && !signal.aborted && this.refreshTracker.isCurrent(reqId)) {
+              screen.render();
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            markHostReady();
+          });
+
+        const upstream = await this.refreshUpstream({
+          localOnly,
+          catalogGen,
+          forceOnline,
+          signal,
+          reqId,
+          footprintTask,
+          inventoryGen,
+        });
+        if (!upstream || !isRefreshCurrent()) return;
+        const { regRes, regError } = upstream;
+        inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+
+        // Auto-scan only WSL distros that are ALREADY running (never auto-wake stopped distros).
+        // When forceOnline is true (e.g. manual [r] or after closing a WSL update modal), rescan running distros too.
+        const wslProbeTargets = (state.wslInfo.distros || []).filter((d) => {
+          const existing = state.wslScans.get(d.name);
+          return d.state === 'Running' && (forceOnline || !existing || existing.cached);
+        });
+        if (wslProbeTargets.length > 0) {
+          await this.scanRunningDistros(wslProbeTargets, signal, isRefreshCurrent);
+          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+          markBucketFresh(state, 'wsl');
+        }
+
+        let bgRes = null;
+        if (!deferBackgroundScans) {
+          bgRes = await bgPromise;
+          if (lifecycle.exited || signal.aborted || !this.refreshTracker.isCurrent(reqId)) return;
+        }
+
+        if (forceOnline && !lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
+          const catalogCurrent = this.catalogTracker.isCurrent(catalogGen);
+          const summary = summarizeManualRefreshNotice({
+            regRes: catalogCurrent ? regRes : null,
+            regError: catalogCurrent ? regError : null,
+            catalogSuperseded: !catalogCurrent,
+            harnesses: state.harnesses,
+          });
+          if (bgRes?.errors?.length) {
+            const warnText = `${summary.text} (${bgRes.errors.join('; ')})`;
+            if (suppressRefreshNotice) {
+              notices.recordNoticeHistoryOnly('warn', warnText);
+            } else {
+              notices.setNotice('warn', warnText);
+            }
+          } else if (suppressRefreshNotice) {
+            if (summary.level === 'warn' || summary.level === 'error') {
+              notices.recordNoticeHistoryOnly(summary.level, summary.text);
+            }
+          } else {
+            notices.setNotice(summary.level, summary.text);
+          }
+        } else if (localOnly && !suppressRefreshNotice && !lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
+          if (bgRes?.errors?.length) {
+            notices.setNotice('warn', `Local host refreshed with errors (${bgRes.errors.join('; ')})`);
+          } else {
+            notices.setNotice('ok', 'Local host refreshed (no network; upstream versions unchanged)');
+          }
+        }
+      } catch (err) {
+        if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId)) {
+          state.loading = false;
+          notices.setNotice('error', `Refresh failed: ${err?.message || err}`);
+        }
+      } finally {
+        markHostReady();
+        if (this.refreshAbortController === refreshCtrl) {
+          this.refreshAbortController = null;
+        }
+        if (this.refreshTracker.isCurrent(reqId)) {
+          state.loading = false;
+        }
+        if (this.refreshTracker.isCurrent(reqId)) inventory.refreshInventoryStale();
+        if (state.inventoryRefreshing) {
+          // The cached-inventory indicator clears once the deferred background buckets settle too.
+          Promise.resolve(this.bgHydrationPromise)
+            .catch(() => {})
+            .then(() => {
+              if (lifecycle.exited || !this.refreshTracker.isCurrent(reqId)) return;
+              state.inventoryRefreshing = false;
+              screen.render();
+            });
+        }
+        if (this.activeRefreshPromise === runPromise) {
+          this.activeRefreshPromise = null;
+        }
+        screen.endBusy(this.refreshTracker.isCurrent(reqId));
+        screen.render();
+      }
+    })();
+    this.activeRefreshPromise = runPromise;
+    return runPromise;
+  };
+
+  /** Wait for a running full refresh, so a narrower refresh never races its wholesale row replacement. */
+  settleActiveRefresh = async () => {
+    if (this.activeRefreshPromise) await this.activeRefreshPromise.catch(() => {});
+  };
+
+  /** Scope `versions` (#266): upstream versions, registry and self-update only. No host disk or PATH scan. */
+  refreshVersionsOnly = async () => {
+    const { lifecycle, inventory, state, screen, env, settings, notices } = this.session;
+    const { loadConfig, checkLatestVersions, checkUtilityLatestVersions, checkSelfUpdate, refreshRemoteRegistry } =
+      this.session.services;
+    await this.settleActiveRefresh();
+    if (lifecycle.exited) return;
+    const reqId = this.refreshTracker.current();
+    const catalogGen = this.catalogTracker.next();
+    const inventoryGen = inventory.inventoryGeneration;
+    const startWipeMarker = inventory.readInventoryWipeMarker();
+    state.catalogGen = catalogGen;
+    // Registered with the targeted controllers, so a full refresh or exit cancels the in-flight checks.
+    const controller = new AbortController();
+    this.targetRefreshControllers.add(controller);
+    const { signal } = controller;
+    const stillCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.current() === reqId;
+    screen.beginBusy('Refreshing upstream versions…');
+    screen.render();
+    try {
+      const activeCfg = loadConfig();
+      let regRes = null;
+      let regError = null;
+      await Promise.all([
+        checkLatestVersions(state.harnesses, { force: true, env, signal }),
+        checkUtilityLatestVersions(state.utilities, { force: true, env, signal }),
+        checkSelfUpdate({ force: true, env }).then((su) => {
+          if (stillCurrent()) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
+        }),
+        refreshRemoteRegistry({ force: true, registryUrl: activeCfg.registryUrl || undefined, env })
+          .then((r) => {
+            regRes = r;
+          })
+          .catch((err) => {
+            regError = err;
+          }),
+      ]);
+      if (!stillCurrent()) return;
+      applyConfigPinsAndIgnores(state.harnesses, loadConfig());
+      markInventoryBucketStreamed(state, 'versions');
+      if (state.harnesses.some((h) => h?.latestCheckStatus === 'fresh')) {
+        markBucketFresh(state, 'versions');
+      }
+      const catalogCurrent = this.catalogTracker.isCurrent(catalogGen);
+      if (catalogCurrent && regRes?.registry) state.latestRemoteRegistry = regRes.registry;
+      await loadDoctorWorkerModule();
+      if (!stillCurrent()) return;
+      inventory.recomputeDoctorDiagnostics();
+      settings.rebuildDiscoverCatalog();
+      inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+      const summary = summarizeManualRefreshNotice({
+        regRes: catalogCurrent ? regRes : null,
+        regError: catalogCurrent ? regError : null,
+        catalogSuperseded: !catalogCurrent,
+        harnesses: state.harnesses,
+      });
+      notices.setNotice(summary.level, summary.text);
+    } catch (err) {
+      if (stillCurrent()) notices.setNotice('error', `Version refresh failed: ${err?.message || err}`);
+    } finally {
+      const current = stillCurrent();
+      this.targetRefreshControllers.delete(controller);
+      screen.endBusy(current);
+      screen.render();
+    }
+  };
+
+  /**
+   * Targeted refresh (#266): re-probe one harness, utility, WSL distro or bucket and patch it in place.
+   * Nothing else is rescanned. Selection, scroll and filter stay where they are.
+   * `target` comes from `resolveRefreshTarget`; `{ quiet: true }` keeps the status bar silent (post-mutation).
+   */
+  refreshTarget = async (target, targetOpts = {}) => {
+    const { notices, screen, state, lifecycle, inventory, env, runEcosystemScan, loadShellProfiles, settings } =
+      this.session;
+    const {
+      scanHostHarnesses,
+      checkLatestVersions,
+      attachDiskFootprints,
+      scanInstalledUtilitiesAsync,
+      checkUtilityLatestVersions,
+      scanWslDistro,
+      scanDesktopApps,
+      loadConfig,
+    } = this.session.services;
+    const quiet = Boolean(targetOpts && targetOpts.quiet);
+    if (!target || target.kind === 'local') {
+      return this.refreshAll(false, { scope: 'local', suppressRefreshNotice: quiet });
+    }
+    if (target.kind === 'wsl' && !target.running) {
+      // Never wake a stopped distro from a refresh: starting it stays an explicit action.
+      if (!quiet) notices.setNotice('info', `${target.name} is stopped. Press [w] to start and scan it.`);
+      screen.render();
+      return undefined;
+    }
+    if (target.kind === 'bucket' && target.bucket === 'desktopApps' && !state.detectDesktopApps) {
+      if (!quiet) notices.setNotice('info', 'Desktop app detection is off. Press [a] to turn it on.');
+      screen.render();
+      return undefined;
+    }
+    await this.settleActiveRefresh();
+    if (lifecycle.exited) return undefined;
+    const reqId = this.refreshTracker.current();
+    const inventoryGen = inventory.inventoryGeneration;
+    const startWipeMarker = inventory.readInventoryWipeMarker();
+    const controller = new AbortController();
+    this.targetRefreshControllers.add(controller);
+    const { signal } = controller;
+    const stillCurrent = () => !lifecycle.exited && !signal.aborted && this.refreshTracker.current() === reqId;
+    const startedAt = Date.now();
+    let fallbackToLocal = false;
+    screen.beginBusy(`Refreshing ${target.name}…`);
+    screen.render();
+    try {
+      if (target.kind === 'harness') {
+        const res = await scanHostHarnesses({ onlyIds: [target.id], bypassVersionCache: true, signal });
+        if (!stillCurrent()) return undefined;
+        const row = Array.isArray(res?.harnesses) ? res.harnesses.find((h) => h?.id === target.id) : null;
+        if (!row) {
+          fallbackToLocal = true;
+          return undefined;
+        }
+        const desktopInfo = state.detectDesktopApps ? state.desktopInfo : null;
+        attachDesktopApps([row], desktopInfo || null);
+        if (state.processInfo) attachProcessInfo([row], desktopInfo, state.processInfo);
+        await Promise.all([
+          checkLatestVersions([row], { force: true, env, signal }),
+          Promise.resolve()
+            .then(() => attachDiskFootprints([row], { signal }))
+            .catch(() => {}),
+        ]);
+        await loadDoctorWorkerModule();
+        if (!stillCurrent()) return undefined;
+        const idx = state.harnesses.findIndex((h) => h?.id === target.id);
+        state.harnesses = idx >= 0 ? state.harnesses.map((h, i) => (i === idx ? row : h)) : [...state.harnesses, row];
+        if (inventoryGen === inventory.inventoryGeneration && !state.harnesses.some((h) => h?.fromInventoryCache)) {
+          inventory.inventoryLive.harnesses = state.harnesses;
+        }
+      } else if (target.kind === 'utility') {
+        const list = await scanInstalledUtilitiesAsync({
+          registry: state.latestRemoteRegistry || undefined,
+          installedHarnesses: state.harnesses,
+          probeVersions: true,
+          useVersionCache: false,
+          onlyIds: [target.id],
+          env,
+          signal,
+        });
+        if (!stillCurrent()) return undefined;
+        const row = Array.isArray(list) ? list.find((u) => u?.id === target.id) : null;
+        if (!row) {
+          fallbackToLocal = true;
+          return undefined;
+        }
+        await checkUtilityLatestVersions([row], { force: true, env, signal });
+        await loadDoctorWorkerModule();
+        if (!stillCurrent()) return undefined;
+        const idx = state.utilities.findIndex((u) => u?.id === target.id);
+        state.utilities = idx >= 0 ? state.utilities.map((u, i) => (i === idx ? row : u)) : [...state.utilities, row];
+        if (inventoryGen === inventory.inventoryGeneration && !state.utilities.some((u) => u?.fromInventoryCache)) {
+          inventory.inventoryLive.utilities = state.utilities;
+        }
+      } else if (target.kind === 'wsl') {
+        const res = await scanWslDistro(target.distro, { signal });
+        if (!stillCurrent()) return undefined;
+        state.wslScans.set(target.distro, res);
+        markBucketFresh(state, 'wsl');
+      } else if (target.kind === 'bucket' && target.bucket === 'desktopApps') {
+        const desktopInfo = await scanDesktopApps({ signal });
+        if (!stillCurrent() || !state.detectDesktopApps || !desktopInfo) return undefined;
+        const desktopPatch = patchInventoryBucket(state, 'desktopApps', state.desktopInfo?.apps, desktopInfo.apps);
+        const installedIds = new Set((desktopInfo.installed || []).map((a) => a?.id));
+        state.desktopInfo = {
+          ...desktopInfo,
+          apps: desktopPatch.items,
+          installed: desktopPatch.items.filter((a) => a && installedIds.has(a.id)),
+        };
+        if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.desktopApps = state.desktopInfo;
+        attachDesktopApps(state.harnesses, state.desktopInfo);
+        if (state.processInfo) attachProcessInfo(state.harnesses, state.desktopInfo, state.processInfo);
+      } else if (target.kind === 'bucket' && target.bucket === 'ecosystem') {
+        const eco = await runEcosystemScan({ signal });
+        if (!stillCurrent() || !eco) return undefined;
+        state.ecosystem = eco;
+        const shellProfiles = await loadShellProfiles();
+        if (!stillCurrent()) return undefined;
+        state.shellProfiles = shellProfiles;
+        settings.skillUpdateWatcher.onEcosystemRefreshed(eco);
+        if (inventoryGen === inventory.inventoryGeneration) inventory.inventoryLive.ecosystem = eco;
+        markInventoryBucketStreamed(state, 'ecosystem');
+      } else {
+        fallbackToLocal = true;
+        return undefined;
+      }
+      // Pins and ignores saved by another process apply to every row: it is one config read, no rescan (#305).
+      const latestCfg = loadConfig();
+      applyConfigPinsAndIgnores(state.harnesses, latestCfg);
+      if (state.config && typeof state.config === 'object') {
+        state.config = {
+          ...state.config,
+          pinnedVersions: latestCfg.pinnedVersions,
+          ignoredHarnesses: latestCfg.ignoredHarnesses,
+        };
+      }
+      if (state.settingsModal) inventory.syncSettingsHarnessesSafe(state.settingsModal, state.harnesses);
+      inventory.refreshInventoryStale();
+      inventory.recomputeDoctorDiagnostics();
+      settings.rebuildDiscoverCatalog();
+      inventory.persistInventoryCache(inventoryGen, startWipeMarker);
+      if (!quiet) notices.setNotice('ok', `Refreshed ${target.name} (${Date.now() - startedAt}ms)`);
+    } catch (err) {
+      if (stillCurrent()) notices.setNotice('error', `Refresh of ${target.name} failed: ${err?.message || err}`);
+    } finally {
+      this.targetRefreshControllers.delete(controller);
+      screen.endBusy(stillCurrent() && !fallbackToLocal);
+      screen.render();
+    }
+    if (fallbackToLocal && !lifecycle.exited) {
+      // The row is not in the catalog any more (or the scan returned nothing): rescan the local host.
+      return this.refreshAll(false, { scope: 'local', suppressRefreshNotice: quiet });
+    }
+    return undefined;
+  };
+
+  /** `r` (#266): refresh the selected item only, or the local host when nothing is selected. */
+  refreshSelected = () => {
+    const { state, screen } = this.session;
+    const tid = getTabId(state.tab, state);
+    return this.refreshTarget(resolveRefreshTarget(screen.getActiveItem(tid), tid));
+  };
+
+  /** `R` (#266): full hard refresh. Every cache is bypassed; stopped WSL distros still never wake. */
+  refreshEverything = (everythingOpts = {}) => {
+    return this.refreshAll(true, { ...everythingOpts, bypassCaches: true });
+  };
+
+  /**
+   * Post-mutation refresh (#266): re-probe only what the action touched. `target` is a modal `versionTarget`
+   * (`harness`, `utility`, `wsl`, `self`) or a refresh target; without one the local host is rescanned, offline.
+   */
+  refreshAfterMutation = async (target = null) => {
+    const { env, lifecycle, state, screen } = this.session;
+    const { checkSelfUpdate } = this.session.services;
+    if ((target?.kind === 'harness' || target?.kind === 'utility') && target.id) {
+      return this.refreshTarget({ kind: target.kind, id: target.id, name: target.name || target.id }, { quiet: true });
+    }
+    if (target?.kind === 'wsl' && target.distro) {
+      return this.refreshTarget(
+        { kind: 'wsl', distro: target.distro, running: true, name: `WSL ${target.distro}` },
+        { quiet: true }
+      );
+    }
+    if (target?.kind === 'bucket') return this.refreshTarget(target, { quiet: true });
+    if (target?.kind === 'self') {
+      try {
+        const su = await checkSelfUpdate({ force: true, env });
+        if (!lifecycle.exited) state.selfUpdate = su;
+      } catch {
+        /* Keep the existing self-update result if this optional check fails. */
+      }
+      screen.render();
+      return undefined;
+    }
+    return this.refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
+  };
+
+  refreshDiscoverCatalog = async (force = true) => {
+    const { state, screen, env, settings, notices } = this.session;
+    const { loadConfig, refreshRemoteRegistry } = this.session.services;
+    const catalogGen = this.catalogTracker.next();
+    state.catalogGen = catalogGen;
+    screen.beginBusy('Refreshing Discover catalog…');
+    screen.render();
+    try {
+      const activeCfg = loadConfig();
+      const regRes = await refreshRemoteRegistry({
+        force,
+        registryUrl: activeCfg.registryUrl || undefined,
+        env,
+      });
+      if (!this.catalogTracker.isCurrent(catalogGen)) return;
+      if (regRes?.registry) {
+        state.latestRemoteRegistry = regRes.registry;
+      }
+      settings.rebuildDiscoverCatalog();
+      if (regRes?.source === 'remote' || regRes?.fetched) {
+        notices.setNotice('ok', 'Discover catalog refreshed from remote registry');
+      } else if (regRes?.error) {
+        notices.setNotice(
+          'warn',
+          `Discover refresh fell back to local catalog (${redactUrlsInNoticeText(regRes.error)})`
+        );
+      } else {
+        notices.setNotice('info', 'Discover catalog is up to date');
+      }
+    } catch (err) {
+      if (this.catalogTracker.isCurrent(catalogGen)) {
+        notices.setNotice('error', `Discover catalog refresh failed: ${err?.message || err}`);
+      }
+    } finally {
+      screen.endBusy(this.catalogTracker.isCurrent(catalogGen));
+      screen.render();
+    }
+  };
+}
