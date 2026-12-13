@@ -7,3 +7,7 @@ paths:
   .github/workflows/security-alerts-monitor.yml:
     ignore:
       - 'unknown permission scope "vulnerability-alerts"'
+  .github/workflows/pr-operational-labels.yml:
+    ignore:
+      # actionlint 1.7.12 predates the documented concurrency queue setting.
+      - 'unexpected key "queue" for "concurrency" section'
