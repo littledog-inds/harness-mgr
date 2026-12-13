@@ -203,8 +203,8 @@ jobs:
       tarball_sha256: ${{ steps.pack.outputs.tarball_sha256 }}
       win_x64_zip_name: ${{ steps.pack.outputs.win_x64_zip_name }}
       win_x64_zip_sha256: ${{ steps.pack.outputs.win_x64_zip_sha256 }}
-      win_arm64_zip_name: ${{ steps.pack.outputs.win_arm64_zip_name }}
-      win_arm64_zip_sha256: ${{ steps.pack.outputs.win_arm64_zip_sha256 }}
+      winget_x64_zip_sha256: ${{ steps.pack.outputs.winget_x64_zip_sha256 }}
+      winget_arm64_zip_sha256: ${{ steps.pack.outputs.winget_arm64_zip_sha256 }}
 
     steps:
       - name: Require tag ref for provenance integrity
@@ -380,6 +380,7 @@ jobs:
             "$LAUNCHER_ARM64_SHA256" "$LAUNCHER_ARM64" | sha256sum -c -
 
           node scripts/build-windows-zip.mjs \
+            --include-winget \
             --version "$PKG_VERSION" \
             --arch all \
             --out-dir dist \
@@ -389,17 +390,15 @@ jobs:
           WIN_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-win-arm64.zip"
           WIN_X64_ZIP_PATH="dist/${WIN_X64_ZIP_NAME}"
           WIN_ARM64_ZIP_PATH="dist/${WIN_ARM64_ZIP_NAME}"
-          for zip_path in "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH"; do
-            if [ ! -f "$zip_path" ]; then
-              echo "::error::Expected Windows portable zip not found at ${zip_path}"
-              exit 1
-            fi
-          done
+          WINGET_X64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-winget-x64.zip"
+          WINGET_ARM64_ZIP_NAME="harness-mgr-v${PKG_VERSION}-winget-arm64.zip"
 
-          (cd dist && sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" > SHA256SUMS.txt)
+          (cd dist && sha256sum "$TARBALL_NAME" "$WIN_X64_ZIP_NAME" "$WIN_ARM64_ZIP_NAME" \
+            "$WINGET_X64_ZIP_NAME" "$WINGET_ARM64_ZIP_NAME" > SHA256SUMS.txt)
           TARBALL_SHA256="$(awk -v f="$TARBALL_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           WIN_X64_ZIP_SHA256="$(awk -v f="$WIN_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
-          WIN_ARM64_ZIP_SHA256="$(awk -v f="$WIN_ARM64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          WINGET_X64_ZIP_SHA256="$(awk -v f="$WINGET_X64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
+          WINGET_ARM64_ZIP_SHA256="$(awk -v f="$WINGET_ARM64_ZIP_NAME" '$2 == f {print $1}' dist/SHA256SUMS.txt)"
           TARBALL_SRI="sha512-$(openssl dgst -sha512 -binary "$TARBALL_PATH" | openssl base64 -A)"
           cat dist/SHA256SUMS.txt
           {
@@ -410,9 +409,11 @@ jobs:
             echo "win_x64_zip_name=${WIN_X64_ZIP_NAME}"
             echo "win_x64_zip_path=${WIN_X64_ZIP_PATH}"
             echo "win_x64_zip_sha256=${WIN_X64_ZIP_SHA256}"
-            echo "win_arm64_zip_name=${WIN_ARM64_ZIP_NAME}"
             echo "win_arm64_zip_path=${WIN_ARM64_ZIP_PATH}"
-            echo "win_arm64_zip_sha256=${WIN_ARM64_ZIP_SHA256}"
+            echo "winget_x64_zip_path=dist/${WINGET_X64_ZIP_NAME}"
+            echo "winget_arm64_zip_path=dist/${WINGET_ARM64_ZIP_NAME}"
+            echo "winget_x64_zip_sha256=${WINGET_X64_ZIP_SHA256}"
+            echo "winget_arm64_zip_sha256=${WINGET_ARM64_ZIP_SHA256}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Smoke-test packed tarball before publishing
@@ -529,6 +530,8 @@ jobs:
             ${{ steps.pack.outputs.tarball_path }}
             ${{ steps.pack.outputs.win_x64_zip_path }}
             ${{ steps.pack.outputs.win_arm64_zip_path }}
+            ${{ steps.pack.outputs.winget_x64_zip_path }}
+            ${{ steps.pack.outputs.winget_arm64_zip_path }}
             dist/SHA256SUMS.txt
 
       - name: Create GitHub Release and upload assets safely (immutable-release safe)
@@ -541,11 +544,14 @@ jobs:
           TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
           WIN_X64_ZIP_PATH: ${{ steps.pack.outputs.win_x64_zip_path }}
           WIN_ARM64_ZIP_PATH: ${{ steps.pack.outputs.win_arm64_zip_path }}
+          WINGET_X64_ZIP_PATH: ${{ steps.pack.outputs.winget_x64_zip_path }}
+          WINGET_ARM64_ZIP_PATH: ${{ steps.pack.outputs.winget_arm64_zip_path }}
         run: |
           set -euo pipefail
+          assets=("$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "$WINGET_X64_ZIP_PATH" "$WINGET_ARM64_ZIP_PATH" dist/SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
             echo "GitHub Release ${RELEASE_TAG} already exists; verifying existing assets before uploading..."
-            for local_file in "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" "dist/SHA256SUMS.txt"; do
+            for local_file in "${assets[@]}"; do
               asset_name="$(basename "$local_file")"
               local_sha="$(sha256sum "$local_file" | awk '{print $1}')"
               existing_digest="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq ".assets[] | select(.name == \"${asset_name}\") | .digest // \"\"")"
@@ -579,7 +585,7 @@ jobs:
               gh release edit "$RELEASE_TAG" --draft=false --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --repo "$GH_REPO"
             fi
           else
-            args=(release create "$RELEASE_TAG" "$TARBALL_PATH" "$WIN_X64_ZIP_PATH" "$WIN_ARM64_ZIP_PATH" dist/SHA256SUMS.txt --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
+            args=(release create "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --title "harness-mgr ${RELEASE_TAG}" --notes-file dist/RELEASE_NOTES.md --verify-tag)
             if [ "$IS_PRERELEASE" = "true" ]; then
               args+=(--prerelease)
             fi
@@ -928,7 +934,8 @@ jobs:
           PKG_VERSION: ${{ needs.release.outputs.version }}
           WIN_X64_ZIP_NAME: ${{ needs.release.outputs.win_x64_zip_name }}
           WIN_X64_ZIP_SHA256: ${{ needs.release.outputs.win_x64_zip_sha256 }}
-          WIN_ARM64_ZIP_SHA256: ${{ needs.release.outputs.win_arm64_zip_sha256 }}
+          WINGET_X64_ZIP_SHA256: ${{ needs.release.outputs.winget_x64_zip_sha256 }}
+          WINGET_ARM64_ZIP_SHA256: ${{ needs.release.outputs.winget_arm64_zip_sha256 }}
           NO_COLOR: '1'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -961,8 +968,8 @@ jobs:
             & node scripts/update-winget-manifests.mjs `
               --version $env:PKG_VERSION `
               --repo $env:GH_REPO `
-              --sha256-x64 $env:WIN_X64_ZIP_SHA256 `
-              --sha256-arm64 $env:WIN_ARM64_ZIP_SHA256 `
+              --sha256-x64 $env:WINGET_X64_ZIP_SHA256 `
+              --sha256-arm64 $env:WINGET_ARM64_ZIP_SHA256 `
               --out-dir $manifestDir
             if ($LASTEXITCODE -ne 0) { throw "update-winget-manifests.mjs failed with exit $LASTEXITCODE" }
 
@@ -1024,16 +1031,16 @@ jobs:
           WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PKG_VERSION: ${{ needs.release.outputs.version }}
-          WIN_X64_ZIP_SHA256: ${{ needs.release.outputs.win_x64_zip_sha256 }}
-          WIN_ARM64_ZIP_SHA256: ${{ needs.release.outputs.win_arm64_zip_sha256 }}
+          WINGET_X64_ZIP_SHA256: ${{ needs.release.outputs.winget_x64_zip_sha256 }}
+          WINGET_ARM64_ZIP_SHA256: ${{ needs.release.outputs.winget_arm64_zip_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:WINGET_GITHUB_TOKEN)) {
             Write-Host '::notice::Skipping WinGet manifest submission: secrets.WINGET_GITHUB_TOKEN is empty.'
             exit 0
           }
-          if ([string]::IsNullOrWhiteSpace($env:PKG_VERSION) -or [string]::IsNullOrWhiteSpace($env:WIN_X64_ZIP_SHA256) -or [string]::IsNullOrWhiteSpace($env:WIN_ARM64_ZIP_SHA256)) {
-            throw 'Missing required release outputs (version, win_x64_zip_sha256, or win_arm64_zip_sha256).'
+          if ([string]::IsNullOrWhiteSpace($env:PKG_VERSION) -or [string]::IsNullOrWhiteSpace($env:WINGET_X64_ZIP_SHA256) -or [string]::IsNullOrWhiteSpace($env:WINGET_ARM64_ZIP_SHA256)) {
+            throw 'Missing required release outputs (version, winget_x64_zip_sha256, or winget_arm64_zip_sha256).'
           }
 
           $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hm-winget-submit-" + [guid]::NewGuid().ToString('N'))
@@ -1043,8 +1050,8 @@ jobs:
             & node scripts/update-winget-manifests.mjs `
               --version $env:PKG_VERSION `
               --repo $env:GH_REPO `
-              --sha256-x64 $env:WIN_X64_ZIP_SHA256 `
-              --sha256-arm64 $env:WIN_ARM64_ZIP_SHA256 `
+              --sha256-x64 $env:WINGET_X64_ZIP_SHA256 `
+              --sha256-arm64 $env:WINGET_ARM64_ZIP_SHA256 `
               --out-dir $manifestDir
             if ($LASTEXITCODE -ne 0) { throw "update-winget-manifests.mjs failed with exit $LASTEXITCODE" }
 

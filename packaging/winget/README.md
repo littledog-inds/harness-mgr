@@ -18,7 +18,8 @@ Tagged releases in [`.github/workflows/release.yml`](../../.github/workflows/rel
 2. **Deterministic portable zips:** `scripts/build-windows-zip.mjs` packages allowlisted runtime files (`package.json`, `bin/`, `src/`, `catalog/`, `man/`, `README.md`, `LICENSE`, `CHANGELOG.md`), per-arch `PORTABLE-META.json`, CWD-safe `hm.ps1`, and the architecture-verified native `hm.exe` into:
    - `harness-mgr-v<version>-win-x64.zip`
    - `harness-mgr-v<version>-win-arm64.zip`
-3. **Checksums & provenance:** Both `.zip` archives are recorded in `SHA256SUMS.txt`, attested with `actions/attest-build-provenance`, and uploaded to the GitHub Release.
+   Starting with v2.15.0, WinGet uses byte-identical copies named `harness-mgr-v<version>-winget-x64.zip` and `harness-mgr-v<version>-winget-arm64.zip`. Earlier releases use the portable filenames in their manifests.
+3. **Checksums and provenance.** The release workflow records all four ZIPs in `SHA256SUMS.txt`, attests them with `actions/attest-build-provenance`, and uploads them to the GitHub Release.
 4. **Post-release verification:** On `windows-latest`, `post-release-verify` downloads the published zip, verifies its SHA-256, smoke-tests `hm.exe --version` and `hm.ps1 --version`, renders synchronized manifests via `scripts/update-winget-manifests.mjs`, and runs `winget validate`.
 5. **Automated `winget-pkgs` PR (`winget-publish`):** On stable releases, when repository secret `WINGET_GITHUB_TOKEN` (a fine-grained or classic PAT with `public_repo` scope for a fork of `microsoft/winget-pkgs`) is configured, the `winget-publish` job validates the rendered manifests and runs `wingetcreate submit`. When `WINGET_GITHUB_TOKEN` is not configured, the job skips cleanly with a notice.
 
@@ -67,6 +68,7 @@ node scripts/build-windows-launcher.mjs --out-dir dist/launchers
 
 # 2. Build deterministic portable zips and write local verification checksums
 node scripts/build-windows-zip.mjs `
+  --include-winget `
   --out-dir dist `
   --launcher-exe-x64 dist/launchers/hm-x64.exe `
   --launcher-exe-arm64 dist/launchers/hm-arm64.exe `
