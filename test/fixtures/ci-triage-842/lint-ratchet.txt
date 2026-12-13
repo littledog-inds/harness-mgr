@@ -1,0 +1,5 @@
+2026-12-13T05:02:40.0000000Z > harness-mgr@2.14.0 lint
+2026-12-13T05:02:47.8893430Z [lint] Failed with 2 error(s):
+2026-12-13T05:02:47.8895564Z   - size-ratchet: src/arch.js: file grew to 1,358 lines, above its baseline of 1,354 (cap 1,000).
+2026-12-13T05:02:47.8899220Z   - empty-catch: src/backup.js:120 has an empty catch block.
+2026-12-13T05:02:48.0000000Z ##[error]Process completed with exit code 1.

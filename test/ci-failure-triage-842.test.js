@@ -59,7 +59,7 @@ test('#842: normalizeLog strips the BOM, CRLF, runner timestamps, and ANSI escap
 });
 
 test('#842: the excerpt keeps the failing-tests section, drops passing lines, and redacts paths', () => {
-  const { excerpt, ruleLines, truncated } = buildExcerpt(asRunnerLog(fixture('spec-regression.log')), IDENTITY);
+  const { excerpt, ruleLines, truncated } = buildExcerpt(asRunnerLog(fixture('spec-regression.txt')), IDENTITY);
   assert.ok(excerpt.includes('✖ failing tests:'));
   assert.ok(excerpt.includes('AssertionError [ERR_ASSERTION]'));
   assert.ok(excerpt.includes('##[error]Process completed with exit code 1.'), 'error lines from before the section come first');
@@ -72,7 +72,7 @@ test('#842: the excerpt keeps the failing-tests section, drops passing lines, an
 });
 
 test('#842: TAP logs keep each not-ok block with its YAML diagnostics and the totals', () => {
-  const { excerpt } = buildExcerpt(fixture('tap-regression.log'), IDENTITY);
+  const { excerpt } = buildExcerpt(fixture('tap-regression.txt'), IDENTITY);
   assert.ok(excerpt.includes('not ok 1390 - #831'));
   assert.ok(excerpt.includes("fatal: unable to access '\\\\.\\nul': Invalid argument"));
   assert.ok(excerpt.includes('# fail 1'));
@@ -130,18 +130,18 @@ test('#842: step-name rules classify static analysis and runner setup without th
 test('#842: log rules match runner failures, known flakes, and lint reports, never test titles', () => {
   const rules = (name) => classifyByRules({ failedSteps: ['Run test suite'], ruleLines: buildExcerpt(fixture(name), IDENTITY).ruleLines });
   assert.deepEqual(
-    { ...rules('runner-shutdown.log'), evidence: undefined },
+    { ...rules('runner-shutdown.txt'), evidence: undefined },
     { category: 'infra_runner', rule: 'runner-shutdown', evidence: undefined },
   );
-  assert.equal(rules('npm-network.log')?.rule, 'npm-network');
-  const flake = rules('ebusy-flake.log');
+  assert.equal(rules('npm-network.txt')?.rule, 'npm-network');
+  const flake = rules('ebusy-flake.txt');
   assert.equal(flake?.category, 'known_flake');
   assert.equal(flake?.issue, 475);
   assert.ok(!flake.evidence.includes('someone'), 'evidence is redacted');
-  assert.equal(rules('lint-ratchet.log')?.category, 'lint_typecheck_ratchet');
+  assert.equal(rules('lint-ratchet.txt')?.category, 'lint_typecheck_ratchet');
   // EBUSY and rmdir appear in passing test titles in this log; the real failure is an assertion.
-  assert.equal(rules('spec-regression.log'), null);
-  assert.equal(rules('tap-regression.log'), null);
+  assert.equal(rules('spec-regression.txt'), null);
+  assert.equal(rules('tap-regression.txt'), null);
   assert.equal(classifyByRules({ ruleLines: ['✖ #362 handles EBUSY rmdir (3ms)', 'not ok 4 - EBUSY rmdir'] }), null);
   const long = classifyByRules({ ruleLines: [`##[error]The runner has received a shutdown signal. ${'x'.repeat(500)}`] });
   assert.ok(long.evidence.length <= 200);
@@ -249,7 +249,7 @@ const RECORDED = {
     job(6, 'CI Gate', 'Check results of required jobs'),
     { id: 7, name: 'CI failure triage (shadow)', conclusion: null, steps: [] },
   ],
-  logs: { 2: asRunnerLog(fixture('ebusy-flake.log')), 3: fixture('tap-regression.log'), 4: asRunnerLog(fixture('spec-regression.log')) },
+  logs: { 2: asRunnerLog(fixture('ebusy-flake.txt')), 3: fixture('tap-regression.txt'), 4: asRunnerLog(fixture('spec-regression.txt')) },
   mainJobs: [job(9, 'windows-latest / Node 22 (shard 2/2)', 'Run test suite shard 2/2')],
 };
 const ENV = { GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/9/merge', GITHUB_WORKFLOW: 'CI', GITHUB_WORKFLOW_REF: 'o/r/.github/workflows/ci.yml@refs/pull/9/merge', GITHUB_SHA: 'abc' };
