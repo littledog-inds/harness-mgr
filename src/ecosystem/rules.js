@@ -1688,7 +1688,7 @@ export function auditRulesBudget({
   if (cleanCwd) {
     for (const [harnessId, harness, fileName, format] of [
       ['copilot', 'GitHub Copilot', '.github/copilot-instructions.md', 'copilot-instructions'],
-      ['windsurf', 'Windsurf', '.windsurfrules', 'windsurf'],
+      ['windsurf', 'Windsurf', '.windsurfrules', 'windsurfrules'],
     ]) {
       const rep = buildHarnessChain({
         harnessId,
