@@ -811,8 +811,8 @@ test('#680 sandbox: an npm fixture uses real Node even when PATH has a downlevel
 
 test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its blocked stub, and runs downstream installs', async (t) => {
   const { probeBin, writeBlockedStub } = await import('../scripts/lib/downlevel-sandbox.mjs');
-  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/chaos-sandbox.mjs');
-  const { writePmShims } = await import('../scripts/lib/chaos-shim-runtime.mjs');
+  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
+  const { writePmShims } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
   const top = fs.realpathSync(tmp(t));
   const shims = path.join(top, 'shims');
   const wingetBin = path.join(top, 'winget-bin');
@@ -824,7 +824,7 @@ test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its
     top,
     shims,
     work: top,
-    chaos,
+    fuzzMonkey: chaos,
     offPath,
     shimConfig: path.join(chaos, 'shim-config.json'),
     shimFaults: path.join(chaos, 'shim-faults.json'),
@@ -833,8 +833,8 @@ test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its
       ...process.env,
       PATH: [shims, wingetBin, localBin, path.dirname(process.execPath)].join(path.delimiter),
       HM_SANDBOX_ROOT: top,
-      HM_CHAOS_SHIM_CONFIG: path.join(chaos, 'shim-config.json'),
-      HM_CHAOS_SHIM_FAULTS: path.join(chaos, 'shim-faults.json'),
+      HM_FUZZ_MONKEY_SHIM_CONFIG: path.join(chaos, 'shim-config.json'),
+      HM_FUZZ_MONKEY_SHIM_FAULTS: path.join(chaos, 'shim-faults.json'),
     },
   };
   writeShimConfig(sb, {
@@ -876,8 +876,8 @@ test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its
 
 test('#825 shims: removeBlockedShimStub enforces sandbox bounds and offpath/partial faults preserve stubs', async (t) => {
   const { writeBlockedStub } = await import('../scripts/lib/downlevel-sandbox.mjs');
-  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/chaos-sandbox.mjs');
-  const { SHIM_PM_BINS, classifyCommand, removeBlockedShimStub, writePmShims } = await import('../scripts/lib/chaos-shim-runtime.mjs');
+  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
+  const { SHIM_PM_BINS, classifyCommand, removeBlockedShimStub, writePmShims } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
   for (const pm of SHIM_PM_BINS) {
     assert.deepEqual(classifyCommand(pm, ['--version']), { op: 'query', keys: [], query: 'version' }, `${pm} --version`);
     assert.deepEqual(classifyCommand(pm, ['-V']), { op: 'query', keys: [], query: 'version' }, `${pm} -V`);
@@ -913,14 +913,14 @@ test('#825 shims: removeBlockedShimStub enforces sandbox bounds and offpath/part
   const sb = {
     top,
     shims,
-    chaos,
+    fuzzMonkey: chaos,
     offPath,
     shimConfig: path.join(chaos, 'shim-config.json'),
     shimFaults: path.join(chaos, 'shim-faults.json'),
     binDirByPm: { winget: wingetBin, default: wingetBin },
   };
   writeShimConfig(sb, { 'winget:astral-sh.uv': { id: 'util-uv', kind: 'utility', bins: ['uv'] } });
-  const env = { ...process.env, HM_SANDBOX_ROOT: top, HM_CHAOS_SHIM_CONFIG: sb.shimConfig, HM_CHAOS_SHIM_FAULTS: sb.shimFaults };
+  const env = { ...process.env, HM_SANDBOX_ROOT: top, HM_FUZZ_MONKEY_SHIM_CONFIG: sb.shimConfig, HM_FUZZ_MONKEY_SHIM_FAULTS: sb.shimFaults };
   const blockedUv = writeBlockedStub(shims, 'uv');
   for (const fault of ['offpath', 'partial']) {
     setShimFaults(sb, { 'util-uv': fault });

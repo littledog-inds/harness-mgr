@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 const IS_WIN = process.platform === 'win32';
 const EXIT_UNSUPPORTED = 127;
 export const SHIM_PM_BINS = new Set(['uv', 'pipx', 'cargo', 'go', 'rustup', 'brew', 'winget', 'npm', 'npx']);
-export const BLOCKED_STUB_MARKER = 'not available in this package-manager profile (downlevel chaos)';
+export const BLOCKED_STUB_MARKER = 'not available in this package-manager profile (Fuzz Monkey downlevel)';
 
 const readJson = (file, fallback) => {
   try {
