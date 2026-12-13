@@ -53,7 +53,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
-| [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Daily 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
+| [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone from a linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issue onto PRs without a milestone; never overwrites a manual milestone or checks out PR code | None |
@@ -327,7 +327,7 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 
 ## Distribution install checks
 
-[`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) installs `harness-mgr` the way users do and fails when a channel does not install, run, or uninstall cleanly. It runs daily and on demand:
+[`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) installs `harness-mgr` the way users do and fails when a channel does not install, run, or uninstall cleanly. It runs weekly (Mondays 06:43 UTC) and on demand:
 
 ```sh
 gh workflow run verify-distribution.yml -f version=latest -f mode=both

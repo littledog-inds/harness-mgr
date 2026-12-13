@@ -24,7 +24,7 @@ on:
           - published
           - packed
   schedule:
-    - cron: '43 6 * * *'
+    - cron: '43 6 * * 1'
 
 permissions:
   contents: read

@@ -768,7 +768,7 @@ test('#764: verify-distribution.yml triggers, inputs, permissions, and pinned ac
   const yml = read('.github', 'workflows', 'verify-distribution.yml');
   assert.match(yml, /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}version:/m);
   assert.match(yml, / {6}mode:\n[\s\S]*?type: choice\n {8}options:\n {10}- both\n {10}- published\n {10}- packed\n/);
-  assert.match(yml, /schedule:\n {4}- cron: '\d+ \d+ \* \* \*'/);
+  assert.match(yml, /schedule:\n {4}- cron: '\d+ \d+ \* \* [0-6]'/);
   assert.match(yml, /^permissions:\n {2}contents: read\n\n/m);
   assert.doesNotMatch(yml, /: write\b/);
   assert.doesNotMatch(yml, /secrets\./);
