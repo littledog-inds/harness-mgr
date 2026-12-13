@@ -2343,8 +2343,8 @@ test('#374 R5 H5: emergency teardown stops each child once (no second signal)', 
       fakeHm,
       `const fs = require('node:fs');
 const f = ${JSON.stringify(path.join(tmp, 'sig-'))} + process.pid;
-fs.writeFileSync(f, '');
 process.on('SIGTERM', () => { fs.appendFileSync(f, 'T'); setTimeout(() => process.exit(0), 600); });
+fs.writeFileSync(f, ''); // Signal readiness only after the handler is installed.
 setInterval(() => {}, 1000);
 `
     );
@@ -2355,7 +2355,7 @@ setInterval(() => {}, 1000);
     assert.equal(sigFiles().length, 2, 'both baseline children started');
     await teardown();
     await suite;
-    for (const n of sigFiles()) assert.equal(fs.readFileSync(path.join(tmp, n), 'utf8'), 'T', `${n} got more than one stop signal`);
+    for (const n of sigFiles()) assert.equal(fs.readFileSync(path.join(tmp, n), 'utf8'), 'T', `${n} must record exactly one stop signal`);
   } finally {
     rmTemp(tmp);
   }
