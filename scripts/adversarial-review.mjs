@@ -17,6 +17,7 @@ const EXE_SHIM_RE =
   /(?:^|[&\s])"%(?:~dp0|dp0%)([\\/]?[^"\r\n%<>|&^]+\.exe)"\s+%\*\s*$/im;
 const MAX_SHIM_BYTES = 16 * 1024;
 const MAX_CAPTURE_CHARS = 2 * 1024 * 1024;
+const MAX_STDERR_HEAD_CHARS = 16 * 1024;
 export const MAX_CLAUDE_DIFF_CHARS = 256 * 1024;
 
 export const VALID_REVIEWERS = new Set(['auto', 'codex', 'claude']);
@@ -278,6 +279,12 @@ Environment variables:
 
 Only one pre-commit review runs per worktree and HEAD; a second one is blocked until the first exits.
 Its claim file lives in <git-dir>/hm-review-admission/ and a claim left by a crashed run is reclaimed.
+
+If a pre-commit review omits its terminal VERDICT line, a structured \`Severity: CRITICAL\` or \`HIGH\`
+marker blocks the commit. Otherwise the driver resumes the same reviewer session, while the staged
+snapshot is unchanged, and asks only for the verdict line. Anything unclear still blocks.
+Pre-commit Claude reviews therefore keep their session on disk. Each reviewer call logs one
+\`[codex-review] usage {...}\` JSON line with input, cache write/read, and output tokens.
 `;
 }
 
@@ -495,6 +502,24 @@ const TRAILING_PASS_RE =
   /[.!?]\s+(?:\*\*VERDICT:\s*PASS\.?\*\*|\*VERDICT:\s*PASS\.?\*|VERDICT:\s*PASS\.?)\s*$/i;
 const TOP_FENCE_PREFIX_RE = /^ {0,3}(`{3,}|~{3,})/;
 const HUNK_HEADER_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+// #857: structured severity markers from the prompt's report format. All quantifiers are bounded.
+// `- Severity: HIGH`, `**Severity:** **CRITICAL**`, `### Severity: LOW` (never the `[CRITICAL | HIGH | ...]` template).
+const SEVERITY_FIELD_RE =
+  /^ {0,8}(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})?[*_`]{0,3}severity[*_`]{0,3}[ \t]{0,8}[:=][*_`]{0,3}[ \t]{0,8}[*_`[(]{0,3}[ \t]{0,8}(critical|high|medium|low)(?![A-Za-z0-9])(?![*_`\])]{0,3}[ \t]{0,8}[|/])/i;
+// `- [HIGH] ...`, `### [CRITICAL] ...`, `1. **(HIGH)** ...`, and `### HIGH: ...` headings.
+const SEVERITY_TAG_RE =
+  /^ {0,8}(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})[*_`]{0,3}[[(][ \t]{0,8}(critical|high|medium|low)[ \t]{0,8}[\])]/i;
+const SEVERITY_HEADING_RE = /^ {0,3}#{1,6}[ \t]{1,8}[*_`]{0,3}(critical|high|medium|low)[*_`]{0,3}[ \t]{0,8}[:—–-]/i;
+
+/**
+ * Return the structured severity a review line reports, or null.
+ * @param {string} rawLine
+ * @returns {'critical'|'high'|'medium'|'low'|null}
+ */
+function matchSeverityMarker(rawLine) {
+  const m = rawLine.match(SEVERITY_FIELD_RE) || rawLine.match(SEVERITY_TAG_RE) || rawLine.match(SEVERITY_HEADING_RE);
+  return m ? /** @type {'critical'|'high'|'medium'|'low'} */ (m[1].toLowerCase()) : null;
+}
 
 function matchTopFenceLine(rawLine) {
   const match = rawLine.match(TOP_FENCE_PREFIX_RE);
@@ -718,6 +743,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
   let inAdvisoryItem = false;
   let hasAdvisoryDisqualifier = false;
   let lastBlockLine = null;
+  let severityBlocking = 0;
+  let severityAdvisory = 0;
   let terminal = { verdict: null, line: null, ambiguous: false };
 
   const isClosingFenceLine = (line, activeFence) => {
@@ -851,6 +878,12 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
       }
     }
 
+    if (!fence && !inBlockquote) {
+      const severity = matchSeverityMarker(rawLine);
+      if (severity === 'critical' || severity === 'high') severityBlocking++;
+      else if (severity) severityAdvisory++;
+    }
+
     // Fence/blockquote state only rejects PASS; BLOCK and ambiguity are never suppressed.
     const parsed = parseLineVerdict(rawLine);
     if (parsed.ambiguous) {
@@ -880,6 +913,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     hasNativeAdvisory,
     hasAdvisoryDisqualifier,
     lastBlockLine,
+    severityBlocking,
+    severityAdvisory,
     terminal,
   };
 }
@@ -897,9 +932,11 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   let hasNativeBlock = false;
   let hasAdvisoryDisqualifier = false;
   let lastBlockLine = null;
+  let priorSeverityBlocking = 0;
 
   for (const section of priorSections) {
     const prior = scanAssessmentLines(section, { reviewer, allowPass: false });
+    priorSeverityBlocking += prior.severityBlocking;
     if (prior.hasBlockDirective) {
       hasBlockDirective = true;
       lastBlockLine = prior.lastBlockLine;
@@ -921,8 +958,13 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
   if (tail.hasAdvisoryDisqualifier) hasAdvisoryDisqualifier = true;
 
   const isAmbiguous = hasAmbiguous || (hasBlockDirective && tail.hasPassDirective);
-  const isBlock = hasBlockDirective || isAmbiguous || hasNativeBlock;
-  const isPass = !isBlock && !sawExec && tail.terminal.verdict === 'PASS';
+  const isDirectiveBlock = hasBlockDirective || isAmbiguous || hasNativeBlock;
+  const hasTerminalPass = !isDirectiveBlock && !sawExec && tail.terminal.verdict === 'PASS';
+  // #857: with no terminal verdict, a structured CRITICAL/HIGH severity marker is a hard block on its own.
+  const severityBlocking = tail.severityBlocking + priorSeverityBlocking;
+  const isSeverityBlock = !isDirectiveBlock && !hasTerminalPass && severityBlocking > 0;
+  const isBlock = isDirectiveBlock || isSeverityBlock;
+  const isPass = hasTerminalPass;
   const verdictLine = isAmbiguous ? null : isBlock ? lastBlockLine : isPass ? tail.terminal.line : null;
   const hasNativeAdvisoryOnly = !isBlock && !sawExec && tail.hasNativeAdvisory && !hasAdvisoryDisqualifier;
 
@@ -936,6 +978,8 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
     hasNativeBlock,
     hasNativeComments: tail.hasNativeComments,
     hasNativeAdvisoryOnly,
+    isSeverityBlock,
+    severityCounts: { blocking: severityBlocking, advisory: tail.severityAdvisory },
   };
 }
 
@@ -1074,11 +1118,55 @@ export function buildCodexArgs({ model = null, effort = null } = {}) {
   return args;
 }
 
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** @param {unknown} value @returns {value is string} */
+export function isSafeSessionId(value) {
+  return typeof value === 'string' && SESSION_ID_RE.test(value);
+}
+
+export const VERDICT_REASK_PROMPT = [
+  'Your review above omitted its required terminal verdict line. The staged snapshot has not changed.',
+  'Do not re-review, do not run tools, and do not repeat findings.',
+  'Reply with exactly one line. Reply `VERDICT: PASS` only if you completed the review of the staged changes and found no concrete CRITICAL or HIGH issue.',
+  'Reply `VERDICT: BLOCK` if you reported a CRITICAL or HIGH issue, or if you could not complete the review (no access to the diff or files, errors, or an incomplete review).',
+].join('\n');
+
+// A review that says it did not or could not review the requested scope is not a review: never re-ask it.
+// Match reviewer completion statements (including subjectless statements about the staged diff/review),
+// while ignoring prose about application behavior or explicitly unrelated files.
+const OUT_OF_SCOPE_QUALIFIER = String.raw`(?:outside(?:\s+(?:the|this|my|our))?(?:\s+(?:requested|staged|current|review))?\s+scope|out\s+of\s+scope|beyond\s+(?:the|this)\s+scope|not\s+(?:in|part\s+of)\s+(?:the|this)\s+(?:staged\s+)?(?:scope|diff|changes?)|unrelated)\b`;
+const REVIEW_SCOPE_TARGET = String.raw`(?:(?:the|this|any|all)\s+)?(?:(?:staged\s+(?:diff|changes?|files?|snapshot|patch|code)|diff|patch|review|repo(?:sitory)?|worktree)\b|(?:changes?|files?)\b(?!\s+${OUT_OF_SCOPE_QUALIFIER}))`;
+const INCOMPLETE_REVIEW_RE = new RegExp(
+  [
+    String.raw`(?:^|[.!?\r\n])[ \t]*(?:unable\s+to|not\s+able\s+to|could\s+not|couldn['’]t|cannot|can\s+not|can['’]t|failed\s+to)\s+(?:(?:complete|perform)(?:\s+(?:the|this|a))?\s+review\b|(?:access|read|open|load|view|inspect|review)\s+${REVIEW_SCOPE_TARGET})`,
+    String.raw`\b(?:I|we|the\s+review(?:er)?|this\s+review)(?:\s+(?:could\s+not|couldn['’]t|cannot|can\s+not|can['’]t|failed\s+to|(?:(?:am|is|was|were)\s+)?(?:not\s+able|unable)\s+to|(?:wasn|isn|aren)['’]t\s+able\s+to)|['’](?:m|re)\s+(?:not\s+able|unable)\s+to)\s+(?:(?:complete|perform)(?:\s+(?:the|this|a))?\s+review\b|(?:access|read|open|load|view|inspect|review)\s+${REVIEW_SCOPE_TARGET})`,
+    String.raw`\b(?:I|we|the\s+review(?:er)?|this\s+review)\s+(?:did\s+not|didn['’]t)\s+(?:(?:complete|perform)(?:\s+(?:the|this|a))?\s+review\b|(?:access|read|open|load|view|inspect|review)\s+${REVIEW_SCOPE_TARGET})`,
+    String.raw`\b(?:I|we|the\s+review(?:er)?)\s+(?:(?:have|has)\s+not|(?:haven|hasn)['’]t)\s+(?:(?:completed|performed)(?:\s+(?:the|this|a))?\s+review\b|(?:accessed|read|opened|loaded|viewed|inspected|reviewed)\s+${REVIEW_SCOPE_TARGET})`,
+    String.raw`\b(?:no\s+review\s+(?:was|has\s+been)\s+(?:performed|done|completed)|this\s+is\s+not\s+a\s+review|(?:the|this)\s+review\s+(?:was\s+not|has\s+not\s+been|(?:could\s+not|cannot|can\s+not)\s+be|(?:couldn|can)['’]t\s+be)\s+(?:completed|performed|done))\b`,
+  ].join('|'),
+  'i'
+);
+
+/**
+ * #857: resume the same Codex session read-only and ask only for the terminal verdict line.
+ * @param {{ sessionId: string, model?: string|null }} opts
+ */
+export function buildCodexResumeArgs({ sessionId, model = null }) {
+  if (!isSafeSessionId(sessionId)) throw new Error('Invalid Codex session id.');
+  const args = ['exec', 'resume', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"'];
+  if (model) args.push('-c', `model=${JSON.stringify(model)}`);
+  args.push('-c', 'model_reasoning_effort="low"', sessionId, '-');
+  return args;
+}
+
 export function buildClaudeArgs({
   model = null,
   fallbackModel = DEFAULT_CLAUDE_MODEL,
   isFallback = false,
   effort = null,
+  sessionId = null,
+  resume = false,
 } = {}) {
   const effectiveModel = isFallback
     ? fallbackModel || DEFAULT_CLAUDE_MODEL
@@ -1090,13 +1178,18 @@ export function buildClaudeArgs({
   // - `--safe-mode`, `--strict-mcp-config`, `--disable-slash-commands` disable repo customizations.
   // - `--tools Read,Grep,Glob --allowedTools Read,Grep,Glob` removes Bash completely (scoped git
   //   diff is supplied on stdin by verified gitBin).
+  // - #857: `--output-format json` reports token usage. A pre-commit review persists its session under a
+  //   driver-chosen `--session-id` so a missing verdict line can be re-asked with `--resume`; other runs
+  //   keep `--no-session-persistence`.
+  if (sessionId !== null && !isSafeSessionId(sessionId)) throw new Error('Invalid Claude session id.');
+  const sessionArgs = sessionId ? [resume ? '--resume' : '--session-id', sessionId] : ['--no-session-persistence'];
   const args = [
     '-p',
     '--model',
     effectiveModel,
     '--permission-mode',
     'plan',
-    '--no-session-persistence',
+    ...sessionArgs,
     '--restricted',
     '--strict-mcp-config',
     '--disable-slash-commands',
@@ -1105,6 +1198,8 @@ export function buildClaudeArgs({
     'Read,Grep,Glob',
     '--allowedTools',
     'Read,Grep,Glob',
+    '--output-format',
+    'json',
   ];
   if (effort && VALID_EFFORTS.has(effort)) {
     args.push('--effort', effort);
@@ -1233,13 +1328,16 @@ function signalReviewerGroup(signal) {
   }
 }
 
-function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
+function runReviewerProcess(bin, args, prompt, { env = process.env, echoStdout = true } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     let capturedStdout = '';
     let capturedStderr = '';
     let stdoutTruncated = false;
     let stderrTruncated = false;
+    // #857: the bounded capture keeps the tail; keep the head too, so header fields (the Codex session id)
+    // are never read from truncated transcript text.
+    let stderrHead = '';
     let child;
     let watchdog = null;
 
@@ -1282,11 +1380,12 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         stdoutTruncated = true;
       }
       capturedStdout = appendBoundedTail(capturedStdout, text, MAX_CAPTURE_CHARS);
-      process.stdout.write(text);
+      if (echoStdout) process.stdout.write(text);
     });
 
     child.stderr?.on('data', (chunk) => {
       const text = chunk.toString('utf8');
+      if (stderrHead.length < MAX_STDERR_HEAD_CHARS) stderrHead += text.slice(0, MAX_STDERR_HEAD_CHARS - stderrHead.length);
       if (capturedStderr.length + text.length > MAX_CAPTURE_CHARS) {
         stderrTruncated = true;
       }
@@ -1306,6 +1405,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         signal: null,
         stdout: capturedStdout,
         stderr: capturedStderr,
+        stderrHead,
         stdoutTruncated,
         stderrTruncated,
       });
@@ -1319,6 +1419,7 @@ function runReviewerProcess(bin, args, prompt, { env = process.env } = {}) {
         signal,
         stdout: capturedStdout,
         stderr: capturedStderr,
+        stderrHead,
         stdoutTruncated,
         stderrTruncated,
       });
@@ -1524,6 +1625,10 @@ function getBlockingAssessment(result, reviewer = 'codex') {
 function logBlockedAssessment(assessment) {
   if (assessment.isAmbiguous) {
     console.error('\n[codex-review] BLOCKED: Reviewer emitted conflicting or ambiguous verdicts.');
+  } else if (assessment.isSeverityBlock) {
+    console.error(
+      '\n[codex-review] BLOCKED: Reviewer omitted the terminal VERDICT line, but its structured severity markers report CRITICAL or HIGH findings above.'
+    );
   } else {
     console.error('\n[codex-review] BLOCKED: CRITICAL or HIGH severity findings detected above.');
   }
@@ -1630,7 +1735,7 @@ export function finalizeReviewResult(
       return 0;
     }
     console.error(
-      `\n[codex-review] ${label} review failed (exit ${result.code}). Fix or bypass with \`SKIP_CODEX_REVIEW=1\` / \`git commit --no-verify\`.`
+      `\n[codex-review] ${label} review failed (exit ${result.code}${result.reviewerError ? `, ${result.reviewerError}` : ''}). Fix or bypass with \`SKIP_CODEX_REVIEW=1\` / \`git commit --no-verify\`.`
     );
     return result.code ?? 1;
   }
@@ -1654,6 +1759,13 @@ export function finalizeReviewResult(
       assessment.hasNativeAdvisoryOnly &&
       !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null);
     if (!assessment.hasVerdict && !assessment.hasNativeComments && !advisoryAccepted) {
+      if (result.verdictRecoveryFailed) {
+        console.error(
+          '\n[codex-review] BLOCKED: Review did not emit a terminal `VERDICT: PASS` or `VERDICT: BLOCK` line and verdict recovery failed; refusing to fail open.'
+        );
+        console.error('[codex-review] Re-run or bypass with `SKIP_CODEX_REVIEW=1` / `git commit --no-verify`.');
+        return 1;
+      }
       if (failOpen) {
         console.warn('\n[codex-review] Missing final review verdict; allowing commit (CODEX_REVIEW_FAIL_OPEN=1).');
         return 0;
@@ -1680,6 +1792,515 @@ export function didReviewPass(result, reviewer = 'codex') {
     assessment.hasNativeAdvisoryOnly &&
     !(reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null)
   );
+}
+
+// ---------------------------------------------------------------------------
+// #857: missing-verdict recovery and reviewer token usage
+// ---------------------------------------------------------------------------
+
+const USAGE_KEYS = ['input_tokens', 'cache_write_tokens', 'cache_read_tokens', 'output_tokens', 'total_tokens', 'cost_usd'];
+const CLAUDE_ERROR_DETAIL_RE = /^[a-z][a-z0-9_]{0,39}$/;
+const CODEX_ROLLOUT_FILE_RE = /^rollout-[A-Za-z0-9_-]{1,120}\.jsonl$/;
+const CODEX_ROLLOUT_HEAD_BYTES = 256 * 1024;
+const CODEX_ROLLOUT_TAIL_BYTES = 1024 * 1024;
+const CODEX_ROLLOUT_MAX_FILES = 64;
+
+/** @param {unknown} v @returns {number|null} */
+function toTokenCount(v) {
+  return Number.isSafeInteger(v) && /** @type {number} */ (v) >= 0 ? /** @type {number} */ (v) : null;
+}
+
+/** @param {Record<string, number|null>} usage */
+function withTotal(usage) {
+  const parts = [usage.input_tokens, usage.cache_write_tokens, usage.cache_read_tokens, usage.output_tokens];
+  return { ...usage, total_tokens: parts.every((n) => n !== null) ? parts.reduce((a, b) => a + b, 0) : null };
+}
+
+/**
+ * Normalize a Claude Code `--output-format json` result's usage block.
+ * @param {any} parsed
+ * @returns {Record<string, number|null>|null}
+ */
+export function normalizeClaudeUsage(parsed) {
+  const u = parsed?.usage;
+  if (!u || typeof u !== 'object') return null;
+  const cost = parsed.total_cost_usd;
+  return {
+    ...withTotal({
+      input_tokens: toTokenCount(u.input_tokens),
+      cache_write_tokens: toTokenCount(u.cache_creation_input_tokens),
+      cache_read_tokens: toTokenCount(u.cache_read_input_tokens),
+      output_tokens: toTokenCount(u.output_tokens),
+    }),
+    cost_usd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
+  };
+}
+
+/**
+ * Normalize a Codex `total_token_usage` record. Codex counts cached input inside `input_tokens`;
+ * `input_tokens` here is the uncached remainder so it means the same as Claude's.
+ * @param {any} u
+ * @returns {Record<string, number|null>|null}
+ */
+export function normalizeCodexUsage(u) {
+  if (!u || typeof u !== 'object') return null;
+  const input = toTokenCount(u.input_tokens);
+  const cached = toTokenCount(u.cached_input_tokens);
+  return {
+    input_tokens: input === null ? null : Math.max(0, input - (cached ?? 0)),
+    cache_write_tokens: toTokenCount(u.cache_write_input_tokens),
+    cache_read_tokens: cached,
+    output_tokens: toTokenCount(u.output_tokens),
+    total_tokens: toTokenCount(u.total_tokens),
+    cost_usd: null,
+  };
+}
+
+/** @param {Record<string, number|null>|null} a @param {Record<string, number|null>|null} b @param {1|-1} sign */
+function combineUsage(a, b, sign = 1) {
+  if (!a || !b) return a || (sign === 1 ? b : null);
+  /** @type {Record<string, any>} */
+  const out = {};
+  if (a.partial || b.partial) out.partial = true;
+  for (const key of USAGE_KEYS) {
+    const x = a[key] ?? null;
+    const y = b[key] ?? null;
+    // A field missing from either record makes the combined value unknown rather than a partial count.
+    out[key] = x === null || y === null ? null : Math.max(0, x + sign * y);
+  }
+  return out;
+}
+
+/**
+ * Parse a Claude Code `--output-format json` result into the driver's result shape: `stdout` becomes the
+ * review text. Output that is not a JSON result object (older CLI, mock, truncated capture) is returned
+ * unchanged, so it is parsed as text and stays fail-closed.
+ * @param {any} result
+ * @param {string|null} expectedSessionId
+ */
+export function parseClaudeJsonResult(result, expectedSessionId = null) {
+  if (!result || typeof result !== 'object' || typeof result.stdout !== 'string') return result;
+  const failTruncated = () =>
+    result.stdoutTruncated
+      ? { ...result, stdout: '', reviewerError: 'stdout_truncated', code: result.code === 0 ? 1 : result.code }
+      : result;
+  const trimmed = result.stdout.trim();
+  if (!trimmed.startsWith('{')) return failTruncated();
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return failTruncated();
+  }
+  if (!parsed || typeof parsed !== 'object' || parsed.type !== 'result') return failTruncated();
+  const out = {
+    ...result,
+    stdout: typeof parsed.result === 'string' ? parsed.result : '',
+    outputFormat: 'json',
+    usage: normalizeClaudeUsage(parsed),
+  };
+  if (
+    isSafeSessionId(expectedSessionId) &&
+    isSafeSessionId(parsed.session_id) &&
+    parsed.session_id.toLowerCase() === expectedSessionId.toLowerCase()
+  ) {
+    out.sessionId = expectedSessionId;
+  }
+  // An error result or a response cut off at max_tokens is never a complete review.
+  if (parsed.is_error === true || (parsed.subtype !== undefined && parsed.subtype !== 'success') || parsed.stop_reason === 'max_tokens') {
+    const detail = parsed.stop_reason === 'max_tokens' ? 'max_tokens' : String(parsed.subtype ?? 'error');
+    out.reviewerError = CLAUDE_ERROR_DETAIL_RE.test(detail) ? detail : 'error';
+    if (parsed.stop_reason === 'max_tokens') out.stdoutTruncated = true;
+    if (out.code === 0) out.code = 1;
+  }
+  return out;
+}
+
+/**
+ * Read the session id and model from the delimited Codex stderr header (`-------- ... --------`,
+ * before the transcript starts). Rejects bare/unframed `session id:` lines or conflicting IDs so
+ * wrapper noise can never redirect verdict recovery to a different session.
+ * @param {unknown} text
+ * @returns {{ sessionId: string|null, model: string|null }}
+ */
+export function parseCodexSessionMeta(text) {
+  const meta = { sessionId: null, model: null };
+  if (typeof text !== 'string') return meta;
+  const lines = text.slice(0, 64 * 1024).split(/\r?\n/, 60);
+  let inHeader = false;
+  let blockSessionId = null;
+  let blockModel = null;
+  let blockInvalidSid = false;
+  let ambiguousSid = false;
+  let ambiguousModel = false;
+  for (const line of lines) {
+    if (line === 'user' || line === 'exec' || line === 'codex') break;
+    if (/^-{4,}$/.test(line.trim())) {
+      if (!inHeader) {
+        inHeader = true;
+        blockSessionId = null;
+        blockModel = null;
+        blockInvalidSid = false;
+      } else {
+        inHeader = false;
+        if (blockInvalidSid) {
+          ambiguousSid = true;
+        } else if (blockSessionId) {
+          if (meta.sessionId && meta.sessionId !== blockSessionId) ambiguousSid = true;
+          else meta.sessionId = blockSessionId;
+        }
+        if (blockModel) {
+          if (meta.model && meta.model !== blockModel) ambiguousModel = true;
+          else meta.model = blockModel;
+        }
+      }
+      continue;
+    }
+    const sid = line.match(/^session id:[ \t]*(\S+)[ \t]*$/i);
+    if (sid) {
+      if (!inHeader) {
+        ambiguousSid = true;
+      } else if (!isSafeSessionId(sid[1])) {
+        blockInvalidSid = true;
+      } else {
+        const lower = sid[1].toLowerCase();
+        if (blockSessionId && blockSessionId !== lower) blockInvalidSid = true;
+        else blockSessionId = lower;
+      }
+      continue;
+    }
+    const model = line.match(/^model:[ \t]*(\S+)[ \t]*$/i);
+    if (model && inHeader && isValidModelName(model[1])) {
+      if (blockModel && blockModel !== model[1]) ambiguousModel = true;
+      else blockModel = model[1];
+    }
+  }
+  if (ambiguousSid) meta.sessionId = null;
+  if (ambiguousModel) meta.model = null;
+  return meta;
+}
+
+/**
+ * Total from the last `tokens used` footer that `codex exec` prints, or null.
+ * @param {unknown} text
+ */
+export function parseCodexTokensUsed(text) {
+  if (typeof text !== 'string') return null;
+  let total = null;
+  for (const m of text.matchAll(/^tokens used[ \t]*\r?\n[ \t]*([\d,]{1,20})[ \t]*\r?$/gim)) {
+    const n = Number(m[1].replace(/,/g, ''));
+    if (Number.isSafeInteger(n)) total = n;
+  }
+  return total;
+}
+
+/** @param {string} filePath @param {number} position negative = read the last `length` bytes */
+function readFileRange(filePath, position, length) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    const start = position < 0 ? Math.max(0, st.size - length) : Math.min(position, st.size);
+    const len = Math.min(length, st.size - start);
+    const buf = Buffer.alloc(len);
+    let off = 0;
+    while (off < len) {
+      const n = fs.readSync(fd, buf, off, len - off, start + off);
+      if (n === 0) break;
+      off += n;
+    }
+    return buf.subarray(0, off).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best effort: the descriptor is already unusable.
+      }
+    }
+  }
+}
+
+/** @param {string} text */
+function lastCodexTotalUsage(text) {
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"token_count"')) continue;
+    try {
+      const usage = JSON.parse(lines[i])?.payload?.info?.total_token_usage;
+      if (usage) return normalizeCodexUsage(usage);
+    } catch {
+      // The first line of a tail read can be partial; keep looking.
+    }
+  }
+  return null;
+}
+
+/**
+ * Sum the token usage Codex recorded for a session and its review subagent threads, from the rollout
+ * files written since `sinceMs`. Best effort: returns null when nothing can be read.
+ * @param {string} sessionId
+ * @param {{ env?: NodeJS.ProcessEnv, sinceMs?: number, nowMs?: number, homeDir?: string }} [opts]
+ */
+export function readCodexRolloutUsage(sessionId, { env = process.env, sinceMs = 0, nowMs = Date.now(), homeDir = os.homedir() } = {}) {
+  if (!isSafeSessionId(sessionId)) return null;
+  const codexHome =
+    env.CODEX_HOME && path.isAbsolute(env.CODEX_HOME) && !CTRL_CHAR_RE.test(env.CODEX_HOME)
+      ? env.CODEX_HOME
+      : path.join(homeDir, '.codex');
+  const sid = sessionId.toLowerCase();
+  const dayDirs = new Set();
+  for (const t of [sinceMs || nowMs, nowMs]) {
+    const d = new Date(t);
+    const pad = (n) => String(n).padStart(2, '0');
+    dayDirs.add(path.join(codexHome, 'sessions', String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate())));
+  }
+  const candidates = [];
+  for (const dir of dayDirs) {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isFile() || !CODEX_ROLLOUT_FILE_RE.test(ent.name)) continue;
+      const filePath = path.join(dir, ent.name);
+      try {
+        const mtimeMs = fs.lstatSync(filePath).mtimeMs;
+        if (mtimeMs >= sinceMs - 2000) candidates.push({ filePath, mtimeMs });
+      } catch {
+        // Removed while listing.
+      }
+    }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let total = null;
+  let partial = candidates.length > CODEX_ROLLOUT_MAX_FILES;
+  for (const { filePath } of candidates.slice(0, CODEX_ROLLOUT_MAX_FILES)) {
+    const head = readFileRange(filePath, 0, CODEX_ROLLOUT_HEAD_BYTES);
+    const newline = head ? head.indexOf('\n') : -1;
+    const firstLine = head && newline >= 0 ? head.slice(0, newline) : head || '';
+    let payload;
+    try {
+      payload = JSON.parse(firstLine)?.payload;
+    } catch {
+      continue;
+    }
+    const ids = [payload?.id, payload?.session_id, payload?.parent_thread_id].map((v) => (typeof v === 'string' ? v.toLowerCase() : null));
+    if (!ids.includes(sid)) continue;
+    const tail = readFileRange(filePath, -1, CODEX_ROLLOUT_TAIL_BYTES);
+    const usage = tail ? lastCodexTotalUsage(tail) : null;
+    // The parent thread may not have run a model turn yet; a review subagent always has.
+    if (!usage && ids[0] !== sid) partial = true;
+    total = combineUsage(total, usage);
+  }
+  return total && partial ? { ...total, partial: true } : total;
+}
+
+/** Usage spent between two cumulative snapshots. */
+export function diffUsage(after, before) {
+  return before ? combineUsage(after, before, -1) : after;
+}
+
+/**
+ * One structured log line per reviewer call, so review cost is measured instead of estimated.
+ * @param {{ reviewer: string, phase: string, model?: string|null, usage?: Record<string, number|null>|null }} rec
+ */
+export function formatUsageLogLine({ reviewer, phase, model = null, usage = null }) {
+  /** @type {Record<string, unknown>} */
+  const record = {
+    schema: 'hm-review-usage-v1',
+    reviewer,
+    phase,
+    model: isValidModelName(model) ? model : null,
+    available: Boolean(usage),
+  };
+  if (usage) for (const key of USAGE_KEYS) record[key] = usage[key] ?? null;
+  if (usage?.partial) record.partial = true;
+  return `[codex-review] usage ${JSON.stringify(record)}`;
+}
+
+/**
+ * True when a completed pre-commit review only lacks its terminal verdict line and the same session can
+ * be asked for it: clean exit, untruncated, not an error/quota result, no block or verdict already
+ * present, non-empty review text, a known session id, and output where an appended PASS would parse.
+ * @param {any} result
+ * @param {'codex'|'claude'} reviewer
+ */
+export function needsVerdictRecovery(result, reviewer = 'codex') {
+  if (!result || typeof result !== 'object') return false;
+  if (result.notFound || result.spawnError || result.preflightError || result.signal) return false;
+  if (result.code !== 0 || result.stdoutTruncated || result.stderrTruncated || result.reviewerError) return false;
+  if (!isSafeSessionId(result.sessionId)) return false;
+  if (typeof result.stdout !== 'string' || result.stdout.trim().length === 0) return false;
+  if (INCOMPLETE_REVIEW_RE.test(result.stdout)) return false;
+  if (reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null) return false;
+  const assessment = extractPreCommitAssessment(result.stdout, reviewer);
+  if (assessment.isBlock || assessment.hasVerdict || assessment.hasNativeComments || assessment.hasNativeAdvisoryOnly) {
+    return false;
+  }
+  return extractPreCommitAssessment(`${result.stdout.trimEnd()}\n\nVERDICT: PASS\n`, reviewer).isPass;
+}
+
+/**
+ * Merge a verdict-only re-ask into the original result. Only a clean, unambiguous verdict line from a
+ * clean re-ask is accepted; anything else keeps the original (verdict-less, so blocking) result.
+ * @param {any} result
+ * @param {any} reask
+ * @param {'codex'|'claude'} reviewer
+ * @returns {{ result: any, recovered: string|null }}
+ */
+export function applyRecoveredVerdict(result, reask, reviewer = 'codex') {
+  const unchanged = { result, recovered: null };
+  if (!reask || typeof reask !== 'object') return unchanged;
+  const reaskStdout = typeof reask.stdout === 'string' ? reask.stdout : '';
+  const merge = (line) => ({
+    result: { ...result, stdout: `${result.stdout.trimEnd()}\n\n${line}\n`, verdictRecovered: line },
+    recovered: line,
+  });
+  const a = extractPreCommitAssessment(reaskStdout, reviewer);
+  // Any blocking evidence in the follow-up (a BLOCK line, a CRITICAL/HIGH marker in any section,
+  // conflicting verdicts, or a BLOCK on stderr from a killed process) is a hard block, whatever else the
+  // reply says or how the process ended.
+  if (a.isBlock || a.severityCounts.blocking > 0 || getBlockingAssessment(reask, reviewer)) return merge('VERDICT: BLOCK');
+  // If the follow-up exceeded the capture limit (stdout or stderr, including when a signal stops it),
+  // blocking evidence could have been truncated away: propagate truncation as a hard block so
+  // finalizeReviewResult refuses to fail open under CODEX_REVIEW_FAIL_OPEN=1.
+  if (reask.stdoutTruncated || reask.stderrTruncated) {
+    return {
+      result: {
+        ...result,
+        stdoutTruncated: true,
+        ...(reask.stderrTruncated ? { stderrTruncated: true } : {}),
+      },
+      recovered: null,
+    };
+  }
+  if (typeof reask.stdout !== 'string') return unchanged;
+  if (reask.notFound || reask.spawnError || reask.preflightError || reask.signal) return unchanged;
+  if (reask.code !== 0 || reask.reviewerError) return unchanged;
+  const recoveryFailed = { result: { ...result, verdictRecoveryFailed: true }, recovered: null };
+  // PASS is accepted only from the same session, as a reply that is the verdict line and nothing else:
+  // a disclaimer such as "I could not access the review" means the session did not answer.
+  if (!isSafeSessionId(reask.sessionId) || reask.sessionId.toLowerCase() !== String(result.sessionId).toLowerCase()) {
+    return recoveryFailed;
+  }
+  const replyLines = reask.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (replyLines.length !== 1 || !/^VERDICT:[ \t]*PASS\.?$/i.test(stripVerdictWrapper(replyLines[0])) || !a.isPass) {
+    return recoveryFailed;
+  }
+  return merge('VERDICT: PASS');
+}
+
+/**
+ * #857: when a review omits only its terminal verdict line, resume the same reviewer session on the
+ * unchanged staged snapshot and ask for that line alone, instead of failing into a fresh full review.
+ * @param {any} result
+ * @param {{ reviewer: 'codex'|'claude', snapshotBefore: string|null, readSnapshot: () => string|null,
+ *   runReask: (sessionId: string) => Promise<any>, log?: (msg: string) => void }} deps
+ */
+export async function recoverMissingVerdict(result, { reviewer, snapshotBefore, readSnapshot, runReask, log = console.error }) {
+  if (!needsVerdictRecovery(result, reviewer)) return result;
+  const snapshotNow = snapshotBefore ? readSnapshot() : null;
+  if (!snapshotBefore || snapshotNow !== snapshotBefore) {
+    log('[codex-review] Review omitted its verdict line and the staged snapshot changed or could not be checked; not re-asking.');
+    return { ...result, verdictRecoveryFailed: true };
+  }
+  log('[codex-review] Review omitted its terminal VERDICT line; asking the same reviewer session for the verdict only (staged snapshot unchanged)...');
+  let reask;
+  try {
+    reask = await runReask(result.sessionId);
+  } catch (err) {
+    log(`[codex-review] Verdict re-ask failed: ${err?.message || err}`);
+    return result;
+  }
+  let { result: merged, recovered } = applyRecoveredVerdict(result, reask, reviewer);
+  if (recovered === 'VERDICT: PASS' && readSnapshot() !== snapshotBefore) {
+    // The tree changed while the session answered: its PASS is about an older snapshot.
+    log('[codex-review] Staged snapshot changed during the verdict re-ask; discarding its PASS.');
+    merged = { ...result, verdictRecoveryFailed: true };
+    recovered = null;
+  }
+  log(
+    recovered
+      ? `[codex-review] Recovered the missing verdict from the same session: ${recovered}`
+      : '[codex-review] Verdict re-ask did not return a clean VERDICT line; failing closed.'
+  );
+  return merged;
+}
+
+function readHeadCommitOid(gitBin, extraArgs, opts) {
+  const head = spawnSync(gitBin, [...extraArgs, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], opts);
+  const headOid = (head.stdout || '').trim();
+  if (head.error || (head.status === 0 && !GIT_OID_RE.test(headOid))) return null;
+  // `--verify --quiet` exits 1 with no output only when HEAD does not resolve (an unborn branch).
+  if (head.status !== 0 && (head.status !== 1 || headOid)) return null;
+  return head.status === 0 ? headOid.toLowerCase() : 'UNBORN';
+}
+
+/**
+ * Snapshot identifier used to check the reviewed snapshot is unchanged around a verdict re-ask.
+ * Covers both HEAD and the index tree (`git reset --soft` moves HEAD without changing the index tree).
+ * When `.githooks/pre-commit` runs in a temp review repo (`HM_REVIEW_GIT_DIR` / `HM_REVIEW_HEAD_OID`),
+ * also verifies the real repository's live HEAD has not drifted from `HM_REVIEW_HEAD_OID`.
+ * @param {string} gitBin
+ * @param {string} [cwd]
+ * @param {{ env?: NodeJS.ProcessEnv }} [options]
+ * @returns {string|null}
+ */
+export function resolveStagedSnapshotOid(gitBin, cwd = process.cwd(), { env = process.env } = {}) {
+  const opts = { cwd, env, encoding: 'utf8', shell: false, windowsHide: true };
+  const tree = spawnSync(gitBin, ['write-tree'], opts);
+  const treeOid = (tree.stdout || '').trim();
+  if (tree.error || tree.status !== 0 || !GIT_OID_RE.test(treeOid)) return null;
+  const cwdHeadOid = readHeadCommitOid(gitBin, [], opts);
+  if (!cwdHeadOid) return null;
+
+  const rawExpectedHead = typeof env?.HM_REVIEW_HEAD_OID === 'string' ? env.HM_REVIEW_HEAD_OID.trim() : '';
+  let expectedHeadOid = null;
+  if (rawExpectedHead) {
+    if (rawExpectedHead === 'UNBORN') {
+      expectedHeadOid = 'UNBORN';
+    } else if (GIT_OID_RE.test(rawExpectedHead)) {
+      expectedHeadOid = rawExpectedHead.toLowerCase();
+    } else {
+      return null;
+    }
+  }
+
+  const rawGitDir = typeof env?.HM_REVIEW_GIT_DIR === 'string' ? env.HM_REVIEW_GIT_DIR.trim() : '';
+  if (rawGitDir) {
+    if (!isSafeGitDirPath(rawGitDir)) return null;
+    try {
+      const st = fs.lstatSync(rawGitDir);
+      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+    const realEnv = { ...env };
+    for (const k of Object.keys(realEnv)) {
+      if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(k)) {
+        delete realEnv[k];
+      }
+    }
+    const liveHeadOid = readHeadCommitOid(gitBin, ['--git-dir', rawGitDir], {
+      cwd,
+      env: realEnv,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    });
+    if (!liveHeadOid) return null;
+    if (expectedHeadOid && liveHeadOid !== expectedHeadOid) return null;
+    return `${liveHeadOid}:${cwdHeadOid}:${treeOid.toLowerCase()}`;
+  }
+
+  if (expectedHeadOid && cwdHeadOid !== expectedHeadOid) return null;
+  return `${cwdHeadOid}:${treeOid.toLowerCase()}`;
 }
 
 const ROUND_STATE_DIRNAME = 'hm-review-rounds';
@@ -2332,6 +2953,9 @@ async function main() {
   }
 
   const prompt = buildReviewPrompt({ scopeInstruction, extraFocus, isPreCommit });
+  // #857: a verdict-only re-ask is allowed only while the staged snapshot is the one that was reviewed.
+  const snapshotBefore = isPreCommit ? resolveStagedSnapshotOid(gitBin) : null;
+  const readSnapshot = () => resolveStagedSnapshotOid(gitBin);
 
   const finalizeAndExit = (result, opts) => {
     if (admission && !admission.isHeld()) {
@@ -2414,26 +3038,61 @@ async function main() {
       inlineDiff: diffPayload.diff,
     });
 
+    const sessionId = isPreCommit ? crypto.randomUUID() : null;
     const claudeArgs = buildClaudeArgs({
       model: safeModel,
       fallbackModel,
       isFallback,
       effort: effectiveEffort,
+      sessionId,
     });
     if (!isPreCommit) {
       console.log(`Running: claude ${claudeArgs.join(' ')}\n`);
     }
-    const claudeEnv = buildReviewerChildEnv(process.env, { CLAUDE_CODE_SAFE_MODE: '1' });
-    return runReviewerProcess(claudeBin, claudeArgs, claudePrompt, { env: claudeEnv });
+    const result = await runClaudeJson(claudeBin, claudeArgs, claudePrompt, sessionId, 'review');
+    return { ...result, claudeBin, isFallback };
   };
 
+  const runClaudeJson = async (claudeBin, args, input, sessionId, phase) => {
+    const claudeEnv = buildReviewerChildEnv(process.env, { CLAUDE_CODE_SAFE_MODE: '1' });
+    const raw = await runReviewerProcess(claudeBin, args, input, { env: claudeEnv, echoStdout: false });
+    const result = parseClaudeJsonResult(raw, sessionId);
+    if (result.stdout) {
+      const text = result.stdout.endsWith('\n') ? result.stdout : `${result.stdout}\n`;
+      // Wait for the write: finalizeAndExit calls process.exit(), which can drop a queued pipe write.
+      await new Promise((resolve) => process.stdout.write(text, () => resolve(undefined)));
+    }
+    const model = args[args.indexOf('--model') + 1];
+    console.error(formatUsageLogLine({ reviewer: 'claude', phase, model, usage: result.usage || null }));
+    return result;
+  };
+
+  const recoverClaudeVerdict = (result) =>
+    recoverMissingVerdict(result, {
+      reviewer: 'claude',
+      snapshotBefore,
+      readSnapshot,
+      runReask: (sessionId) => {
+        const args = buildClaudeArgs({
+          model: safeModel,
+          fallbackModel,
+          isFallback: result.isFallback,
+          effort: 'low',
+          sessionId,
+          resume: true,
+        });
+        return runClaudeJson(result.claudeBin, args, VERDICT_REASK_PROMPT, sessionId, 'verdict-reask');
+      },
+    });
+
   if (reviewer === 'claude') {
-    const claudeResult = await runClaude({ isFallback: false });
+    const claudeResult = await recoverClaudeVerdict(await runClaude({ isFallback: false }));
     finalizeAndExit(claudeResult, { reviewer: 'claude', isPreCommit, isFallback: false });
   }
 
   const codexBin = resolveSafeCliBin('codex', { excludedDirs });
   let codexResult;
+  let codexStartedMs = Date.now();
   if (!codexBin) {
     codexResult = {
       notFound: true,
@@ -2448,7 +3107,14 @@ async function main() {
     if (!isPreCommit) {
       console.log(`Running: codex ${codexArgs.join(' ')}\n`);
     }
+    codexStartedMs = Date.now();
     codexResult = await runReviewerProcess(codexBin, codexArgs, prompt);
+    const meta = parseCodexSessionMeta(codexResult.stderrHead);
+    const rolloutUsage = meta.sessionId ? readCodexRolloutUsage(meta.sessionId, { sinceMs: codexStartedMs }) : null;
+    const footerTokens = rolloutUsage ? null : parseCodexTokensUsed(codexResult.stderr);
+    const reviewUsage = rolloutUsage || (footerTokens === null ? null : { total_tokens: footerTokens });
+    codexResult = { ...codexResult, sessionId: meta.sessionId, usage: reviewUsage, model: meta.model || safeModel };
+    console.error(formatUsageLogLine({ reviewer: 'codex', phase: 'review', model: meta.model || safeModel, usage: reviewUsage }));
   }
 
   const canFallback = reviewer === 'auto' && fallback === 'claude';
@@ -2458,7 +3124,7 @@ async function main() {
       console.warn(
         `[codex-review] Codex CLI unavailable or hit usage/rate limit (${fallbackReason}); falling back to Claude Code CLI...`
       );
-      const claudeResult = await runClaude({ isFallback: true });
+      const claudeResult = await recoverClaudeVerdict(await runClaude({ isFallback: true }));
       finalizeAndExit(claudeResult, {
         reviewer: 'claude',
         isPreCommit,
@@ -2466,6 +3132,23 @@ async function main() {
         fallbackReason,
       });
     }
+  }
+
+  if (isPreCommit && codexBin) {
+    codexResult = await recoverMissingVerdict(codexResult, {
+      reviewer: 'codex',
+      snapshotBefore,
+      readSnapshot,
+      runReask: async (sessionId) => {
+        const reask = await runReviewerProcess(codexBin, buildCodexResumeArgs({ sessionId, model: safeModel }), VERDICT_REASK_PROMPT);
+        // Rollouts are cumulative per session: re-read from the review start and subtract the review's share.
+        const after = codexResult.usage ? readCodexRolloutUsage(sessionId, { sinceMs: codexStartedMs }) : null;
+        const total = parseCodexTokensUsed(reask.stderr) ?? parseCodexTokensUsed(reask.stdout);
+        const usage = after ? diffUsage(after, codexResult.usage) : total === null ? null : { total_tokens: total };
+        console.error(formatUsageLogLine({ reviewer: 'codex', phase: 'verdict-reask', model: codexResult.model, usage }));
+        return { ...reask, sessionId: parseCodexSessionMeta(reask.stderrHead).sessionId };
+      },
+    });
   }
 
   finalizeAndExit(codexResult, { reviewer: 'codex', isPreCommit });
