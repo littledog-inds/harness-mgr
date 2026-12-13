@@ -39,7 +39,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
 | `submitBugReportViaGh` | [src/bug-report.js#L1549](../src/bug-report.js#L1549) | Submits a secret-redacted bug report to GitHub via gh issue create with shell: false and body piped over stdin. |
-| `cmdErrors` | [src/cli/errors.js#L391](../src/cli/errors.js#L391) | Implements hm errors: reads the redacted error journal, refreshes linked GitHub issue status through gh, files new errors as issues only after confirmation or --yes, and dismisses or clears records on request. |
+| `cmdErrors` | [src/cli/errors.js#L393](../src/cli/errors.js#L393) | Implements hm errors: reads the redacted error journal, refreshes linked GitHub issue status through gh, files new errors as issues only after confirmation or --yes, and dismisses or clears records on request. |
 | `runScopedRefresh` | [src/cli/refresh.js#L322](../src/cli/refresh.js#L322) | `hm refresh <id>` fetches that one install's latest upstream version; `hm refresh --local` and `hm refresh <id> --local` open no socket. |
 | `refreshErrorStatuses` | [src/error-upload.js#L222](../src/error-upload.js#L222) | Queries GitHub issue status for linked error-journal records through gh (shell: false) and caches the result in errors.jsonl; makes no request in offline mode. |
 | `uploadErrorBatch` | [src/error-upload.js#L284](../src/error-upload.js#L284) | Creates GitHub issues for redacted error-journal records via gh issue create (shell: false, body over stdin), searches open issues by fingerprint first, and records each issue number in errors.jsonl immediately. |
@@ -76,8 +76,8 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `openBugReportInBrowser` | [src/bug-report.js#L1638](../src/bug-report.js#L1638) | Opens a validated pre-filled GitHub issue URL in the system browser using a checkout-safe launcher. |
 | `probeInstalledVersion` | [src/cli/install-verify.js#L149](../src/cli/install-verify.js#L149) | Runs the newly installed binary with a version flag through captureSubprocess with shell: false. |
 | `runDirectInteractiveSpawn` | [src/cli/launch.js#L411](../src/cli/launch.js#L411) | Spawns the chosen agent CLI interactively with shell: false and forwards AbortSignal cancellation. |
-| `killWindowsProcessTree` | [src/cli/shared.js#L3265](../src/cli/shared.js#L3265) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
-| `writePagedOutput` | [src/cli/shared.js#L3297](../src/cli/shared.js#L3297) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
+| `killWindowsProcessTree` | [src/cli/shared.js#L3266](../src/cli/shared.js#L3266) | Runs System32 taskkill.exe with shell: false to terminate a pager process tree on Windows. |
+| `writePagedOutput` | [src/cli/shared.js#L3298](../src/cli/shared.js#L3298) | Spawns the user pager (PAGER or a default) with shell: false and pipes human-readable output to it. |
 | `cmdWorkspace` | [src/cli/workspace.js#L158](../src/cli/workspace.js#L158) | Repo-defined layouts need explicit confirmation (prompt or `--yes`) before any pane runs; panes start only through the shell-free mux adapters. |
 | `probeWindowsDesktopMeta` | [src/desktop.js#L803](../src/desktop.js#L803) | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 | `isLinuxZedEditorBinary` | [src/desktop.js#L1419](../src/desktop.js#L1419) | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
@@ -206,7 +206,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `persistConfigOrFail` | [src/cli/config.js#L123](../src/cli/config.js#L123) | Persists CLI config mutations via saveConfigSafe and reports structured write failures. |
 | `isSafePurgeDir` | [src/cli/config.js#L141](../src/cli/config.js#L141) | Verifies that hm config purge targets only an owned harness-mgr directory and never a root, home, or symlinked path. |
 | `cmdLog` | [src/cli/log.js#L44](../src/cli/log.js#L44) | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
-| `withCliActivity` | [src/cli/shared.js#L1941](../src/cli/shared.js#L1941) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
+| `withCliActivity` | [src/cli/shared.js#L1942](../src/cli/shared.js#L1942) | Wraps mutating CLI commands so each appends one secret-redacted record to activity.jsonl; an append failure never changes the command result or exit code. |
 | `loadConfig` | [src/config.js#L955](../src/config.js#L955) | Reads config.json and performs one-time legacy harness-manager directory migration when no explicit config directory override is provided. |
 | `saveConfigSafe` | [src/config.js#L1386](../src/config.js#L1386) | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 | `replaceConfigSafe` | [src/config.js#L1400](../src/config.js#L1400) | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
@@ -278,8 +278,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `applySkillHarnessLinks` | [src/skill-install.js#L297](../src/skill-install.js#L297) | Links catalog skills into harness skill roots; replaced copies are backed up first. |
 | `applySkillUninstallPlan` | [src/skill-uninstall.js#L256](../src/skill-uninstall.js#L256) | Deletes ~/.agents/skills/<name> trees and the harness skill links that point at them, and rewrites ~/.agents/.skill-lock.json atomically with mode 0600, after one pre-mutation backup; separate copies and foreign links are kept. |
 | `saveCanonicalStatusline` | [src/statusline/model.js#L303](../src/statusline/model.js#L303) | Atomically writes the canonical statusline.json in the hm config directory with mode 0600. |
-| `saveState` | [src/statusline/sync.js#L94](../src/statusline/sync.js#L94) | Atomically writes statusline-sync-state.json (fragment hashes only) with mode 0600. |
-| `syncStatuslines` | [src/statusline/sync.js#L210](../src/statusline/sync.js#L210) | Rewrites only the statusline key of harness configs after a pre-mutation backup, hash-guarded and atomic with mode 0600; refuses symlinked targets. |
+| `saveState` | [src/statusline/sync.js#L103](../src/statusline/sync.js#L103) | Atomically writes statusline-sync-state.json (fragment hashes only) with mode 0600. |
+| `syncStatuslines` | [src/statusline/sync.js#L219](../src/statusline/sync.js#L219) | Rewrites only the statusline key of harness configs after a pre-mutation backup, hash-guarded and atomic with mode 0600; refuses symlinked targets. |
 | `recoverStaleBaselinesLock` | [src/sync/drift-store.js#L526](../src/sync/drift-store.js#L526) | Removes a stale sync baseline lock while holding an exclusive recovery marker. |
 | `withBaselinesLock` | [src/sync/drift-store.js#L570](../src/sync/drift-store.js#L570) | Creates and removes the exclusive lockfile next to sync-baselines.json. |
 | `updateSyncBaselines` | [src/sync/drift-store.js#L671](../src/sync/drift-store.js#L671) | Atomically merges baseline updates into sync-baselines.json under the lock. |

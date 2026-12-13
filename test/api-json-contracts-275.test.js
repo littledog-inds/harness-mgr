@@ -53,6 +53,9 @@ const EXPECTED_CLI_JSON_COMMANDS = [
   'lsp',
   'rules',
   'hooks',
+  'shell',
+  'statusline',
+  'errors',
   'backup',
   'ps',
   'wsl',
@@ -573,7 +576,16 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
 
   const sb = createSandbox('hm-cli-json-');
   try {
+    const profile = process.platform === 'win32' ? 'Documents/PowerShell/Microsoft.PowerShell_profile.ps1' : '.bashrc';
+    const profilePath = path.join(sb.home, profile);
+    fs.mkdirSync(path.dirname(profilePath), { recursive: true });
+    fs.writeFileSync(profilePath, '# test profile\n');
     const cases = [
+      { cmd: 'shells', args: ['shells', '--json'], expectSchemaVersion: true },
+      { cmd: 'shell', args: ['shell', '--show', profile, '--json'], expectSchemaVersion: true },
+      { cmd: 'shell', args: ['shell', '--diff', '--json'], expectSchemaVersion: true },
+      { cmd: 'statuslines', args: ['statuslines', '--json'], expectSchemaVersion: true },
+      { cmd: 'errors', args: ['errors', '--json'], expectSchemaVersion: true },
       { cmd: 'status', args: ['status', '--no-desktop', '--json'], expectSchemaVersion: true },
       { cmd: 'doctor', args: ['doctor', '--json'], expectSchemaVersion: true },
       { cmd: 'doctor', args: ['doctor', '--project', '--cwd', sb.work, '--json'], expectSchemaVersion: true },
@@ -622,6 +634,12 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
         true,
         `Contract validation failed for "hm ${tc.args.join(' ')}": ${check.errors.join('; ')}`
       );
+      if (['shell', 'shells', 'statuslines', 'errors'].includes(tc.cmd)) {
+        const { schemaVersion, ...unversioned } = parsed;
+        for (const invalid of [unversioned, { ...parsed, schemaVersion: schemaVersion + 1 }, { schemaVersion }, []]) {
+          assert.equal(validateCliJsonPayload(tc.cmd, invalid).ok, false, tc.args.join(' '));
+        }
+      }
       if (tc.bugReport) {
         assert.equal(typeof parsed.title, 'string');
         assert.equal(typeof parsed.body, 'string');

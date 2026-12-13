@@ -146,7 +146,7 @@ export function analyzeStartup(parsed) {
   const isDotfilesReadOnly =
     resolvedCmdName === 'dotfiles' &&
     !isMetaHelpOrVersion &&
-    (!['link', 'unlink', 'export'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
+    (!['link', 'unlink', 'export', 'protect'].includes(String(positional[0] || '').toLowerCase()) || flags.has('--dry-run') || flags.has('-n'));
   // `hm remote soak` and `spawn --sandbox` run an isolated child; the parent must not migrate the caller's config either.
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&

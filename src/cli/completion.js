@@ -25,6 +25,11 @@ const DISCOVER_CATEGORY_SLUGS = Object.freeze(['all', ...ALL_SUB_CATEGORIES.map(
  */
 export const COMPLETION_VALUE_FLAGS = Object.freeze(VALUE_FLAGS.map((entry) => entry.flag));
 
+// A value for these flags can be omitted before another option. The parser never
+// consumes a dash-prefixed value for them, even on commands that require a value.
+const OPTIONAL_VALUE_FLAGS = VALUE_FLAGS.filter((meta) => meta.optionalOnCommands?.length).map((meta) => meta.flag);
+const REQUIRED_VALUE_FLAGS = COMPLETION_VALUE_FLAGS.filter((flag) => !OPTIONAL_VALUE_FLAGS.includes(flag));
+
 const ROOT_ONLY_FLAGS = Object.freeze([...ROOT_ALLOWED_FLAGS].filter((f) => !GLOBAL_FLAG_SET.has(f)));
 
 function resolveValueFlagChoices(meta) {
@@ -94,7 +99,7 @@ export function generatePwshCompletion() {
   const rootFlagDescEntries = Object.entries(ROOT_FLAG_DESCRIPTIONS)
     .map(([k, v]) => `    '${esc(k)}' = '${esc(v)}'`)
     .join('\n');
-  const pwshSkipExpr = COMPLETION_VALUE_FLAGS.map((f) => `$tok -eq '${esc(f)}'`).join(' -or ');
+  const pwshSkipExpr = REQUIRED_VALUE_FLAGS.map((f) => `$tok -eq '${esc(f)}'`).join(' -or ');
   const pwshEnumChecks = VALUE_FLAGS.map((meta) => {
     if (meta.enumKind === 'theme') {
       return `  if ($prevToken -eq '--theme') {\n    foreach ($th in $themeIds) {\n      if ($th -like "$wordToComplete*") {\n        $results += [System.Management.Automation.CompletionResult]::new($th, $th, 'ParameterValue', "Theme ($th)")\n      }\n    }\n    return $results\n  }`;
@@ -160,8 +165,14 @@ ${pwshEnumChecks}
   $activeCmd = $null
   $positionalBeforeCursor = @()
   $skipNext = $false
+  $optionalValue = $false
   foreach ($tok in $elementsBeforeCursor) {
+    if ($optionalValue) {
+      $optionalValue = $false
+      if (-not $tok.StartsWith('-')) { continue }
+    }
     if ($skipNext) { $skipNext = $false; continue }
+    if (${OPTIONAL_VALUE_FLAGS.map((f) => `$tok -eq '${esc(f)}'`).join(' -or ')}) { $optionalValue = $true; continue }
     if (${pwshSkipExpr}) { $skipNext = $true; continue }
     if ($tok.StartsWith('-')) { continue }
     if (-not $activeCmd) {
@@ -294,6 +305,9 @@ ${bashEnumChecks}
     fi
     case "\${COMP_WORDS[i]}" in
       ${bashSkipCase})
+        if [[ "\${COMP_WORDS[i+1]}" == -* ]]; then
+          case "\${COMP_WORDS[i]}" in ${OPTIONAL_VALUE_FLAGS.join('|')}) continue ;; esac
+        fi
         if [[ "\${COMP_WORDS[i+1]}" == "=" ]]; then
           skip=2
         else
@@ -372,6 +386,7 @@ export function generateZshCompletion() {
     if (!meta || (cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))) {
       return `'${base}'`;
     }
+    if (meta.optionalOnCommands?.includes(cmdName)) return `'${base}::file:_files'`;
     const choices = resolveValueFlagChoices(meta);
     if (choices && choices.length > 0) {
       return `'${base}:${escZsh(zshLabelForMeta(meta))}:(${choices.join(' ')})'`;
@@ -455,7 +470,8 @@ export function generateFishCompletion() {
       meta && !(cmdName && Array.isArray(meta.booleanOnCommands) && meta.booleanOnCommands.includes(cmdName))
     );
     let value = '';
-    if (takesValue) {
+    if (meta?.optionalOnCommands?.includes(cmdName)) value = ' -F';
+    else if (takesValue) {
       const choices = resolveValueFlagChoices(meta);
       if (choices && choices.length > 0) value = ` -x -a '${esc(choices.join(' '))}'`;
       else if (meta.kind === 'dir' || meta.kind === 'path') value = ' -r -F';
@@ -494,13 +510,20 @@ function __hm_positionals
     set -l tokens (commandline -opc)
     set -e tokens[1]
     set -l skip 0
+    set -l optional_value 0
     for tok in $tokens
+        if test $optional_value -eq 1
+            set optional_value 0
+            string match -q -- '-*' "$tok"; or continue
+        end
         if test $skip -eq 1
             set skip 0
             continue
         end
         switch $tok
-            case ${COMPLETION_VALUE_FLAGS.join(' ')}
+            case ${OPTIONAL_VALUE_FLAGS.join(' ')}
+                set optional_value 1
+            case ${REQUIRED_VALUE_FLAGS.join(' ')}
                 set skip 1
             case '-*'
                 continue

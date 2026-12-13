@@ -14,6 +14,7 @@ import {
 } from '../error-journal.js';
 import { buildErrorIssueDraft, isOfflineError, refreshErrorStatuses, uploadErrorBatch } from '../error-upload.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isQuietMode } from './plain.js';
 
 const ACTIONS = ['list', 'upload', 'dismiss', 'clear'];
@@ -133,6 +134,7 @@ async function runList(ctx, deps) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           path: read.path,
           enabled,
           total: entries.length,
