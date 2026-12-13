@@ -114,6 +114,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'bug-report.js',
     'command-loaders.js',
     'completion.js',
+    'config-theme-list.js',
     'config.js',
     'dispatch.js',
     'doctor.js',
@@ -192,7 +193,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'diff.js',
     'arch.js',
   ];
-  for (const lightFile of ['shared.js', 'config.js', 'completion.js']) {
+  for (const lightFile of ['shared.js', 'config.js', 'config-theme-list.js', 'completion.js']) {
     const src = fs.readFileSync(path.join(CLI_DIR, lightFile), 'utf8');
     for (const heavy of heavyModules) {
       assert.equal(

@@ -567,15 +567,14 @@ export function createPreviewActions(ctx) {
     previewDoctorMetadataModal(item);
   }
 
-  function askAgentForDoctorItem(item) {
+  function askAgentForDoctorItem(item, { forcePicker = false } = {}) {
     if (!item || typeof item !== 'object') {
       setNotice('info', 'Select a Doctor finding first to ask an agent');
       render();
       return;
     }
-    const tier = item.fixTier || getItemFixTier(item);
     const prompt = buildRedactedDoctorHandoffPrompt(item, {
-      fixTier: tier,
+      fixTier: item.fixTier || getItemFixTier(item),
       appVersion: state.appVersion,
       platform: process.platform,
       arch: process.arch,
@@ -586,6 +585,7 @@ export function createPreviewActions(ctx) {
       ok: item.severity === 'error' ? false : undefined,
       lines: prompt.split('\n'),
       sourceItemKey: item.key ?? null,
+      ...(forcePicker ? { forcePicker: true } : {}),
     });
   }
 

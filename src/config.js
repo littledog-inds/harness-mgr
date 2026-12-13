@@ -6,14 +6,15 @@ import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 
+import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout } from './config-values.js';
+export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS } from './config-values.js';
+
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
 const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
 
-export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
-export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
-
 export const DEFAULT_CONFIG = {
+  askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
@@ -207,6 +208,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'offline', aliases: Object.freeze(['offlinemode', 'offline-mode']), configPath: 'offlineMode', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
+  Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
   Object.freeze({ name: 'pinned-skill-overrides', aliases: Object.freeze(['skill-pins']), configPath: 'pinnedSkillOverrides', kind: 'action', values: Object.freeze(['clear', 'remove']) }),
@@ -319,15 +321,6 @@ function normalizeDiscoverLimit(val) {
   return typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 100
     ? val
     : DEFAULT_CONFIG.discoverLimitPerCategory;
-}
-
-function normalizeNetworkTimeout(val) {
-  return typeof val === 'number' &&
-    Number.isInteger(val) &&
-    val >= MIN_CONFIG_NETWORK_TIMEOUT_MS &&
-    val <= MAX_CONFIG_NETWORK_TIMEOUT_MS
-    ? val
-    : null;
 }
 
 function normalizeStringRecord(val, { rejectCtrl = true } = {}) {
@@ -584,6 +577,7 @@ export function normalizeConfig(raw) {
     offlineMode: typeof cleaned.offlineMode === 'boolean' ? cleaned.offlineMode : defaults.offlineMode,
     useGithubToken: typeof cleaned.useGithubToken === 'boolean' ? cleaned.useGithubToken : defaults.useGithubToken,
     registryUrl: normalizeRegistryUrl(cleaned.registryUrl),
+    askAgent: normalizeAskAgent(cleaned.askAgent),
     discoverLimitPerCategory: normalizeDiscoverLimit(cleaned.discoverLimitPerCategory),
     discoverCategoryBreakdown:
       typeof cleaned.discoverCategoryBreakdown === 'boolean'

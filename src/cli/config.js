@@ -5,7 +5,6 @@ import {
   asciiVerbatim,
   c,
   cErr,
-  padRight,
   setTheme,
   getTheme,
   listThemes,
@@ -14,9 +13,12 @@ import {
   setColorPolicy,
   setOscProgressEnabled,
 } from '../ansi.js';
-import { getThemesDir, getCustomThemeWarnings } from '../themes.js';
+import { printConfigThemeList } from './config-theme-list.js';
+import { getThemesDir } from '../themes.js';
 import {
+  ASK_AGENT_IDS,
   DEFAULT_CONFIG,
+  resolveAskAgentArg,
   MIN_CONFIG_NETWORK_TIMEOUT_MS,
   MAX_CONFIG_NETWORK_TIMEOUT_MS,
   resolveUiConfigKey,
@@ -272,6 +274,7 @@ export async function cmdConfig(ctx) {
       `  discoverCategoryBreakdown: ${(cfg.discoverCategoryBreakdown ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Sub-category accordion/pills & group dividers)')}`
     );
     console.log(`  registryUrl:       ${c.gray(linkUrl(safeRegUrl))}`);
+    console.log(`  askAgent:          ${cfg.askAgent ? c.cyan(cfg.askAgent) : c.gray('prompt')} ${c.gray('(Doctor Ask Agent handoff target)')}`);
     console.log(
       `  icons:             ${c.cyan(cfg.icons || 'auto')} ${c.gray(`(active: ${iconState.mode} · ${iconState.detection.reason})`)}`
     );
@@ -335,53 +338,8 @@ export async function cmdConfig(ctx) {
 
   if (key === 'theme' || key === 'themes') {
     const all = listThemes();
-    const themesDir = getThemesDir();
-    const warnings = getCustomThemeWarnings();
     if (!val || val === 'list') {
-      const activeId = getTheme().id;
-      if (flags.has('--json')) {
-        console.log(
-          JSON.stringify(
-            {
-              schemaVersion: JSON_SCHEMA_VERSION,
-              activeTheme: activeId,
-              themesDir,
-              themes: all.map((t) => ({
-                id: t.id,
-                name: t.name,
-                mode: t.mode,
-                description: t.description,
-                custom: Boolean(t.custom),
-                ...(t.filePath ? { filePath: t.filePath } : {}),
-              })),
-              warnings,
-            },
-            null,
-            2
-          )
-        );
-        return;
-      }
-      const customCount = all.filter((t) => t.custom).length;
-      const builtInCount = all.length - customCount;
-      const countSummary =
-        customCount > 0 ? `${all.length}: ${builtInCount} built-in, ${customCount} custom` : `${all.length}`;
-      console.log(`\n${c.bold(c.cyan(`Available TUI Themes (${countSummary})`))}\n`);
-      for (const t of all) {
-        const mark = t.id === activeId ? c.green('●') : ' ';
-        const customTag = t.custom ? ` ${c.yellow('[custom]')}` : '';
-        console.log(
-          `  ${mark} ${renderThemeSwatches(t)}  ${padRight(c.cyan(t.id), 22)} ${padRight(t.name, 22)} ${padRight(c.gray(t.mode), 6)} ${c.gray(t.description)}${customTag}`
-        );
-      }
-      console.log(`\n  Custom themes dir: ${c.gray(asciiVerbatim(cleanSingleLine(themesDir)))}`);
-      if (warnings.length > 0) {
-        console.log(`\n  ${c.bold(c.yellow(`Custom theme warning(s) (${warnings.length}):`))}`);
-        for (const w of warnings) {
-          console.log(`    ${c.yellow('!')} ${c.gray(cleanSingleLine(w.file))}: ${cleanSingleLine(w.message)}`);
-        }
-      }
-      console.log(`\n  Apply via ${c.bold('hm config theme <id>')} or press ${c.bold('[t]')} inside ${c.bold('hm')} for live preview.\n`);
+      printConfigThemeList(all, flags);
       return;
     }
     const matched = all.find((t) => t.id === val.toLowerCase());
@@ -477,6 +435,38 @@ export async function cmdConfig(ctx) {
       return;
     }
     logWrite(`Row density set to ${c.cyan(val)} (${c.gray(configPathText())}).`);
+    return;
+  }
+
+  if (key === 'ask-agent' || key === 'askagent') {
+    const usage = 'hm config ask-agent [<id|prompt>]';
+    const examples = ['hm config ask-agent claude', 'hm config ask-agent prompt'];
+    if (!val) {
+      const current = loadConfig().askAgent;
+      if (flags.has('--json')) {
+        console.log(JSON.stringify({ ok: true, key: 'ask-agent', value: current ?? 'prompt', path: getConfigPath() }, null, 2));
+      } else {
+        console.log(current ? `Ask Agent hands off directly to ${c.cyan(current)}.` : `Ask Agent shows the agent ${c.cyan('prompt')} (picker).`);
+      }
+      return;
+    }
+    const parsed = resolveAskAgentArg(val);
+    if (!parsed.ok) {
+      reportConfigError(ctx, `Invalid ask-agent "${cleanSingleLine(val)}". Expected \`prompt\` or one of: ${ASK_AGENT_IDS.join(', ')}.`, 2, {
+        usage,
+        examples,
+        hint: "Run 'hm config --help' for details.",
+      });
+      return;
+    }
+    const saved = persistConfigOrFail(ctx, { askAgent: parsed.value }, 'save ask-agent setting');
+    if (!saved) return;
+    const shown = parsed.value ?? 'prompt';
+    if (flags.has('--json')) {
+      console.log(JSON.stringify({ ok: true, key: 'ask-agent', value: shown, path: saved.path || getConfigPath() }, null, 2));
+      return;
+    }
+    logWrite(`Ask Agent set to ${c.cyan(shown)} (${c.gray(configPathText())}).`);
     return;
   }
 

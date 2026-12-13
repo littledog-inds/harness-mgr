@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
+import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
 import {
   c,
@@ -27,6 +27,7 @@ const DISCOVER_LIMIT_OPTIONS = [5, 10, 15, 20, 30, 0];
 const NETWORK_TIMEOUT_OPTIONS = [null, 5000, 10000, 15000, 30000, 60000, 120000];
 const VIEW_MODES = ['simple', 'full'];
 const DENSITY_MODES = ['comfortable', 'compact'];
+const ASK_AGENT_OPTIONS = ['prompt', ...ASK_AGENT_IDS];
 const INSPECTOR_MODES = [null, 'popup', 'split'];
 const TRI_BOOL_MODES = [null, true, false];
 
@@ -119,6 +120,13 @@ function makeModalResult(payload) {
     configurable: true,
   });
   return payload;
+}
+
+function formatBooleanOverride(saved, effective, source) {
+  const savedLabel = saved ? 'ON' : 'OFF';
+  if (!source) return savedLabel;
+  const label = effective ? 'ON' : 'OFF';
+  return effective === saved ? `${label} (${source})` : `${label} (${source}; saved: ${savedLabel})`;
 }
 
 function formatIconMode(val) {
@@ -386,13 +394,7 @@ export function getSettingsRows(sm, currentThemeName) {
   const noColorLocked = hasNoColorOverride ? ov.noColorLocked !== false : false;
   const savedNoColor = Boolean(cfg.noColor);
   const effectiveNoColor = hasNoColorOverride ? ov.noColor : savedNoColor;
-  const noColorDisplay = !hasNoColorOverride
-    ? savedNoColor
-      ? 'ON'
-      : 'OFF'
-    : effectiveNoColor === savedNoColor
-      ? `${effectiveNoColor ? 'ON' : 'OFF'} (${noColorSource})`
-      : `${effectiveNoColor ? 'ON' : 'OFF'} (${noColorSource}; saved: ${savedNoColor ? 'ON' : 'OFF'})`;
+  const noColorDisplay = formatBooleanOverride(savedNoColor, effectiveNoColor, hasNoColorOverride ? noColorSource : null);
 
   const rawIconOverride = ov.icons || ov.iconOverride || null;
   const hasIconsOverride = typeof rawIconOverride === 'string' && ICON_MODES.includes(rawIconOverride);
@@ -428,13 +430,7 @@ export function getSettingsRows(sm, currentThemeName) {
   const oscLocked = hasOscOverride ? ov.oscProgressLocked !== false : false;
   const savedOsc = Boolean(cfg.oscProgress);
   const effectiveOsc = hasOscOverride ? ov.oscProgress : savedOsc;
-  const oscDisplay = !hasOscOverride
-    ? savedOsc
-      ? 'ON'
-      : 'OFF'
-    : effectiveOsc === savedOsc
-      ? `${effectiveOsc ? 'ON' : 'OFF'} (${oscSource})`
-      : `${effectiveOsc ? 'ON' : 'OFF'} (${oscSource}; saved: ${savedOsc ? 'ON' : 'OFF'})`;
+  const oscDisplay = formatBooleanOverride(savedOsc, effectiveOsc, hasOscOverride ? oscSource : null);
 
   const savedTimeout = typeof cfg.networkTimeout === 'number' ? cfg.networkTimeout : null;
   const hasTimeoutOverride = typeof ov.networkTimeout === 'number' && Number.isFinite(ov.networkTimeout);
@@ -458,13 +454,7 @@ export function getSettingsRows(sm, currentThemeName) {
       : 'session override';
   const offlineLocked = hasOfflineOverride ? ov.offlineModeLocked !== false : false;
   const effectiveOffline = hasOfflineOverride ? ov.offlineMode : savedOffline;
-  const offlineDisplay = !hasOfflineOverride
-    ? savedOffline
-      ? 'ON'
-      : 'OFF'
-    : effectiveOffline === savedOffline
-      ? `${effectiveOffline ? 'ON' : 'OFF'} (${offlineSource})`
-      : `${effectiveOffline ? 'ON' : 'OFF'} (${offlineSource}; saved: ${savedOffline ? 'ON' : 'OFF'})`;
+  const offlineDisplay = formatBooleanOverride(savedOffline, effectiveOffline, hasOfflineOverride ? offlineSource : null);
 
   const savedGithubToken = cfg.useGithubToken !== false;
   const hasGithubTokenOverride = typeof ov.useGithubToken === 'boolean';
@@ -474,13 +464,7 @@ export function getSettingsRows(sm, currentThemeName) {
       : 'session override';
   const githubTokenLocked = hasGithubTokenOverride ? ov.useGithubTokenLocked !== false : false;
   const effectiveGithubToken = hasGithubTokenOverride ? ov.useGithubToken : savedGithubToken;
-  const githubTokenDisplay = !hasGithubTokenOverride
-    ? savedGithubToken
-      ? 'ON'
-      : 'OFF'
-    : effectiveGithubToken === savedGithubToken
-      ? `${effectiveGithubToken ? 'ON' : 'OFF'} (${githubTokenSource})`
-      : `${effectiveGithubToken ? 'ON' : 'OFF'} (${githubTokenSource}; saved: ${savedGithubToken ? 'ON' : 'OFF'})`;
+  const githubTokenDisplay = formatBooleanOverride(savedGithubToken, effectiveGithubToken, hasGithubTokenOverride ? githubTokenSource : null);
 
   return [
     // ── View & Chrome ──
@@ -850,6 +834,21 @@ export function getSettingsRows(sm, currentThemeName) {
       hint: 'Enter to ignore or unignore specific harnesses during bulk updates.',
     },
 
+    {
+      key: 'askAgent',
+      categoryId: 'updates',
+      section: 'Updates & Harnesses',
+      kind: 'enum',
+      options: ASK_AGENT_OPTIONS,
+      label: 'Ask Agent Default',
+      value: cfg.askAgent || 'prompt',
+      displayValue: cfg.askAgent || 'prompt',
+      defaultValue: 'prompt',
+      resetPatch: { askAgent: null },
+      modified: Boolean(cfg.askAgent),
+      keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
+      hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
+    },
     // ── Catalog & Advanced ──
     {
       key: 'discoverLimitPerCategory',
