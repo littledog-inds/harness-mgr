@@ -28,7 +28,100 @@ export function loadErrorInbox(opts = {}) {
  */
 export function createErrorInboxState(opts = {}) {
   const { entries, unfiled } = loadErrorInbox(opts);
-  return { entries, unfiled, selected: 0, scrollOffset: 0, busy: null, confirmUpload: false, statusMessage: '', statusKind: 'info' };
+  const firstUnfiled = entries.findIndex((e) => e.state === 'new');
+  const selected = firstUnfiled >= 0 ? firstUnfiled : 0;
+  return { entries, unfiled, selected, scrollOffset: 0, busy: null, confirmUpload: false, statusMessage: '', statusKind: 'info' };
+}
+
+/**
+ * Resolve Bug Report modal options when invoked for the active TUI context (`!` / `Ctrl+B`).
+ *
+ * When unfiled recorded errors exist, opens directly on `view: 'errors'` (`Recorded Errors`)
+ * while preserving the underlying selected-item / doctor / general draft so `Tab` toggles
+ * cleanly between `Recorded Errors` and the report preview. When no unfiled recorded errors
+ * exist and an active `warn`/`error` footer notice is displayed, pre-fills the report from
+ * that active notice (`contextKind: 'notice'`). Otherwise preserves the existing item /
+ * doctor / general behavior.
+ *
+ * @param {{
+ *   state: Record<string, any>,
+ *   tid: string,
+ *   activeItem: any,
+ *   extraOpts?: Record<string, any>,
+ *   errorInbox?: { entries?: any[], unfiled?: number } | null,
+ *   unisolatedTestRunner?: boolean,
+ * }} params
+ * @returns {{ bugOpts: Record<string, any>, syncedUnfiled: number | null }}
+ */
+export function resolveBugReportActiveContext({
+  state,
+  tid,
+  activeItem,
+  extraOpts = {},
+  errorInbox = null,
+  unisolatedTestRunner = isUnisolatedTestRunner(),
+}) {
+  const opts = extraOpts && typeof extraOpts === 'object' ? extraOpts : {};
+  const baseOpts =
+    tid === 'doctor'
+      ? {
+          contextKind: 'doctor',
+          item: activeItem,
+          doctorDiagnostics: state?.doctorDiagnostics,
+          includeDiagnostics: true,
+          ...opts,
+        }
+      : activeItem && opts.forceGeneral !== true
+        ? {
+            contextKind: 'item',
+            item: activeItem,
+            tabId: tid,
+            includeDiagnostics: Boolean(opts.includeDiagnostics),
+            ...opts,
+          }
+        : {
+            contextKind: 'general',
+            includeDiagnostics: opts.includeDiagnostics ?? true,
+            ...opts,
+          };
+
+  const allowNoticeOrErrorsRouting =
+    !opts.view && opts.forceGeneral !== true && opts.diagnosticScope !== 'full';
+  if (!allowNoticeOrErrorsRouting) {
+    return { bugOpts: baseOpts, syncedUnfiled: null };
+  }
+
+  const inbox = errorInbox || loadErrorInbox();
+  const journalUnfiled = Math.max(0, Math.floor(Number(inbox?.unfiled) || 0));
+  const stateUnfiled = Math.max(0, Math.floor(Number(state?.errorInboxUnfiled) || 0));
+  const syncedUnfiled = errorInbox || !unisolatedTestRunner ? journalUnfiled : null;
+  const effectiveUnfiled = journalUnfiled > 0 ? journalUnfiled : unisolatedTestRunner ? stateUnfiled : 0;
+
+  if (effectiveUnfiled > 0) {
+    return { bugOpts: { ...baseOpts, view: 'errors' }, syncedUnfiled };
+  }
+
+  const activeNotice = state?.notice;
+  const noticeLevel = activeNotice?.level;
+  const noticeText = typeof activeNotice?.text === 'string' ? activeNotice.text.trim() : '';
+  if ((noticeLevel === 'warn' || noticeLevel === 'error') && noticeText) {
+    const existingHistory = Array.isArray(state?.noticeHistory) ? state.noticeHistory.filter(Boolean) : [];
+    const rest = existingHistory.filter(
+      (entry, idx) => !(idx === 0 && entry.level === noticeLevel && String(entry.text || '').trim() === noticeText)
+    );
+    return {
+      bugOpts: {
+        contextKind: 'notice',
+        noticeHistory: [{ level: noticeLevel, text: noticeText, ts: Date.now() }, ...rest].slice(0, 15),
+        includeDiagnostics: opts.includeDiagnostics ?? true,
+        ...opts,
+        view: 'report',
+      },
+      syncedUnfiled,
+    };
+  }
+
+  return { bugOpts: baseOpts, syncedUnfiled };
 }
 
 function statusStyle(status) {

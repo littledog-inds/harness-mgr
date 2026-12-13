@@ -42,6 +42,7 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
     inbox.entries = fresh.entries;
     inbox.unfiled = fresh.unfiled;
     inbox.selected = Math.max(0, Math.min(inbox.selected || 0, fresh.entries.length - 1));
+    bm.errorTabCount = fresh.entries.length;
     state.errorInboxUnfiled = fresh.unfiled;
   };
   const finishOp = (bm, inbox) => {
@@ -61,6 +62,7 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
     const inbox = createErrorInboxState(journalOpts());
     attachActiveOp(inbox);
     bm.errorInbox = inbox;
+    bm.errorTabCount = inbox.entries.length;
     bm.view = 'errors';
     state.errorInboxUnfiled = inbox.unfiled;
     render();

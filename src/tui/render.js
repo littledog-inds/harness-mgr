@@ -1543,7 +1543,7 @@ function buildFrame(state, cols, rows, hitMap) {
     // About reports copy/update results as info toasts, so it shows them on the notice line too.
     const notice = renderState?.notice || (topModal === 'about' ? renderState?.toast : null);
     // Pad the idle footer: a trailing empty string reads as a missing row in screen captures.
-    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about' }) : ' '.repeat(W));
+    lines.push(notice ? renderFooterNotice(notice, W, { dismissible: topModal !== 'about', reportable: false }) : ' '.repeat(W));
   } else {
     lines.push(buildFooter(renderState, W));
   }
