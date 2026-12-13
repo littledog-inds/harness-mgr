@@ -6,6 +6,9 @@ import { isSafeSkillName, normalizeSkillSource } from './skill-uninstall.js';
 import { normalizeFsPath } from './platform.js';
 import { readRegularFileNoFollowSafe } from './fs-safe.js';
 
+import { countTextLines, inspectSkillFrontmatter, readInstructionFileNoFollowSafe } from './doctor/instruction-files.js';
+import { SKILL_MD_BODY_MAX_LINES } from './doctor/constants.js';
+
 let catalog;
 let registrySkills;
 export const leanCatalog = () => catalog ??= JSON.parse(fs.readFileSync(new URL('../catalog/lean-skills.json', import.meta.url), 'utf8'));
@@ -103,4 +106,20 @@ export function largeSkillFinding(sk) {
     detail: hints.join(' · '), sizeBytes: sk.footprint.bytes, path: sk.path, skill: sk,
     largeSkill: true, harness: null, actions: ['preview', 'keep-skill', 'remove-skill', ...(alternatives.length ? ['replace-skill'] : [])],
   };
+}
+
+export function measureSkillFootprint(resolvedRealPath, readRes, provenance) {
+  const counted = readRes.truncated ? readInstructionFileNoFollowSafe(resolvedRealPath, { countExactLines: true }) : null;
+  const lines = counted?.lineCount || countTextLines(readRes.text);
+  const fm = inspectSkillFrontmatter(counted?.text || readRes.text, {
+    truncatedRead: Boolean(counted?.truncatedRead || readRes.truncated), totalFileLines: lines,
+  });
+  const bytes = readRes.sizeBytes;
+  return { lines, bytes, tokens: Math.ceil(bytes / 4), provenance,
+    capped: Boolean(counted?.lineCountCapped || (readRes.truncated && counted?.status !== 'ok')),
+    bloated: !fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES };
+}
+
+export function largeSkillFindings(sk) {
+  return largeInstallations(sk).map(largeSkillFinding).filter(Boolean);
 }

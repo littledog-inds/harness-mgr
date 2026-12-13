@@ -1085,11 +1085,7 @@ export async function cmdDoctor(rawCtx) {
 
   // Expanded diagnostics: instruction precedence, length/truncation caps, @imports & file integrity (#152)
   const ruleDiagItems = (diagnostics.items || []).filter(
-    (it) =>
-      it.kind === 'instruction-shadowing' ||
-      it.largeSkill ||
-      it.kind === 'instruction-size' ||
-      it.kind === 'instruction-hygiene'
+    (it) => it.largeSkill || ['instruction-shadowing', 'instruction-size', 'instruction-hygiene'].includes(it.kind)
   );
   if (ruleDiagItems.length > 0) {
     const actionableRuleCnt = ruleDiagItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;

@@ -2,7 +2,7 @@
 // 100% pure rendering & data transforms — zero filesystem or network I/O.
 
 import { ecosystemRow as kvRow, ecosystemLabelWidth } from './primitives.js';
-import { largeSkillLabel } from './skill-size.js';
+import { largeSkillLabel, skillIssueStatus } from './skill-size.js';
 import path from 'node:path';
 import { memoDerived } from './derived.js';
 import {
@@ -504,32 +504,21 @@ function computeBaseEcosystemRows(state) {
     const hasDangling = Boolean(sk.hasDanglingSymlink || locInfo.danglingCount > 0);
     const hasMultiCopies = locInfo.physicalCopyCount > 1;
     const dupStatus = resolveSkillDuplicateStatus(sk, hasMultiCopies);
-    const isIdenticalDup = dupStatus === 'identical';
-    const isOverride = dupStatus === 'override';
     const compactScopes = formatCompactScopes(scopes);
     const versionLabel = formatSkillVersion(sk);
-    const large = Boolean((sk.footprint?.bloated && !sk.keptLarge) || sk.largeCopies?.some((copy) => !copy.keptLarge));
-    const hasIssue = isIdenticalDup || hasDangling || large;
-    const issueReason = hasDangling
-      ? `broken symlink (${locInfo.danglingCount})`
-      : isIdenticalDup
-        ? 'dup (identical)'
-        : large ? 'large skill' : null;
     rows.push({
       key: `skill:${sk.id || sk.name}`,
       kind: 'skill',
       name: sk.name || sk.id || 'unknown',
       harnessId: hIds[0] || 'agents',
       harnessIds: hIds.length ? hIds : ['agents'],
-      hasIssue,
-      issueReason,
+      ...skillIssueStatus(sk, locInfo.danglingCount, hasDangling, dupStatus),
       hasDanglingSymlink: hasDangling,
       danglingCount: locInfo.danglingCount,
       symlinkCount: locInfo.symlinkCount,
       physicalCopyCount: locInfo.physicalCopyCount,
       duplicateStatus: dupStatus,
       versionLabel,
-      statusRank: hasDangling ? 0 : isIdenticalDup || large ? 1 : isOverride ? 2 : 3,
       path: sk.path || paths[0] || null,
       isAuth: false,
       source: compactScopes,

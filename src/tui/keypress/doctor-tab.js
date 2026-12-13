@@ -92,14 +92,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
     render();
     return true;
   }
-  if (str === 'f' && item?.largeSkill) {
-    ctx.actionMenu.openActionMenu();
-    return true;
-  }
-  if (str === 'f' && item?.kind === 'skill-override' && item.skill) {
-    actions.openSkillDriftModal(item);
-    return true;
-  }
+  if (str === 'f' && openSkillActions(item, ctx)) return true;
   if (str === 'f' && item?.kind === 'hm-shadowed') {
     await confirmApplyDoctorItemFix(item);
     return true;
@@ -281,6 +274,18 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
       },
     };
     render();
+    return true;
+  }
+  return false;
+}
+
+function openSkillActions(item, ctx) {
+  if (item?.largeSkill) {
+    ctx.actionMenu.openActionMenu();
+    return true;
+  }
+  if (item?.kind === 'skill-override' && item.skill) {
+    ctx.actions.openSkillDriftModal(item);
     return true;
   }
   return false;

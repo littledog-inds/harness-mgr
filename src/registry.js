@@ -1501,11 +1501,6 @@ export async function readResponseBytesLimited(res, maxBytes = MAX_REGISTRY_BYTE
   return { ok: true, bytes: Buffer.from(text, 'utf8') };
 }
 
-async function readResponseTextLimited(res, maxBytes) {
-  const body = await readResponseBytesLimited(res, maxBytes);
-  return body.ok ? { ok: true, text: new TextDecoder('utf-8').decode(body.bytes) } : { ok: false, error: body.error };
-}
-
 /**
  * Fetch the latest curated Discover registry from GitHub (HTTPS-only, schema-validated, 6-hour cache).
  *
@@ -1632,7 +1627,7 @@ export async function refreshRemoteRegistry({
       };
     }
 
-    const bodyRes = await readResponseTextLimited(res, MAX_REGISTRY_BYTES);
+    const bodyRes = await readResponseBytesLimited(res, MAX_REGISTRY_BYTES);
     if (!bodyRes.ok) {
       return {
         ok: false,
@@ -1641,7 +1636,7 @@ export async function refreshRemoteRegistry({
       };
     }
 
-    const parsed = validateRegistryPayload(JSON.parse(bodyRes.text));
+    const parsed = validateRegistryPayload(JSON.parse(new TextDecoder('utf-8').decode(bodyRes.bytes)));
     if (!parsed) {
       return {
         ok: false,

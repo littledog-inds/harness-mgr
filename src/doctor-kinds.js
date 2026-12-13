@@ -125,3 +125,9 @@ export const TIER3_FILE_BACKED_PREVIEW_KINDS = Object.freeze(
     'mcp-live-skipped',
   ])
 );
+
+export const FIX_TIERS = Object.freeze({
+  SAFE_AUTO: /** @type {'safe-auto'} */ ('safe-auto'),
+  CONFIRM_WITH_DIFF: /** @type {'confirm-with-diff'} */ ('confirm-with-diff'),
+  MANUAL_GUIDED: /** @type {'manual-guided'} */ ('manual-guided'),
+});

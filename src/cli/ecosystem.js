@@ -1,5 +1,5 @@
 import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
-import { footprintLabel, largeInstallations } from '../skill-overlap.js';
+import { plainSkillRecord, printLargeSkillDetails } from './skill-output.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
@@ -12,7 +12,7 @@ import {
   withCliActivity,
   writePagedOutput,
 } from './shared.js';
-import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
+import { isPlainMode, isQuietMode, uniqueCsv, writePlainRecords } from './plain.js';
 import {
   classifySkillLocations,
   formatSkillLocationBreakdown,
@@ -64,19 +64,6 @@ function resolveLspPlainStatus(l) {
   if (l?.inPath) return 'ok';
   if (l?.status && l.status !== 'ok') return l.status;
   return 'off-path';
-}
-
-function uniqueCsv(values) {
-  const seen = new Set();
-  const out = [];
-  for (const raw of values) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out.join(',');
 }
 
 export async function cmdEcosystem(ctx) {
@@ -2109,23 +2096,7 @@ export async function cmdSkills(ctx) {
     return;
   }
   if (isPlainMode(ctx)) {
-    writePlainRecords(
-      skills.map((sk) => {
-        const locInfo = classifySkillLocations(sk);
-        const status =
-          locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
-            ? 'broken-symlink'
-            : sk.duplicateStatus || 'unique';
-        return [
-          sk.name || sk.id || null,
-          sk.version || sk.installedVersion || null,
-          status,
-          uniqueCsv(sk.scopes || []),
-          sk.path || (sk.paths || [])[0] || null,
-          ...largeInstallations(sk).map((copy) => footprintLabel(copy.footprint)),
-        ];
-      })
-    );
+    writePlainRecords(skills.map(plainSkillRecord));
     return;
   }
   const cols = resolveCliColumns();
@@ -2199,10 +2170,7 @@ export async function cmdSkills(ctx) {
     } else {
       statusCell = c.gray(scopeStr || 'Universal');
     }
-    for (const copy of largeInstallations(sk)) {
-      console.log(c.yellow(`  Large skill: ${cleanSingleLine(copy.selector || copy.id)} · ${footprintLabel(copy.footprint)}`));
-      for (const alt of copy.alternatives || []) console.log(`    ${alt.kind}: ${alt.id} (${alt.lines} lines, ${alt.bytes} bytes)`);
-    }
+    printLargeSkillDetails(sk);
     const nameStyled =
       locInfo.danglingCount > 0 && locInfo.physicalCopyCount === 0
         ? c.red(cleanSingleLine(sk.name))

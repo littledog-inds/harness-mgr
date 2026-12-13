@@ -491,18 +491,7 @@ export function checkSkillDirectories(c) {
   }
 
   const skillAllowedRoots = buildSkillAllowedRoots(allowedRoots, xdgConfigHome);
-
-  // Also include any regular SKILL.md paths reported by ecosystem scan (if inside allowed roots)
-  const reported = new Set();
-  for (const sk of Array.isArray(opts.ecosystem?.skills) ? opts.ecosystem.skills : []) {
-    for (const copy of largeInstallations(sk)) reported.add(normalizeFsPath(copy.copyHashes[0].realPath));
-    const skPaths = Array.isArray(sk?.paths) ? sk.paths : sk?.path ? [sk.path] : [];
-    for (const p of skPaths) {
-      if (typeof p === 'string' && path.basename(p) === 'SKILL.md' && isWithinAnyRoot(p, skillAllowedRoots)) {
-        discoveredSkillFiles.push(p);
-      }
-    }
-  }
+  const reported = collectScannedSkillPaths(opts.ecosystem?.skills, skillAllowedRoots, discoveredSkillFiles);
 
   const rootAliasPairs = buildRootAliasPairs([homeDir, cwd, xdgConfigHome]);
   const canonicalSkillEntries = deduplicateSkillFilesByRealpath(
@@ -515,4 +504,19 @@ export function checkSkillDirectories(c) {
   for (const entry of canonicalSkillEntries) {
     inspectCanonicalSkillFile(entry, c, skillAllowedRoots, reported);
   }
+}
+
+function collectScannedSkillPaths(skills, allowedRoots, discoveredSkillFiles) {
+  // Also include any regular SKILL.md paths reported by ecosystem scan (if inside allowed roots)
+  const reported = new Set();
+  for (const sk of Array.isArray(skills) ? skills : []) {
+    for (const copy of largeInstallations(sk)) reported.add(normalizeFsPath(copy.copyHashes[0].realPath));
+    const skPaths = Array.isArray(sk?.paths) ? sk.paths : sk?.path ? [sk.path] : [];
+    for (const p of skPaths) {
+      if (typeof p === 'string' && path.basename(p) === 'SKILL.md' && isWithinAnyRoot(p, allowedRoots)) {
+        discoveredSkillFiles.push(p);
+      }
+    }
+  }
+  return reported;
 }

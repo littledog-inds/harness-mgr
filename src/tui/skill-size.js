@@ -40,3 +40,15 @@ function actionsFor(sk, { state, render, runInModal, refreshAll, setNotice, auth
 }
 
 export const largeSkillLabel = (sk) => largeInstallations(sk).map((copy) => `Large skill · ${footprintLabel(copy.footprint)}`).join(' / ');
+
+export function skillIssueStatus(sk, danglingCount, hasDangling, dupStatus) {
+  const isIdenticalDup = dupStatus === 'identical';
+  const large = Boolean((sk.footprint?.bloated && !sk.keptLarge) || sk.largeCopies?.some((copy) => !copy.keptLarge));
+  const hasIssue = isIdenticalDup || hasDangling || large;
+  const issueReason = hasDangling
+    ? `broken symlink (${danglingCount})`
+    : isIdenticalDup
+      ? 'dup (identical)'
+      : large ? 'large skill' : null;
+  return { hasIssue, issueReason, statusRank: hasDangling ? 0 : isIdenticalDup || large ? 1 : dupStatus === 'override' ? 2 : 3 };
+}
