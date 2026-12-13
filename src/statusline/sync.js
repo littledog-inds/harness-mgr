@@ -65,6 +65,15 @@ export function resolveStatuslineSyncTargets(raw) {
   return { ok: true, targets: out };
 }
 
+/** @param {{ onDrift?: string | null, targets?: string | string[] | null }} opts */
+export function resolveStatuslineSyncOptions(opts) {
+  const onDrift = opts.onDrift ? String(opts.onDrift).trim().toLowerCase() : null;
+  if (onDrift && onDrift !== 'keep-local' && onDrift !== 'overwrite') {
+    return { onDrift, targets: null, error: '`hm statusline sync` supports `--on-drift keep-local` or `--on-drift overwrite`.' };
+  }
+  return { onDrift, ...resolveStatuslineSyncTargets(opts.targets) };
+}
+
 function resolveStatePath(opts) {
   return path.join(resolveStatuslineConfigDir(opts), STATUSLINE_SYNC_STATE_FILENAME);
 }
@@ -213,12 +222,8 @@ export async function syncStatuslines(opts = {}) {
     ok: false, dryRun, code, error, exitCode, canonical: null, operations: [], backup: null, canonicalSaved: null, warnings: [], ...extra,
   });
 
-  const onDrift = opts.onDrift ? String(opts.onDrift).trim().toLowerCase() : null;
-  if (onDrift && onDrift !== 'keep-local' && onDrift !== 'overwrite') {
-    return fail('INVALID_OPTION', '`hm statusline sync` supports `--on-drift keep-local` or `--on-drift overwrite`.');
-  }
-  const tgt = resolveStatuslineSyncTargets(opts.targets);
-  if (!tgt.ok) return fail('INVALID_OPTION', tgt.error);
+  const { onDrift, targets, error } = resolveStatuslineSyncOptions(opts);
+  if (error) return fail('INVALID_OPTION', error);
   const canon = resolveCanonicalStatusline(opts);
   if (!canon.ok) return fail(canon.code, canon.error, canon.code === 'INVALID_OPTION' ? 2 : 1);
   const canonical = canon.canonical;
@@ -234,7 +239,7 @@ export async function syncStatuslines(opts = {}) {
   /** @type {any[]} */
   const operations = [];
   for (const loc of locations) {
-    if (tgt.targets && !tgt.targets.includes(loc.harness)) continue;
+    if (targets && !targets.includes(loc.harness)) continue;
     const label = STATUSLINE_HARNESS_LABELS[loc.harness];
     const op = {
       harness: loc.harness,
@@ -261,7 +266,7 @@ export async function syncStatuslines(opts = {}) {
       // Missing or inaccessible harness root directory; skip target during sync.
     }
     if (!rootOk) {
-      if (tgt.targets) {
+      if (targets) {
         op.status = 'skipped';
         op.reason = `${label} is not detected (${displayStatuslinePath(loc.rootDir, homeDir)} does not exist).`;
         operations.push(op);

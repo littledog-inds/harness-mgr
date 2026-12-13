@@ -2,7 +2,8 @@
 
 import { c } from '../ansi.js';
 import { CliError, canPromptInteractively, cleanSingleLine, isDryRun, promptConfirm } from './shared.js';
-import { isPlainMode, writePlainRecords } from './plain.js';
+import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
+import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { allocateColumnWidths, dividerLine, formatTableRow, resolveCliColumns, wrapIndentedText } from './layout.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
 
@@ -38,6 +39,7 @@ async function listStatuslines(ctx) {
     console.log(
       JSON.stringify(
         {
+          schemaVersion: JSON_SCHEMA_VERSION,
           statuslines,
           canonical: { path: canonPath, exists: Boolean(saved.exists), valid: saved.ok, ...(canonical ? { segments: canonical.segments, preset: canonical.preset, command: canonical.command } : {}) },
           presets: model.STATUSLINE_PRESETS,
@@ -156,10 +158,11 @@ async function syncCmd(ctx) {
   }
   if (flags.has('--cwd')) throw usageError('Option `--cwd` is not valid with `hm statusline sync`: sync writes global harness settings.', 'Run `hm statusline sync` without `--cwd`.');
   const jsonMode = Boolean(ctx.jsonMode || flags.has('--json'));
+  const quiet = isQuietMode(ctx);
   const dryRun = isDryRun(ctx);
   const autoYes = flags.has('--yes') || flags.has('-y');
   const noInput = Boolean(ctx.noInput || flags.has('--no-input') || flags.has('--ci'));
-  const { syncStatuslines } = await import('../statusline/sync.js');
+  const { resolveStatuslineSyncOptions, syncStatuslines } = await import('../statusline/sync.js');
   const opts = {
     preset: ctx.cliPreset || null,
     segments: ctx.cliSegments || null,
@@ -171,6 +174,8 @@ async function syncCmd(ctx) {
   };
 
   if (!dryRun && !autoYes) {
+    const { error } = resolveStatuslineSyncOptions(opts);
+    if (error) throw usageError(cleanSingleLine(error), 'Run `hm statusline sync --help` for valid options.');
     const interactive = !jsonMode && !noInput && canPromptInteractively(ctx);
     if (!interactive) {
       throw new CliError(`${noInput ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected'}; re-run with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`, {
@@ -180,13 +185,13 @@ async function syncCmd(ctx) {
       });
     }
     const preview = await syncStatuslines({ ...opts, dryRun: true });
-    if (preview.canonical) renderSyncResult(preview);
+    if (!quiet && preview.canonical) renderSyncResult(preview);
     if (!preview.ok && preview.code !== 'SYNC_ERRORS') return finish(preview, jsonMode);
     const drifted = (preview.operations || []).filter((o) => o.status === 'drift');
     if (drifted.length > 0 && !opts.onDrift) {
       // Fail closed before asking: a "yes" must never be followed by a DRIFT_CONFLICT.
       const errored = (preview.operations || []).filter((o) => o.status === 'error').length;
-      const also = errored ? ` ${errored} other target(s) also have errors (see above).` : '';
+      const also = errored ? ` ${errored} other target(s) also have errors.` : '';
       throw new CliError(`${drifted.length} target(s) have a statusline that hm did not write: ${drifted.map((o) => cleanSingleLine(o.label)).join(', ')}. Nothing was changed.${also}`, {
         exitCode: 1,
         code: 'DRIFT_CONFLICT',
@@ -195,7 +200,7 @@ async function syncCmd(ctx) {
     }
     const pending = (preview.operations || []).filter((o) => ['create', 'update', 'drift'].includes(o.status));
     if (pending.length === 0) {
-      console.log(`  ${c.gray('Nothing to sync.')}\n`);
+      if (!quiet) console.log(`  ${c.gray('Nothing to sync.')}\n`);
       return finish(preview, jsonMode, true);
     }
     const ok = await promptConfirm(`Write the statusline to ${pending.length} harness config(s)? [y/N] `, {
@@ -204,14 +209,14 @@ async function syncCmd(ctx) {
       signal: ctx?.signal || null,
     });
     if (!ok) {
-      console.log(`  ${c.gray('Cancelled: no files were changed.')}\n`);
+      if (!quiet) console.log(`  ${c.gray('Cancelled: no files were changed.')}\n`);
       return;
     }
   }
   const result = await syncStatuslines({ ...opts, dryRun });
   if (jsonMode) {
     console.log(JSON.stringify(result, null, 2));
-  } else if (result.canonical) {
+  } else if (!quiet && result.canonical) {
     renderSyncResult(result, { compact: !dryRun && !autoYes });
   }
   return finish(result, jsonMode, true);

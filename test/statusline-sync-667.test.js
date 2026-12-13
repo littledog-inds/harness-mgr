@@ -604,7 +604,7 @@ test('#667 TUI: Statuslines is its own Ecosystem section; Hooks no longer lists 
 
 // ── CLI integration ──────────────────────────────────────────────────────────
 
-function runCli(sb, args, input) {
+function runCli(sb, args, input, { interactive = false } = {}) {
   const env = {
     ...process.env,
     HOME: sb.homeDir,
@@ -619,7 +619,8 @@ function runCli(sb, args, input) {
   };
   delete env.CODEX_HOME;
   delete env.CI;
-  return spawnSync(process.execPath, [BIN, ...args], { env, encoding: 'utf8', input: input ?? '', shell: false, timeout: 60_000 });
+  const ttyArgs = interactive ? ['--import', 'data:text/javascript,for(const stream of [process.stdin,process.stdout,process.stderr])stream.isTTY=true'] : [];
+  return spawnSync(process.execPath, [...ttyArgs, BIN, ...args], { env, encoding: 'utf8', input: input ?? '', shell: false, timeout: 60_000 });
 }
 
 test('#667 CLI: hm statusline --json, sync --dry-run --json, confirmation gate, render, and usage errors', (t) => {
@@ -668,6 +669,58 @@ test('#667 CLI: hm statusline --json, sync --dry-run --json, confirmation gate, 
     const r = runCli(sb, args);
     assert.equal(r.status, 2, `${args.join(' ')} → ${r.status}: ${r.stderr}`);
   }
+});
+
+test('#812 quiet statusline sync preserves writes, JSON, and error diagnostics', (t) => {
+  const sb = sandbox(t);
+  sb.detectAll();
+  const sync = (...args) => runCli(sb, ['statusline', 'sync', '--targets', 'codex', ...args]);
+  const preview = sync('--dry-run', '-q');
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(preview.stdout, '');
+  assert.equal(fs.existsSync(sb.locs.codex.path), false);
+  const apply = sync('--yes', '--quiet');
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.equal(apply.stdout, '');
+  assert.match(fs.readFileSync(sb.locs.codex.path, 'utf8'), /status_line/);
+  const json = sync('--dry-run', '-q', '--json');
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(JSON.parse(json.stdout).operations[0].status, 'unchanged');
+  const blocked = sync('--no-input', '-q');
+  assert.equal(blocked.status, 2);
+  assert.equal(blocked.stdout, '');
+  assert.match(blocked.stderr, /INTERACTION_DISABLED/);
+});
+
+test('#812 quiet interactive sync keeps the confirmation on stderr', (t) => {
+  const sb = sandbox(t);
+  sb.detectAll();
+  const args = ['statusline', 'sync', '--targets', 'codex', '-q'];
+  for (const [answer, applied] of [['n', false], ['y', true]]) {
+    const res = runCli(sb, args, answer + '\n', { interactive: true });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, '');
+    assert.match(res.stderr, /Write the statusline to 1 harness config/);
+    assert.equal(fs.existsSync(sb.locs.codex.path), applied);
+  }
+  const unchanged = runCli(sb, args, '', { interactive: true });
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.equal(unchanged.stdout, '');
+  assert.doesNotMatch(unchanged.stderr, /Write the statusline/);
+});
+
+test('#812 statusline sync checks drift and targets before confirmation', (t) => {
+  const sb = sandbox(t);
+  sb.detectAll();
+  for (const [flag, value] of [['--on-drift', 'pull'], ['--targets', 'codex,unknown'], ['--targets', ',']]) {
+    const res = runCli(sb, ['statusline', 'sync', flag, value, '--no-input', '--json']);
+    assert.equal(res.status, 2);
+    assert.equal(JSON.parse(res.stdout).code, 'INVALID_OPTION');
+  }
+  const valid = runCli(sb, ['statusline', 'sync', '--on-drift', 'OVERWRITE', '--targets', 'claude-code,Codex', '--ci', '--json']);
+  assert.equal(valid.status, 2);
+  assert.equal(JSON.parse(valid.stdout).code, 'INTERACTION_DISABLED');
+  assert.equal(fs.existsSync(sb.locs.codex.path), false);
 });
 
 test('#667 CLI: hm ecosystem --json includes statuslines', (t) => {

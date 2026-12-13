@@ -148,6 +148,15 @@ test('#523: VALUE_FLAGS drives COMPLETION_VALUE_FLAGS and all 4 shell completion
   assert.match(remoteZshBlock, /'--session\[[^\]]+\]:file:_files'/);
 });
 
+test('#812 dotfiles protect loads config only for a real run', () => {
+  for (const [args, skip] of [
+    [['protect'], false], [['protect', '--dry-run'], true], [['protect', '-n'], true],
+    [['protect', '--help'], true], [['status'], true],
+  ]) {
+    assert.equal(analyzeStartup(parseCliArgs(['dotfiles', ...args])).shouldSkipConfigLoad, skip, args.join(' '));
+  }
+});
+
 test('#523: --session works before launch, and --new-session / --session-file aliases work cleanly', () => {
   const beforeLaunch = parseCliArgs(['--session', 'launch', 'claude', '--dry-run']);
   assert.equal(beforeLaunch.cliArgError, null);

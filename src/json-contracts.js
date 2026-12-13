@@ -102,6 +102,33 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     summary: 'Array of redacted harness hook, plugin, custom command, and agent config records.',
     variants: Object.freeze(['default']),
   }),
+  shell: Object.freeze({
+    command: 'shell',
+    aliases: Object.freeze(['shells']),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Shell profile inventory, redacted profile contents, or backup diffs.',
+    variants: Object.freeze(['list', 'show', 'diff']),
+  }),
+  statusline: Object.freeze({
+    command: 'statusline',
+    aliases: Object.freeze(['statuslines']),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Harness statuslines, the saved canonical definition, presets, and segments.',
+    variants: Object.freeze(['list']),
+  }),
+  errors: Object.freeze({
+    command: 'errors',
+    aliases: Object.freeze([]),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Redacted error journal entries, counts, and refresh status.',
+    variants: Object.freeze(['list']),
+  }),
   backup: Object.freeze({
     command: 'backup',
     aliases: Object.freeze(['backups']),
@@ -760,6 +787,55 @@ function validateErrorPayload(payload, errors) {
   }
 }
 
+/** @param {unknown} payload @param {string[]} errors @param {string} command */
+function checkVersionedObject(payload, errors, command) {
+  if (!isPlainObject(payload)) {
+    errors.push(`${command}: payload must be a JSON object`);
+    return null;
+  }
+  checkSchemaVersionField(payload, errors, command, { required: true });
+  return payload;
+}
+
+/** @param {unknown} payload @param {string[]} errors */
+function validateShellPayload(payload, errors) {
+  const obj = checkVersionedObject(payload, errors, 'shell');
+  if (!obj) return;
+  if ('profiles' in obj) {
+    if (!Array.isArray(obj.profiles)) errors.push('shell: "profiles" must be an array');
+  } else if ('diffs' in obj) {
+    if (!Array.isArray(obj.diffs)) errors.push('shell: "diffs" must be an array');
+  } else {
+    if (!isPlainObject(obj.profile)) errors.push('shell(show): "profile" must be an object');
+    if (obj.redacted !== true) errors.push('shell(show): "redacted" must be true');
+    if (typeof obj.truncated !== 'boolean') errors.push('shell(show): "truncated" must be a boolean');
+    if (typeof obj.content !== 'string') errors.push('shell(show): "content" must be a string');
+  }
+}
+
+/** @param {unknown} payload @param {string[]} errors */
+function validateStatuslinePayload(payload, errors) {
+  const obj = checkVersionedObject(payload, errors, 'statusline');
+  if (!obj) return;
+  if (!Array.isArray(obj.statuslines)) errors.push('statusline: "statuslines" must be an array');
+  if (!isPlainObject(obj.canonical)) errors.push('statusline: "canonical" must be an object');
+  if (!isPlainObject(obj.presets)) errors.push('statusline: "presets" must be an object');
+  if (!Array.isArray(obj.segments)) errors.push('statusline: "segments" must be an array');
+}
+
+/** @param {unknown} payload @param {string[]} errors */
+function validateErrorsPayload(payload, errors) {
+  const obj = checkVersionedObject(payload, errors, 'errors');
+  if (!obj) return;
+  if (!isNonEmptyString(obj.path)) errors.push('errors: "path" must be a non-empty string');
+  if (typeof obj.enabled !== 'boolean') errors.push('errors: "enabled" must be a boolean');
+  for (const key of ['total', 'shown', 'unfiled']) {
+    if (!Number.isInteger(obj[key]) || obj[key] < 0) errors.push(`errors: "${key}" must be a non-negative integer`);
+  }
+  if (!isPlainObject(obj.refresh)) errors.push('errors: "refresh" must be an object');
+  if (!Array.isArray(obj.entries)) errors.push('errors: "entries" must be an array');
+}
+
 /** @type {Record<string, (payload: unknown, errors: string[]) => void>} */
 const VALIDATORS = {
   status: validateStatusPayload,
@@ -771,6 +847,9 @@ const VALIDATORS = {
   lsp: validateLspPayload,
   rules: validateRulesPayload,
   hooks: validateHooksPayload,
+  shell: validateShellPayload,
+  statusline: validateStatuslinePayload,
+  errors: validateErrorsPayload,
   backup: validateBackupPayload,
   ps: validatePsPayload,
   wsl: validateWslPayload,

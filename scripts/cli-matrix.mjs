@@ -737,31 +737,17 @@ function extractDispatchedCommands(binSrc) {
   return dispatched;
 }
 
-function extractCompletionValueSkipFlags(compSrc, sharedValueFlags = null) {
+function extractCompletionValueSkipFlags({ pwsh, bash }) {
   const pwshFlags = new Set();
-  const bashFlags = new Set();
-
-  // PowerShell: literal `$tok -eq '--theme' ... $skipNext = $true` or derived from `COMPLETION_VALUE_FLAGS`
-  const pwshLine = compSrc.match(/\$tok\s+-eq\s+'--[^'\n]+[^\n]*\$skipNext\s*=\s*\$true/);
-  if (pwshLine) {
-    for (const m of pwshLine[0].matchAll(/'(--?[A-Za-z0-9-]+)'/g)) {
-      pwshFlags.add(m[1]);
-    }
-  } else if (sharedValueFlags && /COMPLETION_VALUE_FLAGS\.map\([^\n]*\$tok -eq/.test(compSrc)) {
-    for (const f of sharedValueFlags) pwshFlags.add(f);
+  for (const line of pwsh.split(/\r?\n/)) {
+    // Count only token comparisons that select a required or optional value.
+    if (!/^\s*if \(\$tok -eq .*\) \{ \$(?:skipNext|optionalValue) = \$true; continue \}$/.test(line)) continue;
+    for (const match of line.matchAll(/\$tok -eq '(--?[\w-]+)'/g)) pwshFlags.add(match[1]);
   }
 
-  // Bash: literal `--theme|--limit|...)` or derived from `COMPLETION_VALUE_FLAGS.join('|')`
-  const bashLine = compSrc.match(/(--theme\|[^\n)]+)\)/);
-  if (bashLine) {
-    for (const m of bashLine[1].matchAll(/(--?[A-Za-z0-9-]+)/g)) {
-      bashFlags.add(m[1]);
-    }
-  } else if (sharedValueFlags && /COMPLETION_VALUE_FLAGS\.join\(\s*['"]\|['"]\s*\)/.test(compSrc)) {
-    for (const f of sharedValueFlags) bashFlags.add(f);
-  }
-
-  return { pwshFlags, bashFlags };
+  // The first arm of the COMP_WORDS[i] switch consumes flag values.
+  const bashCase = /^\s*case "\$\{COMP_WORDS\[i\]\}" in\r?\n[ \t]+([-\w|]+)\)/m.exec(bash);
+  return { pwshFlags, bashFlags: new Set(bashCase ? bashCase[1].split('|') : []) };
 }
 
 /**
@@ -1214,7 +1200,6 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const sharedSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
   const sharedReadOk = rootIsDir && inputErrors.length === errorsBeforeShared;
   const binSrc = rootIsDir ? readRequired('bin/hm.js') : '';
-  const compSrc = readOpt('src/cli/completion.js') ?? readOpt('src/completions.js') ?? '';
   const manSrc = readOpt('man/hm.1') || '';
   const readmeSrc = readOpt('README.md') || '';
   const cliRefSrc = readOpt('docs/cli-reference.md');
@@ -1242,7 +1227,6 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
   const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
   const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
-  const completionValueFlags = extractCompletionValueSkipFlags(compSrc, valueFlags);
 
   /** @type {Map<string, Set<string>>} */
   const implementedFlagsByFile = new Map();
@@ -1273,14 +1257,12 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
     valueFlags,
     parsedFlags,
     dispatchedCommands,
-    completionValueFlags,
     implementedFlagsByFile,
     man,
     readmeInvocations,
     cliRefInvocations,
     hasMan: Boolean(manSrc),
     hasReadme: Boolean(readmeSrc),
-    hasCompletions: Boolean(compSrc),
   };
 }
 
@@ -1727,10 +1709,11 @@ export function runParityChecks(options = {}) {
   }
 
   // Completion value-flag parity (pwsh & bash skip-next lists vs parseCliArgs)
-  if (meta.hasCompletions && meta.valueFlags.size > 0) {
+  if (options.liveCompletions?.pwsh && options.liveCompletions?.bash) {
+    const { pwshFlags, bashFlags } = extractCompletionValueSkipFlags(options.liveCompletions);
     for (const vf of [...meta.valueFlags].sort()) {
-      const inPwsh = meta.completionValueFlags.pwshFlags.has(vf);
-      const inBash = meta.completionValueFlags.bashFlags.has(vf);
+      const inPwsh = pwshFlags.has(vf);
+      const inBash = bashFlags.has(vf);
       record({
         id: `parity:completion-value-flag:${vf}`,
         command: 'completion',

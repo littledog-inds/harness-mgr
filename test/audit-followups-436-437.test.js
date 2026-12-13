@@ -249,6 +249,7 @@ test('#436: `hm completion fish` prints Fish completions for every command, alia
 });
 
 test('#436: fish, bash, and pwsh agree on the value-taking flags that completion skips', () => {
+  const requiredFlags = completion.COMPLETION_VALUE_FLAGS.filter((flag) => flag !== '--diff');
   const bashCase = completion
     .generateBashCompletion()
     .split('\n')
@@ -263,13 +264,47 @@ test('#436: fish, bash, and pwsh agree on the value-taking flags that completion
     .find((l) => l.includes("$tok -eq '--theme'") && l.includes('$skipNext = $true'));
   assert.ok(pwshLine, 'pwsh skip-list line not found');
   const pwshFlags = [...pwshLine.matchAll(/'(--?[a-zA-Z0-9-]+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...completion.COMPLETION_VALUE_FLAGS], pwshFlags);
+  assert.deepEqual(requiredFlags, pwshFlags);
 
   const fishCase = completion
     .generateFishCompletion()
     .split('\n')
     .find((l) => /^\s*case --theme /.test(l));
-  assert.deepEqual(fishCase.trim().split(' ').slice(1), [...completion.COMPLETION_VALUE_FLAGS]);
+  assert.deepEqual(fishCase.trim().split(' ').slice(1), requiredFlags);
+});
+
+test('#812 optional shell diff accepts a path or another option in all completion scripts', () => {
+  const zsh = completion.generateZshCompletion();
+  assert.match(zsh.split('      shell|shells)')[1].split(';;')[0], /'--diff\[[^']+\]::file:_files'/);
+  assert.match(zsh.split('      skills)')[1].split(';;')[0], /'--diff\[[^']+\]:diff: '/);
+  const fish = completion.generateFishCompletion();
+  assert.match(fish, /__hm_using_command shell shells' -l diff -F -d /);
+  assert.match(fish, /__hm_using_command skills' -l diff -x -d /);
+  assert.match(fish, /case --diff\s+set optional_value 1/);
+  const pwsh = completion.generatePwshCompletion();
+  assert.ok(pwsh.includes("if ($tok -eq '--diff') { $optionalValue = $true; continue }"));
+  assert.ok(pwsh.includes("if (-not $tok.StartsWith('-')) { continue }"));
+  assert.equal(shared.parseCliArgs(['shells', '--diff', '--json']).cliArgError, null);
+  assert.match(shared.parseCliArgs(['skills', '--diff', '--json']).cliArgError, /requires a skill name/);
+});
+
+test('#812 Bash completes shell flags after bare, separate, or attached diff values', (t) => {
+  const script = completion.generateBashCompletion() + `
+check() {
+  COMP_WORDS=(hm "$@" --sh)
+  COMP_CWORD=$((\${#COMP_WORDS[@]} - 1))
+  _hm_completions
+  [[ " \${COMPREPLY[*]} " == *" --show "* ]] || exit 1
+}
+check shell --diff --json
+check shell --diff 'profile with spaces' --json
+check shells --diff = .bashrc --json
+# A mistaken skip here consumes --theme and treats its value as the command.
+check --diff --theme dracula shell
+`;
+  const res = spawnSync('bash', ['--noprofile', '--norc'], { input: script, encoding: 'utf8', shell: false, timeout: 10000 });
+  if (res.error?.code === 'ENOENT') return t.skip('Bash unavailable');
+  assert.equal(res.status, 0, res.stderr);
 });
 
 test('#436: an unsupported or missing shell exits 2 and names the four supported shells', () => {

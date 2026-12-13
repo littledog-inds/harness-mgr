@@ -169,6 +169,7 @@ export const GLOBAL_FLAG_SET = new Set(GLOBAL_FLAGS);
  *   kind: 'enum' | 'dir' | 'path' | 'string',
  *   enumKind?: 'theme' | 'category',
  *   values?: readonly string[],
+ *   optionalOnCommands?: readonly string[],
  *   booleanOnCommands?: readonly string[],
  *   signedNumber?: boolean,
  *   allowDash?: boolean,
@@ -187,7 +188,7 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--theme', metavar: '<id>', kind: 'enum', enumKind: 'theme' }),
   Object.freeze({ flag: '--limit', metavar: '<N|all>', kind: 'string', signedNumber: true }),
   Object.freeze({ flag: '--timeout', metavar: '<duration>', kind: 'enum', values: Object.freeze(['5s', '10s', '30s', '60s', '2m']), signedNumber: true }),
-  Object.freeze({ flag: '--diff', metavar: '<name>', kind: 'string' }),
+  Object.freeze({ flag: '--diff', metavar: '<name>', kind: 'string', optionalOnCommands: Object.freeze(['shell']) }),
   Object.freeze({ flag: '--category', metavar: '<slug>', kind: 'enum', enumKind: 'category' }),
   Object.freeze({ flag: '--note', metavar: '<text>', kind: 'string' }),
   Object.freeze({

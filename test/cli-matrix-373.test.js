@@ -218,6 +218,7 @@ export const ROOT_ALLOWED_FLAGS = new Set([...GLOBAL_FLAGS, '--root-only']);
 export function parseCliArgs(argv) {
   for (const a of argv) {
     if (a.startsWith('--limit=')) {}
+    else if (a.startsWith('--diff=')) {}
     else if (a.startsWith('--missed-comp=')) {}
   }
   return {};
@@ -229,12 +230,6 @@ switch (spec.name) {
   case 'orphan': break;
 }
 if (flags.has('--undocumented-impl')) {}
-`,
-      'src/cli/completion.js': `
-if ($tok -eq '--limit') { $skipNext = $true; continue }
-case "\${COMP_WORDS[i]}" in
-  --limit) skip=1 ;;
-esac
 `,
       'man/hm.1': `
 .SH GLOBAL OPTIONS
@@ -304,8 +299,8 @@ Usage:
       liveHelpByCmd,
       liveCompletions: {
         // `beta` appears in each script, but never in the top-level candidate list (R2 P2#7)
-        pwsh: "$subcommands = [ordered]@{\n  'alpha' = 'Alpha command'\n}\n$subcommandFlags = @{\n  'beta' = @('--json')\n}",
-        bash: '# beta is not offered\nlocal commands="alpha"\ncase "$cmd" in beta) ;; esac',
+        pwsh: "$subcommands = [ordered]@{\n  'alpha' = 'Alpha command'\n}\n$subcommandFlags = @{\n  'beta' = @('--json')\n}\nif ($tok -eq '--limit') { $skipNext = $true; continue }\nif ($tok -eq '--diff') { $optionalValue = $true; continue }",
+        bash: '# beta is not offered\nlocal commands="alpha"\ncase "$cmd" in beta) ;; esac\ncase "${COMP_WORDS[i]}" in\n  --limit|--diff|--missed-comp)\n    skip=1 ;;\nesac',
         zsh: "commands=(\n  'alpha:Alpha command (not beta)'\n)\n# 'beta:Beta command'",
       },
     });
@@ -332,7 +327,10 @@ Usage:
     assert.ok(rules.has('registered-flag-has-description:global:--undescribed'), 'should flag missing FLAG_DESCRIPTIONS');
     assert.ok(rules.has('global-flag-in-manpage:global:--ascii'), 'should flag global flag missing from man/hm.1');
     assert.ok(rules.has('root-flag-in-manpage:root:--root-only'), 'should flag root flag missing from man/hm.1');
-    // 5. Completion skip-next value flag drift
+    // 5. Both required and optional values count, but a Bash-only flag still fails.
+    for (const flag of ['--limit', '--diff']) {
+      assert.equal(res.checks.find((c) => c.id === `parity:completion-value-flag:${flag}`).status, 'pass');
+    }
     assert.ok(rules.has('value-flag-in-completion-skip-list:completion:--missed-comp'), 'should flag missing completion value flag');
     // 6. README drift
     assert.ok(rules.has('doc-example-command-valid:nonexistent-cmd:'), 'should flag unknown README subcommand');
