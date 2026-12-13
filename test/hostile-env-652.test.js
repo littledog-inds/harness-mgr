@@ -119,7 +119,7 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   assert.equal(scripts['test:prepublish'], 'node ./scripts/prepublish-e2e.mjs');
   const ci = read('.github', 'workflows', 'ci.yml');
   assert.match(ci, /needs: \[[^\]]*hostile-env[^\]]*\]/);
-  assert.ok(ci.includes('check hostile-env "${RESULT_HOSTILE_ENV}" 0'));
+  assert.ok(ci.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
   const release = read('.github', 'workflows', 'release.yml');
   assert.ok(release.includes('run: npm run test:prepublish\n'));
   assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e\]/);
@@ -136,9 +136,11 @@ test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in th
   assert.match(ci, /\n  pull_request:\n/);
   assert.match(ci, /\n  merge_group:\n    types: \[checks_requested\]/);
   assert.match(nightly, /\n  schedule:\n    - cron:/);
-  for (const caller of [ci, nightly]) {
-    assert.match(caller, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
-  }
+  assert.match(
+    ci,
+    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false'\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
+  );
+  assert.match(nightly, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
   assert.match(hostile, /\n  workflow_call:\n/);
   assert.match(hostile, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.ok(hostile.includes('HOSTILE_ARGS: ${{ matrix.args }}'));

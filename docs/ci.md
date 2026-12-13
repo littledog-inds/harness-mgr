@@ -10,15 +10,16 @@ How pull requests, `main`, and release tags are checked, and how to reproduce th
 
 ```mermaid
 flowchart TD
-  PR[Pull request] --> SA[Static analysis<br/>Oxlint + Typecheck + trust index]
-  PR --> U[ubuntu / Node 20, 22<br/>coverage]
-  PR --> M[macOS / Node 22<br/>coverage]
-  MQ[Merge group] --> SA
-  MQ --> U
-  MQ --> W
-  PR --> W[Windows / Node 22<br/>shards 1/2 and 2/2]
-  SA --> G{CI Gate}
-  PR --> COV[Coverage report on the PR head<br/>upload to Code Quality, not gated]
+  PR[Pull request] --> CH[Classify changed files]
+  PR --> SA[Static analysis<br/>Oxlint + Typecheck + docs/man/trust]
+  CH -->|code/config| U[ubuntu / Node 20, 22<br/>coverage]
+  CH -->|code/config| M[macOS / Node 22<br/>coverage]
+  MQ[Merge group] --> CH
+  MQ --> SA
+  CH -->|code/config| W[Windows / Node 22<br/>shards 1/2 and 2/2]
+  CH --> G{CI Gate}
+  SA --> G
+  CH -->|code/config| COV[Coverage report on the PR head<br/>upload to Code Quality, not gated]
   U --> G
   M --> G
   W --> G
@@ -43,8 +44,8 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Static analysis, test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run trust:check`, `npm run test:coverage` |
-| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
+| [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set | Run on GitHub with `gh workflow run verify-secrets.yml --ref main` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
@@ -96,7 +97,24 @@ The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninst
 
 `npm run test:e2e:lifecycle -- --live-network --sandbox` installs the real upstream packages instead (npm registry and GitHub), still inside the sandbox. Without `--sandbox` or `--live-mutate`, `--live-network` exits `2`. Use it on a test host before a release.
 
-Pull requests, pushes to `main`, manual runs, and nightly QA run `npm run test:hostile` on Ubuntu, macOS, and Windows. They also run the Windows long-path leg (`npm run test:hostile -- --long-path`). Merge groups run only the Ubuntu leg. `CI Gate` requires every selected leg to pass. Each leg runs the full unit suite, the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`. The long-path leg turns on `LongPathsEnabled` and puts `APPDATA` and `LOCALAPPDATA` past the 260-character `MAX_PATH` limit. The home and `TEMP` stay short, as on a real Windows profile.
+Pull requests and merge groups that change runtime, test, installer, launcher, hostile-env, workflow, or unrecognized files (`hostile_env_relevant=true`), plus all pushes to `main`, manual runs, and nightly QA, run `npm run test:hostile` on Ubuntu, macOS, and Windows, along with the Windows long-path leg (`npm run test:hostile -- --long-path`). Merge groups run only the Ubuntu leg when `hostile_env_relevant=true`, and skip `hostile-env` only when the verified merge-group diff proves `docs_only=true` or `hostile_env_relevant=false` (never blindly skipped for code changes, because merge groups batch up to 5 PRs). `CI Gate` requires every selected leg to pass. Each leg runs the full unit suite, the CLI matrix, and the MCP E2E with a `HOME` that has spaces, non-ASCII characters, and shell metacharacters, `LANG=tr_TR.UTF-8`, and `TZ=Pacific/Chatham`. The long-path leg turns on `LongPathsEnabled` and puts `APPDATA` and `LOCALAPPDATA` past the 260-character `MAX_PATH` limit. The home and `TEMP` stay short, as on a real Windows profile.
+
+## Changed-files fast-path
+
+`ci.yml` never uses top-level `paths:` filters, so `CI Gate` always runs and reports on every `pull_request` and `merge_group`. Instead, the internal `changes` job runs `scripts/ci-changes.mjs` on `ubuntu-slim` with `fetch-depth: 0` and classifies the diff (`git diff --no-renames --name-only -z`) into four boolean outputs:
+
+- `docs_only`: true only on `pull_request` or `merge_group` when the diff is non-empty and every changed file is root-level `*.md`, a Markdown/text/image file under `docs/**`, or a man page under `man/**` (for example `man/hm.1`).
+- `code_or_scripts`: true for any non-doc file or whenever the classifier fails closed.
+- `hostile_env_relevant`: true for runtime, test, catalog, packaging, installer, launcher, hostile-env, workflow, or unrecognized files (`package.json`, `bin/**`, `src/**`, `test/**`, `catalog/**`, `packaging/**`, `.github/workflows/**`, installer/launcher/hostile scripts under `scripts/**`, and any unlisted file). False only for `docs_only` diffs and explicitly allowlisted static configs, `.d.ts` type declarations, and non-runtime lint/doc-generation scripts.
+- `workflows`: true when any file under `.github/workflows/**` changed.
+
+Fail-closed guarantees:
+
+- `push` to `main` and `workflow_dispatch` never fast-path; every job runs.
+- On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`).
+- Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` checks.
+- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `chaos-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
+- `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 The release pipeline runs `npm run test:prepublish` on all three OSes before publish. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
 
@@ -275,8 +293,10 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 
 | Jobs | When the gate accepts a skipped result |
 | --- | --- |
-| `static-analysis`, `test`, `test-windows`, `chaos-lifecycle`, `hostile-env` | Never |
-| `test-macos` (macOS / Node 22) | Merge groups only |
+| `changes`, `static-analysis` | Never |
+| `test`, `test-windows`, `chaos-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
+| `test-macos` (macOS / Node 22) | Merge groups, or pull requests when `changes` reports `docs_only=true` |
+| `hostile-env` | Pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
 | `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate’s `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.

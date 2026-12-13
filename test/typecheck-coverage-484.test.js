@@ -71,6 +71,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
   assert.deepEqual(
     config.include.filter((p) => p.startsWith('scripts/')),
     [
+      'scripts/ci-changes.mjs',
       'scripts/external-tool.mjs',
       'scripts/lib/codeql-patterns.mjs',
       'scripts/lib/js-tokenize.mjs',

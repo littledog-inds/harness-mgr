@@ -16,6 +16,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
+  # Internal changed-files classifier (#834). Never use top-level paths: filters so CI Gate
+  # always runs and reports on pull_request and merge_group.
+  changes:
+    name: Classify changed files
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      code_or_scripts: ${{ steps.classify.outputs.code_or_scripts }}
+      hostile_env_relevant: ${{ steps.classify.outputs.hostile_env_relevant }}
+      workflows: ${{ steps.classify.outputs.workflows }}
+      fail_closed: ${{ steps.classify.outputs.fail_closed }}
+      reason: ${{ steps.classify.outputs.reason }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: node scripts/ci-changes.mjs
+
   static-analysis:
     name: Static analysis (Oxlint + Typecheck)
     runs-on: ubuntu-slim
@@ -61,9 +97,17 @@ jobs:
       - name: Verify JSDoc trust index
         run: npm run trust:check
 
-  # Ubuntu enforces the coverage thresholds on every event.
+      - name: Verify man page (man/hm.1)
+        run: npm run man:check
+
+      - name: Verify docs structure, commands, and sync
+        run: node --test test/docs-structure.test.js test/docs-commands-validation.test.js test/ci-docs-sync-467.test.js test/mcp-docs-sync.test.js
+
+  # Ubuntu enforces the coverage thresholds whenever runtime checks run.
   test:
     name: ${{ matrix.os }} / Node ${{ matrix.node-version }}
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -121,7 +165,8 @@ jobs:
 
   test-macos:
     name: macos-latest / Node 22
-    if: github.event_name != 'merge_group'
+    needs: changes
+    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true'
     runs-on: macos-latest
     env:
       NODE_VERSION: '22'
@@ -133,8 +178,9 @@ jobs:
   coverage-report:
     name: Coverage report (PR head)
     # Fork PRs have a read-only token and cannot upload, so they skip both publishing jobs.
-    # Merge-group commits are temporary; main push publishes post-merge coverage.
-    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # Docs-only PRs skip coverage publishing. Merge-group commits are temporary; main push publishes post-merge coverage.
+    needs: changes
+    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
 
     steps:
@@ -170,7 +216,7 @@ jobs:
   coverage-upload:
     name: Upload code coverage
     needs: coverage-report
-    if: ${{ !cancelled() && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.coverage-report.result != 'skipped' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -198,6 +244,8 @@ jobs:
   # Windows runs the suite in 2 parallel shards without V8 coverage collection.
   test-windows:
     name: windows-latest / Node ${{ matrix.node-version }} (shard ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -448,6 +496,8 @@ jobs:
   # else the run number) explores a new walk on every PR and reports without blocking.
   chaos-lifecycle:
     name: QAos Monkey lifecycle (seeded)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -491,13 +541,15 @@ jobs:
           retention-days: 14
 
   hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false'
     uses: ./.github/workflows/hostile-env.yml
 
-  # The gate accepts skips only for the jobs and events listed below.
+  # The gate accepts skips only for the jobs, events, and verified fast-path classifications listed below.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]
+    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]
     runs-on: ubuntu-slim
 
     steps:
@@ -505,6 +557,9 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          RESULT_CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          HOSTILE_ENV_RELEVANT: ${{ needs.changes.outputs.hostile_env_relevant }}
           RESULT_STATIC_ANALYSIS: ${{ needs.static-analysis.result }}
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_TEST_MACOS: ${{ needs.test-macos.result }}
@@ -528,17 +583,49 @@ jobs:
               failed=1
             fi
           }
-          merge_group_skip=0
-          if [ "${EVENT_NAME}" = "merge_group" ]; then merge_group_skip=1; fi
-          compat_skip=0
-          if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then compat_skip=1; fi
+          is_pr_or_mq=0
+          if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi
+
+          if [ "${RESULT_CHANGES}" = "success" ]; then
+            if [ "${DOCS_ONLY}" != "true" ] && [ "${DOCS_ONLY}" != "false" ]; then
+              echo "::error::changes: invalid docs_only output '${DOCS_ONLY}'"
+              failed=1
+            fi
+            if [ "${HOSTILE_ENV_RELEVANT}" != "true" ] && [ "${HOSTILE_ENV_RELEVANT}" != "false" ]; then
+              echo "::error::changes: invalid hostile_env_relevant output '${HOSTILE_ENV_RELEVANT}'"
+              failed=1
+            fi
+            if [ "${is_pr_or_mq}" != "1" ] && { [ "${DOCS_ONLY}" = "true" ] || [ "${HOSTILE_ENV_RELEVANT}" = "false" ]; }; then
+              echo "::error::changes: fast-path skip is forbidden on ${EVENT_NAME}"
+              failed=1
+            fi
+            if [ "${DOCS_ONLY}" = "true" ] && [ "${HOSTILE_ENV_RELEVANT}" = "true" ]; then
+              echo "::error::changes: inconsistent outputs (docs_only=true with hostile_env_relevant=true)"
+              failed=1
+            fi
+          fi
+
+          docs_skip=0
+          if [ "${is_pr_or_mq}" = "1" ] && [ "${RESULT_CHANGES}" = "success" ] && [ "${DOCS_ONLY}" = "true" ]; then
+            docs_skip=1
+          fi
+
+          macos_skip="${docs_skip}"
+          if [ "${EVENT_NAME}" = "merge_group" ]; then macos_skip=1; fi
+
+          hostile_skip="${docs_skip}"
+          if [ "${is_pr_or_mq}" = "1" ] && [ "${RESULT_CHANGES}" = "success" ] && [ "${HOSTILE_ENV_RELEVANT}" = "false" ]; then
+            hostile_skip=1
+          fi
+
+          check changes "${RESULT_CHANGES}" 0
           check static-analysis "${RESULT_STATIC_ANALYSIS}" 0
-          check test "${RESULT_TEST}" 0
-          check test-macos "${RESULT_TEST_MACOS}" "${merge_group_skip}"
-          check test-windows "${RESULT_TEST_WINDOWS}" 0
-          check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"
-          check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"
-          check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"
-          check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" 0
-          check hostile-env "${RESULT_HOSTILE_ENV}" 0
+          check test "${RESULT_TEST}" "${docs_skip}"
+          check test-macos "${RESULT_TEST_MACOS}" "${macos_skip}"
+          check test-windows "${RESULT_TEST_WINDOWS}" "${docs_skip}"
+          check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${is_pr_or_mq}"
+          check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"
+          check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"
+          check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" "${docs_skip}"
+          check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           exit "${failed}"

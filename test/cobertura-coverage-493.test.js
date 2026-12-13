@@ -183,9 +183,10 @@ test('#493: the required test matrix still checks the merge commit', () => {
 
 test('#493: coverage-report writes Cobertura XML from the PR head commit', () => {
   const block = jobBlock('coverage-report');
+  assert.ok(block.includes('\n    needs: changes\n'));
   assert.ok(
-    block.includes(`\n    if: github.event_name != 'merge_group' && (${FORK_GUARD})\n`),
-    'forks cannot upload, so they start no runner'
+    block.includes(`\n    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (${FORK_GUARD})\n`),
+    'forks and docs-only PRs start no runner'
   );
   assert.ok(block.includes('runs-on: ubuntu-latest'));
   assert.match(block, /node-version: '(?:22|24|26)'/);
@@ -204,8 +205,8 @@ test('#493: coverage-upload uses the SHA-pinned action with code-quality: write 
   const block = jobBlock('coverage-upload');
   assert.match(block, /\n {4}needs: coverage-report\n/);
   assert.ok(
-    block.includes(`\n    if: \${{ !cancelled() && github.event_name != 'merge_group' && (${FORK_GUARD}) }}\n`),
-    'job is fork-guarded'
+    block.includes(`\n    if: \${{ !cancelled() && needs.coverage-report.result != 'skipped' && github.event_name != 'merge_group' && (${FORK_GUARD}) }}\n`),
+    'job is fork-guarded and skipped when coverage-report is skipped'
   );
   assert.match(block, /\n {4}permissions:\n {6}contents: read\n {6}code-quality: write\n/);
   assert.match(block, /uses: actions\/upload-code-coverage@[0-9a-f]{40} # v1\n/);

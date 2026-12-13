@@ -9,6 +9,7 @@
   "include": [
     "types/node-runtime.d.ts",
     "src/**/*.js",
+    "scripts/ci-changes.mjs",
     "scripts/external-tool.mjs",
     "scripts/lib/codeql-patterns.mjs",
     "scripts/lib/js-tokenize.mjs",

@@ -36,7 +36,8 @@ test('#502: docs/ci.md describes the Node 24 and 26 LTS job that CI Gate needs',
   assert.ok(doc.includes('`test-node-lts`'));
   assert.match(doc, /`main` adds [^\n]*Node 24 and 26/);
   const yml = read('.github', 'workflows', 'ci.yml');
-  const needs = yml.match(/needs: \[(static-analysis[^\]]*)\]/)[1].split(', ');
+  const gateBlock = yml.slice(yml.indexOf('\n  ci-gate:\n'));
+  const needs = gateBlock.match(/needs: \[([^\]]+)\]/)[1].split(', ');
   const missing = needs.filter((job) => !doc.includes(`\`${job}\``));
   assert.deepEqual(missing, [], 'name every CI Gate dependency in docs/ci.md');
 });

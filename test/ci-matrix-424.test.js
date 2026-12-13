@@ -24,9 +24,10 @@ test('#774: only pull request updates and main pushes cancel in-progress CI for 
   assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}\n"));
 });
 
-test('#424, #774: Ubuntu runs coverage on every event and shares its steps with macOS Node 22', () => {
+test('#424, #774, #834: Ubuntu runs coverage on non-docs changes and shares its steps with macOS Node 22', () => {
   const block = jobBlock('test');
-  assert.doesNotMatch(block, /\n {4}if:/, 'test must run on every event');
+  assert.ok(block.includes('    needs: changes\n'));
+  assert.ok(block.includes("    if: needs.changes.outputs.docs_only != 'true'\n"));
   const legs = flat(block);
   for (const leg of ["os: ubuntu-latest node-version: '20'", "os: ubuntu-latest node-version: '22'"]) {
     assert.ok(legs.includes(leg), `test matrix must keep ${leg}`);
@@ -39,7 +40,8 @@ test('#424, #774: Ubuntu runs coverage on every event and shares its steps with 
   const macos = jobBlock('test-macos');
   for (const line of [
     '    name: macos-latest / Node 22',
-    "    if: github.event_name != 'merge_group'",
+    '    needs: changes',
+    "    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true'",
     '    runs-on: macos-latest',
     "      NODE_VERSION: '22'",
     '    steps: *coverage-steps',
@@ -82,33 +84,34 @@ test('#468, #502: main runs Node 24 and 26 LTS on Ubuntu, macOS and Windows', ()
   assert.ok(block.includes('run: npm run test:coverage'));
 });
 
-test('#424: CI Gate checks all required jobs and their skip policies', () => {
+test('#424, #834: CI Gate checks all required jobs and their skip policies', () => {
   const block = jobBlock('ci-gate');
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]'));
-  for (const id of ['static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle', 'hostile-env']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]'));
+  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle', 'hostile-env']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
+  assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
-  assert.ok(block.includes('check test "${RESULT_TEST}" 0'));
+  assert.ok(block.includes('check test "${RESULT_TEST}" "${docs_skip}"'));
   assert.ok(block.includes('EVENT_NAME: ${{ github.event_name }}'));
   assert.ok(block.includes('RESULT_TEST_MACOS: ${{ needs.test-macos.result }}'));
-  assert.ok(block.includes('check test-macos "${RESULT_TEST_MACOS}" "${merge_group_skip}"'));
-  assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" 0'));
-  assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${compat_skip}"'));
-  assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${compat_skip}"'));
-  assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${compat_skip}"'));
-  // #630: the pinned chaos seeds run on every event and are never skipped.
-  assert.ok(block.includes('check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" 0'));
-  assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then compat_skip=1; fi'));
+  assert.ok(block.includes('check test-macos "${RESULT_TEST_MACOS}" "${macos_skip}"'));
+  assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" "${docs_skip}"'));
+  assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${is_pr_or_mq}"'));
+  assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"'));
+  assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"'));
+  assert.ok(block.includes('check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" "${docs_skip}"'));
+  assert.ok(block.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
+  assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi'));
   // No expression is interpolated into the gate script itself.
   const script = block.slice(block.indexOf('run: |'));
   assert.ok(!script.includes('${{'));
 });
 
-test('#774: CI Gate accepts a skipped macOS check only on merge groups and rejects unsuccessful results', (t) => {
+test('#774: CI Gate accepts a skipped macOS check only on merge groups (for non-docs) and rejects unsuccessful results', (t) => {
   // Git for Windows supplies Bash on the Windows runners. WSL uses the POSIX path.
   const windows = process.platform === 'win32';
   const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
@@ -118,6 +121,8 @@ test('#774: CI Gate accepts a skipped macOS check only on merge groups and rejec
   const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
   const env = windows ? { SystemRoot: process.env.SystemRoot } : {};
   for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) env[key] = 'success';
+  env.DOCS_ONLY = 'false';
+  env.HOSTILE_ENV_RELEVANT = 'true';
   for (const event of ['pull_request', 'push', 'merge_group', 'workflow_dispatch']) {
     for (const result of ['success', 'skipped', 'failure', 'cancelled', '']) {
       const run = spawnSync(bash, ['--noprofile', '--norc'], {
