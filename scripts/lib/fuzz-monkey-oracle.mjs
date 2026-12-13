@@ -1,4 +1,4 @@
-// Fault oracle and per-step invariants for the chaos lifecycle runner (#630).
+// Fault oracle and per-step invariants for the Fuzz Monkey lifecycle runner (#630).
 //
 // FAULT_ORACLE: each fault breaks one sandbox file the way real machines break, and states what hm
 // must do about it. `inject` only touches paths under the sandbox root (checked before every write).
@@ -26,17 +26,17 @@ const IS_WIN = process.platform === 'win32';
  */
 export function assertInsideSandbox(root, target) {
   const rel = path.relative(root, target);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('chaos: refusing a path outside the sandbox root');
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('fuzz-monkey: refusing a path outside the sandbox root');
   let cur = root;
   for (const seg of path.dirname(rel).split(path.sep).filter((s) => s && s !== '.')) {
     cur = path.join(cur, seg);
     const st = fs.lstatSync(cur, { throwIfNoEntry: false });
-    if (st?.isSymbolicLink()) throw new Error('chaos: refusing a symlinked sandbox path');
+    if (st?.isSymbolicLink()) throw new Error('fuzz-monkey: refusing a symlinked sandbox path');
   }
   const realRoot = fs.realpathSync.native(root);
   const realParent = fs.realpathSync.native(path.dirname(target));
   const back = path.relative(realRoot, realParent);
-  if (back.startsWith('..') || path.isAbsolute(back)) throw new Error('chaos: refusing a path that resolves outside the sandbox root');
+  if (back.startsWith('..') || path.isAbsolute(back)) throw new Error('fuzz-monkey: refusing a path that resolves outside the sandbox root');
   return target;
 }
 
@@ -65,11 +65,11 @@ const isReadOnly = (file) => {
   }
 };
 
-/** How many copies of the planted chaos hook a Claude settings file holds. */
+/** How many copies of the planted Fuzz Monkey hook a Claude settings file holds. */
 const hookCount = (file) => {
   try {
     const list = JSON.parse(String(readText(file)).replace(/^\uFEFF/, ''))?.hooks?.PreToolUse;
-    return Array.isArray(list) ? list.filter((h) => JSON.stringify(h).includes('chaos-hook.js')).length : 0;
+    return Array.isArray(list) ? list.filter((h) => JSON.stringify(h).includes('fuzz-monkey-hook.js')).length : 0;
   } catch {
     return 0;
   }
@@ -151,9 +151,9 @@ export const FAULT_ORACLE = {
     inject: (ctx) => {
       const f = ctx.configs.codex;
       const text = f && readText(f);
-      return f && text !== null && damage(ctx, f, `${text}\n[mcp_servers.chaos-win]\ncommand = "C:\\Users\\chaos\\bin\\tool.exe"\n`) ? f : null;
+      return f && text !== null && damage(ctx, f, `${text}\n[mcp_servers.fuzz-monkey-win]\ncommand = "C:\\Users\\fuzzmonkey\\bin\\tool.exe"\n`) ? f : null;
     },
-    present: (t) => String(readText(t)).includes('C:\\Users\\chaos'),
+    present: (t) => String(readText(t)).includes('C:\\Users\\fuzzmonkey'),
     expect: { tolerated: true, detect: 'config-syntax', fixClears: true, backupWorks: true },
   },
   'read-only-config': {
@@ -198,8 +198,8 @@ export const FAULT_ORACLE = {
   'dangling-skill-link': {
     description: 'a skill link whose target was deleted',
     inject: (ctx) => {
-      const link = path.join(ctx.skillsDir, 'chaos-ghost');
-      const target = path.join(ctx.root, 'gone', 'chaos-ghost');
+      const link = path.join(ctx.skillsDir, 'fuzz-monkey-ghost');
+      const target = path.join(ctx.root, 'gone', 'fuzz-monkey-ghost');
       fs.mkdirSync(ctx.skillsDir, { recursive: true, mode: 0o700 });
       assertInsideSandbox(ctx.root, link);
       fs.rmSync(link, { force: true, recursive: true });
@@ -224,7 +224,7 @@ export const FAULT_ORACLE = {
         return null;
       }
       if (!json || typeof json !== 'object') return null;
-      const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node chaos-hook.js' }] };
+      const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: 'node fuzz-monkey-hook.js' }] };
       json.hooks = { ...json.hooks, PreToolUse: [entry, structuredClone(entry)] };
       return damage(ctx, f, `${JSON.stringify(json, null, 2)}\n`) ? f : null;
     },
@@ -237,7 +237,7 @@ export const FAULT_ORACLE = {
       const f = path.join(ctx.backupDir, '.store.lock');
       fs.mkdirSync(ctx.backupDir, { recursive: true, mode: 0o700 });
       assertInsideSandbox(ctx.root, f);
-      fs.writeFileSync(f, JSON.stringify({ pid: 999999, token: 'chaos-stale', createdAt: 0 }), { mode: 0o600 });
+      fs.writeFileSync(f, JSON.stringify({ pid: 999999, token: 'fuzz-monkey-stale', createdAt: 0 }), { mode: 0o600 });
       const old = new Date(Date.now() - 3600_000);
       fs.utimesSync(f, old, old);
       return f;

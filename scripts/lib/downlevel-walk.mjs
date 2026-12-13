@@ -1,4 +1,4 @@
-// One round of the downlevel chaos QA runner (#680): build a fresh sandbox, seed it downlevel, walk
+// One round of the Fuzz Monkey downlevel QA runner (#680): build a fresh sandbox, seed it downlevel, walk
 // the plan's update and management commands against the real `hm` CLI, check every invariant after
 // every step, and destroy the sandbox whatever happened. Stops at the first failing step so the
 // walk can be shrunk.
@@ -10,14 +10,14 @@ import { fileURLToPath } from 'node:url';
 
 import { findIdentityLeaks } from '../e2e-lifecycle-smoke.mjs';
 import { GENERIC_ACCOUNTS } from './bug-filer.mjs';
-import { checkCommandInvariants } from './chaos-oracle.mjs';
-import { CANARY, hostManifest, runHm, setShimFaults } from './chaos-sandbox.mjs';
+import { checkCommandInvariants } from './fuzz-monkey-oracle.mjs';
+import { CANARY, hostManifest, runHm, setShimFaults } from './fuzz-monkey-sandbox.mjs';
 import { checkBackupRecorded, checkCommandOnPath, checkMcpWiring, checkSkillConverged, checkUpdateAll, checkUpdateOne, checkUserFiles, isUpdatable, maxVersion, statusById } from './downlevel-oracle.mjs';
 import { configDigest, createDownlevelSandbox, destroySandbox, digestFiles, ownsInstall, probeBin, readMcpConfigs, readSkillCopies, seedEnvironment, skillText } from './downlevel-sandbox.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// Harnesses whose config files the sandbox seeds (see createChaosSandbox).
+// Harnesses whose config files the sandbox seeds (see createFuzzMonkeySandbox).
 const CONFIGURED_HARNESSES = new Set(['claude', 'codex', 'gemini']);
 
 /** This account's name as a leak needle, unless it is a generic CI/container account. */
@@ -199,7 +199,7 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
         const last = (await backups()).sort((a, b) => String(b?.createdAt).localeCompare(String(a?.createdAt)))[0];
         if (last?.id) await hm(['backup', 'restore', last.id, '--yes', '--json']);
       } else if (step.action === 'backup') {
-        await hm(['backup', 'create', '--note', 'downlevel chaos', '--json']);
+        await hm(['backup', 'create', '--note', 'fuzz-monkey downlevel', '--json']);
       } else if (step.action === 'status') {
         await hm(['status', '--json']);
       } else if (step.action === 'discover') {

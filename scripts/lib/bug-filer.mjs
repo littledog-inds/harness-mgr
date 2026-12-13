@@ -1,4 +1,4 @@
-// Deduplicated GitHub bug filing for the downlevel chaos QA runner (#680).
+// Deduplicated GitHub bug filing for the Fuzz Monkey downlevel QA runner (#680).
 //
 // A failure's fingerprint is a hash of `invariantId + itemKind + command + normalized error +
 // platform`; its family key is the same hash without the platform. Each filed issue carries both as
@@ -21,6 +21,7 @@ export const DEFAULT_MAX_ISSUES = 3;
 export const HARD_MAX_ISSUES = 3;
 export const MAX_COMMENTS = 10;
 const MAX_DETAIL = 1200;
+// Kept as hm-chaos-* so existing open issues continue to deduplicate after the Fuzz Monkey rename (#840).
 const MARK_FAMILY = 'hm-chaos-family';
 const MARK_PRINT = 'hm-chaos-fingerprint';
 // CI and container accounts are not personal, and replacing them would mangle ordinary words.
@@ -76,7 +77,7 @@ export function redactForIssue(text, { secrets = [], max = MAX_DETAIL, home = os
   for (const s of secrets.filter((x) => typeof x === 'string' && x.length >= 4)) out = out.replace(new RegExp(literal(s), 'gi'), '[REDACTED]');
   out = redactSensitiveOutput(out, { homeDir: home });
   out = out
-    .replace(/[^\s'"`]+/g, (tok) => (tok.includes('hm-chaos-') ? '<sandbox>' : tok))
+    .replace(/[^\s'"`]+/g, (tok) => (tok.includes('hm-fuzz-monkey-') || tok.includes('hm-chaos-') ? '<sandbox>' : tok))
     .replace(/(?:\/private)?\/(?:var\/folders|tmp)\/[^\s'"`]*/g, '<tmp>')
     .replace(/[A-Za-z]:\\Users\\[^\\\s'"`]+/gi, '~')
     .replace(/\/(?:Users|home)\/[^/\s'"`]+/g, '~')
@@ -115,10 +116,10 @@ export function dedupeFailures(failures) {
 export function buildIssuePayload(f, { comment = false, secrets = [], identity = {} } = {}) {
   const r = (t, max) => redactForIssue(t, { ...identity, secrets, max });
   const clean = (t, max = 60) => r(t, max).replace(/[\r\n`]/g, ' ').trim();
-  const title = `QAos Monkey (downlevel): ${clean(f.id, 40)} on ${clean(f.kind || 'item', 20)} \`${clean(f.command || 'hm', 40)}\` (${clean(f.platform, 20)})`.slice(0, 140);
+  const title = `Fuzz Monkey (downlevel): ${clean(f.id, 40)} on ${clean(f.kind || 'item', 20)} \`${clean(f.command || 'hm', 40)}\` (${clean(f.platform, 20)})`.slice(0, 140);
   const steps = (Array.isArray(f.steps) ? f.steps : []).slice(0, 30).map((s, i) => `${i + 1}. \`${clean(s, 120)}\``);
   const lines = [
-    comment ? `Seen again on a new platform: **${clean(f.platform, 20)}**.` : `The QAos Monkey downlevel runner (#680) found an invariant failure.`,
+    comment ? `Seen again on a new platform: **${clean(f.platform, 20)}**.` : `The Fuzz Monkey downlevel runner (#680) found an invariant failure.`,
     '',
     `- Invariant: \`${clean(f.id, 60)}\``,
     `- Item kind: \`${clean(f.kind || 'n/a', 20)}\`${f.item ? ` (\`${clean(f.item, 60)}\`)` : ''}`,
@@ -130,7 +131,7 @@ export function buildIssuePayload(f, { comment = false, secrets = [], identity =
     '',
     '```sh',
     // One command per line: each is cleaned on its own so the newline between them survives.
-    ...String(f.replay || `node scripts/chaos-downlevel-qa.mjs --seed ${f.seed}`).split('\n').slice(0, 3).map((line) => clean(line, 200)),
+    ...String(f.replay || `node scripts/fuzz-monkey-downlevel-qa.mjs --seed ${f.seed}`).split('\n').slice(0, 3).map((line) => clean(line, 200)),
     '```',
     '',
   ];

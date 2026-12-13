@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Continuous downlevel chaos QA runner (#680), on top of the chaos lifecycle runner (#630).
+// Continuous Fuzz Monkey downlevel QA runner (#680), inspired by Netflix's Chaos Monkey
+// (https://netflix.github.io/chaosmonkey/), on top of the Fuzz Monkey lifecycle runner (#630).
 //
 // Each round takes a fresh seed and builds a brand-new sandbox from scratch: a random subset of
 // harnesses (claude, codex, opencode, hermes, gemini, cursor, pi, ...) and ecosystem items (utilities,
@@ -22,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
-import { CANARY, stopAllChildren } from './lib/chaos-sandbox.mjs';
+import { CANARY, stopAllChildren } from './lib/fuzz-monkey-sandbox.mjs';
 import { DEFAULT_MAX_ISSUES, DEFAULT_REPO, HARD_MAX_ISSUES, failureFingerprint, fileBugs, redactForIssue } from './lib/bug-filer.mjs';
 import { destroyAllSandboxes } from './lib/downlevel-sandbox.mjs';
 import { DEFAULT_STEPS, MAX_STEPS, PM_PROFILES, buildDownlevelPlan, planHash, poolsFromSources, validatePlan } from './lib/downlevel-plan.mjs';
@@ -40,7 +41,7 @@ const ARTIFACTS = Object.freeze(['plan.json', 'tape.json', 'report.json', 'failu
 // Distinct failures kept in memory for filing; a long infinite run counts the rest.
 const MAX_KEPT_FAILURES = 200;
 
-export const HELP = `Usage: node scripts/chaos-downlevel-qa.mjs [options]
+export const HELP = `Usage: node scripts/fuzz-monkey-downlevel-qa.mjs [options]
 
 Seeds a throwaway sandbox with outdated harnesses, utilities, MCP servers, LSPs, and drifted skills,
 walks random batch and one-at-a-time hm updates mixed with other hm commands, checks that every
@@ -187,8 +188,8 @@ export function failureRecords({ plan, res, tape, platform, tapeFile }) {
   const label = (s) => [STEP_COMMANDS[s.action] || s.action, s.item].filter(Boolean).join(' ');
   const shrunkSteps = (tape?.plan?.walk || plan.walk).map(label);
   const fullSteps = plan.walk.slice(0, Math.max(...res.violations.map((v) => v.step), 0) + 1).map(label);
-  const seedCmd = `node scripts/chaos-downlevel-qa.mjs --seed ${plan.seed} --profile ${plan.env.profile} --steps ${plan.walk.length}`;
-  const tapeCmd = tapeFile ? `node scripts/chaos-downlevel-qa.mjs --replay ${path.basename(path.dirname(tapeFile))}/tape.json` : '';
+  const seedCmd = `node scripts/fuzz-monkey-downlevel-qa.mjs --seed ${plan.seed} --profile ${plan.env.profile} --steps ${plan.walk.length}`;
+  const tapeCmd = tapeFile ? `node scripts/fuzz-monkey-downlevel-qa.mjs --replay ${path.basename(path.dirname(tapeFile))}/tape.json` : '';
   // The tape reproduces the first violation only; the others replay from the seed.
   const replayFor = (v) => (tapeCmd && tape && sameViolation(v, tape.violation) ? `${seedCmd}\n${tapeCmd}` : seedCmd);
   // failures.json is a CI artifact (public on a public repo): redacted like an issue body.
@@ -315,7 +316,7 @@ export async function main(argv = process.argv.slice(2), { shouldStop = () => fa
     if (opts.fileBugsFrom) summary.failures = collectFailures(path.resolve(opts.fileBugsFrom));
     else summary = await runRounds(opts, { log: say, shouldStop });
   } catch (err) {
-    process.stderr.write(`chaos-downlevel-qa: ${String(err?.message || err).slice(0, 300)}\n`);
+    process.stderr.write(`fuzz-monkey-downlevel-qa: ${String(err?.message || err).slice(0, 300)}\n`);
     return opts.replay || opts.fileBugsFrom ? EXIT_USAGE : EXIT_FAIL;
   }
   let filing = null;
@@ -323,7 +324,7 @@ export async function main(argv = process.argv.slice(2), { shouldStop = () => fa
     try {
       filing = await fileBugs(summary.failures, { repo: opts.repo, dryRun: opts.dryRunBugs, maxIssues: opts.maxIssues, secrets: [CANARY], log: say });
     } catch (err) {
-      process.stderr.write(`chaos-downlevel-qa: bug filing failed: ${String(err?.message || err).slice(0, 300)}\n`);
+      process.stderr.write(`fuzz-monkey-downlevel-qa: bug filing failed: ${String(err?.message || err).slice(0, 300)}\n`);
       return EXIT_FAIL;
     }
   }
@@ -352,7 +353,7 @@ if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.rea
       process.exit(signal === 'SIGINT' ? 130 : 143);
     }
     stop = true;
-    process.stderr.write('chaos-downlevel-qa: stopping after this round (press again to abort)\n');
+    process.stderr.write('fuzz-monkey-downlevel-qa: stopping after this round (press again to abort)\n');
   };
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
@@ -361,7 +362,7 @@ if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.rea
       process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`chaos-downlevel-qa crashed: ${String(err?.stack || err).slice(0, 2000)}\n`);
+      process.stderr.write(`fuzz-monkey-downlevel-qa crashed: ${String(err?.stack || err).slice(0, 2000)}\n`);
       process.exitCode = EXIT_FAIL;
     }
   );

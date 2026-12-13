@@ -1,11 +1,11 @@
-// Pure planning for the downlevel chaos QA runner (#680): which harnesses and ecosystem items start
+// Pure planning for the Fuzz Monkey downlevel QA runner (#680): which harnesses and ecosystem items start
 // at an outdated version, which package managers the host has, which skills carry multi-copy version
 // drift, and a seeded walk of update and management commands. The plan depends on the seed, the
 // platform, and the catalog alone, so a seed replays the same plan on the same platform.
 
 import crypto from 'node:crypto';
 
-import { SHIM_FAULTS, canonicalJson } from './chaos-plan.mjs';
+import { SHIM_FAULTS, canonicalJson } from './fuzz-monkey-plan.mjs';
 import { createStreams } from './rng.mjs';
 
 export const DOWNLEVEL_SCHEMA_VERSION = 1;
@@ -150,7 +150,7 @@ export function buildDownlevelPlan({ seed, platform = process.platform, steps = 
     const copies = scopes.map((scope) => ({ scope, version: `${rng.skills.int(1, 4)}.${rng.skills.int(0, 9)}.${rng.skills.int(0, 9)}` }));
     // Drift means at least two different versions.
     if (new Set(copies.map((c) => c.version)).size === 1) copies[0].version = `${Number(copies[0].version.split('.')[0]) + 1}.0.0`;
-    skills.push({ name: `chaos-drift-${seed % 1000}-${n}`, copies });
+    skills.push({ name: `fuzz-monkey-drift-${seed % 1000}-${n}`, copies });
   }
 
   const updateMode = rng.mode.pick(UPDATE_MODES);
@@ -243,7 +243,7 @@ export function validatePlan(raw) {
   for (const h of plan.harnesses) if (!safeId(h?.id) || !semver(h?.from)) throw new Error('plan has a bad harness entry');
   for (const it of plan.items) if (!safeId(it?.id) || !ECO_KINDS.includes(it?.kind) || !semver(it?.from)) throw new Error('plan has a bad item entry');
   for (const sk of plan.skills || []) {
-    if (!/^chaos-drift-[\d-]{1,20}$/.test(String(sk?.name))) throw new Error('plan has a bad skill name');
+    if (!/^(?:fuzz-monkey|chaos)-drift-[\d-]{1,20}$/.test(String(sk?.name))) throw new Error('plan has a bad skill name');
     for (const c of sk.copies || []) if (!SKILL_SCOPES.includes(c?.scope) || !semver(c?.version)) throw new Error('plan has a bad skill copy');
   }
   for (const [id, fault] of Object.entries(plan.faults || {})) if (!safeId(id) || !SHIM_FAULTS.includes(fault)) throw new Error('plan has a bad shim fault');

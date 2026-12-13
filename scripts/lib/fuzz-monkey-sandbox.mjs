@@ -1,4 +1,4 @@
-// Sandbox, fake package managers, and host guard for the chaos lifecycle runner (#630).
+// Sandbox, fake package managers, and host guard for the Fuzz Monkey lifecycle runner (#630).
 //
 // Each run gets a throwaway root with its own HOME, hm config and backup dirs, npm prefix, and bin
 // directories for every fake package manager. `HM_SANDBOX_ROOT` + `HM_SANDBOX_PROBES=1` (#627) keep
@@ -14,17 +14,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from '../../src/fs-safe.js';
-import { writeLauncher, writePmShims } from './chaos-shim-runtime.mjs';
+import { writeLauncher, writePmShims } from './fuzz-monkey-shim-runtime.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const HM_BIN = path.resolve(HERE, '..', '..', 'bin', 'hm.js');
-export const SHIM_RUNTIME = path.join(HERE, 'chaos-shim-runtime.mjs');
+export const SHIM_RUNTIME = path.join(HERE, 'fuzz-monkey-shim-runtime.mjs');
 const IS_WIN = process.platform === 'win32';
 
 export const FIXTURE_VERSION = '9.8.7';
-export const USER_MARKER = 'hmchaosuser630';
+export const USER_MARKER = 'hmfuzzmonkey630';
 // Synthetic and assembled at run time, so secret scanners do not flag this file.
-export const CANARY = ['ghp', 'Chaos630Canary'.repeat(3)].join('_');
+export const CANARY = ['ghp', 'FuzzMonkey630Canary'.repeat(3)].join('_');
 // Package managers the runner may let `hm install` really run: each resolves through PATH to a shim.
 export const SHIMMED_PMS = Object.freeze(['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'bash']);
 const ALL_SHIMS = ['npm', 'npx', 'uv', 'pipx', 'cargo', 'go', 'brew', 'winget', 'rustup', 'curl', 'bash'];
@@ -34,13 +34,13 @@ const SANDBOX_DIR_NAMES = { plain: 'sbx', spaces: 'sand box dir', unicode: 'sän
 const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 });
 
 /**
- * Build the sandbox for one environment row (see ENV_AXES in chaos-plan.mjs).
+ * Build the sandbox for one environment row (see ENV_AXES in fuzz-monkey-plan.mjs).
  *
  * @param {Record<string, string>} envRow
  * @param {{ parent?: string }} [opts]
  */
-export function createChaosSandbox(envRow, { parent = os.tmpdir() } = {}) {
-  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'hm-chaos-')));
+export function createFuzzMonkeySandbox(envRow, { parent = os.tmpdir() } = {}) {
+  const top = fs.realpathSync.native(fs.mkdtempSync(path.join(parent, 'hm-fuzz-monkey-')));
   const root = path.join(top, SANDBOX_DIR_NAMES[envRow.sandboxPath] || SANDBOX_DIR_NAMES.plain);
   const home = path.join(root, 'home');
   const customXdg = envRow.xdg === 'custom';
@@ -52,7 +52,7 @@ export function createChaosSandbox(envRow, { parent = os.tmpdir() } = {}) {
     tmp: path.join(root, 'tmp'),
     shims: path.join(root, 'shims'),
     offPath: path.join(root, 'offpath-bin'),
-    chaos: path.join(root, 'chaos'),
+    fuzzMonkey: path.join(root, 'fuzz-monkey'),
     npmPrefix: envRow.npmPrefix === 'custom' ? path.join(root, 'custom npm prefix') : path.join(root, 'npm-global'),
     npmCache: path.join(root, 'npm-cache'),
     localBin: path.join(home, '.local', 'bin'),
@@ -96,8 +96,8 @@ export function createChaosSandbox(envRow, { parent = os.tmpdir() } = {}) {
   }
   writePmShims(dirs.shims, ALL_SHIMS, { node: process.execPath, runtime: SHIM_RUNTIME });
 
-  const shimConfig = path.join(dirs.chaos, 'shim-config.json');
-  const shimFaults = path.join(dirs.chaos, 'shim-faults.json');
+  const shimConfig = path.join(dirs.fuzzMonkey, 'shim-config.json');
+  const shimFaults = path.join(dirs.fuzzMonkey, 'shim-faults.json');
   writePrivate(shimFaults, '{}\n');
 
   const inherited = {};
@@ -130,8 +130,8 @@ export function createChaosSandbox(envRow, { parent = os.tmpdir() } = {}) {
     HM_BACKUP_DIR: dirs.hmBackups,
     HM_SANDBOX_ROOT: root,
     HM_SANDBOX_PROBES: '1',
-    HM_CHAOS_SHIM_CONFIG: shimConfig,
-    HM_CHAOS_SHIM_FAULTS: shimFaults,
+    HM_FUZZ_MONKEY_SHIM_CONFIG: shimConfig,
+    HM_FUZZ_MONKEY_SHIM_FAULTS: shimFaults,
     npm_config_prefix: dirs.npmPrefix,
     npm_config_cache: dirs.npmCache,
     npm_config_userconfig: path.join(home, '.npmrc'),
@@ -222,7 +222,7 @@ export function writeShimConfig(sandbox, packages) {
     packages,
     binDirs: sandbox.binDirByPm,
     offPathDir: sandbox.offPath,
-    callLog: path.join(sandbox.chaos, 'shim-calls.jsonl'),
+    callLog: path.join(sandbox.fuzzMonkey, 'shim-calls.jsonl'),
   };
   writePrivate(sandbox.shimConfig, `${JSON.stringify(config, null, 2)}\n`);
 }
@@ -274,7 +274,7 @@ export function stopAllChildren() {
  * @returns {Promise<{ args: string[], code: number | null, stdout: string, stderr: string, json: any, timedOut: boolean, ms: number }>}
  */
 export function runIn(sandbox, command, args, { timeoutMs = 90_000, input = null } = {}) {
-  if (shuttingDown) return Promise.reject(new Error('chaos sandbox is shutting down'));
+  if (shuttingDown) return Promise.reject(new Error('Fuzz Monkey sandbox is shutting down'));
   return new Promise((resolve) => {
     const started = Date.now();
     let stdout = '';
@@ -391,7 +391,7 @@ export function hostManifest({ home = os.homedir() } = {}) {
  */
 export async function callHmMcpTool(sandbox, name, args = {}) {
   const lines = [
-    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hm-chaos-qa', version: '1.0.0' } } },
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hm-fuzz-monkey-qa', version: '1.0.0' } } },
     { jsonrpc: '2.0', method: 'notifications/initialized' },
     { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: args } },
   ];

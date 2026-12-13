@@ -1,8 +1,9 @@
-// Sandbox seeding for the downlevel chaos QA runner (#680), on top of the chaos lifecycle sandbox
-// (#630). A round builds a fresh sandbox, installs every planned harness and ecosystem item at its
-// downlevel version through the fake package managers (the same install commands hm itself would
-// run), pins "latest" to the target version in hm's version cache, drops the package managers the
-// profile does not have, plants drifted skill copies and user files, and is destroyed at the end.
+// Sandbox seeding for the Fuzz Monkey downlevel QA runner (#680), on top of the Fuzz Monkey
+// lifecycle sandbox (#630). A round builds a fresh sandbox, installs every planned harness and
+// ecosystem item at its downlevel version through the fake package managers (the same install
+// commands hm itself would run), pins "latest" to the target version in hm's version cache, drops
+// the package managers the profile does not have, plants drifted skill copies and user files, and
+// is destroyed at the end.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,8 +13,8 @@ import { HARNESS_CATALOG } from '../../src/catalog.js';
 import { getWinPathExts, writeFileAtomic } from '../../src/fs-safe.js';
 import { resolveStandaloneInstallerCommand } from '../../src/utilities.js';
 import { writeVersionCache } from '../../src/versions.js';
-import { SHIM_RUNTIME, buildShimPackages, createChaosSandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './chaos-sandbox.mjs';
-import { classifyCommand } from './chaos-shim-runtime.mjs';
+import { SHIM_RUNTIME, buildShimPackages, createFuzzMonkeySandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './fuzz-monkey-sandbox.mjs';
+import { classifyCommand } from './fuzz-monkey-shim-runtime.mjs';
 import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -25,7 +26,7 @@ const writePrivate = (file, text) => writeFileAtomic(file, text, { mode: 0o600 }
 export function createDownlevelSandbox(plan, { parent } = {}) {
   const e = plan.env;
   const row = { sandboxPath: e.sandboxPath, npmPrefix: e.npmPrefix, codexHome: e.codexHome, xdg: e.xdg, lang: e.lang === 'C' ? 'C' : 'utf8', color: e.color, term: 'xterm-256color', offline: 'online', shims: 'fast', targets: 'none' };
-  const sb = createChaosSandbox(row, parent ? { parent } : {});
+  const sb = createFuzzMonkeySandbox(row, parent ? { parent } : {});
   liveSandboxes.add(sb.top);
   return sb;
 }
@@ -51,7 +52,7 @@ function setPins(sb, pins) {
 }
 
 /** SKILL.md text that depends on the name and version only, so equal versions are equal files. */
-export const skillText = (name, version) => `---\nname: ${name}\ndescription: Downlevel chaos drift fixture.\nversion: ${version}\n---\n\n# ${name} ${version}\n`;
+export const skillText = (name, version) => `---\nname: ${name}\ndescription: Fuzz Monkey downlevel drift fixture.\nversion: ${version}\n---\n\n# ${name} ${version}\n`;
 
 /**
  * Seed the sandbox for `plan`. Items whose install does not run through a fake package manager on
@@ -150,7 +151,7 @@ export function hostResolves(sb, name) {
 
 /** A launcher for `pm` that fails like a missing command (exit 127) and runs nothing else. */
 export function writeBlockedStub(dir, pm) {
-  const msg = `${pm}: not available in this package-manager profile (downlevel chaos)`;
+  const msg = `${pm}: not available in this package-manager profile (Fuzz Monkey downlevel)`;
   const file = path.join(dir, IS_WIN ? `${pm}.cmd` : pm);
   const text = IS_WIN ? `@echo off\r\necho ${msg} 1>&2\r\nexit /b 127\r\n` : `#!/bin/sh\necho '${msg}' >&2\nexit 127\n`;
   writeFileAtomic(file, text, { mode: 0o700 });
@@ -216,7 +217,7 @@ export function readSkillCopies(sb, skill) {
 // Only the fixture package manager can record an install. Recheck its files before each mutation.
 export function ownsInstall(sb, item) {
   try {
-    const state = JSON.parse(fs.readFileSync(path.join(sb.chaos, 'shim-installed.json'), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(path.join(sb.fuzzMonkey, 'shim-installed.json'), 'utf8'));
     return Object.values(state).some((rec) => rec?.id === item && rec.files?.length > 0 &&
       rec.files.every((file) => fs.realpathSync(file).startsWith(sb.top + path.sep)));
   } catch {
