@@ -22,7 +22,7 @@ import {
 } from './drift-store.js';
 import { parseMdcFrontmatter } from '../ecosystem/rules.js';
 import { lstatSafe } from '../fs-safe.js';
-import { deleteOrphanedRulesTarget, findOrphanedRulesTargets, hasLocalParentDir, summarizeOrphans } from './rules-managed.js';
+import { deleteOrphanedRulesTarget, findOrphanedRulesTargets, summarizeOrphans, verifyOrphanParent } from './rules-managed.js';
 
 export const DEFAULT_RULES_SOURCE = 'AGENTS.md';
 
@@ -753,15 +753,27 @@ async function syncRulesImpl(opts, state) {
   const pruneQueue = prune ? orphans.filter((o) => o.pruneAction === 'delete' || o.pruneAction === 'drop-baseline') : [];
   if (!prune && orphans.length > 0) state.warnings.push(orphanWarning(orphans, usesInstalledDefault));
   const pruneConflicts = prune ? orphans.filter((o) => o.pruneAction === 'conflict') : [];
+  const conflicts = plan.filter((p) => p.status === 'conflict');
+  const targetConflictBlocksPrune = conflicts.length > 0 && !explicitPolicy;
+  const willPromptTargetConflict = typeof opts.resolveDrift === 'function' && !opts.noInput;
   if (dryRun) {
-    // A conflict stops the real run before it deletes anything, so the preview must not promise deletes.
+    // Any unresolved conflict (orphan or selected target) blocks pruning until resolved.
+    const pruneBlocked = pruneConflicts.length > 0 || targetConflictBlocksPrune;
     for (const o of pruneQueue) {
-      o.appliedAction = pruneConflicts.length > 0 ? 'blocked' : o.pruneAction === 'delete' ? 'would-delete' : 'would-drop-baseline';
+      o.appliedAction = pruneBlocked ? 'blocked' : o.pruneAction === 'delete' ? 'would-delete' : 'would-drop-baseline';
     }
     if (pruneConflicts.length > 0) {
       state.warnings.push(
         `Without \`--dry-run\`, this run stops before pruning anything: ${pruneConflicts.map((o) => o.relPath).join(', ')} ${pruneConflicts.length === 1 ? 'was' : 'were'} edited after the last sync. ` +
           'Add `--on-drift keep-local` (keep the file, stop managing it) or `--on-drift overwrite` (back it up and delete it).'
+      );
+    } else if (targetConflictBlocksPrune && pruneQueue.length > 0) {
+      const names = conflicts.map((c) => c.relPath).join(', ');
+      state.warnings.push(
+        willPromptTargetConflict
+          ? `Without \`--dry-run\`, pruning waits until drift in ${names} is resolved interactively (or add \`--on-drift keep-local\`, \`--on-drift pull\`, or \`--on-drift overwrite\`).`
+          : `Without \`--dry-run\`, this run stops before pruning anything until drift in ${names} is resolved. ` +
+              'Add `--on-drift keep-local`, `--on-drift pull`, or `--on-drift overwrite`.'
       );
     }
   }
@@ -784,8 +796,6 @@ async function syncRulesImpl(opts, state) {
       baselinesPath: store.filePath,
     };
   }
-
-  const conflicts = plan.filter((p) => p.status === 'conflict');
 
   // Dry-run WITHOUT explicit --on-drift: return raw plan + conflicts preview with zero writes.
   if (dryRun && conflicts.length > 0 && !explicitPolicy) {
@@ -905,6 +915,7 @@ async function syncRulesImpl(opts, state) {
         canonicalBody
       );
       if (!ext.ok) {
+        if (dryRun) for (const o of pruneQueue) o.appliedAction = 'blocked';
         return {
           ok: false,
           exitCode: 1,
@@ -925,6 +936,7 @@ async function syncRulesImpl(opts, state) {
     }
     const distinctBodies = new Set(extracted.map((e) => e.body));
     if (distinctBodies.size > 1) {
+      if (dryRun) for (const o of pruneQueue) o.appliedAction = 'blocked';
       const names = extracted.map((e) => e.item.relPath).join(', ');
       return {
         ok: false,
@@ -1067,6 +1079,7 @@ async function syncRulesImpl(opts, state) {
   ].filter(Boolean);
   if (oversized.length > 0) {
     for (const w of writeQueue) w.item.appliedAction = null;
+    if (dryRun) for (const o of pruneQueue) o.appliedAction = 'blocked';
     return {
       ok: false,
       exitCode: 1,
@@ -1122,25 +1135,27 @@ async function syncRulesImpl(opts, state) {
   // Mandatory verified pre-mutation backup whenever ANY file will be written.
   let backupResult = null;
   const pruneDeletes = pruneQueue.filter((o) => o.pruneAction === 'delete');
-  // A parent redirected to an SMB/WSL share after planning is refused before backup or any read.
-  const remoteParent = pruneDeletes.find((o) => !hasLocalParentDir(o.absPath));
-  if (remoteParent && !dryRun) {
-    return {
-      ok: false,
-      exitCode: 1,
-      code: 'UNSAFE_PATH',
-      error: `Refusing to prune ${remoteParent.relPath}: its parent directory is no longer a local directory.`,
-      projectRoot,
-      sourcePath: safeSource.absPath,
-      sourceRelPath: safeSource.relPath,
-      dryRun: false,
-      pulledFrom,
-      operations: summarizeOperations(plan),
-      conflicts: summarizeOperations(conflicts),
-      legacyFiles,
-      backup: null,
-      baselinesPath: store.filePath,
-    };
+  // A parent redirected to an SMB/WSL share or swapped after planning is refused before backup or any read.
+  for (const o of pruneDeletes) {
+    const parentCheck = verifyOrphanParent(o);
+    if (!parentCheck.ok) {
+      return {
+        ok: false,
+        exitCode: 1,
+        code: parentCheck.code || 'UNSAFE_PATH',
+        error: parentCheck.error || `Refusing to prune ${o.relPath}: its parent directory is no longer a local directory.`,
+        projectRoot,
+        sourcePath: safeSource.absPath,
+        sourceRelPath: safeSource.relPath,
+        dryRun: false,
+        pulledFrom,
+        operations: summarizeOperations(plan),
+        conflicts: summarizeOperations(conflicts),
+        legacyFiles,
+        backup: null,
+        baselinesPath: store.filePath,
+      };
+    }
   }
   if (canonicalWillChange || writeQueue.length > 0 || pruneDeletes.length > 0) {
     const pathsToBackup = [safeSource.absPath];
@@ -1203,9 +1218,29 @@ async function syncRulesImpl(opts, state) {
     }
   }
 
+  // #747: if the canonical source was previously a managed target, retire its obsolete target baseline on commit.
+  const sourceBaseline = getBaselineEntry(store, safeSource.absPath);
+  const retireSourceBaseline = Boolean(sourceBaseline && sourceBaseline.kind === 'rules');
+
   // The commit section runs under the sync commit lock: final hash recheck -> writes -> baseline update.
   // A competing sync process waits, then fails its own recheck instead of discarding these writes.
   const commitFailure = () => {
+    const failCommit = ({ code, error, exitCode = 1 }) => ({
+      ok: false,
+      exitCode,
+      code,
+      error,
+      projectRoot,
+      sourcePath: safeSource.absPath,
+      sourceRelPath: safeSource.relPath,
+      dryRun: false,
+      pulledFrom,
+      operations: summarizeOperations(plan),
+      conflicts: summarizeOperations(conflicts),
+      legacyFiles,
+      backup: backupResult,
+      baselinesPath: store.filePath,
+    });
     // A concurrent sync (for example `--prune --on-drift keep-local`) may have dropped or rewritten a
     // pruned target's baseline since planning. Reload the store under the lock and act only on the
     // baseline this plan saw, so a file another run stopped managing is never deleted here.
@@ -1216,22 +1251,10 @@ async function syncRulesImpl(opts, state) {
         return !e || e.kind !== 'rules' || e.sha256 !== o.baselineHash;
       });
       if (moved) {
-        return {
-          ok: false,
-          exitCode: 1,
+        return failCommit({
           code: 'CONCURRENT_MODIFICATION',
           error: `The sync baseline of ${moved.relPath} changed after the sync plan was computed (another sync ran). Nothing was pruned; re-run the command.`,
-          projectRoot,
-          sourcePath: safeSource.absPath,
-          sourceRelPath: safeSource.relPath,
-          dryRun: false,
-          pulledFrom,
-          operations: summarizeOperations(plan),
-          conflicts: summarizeOperations(conflicts),
-          legacyFiles,
-          backup: backupResult,
-          baselinesPath: store.filePath,
-        };
+        });
       }
     }
     // Pre-commit TOCTOU verification: recheck expected hashes/absence for ALL files before mutating anything!
@@ -1240,22 +1263,10 @@ async function syncRulesImpl(opts, state) {
     {
       const srcCheck = verifyExpectedFileState(safeSource.absPath, initialSourceHash);
       if (!srcCheck.ok) {
-        return {
-          ok: false,
-          exitCode: 1,
+        return failCommit({
           code: srcCheck.code || 'CONCURRENT_MODIFICATION',
           error: srcCheck.error || `Canonical source changed before write: ${safeSource.relPath}`,
-          projectRoot,
-          sourcePath: safeSource.absPath,
-          sourceRelPath: safeSource.relPath,
-          dryRun: false,
-          pulledFrom,
-          operations: summarizeOperations(plan),
-          conflicts: summarizeOperations(conflicts),
-          legacyFiles,
-          backup: backupResult,
-          baselinesPath: store.filePath,
-        };
+        });
       }
     }
     // Every pull input is rechecked too, including one that needs no write itself, and so is every
@@ -1264,30 +1275,32 @@ async function syncRulesImpl(opts, state) {
     for (const p of [...(canonicalWillChange ? pullItems : []), ...baselineOnlyItems]) {
       if (!preWriteChecks.includes(p)) preWriteChecks.push(p);
     }
-    // Pruned targets are rechecked too: a deleted file must still match its hash, a missing one must stay absent.
-    for (const o of pruneQueue) {
-      if (o.reason === 'unmodified' || o.reason === 'missing' || o.pruneAction === 'delete') preWriteChecks.push(o);
-    }
     for (const checkItem of preWriteChecks) {
-      const entry = { item: checkItem };
-      const targetCheck = verifyExpectedFileState(entry.item.absPath, entry.item.expectedHash);
+      const targetCheck = verifyExpectedFileState(checkItem.absPath, checkItem.expectedHash);
       if (!targetCheck.ok) {
-        return {
-          ok: false,
-          exitCode: 1,
+        return failCommit({
           code: targetCheck.code || 'CONCURRENT_MODIFICATION',
-          error: targetCheck.error || `Target changed before write: ${entry.item.relPath}`,
-          projectRoot,
-          sourcePath: safeSource.absPath,
-          sourceRelPath: safeSource.relPath,
-          dryRun: false,
-          pulledFrom,
-          operations: summarizeOperations(plan),
-          conflicts: summarizeOperations(conflicts),
-          legacyFiles,
-          backup: backupResult,
-          baselinesPath: store.filePath,
-        };
+          error: targetCheck.error || `Target changed before write: ${checkItem.relPath}`,
+        });
+      }
+    }
+    // Pruned targets are rechecked too, AFTER verifying local parent containment and identity so a
+    // parent redirected to an SMB/WSL share during backup is never followed under the commit lock.
+    for (const o of pruneQueue) {
+      if (o.reason !== 'unmodified' && o.reason !== 'missing' && o.pruneAction !== 'delete') continue;
+      const parentCheck = verifyOrphanParent(o);
+      if (!parentCheck.ok) {
+        return failCommit({
+          code: parentCheck.code || 'UNSAFE_PATH',
+          error: parentCheck.error || `Unsafe orphan parent: ${o.relPath}`,
+        });
+      }
+      const targetCheck = verifyExpectedFileState(o.absPath, o.expectedHash);
+      if (!targetCheck.ok) {
+        return failCommit({
+          code: targetCheck.code || 'CONCURRENT_MODIFICATION',
+          error: targetCheck.error || `Target changed before write: ${o.relPath}`,
+        });
       }
     }
 
@@ -1301,22 +1314,11 @@ async function syncRulesImpl(opts, state) {
         signal,
       });
       if (!srcWrite.ok) {
-        return {
-          ok: false,
-          exitCode: srcWrite.code === 'ABORT_ERR' ? 130 : 1,
+        return failCommit({
           code: srcWrite.code || 'WRITE_FAILED',
           error: `Failed to update canonical source ${safeSource.relPath}: ${srcWrite.error}`,
-          projectRoot,
-          sourcePath: safeSource.absPath,
-          sourceRelPath: safeSource.relPath,
-          dryRun: false,
-          pulledFrom,
-          operations: summarizeOperations(plan),
-          conflicts: summarizeOperations(conflicts),
-          legacyFiles,
-          backup: backupResult,
-          baselinesPath: store.filePath,
-        };
+          exitCode: srcWrite.code === 'ABORT_ERR' ? 130 : 1,
+        });
       }
     }
     for (const deferred of appliedAfterSourceWrite) {
@@ -1333,22 +1335,11 @@ async function syncRulesImpl(opts, state) {
         signal,
       });
       if (!res.ok) {
-        return {
-          ok: false,
-          exitCode: res.code === 'ABORT_ERR' ? 130 : 1,
+        return failCommit({
           code: res.code || 'WRITE_FAILED',
           error: `Failed to write ${entry.item.relPath}: ${res.error}`,
-          projectRoot,
-          sourcePath: safeSource.absPath,
-          sourceRelPath: safeSource.relPath,
-          dryRun: false,
-          pulledFrom,
-          operations: summarizeOperations(plan),
-          conflicts: summarizeOperations(conflicts),
-          legacyFiles,
-          backup: backupResult,
-          baselinesPath: store.filePath,
-        };
+          exitCode: res.code === 'ABORT_ERR' ? 130 : 1,
+        });
       }
       entry.item.appliedAction = entry.action;
       entry.item.currentHash = entry.desiredHash;
@@ -1366,30 +1357,22 @@ async function syncRulesImpl(opts, state) {
       if (o.pruneAction === 'delete') {
         const del = deleteOrphanedRulesTarget(o);
         if (!del.ok) {
-          return {
-            ok: false,
-            exitCode: 1,
+          return failCommit({
             code: 'PRUNE_FAILED',
             error: `Failed to prune ${o.relPath} (${del.code || 'EIO'}): ${del.error}`,
-            projectRoot,
-            sourcePath: safeSource.absPath,
-            sourceRelPath: safeSource.relPath,
-            dryRun: false,
-            pulledFrom,
-            operations: summarizeOperations(plan),
-            conflicts: summarizeOperations(conflicts),
-            legacyFiles,
-            backup: backupResult,
-            baselinesPath: store.filePath,
-          };
+          });
         }
         o.appliedAction = 'deleted';
       }
     }
 
     // Merge ONLY changed/added baseline entries atomically under lockfile.
+    const removePaths = [
+      ...pruneQueue.map((o) => o.absPath),
+      ...(retireSourceBaseline ? [safeSource.absPath] : []),
+    ];
     const saveRes = updateSyncBaselines(baselineUpdates, {
-      removePaths: pruneQueue.map((o) => o.absPath),
+      removePaths,
       lockHeld: true,
       configDir: opts.configDir,
       baselinesPath: opts.baselinesPath,
@@ -1401,26 +1384,14 @@ async function syncRulesImpl(opts, state) {
       }
     }
     if (!saveRes.ok) {
-      return {
-        ok: false,
-        exitCode: 1,
+      return failCommit({
         code: 'BASELINE_SAVE_FAILED',
         error: `Files synced, but failed to persist baselines: ${saveRes.error}`,
-        projectRoot,
-        sourcePath: safeSource.absPath,
-        sourceRelPath: safeSource.relPath,
-        dryRun: false,
-        pulledFrom,
-        operations: summarizeOperations(plan),
-        conflicts: summarizeOperations(conflicts),
-        legacyFiles,
-        backup: backupResult,
-        baselinesPath: store.filePath,
-      };
+      });
     }
     return null;
   };
-  if (canonicalWillChange || writeQueue.length > 0 || baselineUpdates.length > 0 || pruneQueue.length > 0) {
+  if (canonicalWillChange || writeQueue.length > 0 || baselineUpdates.length > 0 || pruneQueue.length > 0 || retireSourceBaseline) {
     const commit = withSyncCommitLock({ configDir: opts.configDir, baselinesPath: opts.baselinesPath }, commitFailure);
     if (!commit.ok) {
       return {
