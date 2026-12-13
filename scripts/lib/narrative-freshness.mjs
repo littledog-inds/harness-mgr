@@ -14,8 +14,9 @@ import { BUILTIN_THEMES } from '../../src/themes.js';
 import { SEMVER_RE, advanceFenceState } from '../extract-release-notes.mjs';
 
 const H2_BRACKET_RE = /^ {0,3}##\s+\[([^\]]+)\](?:\s*-\s*(\S+))?\s*$/;
-const HISTORICAL_CONTEXT_RE =
-  /\b(?:since|starting with|prior to|before|and earlier|introduced in|added in|removed in|deprecated in)\b/i;
+const HISTORICAL_BEFORE_VER_RE =
+  /\b(?:since|starting with|prior to|before|introduced in|added in|removed in|deprecated in)\s+`?$/i;
+const HISTORICAL_AFTER_VER_RE = /^`?\s+and earlier\b/i;
 
 function normalizeNewlines(text) {
   return String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -286,7 +287,7 @@ export function checkNarrativeDocFreshness(repoRoot, opts = {}) {
 
   const prevVersionRe =
     previousVersion && previousVersion !== version
-      ? new RegExp(`(?<![\\d.])v?${escapeRegExp(previousVersion)}(?!\\d|\\.\\d)`)
+      ? new RegExp(`(?<![\\d.])v?${escapeRegExp(previousVersion)}(?!\\d|\\.\\d)`, 'g')
       : null;
 
   const counts = getLiveRepoCounts(absRoot, opts.liveCounts);
@@ -304,12 +305,25 @@ export function checkNarrativeDocFreshness(repoRoot, opts = {}) {
     }
 
     const entries = activeNarrativeLines(rel, text);
+    if (rel === 'ROADMAP.md' && entries.length === 0) {
+      errors.push('narrative-docs: ROADMAP.md is missing its "## Planned Milestones" heading');
+    }
     for (const { lineNo, line, inFence } of entries) {
       // 1a. Stale previous-version tripwire (includes fenced examples in install.md / winget README!)
-      if (prevVersionRe && prevVersionRe.test(line) && !HISTORICAL_CONTEXT_RE.test(line)) {
-        errors.push(
-          `narrative-docs: ${rel}:${lineNo} contains stale previous version "${previousVersion}" (current is "${version}")`
-        );
+      if (prevVersionRe) {
+        let hasStalePrev = false;
+        for (const m of line.matchAll(prevVersionRe)) {
+          const before = line.slice(0, m.index);
+          const after = line.slice(m.index + m[0].length);
+          if (HISTORICAL_BEFORE_VER_RE.test(before) || HISTORICAL_AFTER_VER_RE.test(after)) continue;
+          hasStalePrev = true;
+          break;
+        }
+        if (hasStalePrev) {
+          errors.push(
+            `narrative-docs: ${rel}:${lineNo} contains stale previous version "${previousVersion}" (current is "${version}")`
+          );
+        }
       }
 
       // 1b. Current-version pin assertions on known versioned examples
@@ -387,8 +401,8 @@ export function checkNarrativeDocFreshness(repoRoot, opts = {}) {
         }
       }
 
-      // 2d. Built-in themes
-      for (const m of line.matchAll(/\b(\d{1,3})\s+built-in\b[^\n]*\bthemes?\b|\b(\d{1,3})-theme\b/gi)) {
+      // 2d. Built-in themes (bounded word window prevents unrelated mentions on the same line matching)
+      for (const m of line.matchAll(/\b(\d{1,3})\s+built-in(?:\s+[a-z0-9,-]+){0,5}\s+themes?\b|\b(\d{1,3})-theme\b/gi)) {
         const claimed = Number.parseInt(m[1] || m[2], 10);
         countChecks++;
         if (claimed !== counts.themes) {
@@ -399,7 +413,7 @@ export function checkNarrativeDocFreshness(repoRoot, opts = {}) {
       }
 
       // 2e. Workflows narrative count
-      for (const m of line.matchAll(/\b(\d{1,3})\s+(?:GitHub\s+Actions\s+)?workflows\b/gi)) {
+      for (const m of line.matchAll(/\b(\d{1,3})\s+GitHub\s+Actions\s+workflows\b/gi)) {
         const claimed = Number.parseInt(m[1], 10);
         countChecks++;
         if (counts.workflows > 0 && claimed !== counts.workflows) {

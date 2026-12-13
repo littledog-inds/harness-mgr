@@ -364,6 +364,15 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
     assert.equal(pngHashFail.ok, false);
     assert.match(pngHashFail.errors.join('\n'), /screenshot-installed\.png.*pngSha256/);
 
+    // 2c. Missing pngSha256 field in sidecar is rejected
+    seedValid();
+    const missingPngHash = structuredClone(meta);
+    delete missingPngHash.screenshots['screenshot-installed.png'].pngSha256;
+    writeRel(dir, SCREENSHOTS_META_REL, JSON.stringify(missingPngHash));
+    const missingPngHashFail = checkScreenshotsFreshness(dir);
+    assert.equal(missingPngHashFail.ok, false);
+    assert.match(missingPngHashFail.errors.join('\n'), /missing a valid pngSha256/);
+
     // 3. Corrupt PNG header
     seedValid();
     writeRel(dir, path.join('docs', 'images', 'screenshot-themes.png'), Buffer.from('not-a-png-file'));
@@ -505,8 +514,8 @@ test('#835: narrative-doc tripwires catch stale previous versions and drifted dy
       [
         '# Harness Manager',
         'Claude Code, OpenAI Codex, Cursor, OpenCode, Gemini CLI, and 12 more.',
-        'Detects 17 coding CLIs and 20 companion desktop apps across 5 workflows and 99 CLI commands.',
-        'Upgrade to v2.13.0.',
+        'Detects 17 coding CLIs and 20 companion desktop apps across 5 GitHub Actions workflows and 99 CLI commands.',
+        'Upgrade to v2.13.0 before running tests.',
       ].join('\n')
     );
     writeRel(

@@ -208,6 +208,7 @@ function buildTerminalHtml(ansiFrame, windowTitle, bgHex = '#11141c') {
 function renderPng(browserPath, html, outPng, widthPx, heightPx) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-shot-'));
   const tmpHtml = path.join(tmpDir, 'frame.html');
+  const tmpPng = path.join(tmpDir, 'out.png');
   const profileDir = path.join(tmpDir, 'profile');
   fs.writeFileSync(tmpHtml, html, 'utf8');
   try {
@@ -223,11 +224,16 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
         `--user-data-dir=${profileDir}`,
         '--force-device-scale-factor=2',
         `--window-size=${widthPx},${heightPx}`,
-        `--screenshot=${outPng}`,
+        `--screenshot=${tmpPng}`,
         pathToFileURL(tmpHtml).href,
       ],
       { stdio: 'pipe', windowsHide: true, timeout: 25000, shell: false }
     );
+    const bytes = fs.readFileSync(tmpPng);
+    if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+      throw new Error(`Browser exited without writing a valid PNG for ${path.basename(outPng)}`);
+    }
+    writeFileAtomic(outPng, bytes, { mode: 0o644, tmpPrefix: '.hm-shot-png' });
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -562,7 +568,11 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
             );
           }
           const actualPng = actualPngHashes.get(file);
-          if (actualPng && typeof rec.pngSha256 === 'string' && rec.pngSha256 !== actualPng) {
+          if (typeof rec.pngSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(rec.pngSha256)) {
+            errors.push(
+              `screenshots: ${SCREENSHOTS_META_REL} entry "${file}" is missing a valid pngSha256; refresh with "node scripts/capture-screenshot.mjs"`
+            );
+          } else if (actualPng && rec.pngSha256 !== actualPng) {
             errors.push(
               `screenshots: ${SCREENSHOTS_DIR_REL}/${file} PNG bytes do not match ${SCREENSHOTS_META_REL} pngSha256 (expected ${rec.pngSha256}, got ${actualPng}); refresh with "node scripts/capture-screenshot.mjs"`
             );
@@ -589,16 +599,14 @@ function writeScreenshotsMeta(repoRoot, rendered) {
   const screenshots = {};
   for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
     const absPng = path.join(repoRoot, SCREENSHOTS_DIR_REL, frame.file);
-    let pngSha256;
-    try {
-      pngSha256 = sha256Hex(fs.readFileSync(absPng));
-    } catch {
-      pngSha256 = undefined;
+    const bytes = fs.readFileSync(absPng);
+    if (bytes.length < PNG_MAGIC.length || !bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
+      throw new Error(`Invalid PNG bytes at ${SCREENSHOTS_DIR_REL}/${frame.file}`);
     }
     screenshots[frame.file] = {
       version: rendered.version,
       ansiSha256: frame.ansiSha256,
-      ...(pngSha256 ? { pngSha256 } : {}),
+      pngSha256: sha256Hex(bytes),
     };
   }
   const payload = {
