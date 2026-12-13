@@ -40,7 +40,8 @@ export class ActionBindings {
       openRemoteInfoModal: session.remote.openRemoteInfoModal,
       getCommandPaletteActions: () => ({
         ...this.baseActions.getCommandPaletteActions(),
-        openBugReport: () => session.reports.openBugReportModal({ contextKind: 'general' }),
+        openBugReport: (o = {}) =>
+          session.reports.openBugReportModal({ contextKind: 'general', view: o?.view === 'errors' ? 'errors' : 'report' }),
         sendFullDiagnostics: () =>
           session.reports.openBugReportForActiveContext({ includeDiagnostics: true, diagnosticScope: 'full' }),
         openRemoteInfo: () => session.remote.openRemoteInfoModal(),

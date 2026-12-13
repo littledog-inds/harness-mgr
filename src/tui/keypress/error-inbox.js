@@ -81,6 +81,14 @@ export async function handleErrorInboxKeypress(ctx, str, key) {
     render();
     return true;
   }
+  // PageUp/PageDown move by the visible page the renderer last measured (#813).
+  if (key?.name === 'pageup' || key?.name === 'pagedown') {
+    const page = Math.max(1, Math.floor(Number(inbox.pageSize) || 0) || 5);
+    const delta = key.name === 'pageup' ? -page : page;
+    inbox.selected = Math.max(0, Math.min(Math.max(0, count - 1), (Number(inbox.selected) || 0) + delta));
+    render();
+    return true;
+  }
   if (key?.name === 'home') {
     inbox.selected = 0;
     render();

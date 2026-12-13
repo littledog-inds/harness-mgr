@@ -440,11 +440,11 @@ test('#811.5: Shell Profiles only advertises r restore when snapshotId exists an
   const helpers = { sep: '---', kvRow: (k, v) => `${k}: ${v}` };
 
   const backedText = stripAnsi(renderShellInspector(withBackup, 90, helpers).join('\n'));
-  assert.match(backedText, /r restore/);
+  assert.match(backedText, /r\]? restore/);
 
   const unbackedText = stripAnsi(renderShellInspector(noBackup, 90, helpers).join('\n'));
-  assert.doesNotMatch(unbackedText, /r restore/);
-  assert.match(unbackedText, /r refresh/);
+  assert.doesNotMatch(unbackedText, /r\]? restore/);
+  assert.match(unbackedText, /r\]? refresh/);
 
   // Global `r` routes to shellProfileRestore only when snapshotId exists; otherwise refreshes.
   const calls = [];

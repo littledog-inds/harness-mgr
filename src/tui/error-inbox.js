@@ -1,6 +1,6 @@
 // TUI "Recorded Errors" tab of the `!` bug-report modal (#675): recorded error groups, their linked GitHub
 // issue, and its last known status. Pure renderer plus small state helpers; the actions live in tui.js.
-import { c, theme, BOX, padRight, truncateVisible, visibleLength, getIconMode, paintSelectedRow, renderBox, sanitizeText } from '../ansi.js';
+import { c, theme, icons, BOX, padRight, truncateVisible, visibleLength, getIconMode, paintSelectedRow, renderBox, sanitizeText, wrapText } from '../ansi.js';
 import { countUnfiledErrors, describeIssueStatus, isUnisolatedTestRunner, readErrorJournal } from '../error-journal.js';
 
 /**
@@ -18,6 +18,27 @@ export function loadErrorInbox(opts = {}) {
   } catch {
     return { entries: [], unfiled: 0, ok: false };
   }
+}
+
+/**
+ * Title for the Bug Report Preview box. It names the Recorded Errors tab only when that tab has content (#675),
+ * and falls back to a compact `Tab: Errors (N)` hint when the full title does not fit `room` cells (#813).
+ *
+ * @param {unknown} errorTabCount
+ * @param {number} room Cells left for the title after the right-hand label and the border padding.
+ * @param {string} sep
+ * @returns {string}
+ */
+export function renderReportTabTitle(errorTabCount, room, sep) {
+  const count = Math.max(0, Math.floor(Number(errorTabCount) || 0));
+  const full = c.bold(theme.accent('Bug Report Preview'));
+  if (count === 0) return full;
+  const candidates = [
+    `${full} ${theme.muted(sep)} ${theme.muted(`Tab: Recorded Errors (${count})`)}`,
+    `${c.bold(theme.accent('Bug Report'))} ${theme.muted(sep)} ${theme.muted(`Tab: Errors (${count})`)}`,
+    theme.muted(`Tab: Errors (${count})`),
+  ];
+  return candidates.find((t) => visibleLength(t) <= room) || candidates[candidates.length - 1];
 }
 
 /**
@@ -169,25 +190,35 @@ export function renderErrorInboxView(inbox, totalW, totalH, opts = null) {
   let off = Math.max(0, Math.min(Math.floor(Number(inbox?.scrollOffset) || 0), maxOff));
   if (selected < off) off = selected;
   if (selected >= off + listCap) off = selected - listCap + 1;
-  if (inbox) inbox.scrollOffset = off;
+  if (inbox) {
+    inbox.scrollOffset = off;
+    // PageUp/PageDown in the keypress handler move by one visible page.
+    inbox.pageSize = listCap;
+  }
 
   // Status column fits the longest visible status (`fixed in v2.14.0`, `closed (not planned)`).
   const statusW = Math.min(20, Math.max(12, ...entries.slice(off, off + listCap).map((e) => describeIssueStatus(e).length)));
   const content = [...header];
   if (entries.length === 0) {
-    content.push(` ${theme.muted('No errors recorded. hm records redacted errors here when a command fails.')}`);
+    // Wrap instead of clipping so the whole hint stays readable at narrow widths (#813).
+    // With no selection the two detail rows are blank, so the message may use them too.
+    const emptyLines = wrapText('No errors recorded. hm records redacted errors here when a command fails.', Math.max(10, innerW - 2));
+    for (const l of emptyLines.slice(0, listCap + 2)) content.push(` ${theme.muted(l)}`);
   }
+  // A pointer marks the selected row so the selection survives NO_COLOR and monochrome terminals (#813).
+  const pointer = icons.pointer;
   for (let i = off; i < Math.min(entries.length, off + listCap); i++) {
     const e = entries[i];
     const status = describeIssueStatus(e);
     const issue = e.issueNumber ? `#${e.issueNumber}` : '';
-    const left = ` ${e.id} ${padRight(`${e.count}x`, 5)} ${padRight(status, statusW)} ${padRight(issue, 6)} `;
+    const id = sanitizeText(String(e.id ?? ''));
+    const count = padRight(`${Number(e.count) || 0}x`, 5);
     const msg = sanitizeText(`${e.code}: ${e.message}`);
-    const row = `${left}${msg}`;
     if (i === selected) {
+      const row = `${pointer} ${id} ${count} ${padRight(status, statusW)} ${padRight(issue, 6)} ${msg}`;
       content.push(paintSelectedRow(truncateVisible(row, innerW), innerW));
     } else {
-      const styled = ` ${c.bold(theme.text(e.id))} ${theme.muted(padRight(`${e.count}x`, 5))} ${statusStyle(status)(padRight(status, statusW))} ${theme.accent2(padRight(issue, 6))} ${theme.text(msg)}`;
+      const styled = `  ${c.bold(theme.text(id))} ${theme.muted(count)} ${statusStyle(status)(padRight(status, statusW))} ${theme.accent2(padRight(issue, 6))} ${theme.text(msg)}`;
       content.push(truncateVisible(styled, innerW));
     }
   }
@@ -196,10 +227,13 @@ export function renderErrorInboxView(inbox, totalW, totalH, opts = null) {
   const cur = entries[selected];
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
   if (cur) {
-    const labels = (cur.issueLabels || []).slice(0, 4).join(', ');
+    const labels = (Array.isArray(cur.issueLabels) ? cur.issueLabels : []).slice(0, 4).join(', ');
+    // A hand-edited or older journal may hold a non-string lastSeen; never let it crash the render (#813).
+    const dash = isAscii ? '-' : '—';
+    const lastSeen = typeof cur.lastSeen === 'string' && cur.lastSeen ? sanitizeText(cur.lastSeen.replace('T', ' ').slice(0, 16)) : dash;
     content.push(
       truncateVisible(
-        ` ${theme.muted('Last seen:')} ${theme.text(sanitizeText(cur.lastSeen.replace('T', ' ').slice(0, 16)))} ${theme.muted(sep)} ${theme.muted('cmd:')} ${theme.text(cur.subcommand ? `hm ${cur.subcommand}` : '—')} ${theme.muted(sep)} ${theme.muted(cur.kind)}`,
+        ` ${theme.muted('Last seen:')} ${theme.text(lastSeen)} ${theme.muted(sep)} ${theme.muted('cmd:')} ${theme.text(cur.subcommand ? sanitizeText(`hm ${cur.subcommand}`) : dash)} ${theme.muted(sep)} ${theme.muted(sanitizeText(String(cur.kind ?? '')))}`,
         innerW
       )
     );
@@ -210,7 +244,9 @@ export function renderErrorInboxView(inbox, totalW, totalH, opts = null) {
       )
     );
   } else {
-    content.push('', '');
+    // Blank detail rows, minus any the wrapped empty-state message already used.
+    const used = Math.max(0, content.length - header.length - listCap - 1);
+    for (let i = used; i < 2; i++) content.push('');
   }
 
   if (inbox?.statusMessage) {

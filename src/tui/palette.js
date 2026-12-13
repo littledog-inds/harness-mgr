@@ -23,6 +23,7 @@ import {
   getUiGlyphs,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey } from './input.js';
+import { buildBugReportPaletteItems } from './palette-bug-report.js';
 
 const BOUNDARY_PREV_RE = /[\s\-_/:.([·→>]/;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
@@ -558,24 +559,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       keywords: ['backup', 'checkpoint', 'snapshot', 'create', 'save', 'config', 'skills', 'recovery'],
       run: () => act.createManualBackup?.(),
     },
-    {
-      id: 'action:report-bug',
-      category: 'Actions',
-      label: 'Report a Bug / Open GitHub Issue',
-      hint: 'bug',
-      keywords: ['bug', 'report', 'github', 'issue', 'feedback', 'crash', 'error', 'problem', 'gh'],
-      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
-      run: () => act.openBugReport?.(),
-    },
-    {
-      id: 'action:send-diagnostics',
-      category: 'Actions',
-      label: 'Send Full Diagnostics / Create GitHub Issue',
-      hint: '! / Ctrl+B',
-      keywords: ['diagnostics', 'bundle', 'send', 'bug', 'report', 'github', 'issue', 'doctor', 'guid', 'system'],
-      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
-      run: () => act.sendFullDiagnostics?.(),
-    },
+    ...buildBugReportPaletteItems(s, act),
     ...(s.remoteControl?.enabled
       ? [
           {

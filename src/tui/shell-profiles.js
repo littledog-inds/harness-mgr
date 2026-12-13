@@ -1,8 +1,9 @@
 // Pure TUI helpers for the Ecosystem "Shell Profiles" section (issue #668).
 // No filesystem or network I/O: profile data (already secret-free) comes from `state.shellProfiles`.
 
-import { c, theme, icons, sanitizeText, truncateVisible, wrapText } from '../ansi.js';
+import { c, theme, icons, sanitizeText, truncateVisible } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { fitActionHints } from './hints.js';
 
 const MAX_PATHS_SHOWN = 8;
 
@@ -28,13 +29,7 @@ export function buildShellProfileRows(profiles) {
   for (const p of Array.isArray(profiles) ? profiles : []) {
     const drift = p?.drift?.status || 'unknown';
     if (!p?.exists && drift !== 'missing') continue;
-    const aiCount = Array.isArray(p.aiEnvNames) ? p.aiEnvNames.length : 0;
-    const pathCount = Array.isArray(p.pathAdditions) ? p.pathAdditions.length : 0;
-    const subtitle = [
-      `PATH+${pathCount}`,
-      aiCount > 0 ? `AI env ${aiCount}` : null,
-      shellDriftText(drift),
-    ].filter(Boolean).join(' · ');
+    const subtitle = `${shellPathEnvText(p)} · ${shellDriftText(drift)}`;
     rows.push({
       key: `shell:${p.id}`,
       kind: 'shell',
@@ -53,6 +48,18 @@ export function buildShellProfileRows(profiles) {
     });
   }
   return rows;
+}
+
+/**
+ * `PATH+3 · AI env 2` summary for the PATH / AI ENV column; the AI part is omitted when no AI variable is set.
+ *
+ * @param {any} profile
+ * @returns {string}
+ */
+export function shellPathEnvText(profile) {
+  const pathCount = Array.isArray(profile?.pathAdditions) ? profile.pathAdditions.length : 0;
+  const aiCount = Array.isArray(profile?.aiEnvNames) ? profile.aiEnvNames.length : 0;
+  return aiCount > 0 ? `PATH+${pathCount} · AI env ${aiCount}` : `PATH+${pathCount}`;
 }
 
 /** Status cell for the list pane. */
@@ -113,10 +120,16 @@ export function renderShellInspector(row, innerW, helpers) {
 
   if (!helpers.isPopup) {
     out.push('');
-    const hint = drift.snapshotId
-      ? 'Enter actions · v redacted preview · d diff vs backup · H history · r restore'
-      : 'Enter actions · v redacted preview · d diff vs backup · H history · r refresh';
-    out.push(...wrapText(theme.muted(hint), Math.max(10, innerW - 2)).map((l) => ` ${l}`));
+    // Keycap hints (#813); `r` restores only when a backup exists, otherwise it is the global refresh.
+    const hints = [];
+    if (p.exists) hints.push({ key: 'v', label: 'preview', short: 'view', style: theme.subtle });
+    hints.push(
+      { key: 'd', label: 'diff vs backup', short: 'diff', style: theme.subtle },
+      { key: 'H', label: 'history', short: 'hist', style: theme.subtle },
+      drift.snapshotId ? { key: 'r', label: 'restore', style: theme.warn } : { key: 'r', label: 'refresh', style: theme.subtle },
+      { key: 'Enter', label: 'actions' }
+    );
+    out.push(fitActionHints(hints, innerW));
   }
   return out;
 }

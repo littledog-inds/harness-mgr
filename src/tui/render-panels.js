@@ -4,6 +4,8 @@ import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicate
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, renderFooterNotice, truncatePathMiddle } from './hints.js';
 export { renderFooterNotice };
+import { installedAppHints, installedCliHints } from './installed-hints.js';
+import { canOfferUninstall } from './actions/uninstall.js';
 import {
   c,
   theme,
@@ -1258,12 +1260,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + theme.subtle(l));
       }
     }
-    if (!isPopup) {
-      const acts = [];
-      if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
-      acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
-      actionFooter.push(sep, ' ' + acts.join('  '));
-    }
+    if (!isPopup) actionFooter.push(sep, fitActionHints(installedAppHints(item), innerW));
   } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
     const kindLabels = {
       utility: theme.warn('Utility (UTIL)'),
@@ -1394,6 +1391,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         }
       }
       if (item.homepage) acts.push({ key: 'o', label: 'web', style: theme.subtle });
+      if (canOfferUninstall(item)) acts.push({ key: 'X', label: 'uninstall', style: theme.warn });
       acts.push({ key: 'Enter', label: 'actions' });
       actionFooter.push(sep, fitActionHints(acts, innerW));
     }
@@ -1476,17 +1474,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
       }
     }
-    if (!isPopup) {
-      const acts = [];
-      if (item.health === 'needs-repair') acts.push(`${theme.keyCap('u')} ${theme.text('repair')}`);
-      else if (item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
-      if (item.duplicates?.length) acts.push(`${theme.keyCap('x')} ${theme.warn('fix dupes')}`);
-      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
-      if (item.doctorAction) acts.push(`${theme.keyCap('d')} ${theme.text('doctor')}`);
-      if (acts.length) {
-        actionFooter.push(sep, ' ' + acts.join('  '));
-      }
-    }
+    if (!isPopup) actionFooter.push(sep, fitActionHints(installedCliHints(item), innerW));
   } else if (tabId === 'discover') {
     const kindLabels = {
       cli: 'CLI Harness',

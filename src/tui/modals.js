@@ -27,6 +27,7 @@ import {
   compositeCenteredOverlay,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { renderReportTabTitle } from './error-inbox.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { normalizeAsciiChrome } from './ascii-chrome.js';
 
@@ -1841,11 +1842,8 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
       ? theme.muted(`${off + 1}-${endLine}/${wrapped.length}`)
       : theme.muted(`${wrapped.length} lines`);
 
-  const errorTabCount = Math.max(0, Math.floor(Number(bm?.errorTabCount) || 0));
-  const reportTitle = c.bold(theme.accent('Bug Report Preview'));
   return renderBox({
-    // The Recorded Errors tab is always one `Tab` away; the title names it only when it has content (#675).
-    title: errorTabCount > 0 && innerW >= 60 ? `${reportTitle} ${theme.muted(isAscii ? '|' : '·')} ${theme.muted(`Tab: Recorded Errors (${errorTabCount})`)}` : reportTitle,
+    title: renderReportTabTitle(bm?.errorTabCount, innerW - visibleLength(rightTitle) - 6, sep),
     rightTitle,
     width: boxW,
     height: boxH,
