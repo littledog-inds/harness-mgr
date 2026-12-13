@@ -108,6 +108,28 @@ test('catalog: all 32 skills in catalog/registry.json have valid skillCategory, 
   assert.ok(elements.skillIds.includes('writing-clearly-and-concisely'));
 });
 
+test('#575: Discover installs only Vitest from its multi-skill repository on every supported platform', () => {
+  const registry = loadBundledRegistry();
+  const homepage = 'https://github.com/antfu/skills';
+  const environments = [
+    { platform: 'win32', isWsl: false },
+    { platform: 'darwin', isWsl: false },
+    { platform: 'linux', isWsl: false },
+    { platform: 'linux', isWsl: true },
+  ];
+  for (const env of environments) {
+    const catalog = buildDiscoverCatalog({}, { registry, hostProbes: false, ...env });
+    const vitest = catalog.find((item) => item.id === 'skill-vitest');
+    assert.ok(vitest, `Missing Vitest on ${env.isWsl ? 'WSL' : env.platform}`);
+    assert.equal(vitest.homepage, homepage);
+    assert.deepEqual(vitest.skillIds, ['vitest']);
+    assert.equal(vitest.defaultInstall.cmd, 'npx');
+    assert.deepEqual(vitest.defaultInstall.args, [
+      '--yes', '--package=skills', 'skills', 'add', homepage, '--skill', 'vitest', '-g', '-y',
+    ]);
+  }
+});
+
 test('registry: validateRegistryPayload accepts valid skillCategory and rejects invalid slugs/types', () => {
   const validPayload = validateRegistryPayload({
     schemaVersion: 2,
