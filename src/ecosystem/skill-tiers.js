@@ -457,8 +457,9 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
  * Measure every valid copy of scanned skills once per real path. Sets `disclosure` on each copy and
  * on the skill itself (its primary copy).
  *
- * @param {Array<any>} skills `scanSkills()` records
- * @returns {Array<any>}
+ * @template {Array<any>} T
+ * @param {T} skills `scanSkills()` records
+ * @returns {T}
  */
 export function attachSkillDisclosure(skills) {
   /** @type {Map<string, ReturnType<typeof measureSkillFile>>} */

@@ -1684,38 +1684,19 @@ export function auditRulesBudget({
     if (rep) harnessReports.push(rep);
   }
 
-  // 5. GitHub Copilot
+  // 5–6. GitHub Copilot and Windsurf each load one workspace instruction file.
   if (cleanCwd) {
-    const rep = buildHarnessChain({
-      harnessId: 'copilot',
-      harness: 'GitHub Copilot',
-      entries: [
-        {
-          path: path.join(cleanCwd, '.github', 'copilot-instructions.md'),
-          fileName: '.github/copilot-instructions.md',
-          scope: 'workspace',
-          format: 'copilot-instructions',
-        },
-      ],
-    });
-    if (rep) harnessReports.push(rep);
-  }
-
-  // 6. Windsurf
-  if (cleanCwd) {
-    const rep = buildHarnessChain({
-      harnessId: 'windsurf',
-      harness: 'Windsurf',
-      entries: [
-        {
-          path: path.join(cleanCwd, '.windsurfrules'),
-          fileName: '.windsurfrules',
-          scope: 'workspace',
-          format: 'windsurfrules',
-        },
-      ],
-    });
-    if (rep) harnessReports.push(rep);
+    for (const [harnessId, harness, fileName, format] of [
+      ['copilot', 'GitHub Copilot', '.github/copilot-instructions.md', 'copilot-instructions'],
+      ['windsurf', 'Windsurf', '.windsurfrules', 'windsurf'],
+    ]) {
+      const rep = buildHarnessChain({
+        harnessId,
+        harness,
+        entries: [{ path: path.join(cleanCwd, fileName), fileName, scope: 'workspace', format }],
+      });
+      if (rep) harnessReports.push(rep);
+    }
   }
 
   // 7. Cline (.clinerules file or .clinerules/*.md)

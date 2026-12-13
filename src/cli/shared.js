@@ -627,10 +627,8 @@ export const COMMAND_SPECS = [
     examples: [
       'hm skills',
       'hm skills --plain',
-      'hm skills --budget',
-      'hm skills --budget --json',
-      'hm skills lint --ci',
-      'hm skills lint --strict --cwd .',
+      'hm skills --budget', 'hm skills --budget --json',
+      'hm skills lint --ci', 'hm skills lint --strict --cwd .',
       'hm skills --diff superpowers',
       'hm skills sync --all --dry-run',
       'hm skills sync superpowers --yes',

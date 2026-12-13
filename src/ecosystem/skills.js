@@ -906,7 +906,5 @@ export function scanSkills(params = {}) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  // #742: opt-in Tier 1/2/3 progressive-disclosure footprints per copy (reads references/ and scripts/).
-  if (params.measureDisclosure === true) attachSkillDisclosure(skills);
-  return skills;
+  return params.measureDisclosure === true ? attachSkillDisclosure(skills) : skills;
 }

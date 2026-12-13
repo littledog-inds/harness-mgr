@@ -95,3 +95,31 @@ export function getDoctorKindCategory(kind) {
     ? DOCTOR_KIND_META[kind].category
     : null;
 }
+
+/**
+ * File-backed Tier 3 diagnostic kinds that expose a redacted file preview (`[v]`) and `open-config` (`[o]`).
+ */
+export const TIER3_FILE_BACKED_PREVIEW_KINDS = Object.freeze(
+  new Set([
+    'config-secret',
+    'config-syntax',
+    'workspace-approval',
+    'instruction-shadowing',
+    'instruction-size',
+    'skill-budget',
+    'skill-eager-load',
+    'skill-broken-reference',
+    'skill-override',
+    'hook-broken',
+    'statusline-broken',
+    'hook-hygiene',
+    'hook-duplicate',
+    'instruction-hygiene',
+    'gitignore-leak',
+    'mcp-broken',
+    'mcp-live-error',
+    'mcp-live-timeout',
+    'mcp-context-cost',
+    'mcp-live-skipped',
+  ])
+);

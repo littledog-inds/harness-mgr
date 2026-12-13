@@ -2,6 +2,7 @@
 // and strictly redacted Ask Agent handoff prompt builder (#280).
 // Zero runtime dependencies; Node >=20.0 ESM; shell: false; fail-closed secret & home-path redaction.
 
+import { TIER3_FILE_BACKED_PREVIEW_KINDS } from './doctor-kinds.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { redactSensitiveOutput, redactYamlSecretBlocks } from './redaction.js';
@@ -30,33 +31,7 @@ export const TIER3_STANDARDIZED_KINDS = Object.freeze([
   'hook-hygiene',
 ]);
 
-/**
- * File-backed Tier 3 diagnostic kinds that expose a redacted file preview (`[v]`) and `open-config` (`[o]`).
- */
-export const TIER3_FILE_BACKED_PREVIEW_KINDS = Object.freeze(
-  new Set([
-    'config-secret',
-    'config-syntax',
-    'workspace-approval',
-    'instruction-shadowing',
-    'instruction-size',
-    'skill-budget',
-    'skill-eager-load',
-    'skill-broken-reference',
-    'skill-override',
-    'hook-broken',
-    'statusline-broken',
-    'hook-hygiene',
-    'hook-duplicate',
-    'instruction-hygiene',
-    'gitignore-leak',
-    'mcp-broken',
-    'mcp-live-error',
-    'mcp-live-timeout',
-    'mcp-context-cost',
-    'mcp-live-skipped',
-  ])
-);
+export { TIER3_FILE_BACKED_PREVIEW_KINDS };
 
 const EXTRA_SECRET_TOKEN_RE =
   /\b(?:sk-(?:ant-|proj-|svcacct-|or-v1-|live-|test-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b/g;
