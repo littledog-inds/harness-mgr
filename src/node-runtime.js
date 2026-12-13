@@ -274,6 +274,10 @@ export function classifyNodeManager(execPath, opts = {}) {
     return makeManager('unknown');
   }
 
+  if (platform === 'linux' && home && path.posix.isAbsolute(home) && path.posix.isAbsolute(real || raw)) {
+    const relative = path.posix.relative(inHome('.local/share'), real || raw);
+    if (/^node-v\d{1,4}\.\d{1,6}\.\d{1,6}-linux-arm64\/bin\/node$/.test(relative)) return makeManager('official');
+  }
   if (match(/^\/usr\/local\/(?:bin|lib\/nodejs)\//) || match(/^\/opt\/node[^/]*\/bin\/node$/)) return makeManager('official');
   if (match(/^\/(?:usr\/)?bin\/node(?:js)?$/) || match(/^\/usr\/lib\/node/)) {
     const resolver = opts.osPkgResolver;

@@ -1,0 +1,32 @@
+name: ARM64 Linux release gate
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 5 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-linux.yml'
+      - 'scripts/arm64-release-gate.sh'
+      - 'scripts/lib/arm64-release-checks.mjs'
+      - 'src/node-runtime.js'
+
+permissions:
+  contents: read
+
+jobs:
+  bare-ubuntu:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the candidate inside bare ARM64 Ubuntu 26.04
+        run: |
+          docker run --rm --platform linux/arm64 \
+            --volume "${GITHUB_WORKSPACE}:/repo:ro" --workdir /repo \
+            public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
+            bash scripts/arm64-release-gate.sh --container
