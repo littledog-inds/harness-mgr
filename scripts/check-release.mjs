@@ -87,6 +87,8 @@ const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const H2_BRACKET_RE = /^ {0,3}##\s+\[([^\]]+)\](?:\s*-\s*(\S+))?\s*$/;
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const SUBPROCESS_TIMEOUT_MS = 30_000;
+// Packing the full release on a busy Windows runner takes longer than a gh request.
+const NPM_PACK_TIMEOUT_MS = 120_000;
 
 export function isValidSemver(raw) {
   return typeof raw === 'string' && SEMVER_RE.test(raw.trim());
@@ -1013,7 +1015,7 @@ export function resolveNpmCommand(repoRoot = REPO_ROOT, options = {}) {
  * Execute `npm pack --dry-run --json` and return the packed POSIX file paths.
  *
  * @param {string} [repoRoot]
- * @param {{ env?: Record<string, string | undefined> }} [options]
+ * @param {{ env?: Record<string, string | undefined>, spawnSync?: typeof spawnSync }} [options]
  */
 export function runNpmPackDryRun(repoRoot = REPO_ROOT, options = {}) {
   const env = options.env ?? process.env;
@@ -1023,29 +1025,35 @@ export function runNpmPackDryRun(repoRoot = REPO_ROOT, options = {}) {
   }
 
   const safeEnv = buildExternalEnv(repoRoot, env);
-  const res = spawnSync(npmTool.command, [...npmTool.prefixArgs, 'pack', '--dry-run', '--json'], {
+  const run = options.spawnSync ?? spawnSync;
+  const res = run(npmTool.command, [...npmTool.prefixArgs, 'pack', '--dry-run', '--json'], {
     cwd: repoRoot,
     env: safeEnv,
     encoding: 'utf8',
     shell: false,
     windowsHide: true,
-    timeout: SUBPROCESS_TIMEOUT_MS,
+    timeout: NPM_PACK_TIMEOUT_MS,
     maxBuffer: 16 * 1024 * 1024,
   });
 
   if (res.error || res.signal || res.status !== 0) {
-    const detail = (res.stderr || res.stdout || res.error?.message || `exit ${res.status}`).trim();
+    let detail = res.signal ? `signal ${res.signal}` : `exit ${res.status}`;
+    if (res.error) {
+      detail = res.error.code === 'ETIMEDOUT'
+        ? `timed out after ${NPM_PACK_TIMEOUT_MS} ms`
+        : res.error.code || 'process error';
+    }
     return { ok: false, files: [], errors: [`npm pack --dry-run --json failed: ${detail}`] };
   }
 
   let parsed;
   try {
     parsed = JSON.parse((res.stdout || '').trim());
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       files: [],
-      errors: [`npm pack --dry-run --json returned invalid JSON (${err.message})`],
+      errors: ['npm pack --dry-run --json returned invalid JSON'],
     };
   }
 

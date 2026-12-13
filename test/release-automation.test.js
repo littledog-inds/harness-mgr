@@ -27,6 +27,7 @@ import {
   collectRuntimeModulePaths,
   checkNpmPackAllowlist,
   resolveNpmCommand,
+  runNpmPackDryRun,
   checkSecurityAdvisories,
   checkSecurityAlerts,
   runReleaseChecks,
@@ -1070,6 +1071,29 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
   assert.ok(!badJsonRes.errors.join('\n').includes(leakedSecret), 'parse failure must never echo raw body');
 });
 
+test('#821: npm pack gives a slow child time to exit and rejects output from a failed child', () => {
+  const manifest = JSON.stringify([{ files: [{ path: 'package.json' }] }]);
+  const failed = (code) => Object.assign(new Error('private diagnostic'), { code });
+  for (const [processResult, expected] of [
+    [{ status: null, error: failed('ETIMEDOUT'), signal: 'SIGTERM' }, 'timed out after 120000 ms'],
+    [{ status: null, error: failed('ENOENT') }, 'ENOENT'],
+    [{ status: null, signal: 'SIGTERM' }, 'signal SIGTERM'],
+    [{ status: 1 }, 'exit 1'],
+  ]) {
+    const result = runNpmPackDryRun(REPO_ROOT, {
+      spawnSync: (_command, _args, options) => {
+        assert.equal(options.timeout, 120_000);
+        return { stdout: manifest, stderr: 'private diagnostic', ...processResult };
+      },
+    });
+    assert.deepEqual(result, { ok: false, files: [], errors: [`npm pack --dry-run --json failed: ${expected}`] });
+  }
+  const malformed = runNpmPackDryRun(REPO_ROOT, {
+    spawnSync: () => ({ status: 0, stdout: 'private diagnostic' }),
+  });
+  assert.deepEqual(malformed, { ok: false, files: [], errors: ['npm pack --dry-run --json returned invalid JSON'] });
+});
+
 test('#250: runReleaseChecks and check-release CLI pass on the live repository with isolated npm cache', () => {
   const tmpDir = makeTempDir('hm-npm-pack-iso-');
   try {
@@ -1081,9 +1105,15 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
       npm_config_update_notifier: 'false',
     };
 
-    const res = runReleaseChecks({ repoRoot: REPO_ROOT, env: isolatedEnv });
+    const res = runReleaseChecks({
+      repoRoot: REPO_ROOT,
+      env: isolatedEnv,
+      checkAlerts: true,
+      runGh: () => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' }),
+    });
     assert.equal(res.ok, true, res.errors.join('\n'));
     assert.equal(res.version, JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version);
+    assert.ok(res.summary.some((s) => s.includes('security-alerts: OK')));
 
     const cliRes = spawnSync(
       process.execPath,
@@ -1125,14 +1155,6 @@ test('#250: runReleaseChecks and check-release CLI pass on the live repository w
     assert.equal(parseCheckCliArgs(['--check-alerts', '--allow-alerts-for-version', 'bad']).error !== null, true);
     assert.equal(parseCheckCliArgs(['--bad-flag']).error !== null, true);
 
-    const withAlerts = runReleaseChecks({
-      repoRoot: REPO_ROOT,
-      env: isolatedEnv,
-      checkAlerts: true,
-      runGh: () => ({ status: 0, stdout: 'HTTP/2.0 200 OK\r\n\r\n[]', stderr: '' }),
-    });
-    assert.equal(withAlerts.ok, true, withAlerts.errors.join('\n'));
-    assert.ok(withAlerts.summary.some((s) => s.includes('security-alerts: OK')));
   } finally {
     rmTemp(tmpDir);
   }
