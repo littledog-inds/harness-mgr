@@ -13,7 +13,7 @@ import {
   getTheme,
   formatOsc8Link,
   isColorEnabled,
-  isTruecolorEnabled,
+  hasTruecolor,
   renderBox,
   sanitizeText,
   segmentGraphemes,
@@ -266,7 +266,7 @@ export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null, opt
     return isAscii ? s.replace(/[^\x20-\x7e]/g, '?') : s;
   };
   const info = am.info;
-  const logoMode = isAscii || !colorOn ? 'ascii' : opts.colorDepth || (isTruecolorEnabled() ? 'truecolor' : '256');
+  const logoMode = isAscii || !colorOn ? 'ascii' : opts.colorDepth || (hasTruecolor() ? 'truecolor' : '256');
   const animates = layout !== 'compact' && logoMode !== 'ascii' && !opts.reducedMotion;
   const logo = layout === 'compact' ? [] : renderAboutLogo({ mode: logoMode, tick: animates ? am.animTick || 0 : 0 });
   const logoPad = layout === 'side' ? ABOUT_LOGO_WIDTH + 2 : 0;
@@ -380,4 +380,32 @@ export function buildAboutModal(am, selfUpdate, totalW, totalH, meta = null, opt
     focused: true,
     scrollbar: maxScroll > 0 ? { offset: scroll, visible: listH, total: rows.length } : null,
   });
+}
+
+/**
+ * Translate About content coordinates into one-based terminal mouse coordinates.
+ * @param {Record<string, any>} hitMap
+ * @param {AboutModalMeta} meta
+ * @param {{ leftPad: number, topPad: number, modalW: number, modalH: number }} placement
+ */
+export function setAboutHitMap(hitMap, meta, placement) {
+  const startCol = placement.leftPad + 1;
+  const startRow = placement.topPad + 3;
+  hitMap.aboutMaxScroll = meta.maxScroll;
+  hitMap.aboutListH = meta.listH;
+  hitMap.aboutLinkRows = meta.linkRows;
+  hitMap.aboutAnimated = Boolean(meta.animated);
+  hitMap.aboutLinkHits = (meta.links || []).map((link) => ({
+    id: link.id,
+    url: link.url,
+    row: startRow + link.row,
+    startCol: startCol + link.col,
+    endCol: startCol + link.col + link.width - 1,
+  }));
+  hitMap.aboutBounds = {
+    startCol,
+    endCol: startCol + placement.modalW - 1,
+    startRow,
+    endRow: startRow + placement.modalH - 1,
+  };
 }

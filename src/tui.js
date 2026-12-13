@@ -886,7 +886,6 @@ export async function runTui(opts = {}) {
   let toastTimer = null;
   // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
   const streamRepaint = createRenderCoalescer({ render: () => render({ reuseDerived: true }) });
-  // About logo animation (#733): runs only while the last paint showed an animated portrait.
   const aboutAnimator = createAboutAnimator({
     state,
     repaint: () => render({ reuseDerived: true }),
@@ -1282,14 +1281,7 @@ export async function runTui(opts = {}) {
     jobSuspendOwnsScreen = !exited && !tuiSuspended;
     if (!jobSuspendOwnsScreen) return;
     tuiSuspended = true;
-    clearToastTimer();
-    streamRepaint.cancel();
-    aboutAnimator.stop();
-    if (spinTimer) {
-      clearInterval(spinTimer);
-      spinTimer = null;
-    }
-    stdout.off?.('resize', onResize);
+    stopScreenUpdates();
     resetFrameBuffer();
     try {
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
@@ -1424,14 +1416,7 @@ export async function runTui(opts = {}) {
       pendingAsyncCopyFinish = null;
       prev(false);
     }
-    clearToastTimer();
-    streamRepaint.cancel();
-    aboutAnimator.stop();
-    if (spinTimer) {
-      clearInterval(spinTimer);
-      spinTimer = null;
-    }
-    stdout.off?.('resize', onResize);
+    stopScreenUpdates();
     jobControl?.dispose();
     keyStream?.destroyDemuxer?.();
     remoteInput?.demuxer.destroyDemuxer();
@@ -1912,6 +1897,17 @@ export async function runTui(opts = {}) {
       state.settingsModal.activeIconMode = state.iconInfo?.mode || null;
     }
     updateSpinnerLifecycle();
+  }
+
+  function stopScreenUpdates() {
+    clearToastTimer();
+    streamRepaint.cancel();
+    aboutAnimator.stop();
+    if (spinTimer) {
+      clearInterval(spinTimer);
+      spinTimer = null;
+    }
+    stdout.off?.('resize', onResize);
   }
 
   function updateSpinnerLifecycle() {
@@ -3212,14 +3208,7 @@ export async function runTui(opts = {}) {
 
     releasePending();
     tuiSuspended = true;
-    clearToastTimer();
-    streamRepaint.cancel();
-    aboutAnimator.stop();
-    if (spinTimer) {
-      clearInterval(spinTimer);
-      spinTimer = null;
-    }
-    stdout.off?.('resize', onResize);
+    stopScreenUpdates();
     resetFrameBuffer();
     try {
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);

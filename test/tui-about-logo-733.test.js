@@ -29,7 +29,7 @@ import { createKeypressHandler } from '../src/tui/keypress.js';
 import { createMouseHandler } from '../src/tui/mouse.js';
 import { createTuiActions } from '../src/tui/actions.js';
 import { buildOpenExternalInvocation } from '../src/platform.js';
-import { getIconMode, isColorEnabled, setColorEnabled, setIconMode, stripAnsi, visibleLength } from '../src/ansi.js';
+import { getIconMode, isColorEnabled, setColorEnabled, setIconMode, stripAnsi, theme, visibleLength } from '../src/ansi.js';
 
 const prevIcons = getIconMode();
 const prevColor = isColorEnabled();
@@ -190,7 +190,8 @@ test('#733 links: an unsafe link renders as plain text and is never focusable or
   assert.deepEqual(getFocusableAboutLinkIds(info), ['repo', 'docs']);
   assert.equal(getAboutLinks(info).find((l) => l.id === 'issues')?.url, null);
   const f = render({ info }, 110);
-  assert.ok(f.text.some((l) => l.includes('http://insecure.test/issues')));
+  const issuesRow = f.text.find((line) => /\bIssues\s/.test(line));
+  assert.equal(issuesRow?.match(/\bIssues\s+(\S+)/)?.[1], info.issues);
   assert.ok(!f.meta.links.some((l) => l.id === 'issues' || l.id === 'org'));
   assert.ok(!f.text.some((l) => /\bOrg\b/.test(l)), 'an empty org hides its row');
   assert.doesNotMatch(f.raw, /\x1b\]8;;http:/);
@@ -455,7 +456,7 @@ test('#733 TUI: Tab / Shift+Tab cycle link focus and Enter opens the focused lin
   await h.key('\r', 'return');
   assert.equal(h.calls.opened.at(-1), h.state.aboutModal.info.org);
   assert.equal(getTopActiveModal(h.state), 'about', 'Enter on a link keeps About open');
-  assert.match(stripAnsi(h.frame().lines.join('\n')), /\[Enter\] open/);
+  assert.ok(stripAnsi(h.frame().lines.join('\n')).includes(stripAnsi(`${theme.keyCap('Enter')} open`)));
 
   const fresh = harness();
   fresh.actions.openAboutModal();
@@ -496,10 +497,10 @@ test('#733 TUI: Enter does not open a focused link that is scrolled off screen',
   h.frame();
   await h.key('\t', 'tab');
   assert.equal(h.state.aboutModal.focusedLink, 'repo');
-  assert.match(stripAnsi(h.frame().lines.join('\n')), /\[Enter\] open/);
+  assert.ok(stripAnsi(h.frame().lines.join('\n')).includes(stripAnsi(`${theme.keyCap('Enter')} open`)));
   await h.key('', 'end');
   assert.ok(!h.runtime.lastHitMap.aboutLinkHits.some((l) => l.id === 'repo'), 'repo is off screen');
-  assert.match(stripAnsi(h.frame().lines.join('\n')), /\[Tab\] links/, 'footer stops promising Enter open');
+  assert.ok(stripAnsi(h.frame().lines.join('\n')).includes(stripAnsi(`${theme.keyCap('Tab')} links`)), 'footer offers link focus');
   await h.key('\r', 'return');
   assert.equal(h.calls.opened.length, 0);
   assert.equal(h.state.aboutModal, null, 'Enter falls back to closing');

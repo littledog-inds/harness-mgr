@@ -31,7 +31,7 @@ import {
 } from './ecosystem.js';
 import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
-import { buildAboutModal } from './about.js';
+import { buildAboutModal, setAboutHitMap } from './about.js';
 import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
@@ -1140,25 +1140,7 @@ function buildFrame(state, cols, rows, hitMap) {
     });
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
-    if (hitMap) {
-      hitMap.aboutMaxScroll = aboutMeta.maxScroll;
-      hitMap.aboutListH = aboutMeta.listH;
-      hitMap.aboutLinkRows = aboutMeta.linkRows;
-      hitMap.aboutAnimated = Boolean(aboutMeta.animated);
-      hitMap.aboutLinkHits = (aboutMeta.links || []).map((l) => ({
-        id: l.id,
-        url: l.url,
-        row: 3 + placement.topPad + l.row,
-        startCol: placement.leftPad + 1 + l.col,
-        endCol: placement.leftPad + l.col + l.width,
-      }));
-      hitMap.aboutBounds = {
-        startCol: placement.leftPad + 1,
-        endCol: placement.leftPad + placement.modalW,
-        startRow: 3 + placement.topPad,
-        endRow: 3 + placement.topPad + placement.modalH - 1,
-      };
-    }
+    if (hitMap) setAboutHitMap(hitMap, aboutMeta, placement);
   } else if (topModal === 'skillDrift') {
     const bgLines = getBgLines();
     const driftMeta = { maxScroll: 0 };
