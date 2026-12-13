@@ -1,7 +1,7 @@
 name: Feature request
 description: Suggest a new harness, CLI flag, TUI improvement, or packaging target
 title: "feat: "
-labels: ["enhancement"]
+labels: ["type: feature"]
 
 body:
   - type: dropdown
