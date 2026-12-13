@@ -495,33 +495,37 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
   const metaPath = path.join(absRoot, SCREENSHOTS_META_REL);
   let meta = null;
   let metaFd = null;
-  try {
-    const realMeta = fs.realpathSync.native(metaPath);
-    if (!isInsideDir(realMeta, realRoot)) {
-      errors.push(`screenshots: ${SCREENSHOTS_META_REL} resolves outside repository root`);
-    } else {
-      metaFd = fs.openSync(metaPath, openFlags);
-      const metaStat = fs.fstatSync(metaFd);
-      if (!metaStat.isFile()) {
-        errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file`);
+  if (dirEntryByName.get(path.basename(SCREENSHOTS_META_REL))?.isSymbolicLink()) {
+    errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file (symlink refused)`);
+  } else {
+    try {
+      const realMeta = fs.realpathSync.native(metaPath);
+      if (!isInsideDir(realMeta, realRoot)) {
+        errors.push(`screenshots: ${SCREENSHOTS_META_REL} resolves outside repository root`);
       } else {
-        meta = JSON.parse(fs.readFileSync(metaFd, 'utf8'));
+        metaFd = fs.openSync(metaPath, openFlags);
+        const metaStat = fs.fstatSync(metaFd);
+        if (!metaStat.isFile()) {
+          errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file`);
+        } else {
+          meta = JSON.parse(fs.readFileSync(metaFd, 'utf8'));
+        }
       }
-    }
-  } catch (err) {
-    if (err?.code === 'ELOOP') {
-      errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file (symlink refused)`);
-    } else {
-      errors.push(
-        `screenshots: missing or unreadable ${SCREENSHOTS_META_REL} (${err.message}); run "node scripts/capture-screenshot.mjs"`
-      );
-    }
-  } finally {
-    if (metaFd !== null) {
-      try {
-        fs.closeSync(metaFd);
-      } catch {
-        // Ignore close failure on read-only metadata descriptor.
+    } catch (err) {
+      if (err?.code === 'ELOOP') {
+        errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file (symlink refused)`);
+      } else {
+        errors.push(
+          `screenshots: missing or unreadable ${SCREENSHOTS_META_REL} (${err.message}); run "node scripts/capture-screenshot.mjs"`
+        );
+      }
+    } finally {
+      if (metaFd !== null) {
+        try {
+          fs.closeSync(metaFd);
+        } catch {
+          // Ignore close failure on read-only metadata descriptor.
+        }
       }
     }
   }

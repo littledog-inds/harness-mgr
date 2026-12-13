@@ -116,8 +116,9 @@ export function extractHandlerKeys(source) {
   const cleaned = stripJsComments(source);
   const keys = new Set();
 
-  for (const m of cleaned.matchAll(/\bstr\s*===\s*(['"])((?:\\.|(?!\1).)+)\1/g)) {
-    const val = m[2].replace(/\\(.)/g, '$1');
+  for (const m of cleaned.matchAll(/\bstr\s*===\s*(?:'((?:\\.|[^'\\])+)'|"((?:\\.|[^"\\])+)")/g)) {
+    const raw = m[1] ?? m[2] ?? '';
+    const val = raw.replace(/\\(.)/g, '$1');
     for (const tok of normalizeKeyTokens(val)) keys.add(tok);
   }
   for (const m of cleaned.matchAll(/\bkey\??\.ctrl\s*&&\s*\(?[^;\n)]*\bkey\.name\s*===\s*['"]([a-z])['"]/g)) {

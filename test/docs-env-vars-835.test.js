@@ -181,7 +181,7 @@ export function extractDocumentedEnvVars(markdown) {
     }
 
     if (inEnvSection && line.trim().startsWith('|')) {
-      const colMatch = /^\s*\|\s*((?:\\.|[^|])*)\|/.exec(line);
+      const colMatch = /^\s*\|\s*((?:\\.|[^|\\])*)\|/.exec(line);
       const firstCol = colMatch ? colMatch[1] : '';
       for (const m of firstCol.matchAll(/`(HM_[A-Z0-9_]+)(?:=[^`]*)?`/g)) {
         tableVars.add(m[1]);
