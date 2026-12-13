@@ -1,19 +1,50 @@
 #!/usr/bin/env node
 // Generates authentic, pixel-accurate PNG screenshots of the actual `hm` TUI
-// directly from `renderFrame()` ANSI output via headless Microsoft Edge / Chromium.
+// directly from `renderFrame()` ANSI output via headless Microsoft Edge / Chromium,
+// and writes an OS/font-independent sidecar (`docs/images/.screenshots-meta.json`)
+// recording `{ version, ansiSha256 }` for deterministic freshness verification.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 import os from 'node:os';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { setColorEnabled, setIconMode, setTheme, listThemes } from '../src/ansi.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  getIconMode,
+  getTheme,
+  isColorEnabled,
+  setColorEnabled,
+  setIconMode,
+  setTheme,
+} from '../src/ansi.js';
+import { getAppVersion } from '../src/app-version.js';
+import { writeFileAtomic } from '../src/fs-safe.js';
+import { findLocalBrowser } from '../src/remote/ansi-render.js';
+import { BUILTIN_THEMES } from '../src/themes.js';
 import { renderFrame } from '../src/tui.js';
+import { isInsideDir } from './external-tool.mjs';
 import { buildSampleState } from './lib/sample-state.mjs';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
-const DOCS_DIR = path.join(ROOT, 'docs', 'images');
+
+export const SCREENSHOTS_DIR_REL = 'docs/images';
+export const SCREENSHOTS_META_REL = 'docs/images/.screenshots-meta.json';
+export const SCREENSHOT_FILES = Object.freeze([
+  'screenshot-discover.png',
+  'screenshot-installed.png',
+  'screenshot-simple-popup.png',
+  'screenshot-themes.png',
+]);
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const SCREENSHOT_GLOB_RE = /^screenshot-.+\.png$/i;
+
+function sha256Hex(text) {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+}
 
 function escapeHtml(str) {
   return str
@@ -170,23 +201,14 @@ function buildTerminalHtml(ansiFrame, windowTitle, bgHex = '#11141c') {
 </html>`;
 }
 
-function findEdgeBinary() {
-  const candidates = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  ];
-  return candidates.find((p) => fs.existsSync(p)) || null;
-}
-
-function renderPng(edgePath, html, outPng, widthPx, heightPx) {
+function renderPng(browserPath, html, outPng, widthPx, heightPx) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-shot-'));
   const tmpHtml = path.join(tmpDir, 'frame.html');
   const profileDir = path.join(tmpDir, 'profile');
   fs.writeFileSync(tmpHtml, html, 'utf8');
   try {
     execFileSync(
-      edgePath,
+      browserPath,
       [
         '--headless=new',
         '--disable-gpu',
@@ -198,75 +220,421 @@ function renderPng(edgePath, html, outPng, widthPx, heightPx) {
         '--force-device-scale-factor=2',
         `--window-size=${widthPx},${heightPx}`,
         `--screenshot=${outPng}`,
-        `file:///${tmpHtml.replace(/\\/g, '/')}`,
+        pathToFileURL(tmpHtml).href,
       ],
-      { stdio: 'pipe', windowsHide: true, timeout: 25000 }
+      { stdio: 'pipe', windowsHide: true, timeout: 25000, shell: false }
     );
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // Best-effort temp cleanup after headless screenshot capture.
+    }
   }
 }
 
-const edge = findEdgeBinary();
-if (!edge) {
-  console.error('Could not find Microsoft Edge or Chrome for screenshot rendering.');
-  process.exit(1);
+/**
+ * Render all four deterministic screenshot ANSI frames and return their SHA-256 digests.
+ * Restores previous color, icon, and theme globals before returning so callers (such as
+ * unit tests or `check-release.mjs`) observe no side effects.
+ *
+ * @param {{ version?: string }} [opts]
+ */
+export function renderScreenshotFrames(opts = {}) {
+  const version = typeof opts.version === 'string' && opts.version.trim() ? opts.version.trim() : getAppVersion();
+  const prevColor = isColorEnabled();
+  const prevIcons = getIconMode();
+  const prevThemeId = getTheme()?.id || 'copper-slate';
+
+  try {
+    setColorEnabled(true);
+    setIconMode('nerd');
+
+    const frames = [];
+
+    // 1. Hero Screenshot: Full View Installed (Copper Slate, 4 tabs, telemetry chips, split Inspector)
+    setTheme('copper-slate');
+    const state1 = buildSampleState({ viewMode: 'full', themeId: 'copper-slate', appVersion: version });
+    const ansi1 = renderFrame(state1, 120, 28, {});
+    frames.push({
+      file: 'screenshot-installed.png',
+      ansi: ansi1,
+      ansiSha256: sha256Hex(ansi1),
+      title: 'Windows Terminal — hm (Full View · Installed · Copper Slate)',
+      bgHex: '#12151d',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    // 2. Simple View + Centered Detail Popup Screenshot (Default Simple View, 2 tabs, dimmed backdrop + drop shadow)
+    setTheme('copper-slate');
+    const stateSimple = {
+      ...buildSampleState({ viewMode: 'simple', themeId: 'copper-slate', appVersion: version }),
+      detailPopup: { scroll: 0 },
+    };
+    const ansiSimple = renderFrame(stateSimple, 120, 28, {});
+    frames.push({
+      file: 'screenshot-simple-popup.png',
+      ansi: ansiSimple,
+      ansiSha256: sha256Hex(ansiSimple),
+      title: 'Windows Terminal — hm (Simple View · Detail Popup)',
+      bgHex: '#12151d',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    // 3. Discover 3-Pane App-Store Screenshot (Full View, sorted by Trending with NEW/HOT badges)
+    setTheme('copper-slate');
+    const state3 = {
+      ...buildSampleState({ viewMode: 'full', themeId: 'copper-slate', appVersion: version }),
+      tab: 1,
+      selected: [0, 1, 0, 0],
+      discoverLimit: 0,
+      discoverHideInstalled: false,
+      tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+      tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
+    };
+    const ansi3 = renderFrame(state3, 120, 28, {});
+    frames.push({
+      file: 'screenshot-discover.png',
+      ansi: ansi3,
+      ansiSha256: sha256Hex(ansi3),
+      title: 'Windows Terminal — hm (Discover · 3-Pane App Store)',
+      bgHex: '#12151d',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    // 4. Theme Selector Screenshot: Live built-in theme selector (Catppuccin Mocha preview over dimmed backdrop)
+    setTheme('catppuccin-mocha');
+    const state4 = {
+      ...buildSampleState({ viewMode: 'full', themeId: 'catppuccin-mocha', appVersion: version }),
+      themeModal: {
+        themes: BUILTIN_THEMES,
+        selected: 1,
+        originalThemeId: 'copper-slate',
+      },
+    };
+    const ansi4 = renderFrame(state4, 120, 28, {});
+    frames.push({
+      file: 'screenshot-themes.png',
+      ansi: ansi4,
+      ansiSha256: sha256Hex(ansi4),
+      title: 'Windows Terminal — hm (Theme Selector · Catppuccin Mocha)',
+      bgHex: '#1e1e2e',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    const sortedFrames = [...frames].sort((a, b) => a.file.localeCompare(b.file));
+    const combinedHash = sha256Hex(sortedFrames.map((f) => `${f.file}:${f.ansiSha256}`).join('\n'));
+    return { version, ansiSha256: combinedHash, frames };
+  } finally {
+    setColorEnabled(prevColor);
+    setIconMode(prevIcons);
+    setTheme(prevThemeId);
+  }
 }
 
-fs.mkdirSync(DOCS_DIR, { recursive: true });
-setColorEnabled(true);
-setIconMode('nerd');
+/**
+ * Build the deterministic sidecar payload written to `docs/images/.screenshots-meta.json`.
+ *
+ * @param {{ version?: string }} [opts]
+ */
+export function buildScreenshotsMeta(opts = {}) {
+  const rendered = renderScreenshotFrames(opts);
+  const screenshots = {};
+  for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
+    screenshots[frame.file] = {
+      version: rendered.version,
+      ansiSha256: frame.ansiSha256,
+    };
+  }
+  return {
+    version: rendered.version,
+    ansiSha256: rendered.ansiSha256,
+    screenshots,
+  };
+}
 
-// 1. Hero Screenshot: Full View Installed (Copper Slate, 4 tabs, telemetry chips, split Inspector)
-setTheme('copper-slate');
-const state1 = buildSampleState({ viewMode: 'full', themeId: 'copper-slate' });
-const frame1 = renderFrame(state1, 120, 28, {});
-const html1 = buildTerminalHtml(frame1, 'Windows Terminal — hm (Full View · Installed · Copper Slate)', '#12151d');
-const png1 = path.join(DOCS_DIR, 'screenshot-installed.png');
-renderPng(edge, html1, png1, 1080, 565);
-console.log(`Generated ${png1}`);
+/**
+ * Verify that every `docs/images/screenshot-*.png` exists, is a valid PNG inside the repo,
+ * matches the current `package.json` version in `docs/images/.screenshots-meta.json`, and
+ * matches the freshly rendered deterministic ANSI frame hashes.
+ *
+ * @param {string} [repoRoot]
+ * @param {{
+ *   version?: string,
+ *   renderFrames?: (opts: { version: string }) => { version: string, ansiSha256: string, frames: Array<{ file: string, ansiSha256: string }> },
+ * }} [opts]
+ */
+export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
+  const absRoot = path.resolve(repoRoot);
+  let realRoot = absRoot;
+  try {
+    realRoot = fs.realpathSync.native(absRoot);
+  } catch {
+    realRoot = absRoot;
+  }
 
-// 2. Simple View + Centered Detail Popup Screenshot (Default Simple View, 2 tabs, dimmed backdrop + drop shadow)
-setTheme('copper-slate');
-const stateSimple = {
-  ...buildSampleState({ viewMode: 'simple', themeId: 'copper-slate' }),
-  detailPopup: { scroll: 0 },
-};
-const frameSimple = renderFrame(stateSimple, 120, 28, {});
-const htmlSimple = buildTerminalHtml(frameSimple, 'Windows Terminal — hm (Simple View · Detail Popup)', '#12151d');
-const pngSimple = path.join(DOCS_DIR, 'screenshot-simple-popup.png');
-renderPng(edge, htmlSimple, pngSimple, 1080, 565);
-console.log(`Generated ${pngSimple}`);
+  const errors = [];
+  let version = typeof opts.version === 'string' && opts.version.trim() ? opts.version.trim() : '';
+  if (!version) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(absRoot, 'package.json'), 'utf8'));
+      version = typeof pkg?.version === 'string' ? pkg.version.trim() : '';
+    } catch (err) {
+      errors.push(`screenshots: failed to read package.json (${err.message})`);
+      return { ok: false, count: 0, version: '', errors };
+    }
+  }
 
-// 3. Discover 3-Pane App-Store Screenshot (Full View, All 96 entries sorted by Trending with NEW/HOT badges)
-setTheme('copper-slate');
-const state3 = {
-  ...buildSampleState({ viewMode: 'full', themeId: 'copper-slate' }),
-  tab: 1,
-  selected: [0, 1, 0, 0],
-  discoverLimit: 0,
-  discoverHideInstalled: false,
-  tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
-  tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
-};
-const frame3 = renderFrame(state3, 120, 28, {});
-const html3 = buildTerminalHtml(frame3, 'Windows Terminal — hm (Discover · 3-Pane App Store)', '#12151d');
-const png3 = path.join(DOCS_DIR, 'screenshot-discover.png');
-renderPng(edge, html3, png3, 1080, 565);
-console.log(`Generated ${png3}`);
+  const imagesDir = path.join(absRoot, SCREENSHOTS_DIR_REL);
+  let dirEntries = [];
+  try {
+    dirEntries = fs.readdirSync(imagesDir, { withFileTypes: true });
+  } catch (err) {
+    errors.push(`screenshots: cannot read ${SCREENSHOTS_DIR_REL} (${err.message})`);
+    return { ok: false, count: 0, version, errors };
+  }
 
-// 4. Theme Selector Screenshot: Live 17-theme selector (Catppuccin Mocha preview over dimmed backdrop)
-setTheme('catppuccin-mocha');
-const state4 = {
-  ...buildSampleState({ viewMode: 'full', themeId: 'catppuccin-mocha' }),
-  themeModal: {
-    themes: listThemes(),
-    selected: 1,
-    originalThemeId: 'copper-slate',
-  },
-};
-const frame4 = renderFrame(state4, 120, 28, {});
-const html4 = buildTerminalHtml(frame4, 'Windows Terminal — hm (Theme Selector · Catppuccin Mocha)', '#1e1e2e');
-const png4 = path.join(DOCS_DIR, 'screenshot-themes.png');
-renderPng(edge, html4, png4, 1080, 565);
-console.log(`Generated ${png4}`);
+  const expectedSet = new Set(SCREENSHOT_FILES);
+  const dirEntryByName = new Map(dirEntries.map((entry) => [entry.name, entry]));
+  const actualPngs = dirEntries
+    .filter((entry) => SCREENSHOT_GLOB_RE.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+
+  for (const actual of actualPngs) {
+    if (!expectedSet.has(actual)) {
+      errors.push(
+        `screenshots: unexpected screenshot "${SCREENSHOTS_DIR_REL}/${actual}" is not tracked by scripts/capture-screenshot.mjs`
+      );
+    }
+  }
+
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+
+  for (const file of SCREENSHOT_FILES) {
+    if (dirEntryByName.get(file)?.isSymbolicLink()) {
+      errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} must be a regular file (symlink refused)`);
+      continue;
+    }
+    const absFile = path.join(imagesDir, file);
+    let realFile;
+    try {
+      realFile = fs.realpathSync.native(absFile);
+    } catch {
+      errors.push(`screenshots: missing ${SCREENSHOTS_DIR_REL}/${file} (run "node scripts/capture-screenshot.mjs")`);
+      continue;
+    }
+    if (!isInsideDir(realFile, realRoot)) {
+      errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} resolves outside repository root`);
+      continue;
+    }
+    let fd = null;
+    try {
+      fd = fs.openSync(absFile, openFlags);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) {
+        errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} must be a regular file`);
+        continue;
+      }
+      if (st.size < PNG_MAGIC.length) {
+        errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} is empty or truncated`);
+        continue;
+      }
+      const header = Buffer.alloc(PNG_MAGIC.length);
+      fs.readSync(fd, header, 0, PNG_MAGIC.length, 0);
+      if (!header.equals(PNG_MAGIC)) {
+        errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} does not have a valid PNG header`);
+      }
+    } catch (err) {
+      if (err?.code === 'ELOOP') {
+        errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} must be a regular file (symlink refused)`);
+      } else {
+        errors.push(`screenshots: failed to read ${SCREENSHOTS_DIR_REL}/${file} (${err.message})`);
+      }
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close failure on read-only header descriptor.
+        }
+      }
+    }
+  }
+
+  const metaPath = path.join(absRoot, SCREENSHOTS_META_REL);
+  let meta = null;
+  let metaFd = null;
+  try {
+    const realMeta = fs.realpathSync.native(metaPath);
+    if (!isInsideDir(realMeta, realRoot)) {
+      errors.push(`screenshots: ${SCREENSHOTS_META_REL} resolves outside repository root`);
+    } else {
+      metaFd = fs.openSync(metaPath, openFlags);
+      const metaStat = fs.fstatSync(metaFd);
+      if (!metaStat.isFile()) {
+        errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file`);
+      } else {
+        meta = JSON.parse(fs.readFileSync(metaFd, 'utf8'));
+      }
+    }
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      errors.push(`screenshots: ${SCREENSHOTS_META_REL} must be a regular file (symlink refused)`);
+    } else {
+      errors.push(
+        `screenshots: missing or unreadable ${SCREENSHOTS_META_REL} (${err.message}); run "node scripts/capture-screenshot.mjs"`
+      );
+    }
+  } finally {
+    if (metaFd !== null) {
+      try {
+        fs.closeSync(metaFd);
+      } catch {
+        // Ignore close failure on read-only metadata descriptor.
+      }
+    }
+  }
+
+  if (meta !== null) {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+      errors.push(`screenshots: ${SCREENSHOTS_META_REL} must contain a JSON object`);
+    } else {
+      if (meta.version !== version) {
+        errors.push(
+          `screenshots: ${SCREENSHOTS_META_REL} version is "${meta.version ?? ''}", expected "${version}" (refresh with "node scripts/capture-screenshot.mjs")`
+        );
+      }
+
+      const fresh = (opts.renderFrames || renderScreenshotFrames)({ version });
+      if (meta.ansiSha256 !== fresh.ansiSha256) {
+        errors.push(
+          `screenshots: ${SCREENSHOTS_META_REL} top-level ansiSha256 does not match freshly rendered ANSI frames (expected ${fresh.ansiSha256}, got ${meta.ansiSha256 ?? 'missing'}); refresh with "node scripts/capture-screenshot.mjs"`
+        );
+      }
+
+      const entries = meta.screenshots && typeof meta.screenshots === 'object' && !Array.isArray(meta.screenshots)
+        ? meta.screenshots
+        : null;
+      if (!entries) {
+        errors.push(`screenshots: ${SCREENSHOTS_META_REL} is missing "screenshots" object`);
+      } else {
+        const freshByFile = new Map(fresh.frames.map((f) => [f.file, f]));
+        for (const file of SCREENSHOT_FILES) {
+          const rec = entries[file];
+          const exp = freshByFile.get(file);
+          if (!rec || typeof rec !== 'object') {
+            errors.push(`screenshots: ${SCREENSHOTS_META_REL} is missing entry for "${file}"`);
+            continue;
+          }
+          if (rec.version !== version) {
+            errors.push(
+              `screenshots: ${SCREENSHOTS_META_REL} entry "${file}" has version "${rec.version ?? ''}", expected "${version}"`
+            );
+          }
+          if (exp && rec.ansiSha256 !== exp.ansiSha256) {
+            errors.push(
+              `screenshots: ${SCREENSHOTS_META_REL} entry "${file}" ansiSha256 is stale (expected ${exp.ansiSha256}, got ${rec.ansiSha256 ?? 'missing'}); refresh with "node scripts/capture-screenshot.mjs"`
+            );
+          }
+        }
+        for (const key of Object.keys(entries)) {
+          if (!expectedSet.has(key)) {
+            errors.push(`screenshots: ${SCREENSHOTS_META_REL} lists unknown screenshot "${key}"`);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    count: SCREENSHOT_FILES.length,
+    version,
+    errors,
+  };
+}
+
+function writeScreenshotsMeta(repoRoot, rendered) {
+  const screenshots = {};
+  for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
+    screenshots[frame.file] = {
+      version: rendered.version,
+      ansiSha256: frame.ansiSha256,
+    };
+  }
+  const payload = {
+    version: rendered.version,
+    ansiSha256: rendered.ansiSha256,
+    screenshots,
+  };
+  const metaPath = path.join(repoRoot, SCREENSHOTS_META_REL);
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
+  writeFileAtomic(metaPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o644, tmpPrefix: '.hm-shot-meta' });
+  return metaPath;
+}
+
+function main(argv = process.argv.slice(2)) {
+  let metaOnly = false;
+  let check = false;
+  for (const arg of argv) {
+    if (arg === '--meta-only') metaOnly = true;
+    else if (arg === '--check') check = true;
+    else if (arg === '-h' || arg === '--help') {
+      console.log('Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only]');
+      return 0;
+    } else {
+      console.error(`Unknown argument "${arg}". Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only]`);
+      return 2;
+    }
+  }
+
+  if (check) {
+    const res = checkScreenshotsFreshness(ROOT);
+    if (!res.ok) {
+      for (const err of res.errors) console.error(`[screenshots] ${err}`);
+      return 1;
+    }
+    console.log(`[screenshots] OK (${res.count} screenshots, v${res.version})`);
+    return 0;
+  }
+
+  const docsDir = path.join(ROOT, SCREENSHOTS_DIR_REL);
+  fs.mkdirSync(docsDir, { recursive: true });
+  const rendered = renderScreenshotFrames();
+
+  if (!metaOnly) {
+    const browser = findLocalBrowser();
+    if (!browser) {
+      console.error('Could not find Microsoft Edge, Chrome, or Chromium for screenshot rendering (set HM_BROWSER_PATH to override).');
+      return 1;
+    }
+    for (const frame of rendered.frames) {
+      const html = buildTerminalHtml(frame.ansi, frame.title, frame.bgHex);
+      const outPng = path.join(docsDir, frame.file);
+      renderPng(browser, html, outPng, frame.widthPx, frame.heightPx);
+      console.log(`Generated ${outPng}`);
+    }
+  }
+
+  const metaPath = writeScreenshotsMeta(ROOT, rendered);
+  console.log(`Wrote ${metaPath} (v${rendered.version}, sha256=${rendered.ansiSha256.slice(0, 12)})`);
+  return 0;
+}
+
+function isDirectRun(argv1 = process.argv[1], moduleFile = __filename) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync.native(path.resolve(argv1)) === fs.realpathSync.native(moduleFile);
+  } catch {
+    return path.resolve(argv1) === path.resolve(moduleFile);
+  }
+}
+
+if (isDirectRun()) {
+  process.exitCode = main();
+}

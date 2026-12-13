@@ -1372,7 +1372,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         discoverKind,
         via: detectViaBadge(defaultInstall),
         addedAt,
-        isNew: isRecentlyAdded(addedAt),
+        isNew: isRecentlyAdded(addedAt, 30, opts.nowMs),
         alreadyInstalled: Boolean(h.installed),
         key: `disc:cli:${h.id}`,
       });
@@ -1396,7 +1396,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       defaultInstall,
       via: detectViaBadge(defaultInstall),
       addedAt: rh.addedAt || null,
-      isNew: isRecentlyAdded(rh.addedAt),
+      isNew: isRecentlyAdded(rh.addedAt, 30, opts.nowMs),
       installed: presentOnPath,
       alreadyInstalled: presentOnPath,
       fromRemoteRegistry: true,
@@ -1418,7 +1418,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: a.addedAt || null,
-        isNew: isRecentlyAdded(a.addedAt),
+        isNew: isRecentlyAdded(a.addedAt, 30, opts.nowMs),
         // Registry-only apps are detected under their derived desktop id (#637).
         alreadyInstalled: Boolean(registryAppDesktopId(a) && installedAppIds.has(registryAppDesktopId(a))),
         manualInstall: !defaultInstall?.cmd,
@@ -1452,7 +1452,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: u.addedAt || null,
-        isNew: isRecentlyAdded(u.addedAt),
+        isNew: isRecentlyAdded(u.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:util:${u.id}`,
       };
@@ -1489,7 +1489,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: m.addedAt || null,
-        isNew: isRecentlyAdded(m.addedAt),
+        isNew: isRecentlyAdded(m.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:mcp:${m.id}`,
       };
@@ -1526,7 +1526,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: sk.addedAt || null,
-        isNew: isRecentlyAdded(sk.addedAt),
+        isNew: isRecentlyAdded(sk.addedAt, 30, opts.nowMs),
         alreadyInstalled: ids.length > 0 && matchedCount === ids.length,
         partialMatch: matchedCount > 0 && matchedCount < ids.length,
         configuredHarnesses,
@@ -1556,7 +1556,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: l.addedAt || null,
-        isNew: isRecentlyAdded(l.addedAt),
+        isNew: isRecentlyAdded(l.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:lsp:${l.id}`,
       };

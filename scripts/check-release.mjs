@@ -18,7 +18,11 @@ import {
   stripUnfencedHtmlComments,
 } from './extract-release-notes.mjs';
 import { DEFAULT_CONFIG } from '../src/config.js';
+import { checkScreenshotsFreshness } from './capture-screenshot.mjs';
 import { checkTrustIndex } from './generate-trust-index.mjs';
+import { checkNarrativeDocFreshness } from './lib/narrative-freshness.mjs';
+
+export { checkScreenshotsFreshness, checkNarrativeDocFreshness };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2463,6 +2467,8 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
  *   repoRoot?: string,
  *   checkConfigParity?: boolean,
  *   checkTrustIndex?: boolean,
+ *   checkScreenshots?: boolean,
+ *   checkNarrativeDocs?: boolean,
  *   checkAdvisories?: boolean,
  *   allowAdvisoriesForVersion?: string | null,
  *   checkAlerts?: boolean,
@@ -2567,6 +2573,20 @@ export function runReleaseChecks(options = {}) {
     errors.push(...trustRes.errors);
     summary.push(
       `trust-index: ${trustRes.ok ? 'OK' : 'FAIL'} (${trustRes.entryCount} entrypoint(s) across ${trustRes.domainCount} domain(s))`
+    );
+  }
+
+  if (options.checkScreenshots !== false) {
+    const shotRes = checkScreenshotsFreshness(repoRoot, { version });
+    errors.push(...shotRes.errors);
+    summary.push(`screenshots: ${shotRes.ok ? 'OK' : 'FAIL'} (${shotRes.count} screenshot(s), v${version || '?'})`);
+  }
+
+  if (options.checkNarrativeDocs !== false) {
+    const docRes = checkNarrativeDocFreshness(repoRoot, { version, changelogText });
+    errors.push(...docRes.errors);
+    summary.push(
+      `narrative-docs: ${docRes.ok ? 'OK' : 'FAIL'} (${docRes.checkedFiles} file(s), ${docRes.countChecks} count check(s))`
     );
   }
 

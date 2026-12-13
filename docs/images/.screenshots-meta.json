@@ -1,0 +1,22 @@
+{
+  "version": "2.14.0",
+  "ansiSha256": "ff98caab1bdb0b0052f8db7eb349cc82d13bdfa7f1120a171b0500fa5c3a0802",
+  "screenshots": {
+    "screenshot-discover.png": {
+      "version": "2.14.0",
+      "ansiSha256": "c1ba4032219884436a1f706349fa8f5eee271cf69e9c232a86f05d8174355695"
+    },
+    "screenshot-installed.png": {
+      "version": "2.14.0",
+      "ansiSha256": "78f053ead536d8742ac678cd898704c319d867467baca79c37b4d293a82c6359"
+    },
+    "screenshot-simple-popup.png": {
+      "version": "2.14.0",
+      "ansiSha256": "f80fea6b9c4c5c31862120003fa1e53396346cf70366f6a923d3914b0392274d"
+    },
+    "screenshot-themes.png": {
+      "version": "2.14.0",
+      "ansiSha256": "69f6f4fcd793ae8da82efa078825c703c0ddd29227625c9d0bf6f51fdc94868f"
+    }
+  }
+}

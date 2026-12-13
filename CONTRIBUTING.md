@@ -23,9 +23,9 @@ npm run typecheck        # optional checkJs static type verification via externa
 npm test                 # runs all unit, integration, and CLI/PTY smoke suites
 npm run test:coverage    # runs all suites with built-in Node coverage table and threshold check
 npm run man:check        # man/hm.1 matches the CLI metadata
-npm run api:check        # types and docs/api.md match the JSDoc
+npm run api:check        # types, docs/api.md, JSDoc {@link}/@see references, and docs/api.md links match the public API
 npm run trust:check      # docs/trust-index.md matches the boundary annotations
-npm run release:check    # pre-release version, changelog, link, and pack audit
+npm run release:check    # pre-release version, changelog, link, pack, screenshot freshness, and narrative-doc count audit
 ```
 
 The pre-commit review runs once at a time per worktree and HEAD, including across Windows and WSL on a shared checkout. A second `git commit` is blocked while it runs. A claim left by a killed hook clears itself on the next commit (after up to 15 seconds if its process cannot be checked). On Windows, force-killing the hook can leave subprocesses of the reviewer running; end them by hand. The round counter is still kept per user cache, so Windows and WSL count rounds separately.
@@ -65,7 +65,7 @@ HM_MAC_TOKEN=<token> npm run qa:fleet -- --local \
 ## Pull request process
 
 1. Create a focused branch off `main` and add isolated tests (`test/hm.test.js`, `test/unit-coverage.test.js`, `test/integration.test.js`, or `test/smoke.test.js`) with zero host `HOME`, `PATH`, network, or WSL side effects.
-2. Run `npm run lint` and `npm run test:coverage` locally until both pass with zero failures.
+2. Run `npm run lint`, `npm run typecheck`, `npm run api:check`, `npm run man:check`, `npm run trust:check`, `npm run release:check`, and `npm run test:coverage` locally until all pass with zero failures. When TUI visuals or `package.json` version change, refresh screenshots and `docs/images/.screenshots-meta.json` with `node scripts/capture-screenshot.mjs`. Keep `docs/configuration.md` (`HM_*` env vars) and `docs/tui-guide.md` (TUI keybindings) in sync with code; `npm test` enforces both contracts.
 3. Commit through the repository pre-commit hook (do not bypass with `--no-verify`).
 4. Open a PR using the repository PR template and link any resolved issue with `Closes #<number>`.
 

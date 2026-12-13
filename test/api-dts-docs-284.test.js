@@ -96,7 +96,7 @@ test('#284: internal helpers are excluded', () => {
 test('#284: --check passes on a synced copy and fails on stale docs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-api-docs-'));
   try {
-    for (const file of ['src/api.js', 'src/json-contracts.js', 'docs/api.md']) {
+    for (const file of ['README.md', 'src/api.js', 'src/json-contracts.js', 'src/types.js', 'docs/api.md']) {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
     }

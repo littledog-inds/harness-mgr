@@ -7,7 +7,14 @@ import { getAppVersion } from '../../src/self-update.js';
 import { groupMcpServers } from '../../src/ecosystem/mcp.js';
 
 /** The sample data describes a Windows machine, whatever host renders it. */
-export const SAMPLE_DISCOVER_OPTIONS = Object.freeze({ hostProbes: false, platform: 'win32', isWsl: false });
+export const SAMPLE_NOW_MS = Date.parse('2026-12-06T20:00:00Z');
+export const SAMPLE_TOTAL_HOST_BYTES = 32 * 1024 ** 3;
+export const SAMPLE_DISCOVER_OPTIONS = Object.freeze({
+  hostProbes: false,
+  platform: 'win32',
+  isWsl: false,
+  nowMs: SAMPLE_NOW_MS,
+});
 
 function buildDeterministicRegistry() {
   const bundled = loadBundledRegistry();
@@ -39,8 +46,8 @@ function buildDeterministicRegistry() {
   };
 }
 
-export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' } = {}) {
-  const appVersion = getAppVersion();
+export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate', appVersion: versionOverride } = {}) {
+  const appVersion = typeof versionOverride === 'string' && versionOverride.trim() ? versionOverride.trim() : getAppVersion();
   const config = {
     ...DEFAULT_CONFIG,
     viewMode,
@@ -460,7 +467,7 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
     nativeDoctorTargets: ['claude', 'codex', 'hermes', 'grok'],
   };
 
-  const nowTs = Date.parse('2026-12-06T20:00:00Z');
+  const nowTs = SAMPLE_NOW_MS;
   const noticeHistory = [
     { level: 'ok', text: `Loaded Harness Manager v${appVersion} (8 CLIs, 4 desktop apps)`, ts: nowTs - 12000 },
     { level: 'info', text: 'Discover registry ready (96 curated entries)', ts: nowTs - 4000 },
@@ -468,6 +475,7 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
 
   const state = {
     appVersion,
+    renderWin: true,
     config,
     effectiveUi,
     tab: 0,
@@ -491,6 +499,7 @@ export function buildSampleState({ viewMode = 'full', themeId = 'copper-slate' }
       available: true,
       wslVm: { running: false, ramBytes: 0 },
       totalAiRamBytes: 1522600000,
+      totalHostBytes: SAMPLE_TOTAL_HOST_BYTES,
       activeProcesses: [],
     },
     ecosystem,

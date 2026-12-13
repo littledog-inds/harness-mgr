@@ -555,7 +555,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
       issues: 'Iss',
       wsl: 'WSL',
     };
-    const wslAvailable = Boolean(IS_WIN && state?.wslInfo?.available);
+    const wslAvailable = Boolean((state?.renderWin ?? IS_WIN) && state?.wslInfo?.available);
     const runningWslCount = wslAvailable
       ? (state?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length
       : 0;
@@ -1615,7 +1615,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     for (const l of discoverCmdLines) {
       content.push('  ' + theme.accent2(l));
     }
-    const wslCmd = IS_WIN && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
+    const wslCmd = (state?.renderWin ?? IS_WIN) && state?.wslInfo?.distros?.length > 0 ? getDiscoverWslInstallCmd(item) : null;
     if (wslCmd) {
       content.push(kvRow('WSL', theme.info(sanitizeText(wslCmd)), innerW));
     }

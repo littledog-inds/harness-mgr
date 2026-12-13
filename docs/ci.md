@@ -88,8 +88,10 @@ Before you push, run:
 ```sh
 npm run lint
 npm run typecheck
+npm run api:check
 npm run man:check
 npm run trust:check
+npm run release:check
 npm run test:coverage
 npm run test:e2e:mcp
 npm run test:e2e:lifecycle
@@ -279,6 +281,16 @@ After you change `renovate.json`, check it with `npx --yes --package renovate re
 - Fix or remove the link. For a false positive, add a regex to `exclude` in [`.lychee.toml`](../.lychee.toml) with a comment that gives the reason.
 - `.lychee.toml` also sets timeouts and retries, and accepts `429` so that rate limiting does not fail the run.
 - Run it before a release: `gh workflow run link-check.yml --ref main`.
+
+## Documentation, JSDoc, and screenshot freshness gates
+
+Automated contract tests and release checks enforce that user-facing docs, JSDoc references, and TUI screenshots cannot drift from the implementation:
+
+- **Environment variables (`test/docs-env-vars-835.test.js`):** Every user-facing `HM_*` environment variable in `bin/` and `src/` (excluding an explicit, reason-documented internal IPC allowlist) must appear in the `## Environment variables and precedence` table of [`docs/configuration.md`](./configuration.md), and every documented `HM_*` variable must still exist in code.
+- **TUI keybindings (`test/docs-tui-keybindings-835.test.js`):** Exported/registered TUI keypress handlers (`src/tui/keypress/*.js`), `SKILL_DRIFT_OPTIONS`, and the `?` Help overlay (`buildHelpOverlay()`) must stay in sync with [`docs/tui-guide.md`](./tui-guide.md).
+- **JSDoc and API doc links (`npm run api:check`, `scripts/lib/jsdoc-links.mjs`):** Validates `{@link ...}`, `@see ...`, and `import('...').Type` symbol and file references across `src/api.js`, `src/json-contracts.js`, `src/types.js`, and `types/*.d.ts`, plus all relative links, heading anchors, and URLs in [`docs/api.md`](./api.md).
+- **Deterministic TUI screenshot freshness (`npm run release:check`, `scripts/capture-screenshot.mjs`):** `node scripts/capture-screenshot.mjs` renders all `docs/images/screenshot-*.png` assets and writes an OS/font-independent sidecar (`docs/images/.screenshots-meta.json`) recording `{ version, ansiSha256 }` for the deterministic ANSI frames. Both `npm run release:check` and `npm test` fail if any screenshot is missing or corrupt, if an untracked `screenshot-*.png` exists, if the sidecar version differs from `package.json`, or if the rendered ANSI hashes diverge.
+- **Narrative-doc version and dynamic-count tripwires (`npm run release:check`, `scripts/lib/narrative-freshness.mjs`):** Flags stale previous-version strings outside `CHANGELOG.md`, verifies current-version pins in `docs/install.md`, `packaging/winget/README.md`, and `ROADMAP.md`, and checks reported dynamic counts (catalog entries, harnesses, companion desktop apps, built-in themes, workflows, and CLI commands) against live repository data.
 
 ## Security alerts monitor
 `scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.

@@ -124,11 +124,18 @@ Each entry records which scopes to keep separate and the canonical copy's versio
 | `HM_CONFIG_DIR=<path>` | Override config directory (`config.json` and `themes/`) |
 | `HM_CACHE_DIR=<path>` | Override cache directory (version, registry, WSL, self-update caches, and remote session files). `hm config purge` cleans it only when the directory is named `harness-mgr` (or legacy `harness-manager`, in any letter case) and is not a symlink |
 | `HM_BACKUP_DIR=<path>` | Override local CAS backup store directory |
+| `HM_DOTFILES_DIR=<path>` | Default source directory for `hm dotfiles` when `<dir>` is omitted |
+| `HM_NO_REMOTE=1` | Hard kill-switch disabling all `hm remote` subcommands and `--remote-*` flags (overrides `config.remoteControlEnabled` and `HM_REMOTE_CONTROL`) |
+| `HM_REMOTE_CONTROL=1` | Enable local IPC remote control when launching the TUI (same as `--remote-control`; blocked by `HM_NO_REMOTE=1` or `config.remoteControlEnabled: false`) |
+| `HM_REMOTE_TOKEN=<token>` | Bearer token for `hm remote` HTTP/LAN clients and headless servers (overridden by `--token-file`; ignored in `--sandbox`; scrubbed from child processes) |
+| `HM_REMOTE_URL=<url>` | Default HTTP(S) target URL for `hm remote` client commands (overridden by explicit `--url`, `--pid`, or `--session`) |
+| `HM_BROWSER_PATH=<path>` | Override local Edge, Chrome, or Chromium discovery for PNG screenshots (`hm remote screenshot` and `npm run ux:gallery`) |
 | `HM_OSC_PROGRESS=0\|1` | Disable or enable OSC 9;4 taskbar progress sequences |
 | `HM_NO_WELCOME=1` | Suppress the first-run / upgrade Welcome card |
 | `HM_NO_PATH_CHECK=1` | Skip the `PATH` shadow check: the TUI prompt, the `stderr` warning, and the post-`hm update` prompt. The TUI prompt and warning are also skipped in CI and non-TTY runs, and can be silenced per install set from the prompt (stored in `<configDir>/path-check.json`) |
 | `HM_NO_DEPRECATION=1` | Suppress the Node.js < 24 deprecation notice on `stderr` (also suppressed by `--json`, `--plain`, `-q`/`--quiet`, `--format json\|github`, `mcp-server`, and `completion`) |
 | `HM_DISABLE_HOST_DISCOVERY=1` | Skip all host harness discovery (PATH, known install dirs, global npm roots) and the installed-utility scan; for sandboxed test runs. With `HM_SANDBOX_ROOT` also set, the utility scan still searches the directories inside that root and runs nothing |
+| `HM_SANDBOX_ROOT=<path>` | Confine sandboxed sessions and tests to a temporary root directory; skips host registry, LSP, Node runtime, and PATH probes outside that root |
 | `HM_SANDBOX_PROBES=1` | With `HM_SANDBOX_ROOT` set, run the real command, global npm package, and language-server probes, and the POSIX PATH fixes in `hm doctor`, but only on paths whose real location (after links) is inside that root. Without it, a sandbox session takes installed state from its fixtures and refuses fixes that reach the host. The Windows PATH fix edits the registry, so it stays refused |
 
 Color precedence (evaluated independently for `stdout` and `stderr`):

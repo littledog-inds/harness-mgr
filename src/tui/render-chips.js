@@ -102,7 +102,7 @@ export function buildTopChipSpecs(renderState, ctx) {
     chips.push({ id: 'healthy', str: theme.muted(`${icons.check} healthy`) });
   }
   if (W >= 92) {
-    if (IS_WIN && effectiveUi.showWslChip && renderState?.wslInfo?.available) {
+    if ((renderState?.renderWin ?? IS_WIN) && effectiveUi.showWslChip && renderState?.wslInfo?.available) {
       const runningWsl = (renderState.wslInfo.distros || []).filter((d) => d?.state === 'Running').length;
       const wslRam = renderState?.processInfo?.wslVm?.running
         ? ` ${formatBytes(renderState.processInfo.wslVm.ramBytes)}`
@@ -111,12 +111,12 @@ export function buildTopChipSpecs(renderState, ctx) {
         id: 'wsl',
         str: runningWsl > 0 ? theme.chip(`WSL ${runningWsl} on${wslRam}`, theme.ok) : theme.chip('WSL idle', theme.muted),
       });
-    } else if (!IS_WIN && effectiveUi.viewMode === 'full') {
-      chips.push({ id: 'platform', str: theme.chip(getPlatformLabel(), theme.accent2) });
+    } else if (!(renderState?.renderWin ?? IS_WIN) && effectiveUi.viewMode === 'full') {
+      chips.push({ id: 'platform', str: theme.chip(renderState?.platformLabel || getPlatformLabel(), theme.accent2) });
     }
   }
   if (W >= 106 && effectiveUi.showRamChip && renderState?.processInfo?.totalAiRamBytes > 0) {
-    const totalHostGb = Math.max(1, Math.round(os.totalmem() / 1024 ** 3));
+    const totalHostGb = Math.max(1, Math.round((renderState?.processInfo?.totalHostBytes || os.totalmem()) / 1024 ** 3));
     const aiRamCompact = formatBytes(renderState.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
     chips.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
   }
