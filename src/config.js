@@ -6,35 +6,12 @@ import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 
+import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout } from './config-values.js';
+export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS } from './config-values.js';
+
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
 const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
-
-export const MIN_CONFIG_NETWORK_TIMEOUT_MS = 1000;
-export const MAX_CONFIG_NETWORK_TIMEOUT_MS = 120_000;
-
-/** Harness ids that Ask Agent can hand off to; must match the troubleshooting agent registry (#752). */
-export const ASK_AGENT_IDS = Object.freeze(['claude', 'codex', 'opencode', 'agy', 'hermes', 'gemini', 'aider', 'pi']);
-
-const ASK_AGENT_PROMPT_ALIASES = new Set(['prompt', 'ask', 'off', 'none', 'default', 'reset', 'null']);
-
-/**
- * Parse a user-supplied Ask Agent value: an agent id, or `prompt` (and aliases) for the picker.
- * @param {unknown} raw
- * @returns {{ ok: true, value: string | null } | { ok: false }}
- */
-export function resolveAskAgentArg(raw) {
-  const norm = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (ASK_AGENT_IDS.includes(norm)) return { ok: true, value: norm };
-  if (ASK_AGENT_PROMPT_ALIASES.has(norm)) return { ok: true, value: null };
-  return { ok: false };
-}
-
-function normalizeAskAgent(val) {
-  if (typeof val !== 'string') return null;
-  const norm = val.trim().toLowerCase();
-  return ASK_AGENT_IDS.includes(norm) ? norm : null;
-}
 
 export const DEFAULT_CONFIG = {
   askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
@@ -344,15 +321,6 @@ function normalizeDiscoverLimit(val) {
   return typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 100
     ? val
     : DEFAULT_CONFIG.discoverLimitPerCategory;
-}
-
-function normalizeNetworkTimeout(val) {
-  return typeof val === 'number' &&
-    Number.isInteger(val) &&
-    val >= MIN_CONFIG_NETWORK_TIMEOUT_MS &&
-    val <= MAX_CONFIG_NETWORK_TIMEOUT_MS
-    ? val
-    : null;
 }
 
 function normalizeStringRecord(val, { rejectCtrl = true } = {}) {

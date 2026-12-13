@@ -573,9 +573,8 @@ export function createPreviewActions(ctx) {
       render();
       return;
     }
-    const tier = item.fixTier || getItemFixTier(item);
     const prompt = buildRedactedDoctorHandoffPrompt(item, {
-      fixTier: tier,
+      fixTier: item.fixTier || getItemFixTier(item),
       appVersion: state.appVersion,
       platform: process.platform,
       arch: process.arch,

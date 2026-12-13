@@ -18,49 +18,50 @@ export function formatSafeAgentName(agent) {
 }
 
 /**
+ * Show an agent menu with a trailing "Set as default Ask Agent" toggle (#752). Selecting an agent
+ * with the toggle ON saves it as `askAgent` before launching; a failed save never blocks the launch.
+ */
+function openAgentMenu({ state, core }, { title, subtitle, agents, hintFor, launchFor, extra = [] }) {
+  const { render, persistConfig } = core;
+  let setDefault = false;
+  const build = (selected = 0) => {
+    const toggleLabel = `Set chosen agent as default Ask Agent: ${setDefault ? 'ON' : 'OFF'}`;
+    state.actionMenu = {
+      title,
+      subtitle,
+      selected,
+      actions: [
+        ...agents.map((agent) => ({
+          label: formatSafeAgentName(agent),
+          hint: hintFor(agent),
+          run: () => {
+            if (setDefault && typeof persistConfig === 'function') persistConfig({ askAgent: agent.id });
+            return launchFor(agent);
+          },
+        })),
+        {
+          label: toggleLabel,
+          hint: 'change later in Settings › Ask Agent Default',
+          run: () => {
+            setDefault = !setDefault;
+            build(agents.length);
+          },
+        },
+        ...extra,
+      ],
+    };
+    render();
+  };
+  build();
+}
+
+/**
  * Troubleshooting-agent, dedupe, and shadowed-hm pickers.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
  */
 export function createPickerActions(ctx) {
   const { state, runtime, core } = ctx;
-  const { setNotice, copyTextToClipboard, getActiveItem, render, launchTroubleshootingAgent, persistConfig } = core;
-
-  /**
-   * Show an agent menu with a trailing "Set as default Ask Agent" toggle (#752). Selecting an agent
-   * with the toggle ON saves it as `askAgent` before launching; a failed save never blocks the launch.
-   */
-  function openAgentMenu({ title, subtitle, agents, hintFor, launchFor, extra = [] }) {
-    let setDefault = false;
-    const build = (selected = 0) => {
-      const toggleLabel = `Set chosen agent as default Ask Agent: ${setDefault ? 'ON' : 'OFF'}`;
-      state.actionMenu = {
-        title,
-        subtitle,
-        selected,
-        actions: [
-          ...agents.map((agent) => ({
-            label: formatSafeAgentName(agent),
-            hint: hintFor(agent),
-            run: () => {
-              if (setDefault && typeof persistConfig === 'function') persistConfig({ askAgent: agent.id });
-              return launchFor(agent);
-            },
-          })),
-          {
-            label: toggleLabel,
-            hint: 'change later in Settings › Ask Agent Default',
-            run: () => {
-              setDefault = !setDefault;
-              build(agents.length);
-            },
-          },
-          ...extra,
-        ],
-      };
-      render();
-    };
-    build();
-  }
+  const { setNotice, copyTextToClipboard, getActiveItem, render, launchTroubleshootingAgent } = core;
 
   function openTroubleshootAgentPicker(bundle, promptOpts = {}) {
     const agents = listTroubleshootingAgents(state.harnesses);
@@ -140,7 +141,7 @@ export function createPickerActions(ctx) {
             setNotice('warn', 'Clipboard unavailable for paste-only agents — showing redacted bundle instead');
             return;
           }
-          openAgentMenu({
+          openAgentMenu(ctx, {
             title: 'Troubleshoot with Agent',
             subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
             agents: promptAgents,
@@ -151,7 +152,7 @@ export function createPickerActions(ctx) {
           return;
         }
 
-        openAgentMenu({
+        openAgentMenu(ctx, {
           title: 'Troubleshoot with Agent',
           subtitle: isPosixTerminal
             ? `Pick an agent, then review & paste (${pastePickerKeys}) in it`
