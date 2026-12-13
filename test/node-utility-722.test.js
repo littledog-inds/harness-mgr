@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { classifyNodeManager, NODE_LTS_CACHE_TTL_MS } from '../src/node-runtime.js';
 import { buildUtilityUpdateAction, checkUtilityLatestVersions, getInstalledUtilitiesAsync } from '../src/utilities.js';
 import { attachCachedNodeUtility } from '../src/node-utility.js';
-import { updateNodeTarball } from '../src/node-tarball-update.js';
+import { findSystemTar, updateNodeTarball } from '../src/node-tarball-update.js';
 import { updateHostHarness } from '../src/updater.js';
 import { resolveStatusBadgeKey } from '../src/tui/lists.js';
 import { rmTemp } from './helpers/rm-temp.js';
@@ -127,7 +127,7 @@ function fixture(t, includeCorepack = true) {
   for (const tool of tools) fs.symlinkSync(path.join('..', 'share', name(old), 'bin', tool), path.join(bin, tool));
   const build = temp(t);
   makeTree(build, version, includeCorepack);
-  const archive = execFileSync('/usr/bin/tar', ['-czf', '-', name(version)], { cwd: build });
+  const archive = execFileSync(findSystemTar(), ['-czf', '-', name(version)], { cwd: build });
   const digest = createHash('sha256').update(archive).digest('hex');
   const filename = name(version) + '.tar.gz';
   const sums = digest + '  ' + filename + '\n';
@@ -234,6 +234,10 @@ test('CLI status on a cold cache and CLI update use the same Active LTS', posix,
     assert.equal(res.status, 0, res.stderr);
     return JSON.parse(res.stdout);
   };
+  const preview = run('update', 'util-node', '--dry-run');
+  assert.equal(preview.latestVersion, version);
+  assert.match(preview.guidance, /SHASUMS256.txt/);
+  assert.deepEqual(fs.readdirSync(cache), []);
   const status = run('status', '--no-desktop');
   const row = status.utilities.find((r) => r.id === 'util-node');
   assert.deepEqual([row.latestVersion, row.outdated, row.updateStatus], [version, true, 'outdated']);
@@ -254,4 +258,15 @@ test('a busy update lock and an existing release directory preserve both install
   await assert.rejects(updateNodeTarball(f.active, version, opts), /already exists/);
   assert.ok(fs.statSync(f.dest).isDirectory());
   assert.ok(fs.realpathSync(f.active).startsWith(f.previous + path.sep));
+});
+
+test('tar lookup supports separate /bin and ignores PATH', () => {
+  const tried = [];
+  const fsOps = {
+    statSync(file) { tried.push(file); return { isFile: () => file === '/bin/tar' }; },
+    accessSync(file, mode) { assert.equal(file, '/bin/tar'); assert.equal(mode, fs.constants.X_OK); },
+  };
+  assert.equal(findSystemTar(fsOps), '/bin/tar');
+  assert.deepEqual(tried, ['/usr/bin/tar', '/bin/tar']);
+  assert.throws(() => findSystemTar({ statSync() { throw new Error('missing'); } }), /Install the system tar/);
 });

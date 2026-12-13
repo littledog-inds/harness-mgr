@@ -33,7 +33,23 @@ async function download(url, limit, opts, consume) {
   }
 }
 
+// System directories are trusted here. A project-local tar on PATH must never extract the archive.
+export function findSystemTar(fsOps = fs) {
+  for (const candidate of ['/usr/bin/tar', '/bin/tar']) {
+    try {
+      if (fsOps.statSync(candidate).isFile()) {
+        fsOps.accessSync(candidate, fs.constants.X_OK);
+        return candidate;
+      }
+    } catch {
+      // Try the other system directory on hosts without a merged /usr.
+    }
+  }
+  throw new NodeTarballError('Install the system tar utility before updating standalone Node.js.');
+}
+
 async function extractRelease(stage, name, version, opts) {
+  const tar = findSystemTar();
   const base = `https://nodejs.org/dist/v${version}/`;
   const archive = name + '.tar.gz';
   const chunks = [];
@@ -54,7 +70,7 @@ async function extractRelease(stage, name, version, opts) {
   }
   if (hash.digest('hex') !== hashes[0][1]) throw new NodeTarballError('Node.js archive SHA-256 mismatch.');
   // Only the verified official archive reaches the system tar. Ignore ambient TAR_OPTIONS and PATH.
-  const res = await captureSubprocess('/usr/bin/tar', ['-xzf', archive, '--no-same-owner', '--', name], {
+  const res = await captureSubprocess(tar, ['-xzf', archive, '--no-same-owner', '--', name], {
     cwd: stage, env: { PATH: '/usr/bin:/bin' }, signal: opts.signal, timeoutMs: 120000,
   });
   if (!res.ok) throw new NodeTarballError('Could not extract the verified Node.js archive.');

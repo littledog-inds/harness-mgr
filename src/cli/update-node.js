@@ -10,15 +10,15 @@ export async function updateNodeFromCli(ctx) {
   if (!row) throw new CliError('Node.js utility not found.', { exitCode: 1, code: 'NOT_INSTALLED' });
   await checkUtilityLatestVersions([row], opts);
   ctx.signal?.throwIfAborted();
-  const guidance = row.updateAction?.note || row.updateWithheldReason || row.updateGuidance || row.updateAction?.label;
+  const guidance = row.updateAction?.note || row.updateWithheldReason || row.updateGuidance || row.updateAction?.label || 'No automated Node.js update is available.';
   const json = ctx.jsonMode || ctx.flags.has('--json');
   const onLine = (line, error) => {
     if (json || (isQuietMode(ctx) && !error)) return;
     (error ? console.error : console.log)(cleanSingleLine(line));
   };
   if (dryRun) {
-    if (json) console.log(JSON.stringify({ ok: true, dryRun, id: row.id, latestVersion: row.latestVersion, guidance }));
-    else console.log(cleanSingleLine(guidance || 'No automated Node.js update is available.'));
+    if (json) console.log(JSON.stringify({ ok: true, dryRun, id: row.id, latestVersion: row.latestVersion ?? null, guidance }));
+    else console.log(cleanSingleLine(guidance));
     return;
   }
   const result = await updateHostHarness(row, onLine, { signal: ctx.signal });
