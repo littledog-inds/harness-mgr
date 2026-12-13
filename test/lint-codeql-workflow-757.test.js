@@ -376,6 +376,60 @@ test('#757: file-system-race flags CodeQL check-then-use shapes', () => {
   assert.deepEqual(rulesAt('if (!fs.existsSync(lock)) {\n  warn();\n  continue;\n}\nfs.unlinkSync(lock);', 'file-system-race'), [5]);
 });
 
+test('#768: file-system-race keeps scanning past a reassignment that does not dominate the use', () => {
+  const flagged = [
+    'fs.statSync(p);\nif (redirect) p = other;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (redirect) {\n  p = other;\n}\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) p = x;\nelse p = y;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nfor (const q of qs) p = q;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nredirect && (p = other);\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nwhile (x) {\n  p = next();\n}\nfs.writeFileSync(p, d);',
+  ];
+  for (const src of flagged) {
+    assert.deepEqual(rulesAt(src, 'file-system-race'), [src.split('\n').length], src);
+  }
+  const quiet = [
+    'fs.statSync(p);\np = other;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nlog();\nif (a) { b(); }\np = other;\nfs.writeFileSync(p, d);',
+    'fs.statSync(p);\nif (a) b();\np = other;\nfs.writeFileSync(p, d);',
+  ];
+  for (const src of quiet) assert.deepEqual(rulesAt(src, 'file-system-race'), [], src);
+});
+
+test('#768: tokenizeJs decodes string escapes', () => {
+  const str = (src) => tokenizeJs(src).find((t) => t.type === 'string')?.value;
+  assert.equal(str("'\\x70'"), 'p');
+  assert.equal(str("'\\u0070'"), 'p');
+  assert.equal(str("'\\u{70}'"), 'p');
+  assert.equal(str("'\\u{1F600}'"), '\u{1F600}');
+  assert.equal(str("'\\uD83D\\uDE00'"), '\u{1F600}');
+  assert.equal(str("'a\\tb\\nc\\rd\\be\\ff\\vg\\0'"), 'a\tb\nc\rd\be\ff\vg\0');
+  assert.equal(str("'it\\'s \\\\ \\\"'"), 'it\'s \\ "');
+  // Malformed, out-of-range, and legacy-octal escapes fall back to the escaped character.
+  assert.equal(str("'\\xZZ'"), 'xZZ');
+  assert.equal(str("'\\x7'"), 'x7');
+  assert.equal(str("'\\u12'"), 'u12');
+  assert.equal(str("'\\u{110000}'"), 'u{110000}');
+  assert.equal(str("'\\u{70'"), 'u{70');
+  assert.equal(str("'\\07'"), '07');
+  // Line continuations drop the break and keep line numbers right.
+  const toks = tokenizeJs("'a\\\nb' x\n'c\\\r\nd' y");
+  assert.deepEqual(toks.map((t) => [t.value, t.line]), [['ab', 1], ['x', 2], ['cd', 3], ['y', 4]]);
+  // A trailing backslash at end of input does not hang or throw.
+  assert.equal(str("'abc\\"), 'abc\\');
+});
+
+test('#768: file-system-race matches paths written with escapes and imports are unchanged', () => {
+  assert.deepEqual(rulesAt("fs.statSync('p');\nfs.writeFileSync('\\x70', d);", 'file-system-race'), [2]);
+  assert.deepEqual(rulesAt("fs.statSync('\\u0070');\nfs.writeFileSync('p', d);", 'file-system-race'), [2]);
+  assert.deepEqual(rulesAt("fs.statSync('p');\nfs.writeFileSync('\\x71', d);", 'file-system-race'), []);
+  const src = "import a from './a.js';\nimport('./b.js');\nexport * from \"./c.js\";\nimport d from './d\\x2ejs';";
+  assert.deepEqual(
+    tokenizeJs(src).filter((t) => t.type === 'string').map((t) => t.value),
+    ['./a.js', './b.js', './c.js', './d.js']
+  );
+});
+
 test('#757: file-system-race stays quiet where CodeQL does', () => {
   const quiet = [
     // A read after an exists check is allowed by CodeQL.
