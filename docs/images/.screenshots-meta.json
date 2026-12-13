@@ -1,26 +1,26 @@
 {
-  "version": "2.14.0",
-  "ansiSha256": "f3ac3eceed9f84343562ea22379f38105619477bc96bde1091ef11a629e88628",
+  "version": "2.14.1",
+  "ansiSha256": "086d7b1b87b94055a42b7ad99f404517847c98b660a5125afcd3bf115d1da12f",
   "screenshots": {
     "screenshot-discover.png": {
-      "version": "2.14.0",
-      "ansiSha256": "cde26367bfc7a10601ffe73a0fba7c40abdabf3c1bdbcee2ad6fc08001e24dcd",
-      "pngSha256": "4c4374ee900466ed67d60c760ede6ea56bf8ef11a45355dcaae69894a5f0bda7"
+      "version": "2.14.1",
+      "ansiSha256": "d00e0d8a6e61c7bc1d9a87757e6f0c93d06df9bd9d57add5e427a379a908a57e",
+      "pngSha256": "d43772a215f4a3a3c3430cff1f939cd57709bb5dc4aa3cd312c13ab4fa6e9fca"
     },
     "screenshot-installed.png": {
-      "version": "2.14.0",
-      "ansiSha256": "a3781b4da337db80e3d93d2a7ee98cd118736aae11d4d53f31d1cbf8113f23bc",
-      "pngSha256": "c298d926530631d74398d6c4513a079382b0678041926b81bbfd46ed6bc984a6"
+      "version": "2.14.1",
+      "ansiSha256": "d2eaa115fc3084b1dbafe6f80f7a5bcdf4da34390c7685f3aaa16f93625c8e5b",
+      "pngSha256": "b17deb5bdf2525c1ac6b3deb8e0e778bf9f45a1f5cd3987924db51cbcb5a91f5"
     },
     "screenshot-simple-popup.png": {
-      "version": "2.14.0",
-      "ansiSha256": "ee2ee5a0ebaf2949eaf66864b1bdb35c1d7080cb775628b21f1e467fda0a1890",
-      "pngSha256": "3960a65b33a678633f05590d59047d91e20f6fd1355c5f8bfcefefe6eacceddb"
+      "version": "2.14.1",
+      "ansiSha256": "ad02ea96068c65847d2422cb5ee4a95844d2292ded6783a39531c63d856e5943",
+      "pngSha256": "36fa9a46a20d7dc723c68d7ca689fdb810b3bee1e29b680ef74679180877c7ec"
     },
     "screenshot-themes.png": {
-      "version": "2.14.0",
-      "ansiSha256": "b060f5a535790dd4ba946ab6030d8aa3e9895df0ce9d51a670945a94205b3be4",
-      "pngSha256": "bf752b8ff6930b2fd593dcb08a73b5929612c86fc4282d851dd6f9d8f67fe573"
+      "version": "2.14.1",
+      "ansiSha256": "b76dade9975874bf1cb3dc6d50d791ba7c1060ad383401910f5f7871e3d669a6",
+      "pngSha256": "4afd25529c3d509f3d98fd7045f1ba9cde4bf5a6ee1d636d324e61ddd9d5d745"
     }
   }
 }
