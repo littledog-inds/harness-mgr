@@ -809,6 +809,127 @@ test('#680 sandbox: an npm fixture uses real Node even when PATH has a downlevel
   }
 });
 
+test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its blocked stub, and runs downstream installs', async (t) => {
+  const { probeBin, writeBlockedStub } = await import('../scripts/lib/downlevel-sandbox.mjs');
+  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
+  const { writePmShims } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
+  const top = fs.realpathSync(tmp(t));
+  const shims = path.join(top, 'shims');
+  const wingetBin = path.join(top, 'winget-bin');
+  const localBin = path.join(top, 'local-bin');
+  const chaos = path.join(top, 'chaos');
+  const offPath = path.join(top, 'offpath');
+  for (const d of [shims, wingetBin, localBin, chaos, offPath]) fs.mkdirSync(d, { recursive: true });
+  const sb = {
+    top,
+    shims,
+    work: top,
+    fuzzMonkey: chaos,
+    offPath,
+    shimConfig: path.join(chaos, 'shim-config.json'),
+    shimFaults: path.join(chaos, 'shim-faults.json'),
+    binDirByPm: { winget: wingetBin, uv: localBin, default: localBin },
+    env: {
+      ...process.env,
+      PATH: [shims, wingetBin, localBin, path.dirname(process.execPath)].join(path.delimiter),
+      HM_SANDBOX_ROOT: top,
+      HM_FUZZ_MONKEY_SHIM_CONFIG: path.join(chaos, 'shim-config.json'),
+      HM_FUZZ_MONKEY_SHIM_FAULTS: path.join(chaos, 'shim-faults.json'),
+    },
+  };
+  writeShimConfig(sb, {
+    'winget:astral-sh.uv': { id: 'util-uv', kind: 'utility', bins: ['uv'] },
+    'uv:gitingest': { id: 'util-gitingest', kind: 'utility', bins: ['gitingest'] },
+  });
+  setShimFaults(sb, {});
+  const runPmDirect = (argv) => execFileP(process.execPath, [SHIM_RUNTIME, 'pm', ...argv], { env: sb.env });
+
+  // Seed gitingest downlevel at 9.8.6, then block uv in shims/ (as winget-only does when host has uv).
+  const cfg = JSON.parse(fs.readFileSync(sb.shimConfig, 'utf8'));
+  fs.writeFileSync(sb.shimConfig, JSON.stringify({ ...cfg, pins: { 'util-gitingest': '9.8.6' } }, null, 2));
+  await runPmDirect(['uv', 'tool', 'install', 'gitingest']);
+  fs.writeFileSync(sb.shimConfig, JSON.stringify(cfg, null, 2));
+  assert.deepEqual(await probeBin(sb, 'gitingest'), { count: 1, version: '9.8.6' });
+
+  const blockedUv = writeBlockedStub(shims, 'uv');
+  const liveWinget = writePmShims(shims, ['winget'], { node: process.execPath, runtime: SHIM_RUNTIME })[0];
+  assert.ok(fs.existsSync(blockedUv));
+
+  // Step 1: winget installs prerequisite util-uv.
+  await runPmDirect(['winget', 'install', '--id', 'astral-sh.uv', '-e']);
+  const uvLauncher = path.join(wingetBin, IS_WIN ? 'uv.cmd' : 'uv');
+  assert.ok(fs.existsSync(uvLauncher), 'uv launcher written into wingetBin');
+  assert.match(fs.readFileSync(uvLauncher, 'utf8'), /\bpm\s+(?:'uv'|uv)(?=\s)/, 'uv launcher must run in pm mode');
+  assert.equal(fs.existsSync(blockedUv), false, 'blocked uv stub in shims/ must be removed');
+  assert.equal(fs.existsSync(liveWinget), true, 'live shims in shims/ must stay untouched');
+  assert.deepEqual(await probeBin(sb, 'uv'), { count: 1, version: TARGET_VERSION });
+
+  // Step 2: executing the installed uv launcher installs gitingest at TARGET_VERSION.
+  if (IS_WIN) {
+    const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+    await execFileP(cmd, ['/d', '/v:off', '/c', '.\\uv.cmd', 'tool', 'install', 'gitingest'], { cwd: wingetBin, env: sb.env });
+  } else {
+    await execFileP(uvLauncher, ['tool', 'install', 'gitingest'], { env: sb.env });
+  }
+  assert.deepEqual(await probeBin(sb, 'gitingest'), { count: 1, version: TARGET_VERSION }, 'the installed uv launcher must update gitingest');
+});
+
+test('#825 shims: removeBlockedShimStub enforces sandbox bounds and offpath/partial faults preserve stubs', async (t) => {
+  const { writeBlockedStub } = await import('../scripts/lib/downlevel-sandbox.mjs');
+  const { SHIM_RUNTIME, setShimFaults, writeShimConfig } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
+  const { SHIM_PM_BINS, classifyCommand, removeBlockedShimStub, writePmShims } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
+  for (const pm of SHIM_PM_BINS) {
+    assert.deepEqual(classifyCommand(pm, ['--version']), { op: 'query', keys: [], query: 'version' }, `${pm} --version`);
+    assert.deepEqual(classifyCommand(pm, ['-V']), { op: 'query', keys: [], query: 'version' }, `${pm} -V`);
+  }
+
+  const top = fs.realpathSync(tmp(t));
+  const outside = fs.realpathSync(tmp(t));
+  const shims = path.join(top, 'shims');
+  const wingetBin = path.join(top, 'winget-bin');
+  const chaos = path.join(top, 'chaos');
+  const offPath = path.join(top, 'offpath');
+  for (const d of [shims, wingetBin, chaos, offPath]) fs.mkdirSync(d, { recursive: true });
+
+  // Non-PM names, relative paths, non-stub files, and paths outside HM_SANDBOX_ROOT are never deleted.
+  const outsideStub = writeBlockedStub(outside, 'uv');
+  const realShim = writePmShims(shims, ['cargo'], { node: process.execPath, runtime: SHIM_RUNTIME })[0];
+  const prevRoot = process.env.HM_SANDBOX_ROOT;
+  try {
+    process.env.HM_SANDBOX_ROOT = top;
+    assert.equal(removeBlockedShimStub('relative/shims', 'uv'), false);
+    assert.equal(removeBlockedShimStub(shims, '../uv'), false);
+    assert.equal(removeBlockedShimStub(shims, 'gitingest'), false);
+    assert.equal(removeBlockedShimStub(shims, 'cargo'), false, 'live pm shim without blocked marker stays');
+    assert.equal(removeBlockedShimStub(outside, 'uv'), false, 'blocked stub outside HM_SANDBOX_ROOT stays');
+  } finally {
+    if (prevRoot === undefined) delete process.env.HM_SANDBOX_ROOT;
+    else process.env.HM_SANDBOX_ROOT = prevRoot;
+  }
+  assert.ok(fs.existsSync(realShim));
+  assert.ok(fs.existsSync(outsideStub));
+
+  // offpath and partial faults must leave the blocked stub in shims/ intact.
+  const sb = {
+    top,
+    shims,
+    fuzzMonkey: chaos,
+    offPath,
+    shimConfig: path.join(chaos, 'shim-config.json'),
+    shimFaults: path.join(chaos, 'shim-faults.json'),
+    binDirByPm: { winget: wingetBin, default: wingetBin },
+  };
+  writeShimConfig(sb, { 'winget:astral-sh.uv': { id: 'util-uv', kind: 'utility', bins: ['uv'] } });
+  const env = { ...process.env, HM_SANDBOX_ROOT: top, HM_FUZZ_MONKEY_SHIM_CONFIG: sb.shimConfig, HM_FUZZ_MONKEY_SHIM_FAULTS: sb.shimFaults };
+  const blockedUv = writeBlockedStub(shims, 'uv');
+  for (const fault of ['offpath', 'partial']) {
+    setShimFaults(sb, { 'util-uv': fault });
+    await execFileP(process.execPath, [SHIM_RUNTIME, 'pm', 'winget', 'install', '--id', 'astral-sh.uv', '-e'], { env });
+    assert.ok(fs.existsSync(blockedUv), `${fault} fault must keep blocked uv stub`);
+  }
+  assert.equal(fs.statSync(path.join(wingetBin, IS_WIN ? 'uv.cmd' : 'uv')).size, 0, 'partial fault leaves empty launcher');
+});
+
 // ---------------------------------------------------------------------------------------------
 // Real sandbox rounds (the real hm CLI against fake package managers)
 

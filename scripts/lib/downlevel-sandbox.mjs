@@ -14,7 +14,7 @@ import { getWinPathExts, writeFileAtomic } from '../../src/fs-safe.js';
 import { resolveStandaloneInstallerCommand } from '../../src/utilities.js';
 import { writeVersionCache } from '../../src/versions.js';
 import { SHIM_RUNTIME, buildShimPackages, createFuzzMonkeySandbox, installArgv, runIn, shutdownChildren, stopAllChildren, writeShimConfig } from './fuzz-monkey-sandbox.mjs';
-import { classifyCommand } from './fuzz-monkey-shim-runtime.mjs';
+import { BLOCKED_STUB_MARKER, classifyCommand } from './fuzz-monkey-shim-runtime.mjs';
 import { PM_PROFILES, TARGET_VERSION } from './downlevel-plan.mjs';
 
 const IS_WIN = process.platform === 'win32';
@@ -151,7 +151,7 @@ export function hostResolves(sb, name) {
 
 /** A launcher for `pm` that fails like a missing command (exit 127) and runs nothing else. */
 export function writeBlockedStub(dir, pm) {
-  const msg = `${pm}: not available in this package-manager profile (Fuzz Monkey downlevel)`;
+  const msg = `${pm}: ${BLOCKED_STUB_MARKER}`;
   const file = path.join(dir, IS_WIN ? `${pm}.cmd` : pm);
   const text = IS_WIN ? `@echo off\r\necho ${msg} 1>&2\r\nexit /b 127\r\n` : `#!/bin/sh\necho '${msg}' >&2\nexit 127\n`;
   writeFileAtomic(file, text, { mode: 0o700 });

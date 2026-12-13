@@ -22,6 +22,8 @@ import { fileURLToPath } from 'node:url';
 
 const IS_WIN = process.platform === 'win32';
 const EXIT_UNSUPPORTED = 127;
+export const SHIM_PM_BINS = new Set(['uv', 'pipx', 'cargo', 'go', 'rustup', 'brew', 'winget', 'npm', 'npx']);
+export const BLOCKED_STUB_MARKER = 'not available in this package-manager profile (Fuzz Monkey downlevel)';
 
 const readJson = (file, fallback) => {
   try {
@@ -136,7 +138,7 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
   const [sub, ...rest] = args;
   switch (pm) {
     case 'npm': {
-      if (!sub || sub === '--version' || sub === '-v') return { op: 'query', keys: [], query: 'version' };
+      if (!sub || ['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
       if (['root', 'prefix', 'ls', 'list', 'view', 'config', 'outdated'].includes(sub)) return { op: 'query', keys: [], query: sub };
       const pkgs = [];
       for (let i = 0; i < rest.length; i++) {
@@ -155,6 +157,7 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
       return null;
     }
     case 'npx': {
+      if (['--version', '-v', '-V'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
       const i = args.indexOf('skills');
       const cmd = i >= 0 ? args[i + 1] : '';
       const src = i >= 0 ? args[i + 2] : '';
@@ -170,20 +173,21 @@ export function classifyCommand(pm, args, npmPrefix = process.env.npm_config_pre
       const pkgs = positional(pkgArgs).map((p) => p.split(/[=<>[]/)[0]);
       if (verb === 'install' || verb === 'upgrade') return { op: 'install', keys: pkgs.map((p) => `${pm}:${p}`) };
       if (verb === 'uninstall') return { op: 'uninstall', keys: pkgs.map((p) => `${pm}:${p}`) };
-      if (sub === '--version' || verb === 'list') return { op: 'query', keys: [], query: 'version' };
+      if (['--version', '-v', '-V'].includes(sub) || verb === 'list') return { op: 'query', keys: [], query: 'version' };
       return null;
     }
     case 'cargo':
     case 'go':
     case 'brew':
     case 'winget': {
-      if (sub === '--version' || sub === 'version' || sub === 'list') return { op: 'query', keys: [], query: 'version' };
+      if (['--version', '-v', '-V', 'version', 'list'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
       const named = pm === 'winget' ? [rest[rest.indexOf('--id') + 1]].filter((v) => rest.includes('--id') && v) : positional(rest).map(stripVersion);
       if (['install', 'upgrade'].includes(sub)) return { op: 'install', keys: named.map((p) => `${pm}:${p}`) };
       if (['uninstall', 'remove'].includes(sub)) return { op: 'uninstall', keys: named.map((p) => `${pm}:${p}`) };
       return null;
     }
     case 'rustup':
+      if (['--version', '-v', '-V', 'version'].includes(sub)) return { op: 'query', keys: [], query: 'version' };
       if (sub === 'component' && rest[0] === 'add') return { op: 'install', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       if (sub === 'component' && rest[0] === 'remove') return { op: 'uninstall', keys: positional(rest.slice(1)).map((p) => `rustup:${p}`) };
       return null;
@@ -269,6 +273,53 @@ function answerQuery(pm, query, state, args) {
   return `${pm} ${installed?.[1].version || state.config.pmVersion || '10.9.0'}\n`;
 }
 
+/** Remove a downlevel blocked-PM stub in `shimsDir` so a newly installed PM resolves on PATH. */
+export function removeBlockedShimStub(shimsDir, name) {
+  if (!shimsDir || typeof shimsDir !== 'string' || !path.isAbsolute(shimsDir) || !SHIM_PM_BINS.has(name)) return false;
+  let realDir;
+  try {
+    realDir = fs.realpathSync(shimsDir);
+  } catch {
+    return false;
+  }
+  const sandboxRoot = process.env.HM_SANDBOX_ROOT;
+  if (sandboxRoot) {
+    const rel = path.relative(realOf(sandboxRoot), realDir);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  }
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  let removed = false;
+  for (const file of [name, `${name}.cmd`]) {
+    const candidate = path.join(realDir, file);
+    if (path.dirname(candidate) !== realDir) continue;
+    let fd;
+    try {
+      fd = fs.openSync(candidate, openFlags);
+    } catch {
+      continue;
+    }
+    let isBlockedStub = false;
+    try {
+      const st = fs.fstatSync(fd);
+      if (st.isFile() && st.size > 0 && st.size <= 4096) {
+        isBlockedStub = fs.readFileSync(fd, 'utf8').includes(BLOCKED_STUB_MARKER);
+      }
+    } catch {
+      isBlockedStub = false;
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!isBlockedStub) continue;
+    try {
+      fs.rmSync(candidate, { force: true });
+      removed = true;
+    } catch {
+      continue;
+    }
+  }
+  return removed;
+}
+
 function installKey(key, pm, state) {
   const spec = state.config.packages?.[key];
   // A pinned (downlevel) version the seeder asked for (#680), else the fixture version.
@@ -299,7 +350,14 @@ function installKey(key, pm, state) {
   if (pm === 'npm') {
     files.push(...installNpmPackage(key.slice(4), spec, { ...opts, binDir, partial: fault === 'partial' }));
   } else {
-    for (const name of spec.bins || []) files.push(writeLauncher(binDir, name, { ...opts, empty: fault === 'partial' }));
+    for (const name of spec.bins || []) {
+      if (fault !== 'partial' && SHIM_PM_BINS.has(name)) {
+        files.push(writePmShims(binDir, [name], opts)[0]);
+        if (fault !== 'offpath') removeBlockedShimStub(state.config.shimsDir, name);
+      } else {
+        files.push(writeLauncher(binDir, name, { ...opts, empty: fault === 'partial' }));
+      }
+    }
   }
   if (spec.kind === 'skill' && pm === 'npx') files.push(...installSkills(spec, state));
   state.installed[key] = { id: spec.id, version, files };

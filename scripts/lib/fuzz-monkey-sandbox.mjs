@@ -221,6 +221,7 @@ export function writeShimConfig(sandbox, packages) {
     slowMs: sandbox.slowMs || 0,
     packages,
     binDirs: sandbox.binDirByPm,
+    shimsDir: sandbox.shims || null,
     offPathDir: sandbox.offPath,
     callLog: path.join(sandbox.fuzzMonkey, 'shim-calls.jsonl'),
   };
