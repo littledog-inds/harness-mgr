@@ -26,6 +26,11 @@ const MAX_CITED_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_GROUNDED_EXCERPT_CHARS = 16 * 1024;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const MAX_STDIN_BYTES = 32 * 1024 * 1024;
+const MIN_EXCERPT_NONSPACE_CHARS = 4;
+const SENSITIVE_BASENAME_RE =
+  /^(?:\.env(?:\.[^/]+)?|\.npmrc|\.netrc|\.pypirc|\.htpasswd|id_(?:rsa|ed25519|ecdsa|dsa)|credentials\.json)$/i;
+const ENV_TEMPLATE_BASENAME_RE = /^\.env\.(?:example|sample|template)$/i;
+const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 const NONBLOCK_READ_FLAGS =
   fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOCTTY || 0);
 const NOFOLLOW_READ_FLAGS = NONBLOCK_READ_FLAGS | (fs.constants.O_NOFOLLOW || 0);
@@ -394,6 +399,69 @@ function isWindowsDrivePath(filePath) {
 }
 
 /**
+ * Reject sensitive repository paths (`.git/**`, `.env*`, private keys, credential files) so
+ * model-generated citations can never exfiltrate local secrets to an external API.
+ *
+ * @param {string} relPosix
+ * @returns {boolean}
+ */
+function isSensitiveCitationPath(relPosix) {
+  const segments = relPosix.split('/');
+  for (const seg of segments) {
+    if (seg.toLowerCase() === '.git') return true;
+  }
+  const base = segments[segments.length - 1] || '';
+  if (ENV_TEMPLATE_BASENAME_RE.test(base)) return false;
+  if (SENSITIVE_BASENAME_RE.test(base) || SENSITIVE_EXT_RE.test(base)) return true;
+  return false;
+}
+
+/**
+ * Linear-time O(N) normalized substring search mapping the matched span back to full source lines.
+ *
+ * @param {string[]} allLines
+ * @param {string} normExcerpt
+ * @returns {{ startIdx: number, endIdx: number } | null}
+ */
+function findEnclosingLineSpan(allLines, normExcerpt) {
+  /** @type {string[]} */
+  const normChars = [];
+  /** @type {number[]} */
+  const lineOfChar = [];
+  let pendingSpace = false;
+
+  for (let lineIdx = 0; lineIdx < allLines.length; lineIdx++) {
+    const line = allLines[lineIdx];
+    for (let i = 0; i < line.length; i++) {
+      let ch = line[i];
+      if (ch === '\u201c' || ch === '\u201d') ch = '"';
+      else if (ch === '\u2018' || ch === '\u2019') ch = "'";
+      if (/\s/.test(ch)) {
+        if (normChars.length > 0) pendingSpace = true;
+        continue;
+      }
+      if (pendingSpace) {
+        normChars.push(' ');
+        lineOfChar.push(lineIdx);
+        pendingSpace = false;
+      }
+      normChars.push(ch);
+      lineOfChar.push(lineIdx);
+    }
+    if (normChars.length > 0) pendingSpace = true;
+  }
+
+  const normFull = normChars.join('');
+  const matchStart = normFull.indexOf(normExcerpt);
+  if (matchStart < 0) return null;
+  const matchEnd = matchStart + normExcerpt.length - 1;
+  return {
+    startIdx: lineOfChar[matchStart],
+    endIdx: lineOfChar[matchEnd],
+  };
+}
+
+/**
  * Ground a caller-provided excerpt against actual file lines read from disk so Jev always sees
  * complete, unedited source lines (never a cherry-picked mid-line or mid-token substring).
  *
@@ -410,6 +478,15 @@ function groundExcerptInSource(allLines, lines, excerpt) {
       groundedText: null,
       reason: 'missing_excerpt',
       detail: 'Cited excerpt must be a non-empty string',
+    };
+  }
+  const nonSpaceLen = normExcerpt.replace(/\s+/g, '').length;
+  if (nonSpaceLen < MIN_EXCERPT_NONSPACE_CHARS) {
+    return {
+      matched: false,
+      groundedText: null,
+      reason: 'excerpt_too_short',
+      detail: `Cited excerpt must contain at least ${MIN_EXCERPT_NONSPACE_CHARS} non-whitespace characters`,
     };
   }
 
@@ -434,9 +511,10 @@ function groundExcerptInSource(allLines, lines, excerpt) {
     return { matched: true, groundedText: sliceText, reason: null, detail: null };
   }
 
-  // File-only citation: find the full enclosing lines covering the matched excerpt.
-  const fullText = allLines.join('\n');
-  if (!normalizeForExcerptMatch(fullText).includes(normExcerpt)) {
+  // File-only citation: map the normalized match to its enclosing whole lines in O(N) time
+  // and send only the matched lines (never the entire file).
+  const span = findEnclosingLineSpan(allLines, normExcerpt);
+  if (!span) {
     return {
       matched: false,
       groundedText: null,
@@ -445,36 +523,16 @@ function groundExcerptInSource(allLines, lines, excerpt) {
     };
   }
 
-  if (fullText.length <= MAX_GROUNDED_EXCERPT_CHARS) {
-    return { matched: true, groundedText: fullText, reason: null, detail: null };
+  const candidate = allLines.slice(span.startIdx, span.endIdx + 1).join('\n');
+  if (candidate.length > MAX_GROUNDED_EXCERPT_CHARS) {
+    return {
+      matched: false,
+      groundedText: null,
+      reason: 'cited_excerpt_too_large',
+      detail: `Enclosing source lines (${candidate.length} chars) exceed ${MAX_GROUNDED_EXCERPT_CHARS}-char Jev bound`,
+    };
   }
-
-  // Locate minimal enclosing whole-line span for larger files so Jev still sees complete lines.
-  const excerptLineCount = Math.max(1, splitTextLines(excerpt).length);
-  for (let startIdx = 0; startIdx < allLines.length; startIdx++) {
-    const maxEnd = Math.min(allLines.length, startIdx + excerptLineCount + 4);
-    for (let endIdx = startIdx + 1; endIdx <= maxEnd; endIdx++) {
-      const candidate = allLines.slice(startIdx, endIdx).join('\n');
-      if (normalizeForExcerptMatch(candidate).includes(normExcerpt)) {
-        if (candidate.length > MAX_GROUNDED_EXCERPT_CHARS) {
-          return {
-            matched: false,
-            groundedText: null,
-            reason: 'cited_excerpt_too_large',
-            detail: `Enclosing source lines (${candidate.length} chars) exceed ${MAX_GROUNDED_EXCERPT_CHARS}-char Jev bound`,
-          };
-        }
-        return { matched: true, groundedText: candidate, reason: null, detail: null };
-      }
-    }
-  }
-
-  return {
-    matched: false,
-    groundedText: null,
-    reason: 'cited_excerpt_too_large',
-    detail: `Cited file exceeds ${MAX_GROUNDED_EXCERPT_CHARS}-char bound; cite an explicit line range`,
-  };
+  return { matched: true, groundedText: candidate, reason: null, detail: null };
 }
 
 /**
@@ -590,6 +648,17 @@ export function checkCitationExists(citation, options = {}) {
       detail: `Citation resolves to workspace root directory, not a file: ${parsed.filePath}`,
     };
   }
+  if (isSensitiveCitationPath(relPosix)) {
+    return {
+      exists: false,
+      resolvedPath: relPosix,
+      lines: parsed.lines,
+      lineCount: null,
+      citedText: null,
+      reason: 'citation_sensitive_path',
+      detail: `Refusing to read sensitive path for external verification: ${relPosix}`,
+    };
+  }
 
   let fd;
   try {
@@ -623,7 +692,7 @@ export function checkCitationExists(citation, options = {}) {
     const allLines = splitTextLines(fileContent);
     const lineCount = allLines.length;
 
-    let citedText = fileContent;
+    let citedText = allLines.join('\n');
     if (parsed.lines) {
       if (parsed.lines.start > lineCount || parsed.lines.end > lineCount) {
         return {
@@ -1215,7 +1284,7 @@ export async function verifyEvidenceClaims(input, options = {}) {
         true
       );
     }
-    if (errName === 'AbortError') {
+    if (options.signal?.aborted || errName === 'AbortError') {
       return failOpenAllEligible(
         'api_timeout',
         `Jev request aborted (${redactSecrets(err, apiKey)}); failing open to escalate`,

@@ -586,6 +586,64 @@ test('#859 fabricated excerpt or wrong line range for an existing file is caught
   }
 });
 
+test('#859 refuses sensitive files (.env, .git/config, *.pem), trivial excerpts, and grounds large file-only citations in O(N) enclosing lines', async () => {
+  const tmpDir = createFixtureWorkspace();
+  fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(tmpDir, '.env'), 'SECRET_TOKEN=topsecret\n', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, '.env.example'), 'PORT=8080\n', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, '.git', 'config'), '[remote "origin"]\nurl = https://example.invalid/repo.git\n', 'utf8');
+  fs.writeFileSync(path.join(tmpDir, 'server.pem'), '-----BEGIN PRIVATE KEY-----\n', 'utf8');
+  const fillerLines = Array.from({ length: 600 }, (_, i) => `// padding comment line ${i} ${'x'.repeat(30)}`);
+  fillerLines.push('export const TARGET_LIMIT = 42;');
+  fillerLines.push('// trailing line');
+  fs.writeFileSync(path.join(tmpDir, 'src', 'large.js'), `${fillerLines.join('\n')}\n`, 'utf8');
+
+  const sentBodies = [];
+  try {
+    const report = await verifyEvidenceClaims(
+      [
+        { id: 'env_secret', claim: 'env has token', citation: '.env', excerpt: 'SECRET_TOKEN=topsecret' },
+        { id: 'git_cfg', claim: 'git config', citation: '.git/config:1-2', excerpt: '[remote "origin"]' },
+        { id: 'pem_key', claim: 'pem key', citation: 'server.pem:1', excerpt: 'BEGIN PRIVATE KEY' },
+        { id: 'tiny_excerpt', claim: 'trivial match', citation: 'src/guard.js', excerpt: '=' },
+        { id: 'env_example', claim: 'default port is 8080', citation: '.env.example', excerpt: 'PORT=8080' },
+        { id: 'large_file_only', claim: 'TARGET_LIMIT is 42', citation: 'src/large.js', excerpt: 'TARGET_LIMIT = 42' },
+      ],
+      {
+        rootDir: tmpDir,
+        apiKey: TEST_STUB_CRED,
+        fetchImpl: async (_url, init) => {
+          sentBodies.push(JSON.parse(init.body));
+          return makeJsonResponse({
+            model: 'jev-1.14.0',
+            answers: {
+              claim_4: { type: 'noul', noul: 0.95 },
+              claim_5: { type: 'noul', noul: 0.94 },
+            },
+            usage: { input_tokens: 110, output_tokens: 8 },
+          });
+        },
+      }
+    );
+
+    assert.equal(sentBodies.length, 1);
+    assert.deepEqual(Object.keys(sentBodies[0].questions), ['claim_4', 'claim_5']);
+    assert.equal(sentBodies[0].questions.claim_4.instructions.excerpt, 'PORT=8080');
+    assert.equal(sentBodies[0].questions.claim_5.instructions.excerpt, 'export const TARGET_LIMIT = 42;');
+    assert.deepEqual(
+      report.escalate.map((e) => ({ id: e.id, reason: e.reason })),
+      [
+        { id: 'env_secret', reason: 'citation_sensitive_path' },
+        { id: 'git_cfg', reason: 'citation_sensitive_path' },
+        { id: 'pem_key', reason: 'citation_sensitive_path' },
+        { id: 'tiny_excerpt', reason: 'excerpt_too_short' },
+      ]
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('#859 cherry-picked negated or mid-token excerpts send full grounded source lines from disk to Jev', async () => {
   const tmpDir = createFixtureWorkspace();
   const sentBodies = [];
