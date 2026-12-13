@@ -1,13 +1,13 @@
 // Shared atomic file writes and filesystem safety helpers (Issue #268)
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
 import { sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
+import { CACHE_COORD_DIR_NAME, coordParentCandidates } from './coord-parents.js';
 
 export { sleepSyncMs };
 const IS_WIN = process.platform === 'win32';
@@ -652,26 +652,6 @@ function computeCacheCoordKey(dir) {
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 32);
 }
 
-function resolveExistingRealDir(rawDir) {
-  try {
-    const st = fs.lstatSync(rawDir);
-    if (st.isSymbolicLink()) {
-      const real =
-        typeof fs.realpathSync?.native === 'function'
-          ? fs.realpathSync.native(rawDir)
-          : fs.realpathSync(rawDir);
-      const rst = fs.lstatSync(real);
-      return rst.isDirectory() ? real : null;
-    }
-    if (!st.isDirectory()) return null;
-    return typeof fs.realpathSync?.native === 'function'
-      ? fs.realpathSync.native(rawDir)
-      : fs.realpathSync(rawDir);
-  } catch {
-    return null;
-  }
-}
-
 function validateCoordDirEntry(coordDir) {
   let st;
   try {
@@ -691,8 +671,7 @@ function validateCoordDirEntry(coordDir) {
 }
 
 function tryPrepareCoordDirInParent(parentDir, create) {
-  const uidTag = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
-  const coordDir = path.join(parentDir, `.hm-coord-${uidTag}`);
+  const coordDir = path.join(parentDir, CACHE_COORD_DIR_NAME);
   if (!create) {
     return validateCoordDirEntry(coordDir);
   }
@@ -711,11 +690,12 @@ function tryPrepareCoordDirInParent(parentDir, create) {
 
 /**
  * Inspect or create the private per-user coordination directory for `dir`.
- * Prefers `<dirname(dir)>/.hm-coord-<uid>` so processes sharing a cache root with different
+ * On POSIX, prefers `<dirname(dir)>/.hm-coord-<uid>` so processes sharing a cache root with different
  * `TMPDIR` values share locks and wipe epochs while keeping them outside the removable target
  * directory (`hm config purge` uses plain non-recursive `rmdirSync()`).
  * When the target's parent directory is read-only (e.g. a writable mounted `/config` under
- * read-only `/`), falls back to `<homedir>/.hm-coord-<uid>` and finally `<tmpdir>/.hm-coord-<uid>`.
+ * read-only `/`), falls back to `<homedir>/.hm-coord-<uid>`. It never uses `os.tmpdir()`; with no trusted
+ * parent it returns `null` (storage unavailable). Windows uses the OS account profile.
  *
  * Security: uses non-recursive `mkdirSync(coordDir, { mode: 0o700 })` and NEVER calls `chmodSync`
  * on an existing path. If an existing coord directory fails ownership/mode/symlink validation,
@@ -732,30 +712,7 @@ function ensureCacheCoordDir(dir, opts = {}) {
     if (!rawParent || rawParent === resolvedDir) return null;
 
     const create = Boolean(opts.create);
-    /** @type {string[]} */
-    const candidateParents = [];
-    const addParent = (p) => {
-      if (!p) return;
-      const key = IS_WIN ? p.toLowerCase() : p;
-      if (!candidateParents.some((c) => (IS_WIN ? c.toLowerCase() : c) === key)) {
-        candidateParents.push(p);
-      }
-    };
-
-    let primaryParent = resolveExistingRealDir(rawParent);
-    if (!primaryParent && create) {
-      try {
-        fs.mkdirSync(rawParent, { recursive: true });
-        primaryParent = resolveExistingRealDir(rawParent);
-      } catch {
-        // Parent may sit under a read-only mount (e.g. /config under read-only /); try fallbacks.
-      }
-    }
-    if (primaryParent) addParent(primaryParent);
-    const homeReal = resolveExistingRealDir(os.homedir());
-    if (homeReal) addParent(homeReal);
-    const tmpReal = resolveExistingRealDir(os.tmpdir());
-    if (tmpReal) addParent(tmpReal);
+    const candidateParents = coordParentCandidates(rawParent, create);
 
     for (const parent of candidateParents) {
       const res = tryPrepareCoordDirInParent(parent, create);
@@ -827,18 +784,7 @@ export function readCacheWipeMarker(dir) {
     const rawParent = path.dirname(resolvedDir);
     if (!rawParent || rawParent === resolvedDir) return null;
     const key = computeCacheCoordKey(resolvedDir);
-    /** @type {string[]} */
-    const candidateParents = [];
-    const addParent = (p) => {
-      if (!p) return;
-      const k = IS_WIN ? p.toLowerCase() : p;
-      if (!candidateParents.some((c) => (IS_WIN ? c.toLowerCase() : c) === k)) {
-        candidateParents.push(p);
-      }
-    };
-    addParent(resolveExistingRealDir(rawParent));
-    addParent(resolveExistingRealDir(os.homedir()));
-    addParent(resolveExistingRealDir(os.tmpdir()));
+    const candidateParents = coordParentCandidates(rawParent, false);
 
     for (const parent of candidateParents) {
       const check = tryPrepareCoordDirInParent(parent, false);

@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { getCacheDir, IS_WIN } from '../platform.js';
 import { writeFileAtomic, lstatSafe, isPathInsideDir, isPidAlive as isProcessAlive } from '../fs-safe.js';
 
+import { isTrustedPathChain } from '../posix-path-trust.js';
 import { assertWindowsOwnerChain, resolveTrustedSystem32Exe } from './win-security.js';
 
 export { isProcessAlive };
@@ -323,47 +324,12 @@ export function readTrustedSessionDescriptor(filePath, { fsOps = fs, isWin = IS_
   }
 }
 
-/**
- * No other user can replace any component of `dirPath`: each one, symlinks and their targets included,
- * belongs to us or root, and is not group- or world-writable unless sticky (like `/tmp`). No group is
- * exempt, since membership cannot be established.
- * Components are walked in filesystem order: a symlink is followed before any later `..` applies.
- */
-function isTrustedPathChain(dirPath) {
-  const uid = currentUid();
-  const absolute = path.isAbsolute(dirPath) ? dirPath : `${process.cwd()}/${dirPath}`;
-  const pending = absolute.split('/');
-  let current = '/';
-  let links = 0;
-  while (pending.length > 0) {
-    const part = pending.shift();
-    if (!part || part === '.') continue;
-    if (part === '..') {
-      current = path.dirname(current);
-      continue;
-    }
-    const next = path.join(current, part);
-    const st = fs.lstatSync(next);
-    if (uid !== null && st.uid !== uid && st.uid !== 0) return false;
-    if (st.isSymbolicLink()) {
-      if (++links > 16) return false;
-      const target = fs.readlinkSync(next);
-      if (target.startsWith('/')) current = '/';
-      pending.unshift(...target.split('/'));
-      continue;
-    }
-    if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) return false;
-    current = next;
-  }
-  return true;
-}
-
 /** The socket's own directory must be ours alone, and nothing above it replaceable by another user. */
 function isUnreplaceableSocketDir(dirPath) {
   try {
     const own = fs.statSync(dirPath);
     if ((currentUid() !== null && own.uid !== currentUid()) || (own.mode & 0o022) !== 0) return false;
-    return isTrustedPathChain(dirPath);
+    return isTrustedPathChain(dirPath, currentUid());
   } catch {
     return false;
   }
