@@ -284,6 +284,8 @@ test('buildClaudeArgs builds hardened read-only headless args with --restricted 
     'Read,Grep,Glob',
     '--allowedTools',
     'Read,Grep,Glob',
+    '--output-format',
+    'json',
   ]);
 
   const customFallbackArgs = buildClaudeArgs({
@@ -1039,7 +1041,8 @@ test('subprocess: Codex usage limit falls back to hardened Claude with inline di
       'claude-opus-5-5',
       '--permission-mode',
       'plan',
-      '--no-session-persistence',
+      '--session-id',
+      claudeCall.argv[6],
       '--restricted',
       '--strict-mcp-config',
       '--disable-slash-commands',
@@ -1048,9 +1051,13 @@ test('subprocess: Codex usage limit falls back to hardened Claude with inline di
       'Read,Grep,Glob',
       '--allowedTools',
       'Read,Grep,Glob',
+      '--output-format',
+      'json',
       '--effort',
       'low',
     ]);
+    // #857: pre-commit Claude reviews persist a driver-chosen session so a missing verdict can be re-asked.
+    assert.match(claudeCall.argv[6], /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     assert.equal(claudeCall.safeModeEnv, '1');
     assert.match(claudeCall.stdin, /Perform a strict, adversarial code review/);
     assert.match(claudeCall.stdin, /BEGIN SCOPED GIT DIFF/);
