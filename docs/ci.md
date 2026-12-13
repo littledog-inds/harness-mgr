@@ -29,7 +29,11 @@ flowchart TD
 
   TAG[Tag vX.Y.Z] --> ADV[Security advisory sign-off]
   ADV --> EXE[Build Windows hm.exe<br/>x64 + arm64]
-  EXE --> REL[Validate, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing]
+  ADV --> E2E[Live E2E and three installer runners]
+  ADV --> VALID[Release checks, lint, typecheck, coverage]
+  E2E --> REL
+  VALID --> REL
+  EXE --> REL[Check tag, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing]
   REL --> VER[Install and upgrade verify<br/>ubuntu, macOS, Windows]
   VER --> WG[WinGet PR]
   VER --> HB[Homebrew tap bump]
@@ -52,7 +56,8 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag | Publishes a release (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
+| [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
@@ -122,7 +127,7 @@ Fail-closed guarantees:
 - On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
-The release pipeline runs `npm run test:prepublish` on all three OSes before publish. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
 
 ## Fuzz Monkey lifecycle QA
 
@@ -303,6 +308,7 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | `test`, `test-windows`, `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
 | `test-macos` (macOS / Node 22) | Merge groups, or pull requests when `changes` reports `docs_only=true` |
 | `hostile-env` | Pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
+| `prepublish-e2e` | Merge groups and PRs with no installer path changes |
 | `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate’s `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
@@ -321,11 +327,19 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 
 ## Release pipeline
 
-`release.yml` runs these jobs in order:
+### Before you tag
 
-1. **Advisory sign-off.** The repository variable `RELEASE_ACK_ADVISORIES_VERSION` must equal the tag's version. Run `npm run release:check -- --check-advisories --check-alerts` first, then `gh variable set RELEASE_ACK_ADVISORIES_VERSION --body "<version>"`.
-2. **Windows launchers.** Builds `hm.exe` for x64 and arm64 and smoke-tests the x64 build.
-3. **Release.** Checks that the tag matches the commit and `package.json`, runs lint, typecheck, `npm run release:check -- --check-alerts` (with `security-events: read`), and coverage, packs the npm tarball and Windows portable ZIPs with `SHA256SUMS.txt`, smoke-tests the tarball, attests SLSA build provenance, creates the GitHub Release, publishes to npm with `--provenance`, and closes the matching milestone if it has no open issues.
+1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
+2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
+3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
+4. Open that run in Actions. Wait for advisory sign-off, release checks, the Windows launcher build, live E2E, and all three installer jobs to pass.
+5. Tag the commit SHA from the successful run. If the candidate changes, repeat the dry run for the new commit.
+
+### Tag workflow
+
+1. **Advisory sign-off.** The gate checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION`. A dry run reads the version from the event commit’s `package.json`. A tag run reads it from the tag.
+2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
+3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
 6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set).

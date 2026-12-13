@@ -121,8 +121,9 @@ test('#652: hostile-env CI leg and pre-publish E2E are declared, gated, and docu
   assert.match(ci, /needs: \[[^\]]*hostile-env[^\]]*\]/);
   assert.ok(ci.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
   const release = read('.github', 'workflows', 'release.yml');
-  assert.ok(release.includes('run: npm run test:prepublish\n'));
-  assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e\]/);
+  assert.ok(release.includes('uses: ./.github/workflows/prepublish-e2e.yml'));
+  assert.ok(read('.github', 'workflows', 'prepublish-e2e.yml').includes('run: npm run test:prepublish\n'));
+  assert.match(release, /needs: \[advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate\]/);
   const docs = read('docs', 'ci.md');
   assert.ok(docs.includes('npm run test:hostile') && docs.includes('npm run test:prepublish'));
 });
