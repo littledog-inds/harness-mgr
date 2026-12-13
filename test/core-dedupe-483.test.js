@@ -340,6 +340,12 @@ test('readRegularFileNoFollowSafe says when it truncated the file', (t) => {
   fs.writeFileSync(file, 'abcdef');
   assert.equal(fsSafe.readRegularFileNoFollowSafe(file).truncated, false);
   assert.equal(fsSafe.readRegularFileNoFollowSafe(file, { maxBytes: 3 }).truncated, true);
+  assert.equal(fsSafe.readRegularFileNoFollowSafe(file, { maxBytes: 6, skipTruncated: true }).raw, 'abcdef');
+  const read = t.mock.method(fs, 'readSync');
+  const skipped = fsSafe.readRegularFileNoFollowSafe(file, { maxBytes: 5, skipTruncated: true });
+  assert.equal(skipped.truncated, true);
+  assert.equal(skipped.raw, '');
+  assert.equal(read.mock.callCount(), 0);
 });
 
 test('dotfiles keeps a live lock whose record is too large to read in full', async (t) => {
