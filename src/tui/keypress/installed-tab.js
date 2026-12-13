@@ -2,6 +2,7 @@
 
 import { buildScopedUpdateAllConfirm } from '../state.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
+import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
 
 /**
  * Status-bar text for `u` on an Installed item that has no runnable update command (#441).
@@ -28,6 +29,72 @@ export function describeUpdateUnavailable(item) {
   return `${item?.name || 'This item'}: ${reason} Press [Enter] for actions.`;
 }
 
+async function handleInstalledUpdateKey(ctx, item) {
+  const { state, services, core, actions } = ctx;
+  const { updateHostHarness, repairHostHarness } = services;
+  const { render, runInModal } = core;
+  const batchTargets = getSelectedBatchItems(state, 'installed');
+  if (batchTargets.length > 0) {
+    actions.confirmBatchUpdateInstalled(batchTargets);
+    return true;
+  }
+  if (!item) return true;
+  if (item.itemKind === 'app' || item.itemKind === 'lsp') {
+    const owned = resolveInstalledOwnedUpdate(item, services);
+    if (owned) {
+      await runInModal(
+        `Updating ${item.name}`,
+        (onLine, signal) => runOwnedTargetUpdate(services, owned.target, onLine, signal),
+        owned.modalOpts
+      );
+      return true;
+    }
+    state.statusMessage =
+      item.itemKind === 'app'
+        ? `${item.name} updates via its desktop app or Store — press [l] to launch`
+        : `${item.name} (LSP) is managed via Ecosystem or Discover — press [Enter] for actions`;
+    render();
+    return true;
+  }
+  if (item.itemKind === 'mcp' || item.itemKind === 'skill') {
+    state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
+    render();
+    return true;
+  }
+  if (item.health !== 'needs-repair' && !item.updateAction?.cmd) {
+    // #441: bundled, OS-package-manager, and manual installs have no runnable update command.
+    // Show the guidance instead of opening a modal that can only fail.
+    state.statusMessage = describeUpdateUnavailable(item);
+    render();
+    return true;
+  }
+  if (item.health === 'needs-repair') {
+    await runInModal(
+      `Repairing ${item.name}`,
+      (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
+      {
+        actionLabel: `Repairing ${item.name}`,
+        commandLabel: item.repairAction?.label || null,
+        beforeVersion: item.installedVersion || item.version || null,
+        versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+      }
+    );
+  } else {
+    await runInModal(
+      `Updating ${item.name}`,
+      (onLine, signal) => updateHostHarness(item, onLine, { signal }),
+      {
+        actionLabel: `Updating ${item.name}`,
+        commandLabel: item.updateAction?.label || null,
+        beforeVersion: item.installedVersion || item.version || null,
+        allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
+        versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+      }
+    );
+  }
+  return true;
+}
+
 // Tab: Installed (unified CLI · TUI · Desktop Apps · WSL pill on Windows)
 /**
  * Installed tab keys.
@@ -42,7 +109,6 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     openExternalTarget,
     updateHostHarness,
     updateWslHarness,
-    repairHostHarness,
     runNativeDoctor,
     launchDesktopApp,
   } = services;
@@ -57,7 +123,6 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     confirmSelfUpdate,
     launchHarnessItem,
     toggleBatchSelectCurrent,
-    confirmBatchUpdateInstalled,
   } = actions;
   const item = getActiveItem('installed');
   if (state.tabFilter?.installed === 'wsl') {
@@ -71,6 +136,12 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
       return true;
     }
     if (str === 'u' && item?.kind === 'wsl-harness') {
+      if (!item.harness.updateLabel) {
+        const note = item.harness.updateNote || 'No update command is known for this install.';
+        setNotice('info', note);
+        render();
+        return true;
+      }
       await runInModal(
         `Updating ${item.harness.name} in WSL (${item.distro.name})`,
         (onLine, signal) => updateWslHarness(item.harness, onLine, { signal }),
@@ -133,56 +204,7 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
     }
     return true;
   }
-  if (str === 'u') {
-    const batchTargets = getSelectedBatchItems(state, 'installed');
-    if (batchTargets.length > 0) {
-      confirmBatchUpdateInstalled(batchTargets);
-      return true;
-    }
-    if (!item) return true;
-    if (item.itemKind === 'app') {
-      state.statusMessage = `${item.name} updates via its desktop app or Store — press [l] to launch`;
-      render();
-      return true;
-    }
-    if (item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp') {
-      state.statusMessage = `${item.name} (${item.itemKind.toUpperCase()}) is managed via Ecosystem or Discover — press [Enter] for actions`;
-      render();
-      return true;
-    }
-    if (item.health !== 'needs-repair' && !item.updateAction?.cmd) {
-      // #441: bundled, OS-package-manager, and manual installs have no runnable update command.
-      // Show the guidance instead of opening a modal that can only fail.
-      state.statusMessage = describeUpdateUnavailable(item);
-      render();
-      return true;
-    }
-    if (item.health === 'needs-repair') {
-      await runInModal(
-        `Repairing ${item.name}`,
-        (onLine, signal) => repairHostHarness(item, onLine, { runDoctorAfter: true, signal }),
-        {
-          actionLabel: `Repairing ${item.name}`,
-          commandLabel: item.repairAction?.label || null,
-          beforeVersion: item.installedVersion || item.version || null,
-          versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
-        }
-      );
-    } else {
-      await runInModal(
-        `Updating ${item.name}`,
-        (onLine, signal) => updateHostHarness(item, onLine, { signal }),
-        {
-          actionLabel: `Updating ${item.name}`,
-          commandLabel: item.updateAction?.label || null,
-          beforeVersion: item.installedVersion || item.version || null,
-          allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
-          versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
-        }
-      );
-    }
-    return true;
-  }
+  if (str === 'u') return handleInstalledUpdateKey(ctx, item);
   if (str === 'X' && item && typeof actions.confirmUninstallItem === 'function') {
     await actions.confirmUninstallItem(item);
     return true;

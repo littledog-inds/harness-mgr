@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import {
@@ -21,13 +20,12 @@ import { runArtifactCleanupModal } from './artifact-cleanup-modal.js';
 import {
   checkBundledPathPrecedence,
   detectBundledUtilityHarness,
-  resolveInstallItemOutsideCheckout,
   resolveStandaloneInstallerCommand,
   resolveStandaloneUtilityInstallAction,
 } from '../utilities.js';
 import { getTabId, resolveRefreshTarget } from './state.js';
-import { buildAppUpdateTarget, buildLspUpdateTarget, findRegistryAppEntry, resolveUpdateTargetOutsideCheckout } from '../update-targets.js';
-import { getActiveRegistry } from '../registry.js';
+import { appendDoctorLspActions } from './doctor-lsp.js';
+import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from './owned-update.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import {
   hasSkillDoctorDiagnostic,
@@ -164,15 +162,7 @@ export function createActionMenuController({ state, services, core, actions }) {
     launchDesktopApp,
   } = services;
   // Language-server and app updates (#632) run the owning manager found outside the project checkout.
-  const runOwnedUpdate = async (target, onLine, signal) => {
-    const resolver = services.resolveStandaloneInstallerCommand || resolveStandaloneInstallerCommand;
-    const safe = resolveUpdateTargetOutsideCheckout(target, (item) => resolveInstallItemOutsideCheckout(item, { resolver }));
-    if (safe.ok === false) {
-      onLine(safe.error, true);
-      return { ok: false, code: null, error: safe.error };
-    }
-    return updateHostHarness(safe.target, onLine, { signal, ...(safe.env ? { env: safe.env } : {}) });
-  };
+  const runOwnedUpdate = (target, onLine, signal) => runOwnedTargetUpdate(services, target, onLine, signal);
   const {
     setNotice,
     copyTextToClipboard,
@@ -488,19 +478,12 @@ export function createActionMenuController({ state, services, core, actions }) {
       title = item.name;
       subtitle = `Desktop App · ${item.vendor} · v${item.version || '?'}`;
       // Owning-manager update (#632): Homebrew cask, WinGet, or a user Flatpak; self-updating apps get none.
-      const appTarget = buildAppUpdateTarget(item, findRegistryAppEntry(getActiveRegistry(), item.id), { home: os.homedir() });
-      if (appTarget?.updateAction?.cmd) {
+      const appOwned = resolveInstalledOwnedUpdate(item, services);
+      if (appOwned) {
         actions.push({
           label: 'Update app',
-          hint: appTarget.updateAction.label,
-          run: () =>
-            runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(appTarget, onLine, signal), {
-              actionLabel: `Updating ${item.name}`,
-              commandLabel: appTarget.updateAction.label,
-              beforeVersion: item.version || null,
-              refreshTarget: { kind: 'bucket', bucket: 'desktopApps', name: 'desktop apps' },
-              invalidates: { bucket: 'desktopApps' },
-            }),
+          hint: appOwned.target.updateAction.label,
+          run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(appOwned.target, onLine, signal), appOwned.modalOpts),
         });
       }
       if (item.launchAction) {
@@ -554,20 +537,13 @@ export function createActionMenuController({ state, services, core, actions }) {
           ? ` · Bundled with ${item.bundledByHarnessName}`
           : '';
       subtitle = `${item.itemKind.toUpperCase()}${itemVerSuffix}${bundledSuffix}`;
-      const lspTarget = item.itemKind === 'lsp' && item.lsp ? buildLspUpdateTarget(item.lsp) : null;
-      if (lspTarget?.updateAction?.cmd) {
+      const lspOwned = item.itemKind === 'lsp' ? resolveInstalledOwnedUpdate(item, services) : null;
+      if (lspOwned) {
         // Owning-manager update for a language server (#632): npm, pnpm, Bun, Volta, Homebrew, Scoop, pipx, uv.
         actions.push({
           label: 'Update language server',
-          hint: lspTarget.updateAction.label,
-          run: () =>
-            runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(lspTarget, onLine, signal), {
-              actionLabel: `Updating ${item.name}`,
-              commandLabel: lspTarget.updateAction.label,
-              beforeVersion: item.installedVersion || null,
-              refreshTarget: { kind: 'bucket', bucket: 'ecosystem', name: 'ecosystem' },
-              invalidates: { bucket: 'ecosystem' },
-            }),
+          hint: lspOwned.target.updateAction.label,
+          run: () => runInModal(`Updating ${item.name}`, (onLine, signal) => runOwnedUpdate(lspOwned.target, onLine, signal), lspOwned.modalOpts),
         });
       }
       if (item.itemKind === 'utility' && item.updateAction?.cmd) {
@@ -1290,51 +1266,15 @@ export function createActionMenuController({ state, services, core, actions }) {
           run: () => jumpToDiscoverForInstall('mcp', item.discoverQuery || item.mcp?.name || ''),
         });
       }
-      if (item.kind === 'lsp-broken') {
-        actions.push({
-          label: 'Install missing LSP (preview + confirm)',
-          hint: '[f] confirm',
-          run: () => confirmApplyDoctorItemFix(item),
-        });
-        actions.push({
-          label: 'Install missing LSP in Discover',
-          hint: '[i]',
-          run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
-        });
-        const lspConfigPath = item.lsp?.configPath || item.configPath || null;
-        if (lspConfigPath) {
-          actions.push({
-            label: 'Preview LSP config summary',
-            hint: '[v]',
-            run: () => previewEcosystemItem({ kind: 'lsp', name: item.title, path: lspConfigPath, lsp: item.lsp }),
-          });
-        }
-        if (item.path) {
-          actions.push({
-            label: 'Open LSP config location',
-            hint: `[o] ${path.basename(item.path)}`,
-            run: () => {
-              openExternalTarget(item.path, true);
-              setNotice('info', `Opened ${path.basename(item.path)}`);
-              render();
-            },
-          });
-        }
-      }
-      if (item.kind === 'lsp-off-path') {
-        if (item.addPathDir) {
-          actions.push({
-            label: 'Add LSP binary directory to User PATH',
-            hint: `[p] ${item.addPathDir}`,
-            run: () => confirmAddDirToPath(item.addPathDir, item.lsp?.name || item.title),
-          });
-        }
-        actions.push({
-          label: 'View in Discover (LSP)',
-          hint: '[i]',
-          run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
-        });
-      }
+      appendDoctorLspActions(actions, item, {
+        confirmApplyDoctorItemFix,
+        jumpToDiscoverForInstall,
+        previewEcosystemItem,
+        openExternalTarget,
+        setNotice,
+        render,
+        confirmAddDirToPath,
+      });
       if (item.kind === 'repair' && item.harness) {
         actions.push({
           label: 'Repair & verify',

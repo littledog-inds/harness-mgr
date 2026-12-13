@@ -33,7 +33,12 @@ export async function handleBugReportModalKeypress(ctx, str, key) {
   // `Tab` switches between the report preview and the Recorded Errors tab (#675).
   if (bm.view === 'errors') return handleErrorInboxKeypress(ctx, str, key);
   if (!bm.editingDescription && !bm.submitting && (key?.name === 'tab' || str === '\t')) {
-    if (typeof actions.openRecordedErrors === 'function') actions.openRecordedErrors(bm);
+    if (bm.errorInbox?.busy) {
+      bm.view = 'errors';
+      render();
+    } else if (typeof actions.openRecordedErrors === 'function') {
+      actions.openRecordedErrors(bm);
+    }
     return true;
   }
   if (bm.editingDescription) {

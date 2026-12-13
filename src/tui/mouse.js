@@ -26,6 +26,37 @@ import {
   resetDiscoverSubCategory,
 } from './state.js';
 
+function handleBugReportMouse(bm, runtime, ev, render) {
+  if (bm.view === 'errors') {
+    const inbox = bm.errorInbox;
+    const count = Array.isArray(inbox?.entries) ? inbox.entries.length : 0;
+    if (inbox && (ev.isWheelUp || ev.isWheelDown)) {
+      const cur = Math.floor(Number(inbox.selected) || 0);
+      const maxIdx = Math.max(0, count - 1);
+      inbox.selected = ev.isWheelUp ? Math.max(0, Math.min(maxIdx, cur) - 1) : Math.min(maxIdx, Math.max(0, cur) + 1);
+      render();
+    }
+    return;
+  }
+  if (ev.isLeftClick && !bm.submitting && !bm.editingDescription) {
+    const eb = runtime.lastHitMap.bugReportEditBtn;
+    if (eb && ev.row === eb.row && ev.col >= eb.startCol && ev.col <= eb.endCol) {
+      bm.editingDescription = true;
+      bm.editBuffer = String(bm.description || '');
+      render();
+      return;
+    }
+  }
+  const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
+  if (ev.isWheelUp) {
+    bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 3);
+    render();
+  } else if (ev.isWheelDown) {
+    bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 3);
+    render();
+  }
+}
+
 export function createMouseHandler({ state, runtime, services, core, actions, actionMenu }) {
   const { loadConfig } = services;
   const {
@@ -374,24 +405,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       return;
     }
     if (topModal === 'bugReport') {
-      const bm = state.bugReportModal;
-      if (isLeftClick && !bm.submitting && !bm.editingDescription) {
-        const eb = runtime.lastHitMap.bugReportEditBtn;
-        if (eb && row === eb.row && col >= eb.startCol && col <= eb.endCol) {
-          bm.editingDescription = true;
-          bm.editBuffer = String(bm.description || '');
-          render();
-          return;
-        }
-      }
-      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.bugReportMaxScroll) || 0));
-      if (isWheelUp) {
-        bm.scrollOffset = Math.max(0, Math.min(maxScroll, bm.scrollOffset || 0) - 3);
-        render();
-      } else if (isWheelDown) {
-        bm.scrollOffset = Math.min(maxScroll, (bm.scrollOffset || 0) + 3);
-        render();
-      }
+      handleBugReportMouse(state.bugReportModal, runtime, { row, col, isLeftClick, isWheelUp, isWheelDown }, render);
       return;
     }
     if (topModal === 'text') {

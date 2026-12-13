@@ -113,7 +113,10 @@ export function renderShellInspector(row, innerW, helpers) {
 
   if (!helpers.isPopup) {
     out.push('');
-    out.push(...wrapText(theme.muted('Enter actions · v redacted preview · d diff vs backup · H history · r restore'), Math.max(10, innerW - 2)).map((l) => ` ${l}`));
+    const hint = drift.snapshotId
+      ? 'Enter actions · v redacted preview · d diff vs backup · H history · r restore'
+      : 'Enter actions · v redacted preview · d diff vs backup · H history · r refresh';
+    out.push(...wrapText(theme.muted(hint), Math.max(10, innerW - 2)).map((l) => ` ${l}`));
   }
   return out;
 }

@@ -382,7 +382,7 @@ export async function handleViewKeypress(ctx, str, _key) {
   // Tiered refresh (#266): `r` re-probes the selected item only, `R` is the full cache-bypassing refresh.
   if (str === 'r') {
     const shellItem = getTabId(state.tab, state) === 'ecosystem' ? core.getActiveItem?.('ecosystem') : null;
-    if (shellItem?.kind === 'shell' && shellItem.shell?.drift?.snapshotId) {
+    if (shellItem?.kind === 'shell' && shellItem.shell?.drift?.snapshotId && typeof actions.shellProfileRestore === 'function') {
       actions.shellProfileRestore(shellItem);
       return true;
     }

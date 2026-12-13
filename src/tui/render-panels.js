@@ -1192,7 +1192,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([{ key: 'u', label: 'update in WSL', short: 'update' }, { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
+      content.push(fitActionHints([...(item.harness.updateLabel ? [{ key: 'u', label: 'update in WSL', short: 'update' }] : []), { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
     }
   } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
     const l = item.lsp || {};
@@ -1726,7 +1726,7 @@ export function buildFooter(state, width) {
   if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
     const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
     pairs = [[lrHint, 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
-    if (cur?.kind === 'wsl-harness') pairs.push(['u', 'update']);
+    if (cur?.kind === 'wsl-harness' && cur.harness?.updateLabel) pairs.push(['u', 'update']);
     pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
   } else if (tabId === 'installed') {
     const batchCount = getSelectedBatchItems(state, 'installed').length;
