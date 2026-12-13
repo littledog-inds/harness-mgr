@@ -1249,17 +1249,11 @@ export async function verifyEvidenceClaims(input, options = {}) {
     }
 
     if (!response.ok) {
-      let bodySnippet = '';
-      try {
-        if (typeof response.text === 'function') {
-          bodySnippet = redactSecrets(await raceWithAbort(Promise.resolve(response.text())), apiKey);
-        }
-      } catch {
-        // Ignore error body read failure; HTTP status already triggers fail-open escalation.
-      }
-      const statusText = Number.isFinite(response.status) ? `HTTP ${response.status}` : 'HTTP error';
-      const detail = bodySnippet ? `Jev API returned ${statusText}: ${bodySnippet}` : `Jev API returned ${statusText}`;
-      return failOpenAllEligible('api_http_error', detail, true);
+      // Cancel the unused body. Only the HTTP status belongs in a saved report.
+      controller.abort();
+      const status = Number(response.status);
+      const statusText = Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}` : 'an HTTP error';
+      return failOpenAllEligible('api_http_error', `Jev API returned ${statusText}`, true);
     }
 
     try {
@@ -1271,7 +1265,7 @@ export async function verifyEvidenceClaims(input, options = {}) {
       if (timedOut || controller.signal.aborted) throw err;
       return failOpenAllEligible(
         'invalid_api_response',
-        `Failed to parse Jev JSON response: ${redactSecrets(err, apiKey)}`,
+        'Failed to parse Jev JSON response',
         true
       );
     }

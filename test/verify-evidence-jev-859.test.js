@@ -139,8 +139,6 @@ test('#859 parseCitation handles file paths, line suffixes, and rejects malforme
 
 test('#859 checkCitationExists enforces file existence, line ranges, CRLF, Windows separators, and symlink containment', () => {
   const tmpDir = createFixtureWorkspace();
-  const outsideFile = path.join(os.tmpdir(), `hm-jev-outside-${process.pid}-${Date.now()}.txt`);
-  fs.writeFileSync(outsideFile, 'outside secret\n', 'utf8');
 
   try {
     // Valid LF file and line range (4 lines because trailing newline does not add an extra line)
@@ -207,7 +205,7 @@ test('#859 checkCitationExists enforces file existence, line ranges, CRLF, Windo
     const brokenLink = path.join(tmpDir, 'src', 'broken-link.txt');
     let symlinkSupported = true;
     try {
-      fs.symlinkSync(outsideFile, escapeLink);
+      fs.symlinkSync(SCRIPT_PATH, escapeLink);
       fs.symlinkSync(path.join(tmpDir, 'src', 'does-not-exist.txt'), brokenLink);
     } catch (err) {
       if (err?.code === 'EPERM' || err?.code === 'EACCES') {
@@ -227,7 +225,6 @@ test('#859 checkCitationExists enforces file existence, line ranges, CRLF, Windo
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.rmSync(outsideFile, { force: true });
   }
 });
 
@@ -813,7 +810,7 @@ test('#859 fail-open to escalate on HTTP errors, network errors, invalid JSON, a
     assert.equal(httpErr.degraded, true);
     assert.equal(httpErr.degradedReason, 'api_http_error');
     assert.equal(httpErr.escalate.length, 2);
-    assert.ok(!httpErr.error.includes(secretKey), 'secret must be redacted from error');
+    assert.equal(httpErr.error, 'Jev API returned HTTP 429');
     assert.ok(!JSON.stringify(httpErr).includes(secretKey), 'secret must never appear anywhere in report');
 
     // Network rejection
@@ -836,12 +833,13 @@ test('#859 fail-open to escalate on HTTP errors, network errors, invalid JSON, a
         ok: true,
         status: 200,
         async json() {
-          throw new SyntaxError('Unexpected token <');
+          throw new SyntaxError('Unexpected token in private response body');
         },
       }),
     });
     assert.equal(badJson.degraded, true);
     assert.equal(badJson.degradedReason, 'invalid_api_response');
+    assert.ok(!JSON.stringify(badJson).includes('private response body'));
     assert.equal(badJson.escalate.length, 2);
 
     // Partial invalid answer: claim_0 valid, claim_1 out-of-range noul > 1
