@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// Fake package managers and fake installed binaries for the chaos lifecycle runner (#630).
+// Fake package managers and fake installed binaries for the Fuzz Monkey lifecycle runner (#630).
 //
-//   node chaos-shim-runtime.mjs pm <npm|npx|uv|pipx|cargo|go|brew|winget|rustup|curl|bash> [args...]
-//   node chaos-shim-runtime.mjs bin <kind> <name> <version> [args...]
+//   node fuzz-monkey-shim-runtime.mjs pm <npm|npx|uv|pipx|cargo|go|brew|winget|rustup|curl|bash> [args...]
+//   node fuzz-monkey-shim-runtime.mjs bin <kind> <name> <version> [args...]
 //
 // `pm` mode stands in for a package manager: it maps the package named on the command line to a
-// catalog item (via `HM_CHAOS_SHIM_CONFIG`), writes a working launcher for the item's command into
+// catalog item (via `HM_FUZZ_MONKEY_SHIM_CONFIG`), writes a working launcher for the item's command into
 // the sandbox bin directory of that package manager, and records it. A seeded fault for the item
-// (`HM_CHAOS_SHIM_FAULTS`) changes that: exit 0 without installing, install off PATH, exit 1, a
+// (`HM_FUZZ_MONKEY_SHIM_FAULTS`) changes that: exit 0 without installing, install off PATH, exit 1, a
 // partial write, or a slow install. `bash -c` / `bash -lc` only accepts the simple shapes hm uses
 // (`npm install -g x`, `uv tool install x`, `curl -fsSL <url> | sh`); anything else exits 127, so the
 // shim never runs a real shell.
@@ -233,11 +233,11 @@ export function writePmShims(dir, names, { node, runtime }) {
 // pm mode
 
 function loadShimState() {
-  const configFile = process.env.HM_CHAOS_SHIM_CONFIG;
+  const configFile = process.env.HM_FUZZ_MONKEY_SHIM_CONFIG || process.env.HM_CHAOS_SHIM_CONFIG;
   if (!configFile || !path.isAbsolute(configFile)) return null;
   const config = readJson(configFile, null);
   if (!config || typeof config !== 'object') return null;
-  const faults = readJson(process.env.HM_CHAOS_SHIM_FAULTS || path.join(path.dirname(configFile), 'shim-faults.json'), {});
+  const faults = readJson(process.env.HM_FUZZ_MONKEY_SHIM_FAULTS || process.env.HM_CHAOS_SHIM_FAULTS || path.join(path.dirname(configFile), 'shim-faults.json'), {});
   const installedFile = path.join(path.dirname(configFile), 'shim-installed.json');
   return { config, faults: faults && typeof faults === 'object' ? faults : {}, installedFile, installed: readJson(installedFile, {}) };
 }
@@ -281,13 +281,13 @@ function installKey(key, pm, state) {
       state.installed[key] = { id: null, version, files: [] };
       return 0;
     }
-    process.stderr.write(`${pm}: no such package in the chaos fixture catalog: ${key.slice(pm.length + 1)}\n`);
+    process.stderr.write(`${pm}: no such package in the Fuzz Monkey fixture catalog: ${key.slice(pm.length + 1)}\n`);
     return 1;
   }
   const fault = state.faults[spec.id] || null;
   if (fault === 'noop') return 0;
   if (fault === 'exit1') {
-    process.stderr.write(`${pm}: chaos fault: install of ${spec.id} failed\n`);
+    process.stderr.write(`${pm}: fuzz-monkey fault: install of ${spec.id} failed\n`);
     return 1;
   }
   const normalDir = state.config.binDirs?.[pm] || state.config.binDirs?.default;
@@ -312,7 +312,7 @@ const NPM_BIN_PROGRAM = `#!/bin/sh
 ':' //; exec ${shQuote(process.execPath)} "$0" "$@"
 const { kind, version } = require('../package.json');
 const name = require('node:path').basename(__filename, '.js');
-import('../chaos-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]))
+import('../fuzz-monkey-runtime.mjs').then(({ main }) => main(['bin', kind, name, version, ...process.argv.slice(2)]))
   .then((code) => { if (typeof code === 'number') process.exitCode = code; });
 `;
 
@@ -331,7 +331,7 @@ export function installNpmPackage(pkg, spec, { node, kind, version, binDir, part
   writePrivate(path.join(pkgDir, 'package.json'), partial ? '{"name":' : `${JSON.stringify(manifest, null, 2)}\n`);
   if (!partial && spec.bins?.length) {
     if (/[\r\n\u2028\u2029]/.test(process.execPath)) throw new Error('unsupported newline in Node executable path');
-    writePrivate(path.join(pkgDir, 'chaos-runtime.mjs'), fs.readFileSync(fileURLToPath(import.meta.url)));
+    writePrivate(path.join(pkgDir, 'fuzz-monkey-runtime.mjs'), fs.readFileSync(fileURLToPath(import.meta.url)));
   }
   const files = [pkgDir];
   for (const name of spec.bins || []) {
@@ -368,7 +368,7 @@ function installSkills(spec, state) {
   for (const name of spec.skills || []) {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) continue;
     const dir = path.join(agents, 'skills', name);
-    writePrivate(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Chaos lifecycle fixture skill.\nversion: ${state.config.skillVersion || '1.0.0'}\n---\n\n# ${name}\n`);
+    writePrivate(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Fuzz Monkey lifecycle fixture skill.\nversion: ${state.config.skillVersion || '1.0.0'}\n---\n\n# ${name}\n`);
     lock.skills[name] = { source: spec.repo || '', sourceType: 'github', sourceUrl: spec.repo ? `https://github.com/${spec.repo}` : '', skillPath: `skills/${name}/SKILL.md`, version: state.config.skillVersion || '1.0.0', installedAt: now, updatedAt: now };
     files.push(dir);
   }
@@ -389,7 +389,7 @@ async function runPm(pm, args, state) {
     const flag = args.findIndex((a) => a === '-c' || a === '-lc' || a === '-cl');
     const cmds = flag >= 0 ? parseShellScript(args[flag + 1] || '') : null;
     if (!cmds) {
-      process.stderr.write('bash: chaos shim only runs simple package-manager commands\n');
+      process.stderr.write('bash: fuzz-monkey shim only runs simple package-manager commands\n');
       return EXIT_UNSUPPORTED;
     }
     for (const [sub, ...rest] of cmds) {
@@ -400,7 +400,7 @@ async function runPm(pm, args, state) {
   }
   const cls = classifyCommand(pm, args);
   if (!cls) {
-    process.stderr.write(`${pm}: chaos shim does not model: ${args.slice(0, 3).join(' ')}\n`);
+    process.stderr.write(`${pm}: fuzz-monkey shim does not model: ${args.slice(0, 3).join(' ')}\n`);
     logCall(state, pm, args, 'unsupported');
     return EXIT_UNSUPPORTED;
   }
@@ -440,7 +440,7 @@ function serveMcp(name, version) {
       }
       if (msg?.id === undefined) continue;
       if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: msg.params?.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name, version } } });
-      else if (msg.method === 'tools/list') send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'chaos_ping', description: 'Fixture tool.', inputSchema: { type: 'object' } }] } });
+      else if (msg.method === 'tools/list') send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'fuzz_monkey_ping', description: 'Fixture tool.', inputSchema: { type: 'object' } }] } });
       else send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
     }
   });
@@ -520,7 +520,7 @@ function runBin(kind, name, version, args) {
   if (kind === 'harness' && ['update', 'upgrade'].includes(args[0])) return selfUpdate(name, version);
   if (kind === 'mcp') return serveMcp(name, version);
   if (kind === 'lsp' && (args.length === 0 || args.includes('--stdio') || args.includes('serve') || args.includes('server'))) return serveLsp(name, version);
-  process.stdout.write(`${name} ${version} (chaos fixture)\n`);
+  process.stdout.write(`${name} ${version} (fuzz-monkey fixture)\n`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -535,13 +535,13 @@ export async function main(argv = process.argv.slice(2)) {
   if (mode === 'pm') {
     const state = loadShimState();
     if (!state) {
-      process.stderr.write('chaos shim: HM_CHAOS_SHIM_CONFIG is missing or unreadable\n');
+      process.stderr.write('fuzz-monkey shim: HM_FUZZ_MONKEY_SHIM_CONFIG is missing or unreadable\n');
       return EXIT_UNSUPPORTED;
     }
     const [pm, ...args] = rest;
     return runPm(pm, args, state);
   }
-  process.stderr.write('usage: chaos-shim-runtime.mjs <pm|bin> ...\n');
+  process.stderr.write('usage: fuzz-monkey-shim-runtime.mjs <pm|bin> ...\n');
   return 2;
 }
 
@@ -558,7 +558,7 @@ if (process.argv[1] && realOf(process.argv[1]) === realOf(fileURLToPath(import.m
       if (code !== null) process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`chaos shim crashed: ${err?.message || err}\n`);
+      process.stderr.write(`fuzz-monkey shim crashed: ${err?.message || err}\n`);
       process.exitCode = 1;
     }
   );

@@ -492,10 +492,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Seeded chaos lifecycle QA (#630): 3 pinned seeds gate the merge; one rotating seed (the PR number,
-  # else the run number) explores a new walk on every PR and reports without blocking.
-  chaos-lifecycle:
-    name: QAos Monkey lifecycle (seeded)
+  # Seeded Fuzz Monkey lifecycle QA (#630): 3 pinned seeds gate the merge; one rotating seed (the PR
+  # number, else the run number) explores a new walk on every PR and reports without blocking.
+  fuzz-monkey-lifecycle:
+    name: Fuzz Monkey lifecycle (seeded)
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
@@ -516,7 +516,7 @@ jobs:
 
       - name: Run pinned seeds
         shell: bash
-        run: npm run test:chaos:lifecycle -- --seed 1 --seed 2 --seed 3 --out "${RUNNER_TEMP}/chaos/pinned"
+        run: npm run test:fuzz-monkey:lifecycle -- --seed 1 --seed 2 --seed 3 --out "${RUNNER_TEMP}/fuzz-monkey/pinned"
 
       - name: Run rotating seed
         if: always()
@@ -529,14 +529,14 @@ jobs:
           set -euo pipefail
           seed="${PR_NUMBER:-${RUN_NUMBER}}"
           case "${seed}" in (''|*[!0-9]*) echo "::error::bad rotating seed"; exit 2 ;; esac
-          npm run test:chaos:lifecycle -- --seed "${seed}" --out "${RUNNER_TEMP}/chaos/rotating"
+          npm run test:fuzz-monkey:lifecycle -- --seed "${seed}" --out "${RUNNER_TEMP}/fuzz-monkey/rotating"
 
-      - name: Upload chaos plans, reports, and failing replay tapes
+      - name: Upload Fuzz Monkey plans, reports, and failing replay tapes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-lifecycle-pr
-          path: ${{ runner.temp }}/chaos
+          name: fuzz-monkey-lifecycle-pr
+          path: ${{ runner.temp }}/fuzz-monkey
           if-no-files-found: ignore
           retention-days: 14
 
@@ -549,7 +549,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]
+    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env]
     runs-on: ubuntu-slim
 
     steps:
@@ -567,7 +567,7 @@ jobs:
           RESULT_TEST_NODE20_COMPAT: ${{ needs.test-node20-compat.result }}
           RESULT_TEST_NODE_LTS: ${{ needs.test-node-lts.result }}
           RESULT_FULL_E2E: ${{ needs.full-e2e.result }}
-          RESULT_CHAOS_LIFECYCLE: ${{ needs.chaos-lifecycle.result }}
+          RESULT_FUZZ_MONKEY_LIFECYCLE: ${{ needs.fuzz-monkey-lifecycle.result }}
           RESULT_HOSTILE_ENV: ${{ needs.hostile-env.result }}
         run: |
           set -euo pipefail
@@ -626,6 +626,6 @@ jobs:
           check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${is_pr_or_mq}"
           check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"
           check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"
-          check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" "${docs_skip}"
+          check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           exit "${failed}"

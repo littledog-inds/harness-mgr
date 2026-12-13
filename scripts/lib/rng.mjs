@@ -1,4 +1,4 @@
-// Seeded randomness shared by the QA runners (#444 TUI fuzzer, #630 chaos lifecycle runner).
+// Seeded randomness shared by the QA runners (#444 TUI fuzzer, #630 Fuzz Monkey lifecycle runner).
 // Every stream is mulberry32: small, seedable, and identical on every platform and Node version.
 
 /**

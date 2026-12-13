@@ -65,8 +65,8 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
-| [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the QAos Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [QAos Monkey lifecycle QA](#qaos-monkey-lifecycle-qa)) | `npm run test:chaos:lifecycle -- --seed-range 0:199` |
-| [`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) | Every 3 hours (:41), manual | Fresh random QAos Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [QAos Monkey downlevel QA](#qaos-monkey-downlevel-qa)) | `npm run test:chaos:downlevel -- --rounds 6 --steps 14` |
+| [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
+| [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Every 3 hours (:41), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
 Run **Verify release and QA secrets** in Actions to check the configured credentials. This workflow requires both `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN`. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
@@ -114,14 +114,14 @@ Fail-closed guarantees:
 - `push` to `main` and `workflow_dispatch` never fast-path; every job runs.
 - On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`).
 - Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` checks.
-- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `chaos-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
+- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 The release pipeline runs `npm run test:prepublish` on all three OSes before publish. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
 
-## QAos Monkey lifecycle QA
+## Fuzz Monkey lifecycle QA
 
-`npm run test:chaos:lifecycle` (`scripts/chaos-lifecycle-qa.mjs`) runs a seeded random walk of `hm install`, `hm mcp sync`, verify, fault injection, `hm doctor`, `hm doctor --fix`, `hm update`, `hm skills sync`, `hm uninstall`, `hm backup create`, and `hm backup restore` in a throwaway sandbox. It never changes the host and never uses the network.
+Inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/), `npm run test:fuzz-monkey:lifecycle` (`scripts/fuzz-monkey-lifecycle-qa.mjs`) runs a seeded random walk of `hm install`, `hm mcp sync`, verify, fault injection, `hm doctor`, `hm doctor --fix`, `hm update`, `hm skills sync`, `hm uninstall`, `hm backup create`, and `hm backup restore` in a throwaway sandbox. It never changes the host and never uses the network.
 
 One seed fixes the whole plan:
 
@@ -138,26 +138,26 @@ After every step, the runner checks:
 - No output names the real home directory, user name, or hostname, or the planted canary token.
 - The step matched the model. An install that should work is verified and on `PATH`. A faulted or offline install is not reported as a success. An uninstall removes the command. `hm discover` and the MCP `hm_discover` tool agree with each other and with `PATH`. Installed MCP servers and LSP servers answer their handshakes. Two `hm doctor --json` runs agree. After `hm doctor --fix`, no Tier 1 or 2 finding is left, and a second fix applies nothing. `hm backup restore` brings back the harness configs byte for byte.
 
-`FAULT_ORACLE` (`scripts/lib/chaos-oracle.mjs`) injects config damage: truncated JSON, a trailing comma, a BOM, CRLF line endings, an invalid TOML backslash escape, a read-only config, a deleted or off-`PATH` binary, a dangling skill link, a duplicate hook, and a stale backup-store lock. A failing walk is shrunk with delta debugging to the shortest walk that still fails, and written as `tape.json`. Replay it with `--replay <tape.json>`. `KNOWN_GAPS` lists hm gaps that have a tracking issue; the runner reports them as `gap` lines and does not fail on them.
+`FAULT_ORACLE` (`scripts/lib/fuzz-monkey-oracle.mjs`) injects config damage: truncated JSON, a trailing comma, a BOM, CRLF line endings, an invalid TOML backslash escape, a read-only config, a deleted or off-`PATH` binary, a dangling skill link, a duplicate hook, and a stale backup-store lock. A failing walk is shrunk with delta debugging to the shortest walk that still fails, and written as `tape.json`. Replay it with `--replay <tape.json>`. `KNOWN_GAPS` lists hm gaps that have a tracking issue; the runner reports them as `gap` lines and does not fail on them.
 
-The `chaos-lifecycle` job in `ci.yml` runs seeds 1, 2, and 3 on every pull request, merge group, and push to `main`, and `CI Gate` needs it to pass. It also runs one seed equal to the PR number (the run number outside pull requests) that reports without blocking. [`chaos-nightly.yml`](../.github/workflows/chaos-nightly.yml) runs a new window of 200 seeds every night on ubuntu, macOS, and Windows.
+The `fuzz-monkey-lifecycle` job in `ci.yml` runs seeds 1, 2, and 3 on every pull request, merge group, and push to `main`, and `CI Gate` needs it to pass. It also runs one seed equal to the PR number (the run number outside pull requests) that reports without blocking. [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) runs a new window of 200 seeds every night on ubuntu, macOS, and Windows.
 
 ```sh
-npm run test:chaos:lifecycle -- --seed 7 --steps 20
-npm run test:chaos:lifecycle -- --seed-range 0:49 --out /tmp/chaos
-npm run test:chaos:lifecycle -- --replay /tmp/chaos/seed-7/tape.json
-npm run test:chaos:lifecycle -- --seed 7 --plan-only --json
+npm run test:fuzz-monkey:lifecycle -- --seed 7 --steps 20
+npm run test:fuzz-monkey:lifecycle -- --seed-range 0:49 --out /tmp/fuzz-monkey
+npm run test:fuzz-monkey:lifecycle -- --replay /tmp/fuzz-monkey/seed-7/tape.json
+npm run test:fuzz-monkey:lifecycle -- --seed 7 --plan-only --json
 ```
 
-## QAos Monkey downlevel QA
+## Fuzz Monkey downlevel QA
 
-`npm run test:chaos:downlevel` (`scripts/chaos-downlevel-qa.mjs`) builds on the QAos Monkey lifecycle sandbox and shims. Each round takes a fresh seed and builds a new sandbox from scratch:
+`npm run test:fuzz-monkey:downlevel` (`scripts/fuzz-monkey-downlevel-qa.mjs`) builds on the Fuzz Monkey lifecycle sandbox and shims. Each round takes a fresh seed and builds a new sandbox from scratch:
 
 - **Downlevel seed**: 2 to 6 harnesses (mostly `claude`, `codex`, `opencode`, `hermes`, `gemini`, `cursor`, and `pi`) plus up to 2 utilities, MCP servers, and LSPs, each installed at a random version below the target (`9.8.7`) through the same install command hm would run. hm's version cache says the target is the latest version. Up to 2 skills get 2 or 3 copies at different versions across `~/.agents`, `~/.claude`, `~/.codex`, and `~/.gemini/antigravity`. User rules, a hook, a user skill, and a `keep-me` MCP server in each harness config are planted too.
 - **Package-manager profile**: `apt-only` (Linux, no `brew`), `linuxbrew`, `brew` (macOS), `winget-only` and `winget-dev` (Windows), `npm-only`, or `polyglot`. Package managers outside the profile disappear after seeding. When the host still has one in a directory the sandbox `PATH` needs (Node's own directory, `/usr/bin`, `System32`), a stub that exits 127 takes its place, so the round models a present but broken manager and never runs the host copy. hm turns off `apt`, `dnf`, `pacman`, `apk`, and Homebrew (on `PATH` or not) in a sandbox, so a missing manager must lead to a fallback or an honest failure. The `brew` and `linuxbrew` profiles therefore do not exercise real Homebrew installs; they differ from `apt-only` only in which other managers exist.
 - **Walk**: batch updates (`hm update --all`), one-at-a-time updates (`hm update <id>` for each seeded harness in a shuffled order), or both, mixed with `hm status`, `hm discover`, `hm doctor`, `hm doctor --fix`, `hm skills sync --all`, `hm install`, `hm install --force` (the update path for utilities, MCP servers, and LSPs), `hm uninstall`, `hm backup create`, and undo (`hm backup restore` of the latest snapshot; hm has no `undo` command).
 
-After every step the runner checks the QAos Monkey lifecycle invariants (exit codes, valid JSON, no stack traces, no leaks, host unchanged), plus:
+After every step the runner checks the Fuzz Monkey lifecycle invariants (exit codes, valid JSON, no stack traces, no leaks, host unchanged), plus:
 
 - An update hm reports as successful moved the harness from its seeded version to the target, not a no-op, a wrong version, or a lost install. The harness stays on `PATH` with no new shadowed copy. `hm update --all` skips no outdated harness. A reported failure did not secretly succeed.
 - A reinstalled or installed command is on `PATH` once and answers `--version` with the target.
@@ -171,14 +171,14 @@ At the end of every round, pass or fail, the runner stops every child process an
 
 `--file-bugs` files GitHub issues for the failures. A failure's fingerprint hashes the invariant id, item kind, command, normalized error text, and platform; its family key is the same hash without the platform. For each family, the filer looks for an open issue that carries the family marker. If none exists, it files a `type: bug`, `triage: needed` issue assigned to the owner, with the OS, seed, replay command, shrunk steps, and redacted diagnostics, at most 3 new issues per run (`--max-issues`). If one exists, it comments only when this platform's fingerprint is not on the issue yet. Bodies go to `gh` on stdin. Tokens, home and sandbox paths, the user name, and the hostname are redacted. `--dry-run-bugs` prints the payloads and posts nothing.
 
-[`chaos-downlevel.yml`](../.github/workflows/chaos-downlevel.yml) runs 6 rounds per leg every 3 hours on ubuntu, macOS, Windows, and a `node:26-bookworm-slim` container with the `apt-only` profile. Each leg uploads its tapes and failure records. The `file-bugs` job then files issues from all legs at once, with `issues: write` only in that job.
+[`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) runs 6 rounds per leg every 3 hours on ubuntu, macOS, Windows, and a `node:26-bookworm-slim` container with the `apt-only` profile. Each leg uploads its tapes and failure records. The `file-bugs` job then files issues from all legs at once, with `issues: write` only in that job.
 
 ```sh
-npm run test:chaos:downlevel -- --seed 7 --steps 20
-npm run test:chaos:downlevel -- --rounds infinite --out /tmp/downlevel
-npm run test:chaos:downlevel -- --rounds 20 --profile npm-only --file-bugs --dry-run-bugs
-npm run test:chaos:downlevel -- --replay /tmp/downlevel/seed-7/tape.json
-npm run test:chaos:downlevel -- --file-bugs-from ./artifacts --dry-run-bugs
+npm run test:fuzz-monkey:downlevel -- --seed 7 --steps 20
+npm run test:fuzz-monkey:downlevel -- --rounds infinite --out /tmp/downlevel
+npm run test:fuzz-monkey:downlevel -- --rounds 20 --profile npm-only --file-bugs --dry-run-bugs
+npm run test:fuzz-monkey:downlevel -- --replay /tmp/downlevel/seed-7/tape.json
+npm run test:fuzz-monkey:downlevel -- --file-bugs-from ./artifacts --dry-run-bugs
 ```
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
@@ -295,7 +295,7 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | Jobs | When the gate accepts a skipped result |
 | --- | --- |
 | `changes`, `static-analysis` | Never |
-| `test`, `test-windows`, `chaos-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
+| `test`, `test-windows`, `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
 | `test-macos` (macOS / Node 22) | Merge groups, or pull requests when `changes` reports `docs_only=true` |
 | `hostile-env` | Pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
 | `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |

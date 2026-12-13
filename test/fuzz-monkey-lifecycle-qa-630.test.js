@@ -1,4 +1,4 @@
-// Seeded chaos lifecycle QA runner (#630): determinism, coverage, shims, oracle, and the CLI.
+// Seeded Fuzz Monkey lifecycle QA runner (#630): determinism, coverage, shims, oracle, and the CLI.
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -26,7 +26,7 @@ import {
   snapshotFromSources,
   stratifiedSample,
   validActions,
-} from '../scripts/lib/chaos-plan.mjs';
+} from '../scripts/lib/fuzz-monkey-plan.mjs';
 import {
   FAULT_ORACLE,
   KNOWN_GAPS,
@@ -39,16 +39,16 @@ import {
   matchKnownGap,
   treeDiff,
   treeFingerprint,
-} from '../scripts/lib/chaos-oracle.mjs';
-import { classifyCommand, parseShellScript, splitWords, stripVersion } from '../scripts/lib/chaos-shim-runtime.mjs';
-import { buildShimPackages, createChaosSandbox, hostManifest, installArgv, kindOfId, setShimFaults, writeShimConfig } from '../scripts/lib/chaos-sandbox.mjs';
-import { buildTape, loadCatalog, parseChaosArgs, readReplay, runChaos, shrinkPlan, TAPE_KIND } from '../scripts/chaos-lifecycle-qa.mjs';
+} from '../scripts/lib/fuzz-monkey-oracle.mjs';
+import { classifyCommand, parseShellScript, splitWords, stripVersion } from '../scripts/lib/fuzz-monkey-shim-runtime.mjs';
+import { buildShimPackages, createFuzzMonkeySandbox, hostManifest, installArgv, kindOfId, setShimFaults, writeShimConfig } from '../scripts/lib/fuzz-monkey-sandbox.mjs';
+import { buildTape, loadCatalog, parseFuzzMonkeyArgs, readReplay, runFuzzMonkey, shrinkPlan, TAPE_KIND } from '../scripts/fuzz-monkey-lifecycle-qa.mjs';
 import { mcpHandshake } from '../scripts/e2e-lifecycle-smoke.mjs';
 
 const execFileP = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RUNNER = path.join(ROOT, 'scripts', 'chaos-lifecycle-qa.mjs');
-const SHIM = path.join(ROOT, 'scripts', 'lib', 'chaos-shim-runtime.mjs');
+const RUNNER = path.join(ROOT, 'scripts', 'fuzz-monkey-lifecycle-qa.mjs');
+const SHIM = path.join(ROOT, 'scripts', 'lib', 'fuzz-monkey-shim-runtime.mjs');
 const IS_WIN = process.platform === 'win32';
 
 const tempDir = (t, prefix = 'hm-630-') => {
@@ -93,7 +93,7 @@ test('#630 rng: parseSeed accepts 32-bit unsigned integers only', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// chaos-plan.mjs
+// fuzz-monkey-plan.mjs
 
 const catalog = loadCatalog();
 
@@ -183,7 +183,7 @@ test('#630 plan: every walk step is valid for the planned model and uses known a
 });
 
 // ---------------------------------------------------------------------------------------------
-// chaos-oracle.mjs
+// fuzz-monkey-oracle.mjs
 
 function oracleSandbox(t) {
   const root = tempDir(t, 'hm-630-oracle-');
@@ -310,7 +310,7 @@ test('#630 oracle: doctor keys, fixable findings, trees, and known gaps', (t) =>
 });
 
 // ---------------------------------------------------------------------------------------------
-// chaos-shim-runtime.mjs
+// fuzz-monkey-shim-runtime.mjs
 
 test('#630 shims: the bash shim accepts only simple package-manager commands', () => {
   assert.deepEqual(parseShellScript('set -o pipefail; npm install -g @google/gemini-cli@latest'), [['npm', 'install', '-g', '@google/gemini-cli@latest']]);
@@ -348,12 +348,12 @@ function shimSandbox(t, packages) {
   const prefix = path.join(root, 'npm prefix');
   const npmBin = IS_WIN ? prefix : path.join(prefix, 'bin');
   const local = path.join(root, 'home', '.local', 'bin');
-  const chaos = path.join(root, 'chaos');
-  for (const d of [npmBin, local, chaos]) fs.mkdirSync(d, { recursive: true });
-  const sb = { chaos, shimConfig: path.join(chaos, 'shim-config.json'), shimFaults: path.join(chaos, 'shim-faults.json'), offPath: path.join(root, 'offpath'), slowMs: 50, binDirByPm: { npm: npmBin, uv: local, default: local } };
+  const fuzzMonkey = path.join(root, 'fuzz-monkey');
+  for (const d of [npmBin, local, fuzzMonkey]) fs.mkdirSync(d, { recursive: true });
+  const sb = { fuzzMonkey, shimConfig: path.join(fuzzMonkey, 'shim-config.json'), shimFaults: path.join(fuzzMonkey, 'shim-faults.json'), offPath: path.join(root, 'offpath'), slowMs: 50, binDirByPm: { npm: npmBin, uv: local, default: local } };
   writeShimConfig(sb, packages);
   setShimFaults(sb, {});
-  const env = { ...process.env, HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), npm_config_prefix: prefix, HM_CHAOS_SHIM_CONFIG: sb.shimConfig, HM_CHAOS_SHIM_FAULTS: sb.shimFaults };
+  const env = { ...process.env, HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), npm_config_prefix: prefix, HM_FUZZ_MONKEY_SHIM_CONFIG: sb.shimConfig, HM_FUZZ_MONKEY_SHIM_FAULTS: sb.shimFaults };
   const pm = (name, args) => execFileP(process.execPath, [SHIM, 'pm', name, ...args], { env }).then((r) => ({ code: 0, ...r }), (e) => ({ code: e.code, stdout: e.stdout, stderr: e.stderr }));
   return { root, sb, prefix, npmBin, local, env, pm };
 }
@@ -389,7 +389,7 @@ test('#630 shims: npm install lays the package out like npm and the program runs
   assert.equal((await s.pm('npm', ['uninstall', '-g', 'demo-cli'])).code, 0);
   assert.equal(fs.existsSync(launcher), false);
   assert.equal(fs.existsSync(path.join(pkgRoot, 'demo-cli')), false);
-  const log = fs.readFileSync(path.join(s.sb.chaos, 'shim-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const log = fs.readFileSync(path.join(s.sb.fuzzMonkey, 'shim-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(log.map((e) => [e.pm, e.args[0], e.outcome]), [['npm', 'install', 0], ['npm', 'uninstall', 0]]);
 });
 
@@ -400,7 +400,7 @@ test('#630 shims: npm bin aliases use identical code and report their own names'
   const binDir = path.join(npmRootOf(s.prefix), 'demo-cli', 'bin');
   assert.deepEqual(fs.readFileSync(path.join(binDir, 'first.js')), fs.readFileSync(path.join(binDir, 'second.js')));
   for (const name of ['first', 'second']) {
-    assert.equal((await runNpmBin(s, 'demo-cli', name, [])).stdout.trim(), `${name} 9.8.7 (chaos fixture)`);
+    assert.equal((await runNpmBin(s, 'demo-cli', name, [])).stdout.trim(), `${name} 9.8.7 (fuzz-monkey fixture)`);
   }
 });
 
@@ -413,7 +413,7 @@ test('#630 shims: seeded faults (noop, exit1, offpath, partial, slow) change the
   setShimFaults(s.sb, { 'util-demo': 'exit1' });
   const failed = await s.pm('npm', ['i', '-g', 'demo-cli']);
   assert.equal(failed.code, 1);
-  assert.match(failed.stderr, /chaos fault/);
+  assert.match(failed.stderr, /fuzz-monkey fault/);
   setShimFaults(s.sb, { 'util-demo': 'offpath' });
   assert.equal((await s.pm('npm', ['i', '-g', 'demo-cli'])).code, 0);
   assert.equal(fs.existsSync(launcher), false);
@@ -465,7 +465,7 @@ test('#630 shims: an installed MCP server answers initialize/tools/list and a la
   const [cmd, args] = IS_WIN ? [process.execPath, [path.join(npmRootOf(s.prefix), 'demo-mcp', 'bin', 'demo-mcp.js')]] : [launcher, []];
   const h = await mcpHandshake(cmd, args, { env: s.env, cwd: s.root, timeoutMs: 20_000 });
   assert.equal(h.ok, true, h.error);
-  assert.deepEqual(h.tools, ['chaos_ping']);
+  assert.deepEqual(h.tools, ['fuzz_monkey_ping']);
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   const exit = JSON.stringify({ jsonrpc: '2.0', method: 'exit' });
   const frame = (b) => `Content-Length: ${Buffer.byteLength(b)}\r\n\r\n${b}`;
@@ -478,7 +478,7 @@ test('#630 shims: an installed MCP server answers initialize/tools/list and a la
 });
 
 // ---------------------------------------------------------------------------------------------
-// chaos-sandbox.mjs
+// fuzz-monkey-sandbox.mjs
 
 test('#630 sandbox: install specs unwrap one simple bash -lc level and map to shim packages', () => {
   assert.deepEqual(installArgv({ cmd: 'bash', args: ['-lc', 'npm install -g a@latest'] }), ['npm', 'install', '-g', 'a@latest']);
@@ -511,7 +511,7 @@ test('#630 sandbox: install specs unwrap one simple bash -lc level and map to sh
 });
 
 test('#630 sandbox: each environment row shapes the sandbox and its allowlisted env', (t) => {
-  const sb = createChaosSandbox({ sandboxPath: 'unicode', npmPrefix: 'custom', codexHome: 'custom', xdg: 'custom', offline: 'offline', color: 'NO_COLOR', term: 'dumb', lang: 'C', shims: 'slow', targets: 'codex+gemini' });
+  const sb = createFuzzMonkeySandbox({ sandboxPath: 'unicode', npmPrefix: 'custom', codexHome: 'custom', xdg: 'custom', offline: 'offline', color: 'NO_COLOR', term: 'dumb', lang: 'C', shims: 'slow', targets: 'codex+gemini' });
   t.after(() => fs.rmSync(sb.top, { recursive: true, force: true }));
   assert.match(sb.root, /sändbox-沙箱$/);
   assert.match(sb.npmPrefix, /custom npm prefix$/);
@@ -532,7 +532,7 @@ test('#630 sandbox: each environment row shapes the sandbox and its allowlisted 
     if (['PATH', 'SystemRoot', 'windir', 'ComSpec', 'PATHEXT', 'SystemDrive', 'ProgramFiles', 'ProgramData'].includes(k)) continue;
     assert.ok(!String(v).includes(os.homedir()) || String(v).startsWith(sb.top), `${k} leaks the host home`);
   }
-  const plain = createChaosSandbox({ sandboxPath: 'spaces', targets: 'all' });
+  const plain = createFuzzMonkeySandbox({ sandboxPath: 'spaces', targets: 'all' });
   t.after(() => fs.rmSync(plain.top, { recursive: true, force: true }));
   assert.match(plain.root, / /);
   assert.equal(plain.env.HM_OFFLINE, undefined);
@@ -561,22 +561,22 @@ test('#630 sandbox: the host manifest is stable and never contains host paths', 
 });
 
 // ---------------------------------------------------------------------------------------------
-// chaos-lifecycle-qa.mjs
+// fuzz-monkey-lifecycle-qa.mjs
 
 test('#630 cli: argument parsing', () => {
-  assert.deepEqual(parseChaosArgs([]).seeds, [1]);
-  const p = parseChaosArgs(['--seed', '3', '--seed=4', '--seed-range', '10:12', '--steps', '5', '--json', '--no-shrink', '--out', 'x', '--keep']);
+  assert.deepEqual(parseFuzzMonkeyArgs([]).seeds, [1]);
+  const p = parseFuzzMonkeyArgs(['--seed', '3', '--seed=4', '--seed-range', '10:12', '--steps', '5', '--json', '--no-shrink', '--out', 'x', '--keep']);
   assert.equal(p.ok, true);
   assert.deepEqual(p.seeds, [3, 4, 10, 11, 12]);
   assert.equal(p.steps, 5);
   assert.equal(p.json, true);
   assert.equal(p.shrink, false);
   assert.equal(p.out, 'x');
-  assert.equal(parseChaosArgs(['--replay', 't.json']).replay, 't.json');
-  assert.equal(parseChaosArgs(['--plan-only']).planOnly, true);
-  assert.equal(parseChaosArgs(['-h']).help, true);
+  assert.equal(parseFuzzMonkeyArgs(['--replay', 't.json']).replay, 't.json');
+  assert.equal(parseFuzzMonkeyArgs(['--plan-only']).planOnly, true);
+  assert.equal(parseFuzzMonkeyArgs(['-h']).help, true);
   for (const bad of [['--seed'], ['--seed', 'x'], ['--seed', '-1'], ['--steps', '0'], ['--steps', '201'], ['--seed-range', '5:4'], ['--seed-range', '0:5000'], ['--seed-range', '1-2'], ['--bogus'], ['--json=1'], ['--replay', 'a', '--seed', '1'], ['--out']]) {
-    assert.equal(parseChaosArgs(bad).ok, false, bad.join(' '));
+    assert.equal(parseFuzzMonkeyArgs(bad).ok, false, bad.join(' '));
   }
 });
 
@@ -616,6 +616,8 @@ test('#630 cli: replay tapes are validated before they run', (t) => {
   assert.equal(tape.kind, TAPE_KIND);
   assert.equal(tape.originalSteps, 4);
   assert.equal(readReplay(write('tape.json', tape)).walk.length, 1);
+  // Legacy tapes written before the Fuzz Monkey rename (#840) still replay cleanly.
+  assert.equal(readReplay(write('legacy-tape.json', { ...tape, kind: 'hm-chaos-lifecycle-tape' })).walk.length, 1);
   assert.throws(() => readReplay(write('a.json', { ...plan, schema: 99 })), /schema/);
   assert.throws(() => readReplay(write('b.json', { ...plan, walk: [{ action: 'rm-rf' }] })), /unknown action/);
   assert.throws(() => readReplay(write('c.json', { ...plan, walk: [{ action: 'install', item: '../../etc' }] })), /bad item/);
@@ -639,7 +641,7 @@ test('#630 cli: a failing walk is shrunk to the minimal tape that still fails', 
 
   const out = tempDir(t);
   const lines = [];
-  const summary = await runChaos({ ...parseChaosArgs(['--seed', '11', '--steps', '40', '--out', out]) }, { log: (l) => lines.push(l), run: fakeRun });
+  const summary = await runFuzzMonkey({ ...parseFuzzMonkeyArgs(['--seed', '11', '--steps', '40', '--out', out]) }, { log: (l) => lines.push(l), run: fakeRun });
   assert.equal(summary[0].ok, false);
   assert.equal(summary[0].shrunkSteps, 2);
   const written = JSON.parse(fs.readFileSync(summary[0].tape, 'utf8'));
@@ -649,9 +651,9 @@ test('#630 cli: a failing walk is shrunk to the minimal tape that still fails', 
   assert.ok(lines.some((l) => /shrunk to 2 of/.test(l)));
 });
 
-// Windows runs the same walk in the nightly workflow (chaos-nightly.yml); the npm `.cmd` layout is
+// Windows runs the same walk in the nightly workflow (fuzz-monkey-nightly.yml); the npm `.cmd` layout is
 // not modelled closely enough yet to gate every Windows unit-test run on it.
-test('#630 e2e: a real seeded walk passes in the sandbox and leaves the host unchanged', { timeout: 240_000, skip: IS_WIN && 'covered by chaos-nightly.yml on windows-latest' }, async (t) => {
+test('#630 e2e: a real seeded walk passes in the sandbox and leaves the host unchanged', { timeout: 240_000, skip: IS_WIN && 'covered by fuzz-monkey-nightly.yml on windows-latest' }, async (t) => {
   const out = tempDir(t);
   const before = hostManifest();
   const r = await execFileP(process.execPath, [RUNNER, '--seed', '2', '--steps', '8', '--json', '--out', out], { maxBuffer: 8 << 20, timeout: 230_000 }).catch((e) => e);
@@ -677,8 +679,8 @@ const scripted = (walk, env = envForSeed(0)) => ({
   walk: walk.map((s, i) => ({ i, ...s })),
 });
 
-test('#630 e2e: a scripted walk exercises detection, Tier 2 fix, backup, and restore', { timeout: 240_000, skip: IS_WIN && 'covered by chaos-nightly.yml on windows-latest' }, async () => {
-  const { runPlan } = await import('../scripts/chaos-lifecycle-qa.mjs');
+test('#630 e2e: a scripted walk exercises detection, Tier 2 fix, backup, and restore', { timeout: 240_000, skip: IS_WIN && 'covered by fuzz-monkey-nightly.yml on windows-latest' }, async () => {
+  const { runPlan } = await import('../scripts/fuzz-monkey-lifecycle-qa.mjs');
   const res = await runPlan(
     scripted([
       { action: 'install', item: 'util-ccusage', kind: 'utility' },
@@ -699,8 +701,8 @@ test('#630 e2e: a scripted walk exercises detection, Tier 2 fix, backup, and res
   assert.ok(res.steps.every((s) => s.violations.length === 0));
 });
 
-test('#630 e2e: the fault oracle fails a walk when hm stops matching it', { timeout: 120_000, skip: IS_WIN && 'covered by chaos-nightly.yml on windows-latest' }, async () => {
-  const { runPlan } = await import('../scripts/chaos-lifecycle-qa.mjs');
+test('#630 e2e: the fault oracle fails a walk when hm stops matching it', { timeout: 120_000, skip: IS_WIN && 'covered by fuzz-monkey-nightly.yml on windows-latest' }, async () => {
+  const { runPlan } = await import('../scripts/fuzz-monkey-lifecycle-qa.mjs');
   const crlf = FAULT_ORACLE.crlf.expect;
   const saved = { ...crlf };
   // Pretend doctor should flag CRLF: it does not, so the oracle must report the gap.
@@ -723,7 +725,7 @@ test('#630 cli: a seed whose run throws is reported and the next seeds still run
     if (p.seed === 4) throw new Error('sandbox could not be created');
     return { ok: true, violations: [], known: [], steps: [] };
   };
-  const summary = await runChaos(parseChaosArgs(['--seed-range', '3:5', '--steps', '2']), { log: () => {}, run });
+  const summary = await runFuzzMonkey(parseFuzzMonkeyArgs(['--seed-range', '3:5', '--steps', '2']), { log: () => {}, run });
   assert.deepEqual(seen, [3, 4, 5]);
   assert.deepEqual(summary.map((s) => [s.seed, s.ok]), [[3, true], [4, false], [5, true]]);
   assert.equal(summary[1].violations[0].id, 'runner-error');
@@ -738,7 +740,7 @@ test('#630 cli: a crash while shrinking keeps the failing prefix as the tape', a
     return { ok: false, violations: [{ step: 1, action: p.walk[1].action, id: 'synthetic', detail: '' }], known: [], steps: [] };
   };
   const lines = [];
-  const summary = await runChaos(parseChaosArgs(['--seed', '8', '--steps', '6', '--out', out]), { log: (l) => lines.push(l), run });
+  const summary = await runFuzzMonkey(parseFuzzMonkeyArgs(['--seed', '8', '--steps', '6', '--out', out]), { log: (l) => lines.push(l), run });
   assert.equal(summary[0].ok, false);
   assert.equal(summary[0].shrunkSteps, 2, 'the walk up to the failing step is kept');
   assert.ok(lines.some((l) => /shrink stopped: sandbox could not be created/.test(l)));

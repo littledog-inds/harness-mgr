@@ -1,4 +1,4 @@
-// Downlevel chaos QA (#680): seeding plans, update verification, fingerprint dedupe, safe bug
+// Fuzz Monkey downlevel QA (#680): seeding plans, update verification, fingerprint dedupe, safe bug
 // filing, the continuous-rounds CLI, and real sandbox rounds.
 
 import assert from 'node:assert/strict';
@@ -47,13 +47,13 @@ import {
   planFiling,
   redactForIssue,
 } from '../scripts/lib/bug-filer.mjs';
-import { collectFailures, failureRecords, ownedDir, parseDownlevelArgs, runRounds, seedSequence } from '../scripts/chaos-downlevel-qa.mjs';
+import { collectFailures, failureRecords, ownedDir, parseDownlevelArgs, runRounds, seedSequence } from '../scripts/fuzz-monkey-downlevel-qa.mjs';
 import { createStream } from '../scripts/lib/rng.mjs';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { compareSemver } from '../src/versions.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RUNNER = path.join(ROOT, 'scripts', 'chaos-downlevel-qa.mjs');
+const RUNNER = path.join(ROOT, 'scripts', 'fuzz-monkey-downlevel-qa.mjs');
 const IS_WIN = process.platform === 'win32';
 const execFileP = promisify(execFile);
 const registry = JSON.parse(fs.readFileSync(path.join(ROOT, 'catalog', 'registry.json'), 'utf8'));
@@ -176,7 +176,9 @@ test('#680 validatePlan: replay tapes are checked before anything runs', () => {
   bad({ harnesses: [{ id: 'claude', from: 'latest' }] }, /bad harness/);
   bad({ items: [{ id: 'util-x', kind: 'app', from: '1.0.0' }] }, /bad item entry/);
   bad({ skills: [{ name: '../evil', copies: [] }] }, /bad skill name/);
-  bad({ skills: [{ name: 'chaos-drift-1-0', copies: [{ scope: '/etc', version: '1.0.0' }] }] }, /bad skill copy/);
+  bad({ skills: [{ name: 'fuzz-monkey-drift-1-0', copies: [{ scope: '/etc', version: '1.0.0' }] }] }, /bad skill copy/);
+  // Legacy chaos-drift-* skill names from pre-#840 tapes remain valid.
+  assert.equal(validatePlan({ ...plan, skills: [{ name: 'chaos-drift-1-0', copies: [{ scope: '.claude/skills', version: '1.0.0' }] }] }).skills[0].name, 'chaos-drift-1-0');
   bad({ faults: { claude: 'explode' } }, /bad shim fault/);
   bad({ seed: '../../tmp/x' }, /bad seed/);
   bad({ seed: -1 }, /bad seed/);
@@ -324,11 +326,11 @@ test('#680 oracle: PATH health, user files, MCP wiring, #259 backups, and skill 
 // ---------------------------------------------------------------------------------------------
 // Fingerprints, dedupe, and safe filing
 
-const failure = (over = {}) => ({ id: 'update-silent-noop', kind: 'harness', item: 'claude', command: 'hm update <id>', detail: 'claude stayed at 1.2.3 after hm reported a successful update', platform: 'linux', seed: 5, profile: 'apt-only', replay: 'node scripts/chaos-downlevel-qa.mjs --seed 5', steps: ['hm update <id> claude'], ...over });
+const failure = (over = {}) => ({ id: 'update-silent-noop', kind: 'harness', item: 'claude', command: 'hm update <id>', detail: 'claude stayed at 1.2.3 after hm reported a successful update', platform: 'linux', seed: 5, profile: 'apt-only', replay: 'node scripts/fuzz-monkey-downlevel-qa.mjs --seed 5', steps: ['hm update <id> claude'], ...over });
 
 test('#680 fingerprint: stable across run-specific noise, split by invariant, kind, command, and platform', () => {
   assert.equal(
-    normalizeError('C:\\Users\\x\\AppData\\hm exited 3 at /tmp/hm-chaos-AbC/sbx/bin/claude v1.2.3 "id" deadbeefcafe'),
+    normalizeError('C:\\Users\\x\\AppData\\hm exited 3 at /tmp/hm-fuzz-monkey-AbC/sbx/bin/claude v1.2.3 "id" deadbeefcafe'),
     '<path> exited <n> at <path> <ver> id <hex>'
   );
   const a = failureFingerprint(failure());
@@ -382,11 +384,11 @@ test('#680 redaction: issue payloads never carry tokens, home or sandbox paths, 
     `token ${token} and canary ${canary}`,
     'Authorization: Bearer abc.def.ghi',
     'from /Users/alice/src/x and /home/bob/.config and C:\\Users\\carol\\AppData\\x',
-    'sandbox /private/var/folders/rk/abc/T/hm-chaos-Zz9/sbx/home/.claude.json and /tmp/x',
+    'sandbox /private/var/folders/rk/abc/T/hm-fuzz-monkey-Zz9/sbx/home/.claude.json and /tmp/hm-chaos-Old/x',
     'host build-box-01.internal user jdoe-private',
   ].join('\n');
   const out = redactForIssue(detail, { secrets: [canary], home: '/home/zed', user: 'jdoe-private', host: 'build-box-01.internal' });
-  for (const bad of [token, canary, 'alice', 'bob', 'carol', 'jdoe-private', 'build-box-01', 'hm-chaos-Zz9', 'abc.def.ghi', '/var/folders']) {
+  for (const bad of [token, canary, 'alice', 'bob', 'carol', 'jdoe-private', 'build-box-01', 'hm-fuzz-monkey-Zz9', 'hm-chaos-Old', 'abc.def.ghi', '/var/folders']) {
     assert.ok(!out.includes(bad), `${bad} leaked: ${out}`);
   }
   assert.match(out, /<user>/);
@@ -398,11 +400,11 @@ test('#680 redaction: issue payloads never carry tokens, home or sandbox paths, 
   const f = failure({ detail, item: 'claude', os: 'Linux x64', hmVersion: '2.14.0' });
   const { title, body } = buildIssuePayload({ ...f, ...failureFingerprint(f) }, { secrets: [canary], identity: { home: '/home/zed', user: 'jdoe-private', host: 'build-box-01.internal' } });
   assert.ok(!/[\r\n]/.test(title) && title.length <= 140);
-  assert.match(title, /^QAos Monkey \(downlevel\): update-silent-noop on harness `hm update <id>` \(linux\)$/);
+  assert.match(title, /^Fuzz Monkey \(downlevel\): update-silent-noop on harness `hm update <id>` \(linux\)$/);
   for (const bad of [token, canary, 'alice', 'jdoe-private', 'build-box-01']) assert.ok(!body.includes(bad), `${bad} leaked into the body`);
   assert.match(body, /<!-- hm-chaos-family: [0-9a-f]{16} -->/);
   assert.match(body, /<!-- hm-chaos-fingerprint: [0-9a-f]{16} -->/);
-  assert.match(body, /node scripts\/chaos-downlevel-qa\.mjs --seed 5/);
+  assert.match(body, /node scripts\/fuzz-monkey-downlevel-qa\.mjs --seed 5/);
   const two = buildIssuePayload({ ...failure({ replay: 'node a.mjs --seed 1\nnode a.mjs --replay seed-1/tape.json' }), family: 'f', fingerprint: 'p' }).body;
   assert.match(two, /```sh\nnode a\.mjs --seed 1\nnode a\.mjs --replay seed-1\/tape\.json\n```/);
   assert.match(body, /Shrunk failing walk \(1 step\)/);
@@ -500,7 +502,7 @@ test('#680 runGh: gh runs through execFile without a shell', () => {
   const src = fs.readFileSync(path.join(ROOT, 'scripts', 'lib', 'bug-filer.mjs'), 'utf8');
   assert.match(src, /execFile\('gh', args, \{ shell: false/);
   assert.ok(!/shell:\s*true/.test(src));
-  for (const f of ['chaos-downlevel-qa.mjs', 'lib/downlevel-walk.mjs', 'lib/downlevel-sandbox.mjs', 'lib/downlevel-plan.mjs', 'lib/downlevel-oracle.mjs']) {
+  for (const f of ['fuzz-monkey-downlevel-qa.mjs', 'lib/downlevel-walk.mjs', 'lib/downlevel-sandbox.mjs', 'lib/downlevel-plan.mjs', 'lib/downlevel-oracle.mjs']) {
     assert.ok(!/shell:\s*true/.test(fs.readFileSync(path.join(ROOT, 'scripts', f), 'utf8')), f);
   }
 });
@@ -562,7 +564,7 @@ test('#680 seeds: given seeds first, then consecutive or fresh random seeds per 
 const fakeRun = (seenPlans) => async (plan) => {
   seenPlans.push(plan);
   const bad = plan.walk.find((s) => s.action === 'uninstall');
-  const violations = bad ? [{ step: bad.i, action: 'uninstall', id: 'uninstall-left-binary', kind: 'utility', item: bad.item, command: 'hm uninstall <id>', detail: `x is still on PATH at /tmp/hm-chaos-q/x` }] : [];
+  const violations = bad ? [{ step: bad.i, action: 'uninstall', id: 'uninstall-left-binary', kind: 'utility', item: bad.item, command: 'hm uninstall <id>', detail: `x is still on PATH at /tmp/hm-fuzz-monkey-q/x` }] : [];
   return { ok: !bad, violations, steps: plan.walk.map((s) => ({ i: s.i, label: s.action, violations: [] })), seeded: [], skipped: [], teardown: { ok: true } };
 };
 
@@ -627,7 +629,7 @@ test('#680 rounds: a failing round is shrunk into a tape with failure records fo
 });
 
 test('#680 shrink: the tape must reproduce the same violation, not just the same id', async () => {
-  const { shrinkPlan, sameViolation } = await import('../scripts/chaos-downlevel-qa.mjs');
+  const { shrinkPlan, sameViolation } = await import('../scripts/fuzz-monkey-downlevel-qa.mjs');
   const plan = { ...buildDownlevelPlan({ seed: 1, platform: 'linux', pools }), walk: [{ action: 'uninstall', item: 'a' }, { action: 'status' }, { action: 'uninstall', item: 'b' }].map((x, i) => ({ i, ...x })) };
   // Every uninstall fails with the same id but names its own item.
   const run = async (p) => ({ violations: p.walk.filter((x) => x.action === 'uninstall').map((x) => ({ id: 'uninstall-left-binary', item: x.item, command: 'hm uninstall <id>' })) });
@@ -640,8 +642,8 @@ test('#680 shrink: the tape must reproduce the same violation, not just the same
 test('#680 collectFailures: nested reports merge; symlinked folders and junk are ignored', { skip: IS_WIN && 'symlinks need privileges on Windows' }, (t) => {
   const dir = tmp(t);
   const elsewhere = tmp(t);
-  fs.mkdirSync(path.join(dir, 'downlevel-chaos-linux', 'seed-1'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'downlevel-chaos-linux', 'seed-1', 'failures.json'), JSON.stringify([failure(), { id: 3 }, null]));
+  fs.mkdirSync(path.join(dir, 'fuzz-monkey-downlevel-linux', 'seed-1'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'fuzz-monkey-downlevel-linux', 'seed-1', 'failures.json'), JSON.stringify([failure(), { id: 3 }, null]));
   fs.writeFileSync(path.join(elsewhere, 'failures.json'), JSON.stringify([failure({ id: 'outside' })]));
   fs.symlinkSync(elsewhere, path.join(dir, 'link'));
   const got = collectFailures(dir);
@@ -689,7 +691,7 @@ test('#680 CLI: GitHub refusing an issue fails the run', { skip: IS_WIN && 'POSI
 });
 
 test('#680 workflow: scheduled every 3 hours on all three OSes plus a no-brew container, with tapes and capped filing', () => {
-  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'chaos-downlevel.yml'), 'utf8');
+  const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'fuzz-monkey-downlevel.yml'), 'utf8');
   assert.match(yml, /cron: '41 \*\/3 \* \* \*'/);
   assert.match(yml, /workflow_dispatch:/);
   for (const os_ of ['ubuntu-latest', 'macos-latest', 'windows-latest']) assert.ok(yml.includes(`os: ${os_}`), os_);
@@ -703,7 +705,7 @@ test('#680 workflow: scheduled every 3 hours on all three OSes plus a no-brew co
 });
 
 test('#680 npm update confines the prefix and installs only the named package', async (t) => {
-  const { classifyCommand } = await import('../scripts/lib/chaos-shim-runtime.mjs');
+  const { classifyCommand } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
   const prefix = path.join(tmp(t), 'prefix with spaces');
   for (const args of [['--prefix', prefix], [`--prefix=${prefix}`]]) {
     assert.deepEqual(classifyCommand('npm', ['install', '-g', ...args, '@openai/codex@latest'], prefix), { op: 'install', keys: ['npm:@openai/codex'] });
@@ -764,7 +766,7 @@ test('#680 failure records: only the shrunk violation points at the tape', () =>
 test('#680 sandbox: destructive steps need an install record with existing local files', async (t) => {
   const { ownsInstall } = await import('../scripts/lib/downlevel-sandbox.mjs');
   const top = fs.realpathSync(tmp(t));
-  const sb = { top, chaos: top };
+  const sb = { top, fuzzMonkey: top };
   const file = path.join(top, 'installed');
   fs.writeFileSync(file, '');
   assert.equal(ownsInstall(sb, 'item'), false);
@@ -786,7 +788,7 @@ test('#680 sandbox: a failed version probe cannot prove the version', { skip: IS
 
 test('#680 sandbox: an npm fixture uses real Node even when PATH has a downlevel node', async (t) => {
   const { probeBin } = await import('../scripts/lib/downlevel-sandbox.mjs');
-  const { installNpmPackage } = await import('../scripts/lib/chaos-shim-runtime.mjs');
+  const { installNpmPackage } = await import('../scripts/lib/fuzz-monkey-shim-runtime.mjs');
   const top = fs.realpathSync(tmp(t));
   const dir = path.join(top, 'bin with spaces');
   fs.mkdirSync(dir);
@@ -810,11 +812,11 @@ test('#680 sandbox: an npm fixture uses real Node even when PATH has a downlevel
 // ---------------------------------------------------------------------------------------------
 // Real sandbox rounds (the real hm CLI against fake package managers)
 
-const E2E = { timeout: 300_000, skip: IS_WIN && 'covered by chaos-downlevel.yml on windows-latest' };
+const E2E = { timeout: 300_000, skip: IS_WIN && 'covered by fuzz-monkey-downlevel.yml on windows-latest' };
 
 test('#680 e2e: a seeded round passes, and its sandbox is destroyed with the host unchanged', E2E, async (t) => {
   const { runDownlevelPlan } = await import('../scripts/lib/downlevel-walk.mjs');
-  const { hostManifest } = await import('../scripts/lib/chaos-sandbox.mjs');
+  const { hostManifest } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
   const parent = tmp(t);
   const host = hostManifest();
   // Exercise cleanup with an explicit fixture target regardless of other harnesses on this host.
@@ -838,7 +840,7 @@ test('#680 e2e: batch and single updates advance outdated harnesses, record back
     env: { ...base.env, profile: 'npm-only' },
     harnesses: [{ id: 'codex', from: '1.2.3' }, { id: 'gemini', from: '0.4.0' }, { id: 'claude', from: '2.0.1' }],
     items: [{ id: 'util-ccusage', kind: 'utility', from: '0.1.0' }],
-    skills: [{ name: 'chaos-drift-1-0', copies: [{ scope: '.claude/skills', version: '1.0.0' }, { scope: '.agents/skills', version: '3.1.0' }, { scope: '.codex/skills', version: '2.0.0' }] }],
+    skills: [{ name: 'fuzz-monkey-drift-1-0', copies: [{ scope: '.claude/skills', version: '1.0.0' }, { scope: '.agents/skills', version: '3.1.0' }, { scope: '.codex/skills', version: '2.0.0' }] }],
     walk: [{ action: 'update-one', item: 'gemini' }, { action: 'update-all' }, { action: 'reinstall', item: 'util-ccusage' }, { action: 'sync' }, { action: 'undo' }, { action: 'status' }].map((s, i) => ({ i, ...s })),
   };
   const log = [];
@@ -862,7 +864,7 @@ test('#680 e2e: a self-updater that silently does nothing fails the round', E2E,
 
 test('#680 e2e: the apt-only profile leaves no brew or winget on PATH, and native managers stay off', E2E, async (t) => {
   const { createDownlevelSandbox, destroySandbox, seedEnvironment } = await import('../scripts/lib/downlevel-sandbox.mjs');
-  const { runHm } = await import('../scripts/lib/chaos-sandbox.mjs');
+  const { runHm } = await import('../scripts/lib/fuzz-monkey-sandbox.mjs');
   const base = buildDownlevelPlan({ seed: 2, platform: 'linux', pools, profile: 'apt-only' });
   const plan = { ...base, harnesses: [{ id: 'codex', from: '1.0.0' }], items: [], skills: [] };
   const sb = createDownlevelSandbox(plan, { parent: tmp(t) });

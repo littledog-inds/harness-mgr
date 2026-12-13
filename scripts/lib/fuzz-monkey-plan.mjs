@@ -1,4 +1,4 @@
-// Pure planning for the chaos lifecycle runner (#630): catalog snapshot, stratified item sampling,
+// Pure planning for the Fuzz Monkey lifecycle runner (#630): catalog snapshot, stratified item sampling,
 // a pairwise covering array over environment axes, and a seeded walk over the mutation graph.
 // Everything here depends on the seed and the catalog alone, so the same seed always produces the
 // same plan (and the same plan hash) on every platform.

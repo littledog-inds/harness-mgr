@@ -42,6 +42,29 @@ test('#502: docs/ci.md describes the Node 24 and 26 LTS job that CI Gate needs',
   assert.deepEqual(missing, [], 'name every CI Gate dependency in docs/ci.md');
 });
 
+test('#840: docs and package.json use Fuzz Monkey naming and credit Netflix Chaos Monkey', () => {
+  const readme = read('README.md');
+  for (const [name, text] of [['docs/ci.md', doc], ['README.md', readme]]) {
+    assert.ok(text.includes('Fuzz Monkey'), `${name} must mention Fuzz Monkey`);
+    const credit = text.match(/Netflix's \[Chaos Monkey\]\(([^)\s]+)\)/);
+    assert.equal(credit?.[1], 'https://netflix.github.io/chaosmonkey/', `${name} must credit Netflix Chaos Monkey`);
+    assert.doesNotMatch(text, /QAos Monkey/i, `${name} must not keep stale QAos Monkey branding`);
+  }
+  const { scripts } = JSON.parse(read('package.json'));
+  assert.equal(scripts['test:fuzz-monkey:lifecycle'], 'node ./scripts/fuzz-monkey-lifecycle-qa.mjs');
+  assert.equal(scripts['test:fuzz-monkey:downlevel'], 'node ./scripts/fuzz-monkey-downlevel-qa.mjs');
+  for (const rel of [
+    'scripts/fuzz-monkey-lifecycle-qa.mjs',
+    'scripts/fuzz-monkey-downlevel-qa.mjs',
+    'scripts/lib/fuzz-monkey-oracle.mjs',
+    'scripts/lib/fuzz-monkey-plan.mjs',
+    'scripts/lib/fuzz-monkey-sandbox.mjs',
+    'scripts/lib/fuzz-monkey-shim-runtime.mjs',
+  ]) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `${rel} must exist`);
+  }
+});
+
 function extractPrMilestoneScript() {
   const yml = read('.github', 'workflows', 'pr-milestone-sync.yml');
   const match = yml.match(/node --input-type=module <<'NODE'\r?\n([\s\S]*?)\r?\n[ \t]*NODE\b/);

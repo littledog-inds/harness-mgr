@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Seeded Chaos Monkey lifecycle QA runner (#630).
+// Seeded Fuzz Monkey lifecycle QA runner (#630), inspired by Netflix's Chaos Monkey
+// (https://netflix.github.io/chaosmonkey/).
 //
 // One seed fixes everything: the environment row (a pairwise covering array over NO_COLOR, TERM,
 // LANG, sandbox path shape, npm prefix, CODEX_HOME, XDG dirs, HM_OFFLINE, slow shims, and target
@@ -24,10 +25,10 @@ import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { HARNESS_CATALOG } from '../src/catalog.js';
 import { findIdentityLeaks, mcpHandshake } from './e2e-lifecycle-smoke.mjs';
-import { CONFIG_FAULTS, DEFAULT_STEPS, MAX_STEPS, PLAN_SCHEMA_VERSION, buildPlan, planHash, snapshotFromSources } from './lib/chaos-plan.mjs';
-import { FAULT_ORACLE, checkCommandInvariants, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/chaos-oracle.mjs';
-import { CANARY, buildShimPackages, callHmMcpTool, createChaosSandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, setShimFaults, stopAllChildren, writeShimConfig } from './lib/chaos-sandbox.mjs';
-import { classifyCommand } from './lib/chaos-shim-runtime.mjs';
+import { CONFIG_FAULTS, DEFAULT_STEPS, MAX_STEPS, PLAN_SCHEMA_VERSION, buildPlan, planHash, snapshotFromSources } from './lib/fuzz-monkey-plan.mjs';
+import { FAULT_ORACLE, checkCommandInvariants, doctorFindingKeys, doctorItemsFor, fixOutcomes, fixableFindings, matchKnownGap, treeDiff, treeFingerprint } from './lib/fuzz-monkey-oracle.mjs';
+import { CANARY, buildShimPackages, callHmMcpTool, createFuzzMonkeySandbox, hasNpmRecord, hostManifest, kindOfId, runHm, runIn, setShimFaults, stopAllChildren, writeShimConfig } from './lib/fuzz-monkey-sandbox.mjs';
+import { classifyCommand } from './lib/fuzz-monkey-shim-runtime.mjs';
 import { shrinkActions } from './lib/fuzz-remote-core.mjs';
 import { parseSeed } from './lib/rng.mjs';
 
@@ -36,10 +37,11 @@ const IS_WIN = process.platform === 'win32';
 export const EXIT_OK = 0;
 export const EXIT_FAIL = 1;
 export const EXIT_USAGE = 2;
-export const TAPE_KIND = 'hm-chaos-lifecycle-tape';
+export const TAPE_KIND = 'hm-fuzz-monkey-lifecycle-tape';
+const LEGACY_TAPE_KIND = 'hm-chaos-lifecycle-tape';
 const MAX_SEEDS = 1000;
 
-export const HELP = `Usage: node scripts/chaos-lifecycle-qa.mjs [options]
+export const HELP = `Usage: node scripts/fuzz-monkey-lifecycle-qa.mjs [options]
 
 Runs a seeded walk of hm install, configure, verify, fault, doctor, fix, update, sync, uninstall,
 backup, and restore in a throwaway sandbox with fake package managers, and checks invariants after
@@ -63,7 +65,7 @@ Exit codes: 0 every seed passed, 1 a seed failed, 2 usage error.
 /**
  * @param {string[]} argv
  */
-export function parseChaosArgs(argv) {
+export function parseFuzzMonkeyArgs(argv) {
   const opts = { help: false, seeds: [], steps: DEFAULT_STEPS, replay: null, out: null, shrink: true, keep: false, json: false, planOnly: false };
   const value = (i, flag) => {
     const v = argv[i + 1];
@@ -121,9 +123,9 @@ const hmVersion = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json
  */
 export function readReplay(file) {
   const raw = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
-  const plan = raw?.kind === TAPE_KIND ? raw.plan : raw;
+  const plan = raw?.kind === TAPE_KIND || raw?.kind === LEGACY_TAPE_KIND ? raw.plan : raw;
   if (!plan || plan.schema !== PLAN_SCHEMA_VERSION || !Array.isArray(plan.walk) || !Array.isArray(plan.items) || !plan.env) {
-    throw new Error('not a chaos plan or tape (schema mismatch)');
+    throw new Error('not a Fuzz Monkey plan or tape (schema mismatch)');
   }
   const known = new Set(['install', 'configure', 'verify', 'fault', 'doctor', 'fix', 'update', 'sync', 'uninstall', 'backup', 'restore']);
   for (const step of plan.walk) {
@@ -167,7 +169,7 @@ function lspInitialize(sb, command) {
  * @param {{ keep?: boolean, log?: (line: string) => void }} [opts]
  */
 export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
-  const sb = createChaosSandbox(plan.env);
+  const sb = createFuzzMonkeySandbox(plan.env);
   const hostBefore = hostManifest();
   const transcript = [];
   /** @type {{ step: number, action: string, id: string, detail: string }[]} */
@@ -322,7 +324,7 @@ export async function runPlan(plan, { keep = false, log = () => {} } = {}) {
         await hm(['mcp', 'sync', '--yes', '--json']);
       } else if (step.action === 'backup') {
         const tree = treeFingerprint(sb.configs);
-        const r = await hm(['backup', 'create', '--note', 'chaos', '--json']);
+        const r = await hm(['backup', 'create', '--note', 'fuzz-monkey', '--json']);
         const id = r.json?.snapshot?.id || r.json?.id || r.json?.backupId || null;
         const mustWork = model.faults.every((f) => FAULT_ORACLE[f.fault].expect.backupWorks);
         if (expect((r.code === 0 && typeof id === 'string') || !mustWork, 'backup-failed', `hm backup create exited ${r.code}: ${String(r.json?.error || r.stderr).slice(0, 200)}`)) {
@@ -401,9 +403,9 @@ const writeJson = (dir, name, value) => {
 /**
  * Run every requested seed (or the replay) and write the artifacts.
  *
- * @param {ReturnType<typeof parseChaosArgs> & { ok: true }} opts
+ * @param {ReturnType<typeof parseFuzzMonkeyArgs> & { ok: true }} opts
  */
-export async function runChaos(opts, { log = (line) => process.stdout.write(`${line}\n`), run = runPlan } = {}) {
+export async function runFuzzMonkey(opts, { log = (line) => process.stdout.write(`${line}\n`), run = runPlan } = {}) {
   const catalog = loadCatalog();
   const version = hmVersion();
   const plans = opts.replay ? [readReplay(opts.replay)] : opts.seeds.map((seed) => buildPlan({ seed, steps: opts.steps, catalog, hmVersion: version }));
@@ -454,7 +456,7 @@ export async function runChaos(opts, { log = (line) => process.stdout.write(`${l
 }
 
 export async function main(argv = process.argv.slice(2)) {
-  const parsed = parseChaosArgs(argv);
+  const parsed = parseFuzzMonkeyArgs(argv);
   if (!parsed.ok) {
     process.stderr.write(`${parsed.error}\n\n${HELP}`);
     return EXIT_USAGE;
@@ -465,9 +467,9 @@ export async function main(argv = process.argv.slice(2)) {
   }
   let summary;
   try {
-    summary = await runChaos(parsed, { log: parsed.json ? () => {} : (line) => process.stdout.write(`${line}\n`) });
+    summary = await runFuzzMonkey(parsed, { log: parsed.json ? () => {} : (line) => process.stdout.write(`${line}\n`) });
   } catch (err) {
-    process.stderr.write(`chaos-lifecycle-qa: ${err?.message || err}\n`);
+    process.stderr.write(`fuzz-monkey-lifecycle-qa: ${err?.message || err}\n`);
     return parsed.replay ? EXIT_USAGE : EXIT_FAIL;
   }
   const failed = summary.filter((s) => !s.ok);
@@ -489,7 +491,7 @@ if (process.argv[1] && fs.realpathSync(path.resolve(process.argv[1])) === fs.rea
       process.exitCode = code;
     },
     (err) => {
-      process.stderr.write(`chaos-lifecycle-qa crashed: ${err?.stack || err}\n`);
+      process.stderr.write(`fuzz-monkey-lifecycle-qa crashed: ${err?.stack || err}\n`);
       process.exitCode = EXIT_FAIL;
     }
   );

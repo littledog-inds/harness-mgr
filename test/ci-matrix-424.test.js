@@ -89,8 +89,8 @@ test('#424, #834: CI Gate checks all required jobs and their skip policies', () 
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, chaos-lifecycle, hostile-env]'));
-  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'chaos-lifecycle', 'hostile-env']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env]'));
+  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'hostile-env']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
@@ -103,7 +103,7 @@ test('#424, #834: CI Gate checks all required jobs and their skip policies', () 
   assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${is_pr_or_mq}"'));
   assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"'));
   assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"'));
-  assert.ok(block.includes('check chaos-lifecycle "${RESULT_CHAOS_LIFECYCLE}" "${docs_skip}"'));
+  assert.ok(block.includes('check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"'));
   assert.ok(block.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi'));
   // No expression is interpolated into the gate script itself.
@@ -211,19 +211,24 @@ test('#503: distro matrix covers each package manager on a non-EOL image', () =>
   }
 });
 
-test('#790: QAos Monkey display names brand the workflows while filenames and IDs stay plain', () => {
+test('#790, #840: Fuzz Monkey workflows, job names, and docs are aligned while keeping CI Gate intact', () => {
   const wf = (f) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', f), 'utf8').replace(/\r\n/g, '\n');
-  const nightly = wf('chaos-nightly.yml');
-  const downlevel = wf('chaos-downlevel.yml');
-  assert.match(nightly, /^name: QAos Monkey Nightly$/m);
-  assert.match(jobBlock('chaos', nightly), /\n {4}name: QAos Monkey lifecycle \(\$\{\{ matrix\.os \}\}\)\n/);
-  assert.match(downlevel, /^name: QAos Monkey Downlevel$/m);
-  assert.match(jobBlock('chaos', downlevel), /\n {4}name: QAos Monkey downlevel \(\$\{\{ matrix\.label \}\}\)\n/);
-  assert.match(jobBlock('chaos-container', downlevel), /\n {4}name: QAos Monkey downlevel \(linux container, no brew\)\n/);
-  assert.match(jobBlock('chaos-lifecycle', ciYml), /\n {4}name: QAos Monkey lifecycle \(seeded\)\n/);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, '.github', 'workflows', 'chaos-nightly.yml')), false);
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, '.github', 'workflows', 'chaos-downlevel.yml')), false);
+  const nightly = wf('fuzz-monkey-nightly.yml');
+  const downlevel = wf('fuzz-monkey-downlevel.yml');
+  assert.match(nightly, /^name: Fuzz Monkey Nightly$/m);
+  assert.match(jobBlock('fuzz-monkey', nightly), /\n {4}name: Fuzz Monkey lifecycle \(\$\{\{ matrix\.os \}\}\)\n/);
+  assert.match(downlevel, /^name: Fuzz Monkey Downlevel$/m);
+  assert.match(jobBlock('fuzz-monkey', downlevel), /\n {4}name: Fuzz Monkey downlevel \(\$\{\{ matrix\.label \}\}\)\n/);
+  assert.match(jobBlock('fuzz-monkey-container', downlevel), /\n {4}name: Fuzz Monkey downlevel \(linux container, no brew\)\n/);
+  assert.match(jobBlock('fuzz-monkey-lifecycle', ciYml), /\n {4}name: Fuzz Monkey lifecycle \(seeded\)\n/);
   assert.match(jobBlock('ci-gate', ciYml), /\n {4}name: CI Gate\n/);
+  for (const text of [nightly, downlevel, ciYml]) {
+    assert.doesNotMatch(text, /QAos Monkey/i);
+  }
   for (const text of [nightly, downlevel]) assert.doesNotMatch(text, /^\s*name: (?:Downlevel )?Chaos /im);
   const docs = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci.md'), 'utf8');
-  assert.match(docs, /^## QAos Monkey lifecycle QA$/m);
-  assert.match(docs, /^## QAos Monkey downlevel QA$/m);
+  assert.match(docs, /^## Fuzz Monkey lifecycle QA$/m);
+  assert.match(docs, /^## Fuzz Monkey downlevel QA$/m);
 });

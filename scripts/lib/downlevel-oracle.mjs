@@ -1,4 +1,4 @@
-// Invariants for the downlevel chaos QA runner (#680). Pure functions over what the runner observed:
+// Invariants for the Fuzz Monkey downlevel QA runner (#680). Pure functions over what the runner observed:
 // `hm status --json` harness entries before and after an update, PATH probes of each command,
 // user-file digests, and `hm backup list --json` snapshots. Each returns violations
 // `{ id, kind, command, detail }`; an empty list means the step held.
