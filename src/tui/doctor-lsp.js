@@ -101,6 +101,7 @@ export function appendDoctorLspActions(actions, item, helpers) {
     actions.push({
       label: 'Install missing LSP in Discover',
       hint: '[i]',
+      rank: 2,
       run: () => jumpToDiscoverForInstall('lsp', item.discoverQuery || item.lsp?.command || item.lsp?.name || ''),
     });
     const lspConfigPath = item.lsp?.configPath || item.configPath || null;
@@ -115,6 +116,7 @@ export function appendDoctorLspActions(actions, item, helpers) {
       actions.push({
         label: 'Open LSP config location',
         hint: `[o] ${path.basename(item.path)}`,
+        tier: 'more',
         run: () => {
           openExternalTarget(item.path, true);
           setNotice('info', `Opened ${path.basename(item.path)}`);

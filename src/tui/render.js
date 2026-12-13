@@ -1,3 +1,4 @@
+import { addActionMenuHitRegions } from './action-menu-modal.js';
 import os from 'node:os';
 import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
@@ -1333,22 +1334,11 @@ function buildFrame(state, cols, rows, hitMap) {
     }
   } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
-    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2 };
+    const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]), headerOffsets: /** @type {number[]} */ ([]) };
     const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
-    if (hitMap) {
-      const firstActionRow = 3 + placement.topPad + menuMeta.rowTop;
-      for (let i = 0; i < menuMeta.visibleCount; i++) {
-        hitMap.modalItems.push({
-          idx: menuMeta.visibleStart + i,
-          rowStart: firstActionRow + i,
-          rowEnd: firstActionRow + i,
-          startCol: placement.leftPad + 2,
-          endCol: placement.leftPad + placement.modalW - 1,
-        });
-      }
-    }
+    if (hitMap) addActionMenuHitRegions(hitMap, placement, menuMeta);
   } else if (topModal === 'diff') {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
     const dmLiveDoctor = canDiffModalOpenDoctor(renderState, renderState.diffModal);

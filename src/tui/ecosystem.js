@@ -2259,6 +2259,38 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   });
 }
 
+function appendFileActions(actions, item, cb, target, fileName, previewHint) {
+  if (!target) return;
+  const label = sanitizeText(fileName || path.basename(target));
+  actions.push({
+    id: 'preview',
+    label: `Preview ${label}`,
+    hint: previewHint,
+    run: () => cb.onPreview?.(item),
+  });
+  actions.push({
+    id: 'open',
+    tier: 'more',
+    label: `Open ${label}`,
+    hint: `[o] ${path.basename(target)}`,
+    run: () => cb.onOpen?.(target, { item }),
+  });
+  actions.push({
+    id: 'open-folder',
+    tier: 'more',
+    label: 'Open containing folder',
+    hint: path.dirname(target),
+    run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
+  });
+  actions.push({
+    id: 'copy-path',
+    tier: 'more',
+    label: 'Copy path',
+    hint: target,
+    run: () => cb.onCopyPath?.(target, item),
+  });
+}
+
 /**
  * Pure helper building the Enter Action Palette for any Ecosystem item.
  * Keeps auth files strictly protected/redacted (never offers raw auth content).
@@ -2289,6 +2321,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         });
         actions.push({
           id: `reveal-auth:${f.path}`,
+          tier: 'more',
           label: `Reveal folder for ${base} [protected]`,
           hint: path.dirname(f.path),
           run: () => (cb.onOpenFolder || cb.onOpen)?.(f.path, { reveal: true, isAuth: true, item }),
@@ -2302,6 +2335,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         });
         actions.push({
           id: `open:${f.path}`,
+          tier: 'more',
           label: `Open ${lbl}`,
           hint: `[o] ${base}`,
           run: () => cb.onOpen?.(f.path, { isAuth: false, item }),
@@ -2321,6 +2355,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (item.path) {
       actions.push({
         id: 'copy-path',
+        tier: 'more',
         label: 'Copy primary path',
         hint: item.path,
         run: () => cb.onCopyPath?.(item.path, item),
@@ -2345,6 +2380,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       });
       actions.push({
         id: `open:${e.configPath}`,
+        tier: 'more',
         label: `Open ${srcLabel} config`,
         hint: `[o] ${base}`,
         run: () => cb.onOpen?.(e.configPath, { item }),
@@ -2364,6 +2400,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (firstPath) {
       actions.push({
         id: 'copy-path',
+        tier: 'more',
         label: 'Copy config path',
         hint: firstPath,
         run: () => cb.onCopyPath?.(firstPath, item),
@@ -2382,6 +2419,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       });
       actions.push({
         id: 'open',
+        tier: 'more',
         label: 'Open config file',
         hint: `[o] ${path.basename(s.configPath)}`,
         run: () => cb.onOpen?.(s.configPath, { item }),
@@ -2398,6 +2436,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (s.configPath) {
       actions.push({
         id: 'copy-config',
+        tier: 'more',
         label: 'Copy config path',
         hint: s.configPath,
         run: () => cb.onCopyPath?.(s.configPath, item),
@@ -2406,6 +2445,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (s.resolvedPath) {
       actions.push({
         id: 'copy-bin',
+        tier: 'more',
         label: 'Copy executable path',
         hint: s.resolvedPath,
         run: () => cb.onCopyPath?.(s.resolvedPath, item),
@@ -2428,6 +2468,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       });
       actions.push({
         id: 'open-config',
+        tier: 'more',
         label: 'Open LSP config file',
         hint: `[o] ${path.basename(l.configPath)}`,
         run: () => cb.onOpen?.(l.configPath, { item }),
@@ -2453,6 +2494,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (l.path && !isBroken) {
       actions.push({
         id: 'open-folder',
+        tier: 'more',
         label: 'Open binary folder',
         hint: `[o] ${path.dirname(l.path)}`,
         run: () => (cb.onOpenFolder || cb.onOpen)?.(l.path, { reveal: true, item }),
@@ -2462,6 +2504,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (copyTarget) {
       actions.push({
         id: 'copy-path',
+        tier: 'more',
         label: 'Copy path',
         hint: copyTarget,
         run: () => cb.onCopyPath?.(copyTarget, item),
@@ -2495,6 +2538,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       if (dupStatus === 'override' && typeof cb.onResolveSkillDrift === 'function') {
         actions.push({
           id: 'resolve-drift',
+          rank: 0,
           label: 'Resolve skill drift (link, copy or keep)',
           hint: '[f]',
           run: () => cb.onResolveSkillDrift(item),
@@ -2502,6 +2546,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       }
       actions.push({
         id: 'open',
+        tier: 'more',
         label: 'Open SKILL.md',
         hint: `[o] ${path.basename(primaryOpenPath)}`,
         run: () => cb.onOpen?.(primaryOpenPath, { item }),
@@ -2523,6 +2568,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
         const scopeHint = rec.scope ? compactScopeName(rec.scope) : path.basename(path.dirname(path.dirname(dupPath)));
         actions.push({
           id: `remove-dup:${dupPath}`,
+          destructive: true,
           label: `${rmVerb} (${sanitizeText(scopeHint)})`,
           hint: '[d] confirm',
           run: () => cb.onRemoveSkillCopy?.(dupPath, item),
@@ -2537,6 +2583,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     ) {
       actions.push({
         id: `remove-skill:${physicalRecords[0].path}`,
+        destructive: true,
         label: 'Remove unused skill copy',
         hint: '[d] confirm',
         run: () => cb.onRemoveSkillCopy?.(physicalRecords[0].path, item),
@@ -2547,6 +2594,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     if (copyPathTarget) {
       actions.push({
         id: 'copy-path',
+        tier: 'more',
         label: 'Copy SKILL.md path',
         hint: copyPathTarget,
         run: () => cb.onCopyPath?.(copyPathTarget, item),
@@ -2556,33 +2604,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const r = item.rule || {};
     subtitle = `rule · ${sanitizeText(r.harness || '—')} (${sanitizeText(r.scope || 'global')})`;
 
-    if (r.path || item.path) {
-      const target = r.path || item.path;
-      actions.push({
-        id: 'preview',
-        label: `Preview ${sanitizeText(r.fileName || path.basename(target))}`,
-        hint: '[v]',
-        run: () => cb.onPreview?.(item),
-      });
-      actions.push({
-        id: 'open',
-        label: `Open ${sanitizeText(r.fileName || path.basename(target))}`,
-        hint: `[o] ${path.basename(target)}`,
-        run: () => cb.onOpen?.(target, { item }),
-      });
-      actions.push({
-        id: 'open-folder',
-        label: 'Open containing folder',
-        hint: path.dirname(target),
-        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
-      });
-      actions.push({
-        id: 'copy-path',
-        label: 'Copy path',
-        hint: target,
-        run: () => cb.onCopyPath?.(target, item),
-      });
-    }
+    appendFileActions(actions, item, cb, r.path || item.path, r.fileName, '[v]');
   } else if (item.kind === 'shell') {
     subtitle = `shell profile · ${sanitizeText(item.shell?.shell || '—')}`;
     actions.push(...buildShellActionMenuEntries(item, cb));
@@ -2592,32 +2614,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       ? `statusline · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`
       : `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
     const target = h.path || item.path;
-    if (target) {
-      actions.push({
-        id: 'preview',
-        label: `Preview ${sanitizeText(path.basename(target))}`,
-        hint: '[v] redacted',
-        run: () => cb.onPreview?.(item),
-      });
-      actions.push({
-        id: 'open',
-        label: `Open ${sanitizeText(path.basename(target))}`,
-        hint: `[o] ${path.basename(target)}`,
-        run: () => cb.onOpen?.(target, { item }),
-      });
-      actions.push({
-        id: 'open-folder',
-        label: 'Open containing folder',
-        hint: path.dirname(target),
-        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
-      });
-      actions.push({
-        id: 'copy-path',
-        label: 'Copy path',
-        hint: target,
-        run: () => cb.onCopyPath?.(target, item),
-      });
-    }
+    appendFileActions(actions, item, cb, target, null, '[v] redacted');
   }
 
   return {
