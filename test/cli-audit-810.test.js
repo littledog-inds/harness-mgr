@@ -165,8 +165,8 @@ test('#810 (1): hm errors upload --dismiss-offline does not mutate journal when 
 
   const selectDeclined = await capture(() =>
     cmdErrors(
-      ctxFor(['upload'], ['--dismiss-offline', '--select'], { stdin: { isTTY: true }, stdout: { isTTY: true }, stderr: { isTTY: true } }),
-      { ...deps, prompt: async () => false }
+      ctxFor(['upload'], ['--dismiss-offline', '--select'], { env: {}, stdin: { isTTY: true }, stdout: { isTTY: true }, stderr: { isTTY: true } }),
+      { ...deps, env: {}, prompt: async () => false }
     )
   );
   assert.equal(selectDeclined.thrown, null);
