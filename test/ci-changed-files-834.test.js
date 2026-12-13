@@ -1,0 +1,456 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  classifyChangedFiles,
+  evaluateCiChanges,
+  formatGithubOutputs,
+  isValidCommitSha,
+  main as runCiChangesCli,
+  normalizeChangedPath,
+  parseNullDelimitedPaths,
+  resolveChangedFilesFromGit,
+} from '../scripts/ci-changes.mjs';
+import { rmTemp } from './helpers/rm-temp.js';
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replace(/\r\n/g, '\n');
+const ciDocs = fs.readFileSync(path.join(REPO_ROOT, 'docs', 'ci.md'), 'utf8').replace(/\r\n/g, '\n');
+
+function jobBlock(id, yml = ciYml) {
+  const start = yml.indexOf(`\n  ${id}:\n`);
+  assert.notEqual(start, -1, `workflow must define job ${id}`);
+  const next = yml.slice(start + 1).search(/\n {2}[a-z0-9-]+:/);
+  return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
+}
+
+function gitIn(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'CI Test',
+      GIT_AUTHOR_EMAIL: 'ci-test@example.invalid',
+      GIT_COMMITTER_NAME: 'CI Test',
+      GIT_COMMITTER_EMAIL: 'ci-test@example.invalid',
+    },
+  }).trim();
+}
+
+function initTempRepo() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ci-changes-834-'));
+  const noHooksDir = path.join(dir, '.git-no-hooks');
+  fs.mkdirSync(noHooksDir, { recursive: true });
+  gitIn(dir, ['init', '-b', 'main']);
+  gitIn(dir, ['config', 'core.hooksPath', noHooksDir]);
+  gitIn(dir, ['config', 'commit.gpgsign', 'false']);
+  gitIn(dir, ['config', 'core.autocrlf', 'false']);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'docs', 'images'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'man'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'README.md'), '# base\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'src', 'app.js'), 'export const v = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'docs', 'ci.md'), '# ci\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'man', 'hm.1'), '.TH HM 1\n', 'utf8');
+  gitIn(dir, ['add', '.']);
+  gitIn(dir, ['commit', '-m', 'base']);
+  const baseSha = gitIn(dir, ['rev-parse', 'HEAD']);
+  return { dir, baseSha };
+}
+
+test('#834: classifies pure docs, markdown, image, and man/hm.1 diffs as docs_only', () => {
+  const cases = [
+    ['README.md'],
+    ['CHANGELOG.md', 'ROADMAP.md', 'SECURITY.md', 'CONTRIBUTING.md', 'PRIVACY.md'],
+    ['docs/ci.md', 'docs/api.md', 'docs/trust-index.md'],
+    ['docs/images/screenshot-discover.png', 'docs/images/diagram.svg', 'docs/images/demo.webp'],
+    ['man/hm.1'],
+    ['README.md', 'docs/ci.md', 'docs/images/shot.png', 'man/hm.1'],
+    // Cross-platform Windows path separators normalize cleanly.
+    ['docs\\ci.md', 'docs\\images\\screenshot-themes.png', 'man\\hm.1'],
+  ];
+
+  for (const files of cases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.docs_only, true, `expected docs_only for ${JSON.stringify(files)}`);
+    assert.equal(res.code_or_scripts, false);
+    assert.equal(res.hostile_env_relevant, false);
+    assert.equal(res.workflows, false);
+    assert.equal(res.fail_closed, false);
+  }
+});
+
+test('#834: mixed docs+code, package.json, workflows, runtime, packaging, and tests require full checks', () => {
+  const fullChecksCases = [
+    { files: ['README.md', 'src/api.js'], workflows: false },
+    { files: ['docs/ci.md', 'bin/hm.js'], workflows: false },
+    { files: ['man/hm.1', 'test/hm.test.js'], workflows: false },
+    { files: ['package.json'], workflows: false },
+    { files: ['package-lock.json'], workflows: false },
+    { files: ['catalog/registry.json'], workflows: false },
+    { files: ['packaging/winget/README.md'], workflows: false },
+    { files: ['packaging/homebrew/harness-mgr.rb'], workflows: false },
+    { files: ['packaging/winget/manifests/LittleDogInds.HarnessManager.installer.yaml'], workflows: false },
+    { files: ['scripts/install.sh'], workflows: false },
+    { files: ['scripts/install.ps1'], workflows: false },
+    { files: ['scripts/hostile-env-run.mjs'], workflows: false },
+    { files: ['scripts/lib/hostile-env.mjs'], workflows: false },
+    { files: ['scripts/cli-matrix.mjs'], workflows: false },
+    { files: ['scripts/e2e-mcp-smoke.mjs'], workflows: false },
+    { files: ['scripts/prepublish-e2e.mjs'], workflows: false },
+    { files: ['scripts/new-unlisted-script.mjs'], workflows: false },
+    { files: ['.github/workflows/ci.yml'], workflows: true },
+    { files: ['docs/ci.md', '.github/workflows/hostile-env.yml'], workflows: true },
+    { files: ['.github\\workflows\\ci.yml'], workflows: true },
+  ];
+
+  for (const { files, workflows } of fullChecksCases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.docs_only, false, `must not be docs_only: ${JSON.stringify(files)}`);
+    assert.equal(res.code_or_scripts, true, `must be code_or_scripts: ${JSON.stringify(files)}`);
+    assert.equal(res.hostile_env_relevant, true, `must be hostile_env_relevant: ${JSON.stringify(files)}`);
+    assert.equal(res.workflows, workflows, `workflows mismatch: ${JSON.stringify(files)}`);
+  }
+});
+
+test('#834: allowlisted static configs, types, and non-runtime scripts run runtime suites without hostile-env', () => {
+  const cases = [
+    ['scripts/lint.mjs'],
+    ['scripts/typecheck.mjs', 'jsconfig.typecheck.json'],
+    ['scripts/ci-changes.mjs', 'docs/ci.md'],
+    ['types/api.d.ts', 'docs/api.md'],
+    ['.oxlintrc.json', '.size-ratchet.json'],
+    ['.github/CODEOWNERS', '.github/PULL_REQUEST_TEMPLATE.md'],
+    ['.github/ISSUE_TEMPLATE/bug_report.yml'],
+  ];
+
+  for (const files of cases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.docs_only, false, `must run runtime suites: ${JSON.stringify(files)}`);
+    assert.equal(res.code_or_scripts, true);
+    assert.equal(res.hostile_env_relevant, false, `may skip hostile-env: ${JSON.stringify(files)}`);
+    assert.equal(res.workflows, false);
+    assert.equal(res.fail_closed, false);
+  }
+});
+
+test('#834: fails closed on empty lists, unrecognized files, code inside docs/man, and malformed paths', () => {
+  const failClosedCases = [
+    [],
+    ['LICENSE'],
+    ['Dockerfile'],
+    ['random/unrecognized.txt'],
+    ['.githooks/pre-commit'],
+    ['.github/tools/static-analysis/package.json'],
+    ['docs/helper.mjs'],
+    ['man/evil.sh'],
+    ['../README.md'],
+    ['/etc/passwd'],
+    ['docs//ci.md'],
+    ['docs/'],
+    ['README.md\ninjected'],
+    [''],
+  ];
+
+  for (const files of failClosedCases) {
+    const res = classifyChangedFiles(files);
+    assert.equal(res.docs_only, false, `must fail closed: ${JSON.stringify(files)}`);
+    assert.equal(res.code_or_scripts, true);
+    assert.equal(res.hostile_env_relevant, true);
+    assert.equal(res.fail_closed, true, `expected fail_closed=true for ${JSON.stringify(files)}`);
+  }
+});
+
+test('#834: validates commit SHAs, path normalization, null-delimited diff parsing, and safe GITHUB_OUTPUT formatting', () => {
+  assert.equal(isValidCommitSha('a'.repeat(40)), true);
+  assert.equal(isValidCommitSha('0123456789abcdef'.repeat(4)), true);
+  assert.equal(isValidCommitSha('0'.repeat(40)), false);
+  assert.equal(isValidCommitSha('short'), false);
+  assert.equal(isValidCommitSha('--output=/tmp/x'), false);
+
+  assert.equal(normalizeChangedPath('./docs\\ci.md'), 'docs/ci.md');
+  assert.equal(normalizeChangedPath('docs/../src/api.js'), null);
+  assert.equal(normalizeChangedPath('docs/file\0.md'), null);
+
+  assert.deepEqual(parseNullDelimitedPaths(''), { ok: true, files: [] });
+  assert.deepEqual(parseNullDelimitedPaths('docs/b.md\0README.md\0docs/b.md\0'), {
+    ok: true,
+    files: ['README.md', 'docs/b.md'],
+  });
+  assert.equal(parseNullDelimitedPaths('README.md\0\0docs/ci.md\0').ok, false);
+
+  const formatted = formatGithubOutputs({
+    docs_only: true,
+    code_or_scripts: false,
+    hostile_env_relevant: false,
+    workflows: false,
+    fail_closed: false,
+    reason: 'docs-only\ndocs_only=false\r\ninjected',
+    file_count: 1,
+    unrecognized: [],
+  });
+  const lines = formatted.trimEnd().split('\n');
+  assert.equal(lines.length, 6);
+  assert.equal(lines[0], 'docs_only=true');
+  assert.equal(lines[5], 'reason=docs-only docs_only=false injected');
+});
+
+test('#834: git integration handles PR merge commits, renames (--no-renames), Unicode paths, and merge_group diffs', () => {
+  const { dir, baseSha } = initTempRepo();
+  try {
+    // 1. Docs-only PR merge commit (including spaces & Unicode filename)
+    gitIn(dir, ['checkout', '-b', 'pr-docs']);
+    fs.writeFileSync(path.join(dir, 'docs', 'café guide.md'), '# hello\n', 'utf8');
+    fs.writeFileSync(path.join(dir, 'man', 'hm.1'), '.TH HM 1 "updated"\n', 'utf8');
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-m', 'docs update']);
+    gitIn(dir, ['checkout', 'main']);
+    gitIn(dir, ['merge', '--no-ff', 'pr-docs', '-m', 'merge pr-docs']);
+
+    const prDocs = evaluateCiChanges({ eventName: 'pull_request', cwd: dir, prBaseSha: baseSha });
+    assert.equal(prDocs.docs_only, true);
+    assert.equal(prDocs.code_or_scripts, false);
+    assert.equal(prDocs.hostile_env_relevant, false);
+    assert.equal(prDocs.file_count, 2);
+
+    // 2. Rename from src/app.js -> docs/app.md MUST NOT bypass runtime checks (--no-renames)
+    gitIn(dir, ['checkout', '-B', 'main', baseSha]);
+    gitIn(dir, ['checkout', '-b', 'pr-rename']);
+    gitIn(dir, ['mv', 'src/app.js', 'docs/app.md']);
+    gitIn(dir, ['commit', '-m', 'rename code to docs']);
+    gitIn(dir, ['checkout', 'main']);
+    gitIn(dir, ['merge', '--no-ff', 'pr-rename', '-m', 'merge pr-rename']);
+
+    const prRename = evaluateCiChanges({ eventName: 'pull_request', cwd: dir, prBaseSha: baseSha });
+    assert.equal(prRename.docs_only, false, 'renaming src/app.js into docs/ must still trigger full checks');
+    assert.equal(prRename.code_or_scripts, true);
+    assert.equal(prRename.hostile_env_relevant, true);
+
+    // 3. merge_group with valid ancestor base_sha on docs-only commit
+    gitIn(dir, ['checkout', '-B', 'mg-docs', baseSha]);
+    fs.writeFileSync(path.join(dir, 'README.md'), '# updated readme\n', 'utf8');
+    gitIn(dir, ['add', 'README.md']);
+    gitIn(dir, ['commit', '-m', 'mg docs']);
+    const mgDocs = evaluateCiChanges({ eventName: 'merge_group', cwd: dir, mgBaseSha: baseSha });
+    assert.equal(mgDocs.docs_only, true);
+    assert.equal(mgDocs.hostile_env_relevant, false);
+
+    // 4. merge_group fail-closed when base_sha is missing, nonexistent, or not an ancestor of HEAD
+    for (const badBase of ['', '0'.repeat(40), 'f'.repeat(40)]) {
+      const res = evaluateCiChanges({ eventName: 'merge_group', cwd: dir, mgBaseSha: badBase });
+      assert.equal(res.docs_only, false);
+      assert.equal(res.code_or_scripts, true);
+      assert.equal(res.hostile_env_relevant, true);
+      assert.equal(res.fail_closed, true);
+    }
+
+    // Create an unrelated commit that is NOT an ancestor of current HEAD
+    gitIn(dir, ['checkout', '-b', 'diverged', baseSha]);
+    fs.writeFileSync(path.join(dir, 'docs', 'other.md'), 'other\n', 'utf8');
+    gitIn(dir, ['add', '.']);
+    gitIn(dir, ['commit', '-m', 'diverged']);
+    const divergedSha = gitIn(dir, ['rev-parse', 'HEAD']);
+    gitIn(dir, ['checkout', 'mg-docs']);
+
+    const nonAncestor = evaluateCiChanges({ eventName: 'merge_group', cwd: dir, mgBaseSha: divergedSha });
+    assert.equal(nonAncestor.fail_closed, true);
+    assert.equal(nonAncestor.docs_only, false);
+    assert.equal(nonAncestor.hostile_env_relevant, true);
+    assert.match(nonAncestor.reason, /not an ancestor/);
+
+    // 5. push and workflow_dispatch NEVER fast-path
+    for (const eventName of ['push', 'workflow_dispatch']) {
+      const res = evaluateCiChanges({ eventName, cwd: dir, prBaseSha: baseSha, mgBaseSha: baseSha });
+      assert.equal(res.docs_only, false);
+      assert.equal(res.code_or_scripts, true);
+      assert.equal(res.hostile_env_relevant, true);
+      assert.equal(res.fail_closed, false);
+    }
+
+    // 6. Unknown event fails closed
+    const unknown = evaluateCiChanges({ eventName: 'schedule', cwd: dir });
+    assert.equal(unknown.fail_closed, true);
+    assert.equal(unknown.docs_only, false);
+    assert.equal(unknown.hostile_env_relevant, true);
+
+    // 7. CLI writes GITHUB_OUTPUT cleanly
+    const ghOut = path.join(dir, 'github_output.txt');
+    fs.writeFileSync(ghOut, '', 'utf8');
+    const code = runCiChangesCli(['--cwd', dir], {
+      EVENT_NAME: 'merge_group',
+      MG_BASE_SHA: baseSha,
+      GITHUB_OUTPUT: ghOut,
+    });
+    assert.equal(code, 0);
+    const written = fs.readFileSync(ghOut, 'utf8');
+    assert.ok(written.includes('docs_only=true\n'));
+    assert.ok(written.includes('code_or_scripts=false\n'));
+    assert.ok(written.includes('hostile_env_relevant=false\n'));
+    assert.ok(written.includes('workflows=false\n'));
+  } finally {
+    rmTemp(dir);
+  }
+});
+
+test('#834: resolveChangedFilesFromGit fails closed when git runner returns an error', () => {
+  const failingGit = () => ({ ok: false, stdout: '', error: 'git failed' });
+  const res = resolveChangedFilesFromGit({
+    eventName: 'merge_group',
+    mgBaseSha: 'a'.repeat(40),
+    gitRunner: failingGit,
+  });
+  assert.equal(res.ok, false);
+  assert.deepEqual(res.files, []);
+});
+
+test('#834: ci.yml has no top-level paths filter, defines internal changes job, and runs docs/man/trust checks in static-analysis', () => {
+  const onBlock = ciYml.slice(ciYml.indexOf('\non:\n'), ciYml.indexOf('\npermissions:\n'));
+  assert.doesNotMatch(onBlock, /\bpaths(?:-ignore)?:/, 'ci.yml must never use top-level paths filters');
+
+  const changes = jobBlock('changes');
+  assert.ok(changes.includes('runs-on: ubuntu-slim'));
+  assert.ok(changes.includes('persist-credentials: false'));
+  assert.ok(changes.includes('fetch-depth: 0'));
+  for (const key of ['docs_only', 'code_or_scripts', 'hostile_env_relevant', 'workflows']) {
+    assert.ok(changes.includes(`${key}: \${{ steps.classify.outputs.${key} }}`), `changes must expose ${key}`);
+  }
+  assert.ok(changes.includes('run: node scripts/ci-changes.mjs'));
+
+  const staticAnalysis = jobBlock('static-analysis');
+  assert.doesNotMatch(staticAnalysis, /\n {4}if:/, 'static-analysis must always run');
+  assert.ok(staticAnalysis.includes('run: npm run lint'));
+  assert.ok(staticAnalysis.includes('run: npm run typecheck'));
+  assert.ok(staticAnalysis.includes('run: npm run api:check'));
+  assert.ok(staticAnalysis.includes('run: npm run trust:check'));
+  assert.ok(staticAnalysis.includes('run: npm run man:check'));
+  assert.ok(staticAnalysis.includes('test/docs-structure.test.js'));
+  assert.ok(staticAnalysis.includes('test/docs-commands-validation.test.js'));
+  assert.ok(staticAnalysis.includes('test/ci-docs-sync-467.test.js'));
+  assert.ok(staticAnalysis.includes('test/mcp-docs-sync.test.js'));
+});
+
+test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-validation policies in bash', (t) => {
+  const windows = process.platform === 'win32';
+  const bash = windows ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/bash';
+  if (!fs.existsSync(bash)) return t.skip('Bash is unavailable');
+
+  const block = jobBlock('ci-gate');
+  const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const baseEnv = windows ? { SystemRoot: process.env.SystemRoot } : {};
+  for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) baseEnv[key] = 'success';
+
+  const runGate = (overrides) => {
+    const run = spawnSync(bash, ['--noprofile', '--norc'], {
+      input: script,
+      encoding: 'utf8',
+      shell: false,
+      timeout: 5000,
+      env: { ...baseEnv, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', ...overrides },
+    });
+    assert.ifError(run.error);
+    return run;
+  };
+
+  // 1. Docs-only PR: heavy suites + chaos + hostile-env skipped -> PASS
+  for (const event of ['pull_request', 'merge_group']) {
+    const pass = runGate({
+      EVENT_NAME: event,
+      DOCS_ONLY: 'true',
+      HOSTILE_ENV_RELEVANT: 'false',
+      RESULT_TEST: 'skipped',
+      RESULT_TEST_MACOS: 'skipped',
+      RESULT_TEST_WINDOWS: 'skipped',
+      RESULT_TEST_NODE20_COMPAT: 'skipped',
+      RESULT_TEST_NODE_LTS: 'skipped',
+      RESULT_FULL_E2E: 'skipped',
+      RESULT_CHAOS_LIFECYCLE: 'skipped',
+      RESULT_HOSTILE_ENV: 'skipped',
+    });
+    assert.equal(pass.status, 0, `${event} docs-only should pass: ${pass.stdout}${pass.stderr}`);
+
+    // static-analysis or changes skipped/failed MUST fail even on docs-only
+    for (const mustPassKey of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS']) {
+      for (const bad of ['skipped', 'failure', 'cancelled']) {
+        const fail = runGate({
+          EVENT_NAME: event,
+          DOCS_ONLY: 'true',
+          HOSTILE_ENV_RELEVANT: 'false',
+          RESULT_TEST: 'skipped',
+          RESULT_TEST_MACOS: 'skipped',
+          RESULT_TEST_WINDOWS: 'skipped',
+          RESULT_CHAOS_LIFECYCLE: 'skipped',
+          RESULT_HOSTILE_ENV: 'skipped',
+          [mustPassKey]: bad,
+        });
+        assert.equal(fail.status, 1, `${event} ${mustPassKey}=${bad} must fail`);
+      }
+    }
+  }
+
+  // 2. Non-hostile tooling PR: hostile-env skipped -> PASS; skipping test -> FAIL
+  const nonHostilePass = runGate({
+    EVENT_NAME: 'pull_request',
+    DOCS_ONLY: 'false',
+    HOSTILE_ENV_RELEVANT: 'false',
+    RESULT_TEST_NODE20_COMPAT: 'skipped',
+    RESULT_TEST_NODE_LTS: 'skipped',
+    RESULT_FULL_E2E: 'skipped',
+    RESULT_HOSTILE_ENV: 'skipped',
+  });
+  assert.equal(nonHostilePass.status, 0, nonHostilePass.stdout);
+
+  const nonHostileSkipTest = runGate({
+    EVENT_NAME: 'pull_request',
+    DOCS_ONLY: 'false',
+    HOSTILE_ENV_RELEVANT: 'false',
+    RESULT_TEST: 'skipped',
+    RESULT_HOSTILE_ENV: 'skipped',
+  });
+  assert.equal(nonHostileSkipTest.status, 1);
+
+  // 3. Code/hostile-relevant PR: skipping hostile-env MUST FAIL
+  const hostileSkippedOnCode = runGate({
+    EVENT_NAME: 'pull_request',
+    DOCS_ONLY: 'false',
+    HOSTILE_ENV_RELEVANT: 'true',
+    RESULT_HOSTILE_ENV: 'skipped',
+  });
+  assert.equal(hostileSkippedOnCode.status, 1);
+
+  // 4. push / workflow_dispatch MUST reject fast-path skips and inconsistent outputs
+  for (const event of ['push', 'workflow_dispatch']) {
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
+    assert.equal(runGate({ EVENT_NAME: event, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true' }).status, 0);
+  }
+
+  // 5. Invalid or inconsistent classifier outputs MUST FAIL
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: '', HOSTILE_ENV_RELEVANT: 'false' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: '' }).status, 1);
+  assert.equal(runGate({ EVENT_NAME: 'pull_request', DOCS_ONLY: 'true', HOSTILE_ENV_RELEVANT: 'true' }).status, 1);
+});
+
+test('#834: docs/ci.md documents the changed-files fast-path, buckets, fail-closed policy, and hostile-env policy', () => {
+  assert.match(ciDocs, /^## Changed-files fast-path$/m);
+  for (const token of [
+    '`changes`',
+    '`scripts/ci-changes.mjs`',
+    '`docs_only`',
+    '`code_or_scripts`',
+    '`hostile_env_relevant`',
+    '`workflows`',
+    '`man/hm.1`',
+    'fail-closed',
+  ]) {
+    assert.ok(ciDocs.toLowerCase().includes(token.toLowerCase()), `docs/ci.md must document ${token}`);
+  }
+});
