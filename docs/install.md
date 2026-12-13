@@ -36,7 +36,7 @@ hm --version
 Tagged releases publish to npm with `--provenance` when npm publishing is enabled in [`.github/workflows/release.yml`](../.github/workflows/release.yml). Each GitHub Release also ships an immutable tarball with `SHA256SUMS.txt` and build-provenance attestations. To install a tag straight from GitHub:
 
 ```bash
-npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.13.0.tar.gz
+npm install -g https://github.com/littledog-inds/harness-mgr/archive/refs/tags/v2.14.0.tar.gz
 ```
 
 ## Homebrew
@@ -76,7 +76,7 @@ Add flags after `-File $s`:
 | `-Yes` | Run without prompts |
 | `-CheckOnly` | Check prerequisites only |
 | `-InstallFont` | Install the JetBrainsMono Nerd Font |
-| `-Version v2.13.0` | Pin a release tag |
+| `-Version v2.14.0` | Pin a release tag |
 | `-Git` | Install a contributor git checkout |
 
 ## Linux, macOS, and WSL installer
@@ -94,12 +94,12 @@ Add flags after `bash "$s"`:
 | `--yes` | Run without prompts |
 | `--check-only` | Check prerequisites only |
 | `--install-font` | Install the JetBrainsMono Nerd Font |
-| `--version v2.13.0` | Pin a release tag |
+| `--version v2.14.0` | Pin a release tag |
 | `--git` | Install a contributor git checkout |
 
 ## Windows portable ZIP
 
-Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP holds a native `hm.exe` launcher and needs Node.js `>= 20` on `PATH`. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
+Since `v2.10.0`, each GitHub Release attaches `harness-mgr-v<version>-win-x64.zip` and `harness-mgr-v<version>-win-arm64.zip`. Each ZIP holds a native `hm.exe` launcher and needs Node.js `>= 20` on `PATH`. macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula instead, so per-architecture ZIPs are Windows-only. The WinGet manifests and launcher source live in [`packaging/winget/`](../packaging/winget/README.md).
 
 ## From source
 
