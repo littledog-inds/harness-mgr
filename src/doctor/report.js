@@ -213,8 +213,7 @@ export function buildDoctorReport({
   }
   lines.push('');
 
-  // Auth presence (strictly boolean)
-  lines.push('## Auth Presence (Boolean Only)');
+  lines.push('## Auth Presence');
   lines.push('');
   const auth = diag.authPresence || { harnesses: [], envVars: [] };
   lines.push('| Target | Kind | Status |');
@@ -226,8 +225,8 @@ export function buildDoctorReport({
     const srcNote = ah.sources?.length ? ` (${ah.sources.join(', ')})` : '';
     const statusText = ah.present
       ? `present${escapeMdCell(srcNote)}`
-      : ah.status === 'n/a'
-        ? 'n/a'
+      : ah.status === 'n/a' || ah.status === 'unknown'
+        ? ah.status
         : 'missing';
     lines.push(
       `| ${escapeMdCell(ah.name)} | harness | ${statusText} |`

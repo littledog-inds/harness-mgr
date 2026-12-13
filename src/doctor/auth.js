@@ -1,6 +1,7 @@
 // Doctor submodule: auth.js
 
 import path from 'node:path';
+import { agyKeyringPresence, hasAgyTokenFile } from './agy-auth.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { readJsonFileBoundedSafe } from './helpers.js';
 import { STANDARD_AUTH_ENV_VARS, PROVIDER_OVERRIDE_ENV_VARS } from './constants.js';
@@ -86,6 +87,7 @@ function readGeminiSelectedAuthType(homeDir) {
 
 function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
   if (!homeDir) return false;
+  if (harnessId === 'agy') return hasAgyTokenFile(homeDir);
   if (harnessId === 'claude') {
     if (hasLocalRegularFileSafe(path.join(homeDir, '.claude', '.credentials.json'))) return true;
     return hasClaudeJsonOAuthState(homeDir);
@@ -98,15 +100,40 @@ function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
   return false;
 }
 
+function missingAuthFinding(harness, record) {
+  const name = harness.name || harness.id;
+  const hint = harness.id === 'agy'
+    ? 'Checked the OS keyring for OAuth, local auth files, and GEMINI_API_KEY.'
+    : record.expectedEnvVars.length > 0
+    ? `Expected auth file or env var (${record.expectedEnvVars.join(' / ')}).`
+    : 'Expected harness auth file was not found.';
+  return {
+    key: `auth:${harness.id}`,
+    kind: 'auth',
+    severity: 'info',
+    title: `${name} auth missing`,
+    subtitle: 'missing',
+    detail: `No authentication detected for ${name}. ${hint}`,
+    harness,
+    path: null,
+    sizeBytes: 0,
+    auth: record,
+    actions: [],
+  };
+}
+
 /**
  * Zero-leak auth presence check.
- * Reports strictly boolean `present` / `missing` for expected auth files and standard API key env vars,
+ * Checks presence of expected auth files, keyring entries and standard API key env vars,
  * flags OAuth + API-key override conflicts, and surfaces active custom base-URL / cloud-backend env overrides
  * without ever reading, storing, or printing any secret value.
  */
 export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
   const env = opts.env || process.env;
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
+
+  // An injected environment describes a separate scan. Do not mix it with host credentials.
+  const probeAgyKeyring = opts.agyKeyringPresence ?? (env === process.env ? agyKeyringPresence : () => null);
 
   const envVars = STANDARD_AUTH_ENV_VARS.map((spec) => {
     const present = hasNonEmptyEnvVar(env, spec.name);
@@ -147,13 +174,15 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     const hasAuthFile = hasEcosystemAuth || hasDiskOAuth;
     const presentEnvNames = expectedEnvNames.filter((name) => hasNonEmptyEnvVar(env, name));
     const hasEnvKey = presentEnvNames.length > 0;
-    const present = hasAuthFile || hasEnvKey;
+    const keyringPresent = h.id === 'agy' && !hasAuthFile && !hasEnvKey ? probeAgyKeyring(homeDir) : false;
+    const present = hasAuthFile || hasEnvKey || keyringPresent === true;
 
     const sources = [];
     if (hasAuthFile) sources.push('auth file');
+    if (keyringPresent) sources.push('OS keyring');
     for (const name of presentEnvNames) sources.push(name);
 
-    const status = present ? 'present' : expectsAuth ? 'missing' : 'n/a';
+    const status = present ? 'present' : keyringPresent === null ? 'unknown' : expectsAuth ? 'missing' : 'n/a';
 
     const record = {
       id: h.id,
@@ -167,23 +196,8 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     };
     authHarnesses.push(record);
 
-    if (!present && expectsAuth) {
-      const hint = expectedEnvNames.length > 0
-        ? `Expected auth file or env var (${expectedEnvNames.join(' / ')}).`
-        : 'Expected harness auth file was not found.';
-      items.push({
-        key: `auth:${h.id}`,
-        kind: 'auth',
-        severity: 'info',
-        title: `${h.name || h.id} auth missing`,
-        subtitle: 'missing',
-        detail: `No authentication detected for ${h.name || h.id}. ${hint}`,
-        harness: h,
-        path: null,
-        sizeBytes: 0,
-        auth: record,
-        actions: [],
-      });
+    if (status === 'missing') {
+      items.push(missingAuthFinding(h, record));
     }
 
     // OAuth / login state + overriding API key env var conflict detection (#155)
