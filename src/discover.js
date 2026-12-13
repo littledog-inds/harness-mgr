@@ -504,7 +504,7 @@ function detectViaBadge(installAction) {
   return cmd;
 }
 
-function buildMomentumFields(primary, fallback = null) {
+function buildMomentumFields(primary, fallback = null, nowMs = Date.now()) {
   const starDelta7d =
     typeof primary?.starDelta7d === 'number' && Number.isFinite(primary.starDelta7d)
       ? Math.trunc(primary.starDelta7d)
@@ -532,7 +532,7 @@ function buildMomentumFields(primary, fallback = null) {
     lastPushedAt,
     archived,
     isTrending: isTrendingEntry(meta),
-    isStale: isStaleEntry(meta),
+    isStale: isStaleEntry(meta, 365, nowMs),
     velocityLabel: formatStarVelocity(meta),
   };
 }
@@ -1367,7 +1367,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         // Built-ins take the active registry's sub-category; user-defined harnesses keep their own
         ...(isUserCustom ? buildSubCategoryFields('cli', h, regMeta) : buildSubCategoryFields('cli', regMeta, h)),
-        ...buildMomentumFields(h, regMeta),
+        ...buildMomentumFields(h, regMeta, opts.nowMs),
         ...buildWorksWithFields(h, regMeta, installedHarnesses),
         discoverKind,
         via: detectViaBadge(defaultInstall),
@@ -1390,7 +1390,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
     cliAndTui.push({
       ...rh,
       ...buildSubCategoryFields('cli', rh),
-      ...buildMomentumFields(rh),
+      ...buildMomentumFields(rh, null, opts.nowMs),
       ...buildWorksWithFields(rh, null, installedHarnesses),
       discoverKind,
       defaultInstall,
@@ -1412,7 +1412,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...a,
         ...buildSubCategoryFields('app', a),
-        ...buildMomentumFields(a),
+        ...buildMomentumFields(a, null, opts.nowMs),
         ...buildWorksWithFields(a, null, installedHarnesses),
         discoverKind: 'app',
         defaultInstall,
@@ -1446,7 +1446,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         ...u,
         hmCore: u.hmCore === true,
         ...buildSubCategoryFields('utility', u),
-        ...buildMomentumFields(u),
+        ...buildMomentumFields(u, null, opts.nowMs),
         ...buildWorksWithFields(u, null, installedHarnesses),
         discoverKind: 'utility',
         defaultInstall,
@@ -1482,7 +1482,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...m,
         ...buildSubCategoryFields('mcp', m),
-        ...buildMomentumFields(m),
+        ...buildMomentumFields(m, null, opts.nowMs),
         ...buildWorksWithFields(m, null, installedHarnesses),
         discoverKind: 'mcp',
         configuredHarnesses,
@@ -1517,7 +1517,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...sk,
         ...subFields,
-        ...buildMomentumFields(sk),
+        ...buildMomentumFields(sk, null, opts.nowMs),
         ...buildWorksWithFields(sk, null, installedHarnesses),
         discoverKind: 'skill',
         skillCategory,
@@ -1550,7 +1550,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...l,
         ...buildSubCategoryFields('lsp', l),
-        ...buildMomentumFields(l),
+        ...buildMomentumFields(l, null, opts.nowMs),
         ...buildWorksWithFields(l, null, installedHarnesses),
         discoverKind: 'lsp',
         defaultInstall,

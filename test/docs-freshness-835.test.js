@@ -10,10 +10,12 @@ import { fileURLToPath } from 'node:url';
 import {
   getIconMode,
   getTheme,
+  getTruecolorOverride,
   isColorEnabled,
   setColorEnabled,
   setIconMode,
   setTheme,
+  setTruecolorOverride,
 } from '../src/ansi.js';
 import {
   SCREENSHOT_FILES,
@@ -22,6 +24,7 @@ import {
   checkScreenshotsFreshness,
   renderScreenshotFrames,
 } from '../scripts/capture-screenshot.mjs';
+import { buildDeterministicRegistry } from '../scripts/lib/sample-state.mjs';
 import {
   extractJsDocReferences,
   validateApiJsDocAndDocLinks,
@@ -220,13 +223,15 @@ test('#835: extractJsDocReferences preserves line numbers and skips fenced code 
 // 2. Deterministic screenshot freshness verification
 // ---------------------------------------------------------------------------
 
-test('#835: renderScreenshotFrames is deterministic and restores ANSI global state', () => {
+test('#835: renderScreenshotFrames is deterministic across COLORTERM/NO_COLOR envs and restores ANSI global state', () => {
   const origColor = isColorEnabled();
+  const origTruecolor = getTruecolorOverride();
   const origIcons = getIconMode();
   const origTheme = getTheme()?.id || 'copper-slate';
 
   try {
     setColorEnabled(false);
+    setTruecolorOverride(false);
     setIconMode('ascii');
     setTheme('nord');
 
@@ -234,6 +239,7 @@ test('#835: renderScreenshotFrames is deterministic and restores ANSI global sta
     const run2 = renderScreenshotFrames({ version: '2.14.0' });
 
     assert.equal(isColorEnabled(), false, 'must restore color state');
+    assert.equal(getTruecolorOverride(), false, 'must restore truecolor override');
     assert.equal(getIconMode(), 'ascii', 'must restore icon mode');
     assert.equal(getTheme()?.id, 'nord', 'must restore theme');
 
@@ -244,14 +250,62 @@ test('#835: renderScreenshotFrames is deterministic and restores ANSI global sta
       assert.equal(run1.frames[i].ansiSha256, run2.frames[i].ansiSha256);
     }
 
+    // Verify child processes with COLORTERM unset + NO_COLOR=1 vs COLORTERM=truecolor yield identical hashes
+    const probe = 'import("./scripts/capture-screenshot.mjs").then((m) => process.stdout.write(m.renderScreenshotFrames({ version: "2.14.0" }).ansiSha256))';
+    const baseEnv = { ...process.env };
+    delete baseEnv.COLORTERM;
+    delete baseEnv.WT_SESSION;
+    const plainEnvRes = spawnSync(process.execPath, ['-e', probe], {
+      cwd: REPO_ROOT,
+      env: { ...baseEnv, COLORTERM: '', WT_SESSION: '', NO_COLOR: '1' },
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    const tcEnvRes = spawnSync(process.execPath, ['-e', probe], {
+      cwd: REPO_ROOT,
+      env: { ...baseEnv, COLORTERM: 'truecolor', NO_COLOR: '' },
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    assert.equal(plainEnvRes.status, 0, plainEnvRes.stderr);
+    assert.equal(tcEnvRes.status, 0, tcEnvRes.stderr);
+    assert.equal(plainEnvRes.stdout, run1.ansiSha256);
+    assert.equal(tcEnvRes.stdout, run1.ansiSha256);
+
     // Changing version changes the rendered ANSI frame hash (catches unrefreshed release screenshots)
     const otherVer = renderScreenshotFrames({ version: '2.15.0' });
     assert.notEqual(otherVer.ansiSha256, run1.ansiSha256);
   } finally {
     setColorEnabled(origColor);
+    setTruecolorOverride(origTruecolor);
     setIconMode(origIcons);
     setTheme(origTheme);
   }
+});
+
+test('#835: buildDeterministicRegistry insulates screenshot hashes from weekly radar star/push updates', () => {
+  const base = {
+    updatedAt: '2026-12-01',
+    harnesses: [],
+    apps: [{ id: 'app-zed', name: 'Zed', githubRepo: 'zed-industries/zed', stars: 60000, starDelta7d: 10, lastPushedAt: '2026-11-01', archived: false }],
+    utilities: [{ id: 'util-other', name: 'Other', githubRepo: 'org/other', stars: 100, starDelta7d: 5, lastPushedAt: '2026-11-01', archived: false }],
+    mcps: [],
+    skills: [],
+    lsps: [],
+  };
+  const mutated = structuredClone(base);
+  mutated.updatedAt = '2027-01-15';
+  mutated.apps[0].stars = 999999;
+  mutated.apps[0].starDelta7d = 5000;
+  mutated.apps[0].lastPushedAt = '2027-01-14';
+  mutated.utilities[0].stars = 42000;
+  mutated.utilities[0].archived = true;
+
+  assert.deepEqual(buildDeterministicRegistry(base), buildDeterministicRegistry(mutated));
 });
 
 test('#835: live repository passes checkScreenshotsFreshness and capture-screenshot --check CLI', () => {
@@ -274,12 +328,13 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
   const dir = makeTempRepo('hm-shots-835-');
   try {
     const version = '2.14.0';
-    const meta = buildScreenshotsMeta({ version });
+    let meta;
     const seedValid = () => {
       writeRel(dir, 'package.json', JSON.stringify({ name: 'harness-mgr', version }));
       for (const file of SCREENSHOT_FILES) {
         writeRel(dir, path.join('docs', 'images', file), PNG_MAGIC);
       }
+      meta = buildScreenshotsMeta({ version, repoRoot: dir });
       writeRel(dir, SCREENSHOTS_META_REL, `${JSON.stringify(meta, null, 2)}\n`);
     };
 
@@ -301,6 +356,13 @@ test('#835: checkScreenshotsFreshness fails on missing PNG, corrupt PNG, extra P
     const hashFail = checkScreenshotsFreshness(dir);
     assert.equal(hashFail.ok, false);
     assert.match(hashFail.errors.join('\n'), /screenshot-discover\.png.*ansiSha256 is stale/);
+
+    // 2b. Modified PNG bytes mismatching recorded pngSha256
+    seedValid();
+    writeRel(dir, path.join('docs', 'images', 'screenshot-installed.png'), Buffer.concat([PNG_MAGIC, Buffer.from('extra')]));
+    const pngHashFail = checkScreenshotsFreshness(dir);
+    assert.equal(pngHashFail.ok, false);
+    assert.match(pngHashFail.errors.join('\n'), /screenshot-installed\.png.*pngSha256/);
 
     // 3. Corrupt PNG header
     seedValid();
@@ -358,6 +420,8 @@ test('#835: narrative-doc tripwires catch stale previous versions and drifted dy
   ].join('\n');
   assert.deepEqual(extractChangelogVersions(changelog), ['2.14.0', '2.13.0']);
   assert.equal(extractPreviousReleaseVersion(changelog, '2.14.0'), '2.13.0');
+  // Mid-cycle fallback before 2.15.0 has its own heading in CHANGELOG.md
+  assert.equal(extractPreviousReleaseVersion(changelog, '2.15.0'), '2.14.0');
 
   const dir = makeTempRepo('hm-narrative-835-');
   try {
@@ -442,6 +506,7 @@ test('#835: narrative-doc tripwires catch stale previous versions and drifted dy
         '# Harness Manager',
         'Claude Code, OpenAI Codex, Cursor, OpenCode, Gemini CLI, and 12 more.',
         'Detects 17 coding CLIs and 20 companion desktop apps across 5 workflows and 99 CLI commands.',
+        'Upgrade to v2.13.0.',
       ].join('\n')
     );
     writeRel(
@@ -483,6 +548,7 @@ test('#835: narrative-doc tripwires catch stale previous versions and drifted dy
     assert.match(out, /README\.md:3.*20 companion desktop apps.*24/);
     assert.match(out, /README\.md:3.*5 workflows.*2/);
     assert.match(out, /README\.md:3.*99 CLI commands.*2/);
+    assert.match(out, /README\.md:4.*stale previous version "2\.13\.0"/);
     assert.match(out, /ROADMAP\.md:2.*stale previous version "2\.13\.0"/);
     assert.match(out, /ROADMAP\.md:2.*Planned Milestones.*v2\.13\.0/);
     assert.match(out, /docs\/install\.md:1.*v2\.13\.0/);

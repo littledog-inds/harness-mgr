@@ -13,10 +13,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   getIconMode,
   getTheme,
+  getTruecolorOverride,
   isColorEnabled,
   setColorEnabled,
   setIconMode,
   setTheme,
+  setTruecolorOverride,
 } from '../src/ansi.js';
 import { getAppVersion } from '../src/app-version.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
@@ -42,8 +44,10 @@ export const SCREENSHOT_FILES = Object.freeze([
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SCREENSHOT_GLOB_RE = /^screenshot-.+\.png$/i;
 
-function sha256Hex(text) {
-  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+function sha256Hex(data) {
+  return typeof data === 'string'
+    ? crypto.createHash('sha256').update(data, 'utf8').digest('hex')
+    : crypto.createHash('sha256').update(data).digest('hex');
 }
 
 function escapeHtml(str) {
@@ -243,11 +247,13 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
 export function renderScreenshotFrames(opts = {}) {
   const version = typeof opts.version === 'string' && opts.version.trim() ? opts.version.trim() : getAppVersion();
   const prevColor = isColorEnabled();
+  const prevTruecolor = getTruecolorOverride();
   const prevIcons = getIconMode();
   const prevThemeId = getTheme()?.id || 'copper-slate';
 
   try {
     setColorEnabled(true);
+    setTruecolorOverride(true);
     setIconMode('nerd');
 
     const frames = [];
@@ -331,6 +337,7 @@ export function renderScreenshotFrames(opts = {}) {
     return { version, ansiSha256: combinedHash, frames };
   } finally {
     setColorEnabled(prevColor);
+    setTruecolorOverride(prevTruecolor);
     setIconMode(prevIcons);
     setTheme(prevThemeId);
   }
@@ -338,16 +345,27 @@ export function renderScreenshotFrames(opts = {}) {
 
 /**
  * Build the deterministic sidecar payload written to `docs/images/.screenshots-meta.json`.
+ * When `repoRoot` is supplied, also records `pngSha256` for each PNG in `docs/images/`.
  *
- * @param {{ version?: string }} [opts]
+ * @param {{ version?: string, repoRoot?: string, pngHashes?: Record<string, string> }} [opts]
  */
 export function buildScreenshotsMeta(opts = {}) {
   const rendered = renderScreenshotFrames(opts);
   const screenshots = {};
   for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
+    let pngSha256 = opts.pngHashes?.[frame.file];
+    if (!pngSha256 && opts.repoRoot) {
+      const absPng = path.join(path.resolve(opts.repoRoot), SCREENSHOTS_DIR_REL, frame.file);
+      try {
+        pngSha256 = sha256Hex(fs.readFileSync(absPng));
+      } catch {
+        pngSha256 = undefined;
+      }
+    }
     screenshots[frame.file] = {
       version: rendered.version,
       ansiSha256: frame.ansiSha256,
+      ...(pngSha256 ? { pngSha256 } : {}),
     };
   }
   return {
@@ -414,6 +432,7 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
   }
 
   const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+  const actualPngHashes = new Map();
 
   for (const file of SCREENSHOT_FILES) {
     if (dirEntryByName.get(file)?.isSymbolicLink()) {
@@ -444,10 +463,11 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
         errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} is empty or truncated`);
         continue;
       }
-      const header = Buffer.alloc(PNG_MAGIC.length);
-      fs.readSync(fd, header, 0, PNG_MAGIC.length, 0);
-      if (!header.equals(PNG_MAGIC)) {
+      const bytes = fs.readFileSync(fd);
+      if (!bytes.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
         errors.push(`screenshots: ${SCREENSHOTS_DIR_REL}/${file} does not have a valid PNG header`);
+      } else {
+        actualPngHashes.set(file, sha256Hex(bytes));
       }
     } catch (err) {
       if (err?.code === 'ELOOP') {
@@ -460,7 +480,7 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
         try {
           fs.closeSync(fd);
         } catch {
-          // Ignore close failure on read-only header descriptor.
+          // Ignore close failure on read-only PNG descriptor.
         }
       }
     }
@@ -541,6 +561,12 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
               `screenshots: ${SCREENSHOTS_META_REL} entry "${file}" ansiSha256 is stale (expected ${exp.ansiSha256}, got ${rec.ansiSha256 ?? 'missing'}); refresh with "node scripts/capture-screenshot.mjs"`
             );
           }
+          const actualPng = actualPngHashes.get(file);
+          if (actualPng && typeof rec.pngSha256 === 'string' && rec.pngSha256 !== actualPng) {
+            errors.push(
+              `screenshots: ${SCREENSHOTS_DIR_REL}/${file} PNG bytes do not match ${SCREENSHOTS_META_REL} pngSha256 (expected ${rec.pngSha256}, got ${actualPng}); refresh with "node scripts/capture-screenshot.mjs"`
+            );
+          }
         }
         for (const key of Object.keys(entries)) {
           if (!expectedSet.has(key)) {
@@ -562,9 +588,17 @@ export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
 function writeScreenshotsMeta(repoRoot, rendered) {
   const screenshots = {};
   for (const frame of [...rendered.frames].sort((a, b) => a.file.localeCompare(b.file))) {
+    const absPng = path.join(repoRoot, SCREENSHOTS_DIR_REL, frame.file);
+    let pngSha256;
+    try {
+      pngSha256 = sha256Hex(fs.readFileSync(absPng));
+    } catch {
+      pngSha256 = undefined;
+    }
     screenshots[frame.file] = {
       version: rendered.version,
       ansiSha256: frame.ansiSha256,
+      ...(pngSha256 ? { pngSha256 } : {}),
     };
   }
   const payload = {
@@ -580,15 +614,17 @@ function writeScreenshotsMeta(repoRoot, rendered) {
 
 function main(argv = process.argv.slice(2)) {
   let metaOnly = false;
+  let force = false;
   let check = false;
   for (const arg of argv) {
     if (arg === '--meta-only') metaOnly = true;
+    else if (arg === '--force') force = true;
     else if (arg === '--check') check = true;
     else if (arg === '-h' || arg === '--help') {
-      console.log('Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only]');
+      console.log('Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only [--force]]');
       return 0;
     } else {
-      console.error(`Unknown argument "${arg}". Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only]`);
+      console.error(`Unknown argument "${arg}". Usage: node scripts/capture-screenshot.mjs [--check] [--meta-only [--force]]`);
       return 2;
     }
   }
@@ -607,7 +643,21 @@ function main(argv = process.argv.slice(2)) {
   fs.mkdirSync(docsDir, { recursive: true });
   const rendered = renderScreenshotFrames();
 
-  if (!metaOnly) {
+  if (metaOnly) {
+    const metaPath = path.join(ROOT, SCREENSHOTS_META_REL);
+    let existing = null;
+    try {
+      existing = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    } catch {
+      existing = null;
+    }
+    if (existing && existing.ansiSha256 && existing.ansiSha256 !== rendered.ansiSha256 && !force) {
+      console.error(
+        '[screenshots] Refusing --meta-only because the rendered ANSI frames changed without regenerating PNGs. Run "node scripts/capture-screenshot.mjs" (or pass --meta-only --force if PNGs were already refreshed externally).'
+      );
+      return 1;
+    }
+  } else {
     const browser = findLocalBrowser();
     if (!browser) {
       console.error('Could not find Microsoft Edge, Chrome, or Chromium for screenshot rendering (set HM_BROWSER_PATH to override).');

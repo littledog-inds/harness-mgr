@@ -49,16 +49,13 @@ export {
 };
 
 const ENV_TRUECOLOR =
-  process.env.COLORTERM === 'truecolor' ||
-  process.env.COLORTERM === '24bit' ||
-  Boolean(process.env.WT_SESSION) ||
-  process.platform === 'win32';
-
+  process.env.COLORTERM === 'truecolor' || process.env.COLORTERM === '24bit' || Boolean(process.env.WT_SESSION) || process.platform === 'win32';
 /** @type {boolean | null} */
 let stdoutColorOverride = null;
-
 /** @type {boolean | null} */
 let stderrColorOverride = null;
+/** @type {boolean | null} */
+let truecolorOverride = null;
 
 /**
  * @param {Record<string, string | undefined>} [env]
@@ -210,7 +207,7 @@ export function isStreamColorEnabled(streamName = 'stdout') {
 }
 
 export function hasTruecolor() {
-  return isColorEnabled() && ENV_TRUECOLOR;
+  return isColorEnabled() && (truecolorOverride ?? ENV_TRUECOLOR);
 }
 
 const fgRgb = (r, g, b) => (s) =>
@@ -219,18 +216,15 @@ const fgRgb = (r, g, b) => (s) =>
     : hasTruecolor()
       ? `\x1b[38;2;${r};${g};${b}m${s}\x1b[39m`
       : String(s);
-
 const fgTuple = ([r, g, b]) => fgRgb(r, g, b);
-
 const bgTupleCode = ([r, g, b]) => `\x1b[48;2;${r};${g};${b}m`;
-
 const wrap = (open, close = '\x1b[0m') => (s) => (!isColorEnabled() ? String(s) : `${open}${s}${close}`);
 
 /**
  * @param {() => boolean} isEnabledFn
  */
 function createColorHelpers(isEnabledFn) {
-  const isTruecolorFn = () => isEnabledFn() && ENV_TRUECOLOR;
+  const isTruecolorFn = () => isEnabledFn() && (truecolorOverride ?? ENV_TRUECOLOR);
   const wrapFn = (open, close = '\x1b[0m') => (s) => (!isEnabledFn() ? String(s) : `${open}${s}${close}`);
   const fgColorFn = (r, g, b, ansiOpen) => (s) => {
     if (!isEnabledFn()) return String(s);
@@ -322,9 +316,14 @@ function buildThemeTokens(spec) {
 }
 
 let currentThemeSpec = getThemeById(DEFAULT_THEME_ID);
-
 export const theme = buildThemeTokens(currentThemeSpec);
 
+export function getTruecolorOverride() { return truecolorOverride; }
+export function setTruecolorOverride(enabled) {
+  truecolorOverride = enabled === null || enabled === undefined ? null : Boolean(enabled);
+  Object.assign(theme, buildThemeTokens(currentThemeSpec));
+  return hasTruecolor();
+}
 export function setColorEnabled(enabled) {
   const next = enabled === null || enabled === undefined ? null : Boolean(enabled);
   stdoutColorOverride = next;

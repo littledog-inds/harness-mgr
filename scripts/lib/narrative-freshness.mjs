@@ -60,7 +60,8 @@ export function extractPreviousReleaseVersion(changelogText, currentVersion) {
   const versions = extractChangelogVersions(changelogText);
   const idx = versions.indexOf(currentVersion);
   if (idx >= 0 && idx + 1 < versions.length) return versions[idx + 1];
-  return null;
+  // Mid-cycle (currentVersion not yet in CHANGELOG.md): fall back to newest prior release heading.
+  return versions.find((v) => v !== currentVersion) || null;
 }
 
 /**
@@ -285,7 +286,7 @@ export function checkNarrativeDocFreshness(repoRoot, opts = {}) {
 
   const prevVersionRe =
     previousVersion && previousVersion !== version
-      ? new RegExp(`(?<![\\d.])v?${escapeRegExp(previousVersion)}(?![\\d.])`)
+      ? new RegExp(`(?<![\\d.])v?${escapeRegExp(previousVersion)}(?!\\d|\\.\\d)`)
       : null;
 
   const counts = getLiveRepoCounts(absRoot, opts.liveCounts);

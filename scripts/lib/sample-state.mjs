@@ -16,26 +16,59 @@ export const SAMPLE_DISCOVER_OPTIONS = Object.freeze({
   nowMs: SAMPLE_NOW_MS,
 });
 
-function buildDeterministicRegistry() {
-  const bundled = loadBundledRegistry();
-  const trendingBoost = new Map([
-    ['app-kiro', { starDelta7d: 1840, starDelta30d: 6200 }],
-    ['app-zed', { starDelta7d: 1260, starDelta30d: 4100 }],
-    ['util-tokenade', { starDelta7d: 620, starDelta30d: 1850 }],
-    ['util-uv', { starDelta7d: 1520, starDelta30d: 5400 }],
-    ['util-ripgrep', { starDelta7d: 480, starDelta30d: 1640 }],
-    ['mcp-context7', { starDelta7d: 890, starDelta30d: 2900 }],
-    ['mcp-playwright', { starDelta7d: 740, starDelta30d: 2450 }],
-    ['skill-superpowers', { starDelta7d: 510, starDelta30d: 1700 }],
+/**
+ * Build a deterministic registry snapshot from the bundled catalog structure while pinning
+ * all volatile radar-refreshed fields (`stars`, `starDelta7d`, `starDelta30d`, `lastPushedAt`,
+ * `archived`, `updatedAt`) so weekly `refresh-registry.yml` star/push updates never perturb
+ * screenshot ANSI hashes while structural catalog/TUI changes still trigger freshness checks.
+ *
+ * @param {Record<string, any>} [bundled]
+ */
+export function buildDeterministicRegistry(bundled = loadBundledRegistry()) {
+  const showcaseMeta = new Map([
+    ['app-kiro', { stars: null, starDelta7d: 1840, starDelta30d: 6200, lastPushedAt: '2026-12-06' }],
+    ['app-zed', { stars: 62000, starDelta7d: 1260, starDelta30d: 4100, lastPushedAt: '2026-12-06' }],
+    ['util-tokenade', { stars: 66, starDelta7d: 620, starDelta30d: 1850, lastPushedAt: '2026-12-06' }],
+    ['util-uv', { stars: 93100, starDelta7d: 1520, starDelta30d: 5400, lastPushedAt: '2026-12-06' }],
+    ['util-ripgrep', { stars: 70900, starDelta7d: 480, starDelta30d: 1640, lastPushedAt: '2026-12-05' }],
+    ['mcp-context7', { stars: 66000, starDelta7d: 890, starDelta30d: 2900, lastPushedAt: '2026-12-06' }],
+    ['mcp-playwright', { stars: 40700, starDelta7d: 740, starDelta30d: 2450, lastPushedAt: '2026-12-05' }],
+    ['skill-superpowers', { stars: 334300, starDelta7d: 510, starDelta30d: 1700, lastPushedAt: '2026-12-06' }],
   ]);
+  const deterministicStars = (id) => {
+    let h = 2166136261;
+    const s = String(id || '');
+    for (let i = 0; i < s.length; i++) {
+      h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0;
+    }
+    return 1200 + (h % 28000);
+  };
   const enrich = (arr) =>
     (arr || []).map((item) => {
-      const boost = trendingBoost.get(item.id);
-      return boost ? { ...item, ...boost } : { ...item };
+      const pinned = showcaseMeta.get(item.id);
+      if (pinned) {
+        return {
+          ...item,
+          stars: pinned.stars,
+          starDelta7d: pinned.starDelta7d,
+          starDelta30d: pinned.starDelta30d,
+          lastPushedAt: pinned.lastPushedAt,
+          archived: false,
+        };
+      }
+      return {
+        ...item,
+        stars: item.githubRepo ? deterministicStars(item.id) : null,
+        starDelta7d: null,
+        starDelta30d: null,
+        lastPushedAt: item.githubRepo ? '2026-12-01' : null,
+        archived: false,
+      };
     });
   return {
     ...bundled,
     source: 'bundled',
+    updatedAt: '2026-12-06',
     fetchedAt: null,
     harnesses: enrich(bundled.harnesses),
     apps: enrich(bundled.apps),
