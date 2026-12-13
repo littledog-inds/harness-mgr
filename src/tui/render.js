@@ -16,8 +16,8 @@ import {
   renderLogModal,
   renderBugReportModal,
   compositeToastPill,
-  buildNoticesModal,
 } from './modals.js';
+import { buildNoticesModal, applyNoticesHitMap } from './notices-modal.js';
 import {
   getDoctorDisplayItems,
   buildDoctorMasterPanel,
@@ -841,6 +841,7 @@ function buildFrame(state, cols, rows, hitMap) {
       hitMap.psBounds = null;
       hitMap.noticesMaxScroll = 0;
       hitMap.noticesBounds = null;
+      hitMap.noticesItems = [];
       hitMap.settingsCategories = [];
       hitMap.settingsBounds = null;
       hitMap.settingsLeftPaneBounds = null;
@@ -1089,6 +1090,7 @@ function buildFrame(state, cols, rows, hitMap) {
     hitMap.psBounds = null;
     hitMap.noticesMaxScroll = 0;
     hitMap.noticesBounds = null;
+    hitMap.noticesItems = [];
     hitMap.settingsCategories = [];
     hitMap.settingsBounds = null;
     hitMap.settingsLeftPaneBounds = null;
@@ -1323,15 +1325,7 @@ function buildFrame(state, cols, rows, hitMap) {
     const modalLines = buildNoticesModal(renderState.noticesModal, renderState.noticeHistory, W, bodyH, noticesMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
-    if (hitMap) {
-      hitMap.noticesMaxScroll = Math.max(0, Math.floor(Number(noticesMeta.maxScroll) || 0));
-      hitMap.noticesBounds = {
-        startCol: placement.leftPad + 1,
-        endCol: placement.leftPad + placement.modalW,
-        startRow: 3 + placement.topPad,
-        endRow: 3 + placement.topPad + placement.modalH - 1,
-      };
-    }
+    if (hitMap) applyNoticesHitMap(hitMap, placement, noticesMeta);
   } else if (topModal === 'actionMenu') {
     const bgLines = getBgLines();
     const menuMeta = { visibleStart: 0, visibleCount: 0, rowTop: 2, items: /** @type {Array<{ idx: number, rowOffset: number }>} */ ([]), headerOffsets: /** @type {number[]} */ ([]) };

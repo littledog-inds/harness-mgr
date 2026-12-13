@@ -530,12 +530,12 @@ export type ActivityEntry = {
      */
     timestamp: string;
     source: 'cli' | 'tui';
-    action: 'install' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl';
+    action: 'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'notice';
     /**
      * - Redacted target ids (harness ids, config keys, snapshot ids).
      */
     targets: string[];
-    outcome: 'ok' | 'failed' | 'cancelled' | 'dry-run';
+    outcome: 'ok' | 'warn' | 'info' | 'failed' | 'cancelled' | 'dry-run';
     durationMs: number;
     /**
      * - Short redacted single-line summary.
@@ -1322,9 +1322,9 @@ export type CliJsonValidationResult = {
  * @typedef {Object} ActivityEntry
  * @property {string} timestamp - ISO-8601 UTC timestamp.
  * @property {'cli' | 'tui'} source
- * @property {'install' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl'} action
+ * @property {'install' | 'uninstall' | 'update' | 'self-update' | 'repair' | 'clean' | 'dedupe' | 'backup' | 'restore' | 'config' | 'wsl' | 'remote' | 'skills-sync' | 'notice'} action
  * @property {string[]} targets - Redacted target ids (harness ids, config keys, snapshot ids).
- * @property {'ok' | 'failed' | 'cancelled' | 'dry-run'} outcome
+ * @property {'ok' | 'warn' | 'info' | 'failed' | 'cancelled' | 'dry-run'} outcome
  * @property {number} durationMs
  * @property {string} summary - Short redacted single-line summary.
  * @property {string} [error] - Redacted error summary for failed actions.

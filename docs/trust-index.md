@@ -773,6 +773,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `recordTuiActivity` | Appends one secret-redacted TUI activity record to activity.jsonl (honoring activityLogEnabled) and never throws into the TUI event loop. |
+| `recordTuiNotice` | Appends one secret-redacted TUI notice (`action: 'notice'`) to activity.jsonl when activityLogEnabled is not false, skipping policy-only noise and rapid duplicates, and never throws into the TUI event loop. |
 
 ### [`src/tui/actions/cleanup.js`](../src/tui/actions/cleanup.js)
 

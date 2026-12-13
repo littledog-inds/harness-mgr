@@ -89,10 +89,10 @@ export function truncatePathMiddle(value, width) {
  *
  * @param {{ level?: string, text?: string } | null | undefined} n
  * @param {number} width
- * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean }} [opts]
+ * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean, showLogHint?: boolean }} [opts]
  * @returns {string}
  */
-export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors = 0, reportable = true } = {}) {
+export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors = 0, reportable = true, showLogHint = false } = {}) {
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
   const isAscii = getIconMode() === 'ascii';
   const level = n?.level;
@@ -105,9 +105,10 @@ export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors
           ? theme.ok(`${icons.check}`)
           : theme.info(isAscii ? '*' : '·');
   const msgCol = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
+  const logHint = dismissible && showLogHint && safeW >= 72 ? `  ${theme.keyCap('N')} ${theme.muted('log')}` : '';
   const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
   const badgeW = visibleLength(badge);
-  const dismissW = visibleLength(dismiss);
+  const dismissW = visibleLength(logHint + dismiss);
   const unfiled = Math.max(0, Math.floor(Number(unfiledErrors) || 0));
   const isSevere = level === 'error' || level === 'warn';
 
@@ -129,6 +130,6 @@ export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors
   }
 
   const maxMsgW = Math.max(12, safeW - badgeW - dismissW - visibleLength(reportHint) - 3);
-  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n?.text ?? '')), maxMsgW) + reportHint + dismiss;
+  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n?.text ?? '')), maxMsgW) + reportHint + logHint + dismiss;
   return truncateVisible(line, safeW);
 }

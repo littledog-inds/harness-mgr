@@ -33,7 +33,7 @@ function colorOutcome(outcome) {
   const label = padRight(outcome, 9);
   if (outcome === 'ok') return c.green(label);
   if (outcome === 'failed') return c.red(label);
-  if (outcome === 'cancelled') return c.yellow(label);
+  if (outcome === 'cancelled' || outcome === 'warn') return c.yellow(label);
   return c.cyan(label);
 }
 

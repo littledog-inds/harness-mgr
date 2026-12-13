@@ -1699,7 +1699,7 @@ export function buildFooter(state, width) {
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
   if (state?.notice) {
-    return renderFooterNotice(state.notice, width, { unfiledErrors: state?.errorInboxUnfiled });
+    return renderFooterNotice(state.notice, width, { unfiledErrors: state?.errorInboxUnfiled, showLogHint: true });
   }
 
   const effectiveUi = getEffectiveUi(state);

@@ -11,6 +11,11 @@ import {
   openMoreOptions,
 } from '../action-menu-model.js';
 import { scrubRedactedCopyText } from '../render.js';
+import {
+  buildNoticesSelectableItems,
+  formatNoticeItemForClipboard,
+  buildBugReportOptsForNoticeItem,
+} from '../notices-modal.js';
 
 // Live Processes & RAM modal
 /**
@@ -144,78 +149,108 @@ export async function handleNoticesModalKeypress(ctx, str, key) {
     render();
     return true;
   }
+  const selectable = buildNoticesSelectableItems(nm, state.noticeHistory);
+  const maxIdx = Math.max(0, selectable.length - 1);
+  const curIdx = selectable.length > 0 ? Math.max(0, Math.min(maxIdx, Math.floor(Number(nm.selectedIndex) || 0))) : 0;
+
   if (str === 'c' || str === 'C') {
-    const history = Array.isArray(state.noticeHistory) ? state.noticeHistory.filter(Boolean) : [];
-    if (history.length === 0) {
+    if (selectable.length === 0) {
       state.statusMessage = 'No notices to copy';
       render();
       return true;
     }
     // Scrub each entry independently without re-running the 256 KiB tail-cap across the aggregate,
     // so large newest-first notice histories never drop the latest errors.
-    const payload = history
-      .map((entry) => {
-        const d = entry.ts instanceof Date ? entry.ts : new Date(entry.ts);
-        const tsStr = Number.isFinite(d.getTime())
-          ? `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
-          : '--:--:--';
-        const lvl = scrubRedactedCopyText(String(entry.level || 'info'))
-          .replace(/\r?\n/g, ' ')
-          .trim() || 'info';
-        const txt = scrubRedactedCopyText(String(entry.text ?? ''))
-          .replace(/\r?\n/g, ' ')
-          .trim();
-        return `[${tsStr}] [${lvl}] ${txt}`;
-      })
-      .join('\n');
+    const targets = str === 'c' ? [selectable[curIdx]] : selectable;
+    const payload = targets.map((item) => formatNoticeItemForClipboard(item, scrubRedactedCopyText)).join('\n');
+    const okMsg =
+      str === 'c'
+        ? 'Copied redacted notices entry to clipboard'
+        : 'Copied redacted notices to clipboard';
     copyTextToClipboard(payload, {
       onResult: (ok) => {
-        setNotice(ok ? 'ok' : 'warn', ok ? 'Copied redacted notices to clipboard' : 'Clipboard unavailable');
+        setNotice(ok ? 'ok' : 'warn', ok ? okMsg : 'Clipboard unavailable');
       },
     });
     return true;
   }
-  if (str === 'B') {
+  if (str === '!' || str === 'B') {
+    const selectedItem = selectable[curIdx] || null;
     state.noticesModal = null;
-    openBugReportModal?.({
-      contextKind: 'notice',
-      noticeHistory: Array.isArray(state.noticeHistory) ? state.noticeHistory.slice(0, 15) : [],
-      includeDiagnostics: true,
-    });
+    openBugReportModal?.(buildBugReportOptsForNoticeItem(selectedItem, state.noticeHistory));
     return true;
   }
   if (str === 'X' || key?.name === 'delete') {
     state.noticeHistory = [];
     nm.scrollOffset = 0;
+    nm.selectedIndex = 0;
+    nm.ensureSelectedVisible = true;
     render();
     return true;
   }
   if (isUpKey(key) || str === 'k') {
-    nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 1);
+    if (selectable.length > 0) {
+      if (curIdx > 0) {
+        nm.selectedIndex = curIdx - 1;
+        nm.ensureSelectedVisible = true;
+      } else {
+        nm.selectedIndex = 0;
+        nm.scrollOffset = 0;
+        nm.ensureSelectedVisible = true;
+      }
+    } else {
+      nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 1);
+    }
     render();
     return true;
   }
   if (isDownKey(key) || str === 'j') {
-    nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 1);
+    if (selectable.length > 0) {
+      if (curIdx < maxIdx) {
+        nm.selectedIndex = curIdx + 1;
+        nm.ensureSelectedVisible = true;
+      } else {
+        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 1);
+        nm.ensureSelectedVisible = false;
+      }
+    } else {
+      nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 1);
+    }
     render();
     return true;
   }
   if (key?.name === 'pageup') {
-    nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 6);
+    if (selectable.length > 0) {
+      nm.selectedIndex = Math.max(0, curIdx - 6);
+      nm.ensureSelectedVisible = true;
+    } else {
+      nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 6);
+    }
     render();
     return true;
   }
   if (key?.name === 'pagedown') {
-    nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 6);
+    if (selectable.length > 0) {
+      nm.selectedIndex = Math.min(maxIdx, curIdx + 6);
+      nm.ensureSelectedVisible = true;
+    } else {
+      nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 6);
+    }
     render();
     return true;
   }
   if (key?.name === 'home') {
+    nm.selectedIndex = 0;
     nm.scrollOffset = 0;
+    nm.ensureSelectedVisible = true;
     render();
     return true;
   }
   if (key?.name === 'end') {
+    if (selectable.length > 0) {
+      nm.selectedIndex = maxIdx;
+      nm.ensureSelectedVisible = true;
+    }
     nm.scrollOffset = maxScroll;
     render();
     return true;
