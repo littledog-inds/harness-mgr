@@ -32,13 +32,13 @@ export async function handleErrorInboxKeypress(ctx, str, key) {
     }
     return true;
   }
+  if (inbox.busy) return true;
   if (key?.name === 'tab' || str === '\t') {
     inbox.confirmUpload = false;
     bm.view = 'report';
     render();
     return true;
   }
-  if (inbox.busy) return true;
   if (str === 'U') {
     const unfiled = inbox.entries.filter((e) => e.state === 'new').length;
     if (unfiled === 0) {

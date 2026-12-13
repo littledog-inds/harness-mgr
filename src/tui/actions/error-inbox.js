@@ -12,9 +12,23 @@ import { createErrorInboxState, loadErrorInbox } from '../error-inbox.js';
  */
 export function createErrorInboxActions({ state, render, setNotice, authorize, deps = {} }) {
   const journalOpts = () => (deps.configDir ? { configDir: deps.configDir } : {});
+  /** @type {{ kind: 'upload' | 'refresh', statusKind: string, statusMessage: string } | null} */
+  let activeOp = null;
   const setStatus = (inbox, kind, message) => {
     inbox.statusKind = kind;
     inbox.statusMessage = message;
+  };
+  const setOutcome = (inbox, kind, message) => {
+    setStatus(inbox, kind, message);
+    const liveInbox = state.bugReportModal?.errorInbox;
+    if (liveInbox && liveInbox !== inbox) setStatus(liveInbox, kind, message);
+  };
+  const attachActiveOp = (inbox) => {
+    if (!inbox || !activeOp) return false;
+    inbox.busy = activeOp.kind;
+    inbox.confirmUpload = false;
+    if (activeOp.statusMessage) setStatus(inbox, activeOp.statusKind, activeOp.statusMessage);
+    return true;
   };
   const allowed = (inbox, operation) => {
     if (typeof authorize !== 'function' || authorize(operation)) return true;
@@ -30,14 +44,25 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
     inbox.selected = Math.max(0, Math.min(inbox.selected || 0, fresh.entries.length - 1));
     state.errorInboxUnfiled = fresh.unfiled;
   };
-  const isLive = (bm) => state.bugReportModal === bm && bm.view === 'errors';
+  const finishOp = (bm, inbox) => {
+    activeOp = null;
+    inbox.busy = null;
+    const liveBm = state.bugReportModal;
+    if (liveBm?.errorInbox) liveBm.errorInbox.busy = null;
+    if (liveBm?.view === 'errors' && liveBm.errorInbox) reload(liveBm);
+    else if (liveBm === bm && bm?.view === 'errors') reload(bm);
+    else state.errorInboxUnfiled = loadErrorInbox(journalOpts()).unfiled;
+    render();
+  };
 
   /** Switch the bug-report modal to the Recorded Errors tab. */
   function openRecordedErrors(bm) {
     if (!bm) return;
-    bm.errorInbox = createErrorInboxState(journalOpts());
+    const inbox = createErrorInboxState(journalOpts());
+    attachActiveOp(inbox);
+    bm.errorInbox = inbox;
     bm.view = 'errors';
-    state.errorInboxUnfiled = bm.errorInbox.unfiled;
+    state.errorInboxUnfiled = inbox.unfiled;
     render();
   }
 
@@ -47,7 +72,10 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
    */
   async function uploadRecordedErrors(bm) {
     const inbox = bm?.errorInbox;
-    if (!inbox || inbox.busy) return;
+    if (!inbox || inbox.busy || activeOp) {
+      if (attachActiveOp(inbox)) render();
+      return;
+    }
     if (!allowed(inbox, 'create a GitHub issue')) return;
     // Upload only what the user saw when confirming; reload so anything another hm process filed since is skipped.
     const shown = new Set(inbox.entries.filter((e) => e.state === 'new').map((e) => e.fingerprint));
@@ -68,14 +96,16 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
       render();
       return;
     }
+    const startMsg = `Filing ${pending.length} GitHub issue(s)...`;
+    activeOp = { kind: 'upload', statusKind: 'info', statusMessage: startMsg };
     inbox.busy = 'upload';
-    setStatus(inbox, 'info', `Filing ${pending.length} GitHub issue(s)...`);
+    setStatus(inbox, 'info', startMsg);
     render();
     try {
       const checkGh = typeof deps.checkGh === 'function' ? deps.checkGh : checkGhCliAvailabilityAsync;
       const gh = await checkGh({});
       if (!gh?.authenticated) {
-        setStatus(inbox, 'error', `gh is not ready: ${gh?.reason || 'unavailable'}. Run hm install util-gh, then gh auth login.`);
+        setOutcome(inbox, 'error', `gh is not ready: ${gh?.reason || 'unavailable'}. Run hm install util-gh, then gh auth login.`);
         return;
       }
       const res = await uploadErrorBatch(pending, {
@@ -89,19 +119,17 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
       const unsaved = res.results.find((r) => r.action === 'created-unsaved');
       const numbers = done.map((r) => (r.issueNumber ? `#${r.issueNumber}` : r.id)).join(', ');
       if (unsaved) {
-        setStatus(inbox, 'error', `Filed ${unsaved.issueUrl || 'an issue'} but could not save it; stopped. Run hm errors to check.`);
+        setOutcome(inbox, 'error', `Filed ${unsaved.issueUrl || 'an issue'} but could not save it; stopped. Run hm errors to check.`);
       } else if (failed.length > 0) {
-        setStatus(inbox, 'error', `Filed ${done.length}${numbers ? ` (${numbers})` : ''}; ${failed.length} failed: ${failed[0].error || 'gh error'}`);
+        setOutcome(inbox, 'error', `Filed ${done.length}${numbers ? ` (${numbers})` : ''}; ${failed.length} failed: ${failed[0].error || 'gh error'}`);
       } else {
-        setStatus(inbox, 'ok', `Filed ${done.length} issue(s): ${numbers}`);
+        setOutcome(inbox, 'ok', `Filed ${done.length} issue(s): ${numbers}`);
         setNotice?.('ok', `Filed ${done.length} error issue(s): ${numbers}`);
       }
     } catch (err) {
-      setStatus(inbox, 'error', `Upload failed: ${err?.message || String(err)}`);
+      setOutcome(inbox, 'error', `Upload failed: ${err?.message || String(err)}`);
     } finally {
-      inbox.busy = null;
-      if (isLive(bm)) reload(bm);
-      render();
+      finishOp(bm, inbox);
     }
   }
 
@@ -111,22 +139,24 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
    */
   async function refreshRecordedErrors(bm) {
     const inbox = bm?.errorInbox;
-    if (!inbox || inbox.busy) return;
+    if (!inbox || inbox.busy || activeOp) {
+      if (attachActiveOp(inbox)) render();
+      return;
+    }
     if (!allowed(inbox, 'refresh GitHub issue status')) return;
+    activeOp = { kind: 'refresh', statusKind: 'info', statusMessage: '' };
     inbox.busy = 'refresh';
     render();
     try {
       const res = await refreshErrorStatuses(inbox.entries, { force: true, ...journalOpts(), runGh: deps.runGh, env: deps.env });
-      if (res.offline) setStatus(inbox, 'warn', 'Offline mode: showing the last known status.');
-      else if (res.ghMissing) setStatus(inbox, 'warn', 'gh not found: showing the last known status.');
-      else if (res.failed > 0) setStatus(inbox, 'warn', `Refreshed ${res.checked}; ${res.failed} could not be checked.`);
-      else setStatus(inbox, 'ok', res.checked ? `Refreshed ${res.checked} issue status(es).` : 'No linked issues to refresh.');
+      if (res.offline) setOutcome(inbox, 'warn', 'Offline mode: showing the last known status.');
+      else if (res.ghMissing) setOutcome(inbox, 'warn', 'gh not found: showing the last known status.');
+      else if (res.failed > 0) setOutcome(inbox, 'warn', `Refreshed ${res.checked}; ${res.failed} could not be checked.`);
+      else setOutcome(inbox, 'ok', res.checked ? `Refreshed ${res.checked} issue status(es).` : 'No linked issues to refresh.');
     } catch (err) {
-      setStatus(inbox, 'error', `Refresh failed: ${err?.message || String(err)}`);
+      setOutcome(inbox, 'error', `Refresh failed: ${err?.message || String(err)}`);
     } finally {
-      inbox.busy = null;
-      if (isLive(bm)) reload(bm);
-      render();
+      finishOp(bm, inbox);
     }
   }
 
@@ -137,7 +167,7 @@ export function createErrorInboxActions({ state, render, setNotice, authorize, d
   function dismissRecordedError(bm) {
     const inbox = bm?.errorInbox;
     const cur = inbox?.entries?.[inbox.selected || 0];
-    if (!inbox || inbox.busy || !cur) return;
+    if (!inbox || inbox.busy || activeOp || !cur) return;
     if (!allowed(inbox, 'change the error journal')) return;
     const res = patchErrorEntries({ [cur.fingerprint]: { state: 'dismissed' } }, journalOpts());
     setStatus(inbox, res.ok ? 'ok' : 'error', res.ok ? `Dismissed ${cur.id}.` : 'Could not update the error journal.');

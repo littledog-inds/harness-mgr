@@ -23,6 +23,7 @@ import { formatBytes } from '../updater.js';
 import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
+import { appendDoctorLspInspector } from './doctor-lsp.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -952,29 +953,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     } else {
       actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
-  } else if (kind === 'lsp-broken') {
-    const lsp = item.lsp || {};
-    content.push(` ${c.bold(theme.err(sanitizeText(lsp.name || item.title)))} ${theme.muted('· missing LSP')}`);
-    content.push(sep);
-    if (lsp.language) content.push(kvRow('Language', theme.accent2(sanitizeText(lsp.language)), innerW));
-    if (lsp.command) content.push(kvRow('Command', theme.warn(sanitizeText(lsp.command)), innerW));
-    if (lsp.source) content.push(kvRow('Source', theme.subtle(sanitizeText(lsp.source)), innerW));
-    if (item.path) content.push(kvRow('Config', theme.muted(sanitizeText(item.path)), innerW));
-    content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle);
-    actionRows.push(
-      `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('v')} ${theme.text('preview')}`
-    );
-  } else if (kind === 'lsp-off-path') {
-    const lsp = item.lsp || {};
-    content.push(` ${c.bold(theme.warn(sanitizeText(lsp.name || item.title)))} ${theme.muted('· LSP off PATH')}`);
-    content.push(sep);
-    if (lsp.language) content.push(kvRow('Language', theme.accent2(sanitizeText(lsp.language)), innerW));
-    if (item.path) content.push(kvRow('Binary', theme.subtle(sanitizeText(item.path)), innerW));
-    if (item.addPathDir) content.push(kvRow('Dir', theme.warn(sanitizeText(item.addPathDir)), innerW));
-    content.push('');
-    pushWrapped(content, 'Language server binary exists on disk, but its directory is not on your PATH.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('p')} ${theme.text('add to PATH')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+  } else if (appendDoctorLspInspector(kind, item, content, actionRows, innerW, { sep, kvRow, pushWrapped })) {
+    // Handled by doctor-lsp.js (lsp-broken, lsp-off-path, lsp-unwired).
   } else if (kind === 'repair') {
     const h = item.harness || {};
     content.push(` ${c.bold(theme.err(sanitizeText(h.name || item.title)))} ${theme.muted('· repair needed')}`);
