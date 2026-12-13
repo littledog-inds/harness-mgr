@@ -3032,9 +3032,8 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
         u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
       }
     } catch {
-      for (const adapter of checkable) {
-        const u = adapterToUtil.get(adapter);
-        if (!u) continue;
+      for (const u of adapterToUtil.values()) {
+        u.latestCheckFailed = true;
         u.outdated = computeIsOutdated(u.version, u.latestVersion);
         u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
       }

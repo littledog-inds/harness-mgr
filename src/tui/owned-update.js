@@ -4,7 +4,6 @@ import os from 'node:os';
 import { resolveInstallItemOutsideCheckout, resolveStandaloneInstallerCommand } from '../utilities.js';
 import {
   buildAppUpdateTarget,
-  buildLspUpdateTarget,
   findRegistryAppEntry,
   resolveUpdateTargetOutsideCheckout,
 } from '../update-targets.js';
@@ -51,8 +50,7 @@ export function resolveInstalledOwnedUpdate(item, services = {}) {
     };
   }
   if (item.itemKind === 'lsp' && item.lsp) {
-    const buildLsp = typeof services.buildLspUpdateTarget === 'function' ? services.buildLspUpdateTarget : buildLspUpdateTarget;
-    const target = buildLsp(item.lsp);
+    const target = item.lsp.updateTarget;
     if (!target?.updateAction?.cmd) return null;
     return {
       target,

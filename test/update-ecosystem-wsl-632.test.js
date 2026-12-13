@@ -36,6 +36,7 @@ import { checkLatestVersions } from '../src/versions.js';
 import { updateWslHarness } from '../src/updater.js';
 import { createActionMenuController } from '../src/tui/action-menu.js';
 import { createInitialTuiState } from '../src/tui.js';
+import { scanEcosystemAsync } from '../src/ecosystem.js';
 import { loadBundledRegistry } from '../src/registry.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -90,7 +91,8 @@ test('#632 Windows aider (copied launcher) is owned by the manager whose receipt
   const home = 'C:\\Users\\dev';
   const bin = `${home}\\.local\\bin\\aider.exe`;
   const env = { LOCALAPPDATA: `${home}\\AppData\\Local`, APPDATA: `${home}\\AppData\\Roaming` };
-  const pipxFs = fakeFs({ files: [`${home}\\AppData\\Local\\pipx\\pipx\\venvs\\aider-chat\\pipx_metadata.json`] });
+  const pipxHome = `${home}\\AppData\\Local\\pipx\\pipx`;
+  const pipxFs = fakeFs({ dirs: [pipxHome], files: [`${pipxHome}\\venvs\\aider-chat\\pipx_metadata.json`] });
   const pipxMeta = classifyInstall({ path: bin }, harness('aider'), new Map(), [], { platform: 'win32', homeDir: home, env, fs: pipxFs });
   assert.equal(pipxMeta.packageManager, 'pipx');
 
@@ -104,6 +106,7 @@ test('#632 aider with both receipts, or neither, is never handed to `uv tool upg
   const winBin = `${home}\\.local\\bin\\aider.exe`;
   const env = { LOCALAPPDATA: `${home}\\AppData\\Local`, APPDATA: `${home}\\AppData\\Roaming` };
   const both = fakeFs({
+    dirs: [`${home}\\.local\\pipx`],
     files: [`${home}\\.local\\pipx\\venvs\\aider-chat\\pipx_metadata.json`, `${home}\\AppData\\Roaming\\uv\\data\\tools\\aider-chat\\uv-receipt.toml`],
   });
   const amb = classifyInstall({ path: winBin }, harness('aider'), new Map(), [], { platform: 'win32', homeDir: home, env, fs: both });
@@ -611,11 +614,16 @@ function openMenu(stateInit) {
 test('#632 TUI offers "Update language server" for a pipx-owned server (parity with hm update)', { skip: process.platform === 'win32' && 'POSIX paths' }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-632-tui-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const venvBin = path.join(tmp, 'pipx', 'venvs', 'ruff-lsp', 'bin');
+  const pipxHome = path.join(fs.realpathSync(tmp), 'custom-tools');
+  const venvBin = path.join(pipxHome, 'venvs', 'ruff-lsp', 'bin');
   fs.mkdirSync(venvBin, { recursive: true });
   fs.writeFileSync(path.join(venvBin, 'ruff-lsp'), '#!/bin/sh\n', { mode: 0o755 });
-  const lsp = { id: 'lsp-ruff', name: 'Ruff LSP', command: 'ruff-lsp', path: path.join(venvBin, 'ruff-lsp'), inPath: true, version: '0.1.0' };
-  const { actions, ran } = openMenu({ ecosystem: { lsps: [lsp] }, tabFilter: { installed: 'lsp', discover: 'all', doctor: 'all', ecosystem: 'all' } });
+  const ecosystem = await scanEcosystemAsync({
+    homeDir: tmp, cwd: tmp, pathEnv: venvBin, env: { PIPX_HOME: pipxHome }, cacheDir: tmp, skipCacheWrite: true,
+    registry: { lsps: [{ id: 'lsp-ruff', name: 'Ruff LSP', checkCmd: 'ruff-lsp' }] }, includeLspUpdateTargets: true,
+  });
+  // The menu has no access to the worker's PIPX_HOME. Only the target resolved during that scan can work.
+  const { actions, ran } = openMenu({ ecosystem, tabFilter: { installed: 'lsp', discover: 'all', doctor: 'all', ecosystem: 'all' } });
   const act = actions.find((a) => a.label === 'Update language server');
   assert.ok(act, JSON.stringify(actions.map((a) => a.label)));
   assert.equal(act.hint, 'pipx upgrade ruff-lsp');
@@ -639,8 +647,9 @@ test('#632 WSL claude installed with npm updates through npm, not the native ins
     '/home/dev/.nvm/versions/node/v22.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js'
   );
   assert.deepEqual(owner, { manager: 'npm', packageName: '@anthropic-ai/claude-code', prefix: '/home/dev/.nvm/versions/node/v22.1.0' });
-  const upd = buildWslUpdate(claude, owner);
-  assert.equal(upd.label, 'npm install -g --prefix /home/dev/.nvm/versions/node/v22.1.0 @anthropic-ai/claude-code@latest');
+  const upd = buildWslUpdate(claude, owner, { hasPrefixNpm: true });
+  const bin = owner.prefix + '/bin';
+  assert.equal(upd.label, `PATH=${bin}:"$PATH" ${bin}/node ${bin}/npm install -g --prefix ${owner.prefix} @anthropic-ai/claude-code@latest`);
   assert.ok(!upd.label.includes('install.sh'));
 });
 
@@ -723,7 +732,7 @@ test('#632 WSL probe reports the resolved target and the parser builds owner-bas
   ].join('\n');
   const { harnesses } = parseWslProbeOutput(raw, 'Ubuntu');
   const byId = Object.fromEntries(harnesses.map((h) => [h.id, h]));
-  assert.equal(byId.claude.updateLabel, 'npm install -g --prefix /home/dev/.npm-global @anthropic-ai/claude-code@latest');
+  assert.equal(byId.claude.updateLabel, null, 'a legacy probe does not establish which Node and npm to use');
   assert.equal(byId.claude.updateOwner, 'npm');
   assert.equal(byId.aider.updateLabel, 'pipx upgrade aider-chat');
   // A legacy three-field line (older probe) still parses; the owner comes from the path alone.
@@ -788,4 +797,75 @@ test('#632 review round 4: an update without a configured cwd runs in the resolv
   assert.equal(res.target.updateAction.cwd, '/safe/dir');
   const configured = (item) => ({ ok: true, item: { ...item, defaultInstall: { ...item.defaultInstall, cmd: '/usr/bin/npm', cwd: '/cfg' } }, cwd: '/cfg' });
   assert.equal(resolveUpdateTargetOutsideCheckout(target, configured).target.updateAction.cwd, '/cfg');
+});
+
+test('#746 an incomplete scan blocks a bare ID and suggests the matching qualified command', async () => {
+  const { cmdUpdate } = await import('../src/cli/packages.js');
+  const { createCliContext, parseCliArgs } = await import('../src/cli/shared.js');
+  const updated = [];
+  const target = { kind: 'lsp', id: 'lsp-pyright', updateAction: npmAct('pyright') };
+  const deps = {
+    ...updateDeps({ updated }),
+    extraTargets: async ({ kinds }) => ({ targets: [target], failedKinds: kinds ? [] : ['utility'] }),
+  };
+  const run = (id) => captured(() => cmdUpdate(createCliContext(parseCliArgs(['update', id, '--json'])), deps));
+  const bare = await run('pyright');
+  assert.equal(bare.thrown?.code, 'SCAN_FAILED');
+  assert.match(bare.thrown.hint, /hm update lsp:lsp-pyright/);
+  assert.deepEqual(updated, []);
+  const one = await run('lsp:lsp-pyright');
+  assert.equal(one.thrown, null);
+  assert.deepEqual(updated, ['lsp:lsp-pyright']);
+  target.id = 'lsp-sql server';
+  const withSpace = await run('sql server');
+  assert.equal(withSpace.thrown?.code, 'SCAN_FAILED');
+  assert.match(withSpace.thrown.hint, /hm update 'lsp:lsp-sql server'/);
+});
+
+test('#746 --all updates each installed formula once and a named update accepts the second server ID', async () => {
+  const { cmdUpdate } = await import('../src/cli/packages.js');
+  const { createCliContext, parseCliArgs } = await import('../src/cli/shared.js');
+  const make = (id, root, formula) => ({
+    kind: 'lsp', id, packageManager: 'homebrew', packageName: formula, updateStatus: 'outdated',
+    updateAction: { cmd: root + '/bin/brew', args: ['upgrade', formula] },
+  });
+  const servers = [
+    make('lua-a', '/opt/homebrew', 'lua'),
+    make('lua-b', '/opt/homebrew', 'lua'),
+    make('lua-other', '/usr/local', 'lua'),
+    make('other-formula', '/opt/homebrew', 'other'),
+  ];
+  const updated = [];
+  const deps = updateDeps({ updated, extras: servers });
+  const run = (id) => captured(() => cmdUpdate(createCliContext(parseCliArgs(['update', id, '--json'])), deps));
+  const all = await run('--all');
+  assert.equal(all.thrown, null);
+  assert.deepEqual(updated, ['lsp:lua-a', 'lsp:lua-other', 'lsp:other-formula']);
+  assert.equal(JSON.parse(all.out).results.length, updated.length);
+  const named = await run('lsp:lua-b');
+  assert.equal(named.thrown, null);
+  assert.equal(updated.at(-1), 'lsp:lua-b');
+});
+
+test('#746 --all keeps separate package roots and uses host path case rules', async () => {
+  const { uniqueBatchUpdates } = await import('../src/update-target-scan.js');
+  const target = (manager, root) => ({
+    packageManager: manager, packageName: 'server',
+    updateAction: manager === 'npm'
+      ? { cmd: 'npm', args: ['install', '-g', '--prefix', root, 'server@latest'] }
+      : { cmd: 'pnpm', args: ['update', 'server', '--latest'], cwd: root },
+  });
+  for (const manager of ['npm', 'pnpm']) {
+    const posix = ['/opt/Server', '/opt/server', '/opt/server/'].map((root) => target(manager, root));
+    assert.deepEqual(uniqueBatchUpdates(posix, 'linux'), posix.slice(0, 2));
+    const windows = ['C:/Tools', 'c:\\TOOLS', 'D:/tools'].map((root) => target(manager, root));
+    assert.deepEqual(uniqueBatchUpdates(windows, 'win32'), [windows[0], windows[2]]);
+  }
+  const owners = [
+    { id: 'first', activeDir: '/bin', updateAction: { cmd: 'wrapper', args: ['update'] } },
+    { id: 'second', activeDir: '/bin', updateAction: { cmd: 'wrapper', args: ['update'] } },
+    { ...target('npm', '/opt/tools'), packageName: 'another-server' },
+    target('npm', '/opt/tools'),
+  ];
+  assert.deepEqual(uniqueBatchUpdates(owners, 'linux'), owners);
 });

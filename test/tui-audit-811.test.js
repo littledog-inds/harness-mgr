@@ -312,15 +312,17 @@ test('#811.3: Installed tab gates WSL u/hints on updateLabel and routes updatabl
     name: 'gopls',
     itemKind: 'lsp',
     installedVersion: '0.16.0',
-    lsp: { id: 'lsp-gopls', name: 'gopls', command: 'gopls', path: '/opt/homebrew/bin/gopls' },
-  };
-  await handleInstalledTabKeypress(
-    makeCtx(lspItem, {
-      buildLspUpdateTarget: () => ({
+    lsp: {
+      id: 'lsp-gopls', name: 'gopls', command: 'gopls', path: '/opt/homebrew/bin/gopls',
+      updateTarget: {
         id: 'lsp-gopls',
         name: 'gopls',
         updateAction: { cmd: 'brew', args: ['upgrade', 'gopls'], label: 'brew upgrade gopls' },
-      }),
+      },
+    },
+  };
+  await handleInstalledTabKeypress(
+    makeCtx(lspItem, {
       updateHostHarness: async (target) => {
         updatedTargets.push(target);
         return { ok: true };
@@ -334,7 +336,7 @@ test('#811.3: Installed tab gates WSL u/hints on updateLabel and routes updatabl
   assert.equal(updatedTargets.length, 1);
 
   modalRuns.length = 0;
-  await handleInstalledTabKeypress(makeCtx(lspItem, { buildLspUpdateTarget: () => null }), 'u', {});
+  await handleInstalledTabKeypress(makeCtx({ ...lspItem, lsp: { ...lspItem.lsp, updateTarget: null } }), 'u', {});
   assert.equal(modalRuns.length, 0);
   assert.match(state.statusMessage, /Ecosystem or Discover/);
 });

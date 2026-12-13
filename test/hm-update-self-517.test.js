@@ -32,6 +32,7 @@ const STUBS = {
     export const normalizeExtraScan = (r) => r;
     export const matchExtraUpdateTargets = () => [];
     export const isAutoUpdatable = () => false;
+    export const uniqueBatchUpdates = (targets) => targets;
     export const isManualUpdate = () => false;`,
   'scanner.js': `
     export async function scanHostHarnesses() {

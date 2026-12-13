@@ -200,6 +200,36 @@ test('an update with no command to run takes no snapshot', async (t) => {
   assert.equal(count(s), 0);
 });
 
+test('TUI app, LSP and utility updates skip harness snapshots and respect cancellation', async (t) => {
+  const s = sandbox(t);
+  if (!sandboxEnv(t, s)) return t.skip('os.homedir() ignores HOME on this platform');
+  const ran = [];
+  const guarded = createGuardedMutators({
+    updateHostHarness: async (target, _onLine, opts) => {
+      ran.push([target.id, opts]);
+      return { ok: true };
+    },
+  }, null);
+  const opts = { signal: new AbortController().signal };
+  const targets = [
+    { kind: 'lsp', id: 'lsp-pyright' },
+    { kind: 'app', id: 'desktop-editor' },
+    { itemKind: 'utility', id: 'utility-tool' },
+  ].map((target) => ({ ...target, updateAction: { cmd: 'npm' } }));
+  for (const target of targets) {
+    await guarded.updateHostHarness(target, () => {}, opts);
+  }
+  assert.equal(count(s), 0);
+  const cancelled = await guarded.updateHostHarness(targets[0], () => {}, { signal: AbortSignal.abort() });
+  assert.equal(cancelled.cancelled, true);
+  assert.deepEqual(ran, targets.map((target) => [target.id, opts]));
+
+  for (const itemKind of ['cli', 'tui']) {
+    await guarded.updateHostHarness({ id: 'claude', itemKind, updateAction: { cmd: 'npm' } }, () => {}, opts);
+  }
+  assert.equal(count(s), 2);
+});
+
 test('a bulk TUI dedupe shares one snapshot across its removals', async (t) => {
   const s = sandbox(t);
   if (!sandboxEnv(t, s)) return t.skip('os.homedir() ignores HOME on this platform');

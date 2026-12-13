@@ -4,6 +4,7 @@ import { execCapture, parseVersionString } from './scanner.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { getActiveRegistry } from './registry.js';
 import { compareSemver } from './versions.js';
+import { parseWslCache } from './wsl-cache.js';
 import { buildWslUpdate, classifyWslInstall } from './wsl-update.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { IS_WIN, getCacheDir } from './platform.js';
@@ -263,38 +264,6 @@ export function parseWslOpenCodeLspConfig(rawText) {
   }
 }
 
-function parseWslCache(raw) {
-  try {
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const normalized = {};
-    for (const [distro, entry] of Object.entries(parsed)) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-      const hasLspsArray = Array.isArray(entry.lsps);
-      const lspsScanned =
-        typeof entry.lspsScanned === 'boolean' ? entry.lspsScanned : hasLspsArray;
-      normalized[distro] = {
-        ...entry,
-        distro: entry.distro || distro,
-        // Rows cached before #632 carry the catalog installer as `updateLabel` and no resolved target, so
-        // the owner is unknown: withhold the update until a rescan resolves it.
-        harnesses: Array.isArray(entry.harnesses)
-          ? entry.harnesses.map((h) =>
-              h && typeof h === 'object' && !h.updateOwner
-                ? { ...h, updateOwner: 'unknown', updateLabel: null, updateNote: 'Rescan this distro to find the update command.' }
-                : h
-            )
-          : [],
-        lsps: hasLspsArray ? entry.lsps : [],
-        lspsScanned,
-      };
-    }
-    return normalized;
-  } catch {
-    return {};
-  }
-}
-
 export function loadWslCache(cacheFileOrOpts) {
   const read = readRegularFileNoFollowSafe(resolveCacheFile(cacheFileOrOpts), { maxBytes: Infinity });
   return read.status === 'ok' ? parseWslCache(read.raw) : {};
@@ -440,6 +409,16 @@ export function buildWslProbeScript(opts = {}) {
     '  done',
     '  return 1',
     '}',
+    'has_prefix_npm() {',
+    '  case "$1" in */lib/node_modules/*) ;; *) return 1 ;; esac',
+    '  local bin="${1%%/lib/node_modules/*}/bin" exe target',
+    '  for exe in "$bin/node" "$bin/npm"; do',
+    '    [ -f "$exe" ] && [ -x "$exe" ] || return 1',
+    '    target=$(readlink -f -- "$exe" 2>/dev/null) || return 1',
+    '    case "$target" in /mnt/[a-zA-Z]|/mnt/[a-zA-Z]/*) return 1 ;; esac',
+    '  done',
+    '  return 0',
+    '}',
     'is_dir_in_orig_path() {',
     '  local target="${1%/}" d',
     '  [ -n "$target" ] || target="/"',
@@ -488,13 +467,16 @@ export function buildWslProbeScript(opts = {}) {
     `for cmd in ${harnessCmds.join(' ')}; do`,
     '  p=$(find_native_bin "$cmd" "$orig_path" || find_native_bin "$cmd" "$extra_paths" || true)',
     '  if [ -n "$p" ]; then',
-    // 4th field (#632): the resolved target names the owning package manager for updates.
-    '    r=$(readlink -f -- "$p" 2>/dev/null | tr "\\r\\n\\t" "   " || true)',
+    // Fields 4 and 5 identify the package owner and whether its prefix supplies both npm and Node.
+    '    r=$(readlink -f -- "$p" 2>/dev/null || true)',
+    '    case "$p$r" in *[[:cntrl:]]*) continue ;; esac',
+    '    has_npm=0',
+    '    if has_prefix_npm "$r"; then has_npm=1; fi',
     ...(offline
-      ? ['    printf "%s\\t%s\\t\\t%s\\n" "$cmd" "$p" "$r"']
+      ? ['    printf "%s\\t%s\\t\\t%s\\t%s\\n" "$cmd" "$p" "$r" "$has_npm"']
       : [
           '    v=$(timeout 3 "$p" --version 2>&1 | head -n 2 | tr "\\r\\n\\t" "   " || true)',
-          '    printf "%s\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$v" "$r"',
+          '    printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$cmd" "$p" "$v" "$r" "$has_npm"',
         ]),
     '  fi',
     'done',
@@ -788,7 +770,7 @@ export function parseWslLspProbeOutput(rawOutput, distroName = '', opts = {}) {
 /** Update fields for a WSL harness row (#632): the owning manager's command, or null with a note. */
 function wslUpdateFields(entry, hit) {
   const owner = classifyWslInstall(hit.path, hit.realPath || '');
-  const upd = buildWslUpdate(entry, owner, { path: hit.path, version: hit.version });
+  const upd = buildWslUpdate(entry, owner, hit);
   return {
     ...(hit.realPath ? { realPath: hit.realPath } : {}),
     updateOwner: upd.owner,
@@ -806,7 +788,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
 
   const foundByCmd = new Map();
   for (const line of harnessLines) {
-    const [cmd, binPath, rawVer, rawReal] = line.split('\t');
+    const [cmd, binPath, rawVer, rawReal, hasPrefixNpm] = line.split('\t');
     const realPath = typeof rawReal === 'string' && rawReal.trim().startsWith('/') ? rawReal.trim() : null;
     // A Linux link into a Windows mount is a Windows binary: never a WSL harness to update (#632).
     if (cmd && binPath && !WIN_MNT_PATH_RE.test(binPath.trim()) && !(realPath && WIN_MNT_PATH_RE.test(realPath))) {
@@ -814,6 +796,7 @@ export function parseWslProbeOutput(rawOutput, distroName = '', opts = {}) {
         command: cmd.trim(),
         path: binPath.trim(),
         realPath,
+        hasPrefixNpm: hasPrefixNpm === '1',
         version: parseVersionString(rawVer) || 'unknown',
         raw: (rawVer || '').trim(),
       });

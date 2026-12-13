@@ -815,9 +815,9 @@ async function batchSnapshot(batch, action, opts, ownTargets = null) {
  */
 export function withPreMutationSnapshot(action, getTargets, mutate, opts = {}) {
   return async (/** @type {any[]} */ ...args) => {
-    // A call that cannot change anything (no command to run) must not spend a retention slot.
-    if (opts.when && !opts.when(...args)) return mutate(...args);
     const signal = args.find((a) => a?.signal)?.signal;
+    if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
+    if (opts.when && !opts.when(...args)) return mutate(...args);
     const batch = args.find((a) => a?.mutationBatch)?.mutationBatch;
     let res;
     let warn = true;
@@ -1145,7 +1145,7 @@ export function createGuardedMutators(updater, selfUpdate) {
   return {
     updateHostHarness: withPreMutationSnapshot('update', harnessTargets, updater.updateHostHarness, {
       onWarn: warnToLog,
-      when: (h) => Boolean(h?.updateAction?.cmd),
+      when: (h) => Boolean(h?.updateAction?.cmd) && ['harness', 'cli', 'tui'].includes(h.kind ?? h.itemKind ?? 'harness'),
     }),
     repairHostHarness: withPreMutationSnapshot('repair', harnessTargets, updater.repairHostHarness, {
       onWarn: warnToLog,

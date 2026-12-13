@@ -243,6 +243,13 @@ test('#680 oracle: hm update --all must cover every outdated seeded harness and 
   const seeded = new Set(['codex', 'claude', 'cursor']);
   const ok = { ok: true, results: [{ id: 'codex', ok: true }, { id: 'claude', ok: true }], manualTargets: [] };
   assert.deepEqual(checkUpdateAll({ json: ok, code: 0, before, after, target: TARGET_VERSION, seeded }), []);
+  const unchecked = { ...ok, ok: false, incomplete: true, failedKinds: ['utility', 'lsp'] };
+  const checkBatch = (json, code) => ids(checkUpdateAll({ json, code, before, after, target: TARGET_VERSION, seeded }));
+  assert.deepEqual(checkBatch(unchecked, 1), []);
+  assert.deepEqual(checkBatch({ ...unchecked, ok: true }, 0), ['update-exit-mismatch']);
+  assert.deepEqual(checkBatch(unchecked, 0), ['update-exit-mismatch']);
+  assert.deepEqual(checkBatch({ ...unchecked, failedKinds: ['app'] }, 1), ['update-exit-mismatch']);
+  assert.deepEqual(checkBatch({ ...unchecked, failedKinds: [] }, 1), ['update-exit-mismatch']);
   for (const results of [{}, [{ id: 'codex' }], [{ ok: true }]]) {
     assert.deepEqual(ids(checkUpdateAll({ json: { results }, code: 0, before, after: before, target: TARGET_VERSION, seeded })), ['update-bad-json']);
   }
@@ -969,7 +976,11 @@ test('#680 e2e: batch and single updates advance outdated harnesses, record back
   assert.deepEqual(res.violations, [], log.join('\n'));
   assert.deepEqual(res.seeded.map((s) => s.id).sort(), ['claude', 'codex', 'gemini', 'util-ccusage']);
   const update = res.steps.find((s) => s.label === 'update-all');
-  assert.ok(update.commands.some((c) => c.args[0] === 'update' && c.args[1] === '--all' && c.code === 0));
+  // ccusage needs the npm registry, which the sandbox blocks. The batch still updates the harnesses.
+  const batch = update.commands.find((c) => c.args[0] === 'update' && c.args[1] === '--all');
+  assert.equal(batch.code, 1);
+  assert.equal(batch.failedUpdates, 0);
+  assert.deepEqual(batch.failedKinds, ['utility']);
 });
 
 test('#680 e2e: a self-updater that silently does nothing fails the round', E2E, async (t) => {
