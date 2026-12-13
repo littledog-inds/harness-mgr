@@ -62,12 +62,15 @@ function packedVersion() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
 }
 
-function runNpm(args, opts = {}) {
-  if (process.platform === 'win32') {
-    const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-    return run(process.execPath, [npmCli, ...args], opts);
-  }
-  return run('npm', args, opts);
+function runNpm(args, { cwd = REPO_ROOT, env = process.env, input } = {}) {
+  const spawnOpts = { cwd, env, input, encoding: 'utf8', shell: false, timeout: TIMEOUT_MS, windowsHide: true };
+  // Call spawnSync directly (not via run(), which also invokes bash/pwsh) so static analysis
+  // never conflates process.execPath/npm-cli.js with a shell invocation.
+  const res =
+    process.platform === 'win32'
+      ? spawnSync(process.execPath, [path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'), ...args], spawnOpts)
+      : spawnSync('npm', args, spawnOpts);
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', error: res.error };
 }
 
 function npmPackTarball(destDir) {
