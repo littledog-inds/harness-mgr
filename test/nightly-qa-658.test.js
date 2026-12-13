@@ -44,7 +44,7 @@ test('#658: every nightly job drops checkout credentials and pins actions to a S
     assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned`);
   }
   assert.match(flat(hostile), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/);
-  for (const id of ['qa-scripts', 'windows-coverage', 'flake-detector']) {
+  for (const id of ['qa-scripts', 'upgrade-rollback', 'windows-coverage', 'flake-detector']) {
     assert.match(job(id), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/, id);
   }
   assert.doesNotMatch(nightly, /\$\{\{\s*(?:github\.(?:event|head_ref)|inputs)/, 'no untrusted expression interpolation');
@@ -63,6 +63,17 @@ test('#658: orphaned QA scripts run nightly on all 3 OSes and fail the job on er
   // The fleet script refuses an --out outside the user profile on Windows; RUNNER_TEMP is on another drive.
   assert.ok(block.includes('QA_DIR='), 'qa-scripts must pick an output dir under the home directory');
   assert.doesNotMatch(block, /--out "\$\{RUNNER_TEMP\}\/qa/);
+});
+
+test('#726: nightly upgrade and rollback uses the npm release on all three runners', () => {
+  const block = job('upgrade-rollback');
+  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(block.includes('npm install --prefix "$MATRIX_PREFIX"'));
+  assert.ok(block.includes('harness-mgr@latest'));
+  const prefix = '${{ runner.temp }}/hm-matrix-prev';
+  assert.ok(block.includes(`MATRIX_PREFIX: ${prefix}`));
+  assert.ok(block.includes(`HM_UPGRADE_MATRIX_PREV_BIN: ${prefix}/node_modules/harness-mgr/bin/hm.js`));
+  assert.ok(block.includes('run: node --test test/upgrade-rollback-matrix-655.test.js'));
 });
 
 test('#658: Windows coverage runs the full thresholds and module floors nightly', () => {

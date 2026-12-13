@@ -79,7 +79,7 @@ The gate runs `hm install util-gh --yes --json`, checks the apt-get command and 
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
-| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
+| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
 | [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual (`main` only) | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Plans release milestone changes and checks the live issue state before it applies an approved proposal | `node --test test/milestone-rebalance.test.js` |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto PRs; never overwrites a manual milestone/type/priority, never copies issue lifecycle labels, and never checks out PR code | `node --test test/ci-docs-sync-467.test.js` |
@@ -207,6 +207,14 @@ Evaluation protocol:
 | API reliability | N/A | `<=5%` timeout/error rate | `>5%` timeout/error rate |
 
 Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` (sum of per-job Jev call latencies across concurrent workers; `totals.latency_ms` is run wall time) in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
+
+## Published npm upgrade and rollback
+
+Nightly QA runs this check on Linux, macOS, and Windows. Before a release, select the candidate branch under **Actions → Nightly QA → Run workflow**. The job installs `harness-mgr@latest` in a temporary npm prefix. It passes the package’s `bin/hm.js` to Node on all three platforms. Linux repeats the check with `WSL_DISTRO_NAME` set to exercise WSL detection.
+
+The published release writes state in a temporary home. HEAD reads it, runs `status`, `doctor`, and a rules sync preview, and restores the published backup. The test then reverses the roles in the same home. It checks the config, drift baseline, skill lockfile, dotfiles state, inventory cache, and version cache. Each restore must recover the original config bytes after the test changes the file. [Original matrix #655](https://github.com/littledog-inds/harness-mgr/issues/655) · [Live CI #726](https://github.com/littledog-inds/harness-mgr/issues/726)
+
+To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the installed release’s `bin/hm.js`. Run `node --test test/upgrade-rollback-matrix-655.test.js`. Without the variable, the suite runs the local fixture tests and skips the live test.
 
 ## Fuzz Monkey lifecycle QA
 
