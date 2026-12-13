@@ -712,6 +712,13 @@ esac
     assert.deepEqual(fs.readdirSync(temp).filter((name) => name.startsWith('hm-winget-verify-')), []);
     fs.unlinkSync(path.join(root, 'local-enabled'));
 
+    const bothFailed = run(manifestArgs, { FAKE_HM_VERSION: '2.12.0', FAKE_DISABLE_EXIT: '7' });
+    assert.notEqual(bothFailed.status, 0);
+    assert.match(bothFailed.stderr, /expected "hm v2\.13\.0"/);
+    assert.match(bothFailed.stderr, /settings --disable LocalManifestFiles exited with code 7/);
+    assert.deepEqual(fs.readdirSync(temp).filter((name) => name.startsWith('hm-winget-verify-')), []);
+    fs.unlinkSync(path.join(root, 'local-enabled'));
+
     const keep = run(manifestArgs, { FAKE_WINGET_KEEP: '1' });
     assert.notEqual(keep.status, 0);
     assert.match(keep.stdout + keep.stderr, /left hm\.exe behind/);

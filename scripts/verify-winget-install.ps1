@@ -108,6 +108,7 @@ $work = Join-Path ([System.IO.Path]::GetTempPath()) ('hm-winget-verify-' + [guid
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $installed = $false
 $restoreLocalManifests = $false
+$verifyError = $null
 try {
   if ($Source -eq 'manifest' -and -not (Get-LocalManifestsEnabled)) {
     # Turn the machine-wide setting back off in finally, so a persistent host keeps its policy.
@@ -137,6 +138,9 @@ try {
 
   $installed = $false
   Uninstall-Hm
+} catch {
+  $verifyError = $_
+  throw
 } finally {
   if ($installed) {
     try { Uninstall-Hm } catch { Write-Warning "WinGet cleanup failed: $_" }
@@ -145,6 +149,9 @@ try {
     if ($restoreLocalManifests) {
       Invoke-Native $wingetExe @('settings', '--disable', 'LocalManifestFiles')
     }
+  } catch {
+    if ($null -eq $verifyError) { throw }
+    Write-Error "WinGet policy restore failed: $($_.Exception.Message)" -ErrorAction Continue
   } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
   }

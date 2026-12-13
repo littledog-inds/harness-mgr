@@ -13,7 +13,7 @@ function Test-HmOnPath {
       $env:PATH = [Environment]::ExpandEnvironmentVariables($entries -join ';')
       $name = 'hm'
     } else {
-      # POSIX does not infer executable extensions from PATHEXT.
+      # The POSIX test fixture puts hm.exe on the process PATH; it has no PATHEXT.
       $name = 'hm.exe'
     }
     $command = Get-Command -Name $name -CommandType Application,ExternalScript -TotalCount 1 -ErrorAction SilentlyContinue
