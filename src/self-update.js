@@ -918,9 +918,7 @@ function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, 
 
 /** @param {Record<string, any>} ctx */
 export function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
-  if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) {
-    return opts.bashBin.trim();
-  }
+  if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) return opts.bashBin.trim();
   const candidates = ['/bin/bash', '/usr/bin/bash'];
   const rawPath = typeof env?.PATH === 'string' ? env.PATH : '';
   for (const entry of rawPath.split(':')) {

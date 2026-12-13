@@ -6,7 +6,7 @@ import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskk
 import { captureSubprocess } from './subprocess.js';
 import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_MAC, IS_WSL, resolveWindowsExplorerExe } from './platform.js';
-import { isWslInteropDir, resolveWslPathEntry } from './inventory-cache.js';
+import { getPosixCommandPathDirs } from './inventory-cache.js';
 import { attachCliCompanions, isCliCompanion, withCliCompanions } from './desktop-cli-companions.js';
 import { mergeRegistryDesktopApps } from './desktop-registry.js';
 
@@ -1360,16 +1360,7 @@ async function scanLinuxDesktopEntriesAsync(opts = {}) {
 
 function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs, opts = {}) {
   if (!cmdName || typeof cmdName !== 'string') return null;
-  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
-  // WSL: skip Windows `/mnt/<drive>` interop dirs (slow 9P stats, Windows host binaries).
-  // WSL: resolve first, so the classified, probed, and launched path are the same absolute one. A bare
-  // `gio` from a `.` entry would be searched on PATH again and could start a Windows-drive copy.
-  const dirs = String(pathEnv || '')
-    .split(':')
-    .filter(Boolean)
-    .map((d) => (isWsl ? resolveWslPathEntry(d, opts.cwd) : d))
-    .filter((d) => d !== null && !isWslInteropDir(d, { isWsl }));
-  for (const dir of dirs) {
+  for (const dir of getPosixCommandPathDirs(pathEnv, opts)) {
     try {
       const p = path.posix.join(dir, cmdName);
       if (fsOps.existsSync(p) && fsOps.statSync(p).isFile()) {

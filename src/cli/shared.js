@@ -3230,8 +3230,7 @@ export function resolvePagerCommand(env = process.env, opts = {}) {
 
   if (platform === 'win32') return null;
   const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl });
-  if (!defaultLess) return null;
-  return { command: defaultLess, args: ['-FIRX'] };
+  return defaultLess ? { command: defaultLess, args: ['-FIRX'] } : null;
 }
 
 function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
