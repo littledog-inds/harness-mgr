@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.14.1] - 2026-12-13
+First published `v2.14.x` release, delivering all `v2.14.0` features plus a Windows fix for the pre-publish installer E2E check (`v2.14.0` was tagged but halted before publishing when that check failed).
+
+> [!NOTE]
+> `v2.14.0` was never published to npm, GitHub Releases, Homebrew, or WinGet. Upgrade directly to `v2.14.1` for the full `v2.14` feature set listed under `[2.14.0]` below.
+
+### Highlights
+- **Windows pre-publish installer E2E fix:** Fixed `scripts/prepublish-e2e.mjs` to invoke colocated `npm-cli.js` directly on Windows, assert `install.ps1`'s fail-closed `BinDir` check before verifying a spaces-and-Unicode Windows profile, and pass zip paths to `Expand-Archive` through environment variables (#830).
+
+### Internal
+- Fixed Windows `npm` spawning, `install.ps1` `BinDir` test isolation, and `Expand-Archive` parameter passing in `scripts/prepublish-e2e.mjs` so pre-publish checks pass on `windows-latest` (#830).
+
 ## [2.14.0] - 2026-12-13
 This release extends `hm update` to utilities, LSPs, desktop apps, and WSL managers, adds Node.js LTS/EOL checks, ten promoted Doctor fixers, statusline sync, redacted shell profiles, and a local error journal, and hardens backup restores and concurrent writes.
 
@@ -580,7 +592,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...HEAD
+[2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.0
 [2.13.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...v2.12.0
