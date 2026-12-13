@@ -1219,19 +1219,16 @@ test('#250: release workflow, .github/release.yml, package.json, CHANGELOG.md, a
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'release.yml'), 'utf8');
   for (const label of [
     'type: feature',
-    'enhancement',
     'type: bug',
-    'bug',
     'type: perf',
     'type: docs',
-    'documentation',
     'accessibility',
     'type: tooling',
     'type: chore',
     'ignore-for-release',
-    'duplicate',
-    'invalid',
-    'wontfix',
+    'outcome: duplicate',
+    'outcome: negative result',
+    'outcome: wontfix',
     'dependabot[bot]',
   ]) {
     assert.ok(releaseYml.includes(label), `.github/release.yml missing expected label/author "${label}"`);

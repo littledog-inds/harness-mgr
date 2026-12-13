@@ -2,9 +2,9 @@ changelog:
   exclude:
     labels:
       - ignore-for-release
-      - duplicate
-      - invalid
-      - wontfix
+      - 'outcome: duplicate'
+      - 'outcome: negative result'
+      - 'outcome: wontfix'
     authors:
       - dependabot[bot]
       - renovate[bot]
@@ -12,11 +12,9 @@ changelog:
     - title: Features & Enhancements
       labels:
         - 'type: feature'
-        - enhancement
     - title: Bug Fixes
       labels:
         - 'type: bug'
-        - bug
     - title: Performance
       labels:
         - 'type: perf'
@@ -26,7 +24,6 @@ changelog:
     - title: Documentation
       labels:
         - 'type: docs'
-        - documentation
     - title: Maintenance & Tooling
       labels:
         - 'type: tooling'

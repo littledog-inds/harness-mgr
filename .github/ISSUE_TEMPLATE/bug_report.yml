@@ -1,7 +1,7 @@
 name: Bug report
 description: Report a crash, incorrect detection, or unexpected CLI/TUI behavior in hm
 title: "bug: "
-labels: ["bug"]
+labels: ["type: bug"]
 
 body:
   - type: markdown
