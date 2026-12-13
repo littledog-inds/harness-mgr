@@ -512,8 +512,7 @@ export const COMMAND_SPECS = [
     allowedFlags: ['--diff', '--all', '--strategy', '--source', '--budget', '--cwd', '--strict', '--disable-model-invocation', '--paths', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
     subactions: ['sync', 'split', 'lazy-load', 'lint', 'remove', 'replace', 'keep'],
     examples: [
-      'hm skills remove refactor --dry-run', 'hm skills replace refactor safe-refactor --dry-run --json',
-      'hm skills', 'hm skills --plain',
+      'hm skills replace refactor safe-refactor --dry-run --json', 'hm skills', 'hm skills --plain',
       'hm skills --budget', 'hm skills --budget --json', 'hm skills lint --ci', 'hm skills lint --strict --cwd .',
       'hm skills split my-skill --dry-run', 'hm skills lazy-load my-skill --disable-model-invocation --dry-run', 'hm skills lazy-load my-skill --paths "src/**" --dry-run',
       'hm skills --diff superpowers',

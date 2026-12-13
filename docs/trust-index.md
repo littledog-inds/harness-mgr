@@ -87,6 +87,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `checkSelfUpdate` | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 
+### [`src/skill-catalog-replacement.js`](../src/skill-catalog-replacement.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `fetchCatalogSkill` | Downloads only files named in the shipped skill manifest from a pinned GitHub revision, through the offline-aware network policy. Checks every SHA-256 before installation. |
+
 ### [`src/tui/actions/error-inbox.js`](../src/tui/actions/error-inbox.js)
 
 | Symbol | Boundary |
@@ -907,6 +913,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `applySkillHarnessLinks` | Links catalog skills into harness skill roots; replaced copies are backed up first. |
+
+### [`src/skill-size-actions.js`](../src/skill-size-actions.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `actOnLargeSkill` | Previews or applies an explicit Tier 2 skill action. Checks the pre-mutation backup before creating links, removing managed skill entries or writing an owner-only keep record. |
 
 ### [`src/skill-uninstall.js`](../src/skill-uninstall.js)
 
