@@ -44,7 +44,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set | Run on GitHub with `gh workflow run verify-secrets.yml --ref main` |
@@ -123,6 +123,41 @@ Fail-closed guarantees:
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 The release pipeline runs `npm run test:prepublish` on all three OSes before publish. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+
+## CI failure triage (shadow mode)
+When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow)**) runs [`scripts/ci-failure-triage.mjs`](../scripts/ci-failure-triage.mjs) and gives each failed job one category: `known_flake`, `pre_existing_main`, `infra_runner`, `pr_regression`, `lint_typecheck_ratchet`, or `unclassified`. The job runs after `CI Gate` and the coverage upload, so it also sees the failures of the hostile environment legs that `ci.yml` calls. `hostile-env.yml` has no trigger of its own (`workflow_call` only), so it has no separate triage job.
+
+The job is shadow mode only:
+
+- Its token has `actions: read` and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
+- It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days).
+- The script exits `0` on every runtime failure. Only bad arguments exit `2`.
+
+The script classifies each failed job in this order:
+
+1. **Failed step name.** A failed lint, typecheck, size-ratchet, trust index, API declaration, man page, actionlint, or zizmor step is `lint_typecheck_ratchet`. A failed `Set up job`, checkout, or Node.js setup step is `infra_runner`. These jobs need no log download.
+2. **Log signatures.** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with the same helper as the chaos bug filer, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, full disk, npm network errors, action downloads), known flakes, and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake. Each known-flake row names its tracking issue.
+3. **Jev.** Only a job that no rule classifies goes to TypeSafe's `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, plain `fetch`, 20 second timeout). The state has the job name, failed steps, event, whether the run is on `main`, whether the same job failed in the latest finished `main` run, and the redacted excerpt. Jev answers a Choice over the five categories and a Noul, `caused_by_pr`. The job takes Jev's category only when its probability is above `0.7`. Otherwise the job stays `unclassified`, and `triage.json` keeps the answer for the evaluation.
+
+Jev fails open. A missing `TYPESAFE_API_KEY` (for example, on a fork pull request), a timeout, a network error, a non-200 status, or a response that does not match the schema leaves the job `unclassified` with the reason in `triage.json`. The script never prints the key.
+
+Run it locally against a finished run with read access to Actions:
+
+```sh
+GH_TOKEN="$(gh auth token)" node scripts/ci-failure-triage.mjs --repo littledog-inds/harness-mgr --run-id <run-id> --out triage.json
+```
+Without `--summary` and `$GITHUB_STEP_SUMMARY`, the summary goes to stdout.
+
+### Evaluation bar
+The pilot runs in shadow mode for 2 weeks (day 14 of shadow mode). Ground truth comes from what happens next, with no labeling: a rerun that passes with no new push is a flake, the same failure on `main` is pre-existing, and a later fix commit is a regression. At day 14, compare `triage.json` from the failed runs with that ground truth and decide:
+
+| Result at day 14 | Decision |
+| --- | --- |
+| Rules alone classify `>=80%` of failed jobs | Keep the rules and drop Jev. |
+| Jev reaches `>=95%` precision at `p > 0.7` and classifies `>=40%` of the jobs that rules miss | Adopt one action that changes nothing in CI, such as a link to the known-flake issue in the summary. |
+| Neither | Keep shadow mode or drop Jev. Take no action. |
+
+Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track the Jev cost from `totals.jev_input_tokens` in `triage.json`. The pilot estimate is about $0.13 per 100 failed runs at $0.042 per million input tokens; the report also gives `totals.jev_est_usd`.
 
 ## Fuzz Monkey lifecycle QA
 

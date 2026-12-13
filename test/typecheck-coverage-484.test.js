@@ -72,7 +72,9 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
     config.include.filter((p) => p.startsWith('scripts/')),
     [
       'scripts/ci-changes.mjs',
+      'scripts/ci-failure-triage.mjs',
       'scripts/external-tool.mjs',
+      'scripts/lib/ci-triage-core.mjs',
       'scripts/lib/codeql-patterns.mjs',
       'scripts/lib/js-tokenize.mjs',
       'scripts/lib/regex-analysis.mjs',
