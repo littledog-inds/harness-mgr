@@ -1,6 +1,6 @@
 // `hm shell`: inspect shell startup profiles (issue #668). Read-only; every printed text is secret-masked.
 
-import { c } from '../ansi.js';
+import { c, cErr } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { CliError, cleanSingleLine } from './shared.js';
 import { isPlainMode, writePlainRecords } from './plain.js';
@@ -115,7 +115,7 @@ export async function cmdShell(ctx) {
       return;
     }
     process.stdout.write(shown.text.endsWith('\n') ? shown.text : `${shown.text}\n`);
-    if (shown.truncated) process.stderr.write(`${c.yellow('Output truncated: profile exceeds the size limit.')}\n`);
+    if (shown.truncated) process.stderr.write(`${cErr.yellow('Output truncated: profile exceeds the size limit.')}\n`);
     return;
   }
 

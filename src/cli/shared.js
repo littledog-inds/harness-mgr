@@ -1022,6 +1022,7 @@ export function parseCliArgs(argv) {
   let cliLimitOverride = null;
   let cliTimeoutOverride = null;
   let cliDiffTarget = null;
+  let diffMissingValue = false;
   let cliShow = null;
   let cliCategoryOverride = null;
   let cliNote = null;
@@ -1154,13 +1155,7 @@ export function parseCliArgs(argv) {
     } else if (a === '--diff') {
       flags.add('--diff');
       const next = rawArgs[i + 1];
-      if (!next || next.startsWith('-')) {
-        // `hm shell --diff` takes an optional profile: bare diffs every detected profile.
-        if (!cliArgError && nonFlags[0]?.toLowerCase() !== 'shell') {
-          cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
-        }
-        continue;
-      }
+      if (!next || next.startsWith('-')) { diffMissingValue = true; continue; }
       cliDiffTarget = rawArgs[++i];
     } else if (a.startsWith('--diff=')) {
       flags.add('--diff');
@@ -1522,6 +1517,9 @@ export function parseCliArgs(argv) {
       cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
     }
   }
+  if (diffMissingValue && findCommandSpec(cmd)?.name !== 'shell' && !cliArgError) {
+    cliArgError = 'Option `--diff` requires a skill name (e.g. `hm skills --diff <name>`).';
+  }
   const cliViewModeOverride = flags.has('--simple') ? 'simple' : flags.has('--full') ? 'full' : null;
   const cliIconOverride = flags.has('--ascii')
     ? 'ascii'
@@ -1853,8 +1851,7 @@ const ERROR_KIND_BY_ACTION = new Set(['install', 'update', 'self-update', 'unins
 // Failures that describe the user's input or environment, not an hm defect; filing them would only add noise.
 const NON_DEFECT_ERROR_CODES = new Set([
   'NOT_FOUND',
-  'OFFLINE',
-  'ERR_HM_OFFLINE',
+  'OFFLINE', 'OFFLINE_MODE', 'ERR_HM_OFFLINE',
   'BUG_REPORT_DISABLED',
   'GH_UNAVAILABLE',
   'INTERACTION_DISABLED',
@@ -3846,7 +3843,7 @@ const HELP_COMMAND_SIGNATURES = {
   repair: 'hm repair [id|--all] [-n] [-y] [-q]',
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
-  backup: 'hm backup <create|list|show|diff|restore|delete|prune|export>',
+  backup: 'hm backup <create|list|show|diff|restore|delete|prune|export|import>',
   'self-update': 'hm self-update [--check|--apply] [--force|-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
@@ -3861,11 +3858,12 @@ const HELP_COMMAND_SIGNATURES = {
   sessions: 'hm sessions [id] [--usage] [--plain|--json]',
   usage: 'hm usage [id] [--days <N>] [--plain|--json]',
   shell: 'hm shell [--show <name|path>] [--diff [name|path]]',
-  dotfiles: 'hm dotfiles <status|link|unlink|export>',
+  dotfiles: 'hm dotfiles <status|link|unlink|export|protect>',
   wsl: 'hm wsl [--scan|--stop [distro]|--shutdown]',
   config: 'hm config [key [value]]',
   registry: 'hm registry <status|update>',
   log: 'hm log [--limit <N|all>] [--clear]',
+  errors: 'hm errors [list|upload|dismiss|clear]',
   'bug-report': 'hm bug-report [--open|--gh|-o <path>]',
   remote: 'hm remote <sessions|spawn|info|screen|state|...>',
   completion: 'hm completion <pwsh|bash|zsh|fish>',

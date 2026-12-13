@@ -169,6 +169,23 @@ async function runList(ctx, deps) {
   await writePagedOutput(`${lines.join('\n')}\n`, ctx);
 }
 
+function printUploadPreview(candidates) {
+  console.log('');
+  console.log(c.bold(`Redacted preview (${candidates.length} new ${candidates.length === 1 ? 'issue' : 'issues'} for ${GITHUB_REPO}):`));
+  for (const e of candidates) console.log(`  ${c.bold(e.id)}  ${padRight(`${e.count}x`, 5)} ${cleanSingleLine(buildErrorIssueDraft(e).title)}`);
+  console.log('');
+}
+
+function commitDismissedOffline(dismissed, deps, log) {
+  if (dismissed.length === 0) return;
+  const patch = typeof deps.patchErrorEntries === 'function' ? deps.patchErrorEntries : patchErrorEntries;
+  const res = patch(Object.fromEntries(dismissed.map((e) => [e.fingerprint, { state: 'dismissed' }])), journalOpts(deps));
+  if (!res?.ok) {
+    throw new CliError('Failed to update the error journal.', { exitCode: 1, code: 'ERROR_JOURNAL_WRITE_FAILED', details: { reason: res?.reason || null } });
+  }
+  for (const e of dismissed) log(c.gray(`  ${e.id}: network/offline error dismissed.`));
+}
+
 async function runUpload(ctx, deps, ids) {
   const { flags } = ctx;
   const isJson = flags.has('--json');
@@ -188,12 +205,7 @@ async function runUpload(ctx, deps, ids) {
   let candidates = pool.filter((e) => e.state === 'new');
 
   const dismissed = flags.has('--dismiss-offline') ? candidates.filter(isOfflineError) : [];
-  if (dismissed.length > 0) {
-    candidates = candidates.filter((e) => !dismissed.includes(e));
-    if (!dryRun) {
-      patchErrorEntries(Object.fromEntries(dismissed.map((e) => [e.fingerprint, { state: 'dismissed' }])), journalOpts(deps));
-    }
-  }
+  if (dismissed.length > 0) candidates = candidates.filter((e) => !dismissed.includes(e));
 
   const log = (msg) => {
     if (!isJson && !quiet) console.log(msg);
@@ -201,25 +213,27 @@ async function runUpload(ctx, deps, ids) {
   for (const e of alreadyFiled) {
     log(c.gray(`  ${e.id}: already ${e.state === 'dismissed' ? 'dismissed' : `filed${e.issueNumber ? ` as #${e.issueNumber}` : ''}`}; skipped.`));
   }
-  for (const e of dismissed) log(c.gray(`  ${e.id}: network/offline error ${dryRun ? 'would be ' : ''}dismissed.`));
 
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && dismissed.length === 0) {
     if (isJson) {
-      console.log(JSON.stringify({ ok: true, dryRun, results: [], dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
+      console.log(JSON.stringify({ ok: true, dryRun, results: [], dismissed: [], skipped: alreadyFiled.map((e) => e.id) }, null, 2));
     } else {
       log(c.gray('No new errors to upload.'));
     }
     return;
   }
 
-  if (!isJson && !quiet) {
-    console.log('');
-    console.log(c.bold(`Redacted preview (${candidates.length} new ${candidates.length === 1 ? 'issue' : 'issues'} for ${GITHUB_REPO}):`));
-    for (const e of candidates) console.log(`  ${c.bold(e.id)}  ${padRight(`${e.count}x`, 5)} ${cleanSingleLine(buildErrorIssueDraft(e).title)}`);
-    console.log('');
-  }
-
   if (dryRun) {
+    for (const e of dismissed) log(c.gray(`  ${e.id}: network/offline error would be dismissed.`));
+    if (candidates.length === 0) {
+      if (isJson) {
+        console.log(JSON.stringify({ ok: true, dryRun: true, results: [], dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
+      } else {
+        log(c.gray('No new errors to upload.'));
+      }
+      return;
+    }
+    if (!isJson && !quiet) printUploadPreview(candidates);
     const res = await uploadErrorBatch(candidates, { dryRun: true });
     if (isJson) {
       console.log(JSON.stringify({ ok: true, dryRun: true, results: res.results, dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
@@ -254,6 +268,8 @@ async function runUpload(ctx, deps, ids) {
     });
   }
 
+  if (!isJson && !quiet && candidates.length > 0) printUploadPreview(candidates);
+
   if (select) {
     if (!canPromptInteractively(ctx) || ctx.noInput || flags.has('--no-input')) {
       throw new CliError('Option `--select` needs an interactive terminal.', {
@@ -263,27 +279,42 @@ async function runUpload(ctx, deps, ids) {
       });
     }
     const prompt = typeof deps.prompt === 'function' ? deps.prompt : promptConfirm;
-    const picked = [];
-    for (const e of candidates) {
-      if (await prompt(`File ${e.id} (${cleanSingleLine(e.code)}) as a GitHub issue? [y/N]: `, { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null })) {
-        picked.push(e);
+    const promptOpts = { input: ctx?.stdin || process.stdin, output: ctx?.stderr || process.stderr, signal: ctx?.signal || null };
+    if (candidates.length > 0) {
+      const picked = [];
+      for (const e of candidates) {
+        if (await prompt(`File ${e.id} (${cleanSingleLine(e.code)}) as a GitHub issue? [y/N]: `, promptOpts)) {
+          picked.push(e);
+        }
       }
-    }
-    candidates = picked;
-    if (candidates.length === 0) {
-      log(c.gray('Nothing selected.'));
+      candidates = picked;
+      if (candidates.length === 0) {
+        log(c.gray('Nothing selected.'));
+        return;
+      }
+    } else if (!(await prompt(`Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `, promptOpts))) {
+      log(c.gray('Cancelled.'));
       return;
     }
   } else {
-    const ok = await confirmOrThrow(
-      ctx,
-      `File ${candidates.length} GitHub ${candidates.length === 1 ? 'issue' : 'issues'} on ${GITHUB_REPO}? [y/N]: `,
-      'hm errors upload'
-    );
+    const question = candidates.length > 0
+      ? `File ${candidates.length} GitHub ${candidates.length === 1 ? 'issue' : 'issues'} on ${GITHUB_REPO}? [y/N]: `
+      : `Dismiss ${dismissed.length} offline ${dismissed.length === 1 ? 'error' : 'errors'}? [y/N]: `;
+    const ok = await confirmOrThrow(ctx, question, 'hm errors upload');
     if (!ok) {
       log(c.gray('Cancelled.'));
       return;
     }
+  }
+
+  commitDismissedOffline(dismissed, deps, log);
+  if (candidates.length === 0) {
+    if (isJson) {
+      console.log(JSON.stringify({ ok: true, dryRun: false, results: [], dismissed: dismissed.map((e) => e.id), skipped: alreadyFiled.map((e) => e.id) }, null, 2));
+    } else {
+      log(c.gray('No new errors to upload.'));
+    }
+    return;
   }
 
   const res = await uploadErrorBatch(candidates, {
@@ -353,7 +384,7 @@ async function runClear(ctx, deps) {
 
 /**
  * @param {any} ctx
- * @param {{ configDir?: string, runGh?: Function, submit?: Function, checkGh?: Function, prompt?: Function, config?: Record<string, any>, env?: Record<string, string | undefined>, now?: number }} [deps]
+ * @param {{ configDir?: string, runGh?: Function, submit?: Function, checkGh?: Function, prompt?: Function, patchErrorEntries?: Function, config?: Record<string, any>, env?: Record<string, string | undefined>, now?: number }} [deps]
  * @feature network
  * @boundary Implements hm errors: reads the redacted error journal, refreshes linked GitHub issue status through gh, files new errors as issues only after confirmation or --yes, and dismisses or clears records on request.
  */

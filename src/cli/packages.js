@@ -629,8 +629,7 @@ export async function cmdDiscover(ctx) {
  *   promptConfirmFn?: typeof promptConfirm,
  *   approveAndRebuildFn?: Function,
  *   spawnFn?: Function | null,
- *   log?: (msg: string) => void,
- *   errorLog?: (msg: string) => void,
+ *   log?: (msg: string) => void, errorLog?: (msg: string) => void, useStderr?: boolean,
  * }} [opts]
  */
 export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
@@ -661,28 +660,19 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 
   const log = typeof opts.log === 'function' ? opts.log : console.log;
   const errorLog = typeof opts.errorLog === 'function' ? opts.errorLog : console.error;
+  const col = opts.useStderr || opts.log === console.error ? cErr : c;
   const targetLabel = opts.targetName ? ` for ${cleanSingleLine(opts.targetName)}` : '';
   const pkgCountLabel = blocked.length === 1 ? '1 package' : `${blocked.length} packages`;
 
   log('');
-  log(
-    c.bold(
-      c.yellow(
-        `⚠ Warning: npm reported unreviewed install scripts not yet covered by allowScripts${targetLabel} (${pkgCountLabel}, exit 0):`
-      )
-    )
-  );
+  log(col.bold(col.yellow(`⚠ Warning: npm reported unreviewed install scripts not yet covered by allowScripts${targetLabel} (${pkgCountLabel}, exit 0):`)));
   for (const entry of blocked) {
-    log(`  • ${c.bold(cleanSingleLine(entry.spec))} ${c.yellow(`(${cleanSingleLine(entry.scripts)})`)}`);
+    log(`  • ${col.bold(cleanSingleLine(entry.spec))} ${col.yellow(`(${cleanSingleLine(entry.scripts)})`)}`);
   }
   if (res?.blockedInstallScriptsIncomplete || blocked.some((b) => b?.incomplete)) {
-    log(c.yellow('  Note: npm\'s warning was cut off mid-entry, so the script list above may be incomplete; check the npm output.'));
+    log(col.yellow('  Note: npm\'s warning was cut off mid-entry, so the script list above may be incomplete; check the npm output.'));
   }
-  log(
-    c.gray(
-      '  Review the script(s) above and update allowScripts policy if trusted (if scripts were blocked under strict mode, run `npm rebuild` afterward).'
-    )
-  );
+  log(col.gray('  Review the script(s) above and update allowScripts policy if trusted (if scripts were blocked under strict mode, run `npm rebuild` afterward).'));
 
   const noInput = Boolean(ctx?.noInput || flags.has('--no-input'));
   const interactive =
@@ -695,22 +685,22 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
 
   const printManualRemediation = () => {
     if (remediation?.withheldReason) {
-      log(c.yellow(`  ${cleanSingleLine(remediation.withheldReason)}`));
+      log(col.yellow(`  ${cleanSingleLine(remediation.withheldReason)}`));
     }
     if (remediationCommands.length > 0) {
       log(
-        c.yellow(
+        col.yellow(
           remediation?.isGlobal
             ? '  For global npm installs, inspect existing user-level allow-scripts before updating (do not clobber unrelated approvals):'
             : '  To record policy approval manually, run:'
         )
       );
       for (const cmdLine of remediationCommands) {
-        log(`    ${c.cyan(cleanSingleLine(cmdLine))}`);
+        log(`    ${col.cyan(cleanSingleLine(cmdLine))}`);
       }
     }
     if (!remediation?.isGlobal) {
-      log(c.gray('  Or run `hm doctor --fix npm-allow-scripts` interactively.'));
+      log(col.gray('  Or run `hm doctor --fix npm-allow-scripts` interactively.'));
     }
   };
 
@@ -727,7 +717,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   }
 
   if (remediation.prefixDir) {
-    log(c.gray(`  Prefix: ${cleanSingleLine(remediation.prefixDir)}`));
+    log(col.gray(`  Prefix: ${cleanSingleLine(remediation.prefixDir)}`));
   }
   const promptFn = typeof opts.promptConfirmFn === 'function' ? opts.promptConfirmFn : promptConfirm;
   const specList = (specs.length > 0 ? specs : pkgNames).join(', ');
@@ -742,7 +732,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   throwIfAborted(ctx?.signal);
 
   if (!approved) {
-    log(c.yellow('  Skipped script approval.'));
+    log(col.yellow('  Skipped script approval.'));
     printManualRemediation();
     return {
       hasBlocked: true,
@@ -777,7 +767,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   }
   if (!rebuildRes?.ok) {
     errorLog(
-      c.red(
+      cErr.red(
         `✗ Failed while recording allowScripts policy approval (${cleanSingleLine(rebuildRes?.error || 'unknown error')}).`
       )
     );
@@ -790,7 +780,7 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
       rebuildResult: rebuildRes,
     };
   }
-  log(c.green(`✓ Recorded allowScripts policy approval for ${specList}.`));
+  log(col.green(`✓ Recorded allowScripts policy approval for ${specList}.`));
   return {
     hasBlocked: true,
     approved: true,
@@ -841,7 +831,7 @@ async function runUpdateCommand(ctx, deps = null) {
   const installed = harnesses.filter((h) => h.installed);
 
   // Under -q the blocked-install-scripts warning must stay visible without polluting stdout.
-  const blockedLogOpts = quiet ? { log: (msg) => console.error(msg) } : {};
+  const blockedLogOpts = quiet ? { log: (msg) => console.error(msg), useStderr: true } : {};
   const runUpdateWithQuietErrors = async (harness, { snapshotTaken = false } = {}) => {
     let sawErr = false;
     const onLine = (line, isErr, meta) => {
@@ -1397,7 +1387,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
           )
         );
       } else {
-        (quiet ? console.error : console.log)(c.yellow(restartMsg));
+        (quiet ? console.error : console.log)((quiet ? cErr : c).yellow(restartMsg));
       }
       process.exitCode = 1;
       return {
@@ -1461,7 +1451,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, {
     targetName: target.name,
     // Under -q the blocked-install-scripts warning must stay visible without polluting stdout.
-    ...(quiet ? { log: (msg) => console.error(msg) } : {}),
+    ...(quiet ? { log: (msg) => console.error(msg), useStderr: true } : {}),
   });
   if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
     ok = false;
