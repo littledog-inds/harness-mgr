@@ -13,7 +13,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { resolveExternalNodeTool } from './external-tool.mjs';
 import { createHostileHome } from './lib/hostile-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -63,22 +62,12 @@ function packedVersion() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
 }
 
-function resolveNpmCommand(env = process.env) {
-  const tool = resolveExternalNodeTool('npm', REPO_ROOT, { env });
-  if (tool.found) return { command: tool.command, prefixArgs: tool.prefixArgs };
-  const nodeDir = path.dirname(process.execPath);
-  for (const cand of [
-    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
-  ]) {
-    if (fs.existsSync(cand)) return { command: process.execPath, prefixArgs: [cand] };
-  }
-  return { command: 'npm', prefixArgs: [] };
-}
-
 function runNpm(args, opts = {}) {
-  const { command, prefixArgs } = resolveNpmCommand(opts.env || process.env);
-  return run(command, [...prefixArgs, ...args], opts);
+  if (process.platform === 'win32') {
+    const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    return run(process.execPath, [npmCli, ...args], opts);
+  }
+  return run('npm', args, opts);
 }
 
 function npmPackTarball(destDir) {
