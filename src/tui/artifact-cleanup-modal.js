@@ -2,7 +2,7 @@
 
 import { formatBytes } from '../updater.js';
 
-const LOCKED_HINT = 'A running process may hold the file open (EBUSY/EPERM); close it and try again.';
+const LOCKED_HINT = 'The file may be in use (EBUSY/EPERM). Close any running copies of the tool or other apps using the file, then try cleanup again.';
 
 /**
  * Run a guarded artifact cleanup inside a progress modal. The modal swallows every key while it runs,

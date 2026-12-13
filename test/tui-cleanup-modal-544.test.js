@@ -102,13 +102,29 @@ test('runArtifactCleanupModal: cancelled run with EBUSY failure and backup warni
   const res = await runArtifactCleanupModal(rec.runInModal, clean, 'Purging artifacts', ARTS, { includeDirs: true });
   const text = rec.text();
   assert.ok(text.includes(`Failed: ${lockedPath}: resource busy or locked`), text);
-  assert.match(text, /EBUSY\/EPERM/);
+  assert.match(text, /Close any running copies of the tool or other apps using the file/);
   assert.ok(text.includes('Warning: Pre-clean backup failed: x'), text);
   assert.match(text, /Cancelled after removing 1 artifact\(s\), freed /);
   assert.doesNotMatch(text, /^Removed /m);
   const summary = rec.lines.at(-1);
   assert.equal(summary.isErr, true, 'cancel summary must be flagged as an error line');
   assert.deepEqual(res, { ok: false, cancelled: true });
+});
+
+test('runArtifactCleanupModal: EPERM on an old Windows binary reports the failure and how to retry', async () => {
+  const rec = fakeRunInModal();
+  const oldBinary = path.join(ISOLATED_ROOT, 'agy.exe.123.old');
+  const clean = async () => ({
+    removedCount: 0,
+    freedBytes: 0,
+    errors: [{ path: oldBinary, code: 'EPERM', error: 'Permission denied' }],
+  });
+  const res = await runArtifactCleanupModal(rec.runInModal, clean, 'Deleting agy.exe.123.old', [{ path: oldBinary }]);
+  assert.ok(rec.text().includes(`Failed: ${oldBinary}: Permission denied`));
+  assert.match(rec.text(), /EBUSY\/EPERM/);
+  assert.match(rec.text(), /Close any running copies of the tool or other apps using the file, then try cleanup again/);
+  assert.match(rec.text(), /Removed 0 artifact\(s\), freed 0 B/);
+  assert.deepEqual(res, { ok: false, cancelled: false });
 });
 
 test('runArtifactCleanupModal: errors without cancel report failure, no lock hint for other codes', async () => {
@@ -120,7 +136,7 @@ test('runArtifactCleanupModal: errors without cancel report failure, no lock hin
   });
   const res = await runArtifactCleanupModal(rec.runInModal, clean, 'Cleaning .old backups', ARTS);
   assert.match(rec.text(), /Failed: .*x\.old: ENOENT/);
-  assert.doesNotMatch(rec.text(), /EBUSY\/EPERM/);
+  assert.doesNotMatch(rec.text(), /try cleanup again/);
   assert.match(rec.text(), /Removed 1 artifact\(s\)/);
   assert.deepEqual(res, { ok: false, cancelled: false });
 });
