@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 export const REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_DELAY_MS = 300;
-const SEMVER_RE = /^v?(\d+(?:\.\d+){0,3})(?:[-+][0-9A-Za-z.-]+)?$/;
+const SEMVER_RE = /^v?(\d+(?:\.\d+){0,3})(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const NPM_NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
 const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+$/;
 const SELECTOR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -37,10 +37,13 @@ export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMP
   const add = (kind, subject, id, expectVersion = false, selector = null) => {
     if (!subject) return;
     const key = `${kind}:${subject.toLowerCase()}`;
-    const t = map.get(key) || { kind, subject, ids: [], expectVersion: false, selectors: [] };
+    const t = map.get(key) || { kind, subject, ids: [], expectVersion: false, selectors: [], selectorIds: {} };
     if (!t.ids.includes(id)) t.ids.push(id);
     if (expectVersion && !exemptions[id]) t.expectVersion = true;
-    if (selector && !t.selectors.includes(selector)) t.selectors.push(selector);
+    if (selector) {
+      if (!t.selectors.includes(selector)) t.selectors.push(selector);
+      t.selectorIds[selector] = [...new Set([...(t.selectorIds[selector] || []), id])];
+    }
     map.set(key, t);
   };
   for (const h of harnesses || []) {
@@ -62,8 +65,9 @@ export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMP
       // Utilities with no npm package resolve their version from GitHub releases (src/utilities.js).
       if (repo && cat === 'utilities' && !npm) add('github-release', repo, e.id, true);
       else add('github-repo', repo, e.id);
-      const skillRepo = str(e.skillRepo);
-      if (skillRepo) add('skill-repo', skillRepo, e.id, false, str(e.skillSelector));
+      // The installer also accepts an inline `owner/repo@skill` form.
+      const [skillRepo, inline] = (str(e.skillRepo) || '').split('@');
+      if (skillRepo) add('skill-repo', skillRepo, e.id, false, str(e.skillSelector) || str(inline));
     }
   }
   return [...map.values()];
@@ -102,7 +106,7 @@ export function createHttp({ fetchImpl = fetch, delayMs = DEFAULT_DELAY_MS, gith
         }
         if (res.status >= 500) { lastError = `HTTP ${res.status}`; continue; }
         let data = null;
-        if (res.ok) data = await res.json().catch(() => null);
+        if (res.ok) data = await res.json(); // a body failure throws and is retried as a network error
         return { status: res.status, data, headers: res.headers };
       } catch (err) {
         lastError = err?.name === 'TimeoutError' ? 'timeout' : `network error: ${err?.code || err?.name || 'unknown'}`;
@@ -142,7 +146,7 @@ async function checkTarget(t, http, tree) {
     const r = await http.getJson(`https://pypi.org/pypi/${encodeURIComponent(t.subject)}/json`);
     if (r.status === 404) fail('pypi-missing', 'Package not found on PyPI');
     else if (r.status !== 200) return unsure(r);
-    else if (!isParseableVersion(r.data?.info?.version)) fail('version-unparseable', 'PyPI has no parseable version');
+    else if (t.expectVersion && !isParseableVersion(r.data?.info?.version)) fail('version-unparseable', 'PyPI has no parseable version');
     return out;
   }
   if (!REPO_RE.test(t.subject)) { fail('repo-invalid-name', 'Repository is not an `owner/name` slug'); return out; }
@@ -165,8 +169,10 @@ async function checkTarget(t, http, tree) {
     const names = await tree(t.subject, repoRes.data?.default_branch, repoPath);
     if (names.error) { out.inconclusive = names.error; return out; }
     for (const sel of t.selectors) {
-      if (!SELECTOR_RE.test(sel)) { fail('skill-selector-missing', `Selector \`${sel}\` is not a valid skill name`); continue; }
-      if (!hasSkill(names.paths, sel, t.subject)) fail('skill-selector-missing', `No \`SKILL.md\` found for selector \`${sel}\``);
+      const ids = t.selectorIds?.[sel] || t.ids;
+      const miss = (detail) => out.findings.push({ kind: 'skill-selector-missing', subject: t.subject, ids, detail });
+      if (!SELECTOR_RE.test(sel)) miss(`Selector \`${sel}\` is not a valid skill name`);
+      else if (!hasSkill(names.paths, sel, t.subject)) miss(`No \`SKILL.md\` found for selector \`${sel}\``);
     }
   }
   return out;

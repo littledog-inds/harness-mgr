@@ -62,7 +62,7 @@ test('exempt ids do not expect a version; latestSource none is exempt', () => {
 });
 
 test('isParseableVersion accepts semver-ish and rejects junk', () => {
-  for (const v of ['1.2.3', 'v2.0', '10.1.0-beta.1', '1.2.3+build']) assert.ok(isParseableVersion(v), v);
+  for (const v of ['1.2.3', 'v2.0', '10.1.0-beta.1', '1.2.3+build', '1.2.3-rc.1+build.5']) assert.ok(isParseableVersion(v), v);
   for (const v of ['', 'latest', null, undefined, 42, 'x.y.z']) assert.ok(!isParseableVersion(v), String(v));
 });
 
@@ -123,6 +123,37 @@ test('a hostile full_name from upstream is not echoed into findings', async () =
   const res = await runChecks({ targets: [{ kind: 'github-repo', subject: 'o/r', ids: ['a'], expectVersion: false, selectors: [] }], http: h, nodeDist: false });
   assert.match(res.findings[0].detail, /another repository/);
   assert.ok(!res.findings[0].detail.includes('injected'));
+});
+
+test('a body failure after HTTP 200 is retried then inconclusive, not unparseable', async () => {
+  let n = 0;
+  const fetchImpl = async () => { n++; return new Response('{"version":', { status: 200 }); };
+  const h = createHttp({ fetchImpl, delayMs: 0, sleepFn: noSleep });
+  const res = await runChecks({ targets: [{ kind: 'npm', subject: 'p', ids: ['a'], expectVersion: true, selectors: [] }], http: h, nodeDist: false });
+  assert.deepEqual(res.findings, []);
+  assert.equal(res.inconclusive.length, 1);
+  assert.equal(n, 2);
+});
+
+test('exempt PyPI entries skip the version check', async () => {
+  const { http: h } = http({ 'pypi.org/pypi/pp/json': { info: { version: 'weird' } } });
+  const res = await runChecks({ targets: [{ kind: 'pypi', subject: 'pp', ids: ['a'], expectVersion: false, selectors: [] }], http: h, nodeDist: false });
+  assert.deepEqual(res.findings, []);
+});
+
+test('selector findings name only the entries that use the missing selector; inline owner/repo@skill is parsed', async () => {
+  const targets = collectTargets({
+    registry: registry({ skills: [{ id: 's1', skillRepo: 'o/sk', skillSelector: 'good' }, { id: 's2', skillRepo: 'o/sk', skillSelector: 'bad' }, { id: 's3', skillRepo: 'o/sk@inl' }] }),
+    harnesses: [],
+  });
+  assert.equal(targets.length, 1);
+  assert.deepEqual(targets[0].selectors, ['good', 'bad', 'inl']);
+  const { http: h } = http({
+    'api.github.com/repos/o/sk': { full_name: 'o/sk', default_branch: 'main' },
+    'api.github.com/repos/o/sk/git/trees/main': { tree: [{ type: 'blob', path: 'skills/good/SKILL.md' }] },
+  });
+  const res = await runChecks({ targets, http: h, nodeDist: false });
+  assert.deepEqual(res.findings.map((f) => [f.kind, f.ids]), [['skill-selector-missing', ['s2']], ['skill-selector-missing', ['s3']]]);
 });
 
 test('invalid slugs are reported without any network call', async () => {
@@ -254,6 +285,21 @@ test('syncIssue updates the lowest-numbered bot issue and ignores forged markers
   assert.equal(f.calls.find((c) => c.method === 'PATCH').path, '/repos/octo/repo/issues/5');
 });
 
+test('syncIssue follows pagination to find the tracking issue', async () => {
+  const body = formatIssueBody({ findings: drift.findings, carried: [], inconclusive: [], checked: 3 });
+  const calls = [];
+  const fetchImpl = async (input, init = {}) => {
+    const u = new URL(input);
+    calls.push(`${init.method || 'GET'} ${u.pathname}${u.search}`);
+    if ((init.method || 'GET') !== 'GET') return json({});
+    if (u.searchParams.get('page') === '2') return json([bot(40, body)]);
+    return json([bot(41, 'other')], { headers: { link: '<https://api.github.test/repos/octo/repo/issues?page=2>; rel="next"' } });
+  };
+  const r = await syncIssue({ result: { ...drift, checked: 3 }, env: ENV, fetchImpl });
+  assert.deepEqual(r, { action: 'updated', number: 40 });
+  assert.ok(!calls.some((c) => c.startsWith('POST /repos/octo/repo/issues ')));
+});
+
 test('syncIssue skips the PATCH when the body is unchanged', async () => {
   const body = formatIssueBody({ findings: drift.findings, carried: [], inconclusive: [], checked: 3 });
   const f = fakeIssues({ open: [bot(5, body)] });
@@ -282,8 +328,8 @@ test('syncIssue needs credentials', async () => {
 });
 
 test('parseArgs validates flags', () => {
-  assert.deepEqual(parseArgs(['--json', '--issue', '--delay-ms', '5', '--no-node-dist']), { json: true, issue: true, delayMs: 5, nodeDist: false });
-  for (const bad of [['--nope'], ['--delay-ms'], ['--delay-ms', '-1'], ['--delay-ms', 'x']]) assert.throws(() => parseArgs(bad));
+  assert.deepEqual(parseArgs(['--json', '--delay-ms', '5', '--no-node-dist']), { json: true, issue: false, delayMs: 5, nodeDist: false });
+  for (const bad of [['--issue', '--no-node-dist'], ['--nope'], ['--delay-ms'], ['--delay-ms', '-1'], ['--delay-ms', 'x']]) assert.throws(() => parseArgs(bad));
 });
 
 test('main exits 0 when clean, 1 on drift, 2 on bad usage', async () => {

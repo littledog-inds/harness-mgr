@@ -7,6 +7,7 @@ const BOT_LOGIN = 'github-actions[bot]';
 const STATE_RE = /<!-- upstream-drift-state: (\[[^\n]*?\]) -->/;
 const MAX_ROWS = 100;
 const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_PAGES = 20;
 
 /** @param {{kind:string, subject:string}} f */
 export const findingKey = (f) => `${f.kind}|${f.subject}`;
@@ -79,11 +80,19 @@ export async function syncIssue({ result, env = process.env, fetchImpl = fetch, 
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`${method} ${target.pathname} failed: HTTP ${res.status}`);
-    return res.json();
+    return { data: await res.json(), next: /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1] };
   }
+  const send = async (url, options) => (await call(url, options)).data;
 
   // Only bot-created issues count: anyone can paste the marker into an issue.
-  const open = await call(`${api}/issues?state=open&creator=${encodeURIComponent(BOT_LOGIN)}&per_page=100`);
+  const open = [];
+  let next = `${api}/issues?state=open&creator=${encodeURIComponent(BOT_LOGIN)}&per_page=100`;
+  for (let page = 0; next; page++) {
+    if (page >= MAX_PAGES) throw new Error(`Issue list exceeded ${MAX_PAGES} pages`);
+    const res = await call(next);
+    open.push(...res.data);
+    next = res.next;
+  }
   const tracking = open
     .filter((i) => !i.pull_request && i.user?.login === BOT_LOGIN && i.body?.includes(ISSUE_MARKER))
     .sort((a, b) => a.number - b.number)[0];
@@ -92,17 +101,17 @@ export async function syncIssue({ result, env = process.env, fetchImpl = fetch, 
   if (findings.length + carried.length > 0) {
     const body = formatIssueBody({ findings, carried, inconclusive: result.inconclusive, checked: result.checked });
     if (tracking) {
-      if (tracking.body !== body) await call(`${api}/issues/${tracking.number}`, { method: 'PATCH', body: { body } });
+      if (tracking.body !== body) await send(`${api}/issues/${tracking.number}`, { method: 'PATCH', body: { body } });
       log(`[upstream-drift] Updated issue #${tracking.number}`);
       return { action: 'updated', number: tracking.number };
     }
-    const created = await call(`${api}/issues`, { method: 'POST', body: { title: ISSUE_TITLE, body, labels: ISSUE_LABELS, assignees: ['ookla-ariel-ride'] } });
+    const created = await send(`${api}/issues`, { method: 'POST', body: { title: ISSUE_TITLE, body, labels: ISSUE_LABELS, assignees: ['ookla-ariel-ride'] } });
     log(`[upstream-drift] Created issue #${created.number}`);
     return { action: 'created', number: created.number };
   }
   if (!tracking) return { action: 'none' };
-  await call(`${api}/issues/${tracking.number}/comments`, { method: 'POST', body: { body: 'Closing: every checked upstream source matches the catalog again.' } });
-  await call(`${api}/issues/${tracking.number}`, { method: 'PATCH', body: { state: 'closed', state_reason: 'completed' } });
+  await send(`${api}/issues/${tracking.number}/comments`, { method: 'POST', body: { body: 'Closing: every checked upstream source matches the catalog again.' } });
+  await send(`${api}/issues/${tracking.number}`, { method: 'PATCH', body: { state: 'closed', state_reason: 'completed' } });
   log(`[upstream-drift] Closed issue #${tracking.number}`);
   return { action: 'closed', number: tracking.number };
 }

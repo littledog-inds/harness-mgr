@@ -25,6 +25,7 @@ export function parseArgs(argv) {
       opts.delayMs = n;
     } else throw new Error(`Unknown argument: ${a}`);
   }
+  if (opts.issue && !opts.nodeDist) throw new Error('--issue cannot be combined with --no-node-dist: a skipped check would hide recovery');
   return opts;
 }
 
