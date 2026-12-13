@@ -38,7 +38,7 @@ const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
 const IS_WINDOWS = process.platform === 'win32';
 const HAS_BASH = !IS_WINDOWS && spawnSync('bash', ['-c', 'exit 0']).status === 0;
-const HAS_PWSH = !IS_WINDOWS && spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], { windowsHide: true }).status === 0;
+const HAS_PWSH = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], { windowsHide: true }).status === 0;
 
 function makeTemp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -495,7 +495,7 @@ test('#764: verify-brew-install.sh installs, tests, checks hm, and uninstalls', 
   }
 });
 
-test('#764: verify-npm-install.ps1 installs into a throwaway prefix, checks hm, and uninstalls', { skip: !HAS_PWSH && 'needs pwsh (POSIX)' }, () => {
+test('#764: verify-npm-install.ps1 installs into a throwaway prefix, checks hm, and uninstalls', { skip: (IS_WINDOWS || !HAS_PWSH) && 'needs pwsh (POSIX)' }, () => {
   const root = makeTemp('hm-764-npm-');
   try {
     const bin = path.join(root, 'bin');
@@ -557,7 +557,7 @@ esac
   }
 });
 
-test('#764: verify-winget-install.ps1 installs from a manifest or the catalog, checks hm, and uninstalls', { skip: !HAS_PWSH && 'needs pwsh (POSIX)' }, () => {
+test('#764: verify-winget-install.ps1 installs from a manifest or the catalog, checks hm, and uninstalls', { skip: (IS_WINDOWS || !HAS_PWSH) && 'needs pwsh (POSIX)' }, () => {
   const root = makeTemp('hm-764-winget-');
   try {
     const bin = path.join(root, 'bin');
@@ -580,7 +580,7 @@ case "$1" in
     case "$2" in
       export) if [ -e "$flag" ]; then echo '{"adminSettings":{"LocalManifestFiles":true}}'; else echo '{"adminSettings":{"LocalManifestFiles":false}}'; fi ;;
       --enable) touch "$flag" ;;
-      --disable) rm -f "$flag" ;;
+      --disable) [ -z "$FAKE_DISABLE_EXIT" ] || exit "$FAKE_DISABLE_EXIT"; rm -f "$flag" ;;
     esac ;;
   install)
     if [ "$2" = "--manifest" ] && [ ! -e ${JSON.stringify(path.join(root, 'local-enabled'))} ]; then exit 3; fi
@@ -608,10 +608,12 @@ esac
       'exit $LASTEXITCODE',
     ].join('\n'));
     const script = path.join(SCRIPTS, 'verify-winget-install.ps1');
+    const temp = path.join(root, 'temp');
+    fs.mkdirSync(temp);
     const run = (args, extra = {}) =>
       spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, ...args], {
         encoding: 'utf8',
-        env: fakeEnv(`${bin}${path.delimiter}${links}`, { LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0', ...extra }),
+        env: fakeEnv(`${bin}${path.delimiter}${links}`, { TMPDIR: temp, LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0', ...extra }),
       });
     const calls = () => fs.readFileSync(log, 'utf8');
 
@@ -691,8 +693,31 @@ esac
       env: fakeEnv(bin, { LOCALAPPDATA: local, FAKE_HM_VERSION: '2.13.0' }),
     });
     assert.notEqual(offPath.status, 0);
-    assert.match(offPath.stdout + offPath.stderr, /not on PATH/);
+    assert.match(offPath.stdout + offPath.stderr, /does not resolve to the WinGet hm\.exe on PATH/);
     assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false, 'cleanup must uninstall');
+
+    const shadow = writeExe(bin, 'hm.exe', 'exit 99');
+    const shadowed = run(manifestArgs);
+    assert.notEqual(shadowed.status, 0);
+    assert.match(shadowed.stderr, /does not resolve to the WinGet hm\.exe on PATH/);
+    assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false);
+    fs.unlinkSync(shadow);
+
+    const restore = run(manifestArgs, { FAKE_DISABLE_EXIT: '7' });
+    assert.notEqual(restore.status, 0);
+    assert.match(restore.stderr, /settings --disable LocalManifestFiles exited with code 7/);
+    assert.doesNotMatch(restore.stdout, /install verified/);
+    assert.equal(fs.existsSync(path.join(root, 'local-enabled')), true);
+    assert.equal(fs.existsSync(path.join(links, 'hm.exe')), false);
+    assert.deepEqual(fs.readdirSync(temp).filter((name) => name.startsWith('hm-winget-verify-')), []);
+    fs.unlinkSync(path.join(root, 'local-enabled'));
+
+    const bothFailed = run(manifestArgs, { FAKE_HM_VERSION: '2.12.0', FAKE_DISABLE_EXIT: '7' });
+    assert.notEqual(bothFailed.status, 0);
+    assert.match(bothFailed.stderr, /expected "hm v2\.13\.0"/);
+    assert.match(bothFailed.stderr, /settings --disable LocalManifestFiles exited with code 7/);
+    assert.deepEqual(fs.readdirSync(temp).filter((name) => name.startsWith('hm-winget-verify-')), []);
+    fs.unlinkSync(path.join(root, 'local-enabled'));
 
     const keep = run(manifestArgs, { FAKE_WINGET_KEEP: '1' });
     assert.notEqual(keep.status, 0);
@@ -741,6 +766,118 @@ function jobBlock(yml, job) {
   const next = yml.slice(start + 1).search(/\n  [a-z][a-z0-9-]*:\n/);
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
+
+// Run the workflow's actual catalog probe with a fake WinGet. The stand-in for
+// the next step records whether the probe requested an install, and which version.
+test('#770: only catalog absence skips the live install', { skip: !HAS_PWSH && 'needs pwsh' }, () => {
+  const root = makeTemp('hm-770-catalog-');
+  try {
+    const scripts = path.join(root, 'scripts');
+    fs.mkdirSync(scripts);
+    fs.writeFileSync(path.join(root, 'winget.ps1'), [
+      "Set-Content -LiteralPath $env:SHOW_ARGS -Value ($args -join ' ')",
+      'exit ([int]$env:SHOW_EXIT)',
+    ].join('\n'));
+    fs.writeFileSync(path.join(scripts, 'verify-winget-install.ps1'),
+      'param($Source, $ExpectedVersion)\nWrite-Output "install [$Source] [$ExpectedVersion]"');
+    const step = runBlocks(read('.github', 'workflows', 'verify-distribution.yml'))
+      .find((body) => body.includes('& $winget @showArgs'));
+    assert.ok(step);
+    const probe = path.join(root, 'probe.ps1');
+    fs.writeFileSync(probe, step);
+    const log = path.join(root, 'args');
+    for (const [version, code, outcome] of [
+      ['latest', -1978335212, 'notice'],
+      ['2.13.0', -1978335209, 'notice'],
+      ['latest', -1978335209, 'error'],
+      ['2.13.0', -1978335217, 'error'], // APPINSTALLER_CLI_ERROR_SOURCE_DATA_MISSING
+      ['2.13.0', 0, 'install'],
+      ['latest', 0, 'install'],
+    ]) {
+      const res = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', probe], {
+        cwd: root, encoding: 'utf8', shell: false,
+        env: fakeEnv(root, { EXPECT_VERSION: version, SHOW_EXIT: String(code), SHOW_ARGS: log }),
+      });
+      assert.equal(fs.readFileSync(log, 'utf8').trim(),
+        'show --id LittleDogInds.HarnessManager --exact --source winget --accept-source-agreements --disable-interactivity'
+        + (version === 'latest' ? '' : ` --version ${version}`));
+      fs.unlinkSync(log);
+      if (outcome === 'error') {
+        assert.equal(res.status, 1, res.stderr);
+        assert.ok(res.stderr.includes(`winget show exited with code ${code}`));
+      } else {
+        assert.equal(res.status, 0, res.stderr);
+      }
+      assert.equal(res.stdout.includes('::notice::'), outcome === 'notice');
+      assert.equal(res.stdout.includes(`install [catalog] [${version === 'latest' ? '' : version}]`), outcome === 'install');
+    }
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#770: unknown local manifest policy stops before any policy change or install', { skip: !HAS_PWSH && 'needs pwsh' }, () => {
+  const root = makeTemp('hm-770-policy-');
+  try {
+    fs.writeFileSync(path.join(root, 'winget.ps1'), [
+      "Add-Content -LiteralPath $env:WINGET_LOG -Value ($args -join ' ')",
+      "if ($args[0] -eq 'settings' -and $args[1] -eq 'export') {",
+      '  Write-Output $env:SETTINGS_JSON',
+      '  exit ([int]$env:SETTINGS_EXIT)',
+      '}',
+      'exit 0',
+    ].join('\n'));
+    const log = path.join(root, 'calls');
+    for (const [json, code] of [
+      ['{', 0], ['{}', 0], ['{"adminSettings":{}}', 0],
+      ['{"adminSettings":{"LocalManifestFiles":null}}', 0],
+      ['{"adminSettings":{"LocalManifestFiles":"false"}}', 0],
+      ['[{"adminSettings":{"LocalManifestFiles":true}}]', 0],
+      ['{"adminSettings":{"LocalManifestFiles":false}}', 5],
+    ]) {
+      const res = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path.join(SCRIPTS, 'verify-winget-install.ps1'),
+        '-Source', 'manifest', '-ManifestDir', root, '-ExpectedVersion', '2.13.0'], {
+        encoding: 'utf8', shell: false,
+        env: fakeEnv(root, { LOCALAPPDATA: root, WINGET_LOG: log, SETTINGS_JSON: json, SETTINGS_EXIT: String(code) }),
+      });
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, /winget settings export/);
+      assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split(/\r?\n/), ['--version', `validate --manifest ${root}`, 'settings export']);
+      fs.unlinkSync(log);
+    }
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#770: fresh Windows PATH honors machine precedence, expands user entries, and ignores process-only entries',
+  { skip: (!IS_WINDOWS || !HAS_PWSH) && 'needs Windows PowerShell Core' }, () => {
+    const root = makeTemp('hm-770-path-');
+    try {
+      const links = path.join(root, 'WinGet Links');
+      fs.mkdirSync(links);
+      fs.writeFileSync(path.join(links, 'hm.exe'), '');
+      fs.writeFileSync(path.join(root, 'hm.cmd'), '@exit /b 1');
+      const probe = path.join(root, 'probe.ps1');
+      fs.writeFileSync(probe, [
+        'param($Helper, $Root, $Links)',
+        '. $Helper',
+        '$original = $env:PATH',
+        '$env:WINGET_TEST_LINKS = $Links',
+        "$exe = Join-Path $Links 'hm.exe'",
+        "if (Test-HmOnPath $exe $Root $Links) { throw 'machine hm.cmd shadows user hm.exe' }",
+        "if (-not (Test-HmOnPath $exe '%WINGET_TEST_LINKS%' $Root)) { throw 'first hm.exe must win' }",
+        "if (-not (Test-HmOnPath $exe '' '%WINGET_TEST_LINKS%')) { throw 'missing user hm.exe' }",
+        "if (Test-HmOnPath $exe '' '') { throw 'process PATH must not leak into fresh PATH' }",
+        "if ($original -cne $env:PATH) { throw 'process PATH changed' }",
+      ].join('\n'));
+      const res = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', probe,
+        path.join(SCRIPTS, 'winget-path.ps1'), root, links], { encoding: 'utf8', shell: false, env: fakeEnv(links) });
+      assert.equal(res.status, 0, res.stderr);
+    } finally {
+      rmTemp(root);
+    }
+  });
 
 test('#789: both Homebrew jobs trust each tap before loading its formula', () => {
   for (const [workflow, job, local] of [
@@ -809,7 +946,6 @@ test('#764: verify-distribution.yml covers npm, Homebrew, portable zip, and WinG
   assert.ok(win.includes('./scripts/verify-winget-install.ps1 -Source manifest'));
   assert.ok(win.includes("@('show', '--id', 'LittleDogInds.HarnessManager', '--exact'"));
   assert.ok(win.includes('::notice::'));
-  assert.ok(win.includes('$notFound = -1978335212'), 'only a not-found result may skip the live install');
   assert.ok(win.includes('./scripts/verify-winget-install.ps1 -Source catalog'));
 
   // Every job respects the mode input.
@@ -822,7 +958,7 @@ test('#764: verify-winget-install.ps1 runs the real winget commands the issue na
   const ps1 = read('scripts', 'verify-winget-install.ps1');
   assert.ok(ps1.includes("@('validate', '--manifest', $ManifestDir)"));
   assert.ok(ps1.includes("@('settings', '--enable', 'LocalManifestFiles')"));
-  assert.ok(ps1.includes('settings --disable LocalManifestFiles'));
+  assert.ok(ps1.includes("@('settings', '--disable', 'LocalManifestFiles')"));
   assert.ok(ps1.includes("@('install', '--manifest', $ManifestDir, '--silent') + $agree"));
   assert.ok(ps1.includes("'--accept-package-agreements', '--accept-source-agreements'"));
   assert.ok(ps1.includes('uninstall --manifest $ManifestDir'));

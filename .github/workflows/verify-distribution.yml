@@ -271,9 +271,9 @@ jobs:
             $showArgs += @('--version', $expected)
           }
           # 0x8A150014 APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND: the package is not published yet.
-          $notFound = -1978335212
+          # 0x8A150017 APPINSTALLER_CLI_ERROR_NO_MANIFEST_FOUND: the requested version is not published yet.
           & $winget @showArgs
-          if ($LASTEXITCODE -eq $notFound) {
+          if ($LASTEXITCODE -eq 0x8A150014 -or ($expected -and $LASTEXITCODE -eq 0x8A150017)) {
             Write-Host "::notice::LittleDogInds.HarnessManager $expected is not in the winget catalog yet. The microsoft/winget-pkgs PR may still be open; skipping the live install."
             exit 0
           }
