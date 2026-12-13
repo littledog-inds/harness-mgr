@@ -6,7 +6,7 @@ on:
   issue_comment: # zizmor: ignore[dangerous-triggers] only trusted issue commenters can request triage; no PR code runs
     types: [created]
   schedule:
-    # Run 30 minutes after chaos-downlevel.yml (:41 */3) so bot-filed Fuzz Monkey issues are auto-triaged.
+    # Sweep bot-filed Fuzz Monkey issues every three hours.
     - cron: '11 */3 * * *'
   workflow_dispatch:
     inputs:
@@ -16,10 +16,7 @@ on:
         required: false
         default: ''
 
-permissions:
-  contents: read
-  issues: write
-  models: read
+permissions: {}
 
 concurrency:
   group: ai-triage-${{ github.repository }}-${{ github.event.issue.number || inputs.issue_number || 'sweep' }}
@@ -27,6 +24,10 @@ concurrency:
 
 jobs:
   triage:
+    permissions:
+      contents: read
+      issues: write
+      models: read
     # Match the pinned helper's trusted login and its stable GitHub account ID.
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.issue_number != '') ||
@@ -47,6 +48,10 @@ jobs:
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
 
   sweep:
+    permissions:
+      contents: read
+      issues: write
+      models: read
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
