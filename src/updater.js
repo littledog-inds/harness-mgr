@@ -3253,14 +3253,4 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   return { removedCount, keptCount: plan.kept.length, freedBytes, errors };
 }
 
-export function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let idx = 0;
-  let val = bytes;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
+export { formatBytes } from './text.js';

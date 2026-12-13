@@ -793,6 +793,15 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   };
 }
 
+function requireOnlinePackageCommand(command) {
+  if (!isOfflineMode()) return;
+  throw new CliError(`Cannot run \`hm ${command}\` while offline mode is active.`, {
+    exitCode: 1,
+    code: 'OFFLINE_MODE',
+    hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
+  });
+}
+
 export async function cmdUpdate(ctx, deps = null) {
   const targetId = ctx.positional[0]?.toLowerCase();
   const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
@@ -813,13 +822,7 @@ async function runUpdateCommand(ctx, deps = null) {
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
-  if (!isDryRun(ctx) && isOfflineMode()) {
-    throw new CliError('Cannot run `hm update` while offline mode is active.', {
-      exitCode: 1,
-      code: 'OFFLINE_MODE',
-      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
-    });
-  }
+  if (!isDryRun(ctx)) requireOnlinePackageCommand('update');
   if (isNodeUtilityTarget(positional[0])) {
     const { updateNodeFromCli } = await import('./update-node.js');
     return updateNodeFromCli(ctx);
@@ -1559,13 +1562,7 @@ async function runInstallCommand(ctx, deps = null) {
   if (!targetId) {
     throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
-  if (isOfflineMode()) {
-    throw new CliError('Cannot run `hm install` while offline mode is active.', {
-      exitCode: 1,
-      code: 'OFFLINE_MODE',
-      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
-    });
-  }
+  requireOnlinePackageCommand('install');
   const [
     { scanHostHarnesses },
     { scanDesktopApps },
