@@ -65,6 +65,45 @@ function skipIdentParts(src, i, len) {
   return i;
 }
 
+const SIMPLE_ESCAPES = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v' };
+
+/**
+ * Decode the string-literal escape that starts at the backslash `src[i]`. Handles `\xHH`,
+ * `\uHHHH`, `\u{...}`, the single-character escapes, `\0`, and line continuations. A malformed
+ * or legacy-octal escape falls back to the escaped character itself.
+ *
+ * @param {string} src
+ * @param {number} i  index of the backslash (`src[i + 1]` exists)
+ * @returns {{ value: string, next: number, lines: number }}
+ */
+function decodeEscape(src, i) {
+  const c = src[i + 1];
+  if (c === '\n') return { value: '', next: i + 2, lines: 1 };
+  if (c === '\r') {
+    const crlf = src[i + 2] === '\n';
+    return { value: '', next: i + (crlf ? 3 : 2), lines: 1 };
+  }
+  if (c === '\u2028' || c === '\u2029') return { value: '', next: i + 2, lines: 0 };
+  if (Object.hasOwn(SIMPLE_ESCAPES, c)) return { value: SIMPLE_ESCAPES[c], next: i + 2, lines: 0 };
+  if (c === '0' && !/[0-9]/.test(src[i + 2] ?? '')) return { value: '\0', next: i + 2, lines: 0 };
+  if (c === 'x') {
+    const hex = src.slice(i + 2, i + 4);
+    if (/^[0-9a-fA-F]{2}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), next: i + 4, lines: 0 };
+  } else if (c === 'u') {
+    if (src[i + 2] === '{') {
+      const close = src.indexOf('}', i + 3);
+      const hex = close < 0 ? '' : src.slice(i + 3, close);
+      if (/^[0-9a-fA-F]{1,8}$/.test(hex) && parseInt(hex, 16) <= 0x10ffff) {
+        return { value: String.fromCodePoint(parseInt(hex, 16)), next: close + 1, lines: 0 };
+      }
+    } else {
+      const hex = src.slice(i + 2, i + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), next: i + 6, lines: 0 };
+    }
+  }
+  return { value: c, next: i + 2, lines: 0 };
+}
+
 const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
 function canStartRegex(prevToken) {
@@ -180,10 +219,10 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
       while (i < len && src[i] !== quote) {
         if (src[i] === '\\') {
           if (i + 1 < len) {
-            const next = src[i + 1];
-            if (next === '\n') line++;
-            else value += next;
-            i += 2;
+            const esc = decodeEscape(src, i);
+            line += esc.lines;
+            value += esc.value;
+            i = esc.next;
             continue;
           }
         }

@@ -246,6 +246,17 @@ function tryStatementEndIfCatchExits(tokens, close) {
 }
 
 /**
+ * True when `prev` (the token before an assignment target) ends a statement, so the assignment is
+ * not the body of a braceless `if`/`else`/loop or part of a `&&`/`||`/`?:` operand.
+ *
+ * @param {JsToken | undefined} prev
+ * @returns {boolean}
+ */
+function isStatementStart(prev) {
+  return !prev || isPunct(prev, ';') || isPunct(prev, '}');
+}
+
+/**
  * Check-then-use on the same path, reported as file-system-race:
  *   - CodeQL parity: a FileCheck (exists/access/stat/lstat/open) then a FileUse
  *     (readFile/writeFile/appendFile/open) on the same variable, property path, or constant;
@@ -254,7 +265,8 @@ function tryStatementEndIfCatchExits(tokens, close) {
  *     unlink/rm of the same path expression.
  * The use must come later in code the check dominates (approximated per block: braceless
  * bodies, conditional evaluation, try/catch, and nested function bodies are handled); the scan
- * stops at the end of the enclosing block or at a reassignment of the path variable.
+ * stops at the end of the enclosing block or at a reassignment of the path variable that
+ * dominates the use (same block level, not in a braceless or conditional branch).
  *
  * @param {JsToken[]} tokens
  * @param {CallSite[]} calls
@@ -302,7 +314,8 @@ function findFileSystemRaces(tokens, calls) {
         continue;
       }
       if (singleIdent && t.type === 'ident' && t.value === singleIdent && isPunct(tokens[j + 1], '=') &&
-          !isPunct(tokens[j + 2], '=') && !isPunct(tokens[j - 1], '.')) {
+          !isPunct(tokens[j + 2], '=') && !isPunct(tokens[j - 1], '.') &&
+          depth === 0 && isStatementStart(tokens[j - 1])) {
         break;
       }
       const use = byIndex.get(j);
