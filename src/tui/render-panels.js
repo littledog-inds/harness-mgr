@@ -1,7 +1,8 @@
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
-import { fitActionHints, packSegments, truncatePathMiddle } from './hints.js';
+import { fitActionHints, packSegments, renderFooterNotice, truncatePathMiddle } from './hints.js';
+export { renderFooterNotice };
 import {
   c,
   theme,
@@ -1678,22 +1679,6 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   });
 }
 
-export function renderFooterNotice(n, width, { dismissible = true } = {}) {
-  const isAscii = getIconMode() === 'ascii';
-  const badge =
-    n.level === 'error'
-      ? theme.err(c.bold(`${icons.error} ERROR:`))
-      : n.level === 'warn'
-        ? theme.warn(c.bold(`${icons.warn} NOTE:`))
-        : n.level === 'ok'
-          ? theme.ok(`${icons.check}`)
-          : theme.info(isAscii ? '*' : '·');
-  const msgCol = n.level === 'error' ? theme.err : n.level === 'warn' ? theme.warn : theme.text;
-  const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
-  const maxMsgW = Math.max(12, width - visibleLength(badge) - visibleLength(dismiss) - 3);
-  return ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n.text)), maxMsgW) + dismiss;
-}
-
 export function buildFooter(state, width) {
   const isAscii = getIconMode() === 'ascii';
   const lrHint = isAscii ? '<>' : '←→';
@@ -1709,12 +1694,12 @@ export function buildFooter(state, width) {
   // Active modals own their own internal footer as the single source of truth;
   // keep outer row silent unless a persistent notice needs attention.
   if (topModal) {
-    return state?.notice ? renderFooterNotice(state.notice, width) : '';
+    return state?.notice ? renderFooterNotice(state.notice, width, { reportable: false }) : '';
   }
 
   // Prioritize persistent error / warning / success notices so they are NEVER truncated behind key hints
   if (state?.notice) {
-    return renderFooterNotice(state.notice, width);
+    return renderFooterNotice(state.notice, width, { unfiledErrors: state?.errorInboxUnfiled });
   }
 
   const effectiveUi = getEffectiveUi(state);
@@ -1831,7 +1816,7 @@ export function buildFooter(state, width) {
   }
 
   const safeW = Math.max(1, Math.floor(Number(width) || 80));
-  // Subtle badge while recorded errors wait for `!` > Tab > U (#675).
+  // Subtle badge while recorded errors wait for `!` > U U (#675, #863).
   const unfiledErrors = Math.max(0, Math.floor(Number(state?.errorInboxUnfiled) || 0));
   if (unfiledErrors > 0) pairs = [['!', `${unfiledErrors} new error${unfiledErrors === 1 ? '' : 's'}`], ...pairs];
   const fittedParts = [];

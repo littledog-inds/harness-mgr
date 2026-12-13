@@ -1,7 +1,7 @@
 /**
  * Width-aware Inspector hint helpers (#508).
  */
-import { getIconMode, theme } from '../ansi.js';
+import { c, getIconMode, icons, sanitizeText, theme } from '../ansi.js';
 import { isAsciiMode, truncateVisible, visibleLength } from '../text.js';
 
 /**
@@ -79,4 +79,56 @@ export function truncatePathMiddle(value, width) {
     tail = next;
   }
   return prefix + tail;
+}
+
+/**
+ * Render the single-row footer notice bar (`NOTE:` / `ERROR:` / success / info).
+ * Shows a concise `!` report shortcut (`! N error(s)` or `! report`) alongside
+ * `Esc dismiss` when a `warn`/`error` notice is active or unfiled recorded errors
+ * exist, without reducing the notice message below 12 columns.
+ *
+ * @param {{ level?: string, text?: string } | null | undefined} n
+ * @param {number} width
+ * @param {{ dismissible?: boolean, unfiledErrors?: number, reportable?: boolean }} [opts]
+ * @returns {string}
+ */
+export function renderFooterNotice(n, width, { dismissible = true, unfiledErrors = 0, reportable = true } = {}) {
+  const safeW = Math.max(1, Math.floor(Number(width) || 80));
+  const isAscii = getIconMode() === 'ascii';
+  const level = n?.level;
+  const badge =
+    level === 'error'
+      ? theme.err(c.bold(`${icons.error} ERROR:`))
+      : level === 'warn'
+        ? theme.warn(c.bold(`${icons.warn} NOTE:`))
+        : level === 'ok'
+          ? theme.ok(`${icons.check}`)
+          : theme.info(isAscii ? '*' : '·');
+  const msgCol = level === 'error' ? theme.err : level === 'warn' ? theme.warn : theme.text;
+  const dismiss = dismissible ? `  ${theme.keyCap('Esc')} ${theme.muted('dismiss')}` : '';
+  const badgeW = visibleLength(badge);
+  const dismissW = visibleLength(dismiss);
+  const unfiled = Math.max(0, Math.floor(Number(unfiledErrors) || 0));
+  const isSevere = level === 'error' || level === 'warn';
+
+  let reportHint = '';
+  if (reportable && (isSevere || unfiled > 0)) {
+    const candidates =
+      unfiled > 0
+        ? [
+            `  ${theme.keyCap('!')} ${theme.muted(`${unfiled} error${unfiled === 1 ? '' : 's'}`)}`,
+            `  ${theme.keyCap('!')} ${theme.muted('report')}`,
+          ]
+        : [`  ${theme.keyCap('!')} ${theme.muted('report')}`];
+    for (const cand of candidates) {
+      if (safeW - badgeW - dismissW - visibleLength(cand) - 3 >= 12) {
+        reportHint = cand;
+        break;
+      }
+    }
+  }
+
+  const maxMsgW = Math.max(12, safeW - badgeW - dismissW - visibleLength(reportHint) - 3);
+  const line = ' ' + badge + ' ' + truncateVisible(msgCol(sanitizeText(n?.text ?? '')), maxMsgW) + reportHint + dismiss;
+  return truncateVisible(line, safeW);
 }

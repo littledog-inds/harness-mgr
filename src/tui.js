@@ -178,7 +178,7 @@ import {
 import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createErrorInboxActions } from './tui/actions/error-inbox.js';
 import { isRecentTuiFailureToast } from './tui/actions/activity.js';
-import { loadErrorInbox } from './tui/error-inbox.js';
+import { loadErrorInbox, resolveBugReportActiveContext } from './tui/error-inbox.js';
 import { onNewErrorRecorded, recordError } from './error-journal.js';
 import { createActionMenuController } from './tui/action-menu.js';
 import { createSkillUpdateWatcher } from './tui/skill-update-drift.js';
@@ -3681,11 +3681,11 @@ export async function runTui(opts = {}) {
       statusMessage: null,
       statusKind: null,
       view: bugOpts.view === 'errors' ? 'errors' : 'report',
-      errorTabCount: loadErrorInbox().entries.length,
+      errorTabCount: bugOpts.view === 'errors' ? 0 : loadErrorInbox().entries.length,
     };
     state.bugReportModal = bm;
     if (bm.view === 'errors') errorInboxActions.openRecordedErrors(bm);
-    render();
+    else render();
 
     if (!allowGh) return;
     probeGhForBugReportWithMod(bugReportMod, bm);
@@ -3713,31 +3713,9 @@ export async function runTui(opts = {}) {
     const list = getListForTab(state, tid);
     const slot = getSelectedSlot(state, tid);
     const activeItem = list[state.selected?.[slot] ?? 0] || null;
-    if (tid === 'doctor') {
-      openBugReportModal({
-        contextKind: 'doctor',
-        item: activeItem,
-        doctorDiagnostics: state.doctorDiagnostics,
-        includeDiagnostics: true,
-        ...extraOpts,
-      });
-      return;
-    }
-    if (activeItem && extraOpts.forceGeneral !== true) {
-      openBugReportModal({
-        contextKind: 'item',
-        item: activeItem,
-        tabId: tid,
-        includeDiagnostics: Boolean(extraOpts.includeDiagnostics),
-        ...extraOpts,
-      });
-      return;
-    }
-    openBugReportModal({
-      contextKind: 'general',
-      includeDiagnostics: extraOpts.includeDiagnostics ?? true,
-      ...extraOpts,
-    });
+    const { bugOpts, syncedUnfiled } = resolveBugReportActiveContext({ state, tid, activeItem, extraOpts });
+    if (typeof syncedUnfiled === 'number') state.errorInboxUnfiled = syncedUnfiled;
+    openBugReportModal(bugOpts);
   }
 
   function toggleBugReportDiagnosticsWithMod(bugReportMod, bm) {
