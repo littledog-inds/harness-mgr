@@ -519,6 +519,10 @@ export type DoctorDiagnosticsResult = {
     toolchains: Array<Record<string, any>>;
     authPresence: Record<string, any>;
     nativeDoctorTargets: Array<Record<string, any>>;
+    /**
+     * - Node.js runtime report (manager, EOL, Active LTS) when the caller resolved one (#595).
+     */
+    nodeRuntime?: Record<string, any>;
 };
 export type ActivityEntry = {
     /**
@@ -1310,6 +1314,7 @@ export type CliJsonValidationResult = {
  * @property {Array<Record<string, any>>} toolchains
  * @property {Record<string, any>} authPresence
  * @property {Array<Record<string, any>>} nativeDoctorTargets
+ * @property {Record<string, any>} [nodeRuntime] - Node.js runtime report (manager, EOL, Active LTS) when the caller resolved one (#595).
  */
 /**
  * One persisted, secret-redacted activity-log record (`<configDir>/activity.jsonl`).
