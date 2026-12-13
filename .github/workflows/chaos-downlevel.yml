@@ -1,6 +1,6 @@
 name: QAos Monkey Downlevel
 
-# Continuous downlevel chaos QA (#680). Every 6 hours, each leg runs fresh random seeds: a brand-new
+# Continuous downlevel chaos QA (#680). Every 3 hours, each leg runs fresh random seeds: a brand-new
 # sandbox per round with outdated harnesses, utilities, MCP servers, LSPs, and drifted skills under a
 # random package-manager profile, random batch / one-at-a-time hm updates mixed with other hm
 # commands, invariant checks after every step, and teardown of the sandbox. The Linux container leg
@@ -10,7 +10,7 @@ name: QAos Monkey Downlevel
 
 on:
   schedule:
-    - cron: '41 */6 * * *'
+    - cron: '41 */3 * * *'
   workflow_dispatch:
     inputs:
       rounds:
