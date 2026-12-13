@@ -1,0 +1,24 @@
+{
+  "effortPoints": {
+    "XS": 1,
+    "S": 2,
+    "M": 4,
+    "L": 8,
+    "XL": 13,
+    "unknown": 3
+  },
+  "defaultMaxPoints": 28,
+  "defaultMaxIssues": 12,
+  "activeReleaseMaxPoints": 32,
+  "frozenMilestones": ["v3.0.0", "v4.0.0"],
+  "backlogMilestone": "Backlog",
+  "pinLabel": "milestone: pinned",
+  "inProgressLabel": "status: in progress",
+  "maxNewMilestonesPerRun": 2,
+  "maxMovesPerRun": 20,
+  "model": {
+    "anthropic": "claude-haiku-5-5",
+    "githubModels": "openai/gpt-4.1-mini"
+  }
+}
+
