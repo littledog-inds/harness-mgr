@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { resolveExternalNodeTool } from './external-tool.mjs';
 import { createHostileHome } from './lib/hostile-env.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -62,8 +63,26 @@ function packedVersion() {
   return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')).version;
 }
 
+function resolveNpmCommand(env = process.env) {
+  const tool = resolveExternalNodeTool('npm', REPO_ROOT, { env });
+  if (tool.found) return { command: tool.command, prefixArgs: tool.prefixArgs };
+  const nodeDir = path.dirname(process.execPath);
+  for (const cand of [
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]) {
+    if (fs.existsSync(cand)) return { command: process.execPath, prefixArgs: [cand] };
+  }
+  return { command: 'npm', prefixArgs: [] };
+}
+
+function runNpm(args, opts = {}) {
+  const { command, prefixArgs } = resolveNpmCommand(opts.env || process.env);
+  return run(command, [...prefixArgs, ...args], opts);
+}
+
 function npmPackTarball(destDir) {
-  const out = expectOk(run('npm', ['pack', '--json', '--pack-destination', destDir], { env: process.env }), 'npm pack');
+  const out = expectOk(runNpm(['pack', '--json', '--pack-destination', destDir], { env: process.env }), 'npm pack');
   const name = JSON.parse(out)[0].filename;
   return path.join(destDir, name);
 }
@@ -83,7 +102,7 @@ function checkNpmPack({ work, env }) {
   const tarball = npmPackTarball(work);
   const prefix = path.join(work, 'npm prefix');
   fs.mkdirSync(prefix);
-  expectOk(run('npm', ['install', '--prefix', prefix, '--ignore-scripts', '--no-audit', '--no-fund', tarball], { env }), 'npm install');
+  expectOk(runNpm(['install', '--prefix', prefix, '--ignore-scripts', '--no-audit', '--no-fund', tarball], { env }), 'npm install');
   const bin = path.join(prefix, 'node_modules', 'harness-mgr', 'bin', 'hm.js');
   const ver = expectOk(run(process.execPath, [bin, '--version'], { env }), 'packed hm --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
@@ -134,16 +153,36 @@ function checkInstallSh({ work, home, env }) {
   return `install.sh --git installs and reports ${ver}`;
 }
 
-function checkInstallPs1({ work, home, env }) {
+function checkInstallPs1({ work, env }) {
   if (process.platform !== 'win32') return 'skipped: Windows only';
   const installDir = path.join(work, 'install dir');
-  expectOk(run('pwsh', ['-NoProfile', '-File', 'scripts/install.ps1', '-Git', '-Yes', '-InstallDir', installDir], { env: gitRedirectEnv(env) }), 'install.ps1 -Git');
-  const shim = path.join(home, '.local', 'bin', 'hm.cmd');
+  // Security invariant: install.ps1 must reject cmd.exe shell metacharacters (&, !) in BinDir.
+  const rejected = run('pwsh', ['-NoProfile', '-File', 'scripts/install.ps1', '-Git', '-Yes', '-InstallDir', installDir], { env: gitRedirectEnv(env) });
+  assert.notEqual(rejected.status, 0, 'install.ps1 should reject shell metacharacters in USERPROFILE/.local/bin');
+  assert.match(`${rejected.stdout}\n${rejected.stderr}`, /unsupported or unsafe shell characters/i);
+
+  // Full install E2E in a Windows-valid spaces + Unicode profile (no cmd.exe metacharacters).
+  const safeHome = path.join(work, 'hm hostile Ünïcödé 日本語 dir');
+  const appData = path.join(safeHome, 'AppData', 'Roaming');
+  const localAppData = path.join(safeHome, 'AppData', 'Local');
+  const tmpDir = path.join(safeHome, 'tmp');
+  for (const d of [appData, localAppData, tmpDir]) fs.mkdirSync(d, { recursive: true });
+  const psEnv = {
+    ...env,
+    HOME: safeHome,
+    USERPROFILE: safeHome,
+    APPDATA: appData,
+    LOCALAPPDATA: localAppData,
+    TEMP: tmpDir,
+    TMP: tmpDir,
+  };
+  expectOk(run('pwsh', ['-NoProfile', '-File', 'scripts/install.ps1', '-Git', '-Yes', '-InstallDir', installDir], { env: gitRedirectEnv(psEnv) }), 'install.ps1 -Git');
+  const shim = path.join(safeHome, '.local', 'bin', 'hm.cmd');
   assert.ok(fs.existsSync(shim), 'install.ps1 wrote no hm.cmd shim');
-  const ver = expectOk(run(process.execPath, [path.join(installDir, 'bin', 'hm.js'), '--version'], { env }), 'installed hm --version').trim();
+  const ver = expectOk(run(process.execPath, [path.join(installDir, 'bin', 'hm.js'), '--version'], { env: psEnv }), 'installed hm --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
-  assertForwardsMetacharArgs(process.execPath, [path.join(installDir, 'bin', 'hm.js')], env, 'install.ps1 install');
-  return `install.ps1 -Git installs and reports ${ver}`;
+  assertForwardsMetacharArgs(process.execPath, [path.join(installDir, 'bin', 'hm.js')], psEnv, 'install.ps1 install');
+  return `install.ps1 -Git rejects unsafe BinDir and installs cleanly (${ver})`;
 }
 
 function checkHmExe({ work, env }) {
@@ -156,7 +195,12 @@ function checkHmExe({ work, env }) {
   const zipArgs = ['scripts/build-windows-zip.mjs', '--arch', arch, '--out-dir', zipDir, `--launcher-exe-${arch}`, exeIn, '--json'];
   const zip = JSON.parse(expectOk(run(process.execPath, zipArgs, { env }), 'build zip'));
   const extractDir = path.join(work, 'portable');
-  expectOk(run('pwsh', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force', zip.artifacts[0].outPath, extractDir], { env }), 'extract zip');
+  expectOk(
+    run('pwsh', ['-NoProfile', '-Command', 'Expand-Archive -LiteralPath $env:HM_PREPUBLISH_ZIP -DestinationPath $env:HM_PREPUBLISH_DEST -Force'], {
+      env: { ...env, HM_PREPUBLISH_ZIP: zip.artifacts[0].outPath, HM_PREPUBLISH_DEST: extractDir },
+    }),
+    'extract zip'
+  );
   const exe = path.join(extractDir, 'hm.exe');
   const ver = expectOk(run(exe, ['--version'], { env }), 'hm.exe --version').trim();
   assert.equal(ver, `hm v${packedVersion()}`);
