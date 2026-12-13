@@ -1,3 +1,4 @@
+import { kvRow } from './primitives.js';
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
@@ -1095,11 +1096,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   });
 }
 
-export function kvRow(label, value, innerW) {
-  const minLabelW = Math.max(10, visibleLength(label) + 1);
-  const lbl = padRight(theme.muted(label), minLabelW);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - minLabelW - 2));
-}
+export { kvRow };
 
 /** `kvRow` for filesystem paths: middle-truncates so the basename stays visible (#508). */
 function pathRow(label, value, innerW) {

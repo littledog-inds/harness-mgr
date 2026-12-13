@@ -1,12 +1,12 @@
 // Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
 
+import { doctorRow as kvRow } from './primitives.js';
 import { memoDerived } from './derived.js';
 import {
   c,
   theme,
   BOX,
   getSpinnerFrame,
-  padRight,
   createTableRowFormatter,
   truncateVisible,
   visibleLength,
@@ -415,11 +415,6 @@ function getSelectedIndex(state, listLen) {
         : 0;
   if (listLen <= 0) return 0;
   return Math.max(0, Math.min(rawSel, listLen - 1));
-}
-
-function kvRow(label, value, innerW) {
-  const lbl = padRight(theme.muted(label), 10);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - 12));
 }
 
 /**

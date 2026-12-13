@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -669,11 +670,11 @@ function extractFlagDescriptionKeys(sharedSrc) {
   return keys;
 }
 
-function extractValueFlagsFromParser(sharedSrc) {
+function extractValueFlagsFromParser(sharedSrc, specSrc) {
   const valueFlags = new Set();
   const parsedFlags = new Set();
 
-  const valueFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+VALUE_FLAGS\s*=\s*Object\.freeze\(\[/, '[', ']');
+  const valueFlagsBlock = extractExportedBlock(specSrc, /export\s+const\s+VALUE_FLAGS\s*=\s*Object\.freeze\(\[/, '[', ']');
   if (valueFlagsBlock) {
     for (const m of valueFlagsBlock.matchAll(/\bflag\s*:\s*['"](--?[A-Za-z0-9-]+)['"]/g)) {
       valueFlags.add(m[1]);
@@ -1198,13 +1199,21 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
 
   const errorsBeforeShared = inputErrors.length;
   const sharedSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
+  // Older checkouts keep both the parser and command specs in shared.js.
+  const tokens = tokenizeJs(sharedSrc);
+  const hasSeparateSpecs = tokens.some((token, index) =>
+    token.type === 'string' && token.value === './command-specs.js' &&
+    tokens[index - 1]?.type === 'ident' && tokens[index - 1].value === 'from'
+  );
+  const specFile = hasSeparateSpecs ? 'src/cli/command-specs.js' : 'src/cli/shared.js';
+  const specSrc = specFile === 'src/cli/shared.js' ? sharedSrc : readRequired(specFile);
   const sharedReadOk = rootIsDir && inputErrors.length === errorsBeforeShared;
   const binSrc = rootIsDir ? readRequired('bin/hm.js') : '';
   const manSrc = readOpt('man/hm.1') || '';
   const readmeSrc = readOpt('README.md') || '';
   const cliRefSrc = readOpt('docs/cli-reference.md');
 
-  const globalFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+GLOBAL_FLAGS\s*=\s*\[/, '[', ']');
+  const globalFlagsBlock = extractExportedBlock(specSrc, /export\s+const\s+GLOBAL_FLAGS\s*=\s*\[/, '[', ']');
   const globalFlags = globalFlagsBlock ? extractStringLiterals(globalFlagsBlock) : [];
 
   const rootAllowedBlock = extractExportedBlock(
@@ -1216,16 +1225,16 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const rootExtraFlags = rootAllowedBlock ? extractStringLiterals(rootAllowedBlock) : [];
   const rootAllowedFlags = [...new Set([...globalFlags, ...rootExtraFlags])];
 
-  const commandSpecs = extractCommandSpecsFromSource(sharedSrc);
+  const commandSpecs = extractCommandSpecsFromSource(specSrc);
   // Checked after every successful read: an empty (0-byte) file is a successful read with zero specs.
   if (sharedReadOk && commandSpecs.length === 0) {
     inputErrors.push({
-      input: 'src/cli/shared.js',
-      reason: 'No command specs found in "src/cli/shared.js" (COMMAND_SPECS / COMMAND_HELP yielded zero entries)',
+      input: specFile,
+      reason: `No command specs found in "${specFile}" (COMMAND_SPECS / COMMAND_HELP yielded zero entries)`,
     });
   }
-  const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
-  const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
+  const flagDescriptions = extractFlagDescriptionKeys(specSrc);
+  const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc, specSrc);
   const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
 
   /** @type {Map<string, Set<string>>} */

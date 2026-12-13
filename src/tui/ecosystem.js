@@ -1,6 +1,7 @@
 // Modular 3-pane Ecosystem stack explorer (Issue #1)
 // 100% pure rendering & data transforms — zero filesystem or network I/O.
 
+import { ecosystemRow as kvRow, ecosystemLabelWidth } from './primitives.js';
 import path from 'node:path';
 import { memoDerived } from './derived.js';
 import {
@@ -1653,15 +1654,9 @@ export function buildEcosystemMasterPanel(state, width, height, hitMap = null, o
   });
 }
 
-function kvRow(label, value, innerW) {
-  const lblW = Math.min(10, Math.max(6, Math.floor(innerW * 0.30)));
-  const lbl = padRight(theme.muted(label), lblW);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - lblW - 2));
-}
-
 function pushWrappedField(content, label, text, innerW, colorFn = theme.muted) {
   const clean = sanitizeText(text || '—');
-  const lblW = Math.min(10, Math.max(6, Math.floor(innerW * 0.30)));
+  const lblW = ecosystemLabelWidth(innerW);
   const valW = Math.max(6, innerW - lblW - 2);
   const lines = wrapText(clean, valW);
   for (let i = 0; i < lines.length; i++) {

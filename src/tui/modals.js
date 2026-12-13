@@ -1,3 +1,4 @@
+import { buildModalFooter } from './primitives.js';
 import os from 'node:os';
 import { resolveDiagnosticScope, DIAGNOSTIC_SCOPE_LABELS } from '../diagnostic-scope.js';
 import { IS_WIN } from '../platform.js';
@@ -46,8 +47,7 @@ export function buildDetailPopupFooter(innerW) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
-  const line = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
-  return truncateVisible(line, innerW);
+  return buildModalFooter(candidates, innerW);
 }
 
 /** @returns {any} */
@@ -1250,11 +1250,7 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
   const safeW = Math.max(10, Math.floor(Number(maxWidth) || 78));
 
   const pickBanner = (candidates) =>
-    clipRenderedLineForMode(
-      candidates.find((cand) => visibleLength(cand) <= safeW) || candidates[candidates.length - 1],
-      safeW,
-      isAscii
-    );
+    buildModalFooter(candidates, safeW, (line, width) => clipRenderedLineForMode(line, width, isAscii));
 
   if (m?.cancelled) {
     const glyph = isAscii ? '[X]' : icons.cancel;
@@ -1487,11 +1483,7 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const pickFooter = (candidates) =>
-    clipRenderedLineForMode(
-      candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1],
-      innerW,
-      isAscii
-    );
+    buildModalFooter(candidates, innerW, (line, width) => clipRenderedLineForMode(line, width, isAscii));
 
   if (canRestart) {
     const lead = innerW >= 70 ? ` ${theme.ok(icons.pointer)} ` : ' ';

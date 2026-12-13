@@ -1,3 +1,4 @@
+import { isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_CONFIG } from '../config.js';
@@ -308,10 +309,6 @@ function fitVariant(variants, maxWidth, isAscii) {
     if (visibleLength(variant) <= maxWidth) return variant;
   }
   return clipLine(variants[variants.length - 1], maxWidth, isAscii);
-}
-
-function ruleLine(innerW) {
-  return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
 
 function categoryColor(category) {
@@ -753,14 +750,6 @@ function cycleChoice(choices, current, dir) {
   const idx = choices.indexOf(current);
   const start = idx >= 0 ? idx : 0;
   return choices[(start + dir + choices.length) % choices.length];
-}
-
-function isEscapeKey(key, str) {
-  return key?.name === 'escape' || str === '\x1b';
-}
-
-function isSpaceKey(key, str) {
-  return key?.name === 'space' || str === ' ';
 }
 
 /**
