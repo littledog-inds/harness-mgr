@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { IS_WIN, IS_WSL, normalizeFsPath } from '../platform.js';
-import { isWslInteropDir } from '../inventory-cache.js';
+import { nativePathEntry } from '../inventory-cache.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import {
   getWinPathExts,
@@ -404,14 +404,14 @@ export function readJsonSafe(filePath) {
   }
 }
 
-export function parsePathEnvDirs(pathEnv) {
+export function parsePathEnvDirs(pathEnv, opts = {}) {
   const sep = IS_WIN ? ';' : ':';
   const raw = pathEnv ?? (process.env.PATH || process.env.Path || '');
   const dirs = [];
   const seen = new Set();
   for (const part of String(raw).split(sep)) {
-    const cleaned = part.trim().replace(/^"|"$/g, '');
-    if (!cleaned || isWslInteropDir(cleaned, { isWsl: IS_WSL })) continue;
+    const cleaned = nativePathEntry(part.trim().replace(/^"|"$/g, ''), !IS_WIN && (opts.isWsl ?? IS_WSL), opts.cwd);
+    if (!cleaned) continue;
     const norm = normalizeFsPath(cleaned);
     if (!seen.has(norm)) {
       seen.add(norm);
@@ -440,7 +440,7 @@ export function findExecutableInDirs(cmdName, dirs, winExts = null) {
 }
 
 export function createPathCommandResolver(opts = {}) {
-  const pathDirs = parsePathEnvDirs(opts.pathEnv);
+  const pathDirs = parsePathEnvDirs(opts.pathEnv, opts);
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
   const cache = new Map();
   return (cmdName) => {

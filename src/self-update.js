@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { getCacheDir, isHomebrewCellarPath } from './platform.js';
+import { getCacheDir, isHomebrewCellarPath, IS_WSL } from './platform.js';
+import { nativePathEntry } from './inventory-cache.js';
 import { stripAnsi } from './text.js';
 import {
   createLinkedTimeoutController,
@@ -862,19 +863,26 @@ function isExcludedSubprocessPath(candidatePath, ctx, { allowInsideCwd = false }
   return false;
 }
 
-function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, processCwd, nodeExecPath }) {
-  const ctx = buildExclusionContext({ installDir, processCwd, platform });
-  const sep = platform === 'win32' ? ';' : ':';
-  const isAbs = platform === 'win32' ? (d) => path.win32.isAbsolute(d) : (d) => path.posix.isAbsolute(d);
+function updateProcessCwd(opts) {
+  return typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
+}
 
-  let trustedNodeDir = null;
-  if (typeof nodeExecPath === 'string' && nodeExecPath.trim()) {
-    const candidateNodeDir =
-      platform === 'win32' ? path.win32.dirname(nodeExecPath.trim()) : path.posix.dirname(nodeExecPath.trim());
-    if (isAbs(candidateNodeDir) && !isExcludedSubprocessPath(candidateNodeDir, ctx, { allowInsideCwd: true })) {
-      trustedNodeDir = candidateNodeDir;
-    }
-  }
+function updateToolDir(dir, platform, opts) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return paths.isAbsolute(dir) ? nativePathEntry(dir, platform === 'linux' && (opts.isWsl ?? IS_WSL)) : null;
+}
+
+function updateNodeDir(platform, opts) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const node = typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+  return updateToolDir(paths.dirname(node), platform, opts);
+}
+
+function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, opts, includeNodeDir = true }) {
+  const ctx = buildExclusionContext({ installDir, processCwd: updateProcessCwd(opts), platform });
+  const sep = platform === 'win32' ? ';' : ':';
+  const nodeDir = includeNodeDir ? updateNodeDir(platform, opts) : null;
+  const trustedNodeDir = nodeDir && !isExcludedSubprocessPath(nodeDir, ctx, { allowInsideCwd: true }) ? nodeDir : null;
 
   const out = {};
   let sawPathKey = false;
@@ -893,9 +901,8 @@ function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, 
       };
       if (trustedNodeDir) pushDir(trustedNodeDir);
       for (const rawEntry of v.split(sep)) {
-        const dir = rawEntry.trim();
-        if (!dir || !isAbs(dir)) continue;
-        if (isExcludedSubprocessPath(dir, ctx)) continue;
+        const dir = updateToolDir(rawEntry.trim(), platform, opts);
+        if (!dir || isExcludedSubprocessPath(dir, ctx)) continue;
         pushDir(dir);
       }
       out[k] = kept.join(sep);
@@ -910,15 +917,15 @@ function buildSanitizedSubprocessEnv({ env = process.env, platform, installDir, 
 }
 
 /** @param {Record<string, any>} ctx */
-function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
+export function resolveSelfUpdateBash({ platform, env, opts = {}, useCustomRunCmd = false }) {
   if (typeof opts.bashBin === 'string' && opts.bashBin.trim()) {
     return opts.bashBin.trim();
   }
   const candidates = ['/bin/bash', '/usr/bin/bash'];
   const rawPath = typeof env?.PATH === 'string' ? env.PATH : '';
   for (const entry of rawPath.split(':')) {
-    const dir = entry.trim();
-    if (!dir || !path.posix.isAbsolute(dir)) continue;
+    const dir = updateToolDir(entry.trim(), platform, opts);
+    if (!dir) continue;
     candidates.push(path.posix.join(dir, 'bash'));
   }
   if (process.platform !== 'win32') {
@@ -941,16 +948,12 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
   if (typeof opts.npmBin === 'string' && opts.npmBin.trim()) {
     return opts.npmBin.trim();
   }
-  const processCwd = typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
-  const ctx = buildExclusionContext({ installDir, processCwd, platform });
-  const nodeExecPath =
-    typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
+  const ctx = buildExclusionContext({ installDir, processCwd: updateProcessCwd(opts), platform });
 
-  // 1. Prefer npm colocated beside the active Node executable.
-  // Never exclude a verified active Node bin directory (e.g. $HOME/.nvm/...) just because cwd is $HOME.
-  if (nodeExecPath) {
-    const nodeDir = platform === 'win32' ? path.win32.dirname(nodeExecPath) : path.dirname(nodeExecPath);
-    if (platform === 'win32' && path.win32.isAbsolute(nodeDir)) {
+  // Prefer npm beside the active Node executable, including native version managers under $HOME.
+  const nodeDir = updateNodeDir(platform, opts);
+  if (nodeDir) {
+    if (platform === 'win32') {
       for (const name of ['npm.cmd', 'npm.exe']) {
         const candidate = path.win32.join(nodeDir, name);
         try {
@@ -961,7 +964,7 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
           continue;
         }
       }
-    } else if (platform !== 'win32' && path.posix.isAbsolute(nodeDir)) {
+    } else {
       const candidate = path.posix.join(nodeDir, 'npm');
       try {
         const st = fs.statSync(candidate);
@@ -979,7 +982,7 @@ function resolveSelfUpdateNpm({ platform, installDir, cwd, env = process.env, op
   }
 
   // 2. Fallback to absolute non-project PATH entries (excluding CWD itself, installDir, and node_modules/.bin)
-  const sanitizedEnv = buildSanitizedSubprocessEnv({ env, platform, installDir, processCwd, nodeExecPath: null });
+  const sanitizedEnv = buildSanitizedSubprocessEnv({ env, platform, installDir, opts, includeNodeDir: false });
   if (platform === 'win32') {
     const resolveCmd =
       typeof opts.resolveWindowsCommand === 'function' ? opts.resolveWindowsCommand : resolveWindowsCommand;
@@ -3206,17 +3209,7 @@ async function runReleaseSelfUpdate({
       );
     }
 
-    const processCwd =
-      typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
-    const nodeExecPath =
-      typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
-    const sanitizedEnv = buildSanitizedSubprocessEnv({
-      env: opts.env || process.env,
-      platform,
-      installDir,
-      processCwd,
-      nodeExecPath,
-    });
+    const sanitizedEnv = buildSanitizedSubprocessEnv({ env: opts.env || process.env, platform, installDir, opts });
     const bashBin = platform === 'win32' ? null : resolveSelfUpdateBash({ platform, env: sanitizedEnv, opts, useCustomRunCmd });
     const cmd = platform === 'win32' ? psBin : bashBin;
     const args =
@@ -3330,17 +3323,7 @@ async function runNpmSelfUpdate({
     return { ok: false, mode: 'npm', cancelled: true, beforeVer, afterVer: beforeVer };
   }
 
-  const processCwd =
-    typeof opts.processCwd === 'string' && opts.processCwd.trim() ? opts.processCwd.trim() : process.cwd();
-  const nodeExecPath =
-    typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim() ? opts.nodeExecPath.trim() : process.execPath;
-  const sanitizedNpmEnv = buildSanitizedSubprocessEnv({
-    env: opts.env || process.env,
-    platform,
-    installDir,
-    processCwd,
-    nodeExecPath,
-  });
+  const sanitizedNpmEnv = buildSanitizedSubprocessEnv({ env: opts.env || process.env, platform, installDir, opts });
 
   const isGithubTarball = npmSource === 'github-tarball';
   let targetVersion = expectedVersion;

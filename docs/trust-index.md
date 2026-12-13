@@ -52,7 +52,7 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | `validateRegistryPayload` | [src/registry.js#L699](../src/registry.js#L699) | Validates and sanitizes untrusted remote or bundled Discover registry JSON payloads, stripping ANSI/control sequences and rejecting unsafe URLs or install actions. |
 | `refreshRemoteRegistry` | [src/registry.js#L1537](../src/registry.js#L1537) | Fetches remote Discover registry JSON over HTTPS-only with manual redirect checks, 512 KiB streaming byte cap, schema validation, and per-URL atomic caching. |
 | `startRemoteControlServer` | [src/remote/server.js#L383](../src/remote/server.js#L383) | Starts the opt-in IPC and HTTP(S) TUI debug server (refused under the kill-switch) with 256-bit bearer auth, browser and foreign-Host blocking, TLS 1.2+ LAN binds (insecure LAN is read-only, private-source only, and expires), rate, connection, subscriber and wait caps, 64 KiB body caps, and secret-redacted outputs. |
-| `checkSelfUpdate` | [src/self-update.js#L475](../src/self-update.js#L475) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `checkSelfUpdate` | [src/self-update.js#L476](../src/self-update.js#L476) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
 | `uploadRecordedErrors` | [src/tui/actions/error-inbox.js#L75](../src/tui/actions/error-inbox.js#L75) | Files every new recorded error as a GitHub issue through gh (shell: false) after the user pressed U twice, linking issues that already exist for the fingerprint. |
 | `refreshRecordedErrors` | [src/tui/actions/error-inbox.js#L142](../src/tui/actions/error-inbox.js#L142) | Refreshes the GitHub status of linked recorded errors through gh (shell: false) and caches it in errors.jsonl; makes no request in offline mode. |
 | `getGithubApiAuthHeaders` | [src/versions.js#L927](../src/versions.js#L927) | Attaches optional GITHUB_TOKEN/GH_TOKEN bearer auth strictly to https://api.github.com requests unless opted out via HM_NO_GITHUB_AUTH=1 or useGithubToken=false, and refuses all other hosts or credentialed URLs. |
@@ -114,7 +114,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | `spawnHeadlessRemoteProcess` | [src/remote/headless.js#L167](../src/remote/headless.js#L167) | Spawns a detached headless hm remote TUI child process with shell: false and waits for its private session descriptor. |
 | `runSandboxForeground` | [src/remote/sandbox.js#L317](../src/remote/sandbox.js#L317) | Re-runs hm with shell: false and a sandbox-only environment, forwarding termination signals. |
 | `execCapture` | [src/scanner.js#L368](../src/scanner.js#L368) | Runs a short probe command through captureSubprocess with a timeout and process-tree teardown. |
-| `runSelfUpdate` | [src/self-update.js#L4024](../src/self-update.js#L4024) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `runSelfUpdate` | [src/self-update.js#L4007](../src/self-update.js#L4007) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 | `openSessionInTerminal` | [src/sessions.js#L1525](../src/sessions.js#L1525) | Spawns a terminal emulator with shell: false to resume a session in a new window or tab. |
 | `terminateChildProcess` | [src/subprocess.js#L58](../src/subprocess.js#L58) | Terminates spawned child process trees using detached POSIX process-group SIGKILL or Windows taskkill /PID /T /F without PID-reuse hazards. |
 | `killSurvivingProcessGroup` | [src/subprocess.js#L277](../src/subprocess.js#L277) | Sends SIGKILL to the surviving members of a detached POSIX process group. |
@@ -320,9 +320,9 @@ Install-mode classification, release version checks, and verified in-place upgra
 
 | Symbol | Location | Boundary |
 | --- | --- | --- |
-| `detectInstallMode` | [src/self-update.js#L294](../src/self-update.js#L294) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
-| `checkSelfUpdate` | [src/self-update.js#L475](../src/self-update.js#L475) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
-| `runSelfUpdate` | [src/self-update.js#L4024](../src/self-update.js#L4024) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
+| `detectInstallMode` | [src/self-update.js#L295](../src/self-update.js#L295) | Classifies the active hm installation (git, homebrew, release, global npm, or manual) using checkout, Cellar, and release ownership markers. |
+| `checkSelfUpdate` | [src/self-update.js#L476](../src/self-update.js#L476) | Queries npm registry or GitHub Releases (with anonymous fallback and redirect probe) for newer hm versions and caches results locally. |
+| `runSelfUpdate` | [src/self-update.js#L4007](../src/self-update.js#L4007) | Updates hm in place for verified git checkouts, release-installer archives, or global npm installs while refusing dirty trees, downgrades, and unmanaged directories. |
 
 <a id="remote-control"></a>
 ## `remote-control` — Remote Control (19)

@@ -16,19 +16,27 @@ const HM_PATH_COMMANDS = Object.freeze(['hm', 'harness-mgr']);
  * instead of a native Linux install. Returns null outside WSL or for a native path.
  *
  * @param {unknown} execPath Resolved `hm` entry path (normally `process.argv[1]`).
- * @param {{ isWsl?: boolean }} [opts]
+ * @param {{ isWsl?: boolean, installs?: Array<{ execPath: string, entryPath?: string, installDir?: string, stale: boolean }> }} [opts]
  */
 export function detectWslInteropHm(execPath, opts = {}) {
   const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
   if (!isWsl || typeof execPath !== 'string' || !execPath.startsWith('/')) return null;
   if (!isWslInteropDir(path.posix.normalize(execPath), { isWsl })) return null;
+  const nativeInstall = opts.installs?.find((install) => {
+    if (install.stale) return false;
+    const launcher = realpathSafe(install.execPath);
+    return launcher && [launcher, install.entryPath, install.installDir].every((p) => !isWslInteropDir(p, { isWsl }));
+  })?.execPath ?? null;
   return {
+    nativeInstall,
     key: 'hm-wsl-interop:active',
     kind: 'hm-wsl-interop',
     severity: 'info',
     title: 'hm runs from the Windows install through WSL interop',
     subtitle: 'Windows-hosted hm',
-    detail: `This hm lives on a Windows drive. Scans cross the slow /mnt boundary and can see Windows host tools. Install a native copy inside WSL (with a WSL-native npm, not one under /mnt) using: npm i -g harness-mgr`,
+    detail: nativeInstall
+      ? `Run the native hm at ${nativeInstall}, or move its directory ahead of the Windows drive in PATH.`
+      : `This hm lives on a Windows drive. Scans cross the slow /mnt boundary and can see Windows host tools. Install a native copy inside WSL (with a WSL-native npm, not one under /mnt) using: npm i -g harness-mgr`,
     harness: null,
     path: execPath,
     sizeBytes: 0,
@@ -399,7 +407,7 @@ export function checkHmInstallHygiene(opts = {}) {
   }
 
   const argv1 = opts.argv1 !== undefined ? opts.argv1 : opts.allowRepoRootFallback ? process.argv[1] : null;
-  const interopItem = isWin ? null : detectWslInteropHm(argv1, { isWsl: wsl });
+  const interopItem = isWin ? null : detectWslInteropHm(argv1, { isWsl: wsl, installs });
   if (interopItem) items.push(interopItem);
 
   return {

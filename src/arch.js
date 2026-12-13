@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { IS_WSL } from './platform.js';
-import { isWslInteropDir } from './inventory-cache.js';
+import { nativePathEntry } from './inventory-cache.js';
 
 let cachedMacHostArch = null;
 
@@ -458,14 +458,14 @@ function getRuntimePathDirs(opts = {}, platform = process.platform) {
   } else {
     rawDirs = (process.env.PATH || process.env.Path || '').split(path.delimiter);
   }
-
   const dirs = [];
+  const isWsl = platform === 'linux' && (opts.isWsl ?? IS_WSL);
   for (const raw of rawDirs) {
     if (typeof raw !== 'string') continue;
     const cleaned = raw.replace(/^"|"$/g, '').trim();
     if (!cleaned || !isAbsolutePathForPlatform(cleaned, platform)) continue;
-    if (platform !== 'win32' && isWslInteropDir(cleaned, { isWsl: typeof opts?.isWsl === 'boolean' ? opts.isWsl : IS_WSL })) continue;
-    dirs.push(cleaned);
+    const dir = nativePathEntry(cleaned, isWsl);
+    if (dir) dirs.push(dir);
   }
   return dirs;
 }
