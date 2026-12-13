@@ -322,18 +322,23 @@ test('#810 (5): stderr outputs gate ANSI on stderr color policy (shell.js trunca
     assert.equal(stdoutLogsOff.some((l) => ANSI_RE.test(l)), false, 'stdout log must respect stdout color off even when stderr color is on');
 
     // 5b. hm shell --show truncation warning writes to stderr using cErr
-    const bigZshrc = path.join(ISOLATED_HOME, '.zshrc');
-    fs.writeFileSync(bigZshrc, '#'.repeat(2 * 1024 * 1024 + 128) + '\n', 'utf8');
+    const bigProfile =
+      process.platform === 'win32'
+        ? path.join(ISOLATED_HOME, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1')
+        : path.join(ISOLATED_HOME, '.zshrc');
+    const profileQuery = process.platform === 'win32' ? 'pwsh' : '.zshrc';
+    fs.mkdirSync(path.dirname(bigProfile), { recursive: true });
+    fs.writeFileSync(bigProfile, '#'.repeat(2 * 1024 * 1024 + 128) + '\n', 'utf8');
     setStreamColorEnabled('stdout', true);
     setStreamColorEnabled('stderr', false);
-    const truncOff = await capture(() => cmdShell({ flags: new Set(['--show']), positional: [], cliShow: '.zshrc' }));
+    const truncOff = await capture(() => cmdShell({ flags: new Set(['--show']), positional: [], cliShow: profileQuery }));
     assert.equal(truncOff.thrown, null);
     assert.match(truncOff.stderr, /Output truncated/);
     assert.equal(ANSI_RE.test(truncOff.stderr), false, 'stderr truncation warning must not emit ANSI when stderr color is off');
 
     setStreamColorEnabled('stdout', false);
     setStreamColorEnabled('stderr', true);
-    const truncOn = await capture(() => cmdShell({ flags: new Set(['--show']), positional: [], cliShow: '.zshrc' }));
+    const truncOn = await capture(() => cmdShell({ flags: new Set(['--show']), positional: [], cliShow: profileQuery }));
     assert.equal(truncOn.thrown, null);
     assert.match(stripAnsi(truncOn.stderr), /Output truncated/);
     assert.equal(ANSI_RE.test(truncOn.stderr), true, 'stderr truncation warning should emit ANSI when stderr color is on');
