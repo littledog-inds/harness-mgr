@@ -1,13 +1,16 @@
 import { c, padRight } from '../ansi.js';
 import {
   ACTIVITY_ACTIONS,
+  activityLogFingerprint,
   clearActivityLog,
+  getActivityLogPath,
   isActivityLogEnabled,
   readActivityLog,
   selectActivityEntries,
 } from '../activity-log.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { guardPreMutation } from './pre-mutation.js';
 
 const DEFAULT_LOG_LIMIT = 20;
 
@@ -39,7 +42,7 @@ function colorOutcome(outcome) {
 
 /**
  * @feature config-writes
- * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes.
+ * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force).
  */
 export async function cmdLog(ctx) {
   const { flags, positional } = ctx;
@@ -81,7 +84,15 @@ export async function cmdLog(ctx) {
         return;
       }
     }
-    const res = clearActivityLog();
+    // Clearing deletes history: back the log up first. A failed backup stops here unless --force (#644).
+    // Only a log that hm itself would read is backed up. A symlink or a hard link is removed as a
+    // directory entry, so the content it points at is never read and is not lost.
+    const before = activityLogFingerprint();
+    if (before?.startsWith('other:')) {
+      throw new CliError('Refusing to clear the activity log: its path is not a regular file or a link.', { exitCode: 1, code: 'ACTIVITY_LOG_CLEAR_FAILED' });
+    }
+    const backupId = before?.startsWith('file:') ? await guardPreMutation(ctx, 'log-clear', [getActivityLogPath()], { destructive: true }) : null;
+    const res = clearActivityLog({ expectedFingerprint: before });
     if (!res.ok) {
       throw new CliError(`Failed to clear the activity log: ${cleanSingleLine(res.error || 'unknown error')}`, {
         exitCode: 1,
@@ -90,7 +101,7 @@ export async function cmdLog(ctx) {
       });
     }
     if (isJson) {
-      console.log(JSON.stringify({ ok: true, cleared: res.removed, path: res.path }, null, 2));
+      console.log(JSON.stringify({ ok: true, cleared: res.removed, path: res.path, backupId }, null, 2));
       return;
     }
     if (!isQuietMode(ctx)) {

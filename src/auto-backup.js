@@ -24,6 +24,11 @@ import {
 import { getConfigPath, loadConfigStrict } from './config.js';
 import { isMissingPathError, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
+import { removeCheckedArtifacts, treeIdentity } from './checked-removal.js';
+import { createDestructiveGate } from './destructive-gate.js';
+
+export { removeCheckedArtifacts, removeListedTree, treeIdentity } from './checked-removal.js';
+export { createDestructiveGate } from './destructive-gate.js';
 
 const STATE_FILE = 'auto-state.json';
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
@@ -37,6 +42,8 @@ const HOUR_MS = 3_600_000;
 const DESIGNED_EXCLUSIONS = new Set(['binary', 'ephemeral-cache', 'protected-auth']);
 /** A leftover tree about to be deleted must not crowd real snapshots out of the store. */
 const MAX_CLEAN_SNAPSHOT_BYTES = 5 * 1024 * 1024;
+/** How long a synchronous pre-mutation backup waits for a store lock that another backup holds. */
+const SYNC_LOCK_WAIT_MS = 1500;
 /** Raw bytes one scan may hash; text compresses well, so this is above the compressed store cap. */
 const MAX_SCAN_BYTES = 4 * MAX_STORE_BYTES;
 
@@ -742,12 +749,18 @@ async function snapshotTargets(action, targets, opts) {
   const present = await existingPathsAsync(targets);
   if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
   const { paths, refused } = await withLinkTargetsAsync(action, present);
-  const fileTargets = await fileTargetsAsync(paths);
-  const run = createPreMutationBackupAsync(action, paths, mutationBackupOptions({
-    ...opts,
-    ...(action === 'clean' ? { maxSnapshotCompressedBytes: MAX_CLEAN_SNAPSHOT_BYTES } : {}),
-  }, paths, fileTargets));
-  return withDiscoveryFailures(toMutationResult(await run, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
+  const run = createPreMutationBackupAsync(action, paths, snapshotOptions(action, paths, opts, opts.fileTargets ?? (await fileTargetsAsync(paths))));
+  return finishSnapshot(await run, targets, refused, opts);
+}
+
+/** One option set for the async and sync entry points, so the two cannot drift (#644). */
+function snapshotOptions(action, paths, opts, fileTargets = null) {
+  const capped = action === 'clean' ? { ...opts, maxSnapshotCompressedBytes: MAX_CLEAN_SNAPSHOT_BYTES } : opts;
+  return mutationBackupOptions(capped, paths, fileTargets);
+}
+
+function finishSnapshot(res, targets, refused, opts) {
+  return withDiscoveryFailures(toMutationResult(res, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
 }
 
 /** Lists built by `harnessBackupTargets` carry `missed`. */
@@ -760,13 +773,13 @@ function withDiscoveryFailures(res, targets, refused = []) {
   return { ok: false, backupId: res.backupId, error };
 }
 
-/** Synchronous variant for callers that mutate synchronously. Does not wait on a held lock. */
+/** Synchronous variant. It waits briefly for a store lock held by another process (#644). */
 export function snapshotBeforeMutationSync(action, targets, opts = {}) {
   const present = existingPaths(targets);
   if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
   const { paths, refused } = withLinkTargets(action, present);
-  const res = createPreMutationBackup(action, paths, { ...mutationBackupOptions(opts, paths), lockTimeoutMs: 0 });
-  return withDiscoveryFailures(toMutationResult(res, { ...opts, harnessTree: isHarnessTargets(targets) }), targets, refused);
+  const res = createPreMutationBackup(action, paths, { lockTimeoutMs: SYNC_LOCK_WAIT_MS, ...snapshotOptions(action, paths, opts) });
+  return finishSnapshot(res, targets, refused, opts);
 }
 
 /**
@@ -806,7 +819,8 @@ async function batchSnapshot(batch, action, opts, ownTargets = null) {
 }
 
 /**
- * Wrap a non-destructive mutator (update, repair): snapshot first, warn and continue on failure.
+ * Wrap a non-destructive mutator (update, repair): snapshot first, warn and continue on failure
+ * (or, with `requireBackup: true` in the arguments, return a failure and change nothing).
  * A `mutationBatch` in the arguments shares one snapshot across the batch and warns once.
  * @param {string} action
  * @param {(...args: any[]) => string[] | Promise<string[]>} getTargets
@@ -833,123 +847,13 @@ export function withPreMutationSnapshot(action, getTargets, mutate, opts = {}) {
       res = { ok: false, error: err?.message || String(err) };
     }
     if (signal?.aborted) return { ok: false, cancelled: true, code: 130, error: 'Cancelled' };
+    // A caller that must not change anything unbacked (the MCP server) passes `requireBackup` (#644).
+    if (!res.ok && args.some((a) => a?.requireBackup === true)) return { ok: false, code: 1, error: `Pre-${action} backup failed: ${res.error}` };
     if (!res.ok && warn) opts.onWarn?.(`Pre-${action} backup failed: ${res.error}`, ...args);
-    return mutate(...args);
+    const out = await mutate(...args);
+    // An object result names its snapshot, so a Doctor or MCP fix can report it (#644).
+    return res.backupId && out && typeof out === 'object' && !Array.isArray(out) ? { backupId: res.backupId, ...out } : out;
   };
-}
-
-/**
- * Gate for destructive TUI actions: a failed backup blocks the first attempt, and repeating the
- * same action (same `key`) is the explicit override.
- */
-export function createDestructiveGate({ ttlMs = 2 * 60_000, now = Date.now } = {}) {
-  const blocked = new Map();
-  return (key, result) => {
-    const since = blocked.get(key);
-    blocked.delete(key);
-    if (result?.ok) return { proceed: true };
-    // An abandoned override expires, so a much later attempt is warned afresh.
-    if (since !== undefined && now() - since <= ttlMs) return { proceed: true, overridden: true };
-    blocked.set(key, now());
-    return {
-      proceed: false,
-      error: `Backup failed (${result?.error || 'unknown error'}); nothing was removed. Repeat the action to proceed without a backup.`,
-    };
-  };
-}
-
-const MAX_IDENTITY_ENTRIES = 100_000;
-
-/** Which object sits at a path; files also pin size and mtime so a rewrite is noticed. */
-function entryIdentity(st) {
-  return st.isDirectory() ? `d:${st.dev}:${st.ino}` : `f:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}`;
-}
-
-/**
- * Fingerprint of a path and, for a directory, everything under it. Symlinks are described, never
- * followed. Null when missing, unreadable, or too large to check.
- */
-export async function treeIdentity(root, listed = null) {
-  const hash = crypto.createHash('sha256');
-  const stack = [root];
-  let seen = 0;
-  try {
-    while (stack.length > 0) {
-      const p = stack.pop();
-      if (++seen > MAX_IDENTITY_ENTRIES) return null;
-      if (seen % 500 === 0) await new Promise((resolve) => setImmediate(resolve));
-      const st = fs.lstatSync(p, { bigint: true });
-      listed?.push({ path: p, isDirectory: st.isDirectory(), id: entryIdentity(st) });
-      // ctime catches rewrites that keep the size and restore the mtime.
-      hash.update(`${p}\0${st.dev}:${st.ino}:${st.mode}:${st.size}:${st.mtimeNs}:${st.ctimeNs}\0`);
-      if (st.isDirectory()) {
-        for (const name of fs.readdirSync(p).sort()) stack.push(path.join(p, name));
-      }
-    }
-  } catch {
-    return null;
-  }
-  return hash.digest('hex');
-}
-
-/**
- * Remove exactly the listed entries, children first, with non-recursive `rmdir`: anything added
- * after the check keeps its directory (ENOTEMPTY) instead of being deleted unseen. Immediately
- * before each deletion the entry and every ancestor must still be the object that was checked, so
- * a swapped-in link is never followed.
- * @param {{ path: string, isDirectory: boolean, id: string }[]} listed Parents precede their children.
- */
-export function removeListedTree(listed) {
-  const checked = new Map(listed.map((e) => [e.path, e.id]));
-  const verify = (p) => {
-    if (entryIdentity(fs.lstatSync(p, { bigint: true })) !== checked.get(p)) {
-      throw Object.assign(new Error(`Stopped: ${p} changed after it was checked`), { code: 'ECHANGED' });
-    }
-  };
-  for (let i = listed.length - 1; i >= 0; i--) {
-    const { path: target, isDirectory } = listed[i];
-    for (let p = target; checked.has(p); p = path.dirname(p)) verify(p);
-    if (isDirectory) fs.rmdirSync(target);
-    else fs.unlinkSync(target);
-  }
-}
-
-/**
- * Delete exactly the checked items (re-planning could pick an unchecked file), comparing each one
- * with its pre-backup identity immediately before removing it. A null identity proves nothing.
- * @param {any[]} items
- * @param {Map<string, string | null>} before
- * @param {(list: any[]) => { removedCount: number, freedBytes: number, errors: any[] }} remove
- * @param {AbortSignal | null} [signal]
- */
-export async function removeCheckedArtifacts(items, before, remove, signal = null) {
-  const total = { removedCount: 0, freedBytes: 0, errors: [], changed: [] };
-  for (const item of items) {
-    const expected = before.get(item.path);
-    const listed = [];
-    const matches = Boolean(expected) && (await treeIdentity(item.path, listed)) === expected;
-    // The scan yields: Ctrl+C may have arrived during it.
-    if (signal?.aborted) break;
-    if (!matches) {
-      total.changed.push(item.path);
-      continue;
-    }
-    let res;
-    if (item.isDirectory) {
-      try {
-        removeListedTree(listed);
-        res = { removedCount: 1, freedBytes: item.sizeBytes || 0, errors: [] };
-      } catch (err) {
-        res = { removedCount: 0, freedBytes: 0, errors: [{ path: item.path, error: err.message, code: err.code, type: item.type }] };
-      }
-    } else {
-      res = remove([item]);
-    }
-    total.removedCount += res.removedCount;
-    total.freedBytes += res.freedBytes;
-    total.errors.push(...res.errors);
-  }
-  return total;
 }
 
 /** What a path resolves to right now, or null. */
@@ -1078,6 +982,7 @@ export function watchKeptInstall(keptPath, opts = {}) {
 }
 
 const gateDedupe = createDestructiveGate();
+const gateClean = createDestructiveGate();
 
 function pathProfileTargets(updater) {
   const profile = updater.resolveUserPathProfile?.();
@@ -1229,12 +1134,18 @@ export function createGuardedMutators(updater, selfUpdate) {
       // Leftover binaries are excluded from backups by design, so skips are expected here.
       const backup = await snapshotBeforeMutation('clean', doomed, { allowSkipped: true, signal });
       if (signal?.aborted) return cancelled;
+      // Destructive (#644): a failed backup removes nothing unless forced, or repeated where allowed.
+      const gate = opts?.force === true ? { proceed: true } : opts?.repeatOverrides ? gateClean(JSON.stringify(doomed), backup) : { proceed: backup.ok };
+      if (!gate.proceed) {
+        const error = gate.error || `Pre-clean backup failed (${backup.error}); nothing was removed.`;
+        return { removedCount: 0, freedBytes: 0, errors: [], keptCount: plan.kept.length, backupBlocked: true, backupWarning: error };
+      }
       // Delete exactly the checked plan; re-planning could pick a file that was never checked.
       const { changed, ...removal } = await removeCheckedArtifacts(plan.toRemove, before, (list) =>
         updater.cleanLeftoverArtifacts(list, { includeDirs: true, keepLatestOld: false }),
         signal
       );
-      const res = { ...removal, keptCount: plan.kept.length, ...(signal?.aborted ? { cancelled: true } : {}) };
+      const res = { ...removal, keptCount: plan.kept.length, ...(signal?.aborted ? { cancelled: true } : {}), ...(backup.backupId ? { backupId: backup.backupId } : {}) };
       const warnings = [
         ...(backup.ok ? [] : [`Pre-clean backup failed: ${backup.error}`]),
         ...(changed.length > 0 ? [`Kept ${changed.length} item(s) that changed or could not be checked: ${changed[0]}`] : []),
@@ -1252,7 +1163,9 @@ export function createSessionSnapshot(opts = {}) {
   const seen = new WeakSet();
   return (session) => {
     if (!session || seen.has(session)) return null;
-    seen.add(session);
-    return snapshotBeforeMutationSync('config', hmConfigTargets(opts), opts);
+    // The session counts as backed up only once a snapshot succeeded: a failure is retried next time.
+    const res = snapshotBeforeMutationSync('config', hmConfigTargets(opts), opts);
+    if (res.ok) seen.add(session);
+    return res;
   };
 }

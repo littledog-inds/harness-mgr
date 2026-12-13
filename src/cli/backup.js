@@ -26,6 +26,7 @@ import { isQuietMode } from './plain.js';
 import { findPendingLegacyBackupDir } from './safety.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.js';
+import { verifyBackupStore } from '../backup-verify.js';
 
 function resolveValidatedBackupCwd(flags, cliCwd) {
   if (!flags.has('--cwd')) return null;
@@ -57,7 +58,7 @@ function resolveValidatedBackupCwd(flags, cliCwd) {
   }
 }
 
-const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|export|import> [args...]';
+const BACKUP_USAGE_LINE = 'hm backup <create|list|show|diff|restore|delete|prune|verify|export|import> [args...]';
 const BACKUP_DEFAULT_EXAMPLES = ['hm backup create --note "before edit"', 'hm backup list'];
 
 function failUsage(_ctx, message, { usage = BACKUP_USAGE_LINE, examples = BACKUP_DEFAULT_EXAMPLES } = {}) {
@@ -115,6 +116,13 @@ function formatTriggerBadge(trigger) {
  */
 export async function cmdBackup(ctx) {
   const sub = ctx.positional[0]?.toLowerCase() || '';
+  if (ctx.flags.has('--repair') && sub !== 'verify') {
+    failUsage(ctx, `Option \`--repair\` is only supported for \`hm backup verify\` (not \`hm backup ${cleanSingleLine(sub)}\`).`);
+  }
+  if (sub === 'verify') {
+    if (!ctx.flags.has('--repair')) return runBackupVerify(ctx);
+    return withCliActivity(ctx, { action: 'backup', targets: [], summary: 'hm backup verify --repair' }, () => runBackupVerify(ctx));
+  }
   const action =
     sub === 'restore'
       ? 'restore'
@@ -128,6 +136,47 @@ export async function cmdBackup(ctx) {
     { action, targets: snapshotId ? [snapshotId] : [], summary: `hm backup ${sub}` },
     () => runBackupCommand(ctx)
   );
+}
+
+const VERIFY_USAGE = 'hm backup verify [--repair] [--json]';
+const VERIFY_EXAMPLES = ['hm backup verify', 'hm backup verify --repair'];
+
+/** `hm backup verify [--repair]` (#644): check manifests and blob hashes; quarantine unreadable manifests. */
+async function runBackupVerify(ctx) {
+  const { flags, positional } = ctx;
+  if (positional.length > 1) failUsage(ctx, 'Unexpected positional argument(s) for `hm backup verify`.', { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
+  const extra = ['--dry-run', '-n', '--include-manual', '--note', '--cwd', '--redact', '--yes', '-y'].find((f) => flags.has(f));
+  if (extra) failUsage(ctx, `Option \`${extra}\` is not supported for \`hm backup verify\`.`, { usage: VERIFY_USAGE, examples: VERIFY_EXAMPLES });
+  const repair = flags.has('--repair');
+  const res = verifyBackupStore({ repair });
+  if (!res.ok) {
+    reportError(ctx, res, 1);
+    return;
+  }
+  if (!res.healthy) process.exitCode = 1;
+  if (flags.has('--json')) {
+    console.log(JSON.stringify({ schemaVersion: JSON_SCHEMA_VERSION, ...res }, null, 2));
+    return;
+  }
+  const quiet = isQuietMode(ctx);
+  const safe = (v) => asciiVerbatim(cleanSingleLine(v));
+  for (const m of res.corruptManifests) {
+    const fate = m.quarantinedTo ? ` -> quarantined to ${safe(m.quarantinedTo)}` : m.repairError ? ` (repair failed: ${safe(m.repairError)})` : m.transient ? ' (read error; left in place, fix its permissions)' : '';
+    console.error(cErr.yellow(`Unreadable manifest ${safe(m.file)}: ${safe(m.error)}${fate}`));
+  }
+  /** @type {Array<[string, import('../backup-verify.js').BadBlob[]]>} */
+  const badBlobs = [['Missing', res.missingBlobs], ['Corrupt', res.corruptBlobs]];
+  for (const [label, list] of badBlobs) {
+    for (const b of list) console.error(cErr.yellow(`${b.transient ? 'Unreadable' : label} blob ${b.sha256.slice(0, 12)} used by snapshot(s) ${b.snapshots.map(safe).join(', ')}: ${safe(b.error)}`));
+  }
+  if (res.healthy) {
+    if (!quiet) console.log(c.green(`Backup store OK: ${res.checkedSnapshots} snapshot(s), ${res.checkedBlobs} blob(s) checked${res.quarantined.length ? `; quarantined ${res.quarantined.length} unreadable manifest(s)` : ''}.`));
+    return;
+  }
+  const unresolved = res.corruptManifests.filter((m) => !m.quarantinedTo).length;
+  if (unresolved > 0 && !repair) console.error('Run `hm backup verify --repair` to move unreadable manifests into the quarantine folder so prune and GC run again.');
+  if (res.missingBlobs.length + res.corruptBlobs.filter((b) => !b.transient).length > 0) console.error('Snapshots that need a missing or corrupt blob cannot be restored in full; remove them with `hm backup delete <id>`.');
+  if (res.corruptBlobs.some((b) => b.transient) || res.corruptManifests.some((m) => m.transient)) console.error('Unreadable files may be intact: fix their permissions in the backup store, then run `hm backup verify` again.');
 }
 
 async function runBackupCommand(ctx) {
@@ -479,7 +528,7 @@ async function runBackupCommand(ctx) {
       }
     }
     if (res.retentionWarning) {
-      console.error(cErr.yellow(`  Warning: restore succeeded, but retention prune failed: ${cleanSingleLine(res.retentionWarning)}`));
+      console.error(cErr.yellow(`  Warning: restore succeeded, but retention prune reported a problem: ${cleanSingleLine(res.retentionWarning)}`));
     }
     return;
   }
@@ -536,11 +585,11 @@ async function runBackupCommand(ctx) {
       if (quiet) {
         console.error(
           cErr.yellow(
-            `Warning: deleted snapshot ${cleanSingleLine(res.id)}, but blob GC was skipped due to unreadable manifest(s) in store.`
+            `Warning: deleted snapshot ${cleanSingleLine(res.id)}, but blob GC was skipped due to unreadable manifest(s) in store; run \`hm backup verify --repair\`.`
           )
         );
       } else {
-        console.log(c.yellow(`Deleted snapshot ${res.id} (blob GC skipped due to unreadable manifest(s) in store).`));
+        console.log(c.yellow(`Deleted snapshot ${res.id} (blob GC skipped due to unreadable manifest(s) in store; run \`hm backup verify --repair\`).`));
       }
     } else if (!quiet) {
       console.log(

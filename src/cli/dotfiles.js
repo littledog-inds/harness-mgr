@@ -18,6 +18,7 @@ import {
   CliError,
   throwMissingArgumentError,
 } from './shared.js';
+import { guardPreMutation } from './pre-mutation.js';
 
 const DOTFILES_USAGE_LINE =
   'hm dotfiles <status|link|unlink|export|protect> [--source <dir>] [--repo <dir>] [--wsl [--scan]] [--fail-on-secrets] [--hook] [--dry-run|-n] [--yes|-y] [--json]';
@@ -127,6 +128,26 @@ async function confirmMutation(ctx, promptText, retryCmd) {
     output: ctx?.stderr || process.stderr,
     signal: ctx?.signal || null,
   });
+}
+
+/**
+ * `hm dotfiles export`. Files that the export overwrites in the export folder are backed up first;
+ * a failed backup warns and the export continues, like other non-destructive changes (#644).
+ * @param {any} ctx
+ * @param {string} destDir
+ * @param {boolean} dryRun
+ */
+async function exportWithBackup(ctx, destDir, dryRun) {
+  if (dryRun) return exportDotfiles(destDir, { dryRun });
+  // The plan names each existing file the export would replace (never a whole directory) and its
+  // manifest, with their hashes. A missing target needs no backup.
+  const overwritePlan = new Map();
+  const plan = exportDotfiles(destDir, { dryRun: true, overwritePlan });
+  if (!plan.ok) return plan;
+  const targets = plan.exported.length > 0 ? [...overwritePlan.keys()] : [];
+  if (targets.length > 0) await guardPreMutation(ctx, 'dotfiles-export', targets, { extraAllowedRoots: [plan.destDir], filesOnly: true });
+  // The real run replaces only what the plan, and so the backup, saw; any other change stops it.
+  return exportDotfiles(destDir, { dryRun, overwritePlan });
 }
 
 /**
@@ -295,7 +316,7 @@ export async function cmdDotfiles(ctx) {
         return;
       }
     }
-    const res = exportDotfiles(sourceDir, { dryRun });
+    const res = await exportWithBackup(ctx, sourceDir, dryRun);
     if (!res.ok) {
       reportDotfilesError(res, 1);
       return;

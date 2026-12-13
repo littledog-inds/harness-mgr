@@ -135,8 +135,8 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     schemaVersion: JSON_SCHEMA_VERSION,
     rootType: 'object',
     versionedField: true,
-    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `delete`, `prune`, `export`, `import`).',
-    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'delete', 'prune', 'export', 'import']),
+    summary: 'Content-addressable local backup operation results (`list`, `create`, `show`, `diff`, `restore`, `delete`, `prune`, `verify`, `export`, `import`).',
+    variants: Object.freeze(['list', 'create', 'show', 'diff', 'restore', 'delete', 'prune', 'verify', 'export', 'import']),
   }),
   ps: Object.freeze({
     command: 'ps',
@@ -632,6 +632,15 @@ function validateBackupPayload(payload, errors) {
     if (typeof payload.snapshotId !== 'string') errors.push('backup(export): "snapshotId" must be a string');
     if (typeof payload.destDir !== 'string') errors.push('backup(export): "destDir" must be a string');
     if (typeof payload.redacted !== 'boolean') errors.push('backup(export): "redacted" must be a boolean');
+    return;
+  }
+
+  // `backup verify`
+  if (Array.isArray(payload.corruptManifests)) {
+    if (typeof payload.healthy !== 'boolean') errors.push('backup(verify): "healthy" must be a boolean');
+    if (!isFiniteNumber(payload.checkedSnapshots)) errors.push('backup(verify): "checkedSnapshots" must be a number');
+    if (!isFiniteNumber(payload.checkedBlobs)) errors.push('backup(verify): "checkedBlobs" must be a number');
+    if (!Array.isArray(payload.quarantined)) errors.push('backup(verify): "quarantined" must be an array');
     return;
   }
 

@@ -2203,9 +2203,15 @@ test('#199 round-3 cli & tui (H5, H7, M8, M13, M14, M15): surplus args exit 2, p
         harness: { id: 'hermes', name: 'Hermes', staleLockPath: lockFile },
       });
       assert.ok(mockState.confirm);
-      await mockState.confirm.onConfirm();
+      const confirmLock = mockState.confirm;
+      // #644: a lockfile the backup did not capture is kept on the first attempt...
+      await confirmLock.onConfirm();
+      assert.equal(fs.existsSync(lockFile), true);
+      assert.ok(notices.some((n) => n.level === 'warn' && /Kept stale lockfile: .*Repeat the action/.test(n.text)));
+      // ...and removing it again is the explicit override.
+      await confirmLock.onConfirm();
       assert.equal(fs.existsSync(lockFile), false);
-      const lockNotice = notices.find((n) => /stale\.lock/i.test(n.text));
+      const lockNotice = notices.find((n) => /Removed stale lockfile: stale\.lock/i.test(n.text));
       assert.ok(lockNotice);
       assert.equal(lockNotice.level, 'warn');
       assert.match(lockNotice.text, /without restorable backup/i);

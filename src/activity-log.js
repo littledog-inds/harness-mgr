@@ -149,7 +149,7 @@ export function sanitizeActivityEntry(raw, opts = {}) {
  * @param {{ configDir?: string }} [opts]
  * @returns {string}
  */
-function getActivityLogPath(opts = {}) {
+export function getActivityLogPath(opts = {}) {
   return path.join(path.dirname(getConfigPath(opts)), ACTIVITY_LOG_FILENAME);
 }
 
@@ -407,9 +407,30 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
 }
 
 /**
+ * Identity of activity.jsonl from `lstat` (never followed): kind, device, inode, size and times.
+ * An append grows the size and a rotation replaces the inode, so a changed value means new records.
+ * `hm log --clear` compares it before its backup and again under the writer locks (#644). Kind
+ * `file` is only a log that `openActivityFd` would read (one link, owned by this user); a hard
+ * link or a foreign file is `unsafe`, a symlink `link`, anything else `other`.
+ *
+ * @param {{ configDir?: string }} [opts]
+ * @returns {string | null} null when the log does not exist
+ */
+export function activityLogFingerprint(opts = {}) {
+  const st = fs.lstatSync(getActivityLogPath(opts), { throwIfNoEntry: false });
+  if (!st) return null;
+  const foreign = !IS_WIN && typeof process.getuid === 'function' && st.uid !== process.getuid();
+  const kind = st.isSymbolicLink() ? 'link' : !st.isFile() ? 'other' : st.nlink > 1 || foreign ? 'unsafe' : 'file';
+  return `${kind}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
+/**
  * Delete the persisted log. `unlink` removes a symlink itself and never its target.
  *
- * @param {{ configDir?: string, lockWaitMs?: number, regularFileOnly?: boolean }} [opts]
+ * `expectedFingerprint` (from `activityLogFingerprint`) refuses the clear when the log changed since
+ * it was backed up, so no record the backup lacks is deleted.
+ *
+ * @param {{ configDir?: string, lockWaitMs?: number, regularFileOnly?: boolean, expectedFingerprint?: string | null }} [opts]
  * @returns {{ ok: boolean, removed: boolean, path: string, error?: string, code?: string | null }}
  * @feature config-writes
  * @boundary Deletes <configDir>/activity.jsonl with unlink (never following a symlink to its target) for the explicit hm log --clear command, under the writer lock so an in-flight rotation cannot restore the deleted records.
@@ -431,6 +452,10 @@ export function clearActivityLog(opts = {}) {
         error: 'another hm process is writing the activity log; try again',
         code: 'EBUSY',
       };
+    }
+    if (opts.expectedFingerprint !== undefined && activityLogFingerprint(opts) !== opts.expectedFingerprint) {
+      const error = 'the activity log changed while it was backed up; nothing was deleted, run the command again';
+      return { ok: false, removed: false, path: filePath, error, code: 'ECHANGED' };
     }
     // Config purge preserves links and non-regular entries. Explicit log --clear unlinks a link itself.
     if (opts.regularFileOnly && !fs.lstatSync(filePath).isFile()) return { ok: true, removed: false, path: filePath };

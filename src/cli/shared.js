@@ -287,7 +287,7 @@ export const FLAG_DESCRIPTIONS = {
   '--report': 'Output a strictly redacted Markdown diagnostic report',
   '--live': 'Run opt-in live MCP server handshakes, context-token estimates, and read-only Tier-1 auth health probes',
   '--allow-workspace-mcp': 'Allow --live doctor probes to execute repository/workspace-scoped MCP servers',
-  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift after a mandatory backup)',
+  '--allow-write': 'Expose the `hm mcp-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift, each backed up first)',
   '--project': 'Run a fast, read-only, repo-only project audit without scanning home directories or WSL',
   '--ci': 'Run in non-interactive CI mode with deterministic output and stable exit codes (0=clean, 1=issues, 2=usage error)',
   '--cwd': 'Target repository/workspace directory (<dir>)',
@@ -324,6 +324,7 @@ export const FLAG_DESCRIPTIONS = {
   '-f': 'Alias for --force',
   '--include-manual': 'Let `backup prune` remove old manual snapshots too (pinned ones are always kept)',
   '--redact': 'Let `backup export` mask secrets and home paths in the exported copy',
+  '--repair': 'Let `backup verify` move unreadable snapshot manifests into the store quarantine folder',
   '--fail-on-secrets': 'Let `dotfiles status` exit 1 when the source tree holds plaintext secrets',
   '--hook': 'Let `dotfiles protect` also write a git pre-commit hook that blocks commits with secrets',
   '--scan': 'Wake stopped WSL distros to perform a live scan',
@@ -452,8 +453,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Maintenance',
     summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto-fix',
-    usage: 'hm doctor [id|--fix [kind]|--fix-path|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--globs <list>] [--paths <list>] [--disable-model-invocation] [--live [--allow-workspace-mcp]] [--open|--gh] [--save|--output|-o <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
-    allowedFlags: ['--fix', '--fix-path', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--globs', '--paths', '--disable-model-invocation', '--report', '--bug-report', '--open', '--gh', '--save', '--output', '-o', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--cwd', '--format', '--strict', '--json'],
+    usage: 'hm doctor [id|--fix [kind]|--fix-path|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--globs <list>] [--paths <list>] [--disable-model-invocation] [--live [--allow-workspace-mcp]] [--open|--gh] [--save|--output|-o <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--force|-f] [--json]',
+    allowedFlags: ['--fix', '--fix-path', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--globs', '--paths', '--disable-model-invocation', '--report', '--bug-report', '--open', '--gh', '--save', '--output', '-o', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--cwd', '--format', '--strict', '--force', '-f', '--json'],
     examples: [
       'hm doctor',
       'hm doctor --fix --dry-run',
@@ -497,8 +498,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Maintenance',
     summary: 'Remove leftover .old backup binaries and .broken-* directories',
-    usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] [--json]',
-    allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y', '--json'],
+    usage: 'hm clean [--all|--purge] [--dry-run|-n] [--yes|-y] [--force|-f] [--json]',
+    allowedFlags: ['--all', '--purge', '--dry-run', '-n', '--yes', '-y', '--force', '-f', '--json'],
     maxPositionals: 0,
     examples: ['hm clean --dry-run', 'hm clean', 'hm clean --dry-run --json', 'hm clean --purge --yes', 'hm clean --all --yes'],
   },
@@ -767,13 +768,14 @@ export const COMMAND_SPECS = [
     name: 'backup',
     aliases: ['backups'],
     group: 'Maintenance',
-    summary: 'Create, inspect, diff, restore, export, import, and prune local file backups',
-    usage: 'hm backup <create|list|show|diff|restore|delete|prune|export|import> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--include-manual] [--redact] [--json]',
-    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--include-manual', '--redact', '--json'],
-    subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'export', 'import'],
+    summary: 'Create, inspect, diff, restore, export, import, prune, and verify local file backups',
+    usage: 'hm backup <create|list|show|diff|restore|delete|prune|verify|export|import> [args...] [--note <text>] [--cwd <dir>] [--dry-run|-n] [--yes|-y] [--include-manual] [--repair] [--redact] [--json]',
+    allowedFlags: ['--note', '--cwd', '--dry-run', '-n', '--yes', '-y', '--include-manual', '--repair', '--redact', '--json'],
+    subactions: ['create', 'list', 'show', 'diff', 'restore', 'delete', 'prune', 'verify', 'export', 'import'],
     examples: [
       'hm backup create --note "before mcp edit"',
       'hm backup list',
+      'hm backup verify --repair',
       'hm backup show <id>',
       'hm backup diff <id>',
       'hm backup restore <id> --dry-run',
@@ -823,8 +825,8 @@ export const COMMAND_SPECS = [
     aliases: ['activity'],
     group: 'Maintenance',
     summary: 'Show or clear the persistent, secret-redacted activity log of past hm mutations',
-    usage: 'hm log [--limit <N|all>] [--action <type>] [--json] [--clear] [--yes|-y]',
-    allowedFlags: ['--limit', '--action', '--json', '--clear', '--yes', '-y'],
+    usage: 'hm log [--limit <N|all>] [--action <type>] [--json] [--clear] [--yes|-y] [--force|-f]',
+    allowedFlags: ['--limit', '--action', '--json', '--clear', '--yes', '-y', '--force', '-f'],
     examples: ['hm log', 'hm log --limit 50', 'hm log --action update', 'hm log --limit all --json', 'hm log --clear --yes'],
   },
   {
@@ -981,9 +983,7 @@ export const ROOT_FLAG_DESCRIPTIONS = {
   '-U': 'Shorthand for hm update, which updates hm itself (alias for --update)',
 };
 
-function describeRootFlag(flag) {
-  return ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
-}
+const describeRootFlag = (flag) => ROOT_FLAG_DESCRIPTIONS[flag] || FLAG_DESCRIPTIONS[flag] || '';
 
 /**
  * Resolve the root `hm --update` / `-U` shorthand (#254): with no subcommand it dispatches to `update`

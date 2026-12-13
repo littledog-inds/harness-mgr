@@ -11,6 +11,8 @@ import { isWriteLockPath } from './atomic-stage.js';
 import { runWindowsFileOperation } from './windows-file-operation.js';
 import { AUTH_DIR_SEGMENTS, EXCLUDED_DIR_SEGMENTS, excludedBackupPathReason, isProtectedBackupAuthPath } from './backup-path-rules.js';
 export { isProtectedBackupAuthPath };
+// Store internals shared with `backup-verify.js` (#644).
+export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readSnapshotManifestFile, withBackupStoreLock };
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation } from './backup-created-file.js';
@@ -767,7 +769,25 @@ function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backo
  * Never steals a live PID's lock regardless of age, serializes stale reclamation via `.lock.reclaim`,
  * and verifies own token before unlinking.
  */
+/** Store locks held by this process's async callers, by lock path (#644). */
+const asyncLockHolds = new Map();
+
+function lockTimings(opts, heldHere = false) {
+  const timeout = Number(opts.lockTimeoutMs);
+  const stale = Number(opts.staleLockMs);
+  return {
+    // A sync wait blocks the event loop, so an async holder in this process could never release.
+    lockTimeoutMs: heldHere ? 0 : Number.isFinite(timeout) && timeout >= 0 ? timeout : DEFAULT_LOCK_TIMEOUT_MS,
+    staleLockMs: Number.isFinite(stale) && stale > 0 ? stale : DEFAULT_STALE_LOCK_MS,
+  };
+}
+
 function withBackupStoreLock(storeDir, fn, opts = {}) {
+  // Strictly read-only callers never migrate a legacy store and never create `.store.lock`.
+  if (opts.lockless === true) {
+    const readDirs = validateBackupStoreDirs(storeDir, { create: false });
+    return readDirs.ok ? fn(readDirs) : readDirs;
+  }
   const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
   if (!migGuard.ok) return migGuard;
   const create = Boolean(opts.create);
@@ -778,14 +798,7 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
   }
 
   const lockPath = path.join(dirs.storeDir, '.store.lock');
-  const lockTimeoutMs =
-    Number.isFinite(Number(opts.lockTimeoutMs)) && Number(opts.lockTimeoutMs) >= 0
-      ? Number(opts.lockTimeoutMs)
-      : DEFAULT_LOCK_TIMEOUT_MS;
-  const staleLockMs =
-    Number.isFinite(Number(opts.staleLockMs)) && Number(opts.staleLockMs) > 0
-      ? Number(opts.staleLockMs)
-      : DEFAULT_STALE_LOCK_MS;
+  const { lockTimeoutMs, staleLockMs } = lockTimings(opts, asyncLockHolds.get(lockPath) > 0);
 
   const deadline = Date.now() + lockTimeoutMs;
   const token = createLockToken();
@@ -807,15 +820,11 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
 
 async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   const signal = opts.signal || null;
-  if (signal?.aborted) {
-    return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
-  }
-  // Strictly read-only callers (the MCP `hm_backup_diff` tool): never migrate a legacy store and
-  // never create `.store.lock`. A concurrent prune can then surface as a per-file diff error.
+  if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
+  // Read-only callers (`hm_backup_diff`, sync diff): a concurrent prune surfaces as a per-file diff error.
   if (opts.lockless === true) {
     const readDirs = validateBackupStoreDirs(storeDir, { create: false });
-    if (!readDirs.ok) return readDirs;
-    return await fn(readDirs);
+    return readDirs.ok ? await fn(readDirs) : readDirs;
   }
   const migGuard = ensureDefaultBackupStoreMigrated(storeDir, opts);
   if (!migGuard.ok) return migGuard;
@@ -827,22 +836,13 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
   }
 
   const lockPath = path.join(dirs.storeDir, '.store.lock');
-  const lockTimeoutMs =
-    Number.isFinite(Number(opts.lockTimeoutMs)) && Number(opts.lockTimeoutMs) >= 0
-      ? Number(opts.lockTimeoutMs)
-      : DEFAULT_LOCK_TIMEOUT_MS;
-  const staleLockMs =
-    Number.isFinite(Number(opts.staleLockMs)) && Number(opts.staleLockMs) > 0
-      ? Number(opts.staleLockMs)
-      : DEFAULT_STALE_LOCK_MS;
+  const { lockTimeoutMs, staleLockMs } = lockTimings(opts);
 
   const deadline = Date.now() + lockTimeoutMs;
   const token = createLockToken();
   let backoffMs = 15;
   while (true) {
-    if (signal?.aborted) {
-      return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
-    }
+    if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
     const attempt = tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backoffMs);
     if (!attempt.ok) return attempt;
     if (attempt.acquired) break;
@@ -850,10 +850,13 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
     backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
   }
 
+  asyncLockHolds.set(lockPath, (asyncLockHolds.get(lockPath) || 0) + 1);
   try {
     return await fn(dirs);
   } finally {
     releaseFileLock(lockPath, token);
+    if (asyncLockHolds.get(lockPath) > 1) asyncLockHolds.set(lockPath, asyncLockHolds.get(lockPath) - 1);
+    else asyncLockHolds.delete(lockPath);
   }
 }
 
@@ -2080,7 +2083,7 @@ function readSnapshotManifestFile(snapshotsDir, fileId) {
   if (read.status !== 'file') {
     return {
       ok: false,
-      code: read.reason === 'not-found' ? 'ENOENT' : 'EIO',
+      code: read.reason === 'not-found' ? 'ENOENT' : 'EIO', reason: read.reason, // `read-error` may be transient (#644)
       error: read.reason === 'not-found' ? `Snapshot "${fileId}" not found` : `Failed to read snapshot "${fileId}" (${read.reason})`,
     };
   }
@@ -2668,7 +2671,7 @@ function pruneBackupStoreUnlocked(dirs, opts = {}) {
     return {
       ok: false,
       code: 'ESCANINCOMPLETE',
-      error: `Refused to run blob GC: ${loaded.scanErrors.length} snapshot manifest(s) could not be read cleanly`,
+      error: `Refused to run blob GC: ${loaded.scanErrors.length} snapshot manifest(s) could not be read cleanly; run \`hm backup verify --repair\` to quarantine them`,
       storeDir,
       prunedSnapshots: [],
       removedBlobs: 0,
@@ -2864,7 +2867,7 @@ async function pruneBackupStoreUnlockedAsync(dirs, opts = {}) {
     return {
       ok: false,
       code: 'ESCANINCOMPLETE',
-      error: `Refused to run blob GC: ${loaded.scanErrors.length} snapshot manifest(s) could not be read cleanly`,
+      error: `Refused to run blob GC: ${loaded.scanErrors.length} snapshot manifest(s) could not be read cleanly; run \`hm backup verify --repair\` to quarantine them`,
       storeDir,
       prunedSnapshots: [],
       removedBlobs: 0,
@@ -2972,44 +2975,30 @@ export function pruneBackupStore(opts = {}) {
   });
 }
 
+const positiveInt = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : fallback);
+
+/** Snapshot header and limits, parsed once for the sync and async create so the two cannot drift. */
+function snapshotCreateOptions(opts) {
+  const triggerRaw = typeof opts.trigger === 'string' && opts.trigger.trim() ? opts.trigger.trim() : 'manual';
+  const maxStoreBytes = positiveInt(opts.maxStoreBytes, MAX_STORE_BYTES);
+  const stopAtStoreCap = opts.stopAtStoreCap === true;
+  return {
+    trigger: triggerRaw === 'manual' || triggerRaw === 'pre-restore' || triggerRaw.startsWith('auto:') ? triggerRaw : 'manual',
+    note: typeof opts.note === 'string' ? opts.note.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_NOTE_LENGTH) : '',
+    maxFileBytes: positiveInt(opts.maxFileBytes, MAX_FILE_BYTES),
+    maxSkillDirBytes: positiveInt(opts.maxSkillDirBytes, MAX_SKILL_DIR_BYTES),
+    maxStoreBytes,
+    maxManifestBytes: positiveInt(opts.maxManifestBytes, MAX_MANIFEST_BYTES),
+    stopAtStoreCap,
+    snapshotBudgetBytes: Math.min(maxStoreBytes, positiveInt(opts.maxSnapshotCompressedBytes, maxStoreBytes)),
+    maxSnapshotEntries: positiveInt(opts.maxSnapshotEntries, stopAtStoreCap ? MAX_AUTO_SNAPSHOT_ENTRIES : Infinity),
+  };
+}
+
 function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
   const { storeDir, blobsDir, snapshotsDir } = dirs;
-  const triggerRaw = typeof opts.trigger === 'string' && opts.trigger.trim() ? opts.trigger.trim() : 'manual';
-  const trigger =
-    triggerRaw === 'manual' || triggerRaw === 'pre-restore' || triggerRaw.startsWith('auto:')
-      ? triggerRaw
-      : 'manual';
-  const note =
-    typeof opts.note === 'string'
-      ? opts.note.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_NOTE_LENGTH)
-      : '';
-  const maxFileBytes =
-    Number.isFinite(Number(opts.maxFileBytes)) && Number(opts.maxFileBytes) > 0
-      ? Math.floor(Number(opts.maxFileBytes))
-      : MAX_FILE_BYTES;
-  const maxSkillDirBytes =
-    Number.isFinite(Number(opts.maxSkillDirBytes)) && Number(opts.maxSkillDirBytes) > 0
-      ? Math.floor(Number(opts.maxSkillDirBytes))
-      : MAX_SKILL_DIR_BYTES;
-  const maxStoreBytes =
-    Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
-      ? Math.floor(Number(opts.maxStoreBytes))
-      : MAX_STORE_BYTES;
-  const maxManifestBytes =
-    Number.isFinite(Number(opts.maxManifestBytes)) && Number(opts.maxManifestBytes) > 0
-      ? Math.floor(Number(opts.maxManifestBytes))
-      : MAX_MANIFEST_BYTES;
-  const stopAtStoreCap = opts.stopAtStoreCap === true;
-  const snapshotBudgetBytes =
-    Number.isFinite(Number(opts.maxSnapshotCompressedBytes)) && Number(opts.maxSnapshotCompressedBytes) > 0
-      ? Math.min(maxStoreBytes, Math.floor(Number(opts.maxSnapshotCompressedBytes)))
-      : maxStoreBytes;
-  const maxSnapshotEntries =
-    Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) > 0
-      ? Math.floor(Number(opts.maxSnapshotEntries))
-      : stopAtStoreCap
-        ? MAX_AUTO_SNAPSHOT_ENTRIES
-        : Infinity;
+  const { trigger, note, maxFileBytes, maxSkillDirBytes, maxStoreBytes, maxManifestBytes, stopAtStoreCap, snapshotBudgetBytes, maxSnapshotEntries } =
+    snapshotCreateOptions(opts);
 
   const allowedRoots = getAllowedBackupRoots(opts);
 
@@ -3103,6 +3092,12 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
       }
 
       const read = readFileSingleFdForBackup(absPath, maxFileBytes);
+      // Same as the async path: a parent swapped for a link during the read must not be captured.
+      const postReadExcl = classifyPathExclusion(absPath, { allowedRoots, storeDir });
+      if (postReadExcl) {
+        skipped.push({ path: absPath, reason: postReadExcl });
+        continue;
+      }
       if (read.status === 'skip') {
         skipped.push({ path: absPath, reason: read.reason });
         continue;
@@ -3357,42 +3352,8 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
   if (signal?.aborted) {
     return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };
   }
-  const triggerRaw = typeof opts.trigger === 'string' && opts.trigger.trim() ? opts.trigger.trim() : 'manual';
-  const trigger =
-    triggerRaw === 'manual' || triggerRaw === 'pre-restore' || triggerRaw.startsWith('auto:')
-      ? triggerRaw
-      : 'manual';
-  const note =
-    typeof opts.note === 'string'
-      ? opts.note.replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').trim().slice(0, MAX_NOTE_LENGTH)
-      : '';
-  const maxFileBytes =
-    Number.isFinite(Number(opts.maxFileBytes)) && Number(opts.maxFileBytes) > 0
-      ? Math.floor(Number(opts.maxFileBytes))
-      : MAX_FILE_BYTES;
-  const maxSkillDirBytes =
-    Number.isFinite(Number(opts.maxSkillDirBytes)) && Number(opts.maxSkillDirBytes) > 0
-      ? Math.floor(Number(opts.maxSkillDirBytes))
-      : MAX_SKILL_DIR_BYTES;
-  const maxStoreBytes =
-    Number.isFinite(Number(opts.maxStoreBytes)) && Number(opts.maxStoreBytes) > 0
-      ? Math.floor(Number(opts.maxStoreBytes))
-      : MAX_STORE_BYTES;
-  const maxManifestBytes =
-    Number.isFinite(Number(opts.maxManifestBytes)) && Number(opts.maxManifestBytes) > 0
-      ? Math.floor(Number(opts.maxManifestBytes))
-      : MAX_MANIFEST_BYTES;
-  const stopAtStoreCap = opts.stopAtStoreCap === true;
-  const snapshotBudgetBytes =
-    Number.isFinite(Number(opts.maxSnapshotCompressedBytes)) && Number(opts.maxSnapshotCompressedBytes) > 0
-      ? Math.min(maxStoreBytes, Math.floor(Number(opts.maxSnapshotCompressedBytes)))
-      : maxStoreBytes;
-  const maxSnapshotEntries =
-    Number.isFinite(Number(opts.maxSnapshotEntries)) && Number(opts.maxSnapshotEntries) > 0
-      ? Math.floor(Number(opts.maxSnapshotEntries))
-      : stopAtStoreCap
-        ? MAX_AUTO_SNAPSHOT_ENTRIES
-        : Infinity;
+  const { trigger, note, maxFileBytes, maxSkillDirBytes, maxStoreBytes, maxManifestBytes, stopAtStoreCap, snapshotBudgetBytes, maxSnapshotEntries } =
+    snapshotCreateOptions(opts);
 
   const allowedRoots = getAllowedBackupRoots(opts);
   await yieldAsyncTick(signal);
@@ -4151,6 +4112,101 @@ function redactForBackupDiff(text, entryPath) {
   return redactStructuredConfigText(String(text ?? ''), { filePath: entryPath, homeDir: '' });
 }
 
+function diffErrorEntry(filePath, kind, error) {
+  return { path: filePath, kind, status: 'error', identical: false, error, unifiedLines: [], stats: { added: 0, removed: 0, modified: 0, unchanged: 0 } };
+}
+
+/** The exclusion check, re-run right before each live disk access: an excluded target becomes an error. */
+function refusedDiffEntry(filePath, kind, dctx) {
+  const excl = classifyPathExclusion(filePath, dctx.excl);
+  return excl === null ? null : diffErrorEntry(filePath, kind, `Refused live diff for excluded target (${excl})`);
+}
+
+/** Compare one symlink entry with the live path. Shared by the sync and async diff so they cannot drift. */
+function diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx) {
+  const refused = refusedDiffEntry(effectivePath, 'symlink', dctx);
+  if (refused) return refused;
+  const expectedTarget = String(entry.symlinkTarget || '');
+  let status = 'modified';
+  let liveLine;
+  try {
+    const lst = fs.lstatSync(effectivePath);
+    if (lst.isSymbolicLink()) {
+      const liveTarget = fs.readlinkSync(effectivePath);
+      if (liveTarget === expectedTarget) status = 'identical';
+      liveLine = `${status === 'identical' ? ' ' : '+'}symlink -> ${sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ')}`;
+    } else {
+      liveLine = `+live path is ${lst.isDirectory() ? 'directory' : 'regular file'} (not symlink)`;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return diffErrorEntry(effectivePath, 'symlink', err?.code || err?.message || 'lstat error');
+    status = 'missing';
+    liveLine = '+live path is missing';
+  }
+  const same = status === 'identical';
+  const header = [`--- backup:${dctx.id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`];
+  return {
+    path: effectivePath,
+    kind: 'symlink',
+    status,
+    identical: same,
+    unifiedLines: same ? [...header, liveLine] : [...header, `-symlink -> ${sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ')}`, liveLine],
+    stats: { added: same ? 0 : 1, removed: same ? 0 : 1, modified: 0, unchanged: same ? 1 : 0 },
+  };
+}
+
+/** Compare one file entry's verified blob with the live file. Shared by the sync and async diff. */
+function diffFileEntry(blob, effectivePath, safeEntryPath, { id, opts, excl }) {
+  if (!blob.ok) return diffErrorEntry(effectivePath, 'file', blob.error);
+  // Re-check after the blob read, immediately before opening the live file, and again after the read:
+  // a parent swapped for a symlink in between must not leak an excluded file into the diff.
+  const refused = refusedDiffEntry(effectivePath, 'file', { excl });
+  if (refused) return refused;
+  const liveRead = readFileSingleFdForBackup(effectivePath, MAX_FILE_BYTES);
+  const postRead = refusedDiffEntry(effectivePath, 'file', { excl });
+  if (postRead) return postRead;
+  const liveMissing = liveRead.status !== 'file' && liveRead.reason === 'not-found';
+  /** @type {any} */
+  const liveBuf = liveRead.status === 'file' ? liveRead.buffer : null;
+  const liveError = liveBuf ? (isBinaryBuffer(liveBuf) ? 'live-file-is-binary' : null) : liveMissing ? null : liveRead.reason || 'read-error';
+  if (liveError) return diffErrorEntry(effectivePath, 'file', liveError);
+  if (liveBuf && Buffer.compare(blob.buffer, liveBuf) === 0) {
+    return {
+      path: effectivePath,
+      kind: 'file',
+      status: 'identical',
+      identical: true,
+      differsOnlyInRedacted: false,
+      diff: null,
+      unifiedLines: [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, '(no differences)'],
+      stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
+    };
+  }
+  const backupText = redactForBackupDiff(blob.buffer.toString('utf8'), effectivePath);
+  const liveText = liveBuf ? redactForBackupDiff(liveBuf.toString('utf8'), effectivePath) : '';
+  const diff = computeLineDiff(backupText, liveText, { contextLines: opts.contextLines ?? 3 });
+  const differsOnlyInRedacted = !liveMissing && Boolean(diff.identical);
+  const unifiedLines = renderUnifiedDiff(diff, {
+    leftLabel: `backup:${id} (${safeEntryPath})`,
+    rightLabel: liveMissing ? `live (missing: ${safeEntryPath})` : `live (${safeEntryPath})`,
+    changesOnly: opts.changesOnly ?? true,
+    width: opts.width,
+  });
+  if (differsOnlyInRedacted) {
+    unifiedLines.push(' [modified: differences exist only in redacted secret values or beyond diff display limit]');
+  }
+  return {
+    path: effectivePath,
+    kind: 'file',
+    status: liveMissing ? 'missing' : 'modified',
+    identical: false,
+    differsOnlyInRedacted,
+    diff,
+    unifiedLines,
+    stats: diff.stats,
+  };
+}
+
 export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
   if (targetPath !== undefined && targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) {
     return { ok: false, code: 'EINVAL', error: 'Diff target path cannot be empty or whitespace' };
@@ -4171,191 +4227,25 @@ export function diffBackupSnapshot(id, targetPath = undefined, opts = {}) {
       const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
       if (!matchRes.ok) return matchRes;
 
-      const allowedRoots = getAllowedBackupRoots(opts);
+      const dctx = { id, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
       const files = [];
-
       for (const entry of matchRes.entries) {
         const effectivePath = allowLegacyRemap
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
         const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
         // Reject ANY non-null exclusion reason before reading live disk (Finding #7)
-        const excl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
-        if (excl !== null) {
-          files.push({
-            path: effectivePath,
-            kind: entry.kind,
-            status: 'error',
-            identical: false,
-            error: `Refused live diff for excluded target (${excl})`,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        if (entry.kind === 'absent') {
-          files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
-          continue;
-        }
-        if (entry.kind === 'symlink') {
-          const expectedTarget = String(entry.symlinkTarget || '');
-          const safeExpected = sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ');
-          let liveStatus = 'modified';
-          let liveLine = '';
-          try {
-            const lst = fs.lstatSync(effectivePath);
-            if (lst.isSymbolicLink()) {
-              const liveTarget = fs.readlinkSync(effectivePath);
-              const safeLive = sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ');
-              if (liveTarget === expectedTarget) {
-                liveStatus = 'identical';
-                liveLine = ` symlink -> ${safeLive}`;
-              } else {
-                liveStatus = 'modified';
-                liveLine = `+symlink -> ${safeLive}`;
-              }
-            } else {
-              liveStatus = 'modified';
-              liveLine = `+live path is ${lst.isDirectory() ? 'directory' : 'regular file'} (not symlink)`;
-            }
-          } catch (err) {
-            if (err?.code === 'ENOENT') {
-              liveStatus = 'missing';
-              liveLine = '+live path is missing';
-            } else {
-              files.push({
-                path: effectivePath,
-                kind: 'symlink',
-                status: 'error',
-                identical: false,
-                error: err?.code || err?.message || 'lstat error',
-                unifiedLines: [],
-                stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-              });
-              continue;
-            }
-          }
-
-          files.push({
-            path: effectivePath,
-            kind: 'symlink',
-            status: liveStatus,
-            identical: liveStatus === 'identical',
-            unifiedLines:
-              liveStatus === 'identical'
-                ? [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, liveLine]
-                : [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, `-symlink -> ${safeExpected}`, liveLine],
-            stats: {
-              added: liveStatus === 'identical' ? 0 : 1,
-              removed: liveStatus === 'identical' ? 0 : 1,
-              modified: 0,
-              unchanged: liveStatus === 'identical' ? 1 : 0,
-            },
-          });
-          continue;
-        }
-
-        const blob = readAndVerifyBlob(dirs.storeDir, entry.sha256);
-        if (!blob.ok) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'error',
-            identical: false,
-            error: blob.error,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        let liveBuf = null;
-        let liveMissing = false;
-        let liveError = null;
-
-        const liveRead = readFileSingleFdForBackup(effectivePath, MAX_FILE_BYTES);
-        if (liveRead.status === 'file') {
-          if (isBinaryBuffer(liveRead.buffer)) {
-            liveError = 'live-file-is-binary';
-          } else {
-            liveBuf = liveRead.buffer;
-          }
-        } else if (liveRead.reason === 'not-found') {
-          liveMissing = true;
-        } else {
-          liveError = liveRead.reason || 'read-error';
-        }
-
-        if (liveError) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'error',
-            identical: false,
-            error: liveError,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        const rawIdentical = !liveMissing && liveBuf !== null && Buffer.compare(blob.buffer, liveBuf) === 0;
-        if (rawIdentical) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'identical',
-            identical: true,
-            differsOnlyInRedacted: false,
-            diff: null,
-            unifiedLines: [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, '(no differences)'],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'), effectivePath);
-        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'), effectivePath);
-
-        const diff = computeLineDiff(backupText, liveText, {
-          contextLines: opts.contextLines ?? 3,
-        });
-        const differsOnlyInRedacted = !liveMissing && Boolean(diff.identical);
-        const unifiedLines = renderUnifiedDiff(diff, {
-          leftLabel: `backup:${id} (${safeEntryPath})`,
-          rightLabel: liveMissing ? `live (missing: ${safeEntryPath})` : `live (${safeEntryPath})`,
-          changesOnly: opts.changesOnly ?? true,
-          width: opts.width,
-        });
-        if (differsOnlyInRedacted) {
-          unifiedLines.push(' [modified: differences exist only in redacted secret values or beyond diff display limit]');
-        }
-
-        files.push({
-          path: effectivePath,
-          kind: 'file',
-          status: liveMissing ? 'missing' : 'modified',
-          identical: false,
-          differsOnlyInRedacted,
-          diff,
-          unifiedLines,
-          stats: diff.stats,
-        });
+        const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
+        if (refused) files.push(refused);
+        else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
+        else if (entry.kind === 'symlink') files.push(diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx));
+        else files.push(diffFileEntry(readAndVerifyBlob(dirs.storeDir, entry.sha256), effectivePath, safeEntryPath, dctx));
       }
 
-      return {
-        ok: true,
-        snapshotId: id,
-        files,
-      };
+      return { ok: true, snapshotId: id, files };
     },
-    {
-      create: false,
-      hasExplicitStoreOverride: hasExplicitBackupStoreOverride(opts),
-      lockTimeoutMs: opts.lockTimeoutMs,
-      staleLockMs: opts.staleLockMs,
-    }
+    // Read-only: never takes the store write lock (like `listBackupSnapshots`).
+    { create: false, lockless: true }
   );
 }
 
@@ -4369,9 +4259,7 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
     return { ok: false, code: 'EINVAL', error: 'Diff target path cannot be empty or whitespace' };
   }
   const signal = opts?.signal || null;
-  if (signal?.aborted) {
-    return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
-  }
+  if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
   const storeDir = getBackupStoreDir(opts);
   return withBackupStoreLockAsync(
     storeDir,
@@ -4394,9 +4282,8 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
       const matchRes = matchSnapshotEntries(snapshot.entries || [], targetPath, id, opts, snapshotEntryKeys, allowLegacyRemap);
       if (!matchRes.ok) return matchRes;
 
-      const allowedRoots = getAllowedBackupRoots(opts);
+      const dctx = { id, opts, excl: { allowedRoots: getAllowedBackupRoots(opts), storeDir: dirs.storeDir } };
       const files = [];
-
       for (const entry of matchRes.entries) {
         await yieldAsyncTick(signal);
         if (signal?.aborted) {
@@ -4406,204 +4293,15 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
           ? remapLegacyConfigEntryPath(entry.path, opts, snapshotEntryKeys)
           : entry.path;
         const safeEntryPath = sanitizeText(String(effectivePath || '')).replace(/[\r\n]+/g, ' ');
-        const excl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
-        if (excl !== null) {
-          files.push({
-            path: effectivePath,
-            kind: entry.kind,
-            status: 'error',
-            identical: false,
-            error: `Refused live diff for excluded target (${excl})`,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
+        const refused = refusedDiffEntry(effectivePath, entry.kind, dctx);
+        if (refused) files.push(refused);
+        else if (entry.kind === 'absent') files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
+        else if (entry.kind === 'symlink') files.push(diffSymlinkEntry(entry, effectivePath, safeEntryPath, dctx));
+        else {
+          const blob = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256);
+          if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
+          files.push(diffFileEntry(blob, effectivePath, safeEntryPath, dctx));
         }
-
-        if (entry.kind === 'absent') {
-          files.push(creationDiff(entry, readFileSingleFdForBackup, MAX_FILE_BYTES, resolveClosestPhysicalPath));
-          continue;
-        }
-        if (entry.kind === 'symlink') {
-          const expectedTarget = String(entry.symlinkTarget || '');
-          const safeExpected = sanitizeText(expectedTarget).replace(/[\r\n]+/g, ' ');
-          let liveStatus = 'modified';
-          let liveLine = '';
-          try {
-            // Re-validate containment immediately before reading symlink metadata (no await gap)
-            const symExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
-            if (symExcl !== null) {
-              files.push({
-                path: effectivePath,
-                kind: 'symlink',
-                status: 'error',
-                identical: false,
-                error: `Refused live diff for excluded target (${symExcl})`,
-                unifiedLines: [],
-                stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-              });
-              continue;
-            }
-            const lst = fs.lstatSync(effectivePath);
-            if (lst.isSymbolicLink()) {
-              const liveTarget = fs.readlinkSync(effectivePath);
-              const safeLive = sanitizeText(liveTarget).replace(/[\r\n]+/g, ' ');
-              if (liveTarget === expectedTarget) {
-                liveStatus = 'identical';
-                liveLine = ` symlink -> ${safeLive}`;
-              } else {
-                liveStatus = 'modified';
-                liveLine = `+symlink -> ${safeLive}`;
-              }
-            } else {
-              liveStatus = 'modified';
-              liveLine = `+live path is ${lst.isDirectory() ? 'directory' : 'regular file'} (not symlink)`;
-            }
-          } catch (err) {
-            if (err?.code === 'ENOENT') {
-              liveStatus = 'missing';
-              liveLine = '+live path is missing';
-            } else {
-              files.push({
-                path: effectivePath,
-                kind: 'symlink',
-                status: 'error',
-                identical: false,
-                error: err?.code || err?.message || 'lstat error',
-                unifiedLines: [],
-                stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-              });
-              continue;
-            }
-          }
-
-          files.push({
-            path: effectivePath,
-            kind: 'symlink',
-            status: liveStatus,
-            identical: liveStatus === 'identical',
-            unifiedLines:
-              liveStatus === 'identical'
-                ? [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, liveLine]
-                : [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, `-symlink -> ${safeExpected}`, liveLine],
-            stats: {
-              added: liveStatus === 'identical' ? 0 : 1,
-              removed: liveStatus === 'identical' ? 0 : 1,
-              modified: 0,
-              unchanged: liveStatus === 'identical' ? 1 : 0,
-            },
-          });
-          continue;
-        }
-
-        const blob = await readAndVerifyBlobAsync(dirs.storeDir, entry.sha256);
-        if (signal?.aborted) {
-          return { ok: false, code: 'EABORTED', error: 'Backup diff cancelled' };
-        }
-        if (!blob.ok) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'error',
-            identical: false,
-            error: blob.error,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        // Revalidate physical parent containment AFTER async blob decompression and immediately
-        // before opening the live file (with no await in between) to block parent-symlink swap races.
-        const postAwaitExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
-        if (postAwaitExcl !== null) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'error',
-            identical: false,
-            error: `Refused live diff for excluded target (${postAwaitExcl})`,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        let liveBuf = null;
-        let liveMissing = false;
-        let liveError = null;
-
-        const liveRead = readFileSingleFdForBackup(effectivePath, MAX_FILE_BYTES);
-        const postReadExcl = classifyPathExclusion(effectivePath, { allowedRoots, storeDir: dirs.storeDir });
-        if (postReadExcl !== null) {
-          liveError = `Refused live diff for excluded target (${postReadExcl})`;
-        } else if (liveRead.status === 'file') {
-          if (isBinaryBuffer(liveRead.buffer)) {
-            liveError = 'live-file-is-binary';
-          } else {
-            liveBuf = liveRead.buffer;
-          }
-        } else if (liveRead.reason === 'not-found') {
-          liveMissing = true;
-        } else {
-          liveError = liveRead.reason || 'read-error';
-        }
-
-        if (liveError) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'error',
-            identical: false,
-            error: liveError,
-            unifiedLines: [],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        const rawIdentical = !liveMissing && liveBuf !== null && Buffer.compare(blob.buffer, liveBuf) === 0;
-        if (rawIdentical) {
-          files.push({
-            path: effectivePath,
-            kind: 'file',
-            status: 'identical',
-            identical: true,
-            differsOnlyInRedacted: false,
-            diff: null,
-            unifiedLines: [`--- backup:${id} (${safeEntryPath})`, `+++ live (${safeEntryPath})`, '(no differences)'],
-            stats: { added: 0, removed: 0, modified: 0, unchanged: 0 },
-          });
-          continue;
-        }
-
-        const backupText = redactForBackupDiff(blob.buffer.toString('utf8'), effectivePath);
-        const liveText = liveMissing || !liveBuf ? '' : redactForBackupDiff(liveBuf.toString('utf8'), effectivePath);
-
-        const diff = computeLineDiff(backupText, liveText, {
-          contextLines: opts.contextLines ?? 3,
-        });
-        const differsOnlyInRedacted = !liveMissing && Boolean(diff.identical);
-        const unifiedLines = renderUnifiedDiff(diff, {
-          leftLabel: `backup:${id} (${safeEntryPath})`,
-          rightLabel: liveMissing ? `live (missing: ${safeEntryPath})` : `live (${safeEntryPath})`,
-          changesOnly: opts.changesOnly ?? true,
-          width: opts.width,
-        });
-        if (differsOnlyInRedacted) {
-          unifiedLines.push(' [modified: differences exist only in redacted secret values or beyond diff display limit]');
-        }
-
-        files.push({
-          path: effectivePath,
-          kind: 'file',
-          status: liveMissing ? 'missing' : 'modified',
-          identical: false,
-          differsOnlyInRedacted,
-          diff,
-          unifiedLines,
-          stats: diff.stats,
-        });
       }
 
       return {
@@ -4973,9 +4671,8 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       ...opts,
       keepSnapshotIds: [id, preRestoreSnapshotId],
     });
-    if (pruneRes && !pruneRes.ok) {
-      retentionWarning = pruneRes.error || 'Retention prune could not complete cleanly';
-    }
+    // A prune that succeeded can still warn (e.g. a blob it could not delete).
+    retentionWarning = pruneRes?.ok === false ? pruneRes.error || 'Retention prune could not complete cleanly' : /** @type {any} */ (pruneRes)?.warning || null;
   }
 
   return {
@@ -5237,9 +4934,8 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       ...opts,
       keepSnapshotIds: [id, preRestoreSnapshotId],
     });
-    if (pruneRes && !pruneRes.ok) {
-      retentionWarning = pruneRes.error || 'Retention prune could not complete cleanly';
-    }
+    // A prune that succeeded can still warn (e.g. a blob it could not delete).
+    retentionWarning = pruneRes?.ok === false ? pruneRes.error || 'Retention prune could not complete cleanly' : /** @type {any} */ (pruneRes)?.warning || null;
   }
 
   return {

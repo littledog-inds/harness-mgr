@@ -712,7 +712,9 @@ test('#255 hm log --clear: requires confirmation, deletes the file, and is idemp
 
   const cleared = runHm(['log', '--clear', '--yes', '--json'], dir);
   assert.equal(cleared.status, 0, cleared.stderr);
-  assert.deepEqual(JSON.parse(cleared.stdout), { ok: true, cleared: true, path: logFile(dir) });
+  const clearedBody = JSON.parse(cleared.stdout);
+  assert.match(clearedBody.backupId, /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, 'the log is backed up before it is cleared (#644)');
+  assert.deepEqual({ ...clearedBody, backupId: null }, { ok: true, cleared: true, path: logFile(dir), backupId: null });
   assert.equal(fs.existsSync(logFile(dir)), false);
 
   const again = runHm(['log', '--clear', '-y'], dir);
@@ -725,7 +727,7 @@ test('#255 hm log --clear: requires confirmation, deletes the file, and is idemp
 test('#255 hm log: registered in the command table, parser, help, and man page', () => {
   const spec = findCommandSpec('log');
   assert.equal(spec.name, 'log');
-  assert.deepEqual(spec.allowedFlags, ['--limit', '--action', '--json', '--clear', '--yes', '-y']);
+  assert.deepEqual(spec.allowedFlags, ['--limit', '--action', '--json', '--clear', '--yes', '-y', '--force', '-f']);
   assert.equal(findCommandSpec('activity'), spec);
   const parsed = parseCliArgs(['log', '--action', 'update', '--limit', '5', '--clear']);
   assert.equal(parsed.cliAction, 'update');

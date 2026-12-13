@@ -408,7 +408,7 @@ Registered and listed only when the server runs with `--allow-write`. Without th
 
 #### `hm_backup_create`
 
-Creates a backup snapshot, like `hm backup create`. Normal retention may prune the oldest snapshots.
+Creates a backup snapshot, like `hm backup create`. The snapshot has the trigger `auto:mcp-backup`, so normal retention prunes it like other automatic snapshots. A `manual` snapshot from `hm backup create` is kept until you prune it.
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
@@ -422,7 +422,7 @@ Prompt: *"Back up my agent configs before we edit them."*
 
 #### `hm_doctor_fix`
 
-Applies Tier 1 `safe-auto` Doctor fixes after a mandatory backup snapshot. With `kind: "skill-override"` it resolves skill version drift instead (see [Skill drift over MCP](#skill-drift-over-mcp)).
+Applies Tier 1 `safe-auto` Doctor fixes. Each fix that changes a file backs up exactly that file first and does not run when its backup fails. With `kind: "skill-override"` it resolves skill version drift instead (see [Skill drift over MCP](#skill-drift-over-mcp)).
 
 | Parameter | Type | Default | Allowed values and notes |
 | --- | --- | --- | --- |
@@ -443,7 +443,7 @@ Result of `{ "dryRun": true }`:
 }
 ```
 
-Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. `backupId` names the snapshot taken first; it is `null` when no fix is eligible, because no backup is taken.
+Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. Each applied record carries the `backupId` of its own snapshot. The top-level `backupId` repeats the first of these; it is `null` when no applied fix took a backup (for example `auth-perms`, which changes only file modes).
 
 #### Doctor fix order
 
@@ -451,10 +451,10 @@ Without `dryRun`, the result has `"mode": "apply"` and the fixes in `applied`. `
 
 1. It runs the same diagnostics as `hm_doctor` and plans fixes with the Tier 1 filter (`hm doctor --fix --safe-only`).
 2. It keeps only these kinds: `auth-perms`, `hook-crlf`, `path-hygiene`, `stale-lock`, `artifact`, `path`, `not-in-path`, `lsp-off-path`, `cache-bloat`. It reports everything else as skipped, including every Tier 2 and Tier 3 finding. `kind: "skill-override"` replaces this step with the skill drift plan.
-3. It creates a backup snapshot. If the snapshot fails, the call fails and no fix runs.
-4. It applies the fixes one at a time and returns `backupId`, `applied`, `skipped`, and `failed`.
+3. It applies the fixes one at a time. Each fixer snapshots the files it changes; when that snapshot fails, the fix is reported in `failed` and changes nothing.
+4. It returns `backupId`, `applied`, `skipped`, and `failed`.
 
-With `dryRun: true` the tool stops after step 2: it returns the plan, changes nothing, and takes no backup. When no fix is eligible it also takes no backup.
+With `dryRun: true` the tool stops after step 2: it returns the plan, changes nothing, and takes no backup.
 
 `repair` is Tier 1 in the CLI but reinstalls a harness through a package manager, so the MCP server skips it. Run `hm doctor --fix` in a terminal for that.
 
@@ -465,7 +465,7 @@ With `dryRun: true` the tool stops after step 2: it returns the plan, changes no
 - It reports a copy with an equal, unknown, or newer version as `skipped`, because that copy may hold local edits. Review it with `hm skills sync <skill> --dry-run` in a terminal.
 - Skills listed in `pinnedSkillOverrides` never appear, because Doctor drops them.
 
-Each `skill-override` record adds `skillName`, `canonical` and `targets` (scope id and version only, no paths) and `diffText`, a unified diff with the home directory shown as `~`, capped at 4,000 characters. On apply, the tool takes its mandatory snapshot, and the skill resolver takes its own backup of the replaced copies; the record's `backupId` names that second backup.
+Each `skill-override` record adds `skillName`, `canonical` and `targets` (scope id and version only, no paths) and `diffText`, a unified diff with the home directory shown as `~`, capped at 4,000 characters. On apply, the skill resolver backs up the replaced copies first; the record's `backupId` names that backup.
 
 Write tools run one at a time. Restore a snapshot with `hm backup restore <id>`; the server has no restore tool.
 

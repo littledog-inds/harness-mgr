@@ -603,7 +603,7 @@ function makeFixModules({ bundle, backupResult, applyImpl } = {}) {
 
 const plan = (key, kind, fixTier = 'safe-auto', extra = {}) => ({ ok: true, status: 'planned', key, kind, fixTier, title: `Fix ${key}`, ...extra });
 
-test('#405 hm_doctor_fix: plans with safeOnly, backs up first, and applies only MCP-eligible Tier 1 plans', async () => {
+test('#405 hm_doctor_fix: plans with safeOnly, leaves backups to each fixer, and applies only MCP-eligible Tier 1 plans', async () => {
   const bundle = {
     tier1: [
       plan('a', 'auth-perms', 'safe-auto', { targetPath: '/home/tester/.codex/auth.json', previewLines: [SYNTHETIC_KEY], item: { secret: SYNTHETIC_KEY } }),
@@ -623,19 +623,21 @@ test('#405 hm_doctor_fix: plans with safeOnly, backs up first, and applies only 
   assert.equal(res.isError, false, res.content[0].text);
   const body = res.structuredContent;
 
-  assert.deepEqual(fix.order, ['plan', 'backup', 'apply:a', 'apply:c'], 'the backup precedes every mutation');
+  // #644: no whole-store snapshot; each fixer backs up the files it changes (one backup per fix).
+  assert.deepEqual(fix.order, ['plan', 'apply:a', 'apply:c']);
+  assert.equal(fix.applyCalls[0].opts.requireBackup, true, 'a fix that cannot back up changes nothing');
   assert.equal(fix.planCalls[0].opts.safeOnly, true);
   assert.equal(fix.planCalls[0].opts.kindFilter, 'auth-perms');
   assert.equal(fix.planCalls[0].opts.dryRun, false);
   assert.equal(typeof fix.planCalls[0].opts.isTrustedStaleLockPath, 'function');
   assert.deepEqual(fix.planCalls[0].diagnostics.items, [{ key: 'a', kind: 'auth-perms' }], 'the raw diagnostics are planned, not the projection');
-  assert.equal(fix.backupCalls[0].trigger, 'auto:mcp-doctor-fix');
+  assert.equal(fix.backupCalls.length, 0);
   assert.equal(typeof fix.applyCalls[0].opts.onLine, 'function', 'fixer output never reaches stdout');
   assert.equal(calls.scanHostHarnesses[0].useCachedInstalledOnly, true);
   assert.equal(calls.scanHostHarnesses[0].skipCacheWrite, true);
 
   assert.equal(body.mode, 'apply');
-  assert.equal(body.backupId, 'snap-pre');
+  assert.equal(body.backupId, null, 'no applied fix reported a backup');
   assert.equal(body.ok, false, 'a planner failure is reported');
   assert.deepEqual(body.applied.map((r) => r.key), ['a', 'c']);
   assert.equal(body.applied[0].targetPath, '~/.codex/auth.json');
@@ -647,26 +649,25 @@ test('#405 hm_doctor_fix: plans with safeOnly, backs up first, and applies only 
   assert.equal(res.content[0].text.includes(SYNTHETIC_KEY), false, 'preview lines, items, and remediation text are not returned');
 });
 
-test('#405 hm_doctor_fix: fails closed when the pre-mutation backup does not produce a snapshot', async () => {
-  const bundle = { tier1: [plan('a', 'auth-perms')], tier2: [], skipped: [], failed: [] };
-  const cases = [
-    ['not ok', { ok: false, error: `store is not writable ${SYNTHETIC_KEY}` }],
-    ['ok without snapshot', { ok: true }],
-    ['ok with blank id', { ok: true, snapshot: { id: '' } }],
-    ['truthy ok that is not true', { ok: 'yes', snapshot: { id: 'x' } }],
-    ['null', null],
-    ['throws', () => { throw new Error('EACCES: backup store'); }],
-  ];
-  for (const [label, backupResult] of cases) {
-    const fix = makeFixModules({ bundle, backupResult: typeof backupResult === 'function' ? backupResult : () => backupResult });
-    const { handlers } = makeHandlers({ modules: fix.modules });
-    const res = (await callThroughServer(handlers, 'hm_doctor_fix', {}, { allowWrite: true })).result;
-    assert.equal(res.isError, true, label);
-    assert.match(res.content[0].text, /Pre-mutation backup failed; no Doctor fix was applied/, label);
-    assert.equal(res.content[0].text.includes(SYNTHETIC_KEY), false, label);
-    assert.deepEqual(fix.order, ['plan', 'backup'], `${label}: no fix ran`);
-    assert.equal(fix.applyCalls.length, 0, label);
-  }
+test('#405 hm_doctor_fix: a fix whose own backup fails is reported and changes nothing; no whole-store snapshot (#644)', async () => {
+  const bundle = { tier1: [plan('a', 'hook-crlf'), plan('b', 'stale-lock')], tier2: [], skipped: [], failed: [] };
+  const fix = makeFixModules({
+    bundle,
+    applyImpl: (p) =>
+      p.key === 'a'
+        ? { ...p, ok: false, status: 'failed', error: `Aborted: store is not writable ${SYNTHETIC_KEY}` }
+        : { ...p, ok: true, status: 'applied', backupId: 'snap-b' },
+  });
+  const { handlers } = makeHandlers({ modules: fix.modules });
+  const res = (await callThroughServer(handlers, 'hm_doctor_fix', {}, { allowWrite: true })).result;
+  assert.equal(res.isError, false);
+  const body = res.structuredContent;
+  assert.deepEqual(fix.order, ['plan', 'apply:a', 'apply:b']);
+  assert.equal(fix.backupCalls.length, 0);
+  assert.deepEqual(body.failed.map((r) => r.key), ['a']);
+  assert.deepEqual(body.applied.map((r) => [r.key, r.backupId]), [['b', 'snap-b']]);
+  assert.equal(body.backupId, 'snap-b', 'the top-level id names the first applied backup');
+  assert.equal(res.content[0].text.includes(SYNTHETIC_KEY), false);
 });
 
 test('#405 hm_doctor_fix: dry-run and an empty plan change nothing and take no backup', async () => {
@@ -707,12 +708,12 @@ test('#405 hm_doctor_fix: one failing or throwing fix does not stop the rest, an
     },
   });
   const res = await makeHandlers({ modules: fix.modules }).handlers.hm_doctor_fix({}, { signal: null });
-  assert.deepEqual(fix.order, ['plan', 'backup', 'apply:a', 'apply:b', 'apply:c', 'apply:d']);
+  assert.deepEqual(fix.order, ['plan', 'apply:a', 'apply:b', 'apply:c', 'apply:d']);
   assert.equal(res.ok, false);
   assert.deepEqual(res.failed.map((r) => [r.key, r.status, r.error]), [['a', 'failed', 'EPERM: chmod'], ['b', 'failed', 'crlf rewrite failed']]);
   assert.deepEqual(res.skipped.map((r) => r.key), ['c']);
   assert.deepEqual(res.applied.map((r) => [r.key, r.freedBytes, r.backupId]), [['d', 2048, 'snap-inner']]);
-  assert.equal(res.backupId, 'snap-pre');
+  assert.equal(res.backupId, 'snap-inner');
 
   // Cancelled before planning: nothing is planned, backed up, or applied.
   const pre = new AbortController();
@@ -725,14 +726,8 @@ test('#405 hm_doctor_fix: one failing or throwing fix does not stop the rest, an
   const mid = new AbortController();
   const late = makeFixModules({ bundle, applyImpl: (p) => (mid.abort(new Error('Cancelled by client')), { ...p, ok: true, status: 'applied' }) });
   const lateRes = await makeHandlers({ modules: late.modules }).handlers.hm_doctor_fix({}, { signal: mid.signal });
-  assert.deepEqual(late.order, ['plan', 'backup', 'apply:a']);
+  assert.deepEqual(late.order, ['plan', 'apply:a']);
   assert.deepEqual(lateRes.skipped.map((r) => [r.key, r.reason]), ['b', 'c', 'd'].map((k) => [k, 'Cancelled before this fix started.']));
-
-  // Cancelled during the backup: no fix starts even though the snapshot succeeded.
-  const duringBackup = new AbortController();
-  const bk = makeFixModules({ bundle, backupResult: () => (duringBackup.abort(new Error('Cancelled by client')), { ok: true, snapshot: { id: 'snap-x' } }) });
-  await assert.rejects(makeHandlers({ modules: bk.modules }).handlers.hm_doctor_fix({}, { signal: duringBackup.signal }), /Cancelled by client/);
-  assert.deepEqual(bk.order, ['plan', 'backup']);
 });
 
 test('#405 hm_backup_create: returns a bounded summary, surfaces failures, and write tools never overlap', async () => {
@@ -770,16 +765,17 @@ test('#405 hm_backup_create: returns a bounded summary, surfaces failures, and w
   assert.equal(b.status, 'rejected');
   assert.match(b.reason.message, /backup store is full/);
   assert.equal(c.status, 'fulfilled');
+  // #644: a dedicated automatic trigger, so retention prunes agent-made snapshots.
   assert.deepEqual(backupCalls.map((o) => [o.trigger, o.note]), [
-    ['manual', 'Created by hm mcp-server'],
-    ['manual', 'boom'],
-    ['manual', 'before upgrade'],
+    ['auto:mcp-backup', 'Created by hm mcp-server'],
+    ['auto:mcp-backup', 'boom'],
+    ['auto:mcp-backup', 'before upgrade'],
   ]);
   assert.deepEqual(a.value, {
     ok: true,
     id: 'snap-1',
     createdAt: '2026-01-02T00:00:00.000Z',
-    trigger: 'manual',
+    trigger: 'auto:mcp-backup',
     note: 'Created by hm mcp-server',
     entryCount: 400,
     skippedCount: 2,
@@ -911,7 +907,7 @@ test('#405 e2e: --allow-write creates a snapshot, and hm_backup_diff reads it wi
     const snap = toolPayload(created.messages, 2);
     assert.equal(snap.ok, true);
     assert.equal(snap.note, 'e2e 405');
-    assert.equal(snap.trigger, 'manual');
+    assert.equal(snap.trigger, 'auto:mcp-backup');
     assert.ok(snap.entryCount >= 1, 'the settings file was captured');
     assert.equal(snap.entries, undefined);
     const listed = toolPayload(created.messages, 3);
@@ -948,7 +944,7 @@ test('#405 e2e: --allow-write creates a snapshot, and hm_backup_diff reads it wi
   }
 });
 
-test('#405 e2e: hm_doctor_fix tightens auth-file permissions only after its backup, and fails closed without one', { skip: IS_WIN }, async () => {
+test('#405 e2e: hm_doctor_fix tightens auth-file permissions with no whole-store snapshot (#644)', { skip: IS_WIN }, async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-mcp-405-fix-'));
   try {
     const iso = makeIsolatedEnv(tmpDir);
@@ -972,17 +968,18 @@ test('#405 e2e: hm_doctor_fix tightens auth-file permissions only after its back
     assert.equal(mode(), 0o644);
     assert.equal(fs.existsSync(iso.backupDir), false, 'a dry run takes no backup');
 
-    // 3. Backup store cannot be created (its path is a regular file): fail closed.
+    // 3. #644: no whole-store snapshot. A mode-only fix has no content to back up, so a broken
+    // store does not block it; content-changing fixers back up their own files (unit tests).
     const blocked = path.join(tmpDir, 'blocked-store');
     fs.writeFileSync(blocked, 'not a directory');
     const closed = await runServer([callReq(1, 'hm_doctor_fix', { kind: 'auth-perms' })], { ...iso.env, HM_BACKUP_DIR: blocked }, ['--allow-write']);
     assert.equal(closed.code, 0, closed.stderr);
-    const closedRes = responseById(closed.messages, 1);
-    assert.equal(closedRes.result.isError, true);
-    assert.match(closedRes.result.content[0].text, /Pre-mutation backup failed; no Doctor fix was applied/);
-    assert.equal(mode(), 0o644, 'the fix did not run without a backup');
+    const closedBody = toolPayload(closed.messages, 1);
+    assert.deepEqual([closedBody.ok, closedBody.backupId, closedBody.applied.length], [true, null, 1]);
+    assert.equal(mode(), 0o600);
+    fs.chmodSync(authFile, 0o644);
 
-    // 4. Real run: snapshot first, then the chmod.
+    // 4. Real run: the chmod, and no snapshot in the store.
     const applied = await runServer([callReq(1, 'hm_doctor_fix', { kind: 'auth-perms' }), callReq(2, 'hm_backups_list')], iso.env, ['--allow-write']);
     assert.equal(applied.code, 0, applied.stderr);
     const body = toolPayload(applied.messages, 1);
@@ -990,11 +987,9 @@ test('#405 e2e: hm_doctor_fix tightens auth-file permissions only after its back
     assert.equal(body.ok, true, JSON.stringify(body));
     assert.deepEqual(body.applied.map((r) => [r.kind, r.status]), [['auth-perms', 'applied']]);
     assert.equal(mode(), 0o600);
-    assert.equal(typeof body.backupId, 'string');
+    assert.equal(body.backupId, null);
     const snaps = toolPayload(applied.messages, 2).snapshots;
-    const pre = snaps.find((s) => s.id === body.backupId);
-    assert.ok(pre, 'the reported backup id is a real snapshot');
-    assert.equal(pre.trigger, 'auto:mcp-doctor-fix');
+    assert.deepEqual(snaps, [], 'no whole-store snapshot is taken');
     for (const run of [refused, dry, closed, applied]) {
       assert.equal(run.stdoutText.includes(SYNTHETIC_KEY), false);
       assert.equal(run.stdoutText.includes(iso.fakeHome), false);
