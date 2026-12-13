@@ -3,6 +3,7 @@
 // Zero runtime dependencies. Every subprocess runs with shell: false and an explicit argv.
 
 import fs from 'node:fs';
+import { nodeTarballLayout, tarballGuidance } from './node-tarball-layout.js';
 import os from 'node:os';
 import path from 'node:path';
 import { getCacheDir } from './platform.js';
@@ -77,6 +78,7 @@ export const NODE_MANAGERS = Object.freeze({
   pacman: Object.freeze({ label: 'pacman (distro package)', kind: 'distro', perVersionPrefix: false }),
   apk: Object.freeze({ label: 'apk (distro package)', kind: 'distro', perVersionPrefix: false }),
   system: Object.freeze({ label: 'distro package', kind: 'distro', perVersionPrefix: false }),
+  tarball: Object.freeze({ label: 'standalone Node.js tarball', kind: 'installer', perVersionPrefix: true }),
   official: Object.freeze({ label: 'official installer', kind: 'installer', perVersionPrefix: false }),
   unknown: Object.freeze({ label: 'unknown', kind: 'unknown', perVersionPrefix: false }),
 });
@@ -246,6 +248,7 @@ export function classifyNodeManager(execPath, opts = {}) {
   if (match(/\/winget\/links\/node(?:\.exe)?$/)) return makeManager('winget');
 
   if (!isWin) {
+    if (nodeTarballLayout(real || raw)) return makeManager('tarball');
     const cellar = match(/^(.*)\/Cellar\/(node(?:@\d{1,3})?)\/[^/]+\/bin\/node$/);
     if (cellar) {
       const brewPrefix = TRUSTED_BREW_PREFIXES.includes(cellar[1]) ? cellar[1] : null;
@@ -674,6 +677,8 @@ export function buildNodeUpgradePlan(manager, opts = {}) {
         'Distro repositories often lag the Node.js LTS line. If the packaged version stays old, either add the NodeSource repository (its nodejs package replaces the distro one; keep it), or install Node.js with one version manager and then remove the distro nodejs package so only one Node.js stays on PATH.',
       ]);
     }
+    case 'tarball':
+      return guided([], [tarballGuidance(ltsVersion)]);
     case 'official':
       if (platform === 'win32') {
         return guided(['winget upgrade --id OpenJS.NodeJS.LTS -e'], ['If WinGet does not list Node.js:', download]);
@@ -791,7 +796,7 @@ export function hostProbesAllowed(env = process.env) {
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -819,7 +824,7 @@ export async function resolveNodeRuntime(opts = {}) {
     isProgramFilesNode(execPath, env) &&
     !isOfflineMode({ env, offline: opts.offline });
   const [lts, wingetPackageId] = await Promise.all([
-    getNodeLtsInfo({ ...opts, env, now }),
+    opts.ltsInfo ?? getNodeLtsInfo({ ...opts, env, now }),
     wantsWinget
       ? probeWingetNodePackage({ signal: opts.signal, env, runCapture: opts.runCapture }).catch(() => null)
       : Promise.resolve(null),

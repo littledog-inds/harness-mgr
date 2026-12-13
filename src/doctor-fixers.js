@@ -4533,7 +4533,7 @@ async function planInstallFix(item, opts = {}) {
  * injected, else resolved outside the current checkout and streamed.
  * @returns {Promise<{ ok: boolean, error?: string }>}
  */
-async function runInstallerStep(act, opts = {}) {
+export async function runInstallerStep(act, opts = {}) {
   const args = Array.isArray(act.args) ? act.args : [];
   if (typeof opts.runCommand === 'function') {
     const res = await opts.runCommand(act.cmd, args, { signal: opts.signal, onLine: opts.onLine });

@@ -455,6 +455,7 @@ export async function cmdStatus(ctx, force = false) {
       { checkLatestVersions, compareSemver: cmpSemver },
       { getHostArch: hostArchFn },
       { formatBytes: fmtBytes },
+      runtime,
     ] = await Promise.all([
       import('../scanner.js'),
       import('../desktop.js'),
@@ -463,6 +464,7 @@ export async function cmdStatus(ctx, force = false) {
       import('../versions.js'),
       import('../arch.js'),
       import('../updater.js'),
+      import('../node-runtime.js'),
     ]);
     attachDesktopApps = attachDesktop;
     compareSemver = cmpSemver;
@@ -503,6 +505,7 @@ export async function cmdStatus(ctx, force = false) {
     const desktopBranch = detectDesktop
       ? scanDesktopApps({ signal: scanController.signal })
       : Promise.resolve(null);
+    const ltsInfo = runtime.getNodeLtsInfo({ signal: scanController.signal, force: Boolean(force) });
     const utilitiesBranch = getInstalledUtilitiesAsync({
       probeVersions: true,
       signal: scanController.signal,
@@ -511,6 +514,7 @@ export async function cmdStatus(ctx, force = false) {
       await raceWithAbort(
         checkUtilityLatestVersions(utils, {
           force,
+          ltsInfo,
           cacheOnly: !force,
           signal: scanController.signal,
         }),
@@ -520,10 +524,9 @@ export async function cmdStatus(ctx, force = false) {
     });
     const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
     // #595: Node.js runtime manager + EOL / Active LTS status (cached, else one bounded fetch).
-    const nodeRuntimeBranch = import('../node-runtime.js')
-      .then(async (m) => {
-        const report = await m.resolveNodeRuntime({ signal: scanController.signal, force: Boolean(force) });
-        nodeRuntimeSummary = m.formatNodeRuntimeSummary(report);
+    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo })
+      .then((report) => {
+        nodeRuntimeSummary = runtime.formatNodeRuntimeSummary(report);
         return report;
       })
       .catch(() => null);

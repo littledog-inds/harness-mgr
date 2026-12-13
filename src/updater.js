@@ -2525,6 +2525,10 @@ async function checkOfflinePackageAction(label, onLine, opts = {}) {
 export async function updateHostHarness(harness, onLine, opts = {}) {
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
   if (offlineRes) return offlineRes;
+  if (harness.id === 'util-node' && (harness.kind === 'utility' || harness.itemKind === 'utility')) {
+    const { runNodeUtilityUpdate } = await import('./node-utility.js');
+    return runNodeUtilityUpdate(harness, onLine, opts);
+  }
   const action = harness.updateAction;
   if (!action || !action.cmd) {
     onLine(`[${harness.name}] ${action?.label || 'No automated update command available.'}`, false);

@@ -807,18 +807,22 @@ async function runUpdateCommand(ctx, deps = null) {
   const isDry = isDryRun(flags);
   const isCheck = flags.has('--check');
   const isPreview = isDry || isCheck;
-  const { parseUpdateTargetId } = await import('../update-target-id.js');
+  const { isNodeUtilityTarget, parseUpdateTargetId } = await import('../update-target-id.js');
   const parsedTarget = parseUpdateTargetId(positional[0]);
   const targetId = parsedTarget.id;
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
-  if (isOfflineMode()) {
+  if (!isDryRun(ctx) && isOfflineMode()) {
     throw new CliError('Cannot run `hm update` while offline mode is active.', {
       exitCode: 1,
       code: 'OFFLINE_MODE',
       hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
     });
+  }
+  if (isNodeUtilityTarget(positional[0])) {
+    const { updateNodeFromCli } = await import('./update-node.js');
+    return updateNodeFromCli(ctx);
   }
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater
@@ -856,7 +860,7 @@ async function runUpdateCommand(ctx, deps = null) {
     }
     let runTarget = harness;
     let runEnv = null;
-    if ((harness.kind || 'harness') !== 'harness' && harness.updateAction?.cmd) {
+    if ((harness.kind || 'harness') !== 'harness' && !(harness.kind === 'utility' && harness.id === 'util-node') && harness.updateAction?.cmd) {
       // Utilities, servers and apps (#632): run the manager found outside the current project checkout.
       const [{ resolveUpdateTargetOutsideCheckout }, resolveOutside] = await Promise.all([
         import('../update-targets.js'),
@@ -970,7 +974,7 @@ async function runUpdateCommand(ctx, deps = null) {
               name: h.name,
               installedVersion: h.installedVersion ?? null,
               latestVersion: h.latestVersion ?? null,
-              label: h.updateAction?.label || 'Manual update required',
+              label: h.updateAction?.label || h.updateGuidance || 'Manual update required',
             })),
           },
           null,
@@ -984,7 +988,7 @@ async function runUpdateCommand(ctx, deps = null) {
       console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
       for (const h of manualTargets) {
         console.log(
-          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${asciiVerbatim(cleanSingleLine(h.updateAction?.label || 'Manual update required'))}`
+          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${asciiVerbatim(cleanSingleLine(h.updateAction?.label || h.updateGuidance || 'Manual update required'))}`
         );
         if (h.updateAction?.note) {
           console.log(`    ${c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`)}`);
