@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-13
+This release extends `hm update` to utilities, LSPs, desktop apps, and WSL managers, adds Node.js LTS/EOL checks, ten promoted Doctor fixers, statusline sync, redacted shell profiles, and a local error journal, and hardens backup restores and concurrent writes.
+
+### Highlights
+- **Broader `hm update` and LSP/Desktop wiring:** `hm update` now upgrades utilities, language servers, desktop apps, and WSL tools through their owning package manager; catalog LSP installs wire directly into detected harnesses with a Tier 2 `lsp-unwired` fixer; desktop installs wire companion CLIs, support Linux installers, and support `hm uninstall` for apps and harnesses (#632, #631, #637, #681).
+- **Node.js manager and LTS/EOL Doctor checks:** `hm doctor` and `hm status` identify the manager behind your `node` binary (nvm, fnm, mise, Volta, Homebrew, Scoop, WinGet, distro packages), flag EOL or outdated runtimes, and offer manager-aware upgrades or reinstall notices (#595).
+- **Ten promoted Doctor fixers:** Promoted ten manual findings to previewable Tier 1 and Tier 2 auto-fixers (strict JSON trailing commas, duplicate/missing-timeout hooks, `.gitignore` rules, dangling instruction/skill symlinks, missing MCP/instruction files, and install/arch issues) backed by pre-mutation snapshots (#633).
+- **Statuslines, shell profiles, and recorded errors:** Added `hm statusline` (`sync`, `render`, Doctor checks, and Ecosystem section) across five harnesses, `hm shell` for redacted shell startup profiles and backup diffs, and `hm errors` plus the Recorded Errors TUI tab for deduplicated batch GitHub issue filing (#667, #668, #675).
+- **Safer backups and concurrent write durability:** Guarded atomic writes with `expectedHash` conflict checks, directory commit locks, and real `SIGKILL` crash-recovery tests; stopped `hm backup restore` from writing through skill symlinks or Windows junctions; and masked env/header secrets in backup diffs with redacted export/import (#657, #708, #643).
+- **Platform assets note:** macOS and Linux (x64 and ARM64) use the architecture-independent npm tarball (`.tgz`) or Homebrew formula; per-architecture `.zip` release assets (`win-x64`, `win-arm64`) are Windows-only for the native `hm.exe` launcher.
+
+### Added
+- `hm update` support for utilities, LSPs, desktop apps, and WSL owning managers, plus shared install specs, `pipx` Aider, and `@factory/cli` Droid routing (#632).
+- `hm doctor` and `hm status` Node.js version-manager detection, cached Active LTS/EOL checks, and manager-aware `node-eol`/`node-outdated` upgrades (#595).
+- Ten promoted Doctor auto-fixers covering JSON trailing commas, hook duplicates and timeouts, `.gitignore` leaks, dangling links, MCP insertions, instruction creation, and install findings (#633).
+- `hm statusline` (`list`, `sync`, `render`), Doctor `statusline-broken` checks, backup capture, and the Ecosystem Statuslines section across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes (#667).
+- `hm shell` (`--show`, `--diff`, `--json`) and Ecosystem Shell Profiles viewer with structural secret masking and Time Machine backup diffs (#668).
+- Redacted local error journal (`errors.jsonl`), `hm errors` (`list`, `upload`, `dismiss`, `clear`), and the Bug Report Recorded Errors tab (`Tab`) with status refresh and one-shot batch upload (#675).
+- Catalog LSP harness wiring during `hm install`, Doctor `lsp-unwired` Tier 2 fixer, and ordered prerequisite install plans with a single confirmation prompt (#631, #681).
+- Companion CLI wiring for desktop installs, Linux app installers, post-manual rescan, and `hm uninstall` for desktop apps and harnesses (#637).
+- `hm rules sync --prune` for dropped sync targets, installed-harnesses default scope, and Doctor rule-drift and dangling top-level link checks (#634).
+- `hm backup export --redact`, `hm backup import`, and `hm dotfiles protect` to keep secrets out of exports and tracked dotfiles (#643).
+- Linux package manager fallback, Antigravity (`agy`) install spec, and LSP environment bin directory detection (#686).
+
+### Changed
+- `hm rules sync` now targets installed harnesses by default instead of writing configs for uninstalled tools (#634).
+- Expanded `hm doctor`, backup, and clean coverage for `herdr`, Windows Hermes paths, tool binaries, and config syntax checks (#636).
+- Preserved unknown `ui.*` keys in `config.json` across upgrades and rollbacks (#655).
+
+### Fixed
+- Prevented `hm backup restore` from following skill symlinks or Windows junctions and overwriting canonical target files (#708).
+- Filtered WSL `/mnt/<drive>` Windows interop `PATH` entries across all remaining scanners and added a Doctor hint when running Windows-hosted `hm` inside WSL (#683).
+- Fixed same-file duplicate hook detection, `PATH`/relative/unset-variable checks, and Gemini/Hermes hook scanning (#635).
+- Kept LSP version probes read-only during `hm doctor --dry-run` (#716).
+- Fixed Windows config-purge file ID precision (`BigInt`), lock-release races in `readRegularFileNoFollowSafe`, and custom global npm prefix `.cmd` ownership checks (#792, #756).
+- Fixed pre-release CLI audit findings: deferred `hm errors upload --dismiss-offline` mutations until after validation and confirmation, fixed `hm shells --diff` alias parsing, added `errors` to signal-aware commands, excluded `OFFLINE_MODE` from defect recording, gated stderr ANSI color on `stderr` in `shell.js` and `packages.js`, and synced `docs/cli-reference.md` and `hm --help` signatures (#810).
+- Fixed pre-release TUI audit findings: preserved Recorded Errors busy state across `Tab`/reopen to prevent duplicate uploads, wired `lsp-unwired` Inspector and Enter menu actions, aligned Installed `u` with owning-manager updates for WSL/apps/LSPs, routed Recorded Errors mouse wheel scrolling to the error list, and hid `r restore` on Shell Profiles without a backup (#811).
+
+### Security
+- Masked environment and HTTP header secrets in backup diffs, refused symlink leaks in `hm dotfiles`, and added redacted backup export and import (#643).
+- Added `expectedHash` lost-update protection, directory commit locks with NTFS short-name and case-alias guards, and real `SIGKILL` crash-recovery coverage for file mutators (#657).
+
+### Internal
+- Enforced a downward-only CI file and function LOC ratchet (`.size-ratchet.json`), audited mutation-path empty `catch` blocks with a lint baseline, and expanded JSDoc `tsc` type-checking to 100% of `src/` LOC (#559, #557, #484, #719).
+- Added single-source TOML/JSONC scanners with a Python `tomllib` differential oracle (#649).
+- Added QAos Monkey seeded lifecycle and downlevel update QA runners (`chaos-nightly.yml`, `chaos-downlevel.yml`), hostile paths/locales CI legs, upstream harness acceptance tests, bidirectional state upgrade/rollback tests, and real Actions install checks for npm, Homebrew, WinGet, and Windows ZIPs (#630, #650, #652, #655, #658, #680, #764, #789, #790).
+- Shifted `actionlint`, `zizmor`, and recurring CodeQL pattern checks left into `npm run lint`, added Windows PR lifecycle E2E and a manual `verify-secrets.yml` workflow, tuned merge-queue CI legs, and fixed Windows CI test and `npm pack` timeout flakes (#744, #748, #757, #758, #763, #774, #799, #823).
+
 ## [2.13.0] - 2026-12-11
 This release wires catalog MCP servers and skills directly into detected harnesses during `hm install`, adds symmetric `hm uninstall`, resolves multi-copy skill version drift with `hm skills sync` and a Tier 2 Doctor fixer, verifies binaries and `PATH` after installs, isolates WSL `/mnt/<drive>` scans and honors `CODEX_HOME`, slims `README.md` with automated doc and command checks, and hardens Windows remote security, backups, and CI supply-chain gates.
 
@@ -532,7 +580,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...HEAD
+[2.14.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.0
 [2.13.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.11.0...v2.12.0
 [2.11.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.10.0...v2.11.0
