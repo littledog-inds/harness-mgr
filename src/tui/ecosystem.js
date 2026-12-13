@@ -2259,6 +2259,38 @@ export function buildEcosystemInspectorPanel(state, selectedItem, width, height,
   });
 }
 
+function appendFileActions(actions, item, cb, target, fileName, previewHint) {
+  if (!target) return;
+  const label = sanitizeText(fileName || path.basename(target));
+  actions.push({
+    id: 'preview',
+    label: `Preview ${label}`,
+    hint: previewHint,
+    run: () => cb.onPreview?.(item),
+  });
+  actions.push({
+    id: 'open',
+    tier: 'more',
+    label: `Open ${label}`,
+    hint: `[o] ${path.basename(target)}`,
+    run: () => cb.onOpen?.(target, { item }),
+  });
+  actions.push({
+    id: 'open-folder',
+    tier: 'more',
+    label: 'Open containing folder',
+    hint: path.dirname(target),
+    run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
+  });
+  actions.push({
+    id: 'copy-path',
+    tier: 'more',
+    label: 'Copy path',
+    hint: target,
+    run: () => cb.onCopyPath?.(target, item),
+  });
+}
+
 /**
  * Pure helper building the Enter Action Palette for any Ecosystem item.
  * Keeps auth files strictly protected/redacted (never offers raw auth content).
@@ -2572,36 +2604,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
     const r = item.rule || {};
     subtitle = `rule · ${sanitizeText(r.harness || '—')} (${sanitizeText(r.scope || 'global')})`;
 
-    if (r.path || item.path) {
-      const target = r.path || item.path;
-      actions.push({
-        id: 'preview',
-        label: `Preview ${sanitizeText(r.fileName || path.basename(target))}`,
-        hint: '[v]',
-        run: () => cb.onPreview?.(item),
-      });
-      actions.push({
-        id: 'open',
-        tier: 'more',
-        label: `Open ${sanitizeText(r.fileName || path.basename(target))}`,
-        hint: `[o] ${path.basename(target)}`,
-        run: () => cb.onOpen?.(target, { item }),
-      });
-      actions.push({
-        id: 'open-folder',
-        tier: 'more',
-        label: 'Open containing folder',
-        hint: path.dirname(target),
-        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
-      });
-      actions.push({
-        id: 'copy-path',
-        tier: 'more',
-        label: 'Copy path',
-        hint: target,
-        run: () => cb.onCopyPath?.(target, item),
-      });
-    }
+    appendFileActions(actions, item, cb, r.path || item.path, r.fileName, '[v]');
   } else if (item.kind === 'shell') {
     subtitle = `shell profile · ${sanitizeText(item.shell?.shell || '—')}`;
     actions.push(...buildShellActionMenuEntries(item, cb));
@@ -2611,35 +2614,7 @@ export function buildEcosystemActionMenu(item, callbacks = {}) {
       ? `statusline · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`
       : `${sanitizeText(h.kind || 'hook')} · ${formatHarnessLabel(item.harnessId)} (${sanitizeText(h.scope || 'Global')})`;
     const target = h.path || item.path;
-    if (target) {
-      actions.push({
-        id: 'preview',
-        label: `Preview ${sanitizeText(path.basename(target))}`,
-        hint: '[v] redacted',
-        run: () => cb.onPreview?.(item),
-      });
-      actions.push({
-        id: 'open',
-        tier: 'more',
-        label: `Open ${sanitizeText(path.basename(target))}`,
-        hint: `[o] ${path.basename(target)}`,
-        run: () => cb.onOpen?.(target, { item }),
-      });
-      actions.push({
-        id: 'open-folder',
-        tier: 'more',
-        label: 'Open containing folder',
-        hint: path.dirname(target),
-        run: () => (cb.onOpenFolder || cb.onOpen)?.(target, { reveal: true, item }),
-      });
-      actions.push({
-        id: 'copy-path',
-        tier: 'more',
-        label: 'Copy path',
-        hint: target,
-        run: () => cb.onCopyPath?.(target, item),
-      });
-    }
+    appendFileActions(actions, item, cb, target, null, '[v] redacted');
   }
 
   return {

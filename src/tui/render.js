@@ -1,3 +1,4 @@
+import { addActionMenuHitRegions } from './action-menu-modal.js';
 import os from 'node:os';
 import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
@@ -1337,25 +1338,7 @@ function buildFrame(state, cols, rows, hitMap) {
     const modalLines = buildActionMenuModal(renderState.actionMenu, W, bodyH, menuMeta);
     const placement = renderCenteredOverlay(W, bodyH, modalLines, true, bgLines);
     lines.push(...placement.lines);
-    if (hitMap) {
-      const firstActionRow = 3 + placement.topPad + menuMeta.rowTop;
-      // Section headers in `More options` (#751) are not clickable: map only the selectable rows.
-      for (const { idx, rowOffset } of menuMeta.items) {
-        hitMap.modalItems.push({
-          idx,
-          rowStart: firstActionRow + rowOffset,
-          rowEnd: firstActionRow + rowOffset,
-          startCol: placement.leftPad + 2,
-          endCol: placement.leftPad + placement.modalW - 1,
-        });
-      }
-      // Header rows are inside the modal: a click there must not count as an outside click.
-      hitMap.actionMenuHeaderRows = menuMeta.headerOffsets.map((off) => ({
-        row: firstActionRow + off,
-        startCol: placement.leftPad + 1,
-        endCol: placement.leftPad + placement.modalW,
-      }));
-    }
+    if (hitMap) addActionMenuHitRegions(hitMap, placement, menuMeta);
   } else if (topModal === 'diff') {
     const dmMeta = { maxScroll: 0, hunkLineIndices: [] };
     const dmLiveDoctor = canDiffModalOpenDoctor(renderState, renderState.diffModal);
