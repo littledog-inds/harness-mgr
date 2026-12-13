@@ -989,10 +989,10 @@ function printUsage() {
 }
 
 /**
- * Exact Node warning for a truncated `coverage-<pid>-*.json` file in `NODE_V8_COVERAGE` (#431).
+ * Node 20/22 report a JSON parse error. Node 24 reports an empty coverage file (#431, #809).
  */
 const V8_COVERAGE_JSON_FLAKE_RE =
-  /Warning:\s*Could not report code coverage\.\s*SyntaxError:\s*Unexpected end of JSON input/;
+  /Warning:\s*Could not report code coverage\.\s*(?:SyntaxError:\s*Unexpected end of JSON input|Error \[ERR_OPERATION_FAILED\]: Operation failed: coverage file is empty:)/;
 
 /**
  * Detect the transient Windows V8 coverage JSON truncation flake (#431): every test passed, but a
@@ -1090,8 +1090,8 @@ function main() {
   if (isTransientV8CoverageJsonFlake(res, reporter, { platform: process.platform })) {
     // #431: at most ONE retry. The result of the retry is final, whatever it is.
     console.warn(
-      `[coverage] Node ${process.version} could not report code coverage: a V8 coverage JSON file was truncated ` +
-        '("Unexpected end of JSON input"), but the test summary shows 0 failed and 0 cancelled tests. ' +
+      `[coverage] Node ${process.version} could not report code coverage: a V8 coverage JSON file was empty or truncated. ` +
+        'The test summary shows 0 failed and 0 cancelled tests. ' +
         'This is the known transient Windows flake (#431). Retrying the coverage run once.'
     );
     res = runCoverageSubprocess(reporter);

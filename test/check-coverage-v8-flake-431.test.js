@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,9 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 
 const FLAKE_WARNING =
   '(node:4312) Warning: Could not report code coverage. SyntaxError: Unexpected end of JSON input';
+const EMPTY_FILE_ERROR = 'Error [ERR_OPERATION_FAILED]: Operation failed: coverage file is empty:';
+const EMPTY_FILE_WARNING =
+  `ℹ Warning: Could not report code coverage. ${EMPTY_FILE_ERROR} C:\\Temp\\coverage-123-1000000000000-0.json`;
 
 function summary({ tests = 1648, pass = tests, fail = 0, cancelled = 0, skipped = 0 } = {}) {
   return [
@@ -28,18 +32,49 @@ function summary({ tests = 1648, pass = tests, fail = 0, cancelled = 0, skipped 
 }
 
 /** The `lcov` run: LCOV records on stdout, spec summary and Node warnings on stderr. */
-function lcovRes(overrides = {}, summaryOpts = {}) {
+function lcovRes(overrides = {}, summaryOpts = {}, warning = FLAKE_WARNING) {
   return {
     status: 1,
     signal: null,
     error: null,
     stdout: '',
-    stderr: `${summary(summaryOpts)}\n${FLAKE_WARNING}\n`,
+    stderr: `${summary(summaryOpts)}\n${warning}\n`,
     ...overrides,
   };
 }
 
 const WIN = { platform: 'win32' };
+
+test('#809 Node 24 empty coverage file permits a retry only on Windows after a passing run', () => {
+  const res = lcovRes({}, {}, EMPTY_FILE_WARNING);
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', WIN), true);
+  for (const platform of ['darwin', 'linux']) { // WSL also reports linux.
+    assert.equal(isTransientV8CoverageJsonFlake(res, 'lcov', { platform }), false, platform);
+  }
+  const failed = lcovRes({}, { tests: 2, pass: 1, fail: 1 }, EMPTY_FILE_WARNING);
+  assert.equal(isTransientV8CoverageJsonFlake(failed, 'lcov', WIN), false);
+});
+
+test('#809 the retry guard recognizes the spec reporter output for a zero-byte coverage file', (t) => {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'hm-809-'));
+  t.after(() => rmTemp(dir));
+  const fixture = 'empty-coverage.cjs';
+  fs.writeFileSync(path.join(dir, fixture), `
+    const { test } = require('node:test');
+    const { join } = require('node:path');
+    const { writeFileSync } = require('node:fs');
+    test('leave an empty coverage file', () => {
+      const file = join(process.env.NODE_V8_COVERAGE, 'coverage-0-1000000000000-0.json');
+      writeFileSync(file, '', { flag: 'wx', mode: 0o600 });
+    });
+  `);
+  const env = { ...withoutV8Coverage(), NODE_V8_COVERAGE: path.join(dir, 'coverage') };
+  delete env.NODE_TEST_CONTEXT;
+  const res = spawnSync(process.execPath, ['--test', '--experimental-test-coverage', '--test-reporter=spec', fixture], {
+    cwd: dir, env, encoding: 'utf8', shell: false, windowsHide: true,
+  });
+  assert.equal(isTransientV8CoverageJsonFlake(res, 'spec', WIN), true, res.error?.message || res.stdout + res.stderr);
+});
 
 test('#431 predicate: win32 + non-zero exit + exact warning + fail 0 is the transient flake', () => {
   assert.equal(isTransientV8CoverageJsonFlake(lcovRes(), 'lcov', WIN), true);
@@ -98,6 +133,8 @@ test('#431 predicate: never matches without the exact V8 coverage JSON warning',
     'Warning: Could not report code coverage. SyntaxError: Unexpected token } in JSON at position 4',
     'Warning: Could not report code coverage. TypeError: Cannot read properties of undefined',
     'SyntaxError: Unexpected end of JSON input',
+    EMPTY_FILE_ERROR,
+    'Warning: Could not report code coverage. Error [ERR_OPERATION_FAILED]: Operation failed: permission denied',
     'Warning: Could not report code coverage.',
     'Error: Cannot find module lcov',
   ]) {
