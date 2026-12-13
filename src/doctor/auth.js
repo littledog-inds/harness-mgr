@@ -100,6 +100,28 @@ function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
   return false;
 }
 
+function missingAuthFinding(harness, record) {
+  const name = harness.name || harness.id;
+  const hint = harness.id === 'agy'
+    ? 'Checked the OS keyring for OAuth, local auth files, and GEMINI_API_KEY.'
+    : record.expectedEnvVars.length > 0
+    ? `Expected auth file or env var (${record.expectedEnvVars.join(' / ')}).`
+    : 'Expected harness auth file was not found.';
+  return {
+    key: `auth:${harness.id}`,
+    kind: 'auth',
+    severity: 'info',
+    title: `${name} auth missing`,
+    subtitle: 'missing',
+    detail: `No authentication detected for ${name}. ${hint}`,
+    harness,
+    path: null,
+    sizeBytes: 0,
+    auth: record,
+    actions: [],
+  };
+}
+
 /**
  * Zero-leak auth presence check.
  * Checks presence of expected auth files, keyring entries and standard API key env vars,
@@ -175,24 +197,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
     authHarnesses.push(record);
 
     if (status === 'missing') {
-      const hint = h.id === 'agy'
-        ? 'Checked the OS keyring for OAuth, local auth files, and GEMINI_API_KEY.'
-        : expectedEnvNames.length > 0
-        ? `Expected auth file or env var (${expectedEnvNames.join(' / ')}).`
-        : 'Expected harness auth file was not found.';
-      items.push({
-        key: `auth:${h.id}`,
-        kind: 'auth',
-        severity: 'info',
-        title: `${h.name || h.id} auth missing`,
-        subtitle: 'missing',
-        detail: `No authentication detected for ${h.name || h.id}. ${hint}`,
-        harness: h,
-        path: null,
-        sizeBytes: 0,
-        auth: record,
-        actions: [],
-      });
+      items.push(missingAuthFinding(h, record));
     }
 
     // OAuth / login state + overriding API key env var conflict detection (#155)
