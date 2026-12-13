@@ -46,16 +46,23 @@ const REGEX_PREV_PUNCT = new Set([
 
 
 function isIdentStart(ch) {
-  return (
-    (ch >= 'a' && ch <= 'z') ||
-    (ch >= 'A' && ch <= 'Z') ||
-    ch === '_' ||
-    ch === '$'
-  );
+  return /[\p{ID_Start}$_]/u.test(ch);
 }
 
 function isIdentPart(ch) {
-  return isIdentStart(ch) || (ch >= '0' && ch <= '9');
+  return /[\p{ID_Continue}$\u200c\u200d]/u.test(ch);
+}
+
+/** UTF-16 width of the identifier code point at `src[i]` (0 when it is not one). */
+function identWidth(src, i, test) {
+  const cp = String.fromCodePoint(src.codePointAt(i));
+  return test(cp) ? cp.length : 0;
+}
+
+function skipIdentParts(src, i, len) {
+  let w;
+  while (i < len && (w = identWidth(src, i, isIdentPart)) > 0) i += w;
+  return i;
 }
 
 const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
@@ -243,7 +250,7 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
           }
           if (rc === '/' && !inClass) {
             i++;
-            while (i < len && isIdentPart(src[i])) i++;
+            i = skipIdentParts(src, i, len);
             break;
           }
           if (rc === '\n') {
@@ -270,10 +277,11 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
     }
 
     // Identifiers / keywords
-    if (isIdentStart(ch)) {
+    const startWidth = identWidth(src, i, isIdentStart);
+    if (startWidth > 0) {
       const start = i;
-      i++;
-      while (i < len && isIdentPart(src[i])) i++;
+      i += startWidth;
+      i = skipIdentParts(src, i, len);
       push({ type: 'ident', value: src.slice(start, i), line });
       continue;
     }
@@ -282,7 +290,11 @@ export function tokenizeJs(src, { keepComments = false } = {}) {
     if (ch >= '0' && ch <= '9') {
       const start = i;
       i++;
-      while (i < len && (isIdentPart(src[i]) || src[i] === '.')) i++;
+      while (i < len && /[0-9A-Za-z_$]/.test(src[i])) i++;
+      if (src[i] === '.' && /^[0-9_]+$/.test(src.slice(start, i))) {
+        i++;
+        while (i < len && /[0-9A-Za-z_$]/.test(src[i])) i++;
+      }
       push({ type: 'number', value: src.slice(start, i), line });
       continue;
     }
