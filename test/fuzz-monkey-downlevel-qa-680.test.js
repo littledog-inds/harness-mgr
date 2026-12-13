@@ -859,7 +859,7 @@ test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its
   await runPmDirect(['winget', 'install', '--id', 'astral-sh.uv', '-e']);
   const uvLauncher = path.join(wingetBin, IS_WIN ? 'uv.cmd' : 'uv');
   assert.ok(fs.existsSync(uvLauncher), 'uv launcher written into wingetBin');
-  assert.match(fs.readFileSync(uvLauncher, 'utf8'), /\bpm\s+(?:'uv'|uv)\b/, 'uv launcher must run in pm mode');
+  assert.match(fs.readFileSync(uvLauncher, 'utf8'), /\bpm\s+(?:'uv'|uv)(?=\s)/, 'uv launcher must run in pm mode');
   assert.equal(fs.existsSync(blockedUv), false, 'blocked uv stub in shims/ must be removed');
   assert.equal(fs.existsSync(liveWinget), true, 'live shims in shims/ must stay untouched');
   assert.deepEqual(await probeBin(sb, 'uv'), { count: 1, version: TARGET_VERSION });
@@ -871,7 +871,7 @@ test('#825 shims: installing a PM prerequisite writes a pm-mode shim, clears its
   } else {
     await execFileP(uvLauncher, ['tool', 'install', 'gitingest'], { env: sb.env });
   }
-  assert.deepEqual(await probeBin(sb, 'gitingest'), { count: 1, version: TARGET_VERSION });
+  assert.deepEqual(await probeBin(sb, 'gitingest'), { count: 1, version: TARGET_VERSION }, 'the installed uv launcher must update gitingest');
 });
 
 test('#825 shims: removeBlockedShimStub enforces sandbox bounds and offpath/partial faults preserve stubs', async (t) => {
