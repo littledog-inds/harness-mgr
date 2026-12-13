@@ -648,6 +648,35 @@ export function partitionWslPathDirs(dirs, opts = {}) {
 }
 
 /**
+ * Resolve a POSIX PATH entry without filesystem access. Only relative entries need a live cwd.
+ * @param {string} dir
+ * @param {string} [cwd]
+ * @returns {string | null}
+ */
+export function resolveWslPathEntry(dir, cwd) {
+  if (typeof dir !== 'string' || !dir) return null;
+  if (dir.startsWith('/')) return path.posix.normalize(dir);
+  try {
+    return path.posix.resolve(cwd || process.cwd(), dir);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keep the original entry outside WSL. In WSL, return the native path to use for subsequent probes.
+ * @param {string} dir
+ * @param {boolean} isWsl
+ * @param {string} [cwd]
+ * @returns {string | null}
+ */
+export function nativePathEntry(dir, isWsl, cwd) {
+  if (!isWsl) return dir;
+  const resolved = resolveWslPathEntry(dir, cwd);
+  return resolved && !WSL_INTEROP_DIR_RE.test(resolved) ? resolved : null;
+}
+
+/**
  * True for a `/mnt/<drive>` Windows-interop directory inside WSL.
  * @param {unknown} dir
  * @param {{ isWsl?: boolean }} [opts]

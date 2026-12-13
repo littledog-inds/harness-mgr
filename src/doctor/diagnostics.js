@@ -631,7 +631,7 @@ export function runDoctorDiagnostics({
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform });
+  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform, cwd: effectiveCwd });
   items.push(...pathAndTools.items);
   markPersistedPathFixes(items, {
     platform: platform || process.platform,

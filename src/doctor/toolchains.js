@@ -1,7 +1,8 @@
 // Doctor submodule: toolchains.js
 
 import path from 'node:path';
-import { IS_WIN, IS_MAC } from '../platform.js';
+import { IS_WIN, IS_MAC, IS_WSL } from '../platform.js';
+import { nativePathEntry } from '../inventory-cache.js';
 import { getWinPathExts, statSafe } from '../fs-safe.js';
 import { isExecutableFilePure, isWslUncPath } from './helpers.js';
 import { CORE_TOOLCHAINS } from './constants.js';
@@ -46,6 +47,7 @@ function findToolInDirsPure(cmdName, dirs, isWin, winExts) {
 export function checkPathAndToolchains(opts = {}) {
   const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
   const isMac = opts.platform ? opts.platform === 'darwin' : IS_MAC;
+  const isWsl = (opts.platform || process.platform) === 'linux' && (opts.isWsl ?? IS_WSL);
   const delimiter = opts.delimiter || (isWin ? ';' : ':');
   const env = opts.env || process.env;
   const rawPath =
@@ -64,11 +66,13 @@ export function checkPathAndToolchains(opts = {}) {
   const duplicates = [];
   const unprobedDirs = [];
 
-  for (const dir of rawEntries) {
+  for (const entry of rawEntries) {
+    const dir = nativePathEntry(entry, isWsl, opts.cwd);
+    if (!dir) continue;
     if (isWin && isWslUncPath(dir)) {
       const normWsl = dir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
       if (seen.has(normWsl)) {
-        duplicates.push(dir);
+        duplicates.push(entry);
         continue;
       }
       seen.add(normWsl);
@@ -86,7 +90,7 @@ export function checkPathAndToolchains(opts = {}) {
     if (isWin) norm = norm.toLowerCase();
 
     if (seen.has(norm)) {
-      duplicates.push(dir);
+      duplicates.push(entry);
       continue;
     }
     seen.add(norm);
@@ -99,7 +103,7 @@ export function checkPathAndToolchains(opts = {}) {
       // on many macOS 13+ installs; ignore them rather than flagging as dead user PATH entries.
       continue;
     } else {
-      deadDirs.push(dir);
+      deadDirs.push(entry);
     }
   }
 
