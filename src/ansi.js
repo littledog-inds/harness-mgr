@@ -209,7 +209,7 @@ export function isStreamColorEnabled(streamName = 'stdout') {
   return streamName === 'stderr' ? isStderrColorEnabled() : isColorEnabled();
 }
 
-function hasTruecolor() {
+export function hasTruecolor() {
   return isColorEnabled() && ENV_TRUECOLOR;
 }
 
