@@ -27,6 +27,7 @@ import { saveConfig } from '../src/api.js';
 import { exportWithBackup } from '../src/cli/dotfiles.js';
 import { canonicalizeNonLinkPrefix, realpathPhysical } from '../src/physical-dir.js';
 import { runTrustedPowerShell } from '../src/remote/win-security.js';
+import { isSerialMatrixCase } from '../scripts/cli-matrix.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HM_BIN = path.join(HERE, '..', 'bin', 'hm.js');
@@ -568,4 +569,14 @@ $fso = [Activator]::CreateInstance([Type]::GetTypeFromProgID('Scripting.FileSyst
       path.join(longDir, 'not-yet', 'file.txt'),
     );
   });
+});
+
+test('cli-matrix serializes log --clear, errors clear, and non-help backup cases', () => {
+  assert.equal(isSerialMatrixCase({ command: 'log', category: 'options', args: ['log', '--clear', '--yes'] }), true);
+  assert.equal(isSerialMatrixCase({ command: 'errors', category: 'options', args: ['errors', 'clear', '--yes'] }), true);
+  assert.equal(isSerialMatrixCase({ command: 'backup', category: 'json', args: ['backup', 'list', '--json'] }), true);
+  assert.equal(isSerialMatrixCase({ command: 'log', category: 'options', args: ['log', '--action', 'update'] }), false);
+  assert.equal(isSerialMatrixCase({ command: 'errors', category: 'options', args: ['errors', '--json'] }), false);
+  assert.equal(isSerialMatrixCase({ command: 'log', category: 'invalid', args: ['log', '--clear', '--limit', '5'] }), false);
+  assert.equal(isSerialMatrixCase({ command: 'backup', category: 'help', args: ['backup', '--help'] }), false);
 });

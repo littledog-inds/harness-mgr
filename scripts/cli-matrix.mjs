@@ -3406,6 +3406,23 @@ export function validateMatrixFilters(meta, filters = {}) {
 }
 
 /**
+ * Cases that mutate or pin shared sandbox stores (`backups/`, `activity.jsonl`, error journal)
+ * run serially after parallel cases finish so concurrent `withCliActivity` writers cannot race
+ * with `log --clear`'s pre-mutation backup fingerprint check (#644).
+ *
+ * @param {{ command?: string, category?: string, args?: string[] }} tc
+ * @returns {boolean}
+ */
+export function isSerialMatrixCase(tc) {
+  if (!tc || tc.category === 'help' || tc.category === 'invalid') return false;
+  const args = Array.isArray(tc.args) ? tc.args : [];
+  if (tc.command === 'backup') return true;
+  if (tc.command === 'log' && args.includes('--clear')) return true;
+  if (tc.command === 'errors' && args.includes('clear')) return true;
+  return false;
+}
+
+/**
  * Execute the sandbox-isolated CLI matrix and evaluate every contract.
  *
  * @param {{
@@ -3666,8 +3683,8 @@ export async function runExecutionMatrix(options = {}) {
       platform: options.platform,
     });
 
-    const serialCases = cases.filter((tc) => tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid');
-    const parallelCases = cases.filter((tc) => !(tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid'));
+    const serialCases = cases.filter(isSerialMatrixCase);
+    const parallelCases = cases.filter((tc) => !isSerialMatrixCase(tc));
     const parallelResults = await runBatch(parallelCases, concurrency, evaluateCase);
     const serialResults = [];
     for (const tc of serialCases) {
