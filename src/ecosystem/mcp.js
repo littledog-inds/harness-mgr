@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { IS_WIN, getCodexHome } from '../platform.js';
+import { IS_WIN } from '../platform.js';
+import { resolveHarnessMcpPaths } from './mcp-paths.js';
 import { resolveHermesHome } from './hooks-hermes.js';
 import { getCursorAuthEntries } from './cursor-auth.js';
 import {
@@ -727,16 +728,22 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 }
 
 /**
- * @param {{ home?: string, homeDir?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
+ * @param {{ home?: string, homeDir?: string, codexHome?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
  * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[] }}
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
   const opts = params.opts || {};
   const explicitHome = params.home || params.homeDir || opts.homeDir;
   const isDefaultHomeDir = params.isDefaultHomeDir !== undefined ? Boolean(params.isDefaultHomeDir) : !explicitHome;
-  const home = explicitHome || HOME;
   const callerEnv = params.env || opts.env;
-  const codexHome = getCodexHome(home, !isDefaultHomeDir ? callerEnv || {} : callerEnv || process.env);
+  const effectiveEnv = callerEnv || (isDefaultHomeDir ? process.env : {});
+  const { home, codexConfig, codexAuth, opencodeConfig } = resolveHarnessMcpPaths({
+    home: explicitHome,
+    env: effectiveEnv,
+    codexHome: params.codexHome || opts.codexHome,
+    xdgConfigHome: params.xdgConfigHome || opts.xdgConfigHome,
+    fallbackHome: HOME,
+  });
   const appData = params.appData || params.appDataDir || opts.appDataDir || (explicitHome ? path.join(home, 'AppData', 'Roaming') : APPDATA);
   const localAppData = params.localAppData || params.localAppDataDir || opts.localAppDataDir || (explicitHome ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
   const hermesHome = params.hermesHome || resolveHermesHome({ home, localAppData, env: callerEnv || (!isDefaultHomeDir ? null : process.env) });
@@ -758,15 +765,15 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       id: 'codex',
       name: 'OpenAI Codex',
       entries: [
-        { path: path.join(codexHome, 'config.toml'), label: 'Config (config.toml)', isAuth: false },
-        { path: path.join(codexHome, 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
+        { path: codexConfig, label: 'Config (config.toml)', isAuth: false },
+        { path: codexAuth, label: 'Auth (auth.json)', isAuth: true },
       ],
     },
     {
       id: 'opencode',
       name: 'OpenCode',
       entries: [
-        { path: path.join(home, '.config', 'opencode', 'opencode.json'), label: 'Config (opencode.json)', isAuth: false },
+        { path: opencodeConfig, label: 'Config (opencode.json)', isAuth: false },
         { path: path.join(home, '.local', 'share', 'opencode', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
       ],
     },
@@ -890,7 +897,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       harnessId: 'claude-desktop',
       file,
     })),
-    { label: 'OpenCode', harnessId: 'opencode', file: path.join(home, '.config', 'opencode', 'opencode.json') },
+    { label: 'OpenCode', harnessId: 'opencode', file: opencodeConfig },
     { label: 'Gemini CLI', harnessId: 'gemini', file: path.join(home, '.gemini', 'settings.json') },
     { label: 'Antigravity', harnessId: 'agy', file: path.join(home, '.gemini', 'antigravity', 'mcp_config.json') },
     { label: 'Cursor', harnessId: 'cursor', file: path.join(home, '.cursor', 'mcp.json') },
@@ -911,7 +918,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
   }
 
   // Codex TOML MCP servers
-  const codexToml = path.join(codexHome, 'config.toml');
+  const codexToml = codexConfig;
   try {
     if (fs.existsSync(codexToml)) {
       const parsed = parseTomlMcpServers(fs.readFileSync(codexToml, 'utf8'));

@@ -262,9 +262,8 @@ function getAllowedBackupRoots(opts = {}) {
     if (IS_WIN) {
       if (process.env.APPDATA) addRoot(process.env.APPDATA);
       if (process.env.LOCALAPPDATA) addRoot(process.env.LOCALAPPDATA);
-    } else if (process.env.XDG_CONFIG_HOME) {
-      addRoot(process.env.XDG_CONFIG_HOME);
     }
+    if (process.env.XDG_CONFIG_HOME) addRoot(process.env.XDG_CONFIG_HOME);
   }
 
   // An overriding CODEX_HOME may live outside HOME; its profile files are backup targets, so the

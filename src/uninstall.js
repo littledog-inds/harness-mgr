@@ -136,7 +136,7 @@ export async function planUninstall(item, opts = {}) {
 
 /** The plan as plain JSON (no contents, hashes or absolute home paths). */
 export function publicUninstallPlan(plan, applied = null) {
-  const strip = ({ content: _c, expectedHash: _h, absPath: _a, ...rest }) => rest;
+  const strip = ({ content: _c, expectedHash: _h, absPath: _a, rootDir: _r, ...rest }) => rest;
   return {
     id: plan.id,
     name: plan.name,

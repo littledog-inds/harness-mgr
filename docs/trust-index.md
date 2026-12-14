@@ -701,8 +701,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Boundary |
 | --- | --- |
-| `applyMcpInstallPlan` | Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references. |
-| `applyMcpUninstallPlan` | Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept. |
+| `applyMcpInstallPlan` | Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references. |
+| `applyMcpUninstallPlan` | Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept. |
 | `runMcpConfigure` | Registers a catalog MCP server into the selected user-level harness configs after one #259 pre-mutation snapshot; never replaces an existing same-name entry without force and never writes env values. |
 
 ### [`src/node-runtime.js`](../src/node-runtime.js)
