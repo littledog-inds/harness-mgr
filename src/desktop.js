@@ -6,7 +6,7 @@ import { resolveWindowsCommand, resolveWindowsPowerShellExe, resolveWindowsTaskk
 import { captureSubprocess } from './subprocess.js';
 import { getHostArch, getReadNonBlockFlags, readPeArch, readElfArch, readMachOArch, normalizeAppxArch, evaluateArchMatch } from './arch.js';
 import { IS_WIN, IS_MAC, IS_WSL, resolveWindowsExplorerExe } from './platform.js';
-import { isWslInteropDir } from './inventory-cache.js';
+import { getPosixCommandPathDirs } from './inventory-cache.js';
 import { attachCliCompanions, isCliCompanion, withCliCompanions } from './desktop-cli-companions.js';
 import { mergeRegistryDesktopApps } from './desktop-registry.js';
 
@@ -1360,16 +1360,7 @@ async function scanLinuxDesktopEntriesAsync(opts = {}) {
 
 function resolveLinuxCommandOnPath(cmdName, pathEnv = process.env.PATH || '', fsOps = fs, opts = {}) {
   if (!cmdName || typeof cmdName !== 'string') return null;
-  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
-  // WSL: skip Windows `/mnt/<drive>` interop dirs (slow 9P stats, Windows host binaries).
-  // WSL: resolve first, so the classified, probed, and launched path are the same absolute one. A bare
-  // `gio` from a `.` entry would be searched on PATH again and could start a Windows-drive copy.
-  const dirs = String(pathEnv || '')
-    .split(':')
-    .filter(Boolean)
-    .map((d) => (isWsl ? path.posix.resolve(opts.cwd || process.cwd(), d) : d))
-    .filter((d) => !isWslInteropDir(d, { isWsl }));
-  for (const dir of dirs) {
+  for (const dir of getPosixCommandPathDirs(pathEnv, opts)) {
     try {
       const p = path.posix.join(dir, cmdName);
       if (fsOps.existsSync(p) && fsOps.statSync(p).isFile()) {
@@ -1564,7 +1555,7 @@ export function selectLinuxDesktopEntry(entryId, spec, desktopEntries = [], opts
       const normExec = String(hit.execBin).replace(/\\/g, '/');
       const zedCheckTarget =
         verifiedExe ||
-        (normExec.startsWith('/') ? normExec : resolveLinuxCommandOnPath(normExec, opts.pathEnv, fsOps));
+        (normExec.startsWith('/') ? normExec : resolveLinuxCommandOnPath(normExec, opts.pathEnv, fsOps, { isWsl: opts.isWsl, cwd: opts.cwd }));
       if (
         zedCheckTarget &&
         !verifyZedBinary(zedCheckTarget, {
@@ -1676,6 +1667,8 @@ async function scanLinuxDesktopApps(opts = {}) {
           noExec: opts.noExec,
           home,
           pathEnv,
+          isWsl,
+          cwd: opts.cwd,
           signal,
         });
         if (signal?.aborted) return createAbortedDesktopResult();
@@ -2794,7 +2787,11 @@ export async function scanDesktopApps(opts = {}) {
   let resolveCommand = opts.resolveCommand;
   if (typeof resolveCommand !== 'function') {
     const { resolveCommandOnPath } = await import('./ecosystem/shared.js');
-    resolveCommand = (cmd) => resolveCommandOnPath(cmd, opts.pathEnv !== undefined ? { pathEnv: opts.pathEnv } : {});
+    resolveCommand = (cmd) =>
+      resolveCommandOnPath(cmd, {
+        ...(opts.pathEnv !== undefined ? { pathEnv: opts.pathEnv } : {}),
+        ...(typeof opts.isWsl === 'boolean' ? { isWsl: opts.isWsl } : {}),
+      });
   }
   // On Linux a PATH `zed` can be the ZFS event daemon: accept it only when it is the editor.
   const verifyCommand = (comp, cmd, p) =>

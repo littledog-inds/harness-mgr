@@ -4,6 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, IS_MAC } from './platform.js';
+import { getPosixCommandPathDirs } from './inventory-cache.js';
 import {
   buildSafeCmdBatchArgs,
   formatBytes,
@@ -1294,7 +1295,7 @@ export const LINUX_TERMINAL_CANDIDATES = [
   'xterm',
 ];
 
-function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps = fs) {
+function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps = fs, opts = {}) {
   if (!cmdName || typeof cmdName !== 'string') return null;
   if (cmdName.includes('/')) {
     try {
@@ -1305,8 +1306,7 @@ function resolvePosixExecutable(cmdName, pathEnv = process.env.PATH || '', fsOps
     } catch {}
     return null;
   }
-  const dirs = String(pathEnv || '').split(':').filter(Boolean);
-  for (const dir of dirs) {
+  for (const dir of getPosixCommandPathDirs(pathEnv, opts)) {
     try {
       const candidate = path.posix.join(dir, cmdName);
       if (fsOps.statSync(candidate).isFile()) {
@@ -1356,7 +1356,7 @@ export function detectLinuxTerminalEmulator(opts = {}) {
   }
   const pathEnv = env.PATH || '';
   for (const name of LINUX_TERMINAL_CANDIDATES) {
-    const resolved = resolvePosixExecutable(name, pathEnv, fsOps);
+    const resolved = resolvePosixExecutable(name, pathEnv, fsOps, { isWsl: opts.isWsl, cwd: opts.cwd });
     if (resolved) {
       return { name, path: resolved };
     }

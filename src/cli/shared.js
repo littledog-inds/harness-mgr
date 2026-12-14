@@ -3201,6 +3201,7 @@ function resolveSafePagerExecutable(rawCmd, env, { platform, cwd, repoRoot, reso
  * @param {Record<string, string | undefined>} [env]
  * @param {{
  *   platform?: string,
+ *   isWsl?: boolean,
  *   cwd?: string,
  *   repoRoot?: string,
  *   maxGitDepth?: number,
@@ -3221,15 +3222,14 @@ export function resolvePagerCommand(env = process.env, opts = {}) {
     if (rawPager.trim() === '') return null;
     const tokens = splitPagerCommandString(rawPager);
     if (!tokens) return null;
-    const resolvedCmd = resolveSafePagerExecutable(tokens[0], env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth });
+    const resolvedCmd = resolveSafePagerExecutable(tokens[0], env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl: opts.isWsl });
     if (!resolvedCmd) return null;
     return { command: resolvedCmd, args: tokens.slice(1) };
   }
 
   if (platform === 'win32') return null;
-  const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth });
-  if (!defaultLess) return null;
-  return { command: defaultLess, args: ['-FIRX'] };
+  const defaultLess = resolveSafePagerExecutable('less', env, { platform, cwd, repoRoot, resolveBinary, maxGitDepth, isWsl: opts.isWsl });
+  return defaultLess ? { command: defaultLess, args: ['-FIRX'] } : null;
 }
 
 function exceedsDisplayedRowThreshold(text, columns = 80, threshold = 22) {
@@ -3282,6 +3282,7 @@ function killWindowsProcessTree(pid, env) {
  *   env?: Record<string, string | undefined>,
  *   stdout?: { isTTY?: boolean, rows?: number, columns?: number, write: (chunk: string) => unknown },
  *   platform?: string,
+ *   isWsl?: boolean,
  *   cwd?: string,
  *   repoRoot?: string,
  *   maxGitDepth?: number,
@@ -3341,7 +3342,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
   }
 
   const resolvePagerFn = typeof opts.resolvePagerFn === 'function' ? opts.resolvePagerFn : resolvePagerCommand;
-  const pager = resolvePagerFn(env, { platform, cwd, repoRoot, maxGitDepth });
+  const pager = resolvePagerFn(env, { platform, cwd, repoRoot, maxGitDepth, ...(typeof opts.isWsl === 'boolean' ? { isWsl: opts.isWsl } : {}) });
   if (!pager) {
     stdout.write(directOutput);
     return { paged: false, fallback: true };

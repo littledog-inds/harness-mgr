@@ -684,3 +684,12 @@ export function nativePathEntry(dir, isWsl, cwd) {
 export function isWslInteropDir(dir, opts = {}) {
   return partitionWslPathDirs([dir], opts).interop.length === 1;
 }
+
+/** Resolve WSL entries before filtering so lookup and launch use the same absolute directory. */
+export function getPosixCommandPathDirs(pathEnv, opts = {}) {
+  const dirs = String(pathEnv || '').split(':').filter(Boolean);
+  const isWsl = typeof opts.isWsl === 'boolean' ? opts.isWsl : IS_WSL;
+  if (!isWsl) return dirs;
+  return dirs.map((dir) => resolveWslPathEntry(dir, opts.cwd))
+    .filter((dir) => dir !== null && !isWslInteropDir(dir, { isWsl }));
+}

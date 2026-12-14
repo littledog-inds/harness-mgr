@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,7 +11,15 @@ import { resolveMuxBinary } from '../src/mux/detect.js';
 import { inspectShebangRuntime } from '../src/arch.js';
 import { partitionWslPathDirs } from '../src/inventory-cache.js';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hm-683-'));
+const tmpDirs = [];
+const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-683-'));
+  tmpDirs.push(dir);
+  return dir;
+};
+after(() => {
+  for (const dir of tmpDirs) fs.rmSync(dir, { recursive: true, force: true });
+});
 const MNT = '/mnt/c/Windows/System32';
 const touches = (log) => log.filter((p) => typeof p === 'string' && /^\/mnt\/[a-z](\/|$)/i.test(p.replace(/\\/g, '/')));
 
@@ -140,7 +148,7 @@ test('#683 audit: no scanner module keeps its own /mnt regex or reads PATH unfil
   assert.ok(!/WSL_WINDOWS_MOUNT_RE/.test(src), 'mux/detect uses the shared isWslInteropDir');
   for (const f of ['desktop.js', 'arch.js', 'ecosystem/shared.js', 'self-update.js', 'doctor/toolchains.js', 'doctor/installs.js', 'mux/detect.js', 'cli/dispatch.js', 'cli/shared.js', 'safe-env.js']) {
     const text = fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
-    assert.match(text, /isWslInteropDir|partitionWslPathDirs|nativePathEntry/, `${f} routes PATH through the shared WSL filter`);
+    assert.match(text, /isWslInteropDir|partitionWslPathDirs|nativePathEntry|getPosixCommandPathDirs/, `${f} routes PATH through the shared WSL filter`);
   }
 });
 
