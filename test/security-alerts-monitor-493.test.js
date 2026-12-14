@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { ISSUE_MARKER, runMonitor } from '../scripts/security-alerts-monitor.mjs';
+import { GENERIC_SECRET_SCANNING_TYPES, GENERIC_SECRET_SCANNING_TYPES_QUERY } from '../scripts/lib/secret-scanning-types.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const API = 'https://api.github.test';
@@ -12,7 +13,12 @@ const REPO = 'octo/repo';
 
 const codeAlert = (level, severity = 'warning') => ({ rule: { security_severity_level: level, severity, id: 'js/secret-rule' } });
 const depAlert = (severity) => ({ security_advisory: { severity } });
-const secretAlert = () => ({ secret: 'hunter2-raw-value', secret_type_display_name: 'Example Token' });
+const secretAlert = (number = 1, extra = {}) => ({
+  number,
+  secret: 'hunter2-raw-value',
+  secret_type_display_name: 'Example Token',
+  ...extra,
+});
 const botIssue = (number, body, extra = {}) => ({
   number,
   node_id: `I_${number}`,
@@ -28,7 +34,7 @@ function json(body, { status = 200, headers = {} } = {}) {
 /**
  * Fake GitHub API. Each alert source is an array (one page) or a Response factory.
  */
-function fakeGitHub({ code = [], dependabot = [], secrets = [], issues = [], pinFails = false } = {}) {
+function fakeGitHub({ code = [], dependabot = [], secrets = [], genericSecrets = [], issues = [], pinFails = false } = {}) {
   const calls = [];
   const sources = {
     'code-scanning/alerts': code,
@@ -46,7 +52,11 @@ function fakeGitHub({ code = [], dependabot = [], secrets = [], issues = [], pin
     const tail = url.pathname.replace(`/repos/${REPO}/`, '');
     if (method === 'GET' && tail in sources) {
       const source = sources[tail];
-      return typeof source === 'function' ? source(url) : json(source);
+      if (typeof source === 'function') return source(url);
+      if (tail === 'secret-scanning/alerts' && url.searchParams.has('secret_type')) {
+        return json(genericSecrets);
+      }
+      return json(source);
     }
     if (method === 'GET' && tail === 'issues') return json(issues);
     if (method === 'POST' && tail === 'issues') return json({ number: 900, node_id: 'I_900' }, { status: 201 });
@@ -275,4 +285,91 @@ test('#493: the workflow runs weekly and on demand with minimal permissions', ()
   assert.ok(yml.includes('persist-credentials: false'));
   assert.ok(yml.includes('SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}'));
   assert.ok(yml.includes('run: node scripts/security-alerts-monitor.mjs'));
+});
+
+test('#1006: queries both default provider and generic/non-provider secret-scanning alerts and deduplicates by number', async () => {
+  const gh = fakeGitHub({
+    secrets: [],
+    genericSecrets: [
+      secretAlert(1, { secret_type: 'http_bearer_authentication_header', secret_type_display_name: 'HTTP Bearer Auth' }),
+    ],
+  });
+  const result = await run(gh);
+  assert.equal(result.action, 'created');
+  assert.equal(result.counts.secretScanning, 1);
+
+  const secretCalls = gh.calls.filter((c) => c.url.pathname.endsWith('secret-scanning/alerts'));
+  assert.equal(secretCalls.length, 2);
+  assert.equal(secretCalls[0].url.searchParams.get('state'), 'open');
+  assert.equal(secretCalls[0].url.searchParams.get('hide_secret'), 'true');
+  assert.equal(secretCalls[0].url.searchParams.get('secret_type'), null);
+
+  assert.equal(secretCalls[1].url.searchParams.get('state'), 'open');
+  assert.equal(secretCalls[1].url.searchParams.get('hide_secret'), 'true');
+  const queriedTypes = (secretCalls[1].url.searchParams.get('secret_type') || '').split(',');
+  assert.deepEqual(queriedTypes, [...GENERIC_SECRET_SCANNING_TYPES]);
+
+  const body = gh.writes()[0].body.body;
+  assert.match(body, /\| Secret scanning[^|]*\| 1 \|/);
+  assert.doesNotMatch(body, /hunter2|HTTP Bearer Auth|http_bearer_authentication_header/);
+});
+
+test('#1006: deduplicates overlapping provider and generic secret alerts by alert number', async () => {
+  const gh = fakeGitHub({
+    secrets: [secretAlert(1), secretAlert(2)],
+    genericSecrets: [secretAlert(2), secretAlert(3, { secret_type: 'rsa_private_key' })],
+  });
+  const result = await run(gh);
+  assert.equal(result.action, 'created');
+  assert.equal(result.counts.secretScanning, 3);
+  assert.match(gh.writes()[0].body.body, /\| Secret scanning[^|]*\| 3 \|/);
+});
+
+test('#1006: follows Link pagination on generic secret-scanning query and fails closed on generic query errors', async () => {
+  const paginated = fakeGitHub({
+    secrets: (url) => {
+      if (!url.searchParams.has('secret_type')) return json([]);
+      if (url.searchParams.get('after') === 'p2') {
+        return json([secretAlert(5, { secret_type: 'password' }), secretAlert(6, { secret_type: 'generic_private_key' })]);
+      }
+      return json([secretAlert(5, { secret_type: 'password' })], {
+        headers: {
+          link: `<${API}/repos/${REPO}/secret-scanning/alerts?state=open&hide_secret=true&secret_type=${GENERIC_SECRET_SCANNING_TYPES_QUERY}&after=p2>; rel="next"`,
+        },
+      });
+    },
+  });
+  const res = await run(paginated);
+  assert.equal(res.counts.secretScanning, 2);
+
+  // Provider returns 200 [], generic returns 403 -> must report not checked and keep existing issue open.
+  const priorBody = `${ISSUE_MARKER}\n<!-- security-alerts-state: {"codeScanning":0,"dependabot":0,"secretScanning":1} -->`;
+  const deniedGeneric = fakeGitHub({
+    secrets: (url) => (url.searchParams.has('secret_type') ? json({}, { status: 403 }) : json([])),
+    issues: [botIssue(30, priorBody)],
+  });
+  const deniedRes = await run(deniedGeneric);
+  assert.equal(deniedRes.action, 'updated');
+  assert.equal(deniedRes.counts.secretScanning, null);
+  assert.match(deniedGeneric.writes()[0].body.body, /not checked \(HTTP 403\), 1 at last check/);
+
+  // Provider returns 2 alerts, generic returns 403 -> keep issue open and mark count as partial lower bound.
+  const partialGeneric = fakeGitHub({
+    secrets: (url) =>
+      url.searchParams.has('secret_type')
+        ? json({}, { status: 403 })
+        : json([secretAlert(1), secretAlert(2)]),
+  });
+  const partialRes = await run(partialGeneric);
+  assert.equal(partialRes.action, 'created');
+  assert.equal(partialRes.counts.secretScanning, 2);
+  assert.match(partialGeneric.writes()[0].body.body, /\| Secret scanning[^|]*\| at least 2 \(partial, HTTP 403\) \|/);
+
+  // Provider returns 200 [], generic returns 500 -> must fail run without writes.
+  const serverErr = fakeGitHub({
+    secrets: (url) => (url.searchParams.has('secret_type') ? json({}, { status: 500 }) : json([])),
+    issues: [botIssue(30, priorBody)],
+  });
+  await assert.rejects(run(serverErr), /HTTP 500/);
+  assert.deepEqual(serverErr.writes(), []);
 });

@@ -723,7 +723,7 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
     return { status: 1, stdout: '', stderr: `Unexpected endpoint: ${endpoint}` };
   };
 
-  // 1. Zero open alerts across all 3 endpoints -> PASS and verifies pinned github.com + ref=refs/heads/main
+  // 1. Zero open alerts across all endpoints -> PASS and verifies pinned github.com + ref=refs/heads/main + generic secret_type query
   const seenCalls = [];
   const cleanRes = checkSecurityAlerts({
     repoSlug: REPO,
@@ -736,7 +736,7 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
   assert.equal(cleanRes.codeScanning.total, 0);
   assert.equal(cleanRes.dependabot.total, 0);
   assert.equal(cleanRes.secretScanning.total, 0);
-  assert.equal(seenCalls.length, 3);
+  assert.equal(seenCalls.length, 4);
   for (const call of seenCalls) {
     const idx = call.indexOf('--hostname');
     assert.ok(idx >= 0 && call[idx + 1] === 'github.com', 'must pin --hostname github.com');
@@ -744,6 +744,9 @@ test('#492: checkSecurityAlerts enforces secret hard-fail, medium+ gating, RELEA
   assert.ok(seenCalls[0].at(-1).includes('code-scanning/alerts?state=open&ref=refs/heads/main'));
   assert.ok(seenCalls[1].at(-1).includes('dependabot/alerts?state=open'));
   assert.ok(seenCalls[2].at(-1).includes('secret-scanning/alerts?state=open'));
+  assert.ok(!seenCalls[2].at(-1).includes('secret_type='));
+  assert.ok(seenCalls[3].at(-1).includes('secret-scanning/alerts?state=open'));
+  assert.ok(seenCalls[3].at(-1).includes('secret_type='));
 
   // 2. Open Secret Scanning alert is a HARD FAILURE (cannot be bypassed by RELEASE_ACK_ALERTS_VERSION or acknowledgedVersion, and never leaks secret value)
   const leakedSecret = 'FAKE-SECRET-PAYLOAD-DO-NOT-ECHO';
