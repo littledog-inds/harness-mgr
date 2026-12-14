@@ -409,6 +409,12 @@ async function runInstall(t, home, argv, installResult, guard = null) {
   console.log = (...a) => out.push(a.join(' '));
   console.error = () => {};
   const entry = validateRegistryPayload(RAW_REGISTRY).mcps.find((m) => m.id === 'mcp-github');
+  const binDir = path.join(home, 'bin');
+  const plantServerBin = () => {
+    fs.mkdirSync(binDir, { recursive: true });
+    const binFile = path.join(binDir, process.platform === 'win32' ? 'mcp-server-github.exe' : 'mcp-server-github');
+    fs.writeFileSync(binFile, process.platform === 'win32' ? 'MZ' : '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  };
   try {
     await cmdInstall(createCliContext(parseCliArgs(['install', 'mcp-github', ...argv])), {
       scanner: { scanHostHarnesses: async () => ({ harnesses: [] }) },
@@ -422,7 +428,13 @@ async function runInstall(t, home, argv, installResult, guard = null) {
         resolveInstalledPrerequisiteTarget: () => ({ resolved: true }),
       },
       resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
-      installDiscoverHarness: async () => (installs++, installResult),
+      installDiscoverHarness: async () => {
+        installs++;
+        if (installResult?.ok) plantServerBin();
+        return installResult;
+      },
+      env: { ...process.env, PATH: binDir },
+      verifySearchDirs: [],
       mcpInstall: {
         homeDir: home,
         guardPreMutation: guard || (async (_ctx, action, paths) => (guardCalls.push([action, paths]), 'snap-1')),

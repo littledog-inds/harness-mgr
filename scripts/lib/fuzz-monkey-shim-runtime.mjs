@@ -359,7 +359,7 @@ function installKey(key, pm, state) {
       }
     }
   }
-  if (spec.kind === 'skill' && pm === 'npx') files.push(...installSkills(spec, state));
+  if (spec.kind === 'skill' && pm === 'npx') files.push(...installSkills(spec, state, fault));
   state.installed[key] = { id: spec.id, version, files };
   return 0;
 }
@@ -415,7 +415,7 @@ export function installNpmPackage(pkg, spec, { node, kind, version, binDir, part
   return files;
 }
 
-function installSkills(spec, state) {
+function installSkills(spec, state, fault = null) {
   const home = process.env.HOME || process.env.USERPROFILE || '';
   const agents = path.join(home, '.agents');
   const lockPath = path.join(agents, '.skill-lock.json');
@@ -423,14 +423,26 @@ function installSkills(spec, state) {
   if (!lock.skills || typeof lock.skills !== 'object') lock.skills = {};
   const now = new Date(0).toISOString();
   const files = [];
+  const baseSkillsDir = fault === 'offpath' ? path.join(state.config.offPathDir, 'skills') : path.join(agents, 'skills');
   for (const name of spec.skills || []) {
     if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) continue;
-    const dir = path.join(agents, 'skills', name);
+    const canonicalDir = path.join(agents, 'skills', name);
+    if (fault === 'offpath') fs.rmSync(canonicalDir, { recursive: true, force: true });
+    const dir = path.join(baseSkillsDir, name);
+    if (fault === 'partial') {
+      // Partial write: empty skill folder without SKILL.md.
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.rmSync(path.join(dir, 'SKILL.md'), { force: true });
+      files.push(dir);
+      continue;
+    }
     writePrivate(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Fuzz Monkey lifecycle fixture skill.\nversion: ${state.config.skillVersion || '1.0.0'}\n---\n\n# ${name}\n`);
-    lock.skills[name] = { source: spec.repo || '', sourceType: 'github', sourceUrl: spec.repo ? `https://github.com/${spec.repo}` : '', skillPath: `skills/${name}/SKILL.md`, version: state.config.skillVersion || '1.0.0', installedAt: now, updatedAt: now };
+    if (fault !== 'offpath') {
+      lock.skills[name] = { source: spec.repo || '', sourceType: 'github', sourceUrl: spec.repo ? `https://github.com/${spec.repo}` : '', skillPath: `skills/${name}/SKILL.md`, version: state.config.skillVersion || '1.0.0', installedAt: now, updatedAt: now };
+    }
     files.push(dir);
   }
-  writePrivate(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+  if (fault !== 'partial' && fault !== 'offpath') writePrivate(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
   return files;
 }
 

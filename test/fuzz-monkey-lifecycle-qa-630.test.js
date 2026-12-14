@@ -304,7 +304,9 @@ test('#630 oracle: doctor keys, fixable findings, trees, and known gaps', (t) =>
   fs.writeFileSync(f, '{"a":1}');
   assert.deepEqual(treeDiff(t1, treeFingerprint({ x: f, missing: path.join(dir, 'nope') })), ['x']);
   for (const gap of KNOWN_GAPS) assert.match(gap.issue, /^#\d+$/, 'every known gap names its tracking issue');
-  assert.ok(matchKnownGap({ id: 'install-false-success' }, { kind: 'mcp' }));
+  // #698 removed install-false-success from KNOWN_GAPS so MCP/skill false-success fails the runner.
+  assert.equal(matchKnownGap({ id: 'install-false-success' }, { kind: 'mcp' }), null);
+  assert.equal(matchKnownGap({ id: 'install-false-success' }, { kind: 'skill' }), null);
   assert.equal(matchKnownGap({ id: 'install-false-success' }, { kind: 'utility' }), null);
   assert.equal(matchKnownGap({ id: 'leak' }, { kind: 'mcp' }), null);
 });

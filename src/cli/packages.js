@@ -1429,34 +1429,12 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   if (blockedOutcome.hasBlocked && blockedOutcome.approved && !blockedOutcome.ok) {
     ok = false;
   }
-  // Exit 0 is not proof: check that the executable exists, probe its version, and check PATH (#628).
-  let verification = null;
-  let verifyError = null;
-  if (ok && deps.verifyInstall !== false) {
-    const { verifyInstalledTarget, isVerifiableInstallKind } = await import('./install-verify.js');
-    // No abort check here: the install already happened, so its result must still be reported.
-    if (isVerifiableInstallKind(target)) {
-      verification = await verifyInstalledTarget(target, {
-        ...(deps.env !== undefined ? { env: deps.env } : {}),
-        ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
-        ...(deps.fs ? { fs: deps.fs } : {}),
-        ...(Array.isArray(deps.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
-        ...(deps.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
-        signal,
-      });
-      reportInstallVerification(target, verification, { isJson, quiet });
-      if (verification.verified === false) {
-        ok = false;
-        verifyError = `Installer exited 0, but no '${verification.commands.join("' / '")}' executable was found on PATH or in known install directories.`;
-      }
-    } else if (target.discoverKind === 'app' && typeof deps.scanDesktopApps === 'function') {
-      // #637: rescan for the app; a miss only warns, since app install layouts vary.
-      const appCli = await import('./app-install.js');
-      const v = await appCli.verifyDesktopAppInstall(target, deps.scanDesktopApps);
-      appCli.reportDesktopAppVerification(target, v, { isJson, quiet });
-      verification = { verified: v.verified, binaryPath: v.installPath, binDir: null, version: v.version, onPath: null };
-    }
-  }
+  // Exit 0 is not proof: verify executables, MCP commands, and skill folders after install (#628/#698).
+  const { verification, verifyError } =
+    ok && deps.verifyInstall !== false
+      ? await verifyPostInstall(target, deps, { isJson, quiet, signal })
+      : { verification: null, verifyError: null };
+  if (verifyError) ok = false;
   // #613/#617/#631: register an MCP server or LSP, or link the skills, only after the package installed.
   // Skill links come before the #584 drift check, so it reports only the drift that is left.
   const after = ok && typeof deps.afterInstall === 'function' ? await deps.afterInstall() : null;
@@ -1493,6 +1471,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                 version: verification.version,
                 onPath: verification.onPath,
                 ...(verification.pathRemediation ? { pathRemediation: verification.pathRemediation } : {}),
+                ...(verification.missingSkills?.length ? { missingSkills: verification.missingSkills } : {}),
               }
             : {}),
           ...(verifyError ? { code: 'INSTALL_VERIFICATION_FAILED' } : {}),
@@ -1521,26 +1500,45 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   return verification || verifyError ? { ...res, ok, verification } : res;
 }
 
-function reportInstallVerification(target, v, { isJson, quiet }) {
-  if (isJson || v.verified === null) return;
-  const name = cleanSingleLine(target.name || target.id);
-  if (v.verified === false) {
-    console.error(
-      cErr.red(
-        `${name}: install reported success, but no '${v.commands.map(cleanSingleLine).join("' / '")}' executable was found on PATH or in known install directories.`
-      )
-    );
-    console.error(cErr.yellow(`Check the installer output above, then run 'hm install ${cleanSingleLine(target.id)} --force' to retry.`));
-    return;
+async function verifyPostInstall(target, deps, { isJson, quiet, signal }) {
+  const { verifyInstalledTarget, canVerifyPostInstall, formatInstallVerificationError, formatInstallVerificationLines } =
+    await import('./install-verify.js');
+  // No abort check here: the install already happened, so its result must still be reported.
+  if (canVerifyPostInstall(target)) {
+    const verifyHome = deps.skillInstall?.homeDir || deps.homeDir;
+    const verification = await verifyInstalledTarget(target, {
+      ...(deps.env !== undefined ? { env: deps.env } : {}),
+      ...(verifyHome ? { homeDir: verifyHome } : {}),
+      ...(typeof deps.isWin === 'boolean' ? { isWin: deps.isWin } : {}),
+      ...(deps.fs ? { fs: deps.fs } : {}),
+      ...(Array.isArray(deps.verifySearchDirs) ? { searchDirs: deps.verifySearchDirs } : {}),
+      ...(deps.probeInstalledVersion !== undefined ? { probeVersion: deps.probeInstalledVersion } : {}),
+      signal,
+    });
+    if (!isJson) reportInstallVerification(formatInstallVerificationLines(target, verification, { clean: cleanSingleLine, quiet }));
+    return {
+      verification,
+      verifyError: verification.verified === false ? formatInstallVerificationError(verification, cleanSingleLine) : null,
+    };
   }
-  const where = cleanSingleLine(v.binaryPath);
-  const ver = v.version ? ` (v${cleanSingleLine(v.version)})` : '';
-  if (!v.onPath) {
-    console.error(cErr.yellow(`${name} installed to ${cleanSingleLine(v.binDir)}, which is not on PATH.`));
-    console.error(cErr.yellow(cleanSingleLine(v.pathRemediation)));
-    return;
+  if (target.discoverKind === 'app' && typeof deps.scanDesktopApps === 'function') {
+    // #637: rescan for the app; a miss only warns, since app install layouts vary.
+    const appCli = await import('./app-install.js');
+    const v = await appCli.verifyDesktopAppInstall(target, deps.scanDesktopApps);
+    appCli.reportDesktopAppVerification(target, v, { isJson, quiet });
+    return {
+      verification: { verified: v.verified, binaryPath: v.installPath, binDir: null, version: v.version, onPath: null },
+      verifyError: null,
+    };
   }
-  if (!quiet) console.log(c.green(`Verified ${name}: ${where}${ver}`));
+  return { verification: null, verifyError: null };
+}
+
+function reportInstallVerification(lines) {
+  for (const line of lines) {
+    const paint = line.stream === 'err' ? cErr : c;
+    (line.stream === 'err' ? console.error : console.log)(paint[line.color](line.text));
+  }
 }
 
 export async function cmdInstall(ctx, deps = null) {
@@ -1678,7 +1676,7 @@ async function runInstallCommand(ctx, deps = null) {
   const quiet = isQuietMode(ctx);
   const mcpCli = deps?.mcpInstallCli || (await import('./mcp-install.js'));
   mcpCli.checkMcpInstallFlags(ctx, target);
-  const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...deps?.mcpInstall };
+  const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...(deps?.env !== undefined ? { env: deps.env } : {}), ...deps?.mcpInstall };
   const mcpSelection = mcpCli.isMcpInstallTarget(target) ? await mcpCli.selectMcpHarnesses(ctx, target, mcpDeps) : null;
   // #617: a skill item links the installed skills into the selected harness skill roots.
   const skillCli = deps?.skillInstallCli || (await import('./skill-install.js'));
