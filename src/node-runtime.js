@@ -159,7 +159,7 @@ function detectMiseLocalPin({ envGet, home, inHome, winRoaming, isWin, sameHost,
   const idiomaticOff = /^(?:0|false|no)$/i.test(envGet('MISE_IDIOMATIC_VERSION_FILE') || envGet('MISE_LEGACY_VERSION_FILE'));
   const pathMod = isWin || /^[A-Za-z]:[\\/]/.test(startDir) ? path.win32 : path.posix;
   let dir = startDir;
-  for (let depth = 0; depth < MISE_WALK_MAX_DEPTH && dir; depth++) {
+  for (let depth = 0; depth < MISE_WALK_MAX_DEPTH; depth++) {
     const rel = depth === 0 ? '' : '../'.repeat(depth);
     for (const name of tomlNames) {
       const full = pathMod.join(dir, ...name.split('/'));

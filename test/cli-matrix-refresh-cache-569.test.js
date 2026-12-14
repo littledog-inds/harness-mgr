@@ -23,14 +23,34 @@ function matrixCases(sandbox) {
   return buildExecutionMatrix(meta, sandbox, { wslDryRunExit: [1], platform: 'linux' });
 }
 
-test('cli-matrix #569: every executed refresh case asks for its own cache dir, and no other case does', () => {
+test('cli-matrix #569: every executed cache-writing case asks for its own cache dir, and no other case does', () => {
   const cases = matrixCases({ work: '/w', outDir: '/o' });
-  const refresh = cases.filter((c) => c.command === 'refresh' && isExecuted(c));
-  for (const id of [REFRESH_ALL_ID, 'json:refresh:--fresh --json', 'json:refresh:--all --wsl --json', 'quiet:refresh:-q', 'ascii:refresh:--ascii']) {
-    assert.ok(refresh.some((c) => c.id === id), `matrix has ${id}`);
+  const writesCache = (c) => {
+    const args = Array.isArray(c.args) ? c.args : [];
+    return (
+      isExecuted(c) &&
+      (c.command === 'refresh' ||
+        (c.command === 'registry' && args.includes('update')) ||
+        (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
+        (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n')))
+    );
+  };
+  const isolated = cases.filter(writesCache);
+  for (const id of [
+    REFRESH_ALL_ID,
+    'json:refresh:--fresh --json',
+    'json:refresh:--all --wsl --json',
+    'quiet:refresh:-q',
+    'ascii:refresh:--ascii',
+    'json:registry:update --json',
+    'json:discover:--update --json',
+    'opt:discover:--fresh',
+    'opt:install:--no-desktop (nonexistent)',
+  ]) {
+    assert.ok(isolated.some((c) => c.id === id), `matrix has ${id}`);
   }
-  for (const c of refresh) assert.equal(c.isolatedCache, true, c.id);
-  for (const c of cases.filter((tc) => !refresh.includes(tc))) assert.ok(!c.isolatedCache, c.id);
+  for (const c of isolated) assert.equal(c.isolatedCache, true, c.id);
+  for (const c of cases.filter((tc) => !isolated.includes(tc))) assert.ok(!c.isolatedCache, c.id);
 });
 
 test('cli-matrix #569: concurrent isolated cases never see each other\'s cache; shared cases do', async (t) => {
