@@ -105,6 +105,10 @@ jobs:
           fi
           echo "Maintainer security-advisory sign-off verified for v${tag_version}."
 
+  arm64-linux: # zizmor: ignore[self-repository] same commit; actionlint does not support the $/ syntax
+    needs: [advisory-gate]
+    uses: ./.github/workflows/arm64-linux.yml
+
   build-windows-launchers:
     name: Build deterministic Windows hm.exe launchers (x64 & arm64)
     needs: [advisory-gate]
@@ -285,7 +289,7 @@ jobs:
   release:
     name: Pack, GitHub Release & npm publish
     if: success() && github.ref_type == 'tag' && !inputs.dry_run
-    needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate]
+    needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate, arm64-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release

@@ -28,6 +28,8 @@ flowchart TD
   FULL --> G2{CI Gate<br/>full matrix}
 
   TAG[Tag vX.Y.Z] --> ADV[Security advisory sign-off]
+  ADV --> ARM[Ubuntu 26.04 ARM64 release gate]
+  ARM --> REL
   ADV --> EXE[Build Windows hm.exe<br/>x64 + arm64]
   ADV --> E2E[Live E2E and three installer runners]
   ADV --> VALID[Release checks, lint, typecheck, coverage]
@@ -44,6 +46,23 @@ On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, an
 
 A pull request update cancels the previous CI run for that pull request. Pushes to `main`, merge groups, and manual runs do not cancel in-progress runs. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
 
+## ARM64 Linux and WSL
+
+CI runs the release gate on `ubuntu-24.04-arm`. The Ubuntu 26.04 container starts without Linuxbrew, Go, or GitHub CLI. The gate checks the upstream Node archive against a pinned SHA-256. It runs both `hm status --json` and `hm doctor --json` with that Node binary from `~/.local/share/node-v*-linux-arm64/bin`.
+
+The gate runs `hm install util-gh --yes --json`, checks the apt-get command and package owner, and runs `gh --version`. A second status scan checks that sandbox mode hides the installed copy of `gh`. The release job needs this gate to pass.
+
+### Local WSL release candidate
+
+1. Start a **fresh, disposable ARM64 Ubuntu 26.04 WSL distribution**. Use a checkout of the candidate on its Linux filesystem. The gate installs Ubuntu packages in this distribution, including `gh`. Each run needs a fresh guest.
+2. From the checkout inside WSL, run:
+
+   ```sh
+   sudo /bin/bash scripts/arm64-release-gate.sh --wsl
+   ```
+
+3. Check for `ARM64 release gate passed.` WSL mode checks that discovery drops Windows drive paths and keeps native paths. It also checks that sandbox mode blocks the guest's native package manager. The script uses a private temporary home and removes it on exit.
+
 ## Workflows
 
 | Workflow | Trigger | Purpose | Local equivalent |
@@ -53,6 +72,7 @@ A pull request update cancels the previous CI run for that pull request. Pushes 
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
+| [`arm64-linux.yml`](../.github/workflows/arm64-linux.yml) | Daily 05:37 UTC, pull requests that touch the gate or Node classifier, manual, release | Runs the candidate in a bare Ubuntu 26.04 ARM64 container before publication | See [ARM64 Linux and WSL](#arm64-linux-and-wsl) |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
@@ -444,13 +464,13 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
-4. Open that run in Actions. Wait for advisory sign-off, release checks, the Windows launcher build, live E2E, and all three installer jobs to pass.
+4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, live E2E, and all three installer jobs to pass.
 5. Tag the commit SHA from the successful run. If the candidate changes, repeat the dry run for the new commit.
 
 ### Tag workflow
 
 1. **Advisory sign-off and Draft-CI yield.** `advisory-gate` checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION` (dry runs read `package.json`; tag runs read the tag). In parallel, `yield-draft-ci` cancels queued Draft-PR runs of `ci.yml` so release macOS legs do not wait behind Draft PRs.
-2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
+2. **Pre-publish checks.** Five jobs run after sign-off. They run the ARM64 Linux gate, build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
