@@ -342,6 +342,8 @@ function doctorKindBadge(item) {
       return sev === 'warn'
         ? theme.warn(`${icons.pathOff} PATH`)
         : theme.info(`${icons.avail} PATH`);
+    case 'path-pending-restart':
+      return theme.info(`${icons.avail} PATH`);
     case 'node-eol':
     case 'node-outdated':
       return sev === 'warn' ? theme.warn(`${icons.warn} node`) : theme.info(`${icons.avail} node`);
@@ -598,6 +600,29 @@ export function buildDoctorMasterPanel(state, width, height, hitMap = null, opts
 function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   for (const l of wrapText(sanitizeText(text), Math.max(8, innerW - 2))) {
     content.push(' ' + colorFn(l));
+  }
+}
+
+function renderPathPendingRestartInspector(content, item, sep, innerW, innerH) {
+  content.push(` ${c.bold(theme.info(sanitizeText(item.title || 'PATH update pending restart')))}`);
+  content.push(sep);
+  content.push(kvRow('Status', theme.info('Saved PATH updated — open a new terminal'), innerW));
+  const dirs = Array.isArray(item.dirs) ? item.dirs : [];
+  if (dirs.length > 0) {
+    content.push(kvRow('Entries', theme.subtle(String(dirs.length)), innerW));
+    const maxList = Math.max(2, innerH - 11);
+    for (const d of dirs.slice(0, maxList)) {
+      content.push(' ' + truncateVisible(theme.muted(`• ${sanitizeText(d)}`), innerW - 2));
+    }
+    if (dirs.length > maxList) {
+      content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
+    }
+  } else if (item.addPathDir || item.path) {
+    content.push(kvRow('Path', theme.muted(sanitizeText(item.addPathDir || item.path)), innerW));
+  }
+  if (item.detail) {
+    content.push('');
+    pushWrapped(content, item.detail, innerW, theme.subtle);
   }
 }
 
@@ -1128,6 +1153,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (isItemAutoFixable(item)) {
       actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
     }
+  } else if (kind === 'path-pending-restart') {
+    renderPathPendingRestartInspector(content, item, sep, innerW, innerH);
   } else if (kind === 'node-eol' || kind === 'node-outdated') {
     const rt = item.nodeRuntime || {};
     const color = item.severity === 'info' ? theme.info : theme.warn;
