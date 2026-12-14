@@ -2530,15 +2530,17 @@ export function needsVerdictRecovery(result, reviewer = 'codex') {
 
 /**
  * Merge a verdict-only re-ask into the original result. Only a clean, unambiguous verdict line from a
- * clean re-ask is accepted; anything else keeps the original (verdict-less, so blocking) result.
+ * clean re-ask is accepted; anything else marks `verdictRecoveryFailed` on the original (verdict-less,
+ * so blocking) result so fail-open mode cannot allow the commit.
  * @param {any} result
  * @param {any} reask
  * @param {'codex'|'claude'} reviewer
  * @returns {{ result: any, recovered: string|null }}
  */
 export function applyRecoveredVerdict(result, reask, reviewer = 'codex') {
-  const unchanged = { result, recovered: null };
-  if (!reask || typeof reask !== 'object') return unchanged;
+  if (!result || typeof result !== 'object') return { result, recovered: null };
+  const recoveryFailed = { result: { ...result, verdictRecoveryFailed: true }, recovered: null };
+  if (!reask || typeof reask !== 'object') return recoveryFailed;
   const reaskStdout = typeof reask.stdout === 'string' ? reask.stdout : '';
   const merge = (line) => ({
     result: { ...result, stdout: `${result.stdout.trimEnd()}\n\n${line}\n`, verdictRecovered: line },
@@ -2558,14 +2560,14 @@ export function applyRecoveredVerdict(result, reask, reviewer = 'codex') {
         ...result,
         stdoutTruncated: true,
         ...(reask.stderrTruncated ? { stderrTruncated: true } : {}),
+        verdictRecoveryFailed: true,
       },
       recovered: null,
     };
   }
-  if (typeof reask.stdout !== 'string') return unchanged;
-  if (reask.notFound || reask.spawnError || reask.preflightError || reask.signal) return unchanged;
-  if (reask.code !== 0 || reask.reviewerError) return unchanged;
-  const recoveryFailed = { result: { ...result, verdictRecoveryFailed: true }, recovered: null };
+  if (typeof reask.stdout !== 'string') return recoveryFailed;
+  if (reask.notFound || reask.spawnError || reask.preflightError || reask.signal) return recoveryFailed;
+  if (reask.code !== 0 || reask.reviewerError) return recoveryFailed;
   // PASS is accepted only from the same session, as a reply that is the verdict line and nothing else:
   // a disclaimer such as "I could not access the review" means the session did not answer.
   if (!isSafeSessionId(reask.sessionId) || reask.sessionId.toLowerCase() !== String(result.sessionId).toLowerCase()) {
@@ -2598,7 +2600,7 @@ export async function recoverMissingVerdict(result, { reviewer, snapshotBefore, 
     reask = await runReask(result.sessionId);
   } catch (err) {
     log(`[codex-review] Verdict re-ask failed: ${err?.message || err}`);
-    return result;
+    return { ...result, verdictRecoveryFailed: true };
   }
   let { result: merged, recovered } = applyRecoveredVerdict(result, reask, reviewer);
   if (recovered === 'VERDICT: PASS' && readSnapshot() !== snapshotBefore) {
