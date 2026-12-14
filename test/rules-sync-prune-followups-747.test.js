@@ -52,6 +52,19 @@ function trySymlink(target, linkPath, type = 'file') {
   }
 }
 
+function removeLink(linkPath) {
+  if (process.platform === 'win32') {
+    try {
+      fs.rmdirSync(linkPath);
+      return;
+    } catch (err) {
+      if (err?.code === 'ENOENT') return;
+      if (err?.code !== 'ENOTDIR' && err?.code !== 'EINVAL') throw err;
+    }
+  }
+  fs.unlinkSync(linkPath);
+}
+
 const sync = (sb, extra = {}) => syncRules({ projectRoot: sb.projectDir, configDir: sb.configDir, ...extra });
 const baselineFor = (sb, rel, dir = sb.projectDir) =>
   getBaselineEntry(loadSyncBaselines({ configDir: sb.configDir }), path.join(dir, rel));
@@ -100,14 +113,16 @@ test('#747 item 1: commit-time prune check refuses parent redirected to a remote
   const rulesDir = path.join(sb.projectDir, '.cursor', 'rules');
   const orphanPath = path.join(rulesDir, 'agents.mdc');
   // Probe symlink support in a throwaway spot before patching fs.
+  // Use 'dir' (not 'junction'): Windows NTFS junctions do not support UNC targets.
   const probe = path.join(sb.root, 'probe-remote-link');
-  if (!trySymlink('//hm-unreachable-host/share', probe, 'junction')) {
-    t.skip('symlinks/junctions are not available on this platform');
+  if (!trySymlink('//hm-unreachable-host/share', probe, 'dir')) {
+    t.skip('symlinks are not available on this platform');
     return;
   }
-  fs.unlinkSync(probe);
+  removeLink(probe);
 
   let baselineOpens = 0;
+  let swapping = false;
   let swapped = false;
   let leafTouchedAfterSwap = false;
   const origOpen = fs.openSync;
@@ -117,10 +132,15 @@ test('#747 item 1: commit-time prune check refuses parent redirected to a remote
     if (swapped && path.basename(s) === 'agents.mdc') leafTouchedAfterSwap = true;
     // The second open of sync-baselines.json happens inside commitFailure under the commit lock,
     // AFTER the pre-mutation backup has completed.
-    if (path.basename(s) === 'sync-baselines.json' && ++baselineOpens === 2 && !swapped) {
-      swapped = true;
-      fs.rmSync(rulesDir, { recursive: true });
-      fs.symlinkSync('//hm-unreachable-host/share', rulesDir, 'junction');
+    if (path.basename(s) === 'sync-baselines.json' && ++baselineOpens === 2 && !swapped && !swapping) {
+      swapping = true;
+      try {
+        fs.rmSync(rulesDir, { recursive: true });
+        fs.symlinkSync('//hm-unreachable-host/share', rulesDir, 'dir');
+        swapped = true;
+      } finally {
+        swapping = false;
+      }
     }
     return origOpen(p, ...rest);
   };
@@ -155,13 +175,14 @@ test('#747 item 1: commit-time prune check refuses missing orphan whose parent r
   fs.rmSync(orphanPath); // missing orphan, parent dir still exists
 
   const probe = path.join(sb.root, 'probe-remote-missing');
-  if (!trySymlink('//hm-unreachable-host/share', probe, 'junction')) {
-    t.skip('symlinks/junctions are not available on this platform');
+  if (!trySymlink('//hm-unreachable-host/share', probe, 'dir')) {
+    t.skip('symlinks are not available on this platform');
     return;
   }
-  fs.unlinkSync(probe);
+  removeLink(probe);
 
   let baselineOpens = 0;
+  let swapping = false;
   let swapped = false;
   let leafTouchedAfterSwap = false;
   const origOpen = fs.openSync;
@@ -169,10 +190,15 @@ test('#747 item 1: commit-time prune check refuses missing orphan whose parent r
   fs.openSync = (p, ...rest) => {
     const s = String(p);
     if (swapped && path.basename(s) === 'agents.mdc') leafTouchedAfterSwap = true;
-    if (path.basename(s) === 'sync-baselines.json' && ++baselineOpens === 2 && !swapped) {
-      swapped = true;
-      fs.rmSync(rulesDir, { recursive: true });
-      fs.symlinkSync('//hm-unreachable-host/share', rulesDir, 'junction');
+    if (path.basename(s) === 'sync-baselines.json' && ++baselineOpens === 2 && !swapped && !swapping) {
+      swapping = true;
+      try {
+        fs.rmSync(rulesDir, { recursive: true });
+        fs.symlinkSync('//hm-unreachable-host/share', rulesDir, 'dir');
+        swapped = true;
+      } finally {
+        swapping = false;
+      }
     }
     return origOpen(p, ...rest);
   };
@@ -217,12 +243,12 @@ test('#747 item 1: missing orphan whose parent directory was also removed still 
   assert.equal(verifyOrphanParent(orphans[0]).ok, true);
 
   // If .cursor/rules is replaced with a link to a remote share before commit, verifyOrphanParent refuses it.
-  if (trySymlink('//hm-unreachable-host/share', rulesDir, 'junction')) {
+  if (trySymlink('//hm-unreachable-host/share', rulesDir, 'dir')) {
     const blocked = verifyOrphanParent(orphans[0]);
     assert.equal(blocked.ok, false);
     assert.equal(blocked.code, 'UNSAFE_PATH');
     assert.match(blocked.error, /no longer a local directory/);
-    fs.unlinkSync(rulesDir);
+    removeLink(rulesDir);
   }
 
   // If .cursor/rules is replaced with a link escaping outside the project, verifyOrphanParent refuses it.
@@ -232,7 +258,7 @@ test('#747 item 1: missing orphan whose parent directory was also removed still 
     const escaped = verifyOrphanParent(orphans[0]);
     assert.equal(escaped.ok, false);
     assert.equal(escaped.code, 'UNSAFE_PATH');
-    fs.unlinkSync(rulesDir);
+    removeLink(rulesDir);
   }
 
   // When nothing tampered with the missing parent, real --prune drops the baseline cleanly.
