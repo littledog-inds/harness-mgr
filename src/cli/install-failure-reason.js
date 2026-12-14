@@ -10,7 +10,13 @@ const MAX_REASON_CHARS = 200;
 const CODE_RE = /\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\]/g;
 
 /**
- * @returns {{ push: (line: unknown, meta?: unknown) => void, reason: () => string }}
+ * @returns {{
+ *   push: (line: unknown, meta?: unknown) => void,
+ *   reason: () => string,
+ *   tap: <A extends unknown[]>(onLine: (line: unknown, isErr: unknown, meta?: unknown, ...rest: A) => void) =>
+ *     (line: unknown, isErr: unknown, meta?: unknown, ...rest: A) => void,
+ *   message: (code: unknown) => string,
+ * }}
  */
 export function createFailureReasonCollector() {
   /** @type {string[]} */
@@ -25,7 +31,8 @@ export function createFailureReasonCollector() {
       if (codes.length > MAX_CODES) codes.shift();
     }
   };
-  return {
+  const collector = {
+    /** @param {unknown} line @param {unknown} [meta] */
     push(line, meta) {
       const info = meta && typeof meta === 'object' ? /** @type {{ final?: unknown, stream?: unknown }} */ (meta) : {};
       const text = String(line ?? '').slice(0, 1000);
@@ -44,5 +51,19 @@ export function createFailureReasonCollector() {
       }
       return all.slice(-MAX_CODES).join(' ').slice(0, MAX_REASON_CHARS);
     },
+    // Wrap only the target install's line callback, so prerequisite output never becomes its reason.
+    /** @param {(line: unknown, isErr: unknown, meta?: unknown, ...rest: any[]) => void} onLine */
+    tap(onLine) {
+      return (line, isErr, meta, ...rest) => {
+        collector.push(line, meta);
+        onLine(line, isErr, meta, ...rest);
+      };
+    },
+    /** @param {unknown} code */
+    message(code) {
+      const why = collector.reason();
+      return `Install failed (exit code ${code ?? 1})${why ? `: ${why}` : ''}`;
+    },
   };
+  return collector;
 }

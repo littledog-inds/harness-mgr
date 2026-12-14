@@ -1237,11 +1237,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
           if (isErr) console.error(cErr.red(text));
           else if (!quiet) console.log(text);
         };
-  // Replaced just before the target install so prerequisite output never becomes its failure reason.
-  let failureReason = createFailureReasonCollector();
   const onLine = (line, isErr, meta) => {
     if (isErr) sawErr = true;
-    failureReason.push(line, meta);
     baseOnLine(line, isErr, meta);
   };
 
@@ -1440,13 +1437,11 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   }
   // #584: snapshot canonical skill versions so newly drifted harness copies can be reported.
   const skillSnapshot = step2Refusal ? null : await captureSkillSnapshot(target, deps.skillDrift || {});
-  failureReason = createFailureReasonCollector();
+  const failureReason = createFailureReasonCollector();
   const res = step2Refusal
     ? { ok: false, code: 1, error: step2Refusal }
-    : await installFn(step2Target, onLine, { signal, ...step2RunOpts });
-  if (signal?.aborted || res?.cancelled) {
-    throw createAbortError('Install aborted');
-  }
+    : await installFn(step2Target, failureReason.tap(onLine), { signal, ...step2RunOpts });
+  if (signal?.aborted || res?.cancelled) throw createAbortError('Install aborted');
   if (quiet && !isJson && !res?.ok) {
     if (res?.skipped) {
       const reason = sanitizeCliErrorText(
@@ -1544,8 +1539,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                   verifyError ||
                   (after && !after.ok
                     ? after.error || `Package installed, but a harness ${after.key === 'lsp' ? 'LSP' : 'MCP'} config was not updated`
-                    : res?.error ||
-                      `Install failed (exit code ${res?.code ?? 1})${failureReason.reason() ? `: ${failureReason.reason()}` : ''}`),
+                    : res?.error || failureReason.message(res?.code)),
                 ...(nativeHint ? { hint: nativeHint } : {}),
               }),
         },
