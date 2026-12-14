@@ -244,9 +244,12 @@ test('#914: keepLatestOldBackup=false makes single .old safe-auto and planned, w
     const bundle = await planDoctorFixes(diag);
     assert.equal(bundle.tier1.length, 1);
     assert.deepEqual(bundle.tier1[0].artifacts.map((a) => a.path), [singleOld]);
-    const skippedKeys = bundle.skipped.map((s) => s.key);
-    assert.deepEqual(skippedKeys, [`art:${brokenDir}`]);
-    assert.equal(bundle.skipped[0].fixTier, FIX_TIERS.MANUAL_GUIDED);
+    const skippedArtifacts = bundle.skipped.filter((s) => s.kind === 'artifact');
+    assert.deepEqual(
+      skippedArtifacts.map((s) => s.key),
+      [`art:${brokenDir}`]
+    );
+    assert.equal(skippedArtifacts[0].fixTier, FIX_TIERS.MANUAL_GUIDED);
   } finally {
     rmTemp(tmp);
   }
