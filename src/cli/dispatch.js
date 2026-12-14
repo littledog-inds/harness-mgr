@@ -151,9 +151,10 @@ export function analyzeStartup(parsed) {
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
-  // Previews and usage errors must never migrate legacy directories, even from deep inside a handler.
+  // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
+  const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'self-update') && flags.has('--check');
   const isReadOnlyInvocation =
-    flags.has('--dry-run') || flags.has('-n') || startupError !== null || isUsageErrorInvocation(parsed);
+    flags.has('--dry-run') || flags.has('-n') || isUpdateCheck || startupError !== null || isUsageErrorInvocation(parsed);
   const shouldSkipConfigLoad =
     isReadOnlyInvocation ||
     isMetaHelpOrVersion ||

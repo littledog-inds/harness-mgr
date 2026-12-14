@@ -42,6 +42,7 @@ import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { hmConfigTargets } from '../auto-backup.js';
 import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
 import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
+import { formatUpdateResultRecord } from './update-plan.js';
 
 export { sanitizeRegistryStatusForOutput };
 
@@ -798,33 +799,14 @@ export async function cmdUpdate(ctx, deps = null) {
   return withCliActivity(ctx, { action: 'update', targets }, () => runUpdateCommand(ctx, deps));
 }
 
-async function selectExtraUpdateTarget(matches, failedKinds, parsedTarget) {
-  if (matches.length > 1 || failedKinds.length > 0) {
-    const { quoteShellArg } = await import('../sessions.js');
-    const commands = matches.map((m) => `hm update ${quoteShellArg(`${m.kind}:${cleanSingleLine(m.id)}`)}`);
-    if (matches.length > 1) {
-      throw new CliError(`"${cleanSingleLine(parsedTarget.id)}" matches more than one installed item.`, {
-        exitCode: 2,
-        code: 'AMBIGUOUS_TARGET',
-        hint: `Name the kind: ${commands.join(', ')}`,
-      });
-    }
-    throw new CliError(`Could not check "${cleanSingleLine(parsedTarget.id)}": the ${failedKinds.join(', ')} scan failed.`, {
-      exitCode: 1,
-      code: 'SCAN_FAILED',
-      hint: commands.length && !parsedTarget.kind
-        ? `If you meant this ${matches[0].kind}, run \`${commands[0]}\`.`
-        : 'Retry the command, or run `hm doctor` if the scan keeps failing.',
-    });
-  }
-  return matches[0] || null;
-}
-
 async function runUpdateCommand(ctx, deps = null) {
   const { flags, positional, signal } = ctx;
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
+  const isDry = isDryRun(flags);
+  const isCheck = flags.has('--check');
+  const isPreview = isDry || isCheck;
   const { parseUpdateTargetId } = await import('../update-target-id.js');
   const parsedTarget = parseUpdateTargetId(positional[0]);
   const targetId = parsedTarget.id;
@@ -934,6 +916,11 @@ async function runUpdateCommand(ctx, deps = null) {
     ];
     // A kind whose scan failed was not checked: the batch is incomplete, so it never reports success.
     const scanFields = failedKinds.length > 0 ? { incomplete: true, failedKinds } : {};
+    if (isPreview) {
+      const { buildAllUpdatePreview, emitUpdatePreview } = await import('./update-plan.js');
+      emitUpdatePreview(ctx, buildAllUpdatePreview({ installed, extras, plannedTargets: targets, manualTargets, failedKinds, checkOnly: isCheck && !isDry }), { isJson, quiet });
+      return;
+    }
     if (targets.length === 0 && manualTargets.length === 0) {
       ctx.activity?.skip();
       if (isJson) {
@@ -968,19 +955,7 @@ async function runUpdateCommand(ctx, deps = null) {
         itemOk = false;
       }
       if (!itemOk) failed++;
-      jsonResults.push({
-        id: h.id,
-        kind: h.kind || 'harness',
-        name: h.name,
-        ok: itemOk,
-        code: res.code ?? null,
-        hasBlockedInstallScripts: Boolean(res.hasBlockedInstallScripts),
-        blockedInstallScripts: Array.isArray(res.blockedInstallScripts) ? res.blockedInstallScripts : [],
-        remediationCommands: res.allowScriptsRemediation?.commands || [],
-        ...(res.allowScriptsRemediation?.withheldReason
-          ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
-          : {}),
-      });
+      jsonResults.push(formatUpdateResultRecord(h, res, itemOk));
     }
     if (isJson) {
       console.log(
@@ -1026,7 +1001,10 @@ async function runUpdateCommand(ctx, deps = null) {
       : installed.find((h) => h.id === targetId || h.commands.includes(targetId));
   if (!target && parsedTarget.kind !== 'harness') {
     const kinds = parsedTarget.kind ? [parsedTarget.kind] : undefined;
-    const scan = await raceWithAbort(loadExtraTargets(kinds, false), signal);
+    const [scan, { selectExtraUpdateTarget }] = await Promise.all([
+      raceWithAbort(loadExtraTargets(kinds, isPreview), signal),
+      import('./update-plan.js'),
+    ]);
     throwIfAborted(signal);
     const matches = extraMod.matchExtraUpdateTargets(scan.targets, parsedTarget);
     target = await selectExtraUpdateTarget(matches, scan.failedKinds, parsedTarget);
@@ -1037,6 +1015,11 @@ async function runUpdateCommand(ctx, deps = null) {
       code: 'NOT_INSTALLED',
       hint: "Run 'hm status' to see installed harnesses, or 'hm ecosystem' for language servers.",
     });
+  }
+  if (isPreview) {
+    const { buildSingleUpdatePreview, emitUpdatePreview } = await import('./update-plan.js');
+    emitUpdatePreview(ctx, buildSingleUpdatePreview(target, { checkOnly: isCheck && !isDry }), { isJson, quiet });
+    return;
   }
 
   throwIfAborted(signal);
@@ -1053,25 +1036,7 @@ async function runUpdateCommand(ctx, deps = null) {
     ok = false;
   }
   if (isJson) {
-    console.log(
-      JSON.stringify(
-        {
-          ok,
-          id: target.id,
-          kind: target.kind || 'harness',
-          name: target.name,
-          code: res.code ?? null,
-          hasBlockedInstallScripts: Boolean(res.hasBlockedInstallScripts),
-          blockedInstallScripts: Array.isArray(res.blockedInstallScripts) ? res.blockedInstallScripts : [],
-          remediationCommands: res.allowScriptsRemediation?.commands || [],
-        ...(res.allowScriptsRemediation?.withheldReason
-          ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
-          : {}),
-        },
-        null,
-        2
-      )
-    );
+    console.log(JSON.stringify(formatUpdateResultRecord(target, res, ok), null, 2));
   }
   process.exitCode = ok ? 0 : 1;
 }
@@ -1876,6 +1841,16 @@ async function runSelfUpdateCommand(ctx) {
   const isJson = flags.has('--json');
   const quiet = isQuietMode(ctx);
   const applyRequested = flags.has('--apply');
+  const forceFlag = flags.has('--force') || flags.has('-f');
+  if (isDryRun(flags)) {
+    const { buildSelfUpdatePreview, emitUpdatePreview } = await import('./update-plan.js');
+    if (check.error && !isJson) {
+      ctx.activity?.skip();
+      throw new CliError(`Could not check for updates: ${check.error}`, { exitCode: 1, code: 'SELF_UPDATE_CHECK_FAILED' });
+    }
+    emitUpdatePreview(ctx, buildSelfUpdatePreview(check, { force: forceFlag }), { isJson, quiet });
+    return;
+  }
   // Preserve read-only behavior for `hm self-update --check` AND legacy `hm self-update --json`
   // (require explicit `--apply` to mutate the checkout when `--json` is used).
   if (flags.has('--check') || (isJson && !applyRequested)) {
@@ -1917,7 +1892,6 @@ async function runSelfUpdateCommand(ctx) {
     });
   }
 
-  const forceFlag = flags.has('--force') || flags.has('-f');
   if (check.error && !forceFlag) {
     throw new CliError(`Could not verify latest release (${check.error}).`, {
       exitCode: 1,

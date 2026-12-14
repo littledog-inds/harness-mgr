@@ -313,7 +313,7 @@ export const FLAG_DESCRIPTIONS = {
   '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '-U': 'Root shorthand for hm update (updates hm itself)',
-  '--check': 'Check for updates without modifying the local installation',
+  '--check': 'Check for updates and preview planned update commands without modifying anything',
   '--apply': 'Apply an available self-update via git, release installer, or global npm (required alongside --json)',
   '--force': 'Proceed even if a safety check fails (release check, or the backup before a destructive command); on install, reinstall an item that is already installed and replace an existing MCP or LSP entry or a conflicting skill copy (backup first)',
   '-f': 'Alias for --force',
@@ -428,20 +428,14 @@ export const COMMAND_SPECS = [
     aliases: ['upgrade'],
     group: 'Core',
     summary: 'Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated',
-    usage: 'hm update [self|hm|<id>|<kind>:<id>|--all] [--check|--apply] [--force|-f] [--yes|-y] [--json]',
-    // dispatch.js narrows these per route: harness updates accept only --all and --json.
-    allowedFlags: ['--all', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
+    usage: 'hm update [self|hm] [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json] | hm update <id>|<kind>:<id>|--all [--dry-run|-n|--check] [--json]',
+    // safety.js narrows these per route: target updates accept --all, --dry-run, -n, --check, and --json.
+    allowedFlags: ['--all', '--dry-run', '-n', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     subactions: ['self', 'hm'],
     examples: [
-      'hm update',
-      'hm update --check',
-      'hm update --apply --json',
-      'hm update claude',
-      'hm update --all',
-      'hm update --all -q',
-      'hm update opencode --json',
-      'hm update lsp:pyright',
-      'hm update app:claude-desktop --json',
+      'hm update', 'hm update --check', 'hm update --dry-run', 'hm update --apply --json',
+      'hm update claude', 'hm update --all', 'hm update --all --dry-run', 'hm update --all --check --json',
+      'hm update --all -q', 'hm update opencode --json', 'hm update lsp:pyright', 'hm update app:claude-desktop --json',
     ],
   },
   {
@@ -843,10 +837,10 @@ export const COMMAND_SPECS = [
     aliases: ['selfupdate'],
     group: 'Maintenance',
     summary: 'Deprecated alias for hm update: self-update via git, release installer, or global npm',
-    usage: 'hm self-update [--check|--apply] [--force|-f] [--yes|-y] [--json]',
-    allowedFlags: ['--check', '--apply', '--force', '-f', '--yes', '-y', '--json'],
+    usage: 'hm self-update [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json]',
+    allowedFlags: ['--check', '--dry-run', '-n', '--apply', '--force', '-f', '--yes', '-y', '--json'],
     maxPositionals: 0,
-    examples: ['hm self-update --check', 'hm self-update --apply', 'hm self-update --apply --json'],
+    examples: ['hm self-update --check', 'hm self-update --dry-run', 'hm self-update --apply', 'hm self-update --apply --json'],
   },
   {
     name: 'wsl',
@@ -960,7 +954,7 @@ for (const spec of COMMAND_SPECS) {
 
 /** Root-only meanings for flags whose scoped description (FLAG_DESCRIPTIONS) differs, e.g. `hm --update` vs `hm discover --update`. */
 export const ROOT_FLAG_DESCRIPTIONS = {
-  '--update': 'Shorthand for hm update, which updates hm itself (accepts --check, --apply, --force|-f, --yes|-y, --json)',
+  '--update': 'Shorthand for hm update, which updates hm itself (accepts --check, --dry-run|-n, --apply, --force|-f, --yes|-y, --json)',
   '-U': 'Shorthand for hm update, which updates hm itself (alias for --update)',
 };
 
@@ -3834,7 +3828,7 @@ const HELP_COMMAND_SIGNATURES = {
   status: 'hm status [--fresh] [--plain|--json]',
   check: 'hm check [--plain|--json]',
   refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
-  update: 'hm update [id|--all] [-q]',
+  update: 'hm update [id|--all] [-n|--check] [-q]',
   install: 'hm install <id> [-n] [-q]',
   uninstall: 'hm uninstall <id> [-n] [-y]',
   launch: 'hm launch <agent> [--split|--window|--new-session]',
@@ -3846,7 +3840,7 @@ const HELP_COMMAND_SIGNATURES = {
   dedupe: 'hm dedupe [id] [-n] [-y] [--json]',
   clean: 'hm clean [--all|--purge] [-n] [-y] [--json]',
   backup: 'hm backup <create|list|show|diff|restore|delete|prune|export|import>',
-  'self-update': 'hm self-update [--check|--apply] [--force|-f]',
+  'self-update': 'hm self-update [--check|-n|--apply] [-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
   'mcp-server': 'hm mcp-server [--allow-write]',
@@ -3894,7 +3888,7 @@ ${c.bold('Usage:')}
   hm <command> [options] [args...]     Run a CLI subcommand
   hm help [subcommand]                 Show general help or scoped help for any subcommand (\`<cmd> --help\`)
   hm version                           Show installed hm version
-  hm update [--check|--apply]          Update hm itself
+  hm update [--check|-n|--apply]       Update hm itself
   hm --update, -U                      Shorthand for \`hm update\`
 
 ${c.bold('Examples:')}
