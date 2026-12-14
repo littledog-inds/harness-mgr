@@ -80,10 +80,13 @@ test('#733 logo: every mode has fixed height and exact width', () => {
   }
 });
 
-test('#733 logo: truecolor and 256-color use half blocks on the teal field; every line resets', () => {
+test('#733 logo: truecolor and 256-color use quadrant blocks, contour dots, and hairline on the teal field; every line resets', () => {
   const tc = renderAboutLogo({ mode: 'truecolor' });
   assert.ok(tc.some((l) => HALF_BLOCKS.test(l)));
-  assert.match(tc.join(''), /48;2;5;57;66/, 'deep teal #053942 background');
+  assert.ok(tc.some((l) => /[▖▗▘▝▚▞▙▟▛▜]/.test(l)), 'uses 2x2 Unicode quadrant blocks');
+  assert.ok(tc.some((l) => l.includes('·')), 'includes subtle silhouette contour dots');
+  assert.equal(stripAnsi(tc.at(-2)).trim(), '─'.repeat(ABOUT_LOGO_WIDTH - 4), 'teal hairline divider above wordmark');
+  assert.match(tc.join(''), /48;2;2;56;68/, 'deep teal #023844 background');
   assert.match(tc.at(-1), /\x1b\[0;3;/, 'italic wordmark');
   assert.equal(stripAnsi(tc.at(-1)).trim(), 'littledog industries');
   const c256 = renderAboutLogo({ mode: '256' });
@@ -115,8 +118,8 @@ test('#733 logo: 2-4 sprite frames: blink, ear perk + nose twitch, and a wordmar
   assert.equal(aboutLogoFrame(18).sprite, 'blink');
   assert.equal(aboutLogoFrame(26).sprite, 'perk');
   const diffRows = (a, b) => a.map((l, i) => (l === b[i] ? -1 : i)).filter((i) => i >= 0);
-  assert.deepEqual(diffRows(base, blink), [4], 'blink only changes the eye row');
-  assert.deepEqual(diffRows(base, perk), [0, 4, 5], 'perk changes the ear tip and the nose');
+  assert.deepEqual(diffRows(base, blink), [6], 'blink only changes the eye row');
+  assert.deepEqual(diffRows(base, perk), [0, 7, 8], 'perk changes the ear tip and the nose');
 
   // The shimmer walks left to right across the wordmark, then rests.
   const shimmerCols = [];
