@@ -100,10 +100,10 @@ test('#361 catalog: all 7 hmCore utilities exist, pass validateInstallAction, an
     assert.deepEqual(u.platforms, ['win32', 'darwin', 'linux', 'wsl'], `${id} must support all 4 platforms`);
   }
 
-  // util-rustup detects cargo and rustup
+  // util-rustup detects rustup primarily and falls back to cargo
   const rustup = byId.get('util-rustup');
-  assert.equal(rustup.checkCmd, 'cargo');
-  assert.ok(Array.isArray(rustup.altCmds) && rustup.altCmds.includes('rustup'));
+  assert.equal(rustup.checkCmd, 'rustup');
+  assert.ok(Array.isArray(rustup.altCmds) && rustup.altCmds.includes('cargo'));
 
   // Cross-platform action resolution checks
   const gh = byId.get('util-gh');
@@ -162,7 +162,7 @@ test('#361 registry: validateRegistryPayload and mergeById preserve hmCore and a
             name: 'Rustup (cargo)',
             vendor: 'Rust',
             category: 'Language Toolchain',
-            checkCmd: 'cargo',
+            checkCmd: 'rustup',
             platforms: ['win32', 'darwin', 'linux', 'wsl'],
             worksWith: ['any'],
             description: 'Remote copy without hmCore or altCmds',
@@ -177,7 +177,7 @@ test('#361 registry: validateRegistryPayload and mergeById preserve hmCore and a
     const merged = getActiveRegistry({ registryUrl: testUrl, cacheDir });
     const rustup = merged.utilities.find((u) => u.id === 'util-rustup');
     assert.equal(rustup?.hmCore, true, 'mergeById must preserve bundled hmCore: true');
-    assert.deepEqual(rustup?.altCmds, ['rustup'], 'mergeById must preserve bundled altCmds');
+    assert.deepEqual(rustup?.altCmds, ['cargo'], 'mergeById must preserve bundled altCmds');
   } finally {
     rmTemp(cacheDir);
   }

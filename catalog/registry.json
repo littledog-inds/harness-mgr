@@ -1815,9 +1815,9 @@
       "popularRank": 24,
       "stars": null,
       "addedAt": "2026-12-09",
-      "checkCmd": "cargo",
+      "checkCmd": "rustup",
       "altCmds": [
-        "rustup"
+        "cargo"
       ],
       "hmCore": true,
       "homepage": "https://rustup.rs",

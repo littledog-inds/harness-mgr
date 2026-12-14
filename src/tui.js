@@ -2440,7 +2440,7 @@ export async function runTui(opts = {}) {
       await Promise.all(localOnly ? [] : [
         footprintTask,
         checkLatestVersions(state.harnesses, { force: forceOnline, env }),
-        checkUtilityLatestVersions(state.utilities, { force: forceOnline, env }),
+        checkUtilityLatestVersions(state.utilities, { force: forceOnline, env, signal }),
         checkSelfUpdate({ force: forceOnline, env }).then((su) => {
           if (!exited && refreshTracker.isCurrent(reqId)) state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
         }),
@@ -2489,7 +2489,7 @@ export async function runTui(opts = {}) {
               signal,
             });
             if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
-            await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env });
+            await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env, signal });
             if (exited || signal.aborted || !refreshTracker.isCurrent(reqId) || !catalogTracker.isCurrent(catalogGen)) return;
             state.utilities = patchInventoryBucket(state, 'utilities', state.utilities, refreshedUtils).items;
             if (inventoryGen === inventoryGeneration) inventoryLive.utilities = state.utilities;

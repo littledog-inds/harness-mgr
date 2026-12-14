@@ -37,6 +37,7 @@ import {
   recordBinaryVersionCache,
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
+import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -1180,12 +1181,7 @@ function getUtilityVersionArgs(activePath, explicitVersionArgs = null) {
 }
 
 function extractUtilityProbeVersion(text, activePath) {
-  const base = path.basename(String(activePath || '')).toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
-  if (base === 'go') {
-    const goMatch = String(text || '').match(/\bgo(\d+\.\d+(?:\.\d+)?)\b/i);
-    if (goMatch) return goMatch[1];
-  }
-  return extractSemver(text);
+  return extractToolSpecificVersion(text, activePath, extractSemver);
 }
 
 function buildOfflineSafeProbeEnv(env) {
@@ -2525,21 +2521,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       }
     }
 
-    let hit = null;
-    let inPath = false;
-    if (cmdNames.length > 0) {
-      const pathHit = findCommandInDirs(cmdNames, pathDirs, winExts);
-      if (pathHit) {
-        hit = pathHit;
-        inPath = true;
-      } else {
-        const offPathHit = findCommandInDirs(cmdNames, wellKnownDirs, winExts);
-        if (offPathHit) {
-          hit = offPathHit;
-          inPath = false;
-        }
-      }
-    }
+    const { hit, inPath } = resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCommandInDirs);
 
     const installed = Boolean(hit);
     if (onlyInstalled && !installed) continue;
@@ -2617,15 +2599,17 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
         ? u.githubRepo.trim()
         : extractGithubRepoFromHomepage(u.homepage);
 
+    const displayMeta = resolveUtilityDisplayMeta(u, hit);
     results.push({
       id: u.id,
-      name: u.name || u.id,
+      name: displayMeta.name,
       vendor: u.vendor || 'Community',
       category: u.category || 'Utility',
       kind: 'utility',
       type: 'UTIL',
       installed,
       version,
+      ...(displayMeta.versionTool ? { versionTool: displayMeta.versionTool } : {}),
       latestVersion: null,
       outdated: false,
       activePath,
@@ -3020,6 +3004,12 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
     adapterToUtil.set(adapter, u);
   }
 
+  if (opts.cacheOnly === true) {
+    applyCachedBrewUtilityLatestVersions(utilities, cachedVersionData, { resolveBrewKeg, buildUtilityLatestSource, compareSemver, computeUtilityUpdateStatus });
+    return utilities;
+  }
+
+  const brewPromise = fetchBrewOutdatedForUtilities(utilities, opts, { resolveBrewKeg });
   if (checkable.length > 0) {
     try {
       await checkLatestVersions(checkable, {
@@ -3042,6 +3032,8 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
       }
     }
   }
+  const brewState = await brewPromise.catch(() => null);
+  applyBrewUtilityLatestResults(brewState, opts, { buildUtilityLatestSource, compareSemver, computeUtilityUpdateStatus });
 
   return utilities;
 }
