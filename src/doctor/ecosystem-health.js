@@ -106,8 +106,8 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     }
   }
 
-  // #631: installed catalog LSPs that a detected harness does not use.
-  items.push(...collectLspUnwiredItems(ecosystem.lsps, { homeDir: opts.homeDir, installedHarnessIds: opts.installedHarnessIds }));
+  // #631, #911: installed catalog LSPs that a detected harness does not use.
+  items.push(...collectLspUnwiredItems(ecosystem.lsps, { homeDir: opts.homeDir, installedHarnessIds: opts.installedHarnessIds, platform: opts.platform, cwd: opts.cwd, env: opts.env }));
 
   const hookHealth = collectHookHealthItems(ecosystem.hooks);
   items.push(...hookHealth.items);
