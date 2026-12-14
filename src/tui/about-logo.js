@@ -1,8 +1,8 @@
-// littledog industries Chihuahua portrait for the About modal (#733).
+// littledog industries Chihuahua portrait for the About modal (#733, #1015).
 // Pure: no I/O, no timers, no globals. The caller picks the color mode and the animation tick.
 
 /** Visible width of every logo line, in terminal columns. */
-export const ABOUT_LOGO_WIDTH = 22;
+export const ABOUT_LOGO_WIDTH = 28;
 /** Ticks in one animation loop; the TUI advances one tick per `ABOUT_LOGO_TICK_MS`. */
 export const ABOUT_LOGO_CYCLE = 40;
 export const ABOUT_LOGO_TICK_MS = 250;
@@ -15,63 +15,130 @@ const SHIMMER_TICKS = 12;
 
 /** @type {Record<string, [number, number, number]>} */
 const PALETTE = {
-  '.': [5, 57, 66], // deep teal #053942
-  T: [200, 149, 90], // warm tan
-  C: [243, 221, 181], // cream muzzle and chest
-  P: [226, 160, 146], // inner ear
-  E: [27, 22, 20], // eye
-  W: [250, 250, 245], // eye glint
-  N: [42, 26, 20], // nose
+  '.': [2, 56, 68],
+  'A': [38, 72, 69],
+  'B': [70, 89, 72],
+  'C': [17, 59, 68],
+  'D': [144, 121, 79],
+  'E': [211, 141, 73],
+  'F': [241, 152, 78],
+  'G': [211, 126, 59],
+  'H': [157, 81, 31],
+  'I': [190, 104, 47],
+  'J': [123, 110, 78],
+  'K': [0, 39, 58],
+  'L': [111, 95, 65],
+  'M': [172, 107, 60],
+  'N': [255, 169, 87],
+  'O': [181, 126, 76],
+  'P': [93, 118, 114],
+  'Q': [228, 179, 130],
+  'R': [235, 163, 97],
+  'S': [185, 176, 152],
+  'T': [255, 203, 146],
+  'U': [202, 171, 132],
+  'V': [245, 177, 110],
+  'W': [51, 84, 85],
+  'X': [246, 216, 178],
+  'Y': [245, 224, 198],
+  'Z': [64, 36, 20],
+  'a': [32, 20, 16],
+  'b': [221, 195, 162],
+  'c': [110, 62, 29],
+  'd': [90, 52, 25],
+  'e': [140, 140, 122],
+  'f': [74, 56, 42],
+  'g': [180, 134, 96],
+  'h': [45, 48, 42],
+  'i': [139, 95, 61],
+  'j': [241, 201, 164],
+  'k': [94, 99, 83],
+  'l': [191, 155, 117],
+  'm': [172, 146, 110],
+  'n': [120, 135, 129],
+  'o': [219, 154, 88],
+  'p': [153, 159, 144],
+  'q': [255, 241, 209],
 };
-const WORDMARK_RGB = PALETTE.C;
+/** @type {[number, number, number]} */
+const WORDMARK_RGB = [247, 234, 181];
 /** @type {[number, number, number]} */
 const SHIMMER_RGB = [255, 255, 255];
 
-// 22 x 16 pixels, facing right; two pixel rows share one half-block cell row.
+// 28 x 28 anti-aliased portrait, facing left (matching the official littledog-inds avatar);
+// two pixel rows share one half-block cell row (14 portrait rows + 1 wordmark row).
 const BASE = Object.freeze([
-  '......................',
-  '..TT..................',
-  '..TPT.................',
-  '..TPPT................',
-  '..TPPPT..TTTTT........',
-  '...TPPPTTTTTTTTT......',
-  '...TTPPTTTTTTTTTT.....',
-  '....TTTTTTTTTTTTTT....',
-  '....TTTTTTTTTEETTTT...',
-  '....TTTTTTTTEWETTTTC..',
-  '.....TTTTTTTTEETTCCCCN',
-  '.....TTTTTTTTTTCCCCCCN',
-  '......TTTTTTTCCCCCC...',
-  '......TTTTTTCCCC......',
-  '.......TTTTCCCC.......',
-  '.......TTTCCCCCC......',
+  "............................",
+  "......................AB....",
+  "....................CDEFB...",
+  "...................AEGHIJ...",
+  "..................BFIHHIJ...",
+  ".................AFIHHHIB...",
+  "............A....EEHHHHGA...",
+  "..........KLMBACDNMHHHHO....",
+  "..........PQRRRFREHHHHIJ....",
+  "........CSTRFFFFFEHHHHEC....",
+  ".......CUTFFRFFREEHHHGL.....",
+  "......KJTVVRFRRRRRMHIEC.....",
+  "......WXTOYVRFRRRRGGEB......",
+  "......CXQZaMRRRFRRFEC.......",
+  ".....KAbRcdERRFFRFIOC.......",
+  "....AeXXTVRRFFRRRRGFW.......",
+  "...fdgXYYTTQQRFRRRFNL.......",
+  "...hiQXYYYYXTVFRFFRNO.......",
+  "....eQjXjjXjRRREGRFFRC......",
+  ".....kllmlQRGGGIFRFFNk......",
+  "......CC..AURIIFRFFFNE......",
+  "..........KPYRERRRFRRNJ.....",
+  "..........KnYTRFRFFRNNoC....",
+  "..........CXYjRFRFNoDBA.....",
+  ".........KnYYQFRNNDA........",
+  ".........KpqXRFNoB..........",
+  "..........WYXNoJC...........",
+  "...........WPBC.............",
 ]);
 
 /** @param {readonly string[]} rows @param {Array<[number, number, string]>} edits */
 function edit(rows, edits) {
-  const grid = rows.map((r) => r.split(''));
-  for (const [y, x, px] of edits) grid[y][x] = px;
-  return Object.freeze(grid.map((r) => r.join('')));
+  const next = rows.map((r) => r.split(''));
+  for (const [y, x, px] of edits) next[y][x] = px;
+  return Object.freeze(next.map((r) => r.join('')));
 }
 
 const SPRITES = Object.freeze({
   base: BASE,
-  // Upper lid closes; the lower eye row stays dark as the closed-eye line.
-  blink: edit(BASE, [[8, 13, 'T'], [8, 14, 'T'], [9, 12, 'T'], [9, 13, 'T'], [9, 14, 'T']]),
-  // Ear tip rises 1px and the nose lifts 1px.
-  perk: edit(BASE, [[0, 2, 'T'], [9, 21, 'N'], [11, 21, '.']]),
+  // Upper lid closes cleanly in warm coat tan; the lower eye row stays dark as the closed-eye line.
+  blink: edit(BASE, [
+    [12, 9, "R"],
+    [12, 10, "R"],
+    [13, 9, "R"],
+    [13, 10, "R"],
+  ]),
+  // Sweeping right ear tip perks 1px higher and the nose lifts 1px.
+  perk: edit(BASE, [
+    [0, 23, "E"],
+    [1, 23, "F"],
+    [15, 3, "d"],
+    [17, 3, '.'],
+  ]),
 });
 
 const ASCII_ART = Object.freeze([
-  '  /\\                  ',
-  ' /  \\_____            ',
-  ' \\  /     `--.        ',
-  '  \\/   (o)    `-.__   ',
-  '  |            ___ o) ',
-  '   \\     __.--\'   `\'  ',
-  '    \\   (             ',
-  '     `--\'             ',
-  ` ${WORDMARK} `,
+  "                     .-.    ",
+  "                    /::\\    ",
+  "                   /::::|   ",
+  "           /\\     /:::::|   ",
+  "          /  `---/:::::/    ",
+  "         /  |    |::::/     ",
+  "        /  (o)    \\::/      ",
+  "      ,@____       \\ \\      ",
+  "      `---._        \\ \\     ",
+  "            \\        \\ \\    ",
+  "             )        \\ \\   ",
+  "            /          \\ |  ",
+  "            \\____  ____/ |  ",
+  "                 ``         ",
+  `    ${WORDMARK}    `,
 ]);
 
 /** Height of every logo variant, in lines. */
@@ -167,12 +234,14 @@ function renderSprite(sprite, mode) {
 
 /** @param {'truecolor' | '256'} mode @param {number | null} shimmer */
 function renderWordmark(mode, shimmer) {
-  const text = ` ${WORDMARK} `;
+  const padL = Math.floor((ABOUT_LOGO_WIDTH - WORDMARK.length) / 2);
+  const padR = ABOUT_LOGO_WIDTH - WORDMARK.length - padL;
+  const text = `${' '.repeat(padL)}${WORDMARK}${' '.repeat(padR)}`;
   const base = `3;${fg(mode, WORDMARK_RGB)};${bg(mode, PALETTE['.'])}`;
   const lit = `1;3;${fg(mode, SHIMMER_RGB)};${bg(mode, PALETTE['.'])}`;
   return joinCells(
     [...text].map((ch, x) => {
-      const i = x - 1; // column inside the wordmark
+      const i = x - padL; // column inside the wordmark
       const on = shimmer !== null && ch !== ' ' && i >= shimmer && i < shimmer + SHIMMER_SPAN;
       return { sgr: on ? lit : base, ch };
     })
