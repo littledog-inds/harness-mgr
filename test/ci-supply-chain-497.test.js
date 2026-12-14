@@ -53,12 +53,19 @@ test('#497: every action in every workflow is pinned to a full commit SHA', () =
   for (const name of workflows) assert.deepEqual(unpinnedUses(workflow(name)), [], name);
 });
 
-test('#497: no checkout persists credentials and release jobs restore no package cache', () => {
+test('#497: no checkout persists credentials and release jobs restore no package cache outside read-only static-analysis', () => {
   for (const name of workflows) {
     assert.deepEqual(stepsMissingFalse(workflow(name), 'actions/checkout', 'persist-credentials'), [], name);
   }
-  assert.ok(stepsUsing(workflow('release.yml'), 'actions/setup-node').length > 0);
-  assert.deepEqual(stepsMissingFalse(workflow('release.yml'), 'actions/setup-node', 'package-manager-cache'), []);
+  const releaseSteps = stepsUsing(workflow('release.yml'), 'actions/setup-node');
+  assert.ok(releaseSteps.length > 0);
+  const withoutDisable = stepsMissingFalse(workflow('release.yml'), 'actions/setup-node', 'package-manager-cache');
+  // Only the read-only `validate` job caches the pinned static-analysis lockfile (#1005).
+  assert.equal(withoutDisable.length, 1);
+  assert.match(withoutDisable[0], /^\s+cache: ['"]?npm['"]?$/m);
+  assert.match(withoutDisable[0], /^\s+cache-dependency-path: \.github\/tools\/static-analysis\/package-lock\.json$/m);
+  const publishHalf = workflow('release.yml').slice(workflow('release.yml').indexOf('\n  release:\n'));
+  assert.deepEqual(stepsMissingFalse(publishHalf, 'actions/setup-node', 'package-manager-cache'), []);
 });
 
 test('#497: scorecard.yml runs on main and weekly, and uploads SARIF without publishing', () => {

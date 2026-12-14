@@ -40,6 +40,27 @@
       "matchDepNames": ["node"],
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Keep Debian bookworm-slim on digest-only updates in distro-pkg-matrix.yml",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["docker"],
+      "matchDepNames": ["debian"],
+      "matchCurrentValue": "bookworm-slim",
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track digest updates for Debian bookworm-slim in distro-pkg-matrix workflows",
+      "managerFilePatterns": ["/^\\.github/workflows/distro-pkg-matrix\\.ya?ml$/"],
+      "matchStrings": [
+        "(?m:^[ \\t]*(?:-[ \\t]+)?image:[ \\t]*[\"']?(?<depName>debian):(?<currentValue>bookworm-slim)@(?<currentDigest>sha256:[a-f0-9]{64})[\"']?[ \\t]*(?:#[^\\r\\n]*)?\\r?$)"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
     }
   ]
 }

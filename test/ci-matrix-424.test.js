@@ -191,14 +191,15 @@ test('#503: every workflow uses the Node 24 artifact actions', () => {
 
 test('#503: distro matrix covers each package manager on a non-EOL image', () => {
   const pairs = [...readWorkflow('distro-pkg-matrix.yml').matchAll(/- image: (\S+)\n\s+expect: (\S+)/g)].map(([, image, expect]) => `${image} ${expect}`);
-  // Renovate bumps the numbered tags (#499), so match their shape, not one version.
+  // Renovate bumps the numbered tags (#499) and digests (#1005), so match their shape, not one version.
+  const digest = '@sha256:[0-9a-f]{64}';
   const expected = [
-    /^debian:bookworm-slim apt$/,
-    /^fedora:\d+ dnf$/,
-    /^rockylinux:\d+(\.\d+)? dnf$/,
-    /^opensuse\/leap:\d+\.\d+ zypper$/,
+    new RegExp(`^debian:bookworm-slim${digest} apt$`),
+    new RegExp(`^fedora:\\d+${digest} dnf$`),
+    new RegExp(`^rockylinux:\\d+(\\.\\d+)?${digest} dnf$`),
+    new RegExp(`^opensuse\\/leap:\\d+\\.\\d+${digest} zypper$`),
     /^archlinux:latest pacman$/,
-    /^alpine:3\.\d+ apk$/,
+    new RegExp(`^alpine:3\\.\\d+${digest} apk$`),
   ];
   assert.equal(pairs.length, expected.length);
   expected.forEach((pattern, i) => assert.match(pairs[i], pattern));
@@ -206,7 +207,7 @@ test('#503: distro matrix covers each package manager on a non-EOL image', () =>
   // A bump may only move forward: never below the oldest versions known to be supported.
   const floors = { fedora: '44', rockylinux: '9', 'opensuse/leap': '16.0', alpine: '3.23' };
   for (const [name, floor] of Object.entries(floors)) {
-    const version = pairs.find((p) => p.startsWith(`${name}:`)).slice(name.length + 1).split(' ')[0];
+    const version = pairs.find((p) => p.startsWith(`${name}:`)).slice(name.length + 1).split(/[@ ]/)[0];
     assert.ok(version.localeCompare(floor, 'en', { numeric: true }) >= 0, `${name}:${version} is older than ${floor}`);
   }
 });

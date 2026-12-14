@@ -5,11 +5,7 @@ on:
     - cron: '37 6 * * 1'
   workflow_dispatch:
 
-permissions:
-  contents: read
-  issues: write
-  security-events: read
-  vulnerability-alerts: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}
@@ -22,6 +18,11 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      security-events: read
+      vulnerability-alerts: read
     # Holds SECURITY_ALERTS_TOKEN. Restrict this environment to main in the repository settings.
     environment: security-monitor
 

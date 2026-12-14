@@ -275,9 +275,10 @@ test('#493: the workflow runs weekly and on demand with minimal permissions', ()
     .replace(/\r\n/g, '\n');
   assert.match(yml, /\n {2}schedule:\n {4}- cron: '\d+ \d+ \* \* [0-6]'\n/);
   assert.match(yml, /\n {2}workflow_dispatch:\n/);
+  assert.match(yml, /\npermissions: \{\}\n\n/);
   assert.match(
     yml,
-    /\npermissions:\n {2}contents: read\n {2}issues: write\n {2}security-events: read\n {2}vulnerability-alerts: read\n\n/
+    /\n {4}permissions:\n {6}contents: read\n {6}issues: write\n {6}security-events: read\n {6}vulnerability-alerts: read\n/
   );
   assert.match(yml, /\nconcurrency:\n/);
   // The optional PAT is an environment secret, so other branches cannot read it.
