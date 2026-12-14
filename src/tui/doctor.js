@@ -779,21 +779,12 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       ` ${c.bold(theme.err(sanitizeText(sf.secretType || 'Plaintext Secret')))} ${theme.muted('· config secret')}`
     );
     content.push(sep);
-    if (sf.harness || item.harness) {
-      const scopeSuffix = sf.scope
-        ? ` ${theme.muted('·')} ${sf.scope === 'project' ? theme.warn('project') : theme.subtle('global')}`
-        : '';
-      content.push(kvRow('Harness', `${theme.accent2(sanitizeText(String(sf.harness || item.harness)))}${scopeSuffix}`, innerW));
-    } else if (sf.scope) {
-      content.push(kvRow('Scope', sf.scope === 'project' ? theme.warn('project') : theme.subtle('global'), innerW));
-    }
-    if (sf.keyHint && sf.line) {
-      content.push(kvRow('Key', `${theme.warn(sanitizeText(sf.keyHint))} ${theme.muted('·')} ${theme.err(`line ${sf.line}`)}`, innerW));
-    } else if (sf.keyHint) {
-      content.push(kvRow('Key', theme.warn(sanitizeText(sf.keyHint)), innerW));
-    } else if (sf.line) {
-      content.push(kvRow('Line', theme.err(String(sf.line)), innerW));
-    }
+    const scopeLabel = sf.scope ? (sf.scope === 'project' ? theme.warn('project') : theme.subtle('global')) : '';
+    const harnessVal = sf.harness || item.harness;
+    if (harnessVal) content.push(kvRow('Harness', `${theme.accent2(sanitizeText(String(harnessVal)))}${scopeLabel ? ` ${theme.muted('·')} ${scopeLabel}` : ''}`, innerW));
+    else if (scopeLabel) content.push(kvRow('Scope', scopeLabel, innerW));
+    if (sf.keyHint) content.push(kvRow('Key', `${theme.warn(sanitizeText(sf.keyHint))}${sf.line ? ` ${theme.muted('·')} ${theme.err(`line ${sf.line}`)}` : ''}`, innerW));
+    else if (sf.line) content.push(kvRow('Line', theme.err(String(sf.line)), innerW));
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(
@@ -1300,15 +1291,9 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
   }
 
   // Surface canonical Fix Tier + guidance provenance (`Basis` + `Source`) rows on every inspected Doctor item
-  const metaRows = [
-    kvRow('Fix Tier', tierSummaryValue, innerW),
-    ...buildGuidanceInspectorRows(resolveDoctorItemGuidance(item), innerW, kvRow, opts),
-  ];
-  if (content.length >= 2) {
-    content.splice(2, 0, ...metaRows);
-  } else {
-    content.push(...metaRows);
-  }
+  const metaRows = [kvRow('Fix Tier', tierSummaryValue, innerW), ...buildGuidanceInspectorRows(resolveDoctorItemGuidance(item), innerW, kvRow, opts)];
+  if (content.length >= 2) content.splice(2, 0, ...metaRows);
+  else content.push(...metaRows);
 
   // Surface concise redacted next steps for Tier 3 (manual-guided) diagnostics
   if (!informational && itemTier === FIX_TIERS.MANUAL_GUIDED) {
