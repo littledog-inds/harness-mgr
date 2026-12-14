@@ -67,6 +67,14 @@ import {
   planNodeUpgradeFix,
 } from './doctor-fix-node.js';
 import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles, placeSkillLink } from './skill-drift.js';
+import {
+  MAX_SKILL_TREE_FILES,
+  MAX_SKILL_TREE_BYTES,
+  fingerprintSkillTree,
+  getAllowedSkillRootSpecs,
+  validateSkillDirInsideAllowedRoots,
+  evaluateSkillDuplicateCopies,
+} from './doctor/skill-tree.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -155,8 +163,6 @@ const MAX_FIX_TEXT_BYTES = 1024 * 1024; // 1 MiB
 const MAX_LOCK_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_PRUNE_ENTRIES = 10000;
 const MAX_STATE_PRUNE_DEPTH = 6;
-const MAX_SKILL_TREE_FILES = 2000;
-const MAX_SKILL_TREE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_STATE_RETENTION_DAYS = 30;
 const DEFAULT_DEBUG_RETENTION_DAYS = 14;
 const DEFAULT_STATE_MIN_KEEP = 5;
@@ -349,6 +355,9 @@ export function getItemFixTier(item, opts) {
   }
   if (item.kind === 'cache-bloat') {
     return getCacheBloatFixTier(item, FIX_TIERS);
+  }
+  if (item.kind === 'skill-duplicate' && item.fixTier === FIX_TIERS.MANUAL_GUIDED) {
+    return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'state-bloat') {
     const sb = item.stateBloat || {};
@@ -3062,142 +3071,6 @@ async function applyMcpWindowsFix(plan, opts = {}) {
 // Tier 2 Fixer 2: skill-duplicate (symlink/junction conversion or safe removal)
 // ═════════════════════════════════════════════════════════════════════════════
 
-function getAllowedSkillRootSpecs(opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const isWin = platform === 'win32';
-  const home = path.resolve(opts.homeDir || os.homedir());
-  const specs = [
-    { rootPath: path.join(home, '.agents', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.claude', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.codex', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.cursor', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.hermes', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.config', 'opencode', 'skills'), anchor: home },
-  ];
-  if (isWin) {
-    const localAppData = path.resolve(opts.localAppDataDir || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
-    const anchor = isPathInsideDir(localAppData, home, platform) ? home : localAppData;
-    specs.push({ rootPath: path.join(localAppData, 'hermes', 'skills'), anchor });
-  }
-  if (Array.isArray(opts.allowedSkillRoots)) {
-    for (const r of opts.allowedSkillRoots) {
-      if (typeof r === 'string' && r.trim()) {
-        const abs = path.resolve(r.trim());
-        specs.push({ rootPath: abs, anchor: path.dirname(abs) });
-      }
-    }
-  }
-  return specs;
-}
-
-/**
- * Compute a deterministic content fingerprint across the ENTIRE skill directory tree
- * (every relative file path + SHA-256 of contents). Refuses internal symlinks and excessive trees.
- *
- * @param {string} dirPath
- */
-function fingerprintSkillTree(dirPath) {
-  const relEntries = [];
-  let totalBytes = 0;
-  let totalFiles = 0;
-  const stack = [dirPath];
-
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(cur, { withFileTypes: true });
-    } catch (err) {
-      return { ok: false, error: `Unable to read skill directory ${cur}: ${err?.message || err}` };
-    }
-    for (const ent of entries) {
-      const full = path.join(cur, ent.name);
-      const lst = lstatSafe(full);
-      if (!lst) return { ok: false, error: `Unable to stat ${full}` };
-      if (lst.isSymbolicLink()) {
-        return { ok: false, error: `Skill directory contains internal symlink (${full}); skipping automatic deduplication` };
-      }
-      const rel = path.relative(dirPath, full).replace(/\\/g, '/');
-      if (lst.isDirectory()) {
-        relEntries.push(`D:${rel}`);
-        stack.push(full);
-      } else if (lst.isFile()) {
-        totalFiles++;
-        totalBytes += lst.size;
-        if (totalFiles > MAX_SKILL_TREE_FILES || totalBytes > MAX_SKILL_TREE_BYTES) {
-          return { ok: false, error: 'Skill directory exceeds safety cap for tree comparison' };
-        }
-        const read = readFileSingleFd(full, MAX_BACKUP_FILE_BYTES);
-        if (!read.ok) {
-          return { ok: false, error: `Cannot compare companion file ${rel}: ${read.error}` };
-        }
-        const execBit = process.platform === 'win32' ? '0' : (lst.mode & 0o111) !== 0 ? '1' : '0';
-        relEntries.push(`F:${rel}:${execBit}:${read.sha256}`);
-      } else {
-        return { ok: false, error: `Unsupported file type in skill directory (${rel})` };
-      }
-    }
-  }
-
-  relEntries.sort();
-  const treeHash = crypto.createHash('sha256').update(relEntries.join('\n')).digest('hex');
-  return { ok: true, treeHash, bytes: totalBytes, files: totalFiles };
-}
-
-function validateSkillDirInsideAllowedRoots(skillDir, rootSpecs, platform) {
-  const absDir = path.resolve(skillDir);
-  let matched = null;
-  for (const spec of rootSpecs) {
-    const rootAbs = path.resolve(spec.rootPath);
-    if (isPathInsideDir(absDir, rootAbs, platform) && normalizeFsPath(absDir) !== normalizeFsPath(rootAbs)) {
-      matched = spec;
-      break;
-    }
-  }
-  if (!matched) {
-    return { ok: false, error: `Refusing skill directory outside known skill roots (${absDir})` };
-  }
-  const anc = verifyNoSymlinkedAncestors(matched.anchor, absDir, 'skill directory', platform);
-  if (!anc.ok) return anc;
-  const skillMd = path.join(absDir, 'SKILL.md');
-  const mdStat = lstatSafe(skillMd);
-  if (!mdStat || mdStat.isSymbolicLink() || !mdStat.isFile()) {
-    return { ok: false, error: `Missing regular SKILL.md inside ${absDir}` };
-  }
-  return { ok: true, dir: absDir, realDir: anc.realDir, skillMd };
-}
-
-function collectSymlinkReferencedSkillRealDirs(sk) {
-  const protectedRealDirs = new Set();
-  const addProtectedDir = (p) => {
-    if (typeof p !== 'string' || !p.trim()) return;
-    const abs = path.resolve(p.trim());
-    const dir = path.basename(abs).toLowerCase() === 'skill.md' ? path.dirname(abs) : abs;
-    const real = realpathSafe(dir) || dir;
-    protectedRealDirs.add(normalizeFsPath(real));
-  };
-  for (const rec of Array.isArray(sk?.copyHashes) ? sk.copyHashes : []) {
-    if (!rec || typeof rec !== 'object') continue;
-    if (rec.referencedBySymlink) {
-      addProtectedDir(rec.realPath || rec.path);
-    }
-    if (rec.isSymlink && !rec.isDanglingSymlink && rec.realPath) {
-      addProtectedDir(rec.realPath);
-    }
-  }
-  for (const loc of Array.isArray(sk?.locations) ? sk.locations : []) {
-    if (!loc || typeof loc !== 'object') continue;
-    if (loc.referencedBySymlink) {
-      addProtectedDir(loc.realPath || loc.path);
-    }
-    if (loc.isSymlink && !loc.isDanglingSymlink && loc.realPath) {
-      addProtectedDir(loc.realPath);
-    }
-  }
-  return protectedRealDirs;
-}
-
 function planSkillDuplicateFix(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isWin = platform === 'win32';
@@ -3218,116 +3091,40 @@ function planSkillDuplicateFix(item, opts = {}) {
     return { ...base, ok: true, status: 'noop', reason: 'Fewer than 2 skill locations found' };
   }
 
-  const rootSpecs = getAllowedSkillRootSpecs(opts);
-  const home = path.resolve(opts.homeDir || os.homedir());
-  const sharedAgentsRoot = normalizeFsPath(path.join(home, '.agents', 'skills'));
-  const symlinkReferencedRealDirs = collectSymlinkReferencedSkillRealDirs(sk);
+  const evalRes = evaluateSkillDuplicateCopies(sk, {
+    fallbackPath: item?.path || null,
+    platform,
+    homeDir: opts.homeDir,
+    localAppDataDir: opts.localAppDataDir,
+    allowedSkillRoots: opts.allowedSkillRoots,
+    canonicalDir: opts.canonicalDir,
+    requireTrustedRoots: true,
+    readFile: readFileSingleFd,
+    verifyAncestors: verifyNoSymlinkedAncestors,
+  });
 
-  // Collect distinct physical non-symlink skill directories (also detect on-disk symlinks referencing any copy)
-  const physicalByReal = new Map();
-  for (const rawFile of rawPaths) {
-    if (typeof rawFile !== 'string' || !rawFile.trim()) continue;
-    const absFile = path.resolve(rawFile.trim());
-    const skillDir = path.basename(absFile).toLowerCase() === 'skill.md' ? path.dirname(absFile) : absFile;
-    const lst = lstatSafe(skillDir);
-    if (!lst) continue;
-    if (lst.isSymbolicLink()) {
-      const targetReal = realpathSafe(skillDir);
-      if (targetReal) symlinkReferencedRealDirs.add(normalizeFsPath(targetReal));
-      continue;
-    }
-    if (!lst.isDirectory()) continue;
-    const realDir = realpathSafe(skillDir);
-    if (!realDir) continue;
-    const normReal = normalizeFsPath(realDir);
-    if (!physicalByReal.has(normReal)) {
-      physicalByReal.set(normReal, { dir: skillDir, realDir, normReal, skillFile: absFile });
-    }
-  }
-
-  const physicalList = [...physicalByReal.values()];
-  if (physicalList.length < 2) {
+  if (evalRes.verdict === 'noop' || evalRes.verdict === 'unverified-synthetic') {
     return {
       ...base,
       ok: true,
       status: 'noop',
-      reason: 'Skill locations already share a single physical directory (symlinked)',
+      reason: evalRes.reason || 'Skill locations already share a single physical directory (symlinked)',
     };
   }
-
-  // Pick canonical directory strictly from TRUSTED global skill roots (never link a global skill into a repo checkout!)
-  const trustedPhysical = physicalList.filter((p) => validateSkillDirInsideAllowedRoots(p.dir, rootSpecs, platform).ok);
-  if (trustedPhysical.length === 0) {
+  if (evalRes.verdict === 'failed') {
+    return { ...base, ok: false, status: 'failed', error: evalRes.reason || 'Canonical skill directory validation failed' };
+  }
+  if (evalRes.verdict !== 'identical' || !evalRes.canonical || !evalRes.canonFp || evalRes.duplicateDirs.length === 0) {
     return {
       ...base,
       ok: true,
       status: 'skipped',
-      reason: 'No skill copy resides in a trusted global skill root; skipping automatic deduplication',
+      ...(evalRes.skippedReasons.length > 0 ? { skippedReasons: evalRes.skippedReasons } : {}),
+      reason: evalRes.reason || 'No identical removable physical duplicate skill directories found',
     };
   }
 
-  let canonical = null;
-  if (typeof opts.canonicalDir === 'string' && opts.canonicalDir.trim()) {
-    const normCanon = normalizeFsPath(path.resolve(opts.canonicalDir.trim()));
-    canonical = trustedPhysical.find((p) => normalizeFsPath(p.dir) === normCanon) || null;
-  }
-  if (!canonical) {
-    canonical =
-      trustedPhysical.find((p) => symlinkReferencedRealDirs.has(p.normReal)) ||
-      trustedPhysical.find((p) => normalizeFsPath(p.dir).startsWith(sharedAgentsRoot + path.sep)) ||
-      trustedPhysical[0];
-  }
-
-  const canonRootCheck = validateSkillDirInsideAllowedRoots(canonical.dir, rootSpecs, platform);
-  if (!canonRootCheck.ok) {
-    return { ...base, ok: false, status: 'failed', error: canonRootCheck.error };
-  }
-
-  // Fingerprint complete canonical tree (SKILL.md + all companion files!)
-  const canonFp = fingerprintSkillTree(canonical.dir);
-  if (!canonFp.ok) {
-    return { ...base, ok: true, status: 'skipped', reason: canonFp.error };
-  }
-
-  const duplicateDirs = [];
-  const skippedReasons = [];
-  let totalBytes = 0;
-
-  for (const cand of physicalList) {
-    if (cand.normReal === canonical.normReal) continue;
-    // NEVER remove or replace a physical copy that another symlink points to!
-    if (symlinkReferencedRealDirs.has(cand.normReal)) {
-      skippedReasons.push(`Preserved ${cand.dir} (referenced by existing symlink)`);
-      continue;
-    }
-    const check = validateSkillDirInsideAllowedRoots(cand.dir, rootSpecs, platform);
-    if (!check.ok) {
-      skippedReasons.push(check.error);
-      continue;
-    }
-    const dupFp = fingerprintSkillTree(check.dir);
-    if (!dupFp.ok) {
-      skippedReasons.push(`${check.dir}: ${dupFp.error}`);
-      continue;
-    }
-    if (dupFp.treeHash !== canonFp.treeHash) {
-      skippedReasons.push(`Companion files differ between ${canonical.dir} and ${check.dir}; review manually`);
-      continue;
-    }
-    totalBytes += dupFp.bytes;
-    duplicateDirs.push(check.dir);
-  }
-
-  if (duplicateDirs.length === 0) {
-    return {
-      ...base,
-      ok: true,
-      status: 'skipped',
-      ...(skippedReasons.length > 0 ? { skippedReasons } : {}),
-      reason: skippedReasons[0] || 'No identical removable physical duplicate skill directories found',
-    };
-  }
-
+  const { canonical, canonFp, duplicateDirs, skippedReasons, totalBytes } = evalRes;
   const linkKind = isWin ? 'junction' : 'symlink';
   const summary =
     mode === 'symlink'
@@ -3341,6 +3138,7 @@ function planSkillDuplicateFix(item, opts = {}) {
     skillName: sk.name || path.basename(canonical.dir),
     canonicalDir: canonical.dir,
     canonicalTreeHash: canonFp.treeHash,
+    canonicalRawTreeHash: canonFp.rawTreeHash,
     duplicateDirs,
     estimatedBytes: totalBytes,
     summary,
@@ -3354,6 +3152,13 @@ function planSkillDuplicateFix(item, opts = {}) {
       `Reclaim:   ~${formatBytes(totalBytes)} (verified pre-mutation backup required)`,
     ],
   };
+}
+
+function canonicalTreeMatchesPlan(fp, plan) {
+  if (!fp.ok) return false;
+  if (plan.canonicalTreeHash && fp.treeHash !== plan.canonicalTreeHash) return false;
+  if (plan.canonicalRawTreeHash && fp.rawTreeHash !== plan.canonicalRawTreeHash) return false;
+  return true;
 }
 
 /**
@@ -3373,20 +3178,20 @@ async function applySkillDuplicateFix(plan, opts = {}) {
   if (!canonReal) {
     return { ...plan, ok: false, status: 'failed', error: 'Unable to resolve canonical skill directory realpath' };
   }
-  const canonFp = fingerprintSkillTree(plan.canonicalDir);
-  if (!canonFp.ok || (plan.canonicalTreeHash && canonFp.treeHash !== plan.canonicalTreeHash)) {
+  const canonFp = fingerprintSkillTree(plan.canonicalDir, { platform, readFile: readFileSingleFd });
+  if (!canonicalTreeMatchesPlan(canonFp, plan)) {
     return { ...plan, ok: false, status: 'failed', error: 'Aborted: canonical skill directory changed since preview' };
   }
 
   for (const dupDir of plan.duplicateDirs) {
-    const check = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform);
+    const check = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!check.ok) {
       return { ...plan, ok: false, status: 'failed', error: check.error };
     }
     if (normalizeFsPath(check.realDir) === normalizeFsPath(canonReal)) {
       return { ...plan, ok: false, status: 'failed', error: 'Duplicate path resolves to canonical physical directory' };
     }
-    const dupFp = fingerprintSkillTree(dupDir);
+    const dupFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
     if (!dupFp.ok || dupFp.treeHash !== canonFp.treeHash) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted: duplicate copy ${dupDir} diverged from canonical tree` };
     }
@@ -3472,19 +3277,19 @@ async function applySkillDuplicateFix(plan, opts = {}) {
   let freedBytes = 0;
   for (const dupDir of plan.duplicateDirs) {
     // Recheck canonical skill directory identity & fingerprint AFTER backup before EVERY destructive op!
-    const postCanonCheck = validateSkillDirInsideAllowedRoots(plan.canonicalDir, rootSpecs, platform);
+    const postCanonCheck = validateSkillDirInsideAllowedRoots(plan.canonicalDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!postCanonCheck.ok || normalizeFsPath(postCanonCheck.realDir) !== normalizeFsPath(canonReal)) {
       return { ...plan, ok: false, status: 'failed', error: 'Aborted after backup: canonical skill directory changed or moved' };
     }
-    const postCanonFp = fingerprintSkillTree(plan.canonicalDir);
-    if (!postCanonFp.ok || postCanonFp.treeHash !== canonFp.treeHash) {
+    const postCanonFp = fingerprintSkillTree(plan.canonicalDir, { platform, readFile: readFileSingleFd });
+    if (!postCanonFp.ok || postCanonFp.treeHash !== canonFp.treeHash || postCanonFp.rawTreeHash !== canonFp.rawTreeHash) {
       return { ...plan, ok: false, status: 'failed', error: 'Aborted after backup: canonical skill tree was modified while backup ran' };
     }
-    const recheck = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform);
+    const recheck = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!recheck.ok) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${recheck.error}` };
     }
-    const postFp = fingerprintSkillTree(dupDir);
+    const postFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
     if (!postFp.ok || postFp.treeHash !== canonFp.treeHash) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${dupDir} changed while backup ran` };
     }

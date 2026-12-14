@@ -356,6 +356,7 @@ export function runDoctorDiagnostics({
     installedHarnessIds: (harnesses || []).filter((h) => h?.installed).map((h) => h.id),
     platform,
     homeDir: effectiveHomeDir,
+    localAppDataDir,
     cwd: workspaceCwd,
     ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
     appDataDir, env, pathEnv, pathExt,
