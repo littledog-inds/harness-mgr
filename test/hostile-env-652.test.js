@@ -104,6 +104,8 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
   assert.deepEqual(parseHostileArgs(['--suite=matrix', '--long-path']).longPath, true);
   assert.match(parseHostileArgs(['--suite', 'nope']).error, /Unknown suite/);
   assert.match(parseHostileArgs(['--bogus']).error, /Unknown argument/);
+  // Full unsharded unit suite on loaded Windows runners needs >20m while leaving headroom in the 45m job cap.
+  assert.ok(SUITES.unit.timeoutMs >= 30 * 60 * 1000 && SUITES.unit.timeoutMs <= 40 * 60 * 1000);
 });
 
 test('#652: prepublish-e2e covers every channel and rejects unknown checks', () => {
@@ -139,7 +141,7 @@ test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in th
   assert.match(nightly, /\n  schedule:\n    - cron:/);
   assert.match(
     ci,
-    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false'\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
+    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
   );
   assert.match(nightly, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
   assert.match(hostile, /\n  workflow_call:\n/);

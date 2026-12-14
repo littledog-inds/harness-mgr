@@ -13,14 +13,16 @@ import { createHostileHome, hostileChildEnv, hostileRootParent, WINDOWS_MAX_PATH
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_TIMEOUT_MS = 20 * 60 * 1000;
+// Full unsharded `node --test` on loaded Windows runners can exceed 20m; leave headroom inside the 45m job cap.
+const UNIT_SUITE_TIMEOUT_MS = 35 * 60 * 1000;
 
 // `hostileTmp: false` keeps the default temp directory. The unit tests build their own fixtures in
 // it and some assert 7-bit ASCII output, which no path with non-ASCII characters can satisfy. The
 // matrix and the MCP E2E sandbox themselves under the temp directory, so they run in the hostile one.
 export const SUITES = Object.freeze({
-  unit: { args: ['--test'], hostileTmp: false },
-  matrix: { args: ['scripts/cli-matrix.mjs'], hostileTmp: true },
-  mcp: { args: ['scripts/e2e-mcp-smoke.mjs'], hostileTmp: true },
+  unit: Object.freeze({ args: ['--test'], hostileTmp: false, timeoutMs: UNIT_SUITE_TIMEOUT_MS }),
+  matrix: Object.freeze({ args: ['scripts/cli-matrix.mjs'], hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
+  mcp: Object.freeze({ args: ['scripts/e2e-mcp-smoke.mjs'], hostileTmp: true, timeoutMs: SUITE_TIMEOUT_MS }),
 });
 
 const HELP = [
@@ -92,7 +94,7 @@ async function main() {
       process.stdout.write(`\n== hostile suite: ${name} (home ${home.length} characters, base ${base.length}, LANG=${env.LANG}, TZ=${env.TZ}) ==\n`);
       const proc = spawn(process.execPath, suite.args, { cwd: REPO_ROOT, env: hostileChildEnv(process.env, env), stdio: 'inherit', shell: false });
       child = proc;
-      const timer = setTimeout(() => proc.kill('SIGKILL'), SUITE_TIMEOUT_MS);
+      const timer = setTimeout(() => proc.kill('SIGKILL'), suite.timeoutMs ?? SUITE_TIMEOUT_MS);
       const res = await new Promise((resolve) => {
         proc.once('error', (error) => resolve({ error, code: null, signal: null }));
         proc.once('close', (code, signal) => resolve({ error: null, code, signal }));

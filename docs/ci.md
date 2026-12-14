@@ -42,13 +42,13 @@ flowchart TD
 
 On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
 
-A new push to `main` cancels the previous CI run on `main` if it is still running. A pull request update cancels the previous run for that pull request. Merge groups do not cancel in-progress runs. They skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
+A new push to `main` cancels the previous CI run on `main` if it is still running. A pull request update cancels the previous run for that pull request. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups do not cancel in-progress runs. They skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
 
 ## Workflows
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`, `ready_for_review`), merge group, push to `main`, manual | Changed-files classification, Draft-PR macOS/E2E gating, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
@@ -131,7 +131,14 @@ Fail-closed guarantees:
 - On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
-CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for non-draft PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+
+## Draft PR gating and release auto-yield
+
+Public repositories share a 5-runner `macos-latest` concurrency pool. Two safeguards prevent concurrent Draft PRs from blocking releases or ready pull requests:
+
+- **Draft PR gating (`ci.yml`):** `ci.yml` triggers on `pull_request` types `[opened, synchronize, reopened, ready_for_review]`. While `github.event.pull_request.draft == true`, `test-macos`, `hostile-env`, and `prepublish-e2e` are skipped while `changes`, `static-analysis`, `test` (Ubuntu Node 20/22), `test-windows`, and `fuzz-monkey-lifecycle` still provide fast feedback. Marking a PR Ready for Review triggers `ready_for_review` with `draft == false` and enforces every required leg in `CI Gate` before the PR can merge.
+- **Release auto-yield (`release.yml` and `release/*` PRs):** Both `release.yml` (on every tag and dry-run dispatch) and `ci.yml` (on non-draft, same-repo `release/*` PRs) run an early `yield-draft-ci` job on `ubuntu-slim` with `actions: write` scoped strictly to that job (`contents: read`, `pull-requests: read`, `actions: write`). It runs [`scripts/ci-yield-draft-runs.mjs`](../scripts/ci-yield-draft-runs.mjs) (checked out from `refs/heads/main` in `ci.yml` so PR branch code never runs with `actions: write`) to cancel `queued`, `waiting`, or `pending` `pull_request` runs of `ci.yml` that explicitly belong to open non-release Draft PRs, re-verifying each run's status and associated PR's live draft state immediately before cancelling so a newly readied PR or started run is never cancelled. The job fails open on transient GitHub API errors and runs outside `CI Gate`, so it never blocks a release.
 
 ## CI failure triage (shadow mode)
 When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow)**) runs [`scripts/ci-failure-triage.mjs`](../scripts/ci-failure-triage.mjs) and gives each failed job one category: `known_flake`, `pre_existing_main`, `infra_runner`, `pr_regression`, `lint_typecheck_ratchet`, or `unclassified`. The job runs after `CI Gate` and the coverage upload, so it also sees the failures of the hostile environment legs that `ci.yml` calls. `hostile-env.yml` has no trigger of its own (`workflow_call` only), so it has no separate triage job.
@@ -397,12 +404,12 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | --- | --- |
 | `changes`, `static-analysis` | Never |
 | `test`, `test-windows`, `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
-| `test-macos` (macOS / Node 22) | Merge groups, or pull requests when `changes` reports `docs_only=true` |
-| `hostile-env` | Pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
-| `prepublish-e2e` | Merge groups and PRs with no installer path changes |
+| `test-macos` (macOS / Node 22) | Merge groups, Draft pull requests, or pull requests when `changes` reports `docs_only=true` |
+| `hostile-env` | Draft pull requests, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
+| `prepublish-e2e` | Merge groups, Draft pull requests, and PRs with no installer path changes |
 | `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
 
-A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
+A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` and the `yield-draft-ci` job run outside the gate.
 
 `refresh-registry.yml` verifies that `main` enforces the `Protect main` ruleset guards (squash `merge_queue`, native `CodeQL` `code_scanning`, `CI Gate`, and `Dependency Review & Zero-Dep Guard` via `scripts/verify-main-ruleset.mjs`) before enabling server-side squash auto-merge.
 
@@ -441,7 +448,7 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 
 ### Tag workflow
 
-1. **Advisory sign-off.** The gate checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION`. A dry run reads the version from the event commit's `package.json`. A tag run reads it from the tag.
+1. **Advisory sign-off and Draft-CI yield.** `advisory-gate` checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION` (dry runs read `package.json`; tag runs read the tag). In parallel, `yield-draft-ci` cancels queued Draft-PR runs of `ci.yml` so release macOS legs do not wait behind Draft PRs.
 2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.

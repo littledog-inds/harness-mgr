@@ -127,6 +127,7 @@ test('#834: allowlisted static configs, types, and non-runtime scripts run runti
     ['scripts/lint.mjs'],
     ['scripts/typecheck.mjs', 'jsconfig.typecheck.json'],
     ['scripts/ci-changes.mjs', 'docs/ci.md'],
+    ['scripts/ci-yield-draft-runs.mjs', 'docs/ci.md'],
     ['types/api.d.ts', 'docs/api.md'],
     ['.oxlintrc.json', '.size-ratchet.json'],
     ['.github/CODEOWNERS', '.github/PULL_REQUEST_TEMPLATE.md'],
