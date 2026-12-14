@@ -446,7 +446,7 @@ test('#262 Preferences CLI parity: (CLI flag) badges, resolved active icon mode,
   }
 });
 
-test('#262 interactive keybinding & mouse parity: PgUp/PgDn, uppercase C copy, backupModal diff copy & back keys, click-outside help/ps, settings narrow pills, confirm-reset clicks & left-pane wheel', async () => {
+test('#262 interactive keybinding & mouse parity: PgUp/PgDn, strict lowercase c copy, backupModal diff copy & back keys, click-outside help/ps, settings narrow pills, confirm-reset clicks & left-pane wheel', async () => {
   const tty = createMockTty({ cols: 100, rows: 28 });
   const copied = [];
   let resetAllCalled = 0;
@@ -540,7 +540,7 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, uppercase C copy, b
     await sendKey(tty.stdin, '\x1b[5~'); // PgUp in files
     assert.equal(ctl.state.backupModal.selectedFile, 0);
 
-    // Switch to diff view, test uppercase C copy (redacts secrets), then \x7f -> files, then \x1b[D (left arrow) -> snapshots
+    // Switch to diff view, test strict lowercase c copy (redacts secrets, uppercase C ignored), then \x7f -> files, then \x1b[D (left arrow) -> snapshots
     ctl.state.backupModal.view = 'diff';
     ctl.state.backupModal.diffTitle = 'settings.json';
     ctl.state.backupModal.diffTargetPath = '/tmp/f1.json';
@@ -548,7 +548,9 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, uppercase C copy, b
     ctl.render();
     copied.length = 0;
     await sendKey(tty.stdin, 'C');
-    assert.equal(copied.length, 1, 'Uppercase C in backupModal diff must copy diff');
+    assert.equal(copied.length, 0, 'Uppercase C in backupModal diff must not trigger lowercase [c] copy');
+    await sendKey(tty.stdin, 'c');
+    assert.equal(copied.length, 1, 'Lowercase c in backupModal diff must copy diff');
     assert.ok(!copied[0].includes(fakeSecret), 'Copied backup diff must redact secrets');
     await sendKey(tty.stdin, '\x7f'); // DEL -> back to files
     assert.equal(ctl.state.backupModal.view, 'files');
@@ -559,33 +561,41 @@ test('#262 interactive keybinding & mouse parity: PgUp/PgDn, uppercase C copy, b
     assert.equal(ctl.state.backupModal.view, 'snapshots');
     ctl.state.backupModal = null;
 
-    // 3. Uniform uppercase C copy in textModal, diffModal, detailPopup, and logModal
+    // 3. Uniform strict lowercase c copy in textModal, diffModal, detailPopup, and logModal (#1022)
     ctl.state.textModal = { title: 'Notes', lines: ['Hello text modal'], scrollOffset: 0 };
     ctl.render();
     copied.length = 0;
     await sendKey(tty.stdin, 'C');
-    assert.equal(copied.length, 1, 'Uppercase C must copy in textModal');
+    assert.equal(copied.length, 0, 'Uppercase C must not copy in textModal');
+    await sendKey(tty.stdin, 'c');
+    assert.equal(copied.length, 1, 'Lowercase c must copy in textModal');
     ctl.state.textModal = null;
 
     ctl.state.diffModal = { title: 'Diff', leftLabel: 'L', rightLabel: 'R', diffResult: { ok: true, ...computeLineDiff('a\n', 'b\n') }, scrollOffset: 0 };
     ctl.render();
     copied.length = 0;
     await sendKey(tty.stdin, 'C');
-    assert.equal(copied.length, 1, 'Uppercase C must copy in diffModal');
+    assert.equal(copied.length, 0, 'Uppercase C must not copy in diffModal');
+    await sendKey(tty.stdin, 'c');
+    assert.equal(copied.length, 1, 'Lowercase c must copy in diffModal');
     ctl.state.diffModal = null;
 
     ctl.state.modal = { title: 'Log', running: false, done: true, ok: true, lines: ['log output line'] };
     ctl.render();
     copied.length = 0;
     await sendKey(tty.stdin, 'C');
-    assert.equal(copied.length, 1, 'Uppercase C must copy in logModal');
+    assert.equal(copied.length, 0, 'Uppercase C must not copy in logModal');
+    await sendKey(tty.stdin, 'c');
+    assert.equal(copied.length, 1, 'Lowercase c must copy in logModal');
     ctl.state.modal = null;
 
     ctl.state.detailPopup = { scroll: 0 };
     ctl.render();
     copied.length = 0;
     await sendKey(tty.stdin, 'C');
-    assert.equal(copied.length, 1, 'Uppercase C must copy in detailPopup');
+    assert.equal(copied.length, 0, 'Uppercase C must not copy in detailPopup');
+    await sendKey(tty.stdin, 'c');
+    assert.equal(copied.length, 1, 'Lowercase c must copy in detailPopup');
     ctl.state.detailPopup = null;
 
     // 4. Click-outside bounds on showHelp & psModal

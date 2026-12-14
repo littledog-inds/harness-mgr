@@ -53,6 +53,7 @@ export function normalizeKeyTokens(raw) {
   const exact = mapped.get(s.toLowerCase());
   if (exact) return exact;
   if (/^ctrl\+[a-z]$/i.test(s)) return [`Ctrl+${s.slice(5).toUpperCase()}`];
+  if (/^[a-zA-Z]\/[a-zA-Z]$/.test(s)) return [s[0], s[2]];
   if (s === '[ ]') return ['[', ']'];
   if (s === 'j k') return ['j', 'k'];
   if (s.length === 1) return [s];
@@ -333,8 +334,8 @@ test('#835: ? Help overlay entries stay in sync with docs/tui-guide.md and regis
   const helpHandlerKeys = extractHandlerKeys(extractExportedFunction(simpleModalsSrc, 'handleHelpModalKeypress'));
   for (const fk of help.footerKeys) {
     assert.ok(
-      helpHandlerKeys.has(fk) || helpHandlerKeys.has(fk.toLowerCase()),
-      `Help overlay footer key "${fk}" is not handled by handleHelpModalKeypress`
+      helpHandlerKeys.has(fk),
+      `Help overlay footer key "${fk}" is not handled with exact case by handleHelpModalKeypress`
     );
   }
 });
@@ -388,7 +389,7 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
   );
 
   // 2. Installed tab (including WSL pill): code <-> docs
-  const INSTALLED_CODE_ALIASES = new Set(['A', 'b', '*', 'B']); // A aliases a; batch keys documented in Global
+  const INSTALLED_CODE_ALIASES = new Set(['b', '*', 'B']); // batch keys documented in Global
   const installedDocAll = new Set([...guide.scopes.installed, ...guide.scopes.installedWsl]);
   const missingInstalledDocs = [...installedKeys]
     .filter((k) => !INSTALLED_CODE_ALIASES.has(k) && !installedDocAll.has(k))
@@ -402,7 +403,7 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
   assert.deepEqual(staleInstalledDocs, [], `stale Installed tab keys in docs/tui-guide.md: ${staleInstalledDocs.join(', ')}`);
 
   // 3. Discover tab: code <-> docs
-  const DISCOVER_CODE_ALIASES = new Set(['h', 'C', 'b', '*', 'B']); // h aliases H; C reverse-cycles c (mentioned in prose); batch in Global
+  const DISCOVER_CODE_ALIASES = new Set(['b', '*', 'B']); // batch keys documented in Global
   const missingDiscoverDocs = [...discoverKeys]
     .filter((k) => !DISCOVER_CODE_ALIASES.has(k) && !guide.scopes.discover.has(k))
     .sort();

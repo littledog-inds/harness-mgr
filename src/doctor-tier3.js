@@ -468,8 +468,8 @@ export function buildTier3RemediationSteps(item, opts = {}) {
           : 'Compare the customized override copies using [v] preview/diff (the skill name has characters that are unsafe in a shell command, so no command is suggested).',
         `Open ${pathLabel} ([o]) and decide whether the local customization is intentional or drifted out of sync.`,
         isShellSafeSkillName(rawSkillName)
-          ? `If unintended, run \`hm skills sync ${rawSkillName}\` (or press [f] in Doctor) to link or copy the canonical version over the stale copies; if intentional, press [K] in the Resolve Skill Drift modal to pin the override.`
-          : 'If unintended, press [f] in Doctor to link or copy the canonical version over the stale copies; if intentional, press [K] in the Resolve Skill Drift modal to pin the override.',
+          ? `If unintended, run \`hm skills sync ${rawSkillName}\` (or press [f] in Doctor) to link or copy the canonical version over the stale copies; if intentional, press [k] in the Resolve Skill Drift modal to pin the override.`
+          : 'If unintended, press [f] in Doctor to link or copy the canonical version over the stale copies; if intentional, press [k] in the Resolve Skill Drift modal to pin the override.',
       ];
       break;
     }

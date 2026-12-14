@@ -7,10 +7,10 @@ import { redactDoctorHomePath } from '../doctor-tier3.js';
 import { rankSkillCopyRecords, skillScopeId } from '../skill-drift.js';
 
 export const SKILL_DRIFT_OPTIONS = Object.freeze([
-  Object.freeze({ id: 'link', key: 'L', label: 'Link to canonical' }),
-  Object.freeze({ id: 'copy', key: 'C', label: 'Copy canonical' }),
-  Object.freeze({ id: 'diff', key: 'D', label: 'View diff' }),
-  Object.freeze({ id: 'keep', key: 'K', label: 'Keep separate (pin override)' }),
+  Object.freeze({ id: 'link', key: 'l', label: 'Link to canonical' }),
+  Object.freeze({ id: 'copy', key: 'c', label: 'Copy canonical' }),
+  Object.freeze({ id: 'diff', key: 'd', label: 'View diff' }),
+  Object.freeze({ id: 'keep', key: 'k', label: 'Keep separate (pin override)' }),
   Object.freeze({ id: 'cancel', key: 'Esc', label: 'Cancel' }),
 ]);
 

@@ -339,13 +339,13 @@ export function handleAdvisorModalKey(am, str, key, callbacks = {}) {
     callbacks?.onQuit?.();
     return true;
   }
-  if (key?.name === 'escape' || str === '\x1b' || str === 'q' || str === 'Q') {
+  if (key?.name === 'escape' || str === '\x1b' || str === 'q') {
     callbacks?.onCancel?.();
     return true;
   }
 
   if (am.phase === 'empty' || !am.items?.length) {
-    if (str === 'r' || str === 'R') {
+    if (str === 'r') {
       callbacks?.onReviewAll?.();
       return true;
     }
@@ -357,13 +357,13 @@ export function handleAdvisorModalKey(am, str, key, callbacks = {}) {
   }
 
   if (am.phase === 'summary') {
-    if (str === 'b' || str === 'B' || key?.name === 'backspace' || isLeftKey(key)) {
+    if (str === 'b' || key?.name === 'backspace' || isLeftKey(key)) {
       am.phase = 'review';
       am.index = Math.max(0, am.items.length - 1);
       am.scroll = 0;
       return true;
     }
-    if (isEnterKey(key, str) || str === 'a' || str === 'A') {
+    if (isEnterKey(key, str) || str === 'a') {
       const decisions = collectDecisionList(am);
       const skippedCount = decisions.filter((d) => d.decision === 'skipped').length;
       callbacks?.onSave?.(decisions, { markReviewed: skippedCount === 0 && decisions.length > 0 });
@@ -378,27 +378,27 @@ export function handleAdvisorModalKey(am, str, key, callbacks = {}) {
     return true;
   }
 
-  if (str === 'a' || str === 'A' || isEnterKey(key, str)) {
+  if (str === 'a' || isEnterKey(key, str)) {
     am.decisions[rec.id] = 'accepted';
     advanceStep(am);
     return true;
   }
-  if (str === 'k' || str === 'K') {
+  if (str === 'k') {
     am.decisions[rec.id] = 'kept';
     advanceStep(am);
     return true;
   }
-  if (str === 's' || str === 'S' || isRightKey(key)) {
+  if (str === 's' || isRightKey(key)) {
     am.decisions[rec.id] = 'skipped';
     advanceStep(am);
     return true;
   }
-  if (str === 'd' || str === 'D') {
+  if (str === 'd') {
     am.decisions[rec.id] = 'dismissed';
     advanceStep(am);
     return true;
   }
-  if (str === 'b' || str === 'B' || key?.name === 'backspace' || isLeftKey(key)) {
+  if (str === 'b' || key?.name === 'backspace' || isLeftKey(key)) {
     if ((am.index || 0) > 0) {
       am.index -= 1;
       am.scroll = 0;

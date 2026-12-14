@@ -167,11 +167,14 @@ test('#583: pinned re-alert line and ASCII mode stay ASCII-only (user names stay
   }
 });
 
-test('#583: L and C (either case) hand off to the Tier 2 confirm with the strategy and confirmAmbiguous', async () => {
-  for (const [str, strategy] of [['L', 'link'], ['l', 'link'], ['C', 'copy'], ['c', 'copy']]) {
+test('#583: l and c (exact lowercase) hand off to the Tier 2 confirm with the strategy and confirmAmbiguous', async () => {
+  for (const [str, strategy] of [['l', 'link'], ['c', 'copy']]) {
     const h = harness();
     const item = fakeItem();
     h.actions.openSkillDriftModal(item);
+    await h.key(str.toUpperCase());
+    assert.ok(h.state.skillDriftModal, `uppercase ${str.toUpperCase()} must not trigger lowercase [${str}]`);
+    assert.equal(h.calls.confirm.length, 0);
     await h.key(str);
     assert.equal(h.state.skillDriftModal, null, `${str} closes the modal`);
     assert.equal(h.calls.confirm.length, 1);
@@ -191,12 +194,12 @@ test('#583: D opens the redacted diff above the modal; Esc on it returns to the 
   assert.equal(getTopActiveModal(h.state), 'skillDrift');
 });
 
-test('#583: K pins the override with scopes and canonical version, keeps other pins, and refreshes Doctor', async () => {
+test('#583: k pins the override with scopes and canonical version, keeps other pins, and refreshes Doctor', async () => {
   const h = harness();
   const item = fakeItem();
   h.state.doctorDiagnostics = { items: [item, { key: 'x', kind: 'arch', severity: 'warn', title: 'Arch' }] };
   h.actions.openSkillDriftModal(item);
-  await h.key('K');
+  await h.key('k');
   assert.equal(h.state.skillDriftModal, null);
   assert.deepEqual(h.calls.authorized, ['pin a skill override']);
   assert.equal(h.calls.persisted.length, 1);
@@ -345,7 +348,7 @@ test('#583: link plan + apply turns the stale claude copy into a link to ~/.agen
   assert.equal(fs.realpathSync.native(claudeCopy), fs.realpathSync.native(path.join(home, '.agents', 'skills', 'x')));
 });
 
-test('#583: real TUI L flow shows the Tier 2 diff confirm, authorizes, applies and refreshes', { skip: !canSymlinkDirs() && 'symlinks unavailable' }, async (t) => {
+test('#583: real TUI l flow shows the Tier 2 diff confirm, authorizes, applies and refreshes', { skip: !canSymlinkDirs() && 'symlinks unavailable' }, async (t) => {
   const { home, item } = makeDriftHome(t, 'tui');
   const state = createInitialTuiState({ loading: false });
   const calls = { authorized: [], refreshed: 0, notices: [] };
@@ -371,7 +374,7 @@ test('#583: real TUI L flow shows the Tier 2 diff confirm, authorizes, applies a
   const press = createKeypressHandler({ state, runtime, services, core, actions, actionMenu: {} });
   await withHome(home, async () => {
     actions.openSkillDriftModal(item);
-    await press('L', { name: 'l', shift: true });
+    await press('l', { name: 'l' });
     assert.equal(getTopActiveModal(state), 'confirm');
     assert.match(state.confirm.title, /Confirm Fix \(Tier 2\) . skill-override/);
     const shown = stripAnsi(state.confirm.lines.join('\n'));

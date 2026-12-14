@@ -203,14 +203,17 @@ test('run modal keys: Esc does NOT abort a running modal without escCancels (upd
 });
 
 for (const escCancels of [true, false]) {
-  for (const k of ['x', 'X']) {
-    test(`run modal keys: '${k}' aborts a running modal (escCancels=${escCancels})`, async () => {
-      const { ctx, state, modal } = makeKeyCtx({ escCancels });
-      assert.equal(await handleRunModalKeypress(ctx, k, { name: k.toLowerCase(), shift: k === 'X' }), true);
-      assert.equal(modal.controller.signal.aborted, true);
-      assert.equal(state.modal, modal);
-    });
-  }
+  test(`run modal keys: 'x' aborts a running modal and 'X' does not (escCancels=${escCancels})`, async () => {
+    const { ctx: upperCtx, state: upperState, modal: upperModal } = makeKeyCtx({ escCancels });
+    assert.equal(await handleRunModalKeypress(upperCtx, 'X', { name: 'x', shift: true }), true);
+    assert.equal(upperModal.controller.signal.aborted, false, 'uppercase X must not abort [x] cancel');
+    assert.equal(upperState.modal, upperModal);
+
+    const { ctx, state, modal } = makeKeyCtx({ escCancels });
+    assert.equal(await handleRunModalKeypress(ctx, 'x', { name: 'x' }), true);
+    assert.equal(modal.controller.signal.aborted, true);
+    assert.equal(state.modal, modal);
+  });
 }
 
 test('run modal keys: other keys while running are swallowed and leave the modal open and running', async () => {

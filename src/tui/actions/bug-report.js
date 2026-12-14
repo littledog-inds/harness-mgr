@@ -81,7 +81,7 @@ export class BugReportController {
       this.cancelBugReportProbe();
       bm.ghStatus = 'offline';
       bm.ghCmd = null;
-      bm.ghReason = 'Offline mode is active — press [C] to copy locally';
+      bm.ghReason = 'Offline mode is active — press [c] to copy locally';
       screen.render();
       return;
     }
@@ -106,13 +106,13 @@ export class BugReportController {
           bm.ghCmd = res.ghCmd || null;
           bm.ghReason = null;
           if (bm.statusKind === 'info' && /retrying/i.test(bm.statusMessage || '')) {
-            bm.statusMessage = 'GitHub CLI ready — press [G] to create issue';
+            bm.statusMessage = 'GitHub CLI ready — press [g] to create issue';
             bm.statusKind = 'ok';
           }
         } else if (res?.reason === 'timeout' || res?.timedOut) {
           bm.ghStatus = 'timeout';
           bm.ghCmd = res.ghCmd || null;
-          bm.ghReason = res.message || 'GitHub CLI auth check timed out — press [G] to retry or [O] for browser.';
+          bm.ghReason = res.message || 'GitHub CLI auth check timed out — press [g] to retry or [o] for browser.';
           bm.statusKind = 'warn';
           bm.statusMessage = bm.ghReason;
         } else if (res?.available) {
@@ -197,9 +197,9 @@ export class BugReportController {
       ghReason: !enabled
         ? 'In-app bug reporting is disabled in Preferences'
         : offlineNow
-          ? 'Offline mode is active — press [C] to copy locally'
+          ? 'Offline mode is active — press [c] to copy locally'
           : !allowGh
-            ? 'Open in browser [O], add details [E], or attach diagnostics [D]'
+            ? 'Open in browser [o], add details [e], or attach diagnostics [d]'
             : null,
       submitting: false,
       submittingAction: null,
@@ -298,7 +298,7 @@ export class BugReportController {
     if (!isOfflineMode({ env }) && !bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
       this.cancelBugReportProbe();
       bm.ghStatus = 'browser-only';
-      bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
+      bm.ghReason = 'Open in browser [o], add details [e], or attach diagnostics [d]';
     }
     screen.render();
   };
@@ -397,7 +397,7 @@ export class BugReportController {
     if (!bugReportMod.canSubmitBugReportViaGh(bm) && bm.bugReportEnabled !== false) {
       this.cancelBugReportProbe();
       bm.ghStatus = 'browser-only';
-      bm.ghReason = 'Open in browser [O], add details [E], or attach diagnostics [D]';
+      bm.ghReason = 'Open in browser [o], add details [e], or attach diagnostics [d]';
     }
     screen.render();
   };
@@ -424,7 +424,7 @@ export class BugReportController {
     const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
-      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [c] to copy';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -432,7 +432,7 @@ export class BugReportController {
       return;
     }
     if (isOfflineMode({ env })) {
-      const msg = 'Offline mode is active — press [C] to copy the redacted bug report';
+      const msg = 'Offline mode is active — press [c] to copy the redacted bug report';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -477,7 +477,7 @@ export class BugReportController {
       const msg = res.urlTruncated
         ? res.copiedFullBody
           ? 'Opened GitHub issue in browser (full redacted report copied to clipboard)'
-          : 'Opened truncated GitHub issue in browser (clipboard unavailable — press [C] to copy)'
+          : 'Opened truncated GitHub issue in browser (clipboard unavailable — press [c] to copy)'
         : 'Opened pre-filled GitHub issue in browser';
       if (stillActive) {
         bm.statusKind = 'ok';
@@ -487,7 +487,7 @@ export class BugReportController {
     } else {
       const msg = res?.copiedFallback
         ? 'Browser unavailable — copied full redacted bug report to clipboard'
-        : `Could not open browser (${res?.error || 'unavailable'}) — press [C] to copy`;
+        : `Could not open browser (${res?.error || 'unavailable'}) — press [c] to copy`;
       if (stillActive) {
         bm.statusKind = 'warn';
         bm.statusMessage = msg;
@@ -506,7 +506,7 @@ export class BugReportController {
     const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
-      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [c] to copy';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -514,7 +514,7 @@ export class BugReportController {
       return;
     }
     if (isOfflineMode({ env })) {
-      const msg = 'Offline mode is active — press [C] to copy the redacted bug report';
+      const msg = 'Offline mode is active — press [c] to copy the redacted bug report';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -522,7 +522,7 @@ export class BugReportController {
       return;
     }
     if (!bugReportMod.canSubmitBugReportViaGh(bm)) {
-      const msg = 'Open in browser [O] to add details (or press [E] / [D] first to submit via gh)';
+      const msg = 'Open in browser [o] to add details (or press [e] / [d] first to submit via gh)';
       bm.statusKind = 'info';
       bm.statusMessage = msg;
       notices.setNotice('info', msg);
@@ -537,7 +537,7 @@ export class BugReportController {
     }
     if (bm.ghStatus !== 'ready') {
       const reason = bm.ghReason || (bm.ghStatus === 'checking' ? 'Still checking gh CLI' : 'gh CLI unavailable');
-      const msg = `${reason} — press [O] to open in browser or [C] to copy`;
+      const msg = `${reason} — press [o] to open in browser or [c] to copy`;
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -588,7 +588,7 @@ export class BugReportController {
       }
       notices.setNotice('warn', msg);
     } else {
-      const msg = `gh issue create failed (${res?.error || 'error'}) — press [O] to open in browser or [C] to copy`;
+      const msg = `gh issue create failed (${res?.error || 'error'}) — press [o] to open in browser or [c] to copy`;
       if (stillActive) {
         bm.statusKind = 'error';
         bm.statusMessage = msg;
@@ -604,7 +604,7 @@ export class BugReportController {
     if (!bm || bm.submitting || state.bugReportModal !== bm) return;
     if (isOfflineMode({ env })) {
       const msg =
-        'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); installing gh is disabled — press [C] to copy';
+        'Offline mode is active (--offline / HM_OFFLINE=1 / offlineMode); installing gh is disabled — press [c] to copy';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -616,7 +616,7 @@ export class BugReportController {
     const enabled = bugReportMod.isBugReportEnabled(state);
     bm.bugReportEnabled = enabled;
     if (!enabled) {
-      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [C] to copy';
+      const msg = 'In-app bug reporting is disabled in Preferences ([P]) — press [c] to copy';
       bm.statusKind = 'warn';
       bm.statusMessage = msg;
       notices.setNotice('warn', msg);
@@ -754,13 +754,13 @@ export class BugReportController {
             bm.ghCmd = res.ghCmd || null;
             bm.ghReason = null;
             bm.statusKind = 'ok';
-            bm.statusMessage = 'GitHub CLI ready — press [G] to create issue';
+            bm.statusMessage = 'GitHub CLI ready — press [g] to create issue';
           } else if (res?.available) {
             bm.ghStatus = 'unauthenticated';
             bm.ghCmd = res.ghCmd || null;
             bm.ghReason = res.reason || 'gh CLI is not authenticated';
             bm.statusKind = 'info';
-            bm.statusMessage = 'GitHub CLI installed — run `gh auth login` to enable [G] submission';
+            bm.statusMessage = 'GitHub CLI installed — run `gh auth login` to enable [g] submission';
           }
         }
       } catch {

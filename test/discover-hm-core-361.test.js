@@ -375,9 +375,9 @@ test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint
     scrollOffset: 0,
   };
 
-  // With platform installer available: shows [I] / keyCap I Install gh in modal & footer
+  // With platform installer available: shows [i] / keyCap i Install gh in modal & footer
   const renderedWithInstall = stripAnsi(renderBugReportModal(baseBm, 100, 22).join('\n'));
-  assert.match(renderedWithInstall, /(?:\[I\]|\sI\s)\s+Install gh/);
+  assert.match(renderedWithInstall, /(?:\[i\]|\si\s)\s+Install gh/);
   // #262: the modal owns its footer hints; the outer footer row stays silent while a modal is open
   assert.equal(buildFooter({ bugReportModal: baseBm }, 100), '');
 
@@ -457,8 +457,8 @@ test('#361 tui bug-report modal: shows [I] Install gh or hm install util-gh hint
       'bugReportModal unavailable'
     );
 
-    // Press `I` to install util-gh
-    stdin.write('I');
+    // Press `i` to install util-gh
+    stdin.write('i');
     await waitFor(() => ctl.state.modal && ctl.state.modal.done && ctl.state.modal.ok, 'util-gh install modal done');
     assert.equal(installedItems.length, 1);
     assert.equal(installedItems[0].id, 'util-gh');
@@ -1210,7 +1210,7 @@ test('#361 R2 #9: Bug Report TUI [I] resolves prerequisite executable before ste
         'bugReportModal unavailable'
       );
       screenBuf = '';
-      stdin.write('I'); // Trigger [I] Install gh
+      stdin.write('i'); // Trigger [i] Install gh
       await waitFor(() => ctl.state.modal && ctl.state.modal.done, 'util-gh install modal done');
       const out = stripAnsi(screenBuf);
       return { installCalls, out, exited, modal: ctl.state.modal };

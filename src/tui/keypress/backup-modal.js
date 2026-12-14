@@ -30,7 +30,7 @@ export async function handleBackupModalKeypress(ctx, str, key) {
       render();
       return true;
     }
-    if (str === 'c' || str === 'C') {
+    if (str === 'c') {
       const rawLines = Array.isArray(bm.diffLines) ? bm.diffLines : [];
       const payload = rawLines.map((l) => stripAnsi(String(l ?? ''))).join('\n').trimEnd();
       if (!payload) {
@@ -139,11 +139,11 @@ export async function handleBackupModalKeypress(ctx, str, key) {
   }
   // snapshots view
   const snaps = Array.isArray(bm.snapshots) ? bm.snapshots : [];
-  if (str === 'n' || str === 'N') {
+  if (str === 'n') {
     createManualBackupAction?.('TUI checkpoint');
     return true;
   }
-  if (str === 'p' || str === 'P') {
+  if (str === 'p') {
     await toggleBackupPinAction?.(bm);
     return true;
   }
