@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { lstatSafe, realpathSafe } from '../fs-safe.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { formatBytes } from '../updater.js';
@@ -28,7 +29,7 @@ export function createInstructionScanContext(opts) {
   };
 
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
+  const cwd = resolveWorkspaceCwd(opts.cwd, opts);
   if (!homeDir && !cwd) return null;
 
   const xdgConfigHome = resolveEnvOverrideDir(

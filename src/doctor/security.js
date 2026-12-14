@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { hasDistinctWorkspaceDir } from '../wsl-workspace.js';
 import { lstatSafe } from '../fs-safe.js';
 import { advanceTomlMultilineState, parseTomlStringValue, resolveLocalPathSafe } from '../ecosystem/shared.js';
 import {
@@ -37,7 +38,7 @@ function scanWorkspaceApprovals(opts = {}) {
   const workspaceApprovals = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
   const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
-  const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
+  const hasDistinctWorkspace = hasDistinctWorkspaceDir(cwd, homeDir, opts);
   if (!hasDistinctWorkspace) return { items, workspaceApprovals };
 
   const seen = new Set();

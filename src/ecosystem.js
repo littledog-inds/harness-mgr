@@ -18,6 +18,7 @@ import { scanSkills } from './ecosystem/skills.js';
 import { scanLsps } from './ecosystem/lsps.js';
 import { scanStatuslines } from './statusline/scan.js';
 import { createLspUpdateTargetResolver } from './update-targets.js';
+import { resolveWorkspaceCwd } from './wsl-workspace.js';
 
 export {
   isProtectedAuthFile,
@@ -61,11 +62,18 @@ export function scanEcosystem(opts = {}) {
     env: opts.homeDir ? opts.env || null : opts.env || process.env,
   });
 
+  const wslOpts = {
+    ...(typeof opts.isWsl === 'boolean' ? { isWsl: opts.isWsl } : {}),
+    ...(opts.platform ? { platform: opts.platform } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
+  };
+  const workspaceCwd = resolveWorkspaceCwd(opts.cwd !== undefined ? opts.cwd : process.cwd(), wslOpts);
+
   // 1 & 2. Harness Config & Auth readiness + MCP Server Inventory across harnesses & desktop apps
   const { configs, mcpServers, mcpGroups } = scanHarnessConfigsAndMcps({ home, appData, hermesHome, opts });
 
   // 3. Skills Inventory across global & workspace roots (with hash/duplicate & version provenance)
-  const skills = scanSkills({ home, hermesHome, cwd: opts.cwd });
+  const skills = scanSkills({ home, hermesHome, cwd: workspaceCwd, ...wslOpts });
 
   // 4. Language Servers (LSPs) across PATH, common tool bins, and harness LSP configs
   const lsps = scanLsps({
@@ -74,7 +82,7 @@ export function scanEcosystem(opts = {}) {
     pathExt: opts.pathExt,
     ...(opts.opencodeConfigPath ? { opencodeConfigPath: opts.opencodeConfigPath } : {}),
     homeDir: home,
-    cwd: opts.cwd,
+    cwd: workspaceCwd,
     allowCwdPath: opts.allowCwdPath,
     cacheDir: opts.cacheDir,
     probeVersions: Boolean(opts.probeLspVersions ?? opts.probeVersions),
@@ -86,7 +94,7 @@ export function scanEcosystem(opts = {}) {
     _probeDeadlineMs: opts._probeDeadlineMs,
     ...(typeof opts.offline === 'boolean' ? { offline: opts.offline } : {}),
     ...(opts.configOffline !== undefined ? { configOffline: opts.configOffline } : {}),
-    ...(opts.env ? { env: opts.env } : {}),
+    ...wslOpts,
     spawnSync: opts.spawnSync,
   });
   if (opts.includeLspUpdateTargets) {
@@ -95,18 +103,19 @@ export function scanEcosystem(opts = {}) {
   }
 
   // 5. Global & workspace agent rules/instructions files
-  const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: opts.cwd });
+  const rules = scanRulesFiles({ homeDir: opts.homeDir, cwd: workspaceCwd, ...wslOpts });
 
   // 6. Read-only, secret-redacted harness hooks, plugins, custom commands, agents & statuslines (#83)
-  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: opts.cwd, hermesHome, ...(opts.env ? { env: opts.env } : {}) });
+  const hooks = scanHooksAndPlugins({ homeDir: home, cwd: workspaceCwd, hermesHome, ...wslOpts });
 
   // 7. Statuslines across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes (#667)
   let statuslines = [];
   try {
     statuslines = scanStatuslines({
       ...(opts.homeDir ? { homeDir: home } : {}),
-      cwd: opts.cwd,
+      cwd: workspaceCwd,
       hermesHome,
+      ...wslOpts,
       ...(opts.pathEnv !== undefined ? { pathEnv: opts.pathEnv } : {}),
       ...(opts.pathExt ? { pathExt: opts.pathExt } : {}),
     });

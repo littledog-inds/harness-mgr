@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
 import { formatSecretEnvAdvice } from '../doctor-tier3.js';
 import { resolveEnvOverrideDir, readConfigTextNoFollowSafe } from './helpers.js';
@@ -167,7 +168,7 @@ export function scanConfigSecrets(opts = {}) {
   const configSecrets = [];
   const effectivePlatform = opts.platform || process.platform;
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
+  const cwd = resolveWorkspaceCwd(opts.cwd, opts);
   const appDataDir = resolveEnvOverrideDir(
     opts.appDataDir,
     'APPDATA',

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getCodexHome, normalizeFsPath } from '../platform.js';
 import { formatRedactedCommandForLog } from '../updater.js';
+import { hasDistinctWorkspaceDir, resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { createHookCheckContext, detectBrokenHookScript, withHookVars } from './hook-command-check.js';
 import { annotateHookDuplicates } from './hook-duplicates.js';
 import { resolveHermesHome, scanHermesHooks } from './hooks-hermes.js';
@@ -227,15 +228,12 @@ function parseCodexTomlHooksAndProfiles(text, filePath, homeDir, workDir, ctx = 
  * custom agents, and statuslines across Claude Code, Antigravity, OpenCode, Codex, Cursor (#83),
  * Gemini CLI, and Hermes Agent (#635).
  *
- * @param {{ homeDir?: string, cwd?: string, env?: Record<string, string | undefined>, hermesHome?: string }} [opts]
+ * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, hermesHome?: string, isWsl?: boolean, platform?: string }} [opts]
  */
 export function scanHooksAndPlugins(opts = {}) {
   const home = opts.homeDir || HOME;
-  const workDir = opts.cwd !== undefined ? opts.cwd : process.cwd();
-  const hasDistinctWorkspace =
-    typeof workDir === 'string' &&
-    workDir.trim().length > 0 &&
-    normalizeFsPath(workDir) !== normalizeFsPath(home);
+  const workDir = resolveWorkspaceCwd(opts.cwd !== undefined ? opts.cwd : process.cwd(), opts);
+  const hasDistinctWorkspace = hasDistinctWorkspaceDir(workDir, home, opts);
 
   const checkCtx = createHookCheckContext({ homeDir: home, workDir, env: opts.env || null });
   const items = [];

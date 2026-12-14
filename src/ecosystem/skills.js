@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { readFileBoundedSingleFd } from '../diff.js';
+import { hasDistinctWorkspaceDir } from '../wsl-workspace.js';
 import {
   HOME,
   LOCAL_APPDATA,
@@ -516,10 +517,7 @@ export function scanSkills(params = {}) {
   const hermesHome =
     params.hermesHome || (IS_WIN ? path.join(localAppData, 'hermes') : path.join(home, '.hermes'));
   const cwd = params.cwd;
-  // 3. Skills Inventory across global (~/.agents, ~/.claude, ~/.gemini/antigravity, hermes, codex, cursor, opencode)
-  // and workspace (.agents/skills, .claude/skills) roots.
-  // Merge by skill name and compute normalized SHA-256 hashes per copy (#81) + version/lock provenance (#82)
-  // + accurate symlink/junction & dangling-symlink metadata (#257).
+  // 3. Skills Inventory across global and workspace roots (hash/duplicate #81, provenance #82, symlinks #257).
   const workDir = cwd !== undefined ? cwd : process.cwd();
   const hermesAnchor = isLspInsideOrEqualDir(hermesHome, home) ? home : path.dirname(path.resolve(hermesHome));
   const rawSkillRoots = [
@@ -532,7 +530,7 @@ export function scanSkills(params = {}) {
     { scope: 'Cursor (~/.cursor)', dir: path.join(home, '.cursor', 'skills'), anchor: home, isWorkspace: false },
     { scope: 'OpenCode (~/.config/opencode)', dir: path.join(home, '.config', 'opencode', 'skills'), anchor: home, isWorkspace: false },
   ];
-  if (typeof workDir === 'string' && workDir.trim() && normalizeFsPath(workDir) !== normalizeFsPath(home)) {
+  if (hasDistinctWorkspaceDir(workDir, home, params)) {
     rawSkillRoots.push(
       { scope: 'Workspace (.agents)', dir: path.join(workDir, '.agents', 'skills'), anchor: workDir, isWorkspace: true },
       { scope: 'Workspace (.claude)', dir: path.join(workDir, '.claude', 'skills'), anchor: workDir, isWorkspace: true }

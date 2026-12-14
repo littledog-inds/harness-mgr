@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, getCodexHome } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import {
   HOME,
   LOCAL_APPDATA,
@@ -33,7 +34,7 @@ const SHELL_BUILTINS = new Set(['echo', 'printf', 'cat', 'true', 'false', 'test'
 /**
  * Resolve the global (and optional workspace) statusline config files per harness.
  *
- * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, codexHome?: string, hermesHome?: string, xdgConfigHome?: string }} [opts]
+ * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, codexHome?: string, hermesHome?: string, xdgConfigHome?: string, isWsl?: boolean, platform?: string }} [opts]
  */
 export function resolveStatuslineLocations(opts = {}) {
   const home = opts.homeDir ? path.resolve(opts.homeDir) : HOME;
@@ -63,7 +64,8 @@ export function resolveStatuslineLocations(opts = {}) {
     { harness: 'opencode', scope: 'Global', path: path.join(opencodeDir, 'cli.json'), rootDir: opencodeDir, format: 'opencode-json', primary: true },
     { harness: 'hermes', scope: 'Global', path: hermesFile, rootDir: hermesHome, format: 'hermes-yaml', primary: true },
   ];
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? path.resolve(opts.cwd) : null;
+  const workspaceCwd = resolveWorkspaceCwd(opts.cwd, opts);
+  const cwd = workspaceCwd ? path.resolve(workspaceCwd) : null;
   if (cwd && path.resolve(cwd) !== home && !isRemoteOrWslUncPath(cwd)) {
     locations.push(
       { harness: 'claude', scope: 'Workspace', path: path.join(cwd, '.claude', 'settings.json'), rootDir: path.join(cwd, '.claude'), format: 'claude-json', primary: false },
@@ -278,12 +280,13 @@ function scanHermes(loc, text, out) {
  * Global locations are listed when the harness config directory exists; workspace locations only
  * when they configure a statusline.
  *
- * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, pathEnv?: string, pathExt?: string, codexHome?: string, hermesHome?: string, xdgConfigHome?: string, skipPathCheck?: boolean }} [opts]
+ * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, pathEnv?: string, pathExt?: string, codexHome?: string, hermesHome?: string, xdgConfigHome?: string, skipPathCheck?: boolean, isWsl?: boolean, platform?: string }} [opts]
  * @returns {any[]}
  */
 export function scanStatuslines(opts = {}) {
   const home = opts.homeDir ? path.resolve(opts.homeDir) : HOME;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? path.resolve(opts.cwd) : null;
+  const workspaceCwd = resolveWorkspaceCwd(opts.cwd, opts);
+  const cwd = workspaceCwd ? path.resolve(workspaceCwd) : null;
   const ctx = { home, cwd, pathEnv: opts.pathEnv, pathExt: opts.pathExt, skipPathCheck: Boolean(opts.skipPathCheck) };
   /** @type {any[]} */
   const out = [];

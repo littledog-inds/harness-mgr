@@ -698,7 +698,7 @@ export function scanLsps(opts = {}) {
   const opencodeCfgPaths = (
     opts.opencodeConfigPath
       ? [opts.opencodeConfigPath]
-      : openCodeConfigPaths({ homeDir: home, cwd: opts.cwd || process.cwd(), env, accept: inScope })
+      : openCodeConfigPaths({ homeDir: home, cwd: opts.cwd !== undefined ? opts.cwd : process.cwd(), env, accept: inScope, isWsl: opts.isWsl, platform: opts.platform })
   ).filter(inScope);
   const { blocks: opencodeBlocks } = mergeOpenCodeLspBlocks(opencodeCfgPaths, readJsonSafe);
   {

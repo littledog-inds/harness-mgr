@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
+import { isWslWindowsHomeNonWorkspace } from './wsl-workspace.js';
 import { getWinPathExts, isPathInsideDir, lstatSafe, realpathSafe, statSafe } from './fs-safe.js';
 import { readFileBoundedSingleFd } from './diff.js';
 import { captureSubprocess, terminateChildProcess } from './subprocess.js';
@@ -216,8 +217,7 @@ function isFsRootPath(dirPath) {
 export function isNonWorkspaceCwd(cwd, homeDir = null) {
   if (typeof cwd !== 'string' || !cwd.trim()) return true;
   const trimmedCwd = cwd.trim();
-  if (isRemoteOrWslUncPath(trimmedCwd)) return true;
-  if (isFsRootPath(trimmedCwd)) return true;
+  if (isRemoteOrWslUncPath(trimmedCwd) || isFsRootPath(trimmedCwd) || isWslWindowsHomeNonWorkspace(trimmedCwd)) return true;
   const resolvedCwd = path.resolve(trimmedCwd);
   const realCwd = realpathSafe(resolvedCwd) || resolvedCwd;
   if (isFsRootPath(resolvedCwd) || isFsRootPath(realCwd)) return true;

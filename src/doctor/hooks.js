@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { GEMINI_RESERVED_HOOK_KEYS, geminiHookEnablement, hookEditRef } from '../ecosystem/hooks-settings.js';
 import { normalizeFsPath } from '../platform.js';
+import { hasDistinctWorkspaceDir, resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { lstatSafe } from '../fs-safe.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
@@ -588,8 +589,8 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
   const items = [];
   const issues = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = resolveOptionalCwd(opts);
-  const hasDistinctWorkspace = Boolean(cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)));
+  const cwd = resolveWorkspaceCwd(resolveOptionalCwd(opts), opts);
+  const hasDistinctWorkspace = hasDistinctWorkspaceDir(cwd, homeDir, opts);
 
   const parsedSettingsPaths = new Set();
   const hookRecords = [];

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { normalizeFsPath } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../fs-safe.js';
 import { HARNESS_CATALOG } from '../catalog.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
@@ -284,7 +285,7 @@ function probeHarnessStateBloat(opts = {}) {
   const items = [];
   const stateBloat = [];
   const homeDir = typeof opts.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : null;
-  const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : null;
+  const cwd = resolveWorkspaceCwd(opts.cwd, opts);
   if (!homeDir && !cwd) return { items, stateBloat };
 
   const hasCustomWarn = Number.isFinite(opts.stateBloatThresholdBytes) && opts.stateBloatThresholdBytes > 0;
