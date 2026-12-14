@@ -4,7 +4,20 @@
 import fs from 'node:fs';
 import { c, theme, BOX, padRight, isColorEnabled } from './ansi.js';
 import { truncateVisible, sanitizeText, sanitizeTextKeepVerbatim, asciiVerbatim } from './text.js';
-import { redactSecretsText } from './redaction.js';
+import { redactPemBlocks, redactSecretsText } from './redaction.js';
+import { inferStructuredFormat, maskStructuredSecrets } from './structured-redaction.js';
+import {
+  MAX_DIFF_SCAN_BYTES,
+  splitNormalizedLines,
+  trimLinePrefixSuffix,
+  computeWindowedDiff,
+  formatUnrenderedChangeNotice,
+  buildHunksFromOps,
+  computeStatsFromOps,
+  resolveDiffChangeMeta,
+  buildScanLimitDiffResult,
+  redactTextPreservingLines,
+} from './diff-window.js';
 
 export { redactSecretsText };
 
@@ -12,26 +25,6 @@ const DEFAULT_MAX_DIFF_BYTES = 64 * 1024;
 const DEFAULT_MAX_DIFF_LINES = 2000;
 const DP_CELL_LIMIT = 400_000;
 const SUB_DP_CELL_LIMIT = 40_000;
-
-function truncateUtf8Bytes(str, maxBytes) {
-  if (Buffer.byteLength(str, 'utf8') <= maxBytes) {
-    return { text: str, truncated: false };
-  }
-  const buf = Buffer.from(str, 'utf8');
-  let end = Math.min(buf.length, maxBytes);
-  // Avoid splitting a multi-byte UTF-8 continuation sequence
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
-    end--;
-  }
-  return { text: buf.subarray(0, end).toString('utf8'), truncated: true };
-}
-
-function splitNormalizedLines(text) {
-  if (!text) return [];
-  const trimmed = text.endsWith('\n') ? text.slice(0, -1) : text;
-  if (!trimmed && text === '\n') return [''];
-  return trimmed.split('\n');
-}
 
 /**
  * Exact LCS diff via flat Int32Array DP for bounded blocks (m * n <= DP_CELL_LIMIT).
@@ -237,120 +230,6 @@ function diffBlockAnchored(left, leftOff, leftLen, right, rightOff, rightLen) {
   return ops;
 }
 
-function buildHunksFromOps(ops, contextLines = 3) {
-  const ctx = Math.max(0, Math.floor(Number(contextLines) || 0));
-  const changeIndices = [];
-  for (let i = 0; i < ops.length; i++) {
-    if (ops[i].type !== 'equal') changeIndices.push(i);
-  }
-  if (changeIndices.length === 0) return [];
-
-  const ranges = [];
-  for (const idx of changeIndices) {
-    const start = Math.max(0, idx - ctx);
-    const end = Math.min(ops.length - 1, idx + ctx);
-    if (ranges.length > 0 && start <= ranges[ranges.length - 1][1] + 1) {
-      ranges[ranges.length - 1][1] = Math.max(ranges[ranges.length - 1][1], end);
-    } else {
-      ranges.push([start, end]);
-    }
-  }
-
-  return ranges.map(([start, end]) => {
-    const slice = ops.slice(start, end + 1);
-    let leftStart = null;
-    let rightStart = null;
-    let leftCount = 0;
-    let rightCount = 0;
-    for (const op of slice) {
-      if (op.type === 'equal' || op.type === 'delete') {
-        if (leftStart === null) leftStart = op.leftLine;
-        leftCount++;
-      }
-      if (op.type === 'equal' || op.type === 'insert') {
-        if (rightStart === null) rightStart = op.rightLine;
-        rightCount++;
-      }
-    }
-    if (leftStart === null) {
-      // Pure insertion hunk: find preceding left line number or 0
-      let prevLeft = 0;
-      for (let k = start - 1; k >= 0; k--) {
-        if (ops[k].leftLine !== null) {
-          prevLeft = ops[k].leftLine;
-          break;
-        }
-      }
-      leftStart = prevLeft;
-    }
-    if (rightStart === null) {
-      let prevRight = 0;
-      for (let k = start - 1; k >= 0; k--) {
-        if (ops[k].rightLine !== null) {
-          prevRight = ops[k].rightLine;
-          break;
-        }
-      }
-      rightStart = prevRight;
-    }
-    return {
-      leftStart,
-      leftCount,
-      rightStart,
-      rightCount,
-      ops: slice,
-    };
-  });
-}
-
-function countBlockStats(delCount, insCount) {
-  const paired = Math.min(delCount, insCount);
-  return {
-    modified: paired,
-    removed: delCount - paired,
-    added: insCount - paired,
-  };
-}
-
-function computeStatsFromOps(ops) {
-  let added = 0;
-  let removed = 0;
-  let modified = 0;
-  let unchanged = 0;
-
-  let i = 0;
-  while (i < ops.length) {
-    if (ops[i].type === 'equal') {
-      unchanged++;
-      i++;
-      continue;
-    }
-    const dels = [];
-    const ins = [];
-    while (i < ops.length && ops[i].type !== 'equal') {
-      if (ops[i].type === 'delete') dels.push(ops[i]);
-      else if (ops[i].type === 'insert') ins.push(ops[i]);
-      i++;
-    }
-    const splitDelIdx = dels.findIndex((o) => o.eofSplit);
-    const splitInsIdx = ins.findIndex((o) => o.eofSplit);
-    if (splitDelIdx !== -1 && splitInsIdx !== -1) {
-      const before = countBlockStats(splitDelIdx, splitInsIdx);
-      const after = countBlockStats(dels.length - splitDelIdx - 1, ins.length - splitInsIdx - 1);
-      modified += before.modified + 1 + after.modified;
-      removed += before.removed + after.removed;
-      added += before.added + after.added;
-    } else {
-      const block = countBlockStats(dels.length, ins.length);
-      modified += block.modified;
-      removed += block.removed;
-      added += block.added;
-    }
-  }
-
-  return { added, removed, modified, unchanged };
-}
-
 /**
  * Compute a bounded line-level diff between leftText and rightText.
  * Normalizes CRLF -> LF and caps bytes/lines so runtime & memory remain strictly bounded.
@@ -362,78 +241,82 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
 
   const rawLeft = String(leftText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const rawRight = String(rightText ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-
-  const leftBytes = truncateUtf8Bytes(rawLeft, maxBytes);
-  const rightBytes = truncateUtf8Bytes(rawRight, maxBytes);
-  let leftTruncated = Boolean(opts.leftTruncated) || leftBytes.truncated;
-  let rightTruncated = Boolean(opts.rightTruncated) || rightBytes.truncated;
-
-  let leftLines = splitNormalizedLines(leftBytes.text);
-  let rightLines = splitNormalizedLines(rightBytes.text);
-
-  if (leftLines.length > maxLines) {
-    leftLines = leftLines.slice(0, maxLines);
-    leftTruncated = true;
+  const rawLeftByteLen = Buffer.byteLength(rawLeft, 'utf8');
+  const rawRightByteLen = Buffer.byteLength(rawRight, 'utf8');
+  const maxScanBytes = Math.max(maxBytes, Math.floor(Number(opts.maxScanBytes) || MAX_DIFF_SCAN_BYTES));
+  if (rawLeftByteLen > maxScanBytes || rawRightByteLen > maxScanBytes) {
+    return buildScanLimitDiffResult(rawLeft, rawRight, rawLeftByteLen, rawRightByteLen, opts);
   }
-  if (rightLines.length > maxLines) {
-    rightLines = rightLines.slice(0, maxLines);
-    rightTruncated = true;
-  }
-  const truncated = leftTruncated || rightTruncated;
+  const callerLeftTruncated = Boolean(opts.leftTruncated);
+  const callerRightTruncated = Boolean(opts.rightTruncated);
+  const leftLines = splitNormalizedLines(rawLeft);
+  const rightLines = splitNormalizedLines(rawRight);
+  const oversized =
+    rawLeftByteLen > maxBytes || rawRightByteLen > maxBytes || leftLines.length > maxLines || rightLines.length > maxLines;
 
-  const leftNoNewlineAtEof = !leftTruncated && leftBytes.text.length > 0 && !leftBytes.text.endsWith('\n');
-  const rightNoNewlineAtEof = !rightTruncated && rightBytes.text.length > 0 && !rightBytes.text.endsWith('\n');
-  const eofNewlineDiff =
-    !leftTruncated &&
-    !rightTruncated &&
-    leftLines.length > 0 &&
-    rightLines.length > 0 &&
-    leftNoNewlineAtEof !== rightNoNewlineAtEof;
+  let ops = [];
+  let omittedUnchanged = 0;
+  let windowed = false;
+  let truncated = callerLeftTruncated || callerRightTruncated;
+  let reachesEof = true;
+  let baseLines = { left: 0, right: 0 };
 
-  // Fast O(n) common prefix & suffix trimming
-  let prefix = 0;
-  const minLen = Math.min(leftLines.length, rightLines.length);
-  while (prefix < minLen && leftLines[prefix] === rightLines[prefix]) {
-    prefix++;
-  }
-
-  let suffix = 0;
-  while (
-    suffix < minLen - prefix &&
-    leftLines[leftLines.length - 1 - suffix] === rightLines[rightLines.length - 1 - suffix]
-  ) {
-    suffix++;
-  }
-
-  const ops = [];
-  for (let i = 0; i < prefix; i++) {
-    ops.push({ type: 'equal', leftLine: i + 1, rightLine: i + 1, text: leftLines[i] });
-  }
-
-  const midL = leftLines.length - prefix - suffix;
-  const midR = rightLines.length - prefix - suffix;
-  if (midL > 0 || midR > 0) {
-    const midOps =
-      midL * midR <= DP_CELL_LIMIT
-        ? diffBlockLcs(leftLines, prefix, midL, rightLines, prefix, midR)
-        : diffBlockAnchored(leftLines, prefix, midL, rightLines, prefix, midR);
-    for (const op of midOps) ops.push(op);
-  }
-
-  const leftTailStart = leftLines.length - suffix;
-  const rightTailStart = rightLines.length - suffix;
-  for (let k = 0; k < suffix; k++) {
-    ops.push({
-      type: 'equal',
-      leftLine: leftTailStart + k + 1,
-      rightLine: rightTailStart + k + 1,
-      text: leftLines[leftTailStart + k],
+  if (oversized) {
+    const win = computeWindowedDiff({
+      rawLeft,
+      rawRight,
+      leftLines,
+      rightLines,
+      rawLeftByteLen,
+      rawRightByteLen,
+      maxBytes,
+      maxLines,
+      contextLines,
+      callerLeftTruncated,
+      callerRightTruncated,
+      dpCellLimit: DP_CELL_LIMIT,
+      diffBlockLcs,
+      diffBlockAnchored,
     });
+    ops = win.ops;
+    omittedUnchanged = win.omittedUnchanged;
+    windowed = win.windowed;
+    truncated = win.truncated;
+    reachesEof = win.reachesEof;
+    baseLines = { left: win.baseLeftLine, right: win.baseRightLine };
+  } else {
+    const { prefix, suffix, midL, midR } = trimLinePrefixSuffix(leftLines, rightLines);
+    for (let i = 0; i < prefix; i++) {
+      ops.push({ type: 'equal', leftLine: i + 1, rightLine: i + 1, text: leftLines[i] });
+    }
+    if (midL > 0 || midR > 0) {
+      const midOps =
+        midL * midR <= DP_CELL_LIMIT
+          ? diffBlockLcs(leftLines, prefix, midL, rightLines, prefix, midR)
+          : diffBlockAnchored(leftLines, prefix, midL, rightLines, prefix, midR);
+      for (const op of midOps) ops.push(op);
+    }
+    const leftTailStart = leftLines.length - suffix;
+    const rightTailStart = rightLines.length - suffix;
+    for (let k = 0; k < suffix; k++) {
+      ops.push({
+        type: 'equal',
+        leftLine: leftTailStart + k + 1,
+        rightLine: rightTailStart + k + 1,
+        text: leftLines[leftTailStart + k],
+      });
+    }
   }
+
+  const canCheckEof = !callerLeftTruncated && !callerRightTruncated && reachesEof;
+  const leftNoNewlineAtEof = canCheckEof && rawLeft.length > 0 && !rawLeft.endsWith('\n');
+  const rightNoNewlineAtEof = canCheckEof && rawRight.length > 0 && !rawRight.endsWith('\n');
+  const eofNewlineDiff =
+    canCheckEof && leftLines.length > 0 && rightLines.length > 0 && leftNoNewlineAtEof !== rightNoNewlineAtEof;
 
   // Preserve per-side trailing-newline EOF semantics even when equal text moves off EOF (e.g. `a` vs `a\nb\n` or `a` vs `a\nb`).
   let hasEffectiveEofDiff = eofNewlineDiff;
-  if (!leftTruncated && !rightTruncated && (leftNoNewlineAtEof || rightNoNewlineAtEof) && ops.length > 0) {
+  if (canCheckEof && (leftNoNewlineAtEof || rightNoNewlineAtEof) && ops.length > 0) {
     const adjustedOps = [];
     let splitOccurred = false;
     for (const op of ops) {
@@ -490,12 +373,33 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
   }
 
   const stats = computeStatsFromOps(ops);
-  const hunks = buildHunksFromOps(ops, contextLines);
-  const identical = !truncated && !hasEffectiveEofDiff && stats.added === 0 && stats.removed === 0 && stats.modified === 0;
+  stats.unchanged += omittedUnchanged;
+  const hunks = buildHunksFromOps(ops, contextLines, baseLines);
+  const meta = resolveDiffChangeMeta({
+    rawLeft,
+    rawRight,
+    rawLeftByteLen,
+    rawRightByteLen,
+    leftLineLen: leftLines.length,
+    rightLineLen: rightLines.length,
+    truncated,
+    hunkCount: hunks.length,
+    opts,
+  });
+  const identical =
+    !truncated && !meta.inputsDiffer && !hasEffectiveEofDiff && stats.added === 0 && stats.removed === 0 && stats.modified === 0;
 
   return {
     identical,
     truncated,
+    windowed,
+    inputsDiffer: meta.inputsDiffer,
+    leftByteCount: meta.leftByteCount,
+    rightByteCount: meta.rightByteCount,
+    leftLineCount: meta.leftLineCount,
+    rightLineCount: meta.rightLineCount,
+    ...(meta.unrenderedReason ? { unrenderedReason: meta.unrenderedReason } : {}),
+    baseLines,
     eofNewlineDiff: hasEffectiveEofDiff,
     leftNoNewlineAtEof,
     rightNoNewlineAtEof,
@@ -503,6 +407,41 @@ export function computeLineDiff(leftText, rightText, opts = {}) {
     ops,
     hunks,
   };
+}
+
+/**
+ * Compute a structurally masked and secret-redacted line diff without losing line numbers or
+ * changed hunks on large (>256 KiB) config files (#912).
+ * @param {string} beforeText
+ * @param {string} afterText
+ * @param {{ filePath?: string, isToml?: boolean, format?: 'json' | 'toml' | 'yaml' | null, maxBytes?: number, maxLines?: number, contextLines?: number, homeDir?: string }} [opts]
+ */
+export function computeRedactedLineDiff(beforeText, afterText, opts = {}) {
+  const rawBefore = String(beforeText ?? '');
+  const rawAfter = String(afterText ?? '');
+  const format = opts.isToml
+    ? 'toml'
+    : opts.format !== undefined
+      ? opts.format
+      : opts.filePath
+        ? inferStructuredFormat(opts.filePath, rawBefore || rawAfter)
+        : 'json';
+  const maskedBefore = maskStructuredSecrets(rawBefore, { format }).text;
+  const maskedAfter = maskStructuredSecrets(rawAfter, { format }).text;
+  const redactOpts = opts.homeDir === undefined ? {} : { homeDir: opts.homeDir };
+  const diffOpts = {
+    ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+    ...(opts.maxLines !== undefined ? { maxLines: opts.maxLines } : {}),
+    ...(opts.contextLines !== undefined ? { contextLines: opts.contextLines } : {}),
+    rawInputsDiffer: rawBefore !== rawAfter,
+    rawBefore,
+    rawAfter,
+  };
+  const redactFull = (text) => {
+    const pemSafe = text.includes('PRIVATE KEY') ? redactPemBlocks(text) : text;
+    return redactTextPreservingLines(pemSafe, (chunk) => redactSecretsText(chunk, redactOpts));
+  };
+  return computeLineDiff(redactFull(maskedBefore), redactFull(maskedAfter), diffOpts);
 }
 
 function pairBlockOps(dels, ins, rows) {
@@ -658,7 +597,9 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
   ];
 
   const pushIdentical = () => {
-    if (opts.identicalCallout && isKnownIdentical(diffResult)) {
+    if (diffResult?.inputsDiffer) {
+      lines.push(cap(theme.warn(formatUnrenderedChangeNotice(diffResult))));
+    } else if (opts.identicalCallout && isKnownIdentical(diffResult)) {
       for (const l of renderIdenticalCallout({ width, ascii: opts.ascii, symlinkTargets: opts.symlinkTargets })) {
         lines.push(l);
       }
@@ -681,14 +622,16 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
     }
   };
 
-  if (diffResult?.identical && changesOnly) {
+  if (diffResult?.identical && !diffResult?.inputsDiffer && changesOnly) {
     pushIdentical();
     return lines;
   }
 
+  let emittedUnrenderedNotice = false;
   if (changesOnly) {
-    const hunks = buildHunksFromOps(ops, contextLines);
+    const hunks = buildHunksFromOps(ops, contextLines, diffResult?.baseLines);
     if (hunks.length === 0) {
+      emittedUnrenderedNotice = Boolean(diffResult?.inputsDiffer);
       pushIdentical();
     } else {
       for (const hunk of hunks) {
@@ -700,16 +643,38 @@ export function renderUnifiedDiff(diffResult, opts = {}) {
         for (const op of hunk.ops) pushOp(op);
       }
     }
+  } else if (ops.length === 0 && diffResult?.inputsDiffer) {
+    emittedUnrenderedNotice = true;
+    lines.push(cap(theme.warn(formatUnrenderedChangeNotice(diffResult))));
   } else {
-    const leftCount = ops.filter((o) => o.type === 'equal' || o.type === 'delete').length;
-    const rightCount = ops.filter((o) => o.type === 'equal' || o.type === 'insert').length;
-    if (ops.length > 0) {
-      lines.push(cap(theme.accent2(`@@ -${leftCount > 0 ? 1 : 0},${leftCount} +${rightCount > 0 ? 1 : 0},${rightCount} @@`)));
+    const segments = [];
+    for (const op of ops) {
+      if (segments.length === 0 || op.hunkBreak) segments.push([]);
+      segments[segments.length - 1].push(op);
     }
-    for (const op of ops) pushOp(op);
+    for (const seg of segments) {
+      let leftStart = null;
+      let rightStart = null;
+      let leftCount = 0;
+      let rightCount = 0;
+      for (const op of seg) {
+        if (op.type === 'equal' || op.type === 'delete') {
+          if (leftStart === null) leftStart = op.leftLine;
+          leftCount++;
+        }
+        if (op.type === 'equal' || op.type === 'insert') {
+          if (rightStart === null) rightStart = op.rightLine;
+          rightCount++;
+        }
+      }
+      const lStart = leftStart ?? (leftCount > 0 ? 1 : 0);
+      const rStart = rightStart ?? (rightCount > 0 ? 1 : 0);
+      lines.push(cap(theme.accent2(`@@ -${lStart},${leftCount} +${rStart},${rightCount} @@`)));
+      for (const op of seg) pushOp(op);
+    }
   }
 
-  if (diffResult?.truncated) {
+  if (diffResult?.truncated && !emittedUnrenderedNotice) {
     lines.push(cap(theme.warn('[diff truncated: input exceeded maxBytes/maxLines cap]')));
   }
 
@@ -807,10 +772,14 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
     }
   };
 
+  let emittedUnrenderedNotice = false;
   if (changesOnly) {
-    const hunks = buildHunksFromOps(ops, contextLines);
+    const hunks = buildHunksFromOps(ops, contextLines, diffResult?.baseLines);
     if (hunks.length === 0) {
-      if (opts.identicalCallout && isKnownIdentical(diffResult)) {
+      if (diffResult?.inputsDiffer) {
+        emittedUnrenderedNotice = true;
+        lines.push(truncateVisible(theme.warn(` ${formatUnrenderedChangeNotice(diffResult)}`), width));
+      } else if (opts.identicalCallout && isKnownIdentical(diffResult)) {
         for (const l of renderIdenticalCallout({ width, ascii, indent: true, symlinkTargets: opts.symlinkTargets })) {
           lines.push(l);
         }
@@ -832,12 +801,17 @@ export function renderSideBySideDiff(diffResult, opts = {}) {
       }
     }
   } else if (ops.length === 0) {
-    lines.push(truncateVisible(theme.muted(' (empty)'), width));
+    if (diffResult?.inputsDiffer) {
+      emittedUnrenderedNotice = true;
+      lines.push(truncateVisible(theme.warn(` ${formatUnrenderedChangeNotice(diffResult)}`), width));
+    } else {
+      lines.push(truncateVisible(theme.muted(' (empty)'), width));
+    }
   } else {
     renderRowList(ops);
   }
 
-  if (diffResult?.truncated) {
+  if (diffResult?.truncated && !emittedUnrenderedNotice) {
     lines.push(truncateVisible(theme.warn(' [diff truncated: input exceeded maxBytes/maxLines cap]'), width));
   }
 
