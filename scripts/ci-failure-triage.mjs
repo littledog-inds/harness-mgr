@@ -22,6 +22,7 @@ import {
   buildExcerpt,
   buildJevRequest,
   classifyByRules,
+  computeEpisodeId,
   formatSummary,
   jevCategory,
 } from './lib/ci-triage-core.mjs';
@@ -141,9 +142,11 @@ async function pool(items, fn, limit = CONCURRENCY) {
  * @param {{ gh?: typeof runGh, fetchImpl?: typeof fetch }} [deps]
  */
 export async function triageRun({ repo, runId, attempt, skipJobs = [], env = process.env, identity = {} }, { gh = runGh, fetchImpl = globalThis.fetch } = {}) {
+  const runStartedAt = Date.now();
   const secrets = [env.TYPESAFE_API_KEY, env.GH_TOKEN, env.GITHUB_TOKEN].filter((s) => typeof s === 'string' && s.length >= 4);
   const onDefaultBranch = env.GITHUB_REF === 'refs/heads/main';
   const workflowFile = path.posix.basename(String(env.GITHUB_WORKFLOW_REF || '').split('@')[0]) || 'ci.yml';
+  const episodeId = computeEpisodeId({ repo, runId, event: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF, sha: env.GITHUB_SHA });
   const skip = new Set([...DERIVED_JOBS, ...skipJobs]);
   const all = await listJobs(gh, repo, runId, attempt);
   /** @type {Array<{ name: string, reason: string }>} */
@@ -167,34 +170,48 @@ export async function triageRun({ repo, runId, attempt, skipJobs = [], env = pro
 
   /** @type {any[]} */
   const jobs = await pool(failed, async (job) => {
+    const jobStartedAt = Date.now();
+    const jobLatency = () => Math.max(0, Date.now() - jobStartedAt);
     const failedSteps = (job.steps || []).filter((s) => FAILED.has(String(s.conclusion))).map((s) => String(s.name));
     const record = { id: job.id, name: job.name, conclusion: job.conclusion, failed_steps: failedSteps, category: 'unclassified', source: 'none' };
     let rule = classifyByRules({ failedSteps });
-    if (rule) return { ...record, category: rule.category, source: 'rule', rule: { id: rule.rule, evidence: rule.evidence } };
+    if (rule) return { ...record, category: rule.category, source: 'rule', rule: { id: rule.rule, evidence: rule.evidence }, latency_ms: jobLatency() };
     const raw = await fetchLog(gh, repo, String(job.id));
-    if (raw === null) return { ...record, log: { error: 'unavailable' }, jev: { status: 'skipped', reason: 'no_log' } };
+    if (raw === null) return { ...record, log: { error: 'unavailable' }, jev: { status: 'skipped', reason: 'no_log', latency_ms: 0 }, latency_ms: jobLatency() };
     const { excerpt, ruleLines, truncated, inputChars } = buildExcerpt(raw, { secrets, ...identity });
     const log = { chars: inputChars, excerpt_chars: excerpt.length, truncated };
     rule = classifyByRules({ failedSteps, ruleLines });
     if (rule) {
       const hit = { id: rule.rule, evidence: rule.evidence, ...(rule.issue ? { issue: rule.issue } : {}) };
-      return { ...record, category: rule.category, source: 'rule', rule: hit, log };
+      return { ...record, category: rule.category, source: 'rule', rule: hit, log, latency_ms: jobLatency() };
     }
     const request = buildJevRequest({ workflow: String(env.GITHUB_WORKFLOW || 'CI'), job: job.name, failedSteps, event: String(env.GITHUB_EVENT_NAME || 'unknown'), onDefaultBranch, sameJobFailedOnMain: await sameOnMain(job.name), excerpt });
     const res = await askJev(request, { apiKey: env.TYPESAFE_API_KEY, fetchImpl });
     const base = { ...record, log, jev_state: request.state };
-    if (res.status !== 'ok') return { ...base, jev: { status: res.status, reason: res.reason } };
+    if (res.status !== 'ok') return { ...base, jev: { status: res.status, reason: res.reason, latency_ms: res.latencyMs }, latency_ms: jobLatency() };
     const a = res.answer;
-    const jev = { status: 'ok', model: a.model, choice: a.choice, probabilities: a.probabilities, caused_by_pr: a.causedByPr, input_tokens: a.inputTokens };
+    const jev = {
+      status: 'ok',
+      model: a.model,
+      choice: a.choice,
+      probabilities: a.probabilities,
+      caused_by_pr: a.causedByPr,
+      input_tokens: a.inputTokens,
+      output_tokens: a.outputTokens,
+      latency_ms: res.latencyMs,
+    };
     const category = jevCategory(a);
-    return category ? { ...base, category, source: 'jev', jev } : { ...base, jev };
+    return category ? { ...base, category, source: 'jev', jev, latency_ms: jobLatency() } : { ...base, jev, latency_ms: jobLatency() };
   });
 
   const tokens = jobs.reduce((n, j) => n + (j.jev?.input_tokens || 0), 0);
+  const outTokens = jobs.reduce((n, j) => n + (j.jev?.output_tokens || 0), 0);
+  const jevLatencyMs = jobs.reduce((n, j) => n + (j.jev?.latency_ms || 0), 0);
   return {
     schema: 1,
     mode: 'shadow',
     generated_at: new Date().toISOString(),
+    episode_id: episodeId,
     model: JEV_MODEL,
     min_probability: JEV_MIN_PROBABILITY,
     run: { repo, id: Number(runId), attempt: Number(attempt), event: env.GITHUB_EVENT_NAME || null, on_default_branch: onDefaultBranch, head_sha: env.GITHUB_SHA || null },
@@ -206,7 +223,10 @@ export async function triageRun({ repo, runId, attempt, skipJobs = [], env = pro
       jev_classified: jobs.filter((j) => j.source === 'jev').length,
       unclassified: jobs.filter((j) => j.source === 'none').length,
       jev_input_tokens: tokens,
+      jev_output_tokens: outTokens,
       jev_est_usd: (tokens / 1e6) * JEV_USD_PER_MTOK,
+      jev_latency_ms: jevLatencyMs,
+      latency_ms: Math.max(0, Date.now() - runStartedAt),
     },
   };
 }
@@ -262,7 +282,18 @@ export async function main(argv, { env = process.env, gh = runGh, fetchImpl = gl
     report = await triageRun({ ...opts, env }, { gh, fetchImpl });
   } catch (err) {
     const reason = String(/** @type {Error} */ (err)?.message || err).slice(0, 200);
-    report = { schema: 1, mode: 'shadow', generated_at: new Date().toISOString(), model: JEV_MODEL, error: reason, jobs: [], skipped: [], totals: { failed_jobs: 0, rule_classified: 0, jev_classified: 0, unclassified: 0, jev_input_tokens: 0, jev_est_usd: 0 } };
+    const episodeId = computeEpisodeId({ repo: opts.repo, runId: opts.runId, event: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF, sha: env.GITHUB_SHA });
+    report = {
+      schema: 1,
+      mode: 'shadow',
+      generated_at: new Date().toISOString(),
+      episode_id: episodeId,
+      model: JEV_MODEL,
+      error: reason,
+      jobs: [],
+      skipped: [],
+      totals: { failed_jobs: 0, rule_classified: 0, jev_classified: 0, unclassified: 0, jev_input_tokens: 0, jev_output_tokens: 0, jev_est_usd: 0, jev_latency_ms: 0, latency_ms: 0 },
+    };
     stderr(`ci-failure-triage: ${reason} (reported, exit 0)\n`);
   }
   try {

@@ -15,6 +15,7 @@ import {
   buildExcerpt,
   buildJevRequest,
   classifyByRules,
+  computeEpisodeId,
   formatSummary,
   jevCategory,
   normalizeLog,
@@ -52,6 +53,30 @@ function stubFetch(handler) {
 }
 
 const okResponse = (body) => ({ status: 200, json: async () => body });
+
+/**
+ * Mock fetch that hangs until `init.signal` aborts. Holds a ref'd guard timer (cleared on abort)
+ * because `AbortSignal.timeout()` uses an unref'd timer on Node 20/22, which would otherwise let
+ * the event loop exit while the promise is pending.
+ */
+function abortableHang(_url, init) {
+  return new Promise((_resolve, reject) => {
+    const signal = init?.signal;
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const guard = setTimeout(() => reject(new Error('abort signal did not fire')), 5_000);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(guard);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
+}
 
 test('#842: normalizeLog strips the BOM, CRLF, runner timestamps, and ANSI escapes', () => {
   const lines = normalizeLog('\uFEFF2026-12-13T16:08:38.8560318Z \x1b[31mred\x1b[0m text\r\n2026-12-13T16:08:39Z \x1b]8;;https://x\x07link\x1b]8;;\x07\rplain');
@@ -122,12 +147,13 @@ test('#842: step-name rules classify static analysis and runner setup without th
   }
   assert.equal(classifyByRules({ failedSteps: ['Set up job'] })?.category, 'infra_runner');
   assert.equal(classifyByRules({ failedSteps: ['Checkout repository'] })?.category, 'infra_runner');
+  assert.equal(classifyByRules({ failedSteps: ['Enable Windows long paths'] })?.category, 'infra_runner');
   assert.equal(classifyByRules({ failedSteps: ['Run unit tests, CLI matrix, and MCP E2E with a hostile environment'] }), null);
   assert.equal(classifyByRules({ failedSteps: ['Run test suite with coverage'] }), null);
   assert.equal(classifyByRules({}), null);
 });
 
-test('#842: log rules match runner failures, known flakes, and lint reports, never test titles', () => {
+test('#842: Rules++ log signatures match runner, Hostile env, Windows flakes, and lint reports, never test titles', () => {
   const rules = (name) => classifyByRules({ failedSteps: ['Run test suite'], ruleLines: buildExcerpt(fixture(name), IDENTITY).ruleLines });
   assert.deepEqual(
     { ...rules('runner-shutdown.txt'), evidence: undefined },
@@ -139,6 +165,30 @@ test('#842: log rules match runner failures, known flakes, and lint reports, nev
   assert.equal(flake?.issue, 475);
   assert.ok(!flake.evidence.includes('someone'), 'evidence is redacted');
   assert.equal(rules('lint-ratchet.txt')?.category, 'lint_typecheck_ratchet');
+  // Hostile env & Windows Rules++ signatures
+  const hostileSigkill = classifyByRules({
+    ruleLines: buildExcerpt('2026-12-13T16:18:32Z hostile suite "unit" failed (signal SIGKILL).\n##[error]Process completed with exit code 1.', IDENTITY).ruleLines,
+  });
+  assert.equal(hostileSigkill?.category, 'known_flake');
+  assert.equal(hostileSigkill?.rule, 'hostile-suite-sigkill');
+  assert.equal(hostileSigkill?.issue, 652);
+  const winEperm = classifyByRules({
+    ruleLines: buildExcerpt("✖ failing tests:\n  Error: EPERM: operation not permitted, rmdir 'C:\\Users\\someone\\AppData\\Local\\Temp\\hm-1'", IDENTITY).ruleLines,
+  });
+  assert.equal(winEperm?.category, 'known_flake');
+  assert.equal(winEperm?.rule, 'win-eperm-cleanup');
+  assert.equal(winEperm?.issue, 475);
+  const winNpmPack = classifyByRules({
+    ruleLines: buildExcerpt('Error: spawnSync npm.cmd ETIMEDOUT\n##[error]Process completed with exit code 1.', IDENTITY).ruleLines,
+  });
+  assert.equal(winNpmPack?.category, 'known_flake');
+  assert.equal(winNpmPack?.rule, 'win-npm-pack-timeout');
+  assert.equal(winNpmPack?.issue, 823);
+  const jobTimeout = classifyByRules({
+    ruleLines: buildExcerpt('##[error]The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 45 minutes.', IDENTITY).ruleLines,
+  });
+  assert.equal(jobTimeout?.category, 'infra_runner');
+  assert.equal(jobTimeout?.rule, 'job-timeout');
   // EBUSY and rmdir appear in passing test titles in this log; the real failure is an assertion.
   assert.equal(rules('spec-regression.txt'), null);
   assert.equal(rules('tap-regression.txt'), null);
@@ -165,6 +215,9 @@ test('#842: askJev sends one POST with a bearer key and a 20 s abort signal, and
   assert.equal(res.answer.choice, 'pr_regression');
   assert.equal(res.answer.causedByPr, 0.8);
   assert.equal(res.answer.inputTokens, 1500);
+  assert.equal(res.answer.outputTokens, 10);
+  assert.equal(typeof res.latencyMs, 'number');
+  assert.ok(res.latencyMs >= 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, JEV_URL);
   assert.equal(calls[0].init.method, 'POST');
@@ -174,16 +227,18 @@ test('#842: askJev sends one POST with a bearer key and a 20 s abort signal, and
 
 test('#842: askJev fails open on a missing key, timeout, network error, non-200, and malformed JSON', async () => {
   const neverCalled = stubFetch(() => assert.fail('fetch must not run without a key'));
-  assert.deepEqual(await askJev({}, { apiKey: '', fetchImpl: neverCalled.impl }), { status: 'skipped', reason: 'no_api_key' });
-  assert.deepEqual(await askJev({}, { apiKey: undefined, fetchImpl: neverCalled.impl }), { status: 'skipped', reason: 'no_api_key' });
+  const stripLatency = ({ status, reason }) => ({ status, reason });
+  assert.deepEqual(await askJev({}, { apiKey: '', fetchImpl: neverCalled.impl }), { status: 'skipped', reason: 'no_api_key', latencyMs: 0 });
+  assert.deepEqual(await askJev({}, { apiKey: undefined, fetchImpl: neverCalled.impl }), { status: 'skipped', reason: 'no_api_key', latencyMs: 0 });
 
-  const hang = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
-  assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: hang, timeoutMs: 20 }), { status: 'error', reason: 'timeout' });
-  assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: async () => { throw new TypeError('fetch failed'); } }), { status: 'error', reason: 'network' });
+  const timedOut = await askJev({}, { apiKey: 'k', fetchImpl: abortableHang, timeoutMs: 20 });
+  assert.deepEqual(stripLatency(timedOut), { status: 'error', reason: 'timeout' });
+  assert.ok(typeof timedOut.latencyMs === 'number' && timedOut.latencyMs >= 0);
+  assert.deepEqual(stripLatency(await askJev({}, { apiKey: 'k', fetchImpl: async () => { throw new TypeError('fetch failed'); } })), { status: 'error', reason: 'network' });
   for (const status of [400, 401, 429, 500, 503]) {
-    assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: async () => ({ status, json: async () => jevBody() }) }), { status: 'error', reason: `http_${status}` });
+    assert.deepEqual(stripLatency(await askJev({}, { apiKey: 'k', fetchImpl: async () => ({ status, json: async () => jevBody() }) })), { status: 'error', reason: `http_${status}` });
   }
-  assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: async () => ({ status: 200, json: async () => JSON.parse('{not json') }) }), { status: 'error', reason: 'malformed_json' });
+  assert.deepEqual(stripLatency(await askJev({}, { apiKey: 'k', fetchImpl: async () => ({ status: 200, json: async () => JSON.parse('{not json') }) })), { status: 'error', reason: 'malformed_json' });
   const bad = [
     null,
     {},
@@ -193,8 +248,15 @@ test('#842: askJev fails open on a missing key, timeout, network error, non-200,
     { ...jevBody(), answers: { ...jevBody().answers, caused_by_pr: { type: 'noul', noul: '0.5' } } },
     { ...jevBody(), answers: { ...jevBody().answers, failure_kind: { type: 'choice', choice: 'known_flake', probabilities: { known_flake: 'high' } } } },
   ];
-  for (const body of bad) assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: async () => okResponse(body) }), { status: 'error', reason: 'malformed_json' });
-  assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: /** @type {any} */ ('nope') }), { status: 'error', reason: 'no_fetch' });
+  for (const body of bad) assert.deepEqual(stripLatency(await askJev({}, { apiKey: 'k', fetchImpl: async () => okResponse(body) })), { status: 'error', reason: 'malformed_json' });
+  assert.deepEqual(await askJev({}, { apiKey: 'k', fetchImpl: /** @type {any} */ ('nope') }), { status: 'error', reason: 'no_fetch', latencyMs: 0 });
+});
+
+test('#842: computeEpisodeId keeps PR retries in one episode and keys non-PR runs deterministically', () => {
+  assert.equal(computeEpisodeId({ repo: 'o/r', runId: '1001', event: 'pull_request', ref: 'refs/pull/850/merge', sha: 'abc123def456789' }), 'o/r:pr:850');
+  assert.equal(computeEpisodeId({ repo: 'o/r', runId: '1002', event: 'pull_request', ref: 'refs/pull/850/merge', sha: '999999999999999' }), 'o/r:pr:850');
+  assert.equal(computeEpisodeId({ repo: 'o/r', runId: '1001', event: 'push', ref: 'refs/heads/main', sha: 'abcdef1234567890' }), 'o/r:push:refs/heads/main:abcdef123456');
+  assert.equal(computeEpisodeId({ repo: 'o/r', runId: '1001', event: 'workflow_dispatch' }), 'o/r:workflow_dispatch:1001');
 });
 
 test('#842: a Jev category counts only above p = 0.7', () => {
@@ -208,13 +270,16 @@ test('#842: a Jev category counts only above p = 0.7', () => {
 
 test('#842: the step summary escapes table-breaking characters in job names and evidence', () => {
   const md = formatSummary({
+    episode_id: 'o/r:pr:850',
     jobs: [{ name: 'evil | `job`\n<b>x</b>', failed_steps: ['a|b'], category: 'infra_runner', source: 'rule', rule: { id: 'r', evidence: 'x | y' } }],
     skipped: [{ name: 'CI Gate', reason: 'derived' }],
-    totals: { failed_jobs: 1, rule_classified: 1, jev_classified: 0, unclassified: 0, jev_input_tokens: 0, jev_est_usd: 0 },
+    totals: { failed_jobs: 1, rule_classified: 1, jev_classified: 0, unclassified: 0, jev_input_tokens: 0, jev_est_usd: 0, latency_ms: 42 },
   });
   const row = md.split('\n').find((line) => line.startsWith('| evil'));
   assert.equal(row.split(/(?<!\\)\|/).length - 2, 5, 'still five cells');
   assert.ok(!row.includes('`job`') && !row.includes('<b>'));
+  assert.ok(md.includes('Episode: o/r:pr:850'));
+  assert.ok(md.includes('latency: 42ms'));
   assert.ok(md.includes('Shadow mode'));
   assert.ok(md.includes('Skipped: CI Gate (derived)'));
   assert.ok(formatSummary({ jobs: [], skipped: [], totals: { failed_jobs: 0, rule_classified: 0, jev_classified: 0, unclassified: 0, jev_input_tokens: 0, jev_est_usd: 0 } }).includes('No failed jobs'));
@@ -276,8 +341,20 @@ test('#842: rules run first and Jev sees only the jobs that no rule classifies',
   assert.equal(by[4].jev_state.same_job_failed_on_latest_main, false);
   assert.equal(jevCalls.length, 2, 'Jev only for rule misses');
   assert.ok(!calls.some((a) => a.join(' ').includes('/jobs/1/logs')), 'a step-rule hit downloads no log');
+  assert.equal(report.episode_id, 'o/r:pr:9');
   assert.deepEqual(report.skipped, [{ name: 'CI Gate', reason: 'derived' }]);
-  assert.deepEqual(report.totals, { failed_jobs: 4, rule_classified: 2, jev_classified: 1, unclassified: 1, jev_input_tokens: 3000, jev_est_usd: (3000 / 1e6) * 0.042 });
+  assert.equal(report.totals.failed_jobs, 4);
+  assert.equal(report.totals.rule_classified, 2);
+  assert.equal(report.totals.jev_classified, 1);
+  assert.equal(report.totals.unclassified, 1);
+  assert.equal(report.totals.jev_input_tokens, 3000);
+  assert.equal(report.totals.jev_output_tokens, 20);
+  assert.equal(report.totals.jev_est_usd, (3000 / 1e6) * 0.042);
+  assert.ok(typeof report.totals.latency_ms === 'number' && report.totals.latency_ms >= 0);
+  assert.ok(typeof report.totals.jev_latency_ms === 'number' && report.totals.jev_latency_ms >= 0);
+  for (const j of report.jobs) assert.ok(typeof j.latency_ms === 'number' && j.latency_ms >= 0);
+  assert.ok(typeof by[3].jev.latency_ms === 'number' && by[3].jev.latency_ms >= 0);
+  assert.equal(by[3].jev.output_tokens, 10);
   assert.ok(!JSON.stringify(report).includes(FAKE_JEV_KEY));
   for (const args of calls) assert.equal(args[0], 'api');
   assert.ok(!calls.some((a) => a.some((x) => /rerun|comment|label|--method|-X/.test(x))), 'gh is read-only');
@@ -295,7 +372,7 @@ test('#842: on main, on a missing log, and past the job cap the triage still rep
 
   const missing = stubGh({ jobs: [job(50, 'no log', 'Run test suite')] });
   const r2 = await triageRun({ repo: 'o/r', runId: '1001', attempt: '1', env: ENV, identity: IDENTITY }, { gh: missing.gh });
-  assert.deepEqual(r2.jobs[0].jev, { status: 'skipped', reason: 'no_log' });
+  assert.deepEqual(r2.jobs[0].jev, { status: 'skipped', reason: 'no_log', latency_ms: 0 });
   assert.equal(r2.jobs[0].category, 'unclassified');
 });
 
@@ -316,15 +393,21 @@ test('#842: main writes a 0600 triage.json and the step summary, and exits 0 on 
   const out = path.join(dir, 'triage.json');
   const summary = path.join(dir, 'summary.md');
   fs.writeFileSync(summary, '# existing\n');
-  const hang = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
   const { gh } = stubGh(RECORDED);
   const env = { ...ENV, GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1001', GITHUB_RUN_ATTEMPT: '1', GITHUB_STEP_SUMMARY: summary, TYPESAFE_API_KEY: FAKE_JEV_KEY };
-  const timeoutFetch = (url, init) => hang(url, { ...init, signal: AbortSignal.timeout(10) });
+  const timeoutFetch = (url, init) => abortableHang(url, { ...init, signal: AbortSignal.timeout(10) });
   const code = await main(['--out', out], { env, gh, fetchImpl: timeoutFetch, stdout: () => {}, stderr: () => {} });
   assert.equal(code, 0);
   const report = JSON.parse(fs.readFileSync(out, 'utf8'));
   assert.equal(report.mode, 'shadow');
-  assert.deepEqual(report.jobs.filter((j) => j.jev).map((j) => j.jev), [{ status: 'error', reason: 'timeout' }, { status: 'error', reason: 'timeout' }]);
+  assert.equal(report.episode_id, 'o/r:pr:9');
+  assert.deepEqual(
+    report.jobs.filter((j) => j.jev).map((j) => ({ status: j.jev.status, reason: j.jev.reason })),
+    [{ status: 'error', reason: 'timeout' }, { status: 'error', reason: 'timeout' }],
+  );
+  for (const j of report.jobs.filter((x) => x.jev)) {
+    assert.ok(typeof j.jev.latency_ms === 'number' && j.jev.latency_ms >= 0);
+  }
   if (process.platform !== 'win32') assert.equal(fs.statSync(out).mode & 0o777, 0o600);
   const md = fs.readFileSync(summary, 'utf8');
   assert.ok(md.startsWith('# existing\n## CI failure triage (shadow mode)'), 'the summary is appended');
@@ -383,10 +466,26 @@ test('#842: the CI triage job is shadow-only: actions: read, failure(), continue
   assert.ok(!gate.includes('failure-triage'), 'CI Gate never waits on the triage');
 });
 
-test('#842: docs/ci.md documents the shadow mode and the 2-week evaluation bar', () => {
+test('#842: docs/ci.md documents the Stage-0 baseline, Rules++, κ >= 0.8 audit, and keep/kill table', () => {
   const doc = fs.readFileSync(path.join(ROOT, 'docs', 'ci.md'), 'utf8');
   const section = doc.split('## CI failure triage (shadow mode)')[1].split('\n## ')[0];
-  for (const needle of ['`actions: read`', '`jev-1.14.0`', '`>=95%` precision at `p > 0.7`', '`>=40%` of the jobs that rules miss', '`>=80%` of failed jobs', 'Never adopt an action that reruns jobs automatically', 'day 14', '`TYPESAFE_API_KEY`']) {
+  for (const needle of [
+    '`actions: read`',
+    '`jev-1.14.0`',
+    '`TYPESAFE_API_KEY`',
+    '`episode_id`',
+    '`62.2%`',
+    '`112/296`',
+    '`Hostile env`',
+    '`Rules++`',
+    '`κ >= 0.8`',
+    '`>=85%`',
+    '`>=40%`',
+    '`>=90%`',
+    '`0` regressions called flake',
+    '`<=5%`',
+    'Never adopt an action that reruns jobs automatically',
+  ]) {
     assert.ok(section.includes(needle), needle);
   }
 });

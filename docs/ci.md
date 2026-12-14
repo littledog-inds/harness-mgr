@@ -130,14 +130,14 @@ When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow
 The job is shadow mode only:
 
 - Its token has `actions: read` and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
-- It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days).
+- It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days) with `episode_id`, rule verdict, Jev verdict, `latency_ms`, and token usage (`jev_input_tokens`, `jev_output_tokens`, `jev_est_usd`) for BEFORE/AFTER scoring.
 - The script exits `0` on every runtime failure. Only bad arguments exit `2`.
 
-The script classifies each failed job in this order:
+The script classifies each failed job in this order (`Rules++` first, Jev only on misses):
 
-1. **Failed step name.** A failed lint, typecheck, size-ratchet, trust index, API declaration, man page, actionlint, or zizmor step is `lint_typecheck_ratchet`. A failed `Set up job`, checkout, or Node.js setup step is `infra_runner`. These jobs need no log download.
-2. **Log signatures.** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with the same helper as the chaos bug filer, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, full disk, npm network errors, action downloads), known flakes, and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake. Each known-flake row names its tracking issue.
-3. **Jev.** Only a job that no rule classifies goes to TypeSafe's `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, plain `fetch`, 20 second timeout). The state has the job name, failed steps, event, whether the run is on `main`, whether the same job failed in the latest finished `main` run, and the redacted excerpt. Jev answers a Choice over the five categories and a Noul, `caused_by_pr`. The job takes Jev's category only when its probability is above `0.7`. Otherwise the job stays `unclassified`, and `triage.json` keeps the answer for the evaluation.
+1. **Failed step name (`Rules++` step rules).** A failed lint, typecheck, size-ratchet, trust index, API declaration, man page, actionlint, or zizmor step is `lint_typecheck_ratchet`. A failed `Set up job`, checkout, Node.js setup, or `Enable Windows long paths` step is `infra_runner`. These jobs need no log download.
+2. **Normalized log signatures (`Rules++` signature table).** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with `scripts/lib/bug-filer.mjs`, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, job timeout, full disk, npm network errors, action downloads), top `Hostile env` and Windows failure patterns (hostile-suite `SIGKILL` watchdog timeouts, Windows `EBUSY`/`EPERM` teardown cleanup, `powershell`/`npm pack` `ETIMEDOUT`, truncated V8 coverage), and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake. Each known-flake row names its tracking issue.
+3. **Jev (`jev-1.14.0`).** Only a job that `Rules++` does not classify goes to TypeSafe's `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, plain `fetch`, 20 second timeout). The state has the job name, failed steps, event, whether the run is on `main`, whether the same job failed in the latest finished `main` run, and the redacted excerpt. Jev answers a Choice over the five categories and a Noul, `caused_by_pr`. The job takes Jev's category only when its probability is above `0.7`. Otherwise the job stays `unclassified`, and `triage.json` keeps the answer, latency, and token usage for evaluation.
 
 Jev fails open. A missing `TYPESAFE_API_KEY` (for example, on a fork pull request), a timeout, a network error, a non-200 status, or a response that does not match the schema leaves the job `unclassified` with the reason in `triage.json`. The script never prints the key.
 
@@ -148,16 +148,29 @@ GH_TOKEN="$(gh auth token)" node scripts/ci-failure-triage.mjs --repo littledog-
 ```
 Without `--summary` and `$GITHUB_STEP_SUMMARY`, the summary goes to stdout.
 
-### Evaluation bar
-The pilot runs in shadow mode for 2 weeks (day 14 of shadow mode). Ground truth comes from what happens next, with no labeling: a rerun that passes with no new push is a flake, the same failure on `main` is pre-existing, and a later fix commit is a regression. At day 14, compare `triage.json` from the failed runs with that ground truth and decide:
+### Stage-0 baseline, `Rules++` comparison, and keep/kill bar
 
-| Result at day 14 | Decision |
-| --- | --- |
-| Rules alone classify `>=80%` of failed jobs | Keep the rules and drop Jev. |
-| Jev reaches `>=95%` precision at `p > 0.7` and classifies `>=40%` of the jobs that rules miss | Adopt one action that changes nothing in CI, such as a link to the known-flake issue in the summary. |
-| Neither | Keep shadow mode or drop Jev. Take no action. |
+Stage-0 empirical BEFORE baseline (captured `2026-12-13T16:45Z` across `1,000` `ci.yml` runs over 4.8 days):
 
-Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track the Jev cost from `totals.jev_input_tokens` in `triage.json`. The pilot estimate is about $0.13 per 100 failed runs at $0.042 per million input tokens; the report also gives `totals.jev_est_usd`.
+- **Run volume:** `526` pass, `237` fail (~344 failed runs/week), `233` cancelled, `47` reruns (`run_attempt > 1`). Failed runs by event: `pull_request` (`111`), `push: main` (`84`), `merge_group` (`37`).
+- **Naive step/job-name rules (`60` sampled failed runs → `296` root failed jobs):** already classify `62.2%` (`184/296`), leaving a `112/296` residual (~642 residual failed jobs/week), dominated by `Hostile env` (`87/112` = 78% of all residuals), `windows-latest / Node 22` shards (`14`), and `Full E2E (windows-latest)` (`11`).
+- **Historical human triage minutes:** `unknown` (never fabricate from push-to-push timestamps).
+
+Evaluation protocol:
+
+1. **Ground-truth audit (`κ >= 0.8`):** derive labels from (a) the same normalized signature failing on `main` within 24h (`pre_existing_main`) and (b) the same job outcome on the next commit (`pr_regression` vs `known_flake` / `infra_runner`), tracking cancelled runs to avoid survivorship bias and blind-auditing `50` rows to Cohen's `κ >= 0.8`.
+2. **`Rules++` comparison:** invest equivalent engineering effort (~3h of normalized signature rules for top `Hostile env` and Windows failure patterns), tuned on weeks 1–2 and evaluated blind on held-out weeks 3–4 (temporal split holding out whole defect families).
+3. **Baseline and randomized trial:** measure active triage cost (human minutes after seeing the rule result + agent triage tokens) during a 2-week rules-only baseline, then run a 1:1 randomized trial (4–6 weeks, ~100 independent PR episodes per arm; retries stay in the same arm via `episode_id`) comparing Arm A (`Rules++` summary) against Arm B (`Rules++` + `jev-1.14.0` residual summary, identical layout).
+
+| Metric | BEFORE | Keep bar (ALL required) | Kill bar (ANY kills Jev) |
+| --- | --- | --- | --- |
+| Rules-only coverage (`Rules++`) | `62.2%` (naive step rules) | `<85%` (leaves real residual) | `>=85%` (keep `Rules++`, drop Jev) |
+| Jev residual coverage (`p > 0.7`) | `0%` | `>=40%` of `Rules++` misses | `<40%` or `Rules++` within 5 pts |
+| Jev precision lower bound (`95% CI`) | N/A | `>=90%` (`>=50` cases, `0` regressions called flake) | `<90%` lower bound or any regression mislabeled flake |
+| Active triage cost (human min + agent tokens) | measured in 2-wk rules-only baseline | `>=25%` drop net of API + upkeep cost (`95% CI > 0`) | `<25%` or CI includes `0` |
+| API reliability | N/A | `<=5%` timeout/error rate | `>5%` timeout/error rate |
+
+Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
 
 ## Fuzz Monkey lifecycle QA
 

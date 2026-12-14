@@ -31,21 +31,26 @@ export const DERIVED_JOBS = Object.freeze(['CI Gate']);
  */
 export const STEP_RULES = Object.freeze([
   { id: 'step-static-analysis', category: 'lint_typecheck_ratchet', re: /\b(?:lint|oxlint|typecheck|tsc|size[- ]ratchet|trust index|api declarations|man page|actionlint|zizmor)\b/i },
-  { id: 'step-runner-setup', category: 'infra_runner', re: /^(?:set up job|checkout repository|setup node\.js\b|set up node\.js\b)/i },
+  { id: 'step-runner-setup', category: 'infra_runner', re: /^(?:set up job|checkout repository|setup node\.js\b|set up node\.js\b|enable windows long paths)/i },
 ]);
 
 /**
- * Log signatures, checked in order against failure lines only (passing-test lines are dropped first,
- * so a test named after EBUSY never matches). Add a known-flake row only with a tracking issue.
+ * Rules++ log signatures, checked in order against failure lines only (passing-test lines are
+ * dropped first, so a test named after EBUSY never matches). Covers top runner, Hostile env,
+ * Windows, and static-analysis patterns. Add a known-flake row only with a tracking issue.
  * @type {ReadonlyArray<{ id: string, category: string, re: RegExp, issue?: number }>}
  */
 export const LOG_RULES = Object.freeze([
   { id: 'runner-shutdown', category: 'infra_runner', re: /The runner has received a shutdown signal|The hosted runner (?:encountered an error|lost communication)|Received request to deprovision/i },
+  { id: 'job-timeout', category: 'infra_runner', re: /The job running on runner [^\n]{0,120} has exceeded the maximum execution time of \d+ minutes/i },
   { id: 'disk-full', category: 'infra_runner', re: /\bENOSPC\b|No space left on device/i },
   { id: 'npm-network', category: 'infra_runner', re: /npm (?:ERR!|error) (?:code |errno )?(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|E50[0-4])\b/i },
   { id: 'action-download', category: 'infra_runner', re: /Unable to (?:download|resolve) action|Failed to download action/i },
-  { id: 'win-ebusy-cleanup', category: 'known_flake', issue: 475, re: /\bEBUSY\b[^\n]{0,200}\b(?:rmdir|rm|unlink|scandir)\b/i },
+  { id: 'hostile-suite-sigkill', category: 'known_flake', issue: 652, re: /hostile suite "(?:unit|matrix|mcp)" failed \(signal SIGKILL\)/i },
+  { id: 'win-ebusy-cleanup', category: 'known_flake', issue: 475, re: /\bEBUSY\b[^\n]{0,200}\b(?:rmdir|rm|unlink|scandir|rename)\b/i },
+  { id: 'win-eperm-cleanup', category: 'known_flake', issue: 475, re: /\bEPERM\b: operation not permitted,\s*(?:rmdir|rm|unlink|scandir)\b/i },
   { id: 'win-powershell-etimedout', category: 'known_flake', issue: 410, re: /spawnSync (?:powershell|pwsh)(?:\.exe)? ETIMEDOUT/i },
+  { id: 'win-npm-pack-timeout', category: 'known_flake', issue: 823, re: /spawnSync npm(?:\.cmd)? ETIMEDOUT|npm pack[^\n]{0,120}(?:ETIMEDOUT|timed out)/i },
   { id: 'v8-coverage-truncated', category: 'known_flake', issue: 431, re: /coverage[^\n]{0,200}Unexpected end of JSON input/i },
   { id: 'lint-report', category: 'lint_typecheck_ratchet', re: /^\[lint\] Failed with \d+ error|^\s*- size-ratchet: |\berror TS\d{4}:|^\[typecheck\] tsc: FAIL/m },
 ]);
@@ -88,7 +93,7 @@ export function redactLog(text, opts = {}) {
 
 const PASS_LINE_RE = /^\s*(?:✔|﹣|ok \d+ )/;
 const TITLE_RE = /^\s*(?:✖ |not ok \d|# Subtest:)/;
-const ERROR_LINE_RE = /##\[error\]|^\s*✖ |^\s*not ok \d|\bError\b[:\s[]|AssertionError|\bERR_[A-Z_]{3,}|npm (?:ERR!|error) |\bE(?:BUSY|PERM|ACCES|NOENT|TIMEDOUT|CONNRESET|NOSPC|AI_AGAIN|NOTFOUND|MFILE)\b|^# (?:fail|cancelled) [1-9]/;
+const ERROR_LINE_RE = /##\[error\]|^\s*✖ |^\s*not ok \d|\bError\b[:\s[]|AssertionError|\bERR_[A-Z_]{3,}|npm (?:ERR!|error) |\bE(?:BUSY|PERM|ACCES|NOENT|TIMEDOUT|CONNRESET|NOSPC|AI_AGAIN|NOTFOUND|MFILE)\b|^# (?:fail|cancelled) [1-9]|hostile suite "|exceeded the maximum execution time/;
 const TAP_SUMMARY_RE = /^# (?:tests|pass|fail|cancelled|skipped|todo) \d/;
 const TAP_NEXT_RE = /^\s*(?:# Subtest:|ok \d|not ok \d)/;
 const FAILING_MARKER = '✖ failing tests:';
@@ -224,10 +229,28 @@ export function buildJevRequest(s) {
 }
 
 /**
+ * Stable episode key for BEFORE/AFTER scoring and randomized-trial arm assignment so retries
+ * (higher run_attempt or follow-up pushes on the same PR) stay in the same episode.
+ *
+ * @param {{ repo: string, runId: string, event?: string, ref?: string, sha?: string }} s
+ * @returns {string}
+ */
+export function computeEpisodeId({ repo, runId, event, ref, sha }) {
+  const prMatch = typeof ref === 'string' ? ref.match(/^refs\/pull\/(\d+)\//) : null;
+  if (prMatch) return `${repo}:pr:${prMatch[1]}`;
+  const ev = typeof event === 'string' && event ? event : 'run';
+  if (typeof sha === 'string' && sha.trim()) {
+    const cleanRef = typeof ref === 'string' && ref ? ref : 'unknown';
+    return `${repo}:${ev}:${cleanRef}:${sha.trim().slice(0, 12)}`;
+  }
+  return `${repo}:${ev}:${runId}`;
+}
+
+/**
  * Check a Jev response body and pull out the two answers; null when it does not match the schema.
  *
  * @param {unknown} body
- * @returns {{ choice: string, probabilities: Record<string, number>, causedByPr: number, model: string, inputTokens: number } | null}
+ * @returns {{ choice: string, probabilities: Record<string, number>, causedByPr: number, model: string, inputTokens: number, outputTokens: number } | null}
  */
 export function parseJevResponse(body) {
   const b = /** @type {any} */ (body);
@@ -244,19 +267,29 @@ export function parseJevResponse(body) {
   }
   if (!pr || pr.type !== 'noul' || typeof pr.noul !== 'number' || !(pr.noul >= 0 && pr.noul <= 1)) return null;
   const tokens = Number(b?.usage?.input_tokens);
-  return { choice: kind.choice, probabilities, causedByPr: pr.noul, model: typeof b.model === 'string' ? b.model : JEV_MODEL, inputTokens: Number.isFinite(tokens) && tokens >= 0 ? tokens : 0 };
+  const outTokens = Number(b?.usage?.output_tokens);
+  return {
+    choice: kind.choice,
+    probabilities,
+    causedByPr: pr.noul,
+    model: typeof b.model === 'string' ? b.model : JEV_MODEL,
+    inputTokens: Number.isFinite(tokens) && tokens >= 0 ? tokens : 0,
+    outputTokens: Number.isFinite(outTokens) && outTokens >= 0 ? outTokens : 0,
+  };
 }
 
 /**
- * Ask Jev about one job. Never throws: every failure returns `{ status: 'error', reason }`.
+ * Ask Jev about one job. Never throws: every failure returns `{ status: 'error', reason, latencyMs }`.
  *
  * @param {object} request
  * @param {{ apiKey?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} opts
- * @returns {Promise<{ status: 'ok', answer: NonNullable<ReturnType<typeof parseJevResponse>> } | { status: 'skipped' | 'error', reason: string }>}
+ * @returns {Promise<{ status: 'ok', answer: NonNullable<ReturnType<typeof parseJevResponse>>, latencyMs: number } | { status: 'skipped' | 'error', reason: string, latencyMs: number }>}
  */
 export async function askJev(request, { apiKey, fetchImpl = globalThis.fetch, timeoutMs = JEV_TIMEOUT_MS }) {
-  if (!apiKey) return { status: 'skipped', reason: 'no_api_key' };
-  if (typeof fetchImpl !== 'function') return { status: 'error', reason: 'no_fetch' };
+  if (!apiKey) return { status: 'skipped', reason: 'no_api_key', latencyMs: 0 };
+  if (typeof fetchImpl !== 'function') return { status: 'error', reason: 'no_fetch', latencyMs: 0 };
+  const startedAt = Date.now();
+  const elapsed = () => Math.max(0, Date.now() - startedAt);
   let res;
   try {
     res = await fetchImpl(JEV_URL, {
@@ -267,17 +300,17 @@ export async function askJev(request, { apiKey, fetchImpl = globalThis.fetch, ti
     });
   } catch (err) {
     const name = /** @type {any} */ (err)?.name;
-    return { status: 'error', reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network' };
+    return { status: 'error', reason: name === 'TimeoutError' || name === 'AbortError' ? 'timeout' : 'network', latencyMs: elapsed() };
   }
-  if (!res || res.status !== 200) return { status: 'error', reason: `http_${Number(res?.status) || 0}` };
+  if (!res || res.status !== 200) return { status: 'error', reason: `http_${Number(res?.status) || 0}`, latencyMs: elapsed() };
   let body;
   try {
     body = await res.json();
   } catch {
-    return { status: 'error', reason: 'malformed_json' };
+    return { status: 'error', reason: 'malformed_json', latencyMs: elapsed() };
   }
   const answer = parseJevResponse(body);
-  return answer ? { status: 'ok', answer } : { status: 'error', reason: 'malformed_json' };
+  return answer ? { status: 'ok', answer, latencyMs: elapsed() } : { status: 'error', reason: 'malformed_json', latencyMs: elapsed() };
 }
 
 /**
@@ -292,16 +325,18 @@ const cell = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/[\\|`<>]/g
 
 /**
  * GitHub step-summary markdown for a triage report.
- * @param {{ jobs: any[], skipped: any[], totals: any }} report
+ * @param {{ episode_id?: string, jobs: any[], skipped: any[], totals: any }} report
  */
 export function formatSummary(report) {
   const t = report.totals;
+  const episodePart = report.episode_id ? `Episode: ${cell(report.episode_id)} · ` : '';
+  const latencyPart = typeof t.latency_ms === 'number' ? ` · latency: ${t.latency_ms}ms` : '';
   const out = [
     '## CI failure triage (shadow mode)',
     '',
     'Shadow mode: this job only reports. It never reruns jobs, comments, labels, or changes the CI result.',
     '',
-    `Failed jobs: ${t.failed_jobs} · rules: ${t.rule_classified} · Jev: ${t.jev_classified} · unclassified: ${t.unclassified} · Jev input tokens: ${t.jev_input_tokens} (~$${t.jev_est_usd.toFixed(5)})`,
+    `${episodePart}Failed jobs: ${t.failed_jobs} · rules: ${t.rule_classified} · Jev: ${t.jev_classified} · unclassified: ${t.unclassified} · Jev input tokens: ${t.jev_input_tokens} (~$${t.jev_est_usd.toFixed(5)})${latencyPart}`,
     '',
   ];
   if (report.jobs.length) {
