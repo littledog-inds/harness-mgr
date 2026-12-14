@@ -257,6 +257,12 @@ function judgePipeProbe(parsed, answer) {
   return { serverPid };
 }
 
+function makeAbortError() {
+  const err = Object.assign(new Error('Operation cancelled'), { code: 'ABORT_ERR', exitCode: 130 });
+  err.name = 'AbortError';
+  return err;
+}
+
 /**
  * A PowerShell process kept for the life of this client and fed one pipe name per probe, so every
  * connection is still checked without starting PowerShell each time. It never keeps Node alive
@@ -269,8 +275,9 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
   let child = null;
   let buf = '';
   let errText = '';
-  /** @type {{ resolve: (line: string) => void, reject: (err: Error) => void, timer: any }[]} */
+  /** @type {{ resolve: (line: string) => void, reject: (err: Error) => void, timer: any, abandoned: boolean, cleanup: (() => void) | null }[]} */
   const queue = [];
+  const hasActive = () => queue.some((item) => !item.abandoned);
   const setRef = (on) => {
     for (const h of [child, child?.stdin, child?.stdout, child?.stderr]) {
       try {
@@ -289,7 +296,8 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
     const err = new Error(`Windows identity check failed: ${reason}`);
     for (const r of queue.splice(0)) {
       clearTimeout(r.timer);
-      r.reject(err);
+      r.cleanup?.();
+      if (!r.abandoned) r.reject(err);
     }
   };
   const start = () => {
@@ -313,9 +321,10 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
         const r = queue.shift();
         if (!r) continue;
         clearTimeout(r.timer);
-        r.resolve(line);
+        r.cleanup?.();
+        if (!r.abandoned) r.resolve(line);
       }
-      if (queue.length === 0) setRef(false);
+      if (!hasActive()) setRef(false);
     });
     c.stderr.on('data', (chunk) => {
       errText = (errText + chunk).slice(-4000);
@@ -326,12 +335,38 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
     child = c;
   };
   return {
-    /** Resolves with the helper's answer line for one pipe name. */
-    probe(pipeName) {
+    /**
+     * Resolves with the helper's answer line for one pipe name.
+     *
+     * @param {string} pipeName
+     * @param {{ signal?: AbortSignal | null }} [probeOpts]
+     */
+    probe(pipeName, probeOpts = {}) {
+      const signal = probeOpts?.signal || null;
+      if (signal?.aborted) return Promise.reject(makeAbortError());
       return new Promise((resolve, reject) => {
         if (!child) start();
-        const r = { resolve, reject, timer: setTimeout(() => reset('timed out'), timeoutMs) };
+        /** @type {{ resolve: (line: string) => void, reject: (err: Error) => void, timer: any, abandoned: boolean, cleanup: (() => void) | null }} */
+        const r = {
+          resolve,
+          reject,
+          timer: setTimeout(() => reset('timed out'), timeoutMs),
+          abandoned: false,
+          cleanup: null,
+        };
         queue.push(r);
+        if (signal) {
+          const onAbort = () => {
+            if (r.abandoned) return;
+            r.abandoned = true;
+            r.cleanup = null;
+            r.timer?.unref?.();
+            if (!hasActive()) setRef(false);
+            reject(makeAbortError());
+          };
+          r.cleanup = () => signal.removeEventListener?.('abort', onAbort);
+          signal.addEventListener?.('abort', onAbort, { once: true });
+        }
         setRef(true);
         child.stdin.write(`${pipeName}\n`);
       });
@@ -350,14 +385,15 @@ let defaultHelper = null;
  *
  * @param {string} endpoint
  * @param {number | null | undefined} expectedPid
- * @param {{ helper?: { probe: (name: string) => Promise<string> } }} [opts]
+ * @param {{ helper?: { probe: (name: string, probeOpts?: { signal?: AbortSignal | null }) => Promise<string> }, signal?: AbortSignal | null }} [opts]
  * @feature remote-control
  * @boundary Verifies, through a long-lived trusted-root PowerShell helper, that a Windows named pipe's server is the session process and runs as the current user before the client sends its bearer token.
  */
 export async function verifyWindowsPipeServerIdentity(endpoint, expectedPid, opts = {}) {
   const parsed = parsePipeForProbe(endpoint, expectedPid);
+  if (opts.signal?.aborted) throw makeAbortError();
   const helper = opts.helper || (defaultHelper ??= createPipeIdentityHelper());
-  const line = await helper.probe(parsed.name);
+  const line = await helper.probe(parsed.name, opts.signal ? { signal: opts.signal } : undefined);
   const tab = line.indexOf('\t');
   const kind = tab >= 0 ? line.slice(0, tab) : line;
   if (kind !== 'ok') throw new Error(`Windows identity check failed: ${line.slice(tab + 1) || 'no answer'}`);
