@@ -347,9 +347,20 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
   const block = jobBlock('ci-gate');
   const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
   const baseEnv = windows ? { SystemRoot: process.env.SystemRoot } : {};
-  for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) baseEnv[key] = 'success';
+  const knownResultKeys = new Set();
+  for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) {
+    baseEnv[key] = 'success';
+    knownResultKeys.add(key);
+  }
+  assert.ok(knownResultKeys.size > 0, 'ci-gate must define RESULT_* env vars');
+  assert.ok(knownResultKeys.has('RESULT_FUZZ_MONKEY_LIFECYCLE'), 'ci-gate must define RESULT_FUZZ_MONKEY_LIFECYCLE');
 
-  const runGate = (overrides) => {
+  const runGate = (overrides = {}) => {
+    for (const key of Object.keys(overrides)) {
+      if (key.startsWith('RESULT_') && !knownResultKeys.has(key)) {
+        throw new Error(`Unknown RESULT_* override key: ${key}`);
+      }
+    }
     const run = spawnSync(bash, ['--noprofile', '--norc'], {
       input: script,
       encoding: 'utf8',
@@ -361,7 +372,17 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     return run;
   };
 
-  // 1. Docs-only PR: heavy suites + chaos + hostile-env skipped -> PASS
+  // 0. Guard: unknown RESULT_* override keys must throw so future renames cannot silently become no-ops (#990)
+  assert.throws(
+    () => runGate({ EVENT_NAME: 'pull_request', RESULT_CHAOS_LIFECYCLE: 'skipped' }),
+    /Unknown RESULT_\* override key: RESULT_CHAOS_LIFECYCLE/
+  );
+  assert.throws(
+    () => runGate({ EVENT_NAME: 'pull_request', RESULT_NONEXISTENT_JOB: 'skipped' }),
+    /Unknown RESULT_\* override key: RESULT_NONEXISTENT_JOB/
+  );
+
+  // 1. Docs-only PR: heavy suites + fuzz-monkey-lifecycle + hostile-env skipped -> PASS
   for (const event of ['pull_request', 'merge_group']) {
     const pass = runGate({
       EVENT_NAME: event,
@@ -373,10 +394,14 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       RESULT_TEST_NODE20_COMPAT: 'skipped',
       RESULT_TEST_NODE_LTS: 'skipped',
       RESULT_FULL_E2E: 'skipped',
-      RESULT_CHAOS_LIFECYCLE: 'skipped',
+      RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped',
       RESULT_HOSTILE_ENV: 'skipped',
     });
     assert.equal(pass.status, 0, `${event} docs-only should pass: ${pass.stdout}${pass.stderr}`);
+    assert.ok(
+      pass.stdout.includes(`fuzz-monkey-lifecycle: skipped (permitted on ${event})`),
+      `${event} docs-only must exercise skipping fuzz-monkey-lifecycle: ${pass.stdout}`
+    );
 
     // static-analysis or changes skipped/failed MUST fail even on docs-only
     for (const mustPassKey of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS']) {
@@ -388,16 +413,27 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
           RESULT_TEST: 'skipped',
           RESULT_TEST_MACOS: 'skipped',
           RESULT_TEST_WINDOWS: 'skipped',
-          RESULT_CHAOS_LIFECYCLE: 'skipped',
+          RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped',
           RESULT_HOSTILE_ENV: 'skipped',
           [mustPassKey]: bad,
         });
         assert.equal(fail.status, 1, `${event} ${mustPassKey}=${bad} must fail`);
       }
     }
+
+    // fuzz-monkey-lifecycle failure/cancelled MUST fail even on docs-only
+    for (const bad of ['failure', 'cancelled']) {
+      const fuzzBad = runGate({
+        EVENT_NAME: event,
+        DOCS_ONLY: 'true',
+        HOSTILE_ENV_RELEVANT: 'false',
+        RESULT_FUZZ_MONKEY_LIFECYCLE: bad,
+      });
+      assert.equal(fuzzBad.status, 1, `${event} docs-only RESULT_FUZZ_MONKEY_LIFECYCLE=${bad} must fail`);
+    }
   }
 
-  // 2. Non-hostile tooling PR: hostile-env skipped -> PASS; skipping test -> FAIL
+  // 2. Non-hostile tooling PR: hostile-env skipped -> PASS; skipping test or fuzz-monkey-lifecycle -> FAIL
   const nonHostilePass = runGate({
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
@@ -417,6 +453,16 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     RESULT_HOSTILE_ENV: 'skipped',
   });
   assert.equal(nonHostileSkipTest.status, 1);
+
+  const nonHostileSkipFuzz = runGate({
+    EVENT_NAME: 'pull_request',
+    DOCS_ONLY: 'false',
+    HOSTILE_ENV_RELEVANT: 'false',
+    RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped',
+    RESULT_HOSTILE_ENV: 'skipped',
+  });
+  assert.equal(nonHostileSkipFuzz.status, 1);
+  assert.ok(nonHostileSkipFuzz.stdout.includes('::error::fuzz-monkey-lifecycle: skipped'));
 
   // 3. Code/hostile-relevant PR: skipping hostile-env MUST FAIL
   const hostileSkippedOnCode = runGate({
