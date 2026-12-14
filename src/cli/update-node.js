@@ -5,7 +5,9 @@ import { isQuietMode } from './plain.js';
 
 export async function updateNodeFromCli(ctx) {
   const dryRun = isDryRun(ctx);
-  const opts = { onlyIds: ['util-node'], signal: ctx.signal, skipCacheWrite: dryRun };
+  const checkOnly = !dryRun && ctx.flags.has('--check');
+  const preview = dryRun || checkOnly;
+  const opts = { onlyIds: ['util-node'], signal: ctx.signal, skipCacheWrite: preview };
   const [row] = await getInstalledUtilitiesAsync(opts);
   if (!row) throw new CliError('Node.js utility not found.', { exitCode: 1, code: 'NOT_INSTALLED' });
   await checkUtilityLatestVersions([row], opts);
@@ -16,9 +18,13 @@ export async function updateNodeFromCli(ctx) {
     if (json || (isQuietMode(ctx) && !error)) return;
     (error ? console.error : console.log)(cleanSingleLine(line));
   };
-  if (dryRun) {
-    if (json) console.log(JSON.stringify({ ok: true, dryRun, id: row.id, latestVersion: row.latestVersion ?? null, guidance }));
-    else console.log(cleanSingleLine(guidance));
+  if (preview) {
+    if (json) {
+      console.log(JSON.stringify({
+        ok: true, dryRun, ...(checkOnly ? { checkOnly: true } : {}),
+        id: row.id, latestVersion: row.latestVersion ?? null, guidance,
+      }));
+    } else console.log(cleanSingleLine(guidance));
     return;
   }
   const result = await updateHostHarness(row, onLine, { signal: ctx.signal });

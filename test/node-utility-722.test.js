@@ -208,6 +208,10 @@ test('hm update util-node --dry-run previews the verified release without changi
   assert.equal(preview.dryRun, true);
   assert.equal(preview.latestVersion, version);
   assert.match(preview.guidance, /SHASUMS256.txt/);
+  const checkRes = spawnSync(process.execPath, [cli, 'update', 'util-node', '--check', '--json'], { env, encoding: 'utf8', timeout: 20000 });
+  assert.equal(checkRes.status, 0, checkRes.stderr);
+  const checkPreview = JSON.parse(checkRes.stdout);
+  assert.deepEqual([checkPreview.ok, checkPreview.dryRun, checkPreview.checkOnly, checkPreview.latestVersion], [true, false, true, version]);
   assert.ok(fs.realpathSync(f.active).startsWith(f.previous + path.sep));
   assert.deepEqual(fs.readdirSync(f.share), [path.basename(f.previous)]);
   assert.deepEqual(fs.readdirSync(cacheDir), ['node-lts.json']);

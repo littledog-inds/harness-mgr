@@ -813,7 +813,7 @@ async function runUpdateCommand(ctx, deps = null) {
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
-  const isDry = isDryRun(flags);
+  const isDry = isDryRun(ctx);
   const isCheck = flags.has('--check');
   const isPreview = isDry || isCheck;
   const { isNodeUtilityTarget, parseUpdateTargetId } = await import('../update-target-id.js');
@@ -822,11 +822,14 @@ async function runUpdateCommand(ctx, deps = null) {
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
-  if (!isDryRun(ctx)) requireOnlinePackageCommand('update');
+  // #722: util-node --dry-run previews from cached Active LTS even when offline.
   if (isNodeUtilityTarget(positional[0])) {
+    if (!isDry) requireOnlinePackageCommand('update');
     const { updateNodeFromCli } = await import('./update-node.js');
     return updateNodeFromCli(ctx);
   }
+  // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-update-dry-run-check-935.test.js).
+  requireOnlinePackageCommand('update');
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater
       ? [deps.scanner, deps.versions, deps.updater]
