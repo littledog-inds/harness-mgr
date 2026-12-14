@@ -516,3 +516,44 @@ test('#922 Guided Settings Advisor (#894/#895) guidance contract, enforcement, a
     assert.ok(visibleLength(row) <= 44);
   }
 });
+
+test('#922 live Guided Settings Advisor (hm setup --json and TUI modal) surfaces valid guidance', async () => {
+  const { ADVISOR_CATALOG } = await import('../src/advisor.js');
+  const { createAdvisorModalState, buildAdvisorModal } = await import('../src/tui/advisor.js');
+
+  const catalogCheck = validateAdvisorCatalogGuidance(ADVISOR_CATALOG);
+  assert.equal(catalogCheck.ok, true, catalogCheck.errors.join('; '));
+
+  const tmp = makeTempDir('hm-guidance-setup-');
+  try {
+    const cli = spawnSync(process.execPath, [BIN_HM, 'setup', '--all', '--json', '--no-color'], {
+      cwd: tmp,
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp, XDG_CONFIG_HOME: path.join(tmp, 'xdg'), NO_COLOR: '1' },
+      encoding: 'utf8',
+    });
+    assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+    const parsed = JSON.parse(cli.stdout);
+    assert.equal(validateCliJsonPayload('setup', parsed).ok, true);
+    assert.ok(Array.isArray(parsed.recommendations) && parsed.recommendations.length > 0);
+    for (const rec of parsed.recommendations) {
+      assert.equal(validateGuidance(rec.guidance).ok, true, `setup --json rec ${rec.id} missing valid guidance`);
+    }
+
+    const badSetup = structuredClone(parsed);
+    badSetup.recommendations[0].guidance = { basis: 'bogus', source: '', verifiedAt: 'bad' };
+    const badCheck = validateCliJsonPayload('setup', badSetup);
+    assert.equal(badCheck.ok, false);
+    assert.ok(badCheck.errors.some((e) => e.includes('guidance.basis')));
+
+    const modalState = createAdvisorModalState({
+      config: { autoBackupEnabled: false, useGithubToken: false },
+      env: { NO_COLOR: '1' },
+    });
+    const modal = buildAdvisorModal(modalState, 88, 28);
+    const rendered = stripAnsi(modal.join('\n'));
+    assert.ok(rendered.includes('Basis:'), 'Advisor modal must render guidance Basis');
+    assert.ok(rendered.includes('Source:'), 'Advisor modal must render guidance Source');
+  } finally {
+    rmTemp(tmp);
+  }
+});

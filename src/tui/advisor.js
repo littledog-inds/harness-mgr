@@ -20,6 +20,7 @@ import {
   getPendingRecommendations,
   planHmRecommendations,
 } from '../advisor.js';
+import { buildAdvisorGuidanceTuiLines } from '../advisor-guidance.js';
 import { isEnterKey, isLeftKey, isRightKey } from './input.js';
 
 function clipLine(str, maxWidth, isAscii) {
@@ -152,6 +153,13 @@ function buildReviewBody(am, innerW, isAscii) {
   const wrapped = wrapText(safeProse(rec.why, isAscii), Math.max(16, innerW - 3));
   for (const part of wrapped) {
     out.push(clipLine(`  ${theme.text(part)}`, innerW, isAscii));
+  }
+  const guidanceLines = buildAdvisorGuidanceTuiLines(rec, innerW, { indent: ' ' });
+  if (guidanceLines.length > 0) {
+    out.push('');
+    for (const line of guidanceLines) {
+      out.push(clipLine(line, innerW, isAscii));
+    }
   }
   return { lines: out, stepText };
 }
