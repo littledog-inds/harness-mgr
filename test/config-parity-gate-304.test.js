@@ -635,6 +635,16 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.copyFileSync(path.join(REPO_ROOT, rel), dst);
     }
+    const settingsSubDir = path.join(REPO_ROOT, 'src', 'tui', 'settings');
+    if (fs.existsSync(settingsSubDir)) {
+      const dstSubDir = path.join(tmpRepo, 'src', 'tui', 'settings');
+      fs.mkdirSync(dstSubDir, { recursive: true });
+      for (const entry of fs.readdirSync(settingsSubDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith('.js')) {
+          fs.copyFileSync(path.join(settingsSubDir, entry.name), path.join(dstSubDir, entry.name));
+        }
+      }
+    }
 
     // Baseline temp copy passes
     const baseRes = checkConfigSurfaceParity(tmpRepo);
@@ -672,7 +682,7 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     fs.writeFileSync(path.join(tmpRepo, 'package.json'), JSON.stringify({ type: 'module' }) + '\n', 'utf8');
 
     // Wire it into Preferences (as a complete row), a dedicated human show line, a dedicated CLI setter branch, and docs/configuration.md -> must PASS!
-    const settingsPath = path.join(tmpRepo, 'src', 'tui', 'settings.js');
+    const settingsPath = path.join(tmpRepo, 'src', 'tui', 'settings', 'rows-advanced.js');
     fs.writeFileSync(
       settingsPath,
       fs.readFileSync(settingsPath, 'utf8').replace(
