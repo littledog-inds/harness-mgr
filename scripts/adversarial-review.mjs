@@ -520,14 +520,16 @@ export const MAX_REPEAT_PAIRS = 48;
 const MAX_FINDING_LINES = 6;
 const MAX_SCAN_LINES = 20_000;
 
-// Structured severity markers from the review prompt's report format (#857). All quantifiers are bounded.
+// #857: structured severity markers from the prompt's report format. All quantifiers are bounded.
+// Leading indentation is measured and stripped by the Markdown block state machine (or bounded in
+// matchSeverityMarker for raw-line callers) before matching.
 // `- Severity: HIGH`, `**Severity:** **CRITICAL**`, `### Severity: LOW` (never the `[CRITICAL | HIGH | ...]` template).
 const SEVERITY_FIELD_RE =
-  /^ {0,8}(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})?[*_`]{0,3}severity[*_`]{0,3}[ \t]{0,8}[:=][*_`]{0,3}[ \t]{0,8}[*_`[(]{0,3}[ \t]{0,8}(critical|high|medium|low)(?![A-Za-z0-9])(?![*_`\])]{0,3}[ \t]{0,8}[|/])/i;
+  /^(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})?[*_`]{0,3}severity[*_`]{0,3}[ \t]{0,8}[:=][*_`]{0,3}[ \t]{0,8}[*_`[(]{0,3}[ \t]{0,8}(critical|high|medium|low)(?![A-Za-z0-9])(?![*_`\])]{0,3}[ \t]{0,8}[|/])/i;
 // `- [HIGH] ...`, `### [CRITICAL] ...`, `1. **(HIGH)** ...`, and `### HIGH: ...` headings.
 const SEVERITY_TAG_RE =
-  /^ {0,8}(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})[*_`]{0,3}[[(][ \t]{0,8}(critical|high|medium|low)[ \t]{0,8}[\])]/i;
-const SEVERITY_HEADING_RE = /^ {0,3}#{1,6}[ \t]{1,8}[*_`]{0,3}(critical|high|medium|low)[*_`]{0,3}[ \t]{0,8}[:—–-]/i;
+  /^(?:(?:[-*+]|\d{1,3}[.)])[ \t]{1,8}|#{1,6}[ \t]{1,8})[*_`]{0,3}[[(][ \t]{0,8}(critical|high|medium|low)[ \t]{0,8}[\])]/i;
+const SEVERITY_HEADING_RE = /^#{1,6}[ \t]{1,8}[*_`]{0,3}(critical|high|medium|low)[*_`]{0,3}[ \t]{0,8}[:—–-]/i;
 // Codex native review bullets: `- [P0] ...` / `- [P1] ...` block like CRITICAL/HIGH.
 const NATIVE_BLOCK_RE = /^ {0,8}(?:[-*+][ \t]{1,8})?\[P[01]\]/;
 const FENCE_RE = /^ {0,3}(?:`{3,}|~{3,})/;
@@ -538,12 +540,179 @@ const WIN_USER_HOME_RE = /\b[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}[^\\/\s"'`]{1,64}/
 const NEW_ITEM_RE = /^ {0,3}(?:#{1,6}[ \t]|\d{1,3}[.)][ \t])/;
 
 /**
+ * Measure CommonMark leading indentation in columns (tabs expand to 4-column stops)
+ * and return the index of the first non-space/tab character.
+ * @param {string} line
+ * @returns {{ cols: number, contentIdx: number }}
+ */
+function measureIndent(line) {
+  let cols = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line.charCodeAt(i);
+    if (ch === 32) {
+      cols += 1;
+      i += 1;
+    } else if (ch === 9) {
+      cols += 4 - (cols % 4);
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return { cols, contentIdx: i };
+}
+
+/**
+ * Return true if `line` starting at `startIdx` is a CommonMark thematic break (`---`, `***`, `___`).
+ * @param {string} line
+ * @param {number} [startIdx=0]
+ * @returns {boolean}
+ */
+function isThematicBreakAt(line, startIdx = 0) {
+  if (startIdx >= line.length) return false;
+  const marker = line[startIdx];
+  if (marker !== '-' && marker !== '*' && marker !== '_') return false;
+  let count = 0;
+  for (let i = startIdx; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === marker) count++;
+    else if (ch !== ' ' && ch !== '\t') return false;
+  }
+  return count >= 3;
+}
+
+/**
+ * Return true if `slice` (left-trimmed) is a CommonMark ATX heading (`#`..`######` + space/tab/EOL).
+ * @param {string} slice
+ * @returns {boolean}
+ */
+function isAtxHeading(slice) {
+  let hashes = 0;
+  while (hashes < slice.length && hashes < 7 && slice.charCodeAt(hashes) === 35) hashes++;
+  if (hashes < 1 || hashes > 6) return false;
+  if (hashes === slice.length) return true;
+  const next = slice.charCodeAt(hashes);
+  return next === 32 || next === 9;
+}
+
+/**
+ * Return true if `slice` (left-trimmed) is a CommonMark Setext H1 underline (`===...` + optional spaces/tabs).
+ * @param {string} slice
+ * @returns {boolean}
+ */
+function isSetextH1Underline(slice) {
+  if (!slice || slice.charCodeAt(0) !== 61) return false;
+  let i = 0;
+  while (i < slice.length && slice.charCodeAt(i) === 61) i++;
+  while (i < slice.length && (slice.charCodeAt(i) === 32 || slice.charCodeAt(i) === 9)) i++;
+  return i === slice.length;
+}
+
+/**
+ * Match a fenced code block delimiter (3+ backticks or tildes) at the start of `slice`.
+ * @param {string} slice
+ * @returns {{ char: string, len: number, rest: string } | null}
+ */
+function matchFenceContent(slice) {
+  if (!slice) return null;
+  const ch = slice[0];
+  if (ch !== '`' && ch !== '~') return null;
+  let len = 0;
+  while (len < slice.length && slice[len] === ch) len++;
+  if (len < 3) return null;
+  return { char: ch, len, rest: slice.slice(len) };
+}
+
+/**
+ * Parse a CommonMark list item marker at `contentIdx` (column `cols`).
+ * Optional `nonBreakMask` caches marker chars (`-`=1, `*`=2, `_`=4) already proven not to form
+ * a thematic break through end-of-line so nested marker peeling stays strictly O(n).
+ * @param {string} line
+ * @param {number} cols
+ * @param {number} contentIdx
+ * @param {{ mask: number }} [nonBreakState]
+ * @returns {{ contentCol: number, isEmpty: boolean, restIsIndentedCode: boolean, afterMarkerIdx: number } | null}
+ */
+function parseListItemMarker(line, cols, contentIdx, nonBreakState = null) {
+  if (contentIdx >= line.length) return null;
+  const first = line[contentIdx];
+  if (first === '-' || first === '*') {
+    const bit = first === '-' ? 1 : 2;
+    if (!nonBreakState || (nonBreakState.mask & bit) === 0) {
+      if (isThematicBreakAt(line, contentIdx)) return null;
+      if (nonBreakState) nonBreakState.mask |= bit;
+    }
+  }
+
+  let markerLen = 0;
+  if (first === '-' || first === '*' || first === '+') {
+    markerLen = 1;
+  } else {
+    let digits = 0;
+    while (digits < 9 && contentIdx + digits < line.length) {
+      const code = line.charCodeAt(contentIdx + digits);
+      if (code >= 48 && code <= 57) digits++;
+      else break;
+    }
+    if (digits > 0 && contentIdx + digits < line.length) {
+      const punct = line[contentIdx + digits];
+      if (punct === '.' || punct === ')') {
+        markerLen = digits + 1;
+      }
+    }
+  }
+  if (markerLen === 0) return null;
+
+  const markerEnd = contentIdx + markerLen;
+  const afterMarkerCol = cols + markerLen;
+  if (markerEnd === line.length) {
+    return { contentCol: afterMarkerCol + 1, isEmpty: true, restIsIndentedCode: false, afterMarkerIdx: markerEnd };
+  }
+
+  let c = afterMarkerCol;
+  let idx = markerEnd;
+  while (idx < line.length) {
+    const code = line.charCodeAt(idx);
+    if (code === 32) {
+      c += 1;
+      idx += 1;
+    } else if (code === 9) {
+      c += 4 - (c % 4);
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  const wsCols = c - afterMarkerCol;
+  if (wsCols === 0) return null;
+  if (idx === line.length) {
+    return { contentCol: afterMarkerCol + 1, isEmpty: true, restIsIndentedCode: false, afterMarkerIdx: idx };
+  }
+  if (wsCols >= 5) {
+    return { contentCol: afterMarkerCol + 1, isEmpty: false, restIsIndentedCode: true, afterMarkerIdx: idx };
+  }
+  return { contentCol: c, isEmpty: false, restIsIndentedCode: false, afterMarkerIdx: idx };
+}
+
+/**
  * Return the structured severity a review line reports, or null.
+ * Accepts either a left-trimmed slice (from the Markdown block state machine) or a raw line
+ * with up to 8 leading spaces (headings require <= 3 leading spaces and `allowHeading === true`).
  * @param {string} rawLine
+ * @param {boolean} [allowHeading=true]
  * @returns {'critical'|'high'|'medium'|'low'|null}
  */
-export function matchSeverityMarker(rawLine) {
-  const m = rawLine.match(SEVERITY_FIELD_RE) || rawLine.match(SEVERITY_TAG_RE) || rawLine.match(SEVERITY_HEADING_RE);
+export function matchSeverityMarker(rawLine, allowHeading = true) {
+  const { cols, contentIdx } = measureIndent(rawLine);
+  if (cols > 8 || (contentIdx > 0 && rawLine.slice(0, contentIdx).includes('\t'))) return null;
+  const trimmedLeft = contentIdx === 0 ? rawLine : rawLine.slice(contentIdx);
+  const headingOk = allowHeading && cols <= 3;
+  if (!headingOk && trimmedLeft.startsWith('#')) return null;
+  const m =
+    trimmedLeft.match(SEVERITY_FIELD_RE) ||
+    trimmedLeft.match(SEVERITY_TAG_RE) ||
+    (headingOk ? trimmedLeft.match(SEVERITY_HEADING_RE) : null);
   return m ? /** @type {'critical'|'high'|'medium'|'low'} */ (m[1].toLowerCase()) : null;
 }
 
@@ -1114,7 +1283,14 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
   }
 
   let fence = null;
+  /** @type {{ char: string, len: number, baseCol: number } | null} */
+  let nestedFence = null;
   let inBlockquote = false;
+  /** @type {Array<{ contentCol: number, isEmpty: boolean }>} */
+  const listStack = [];
+  let inIndentedCode = false;
+  let indentedCodeMinCol = 0;
+  let canStartIndentedCode = true;
   const hunkState = { old: 0, new: 0 };
   let hasBlockDirective = false;
   let hasPassDirective = false;
@@ -1128,6 +1304,12 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
   let severityBlocking = 0;
   let severityAdvisory = 0;
   let terminal = { verdict: null, line: null, ambiguous: false };
+
+  const popListStackTo = (cols) => {
+    while (listStack.length > 0 && listStack[listStack.length - 1].contentCol > cols) {
+      listStack.pop();
+    }
+  };
 
   const isClosingFenceLine = (line, activeFence) => {
     const fm = matchTopFenceLine(line);
@@ -1158,6 +1340,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
         hunkState.old = 0;
         hunkState.new = 0;
         inBlockquote = false;
+        inIndentedCode = false;
+        canStartIndentedCode = true;
         continue;
       }
     }
@@ -1171,7 +1355,39 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       inBlockquote = false;
+      canStartIndentedCode = true;
+      if (listStack.length > 0 && listStack[listStack.length - 1].isEmpty) {
+        listStack.pop();
+      }
       continue;
+    }
+
+    const { cols, contentIdx } = measureIndent(rawLine);
+    const trimmedLeft = rawLine.slice(contentIdx);
+
+    // Dedenting below a list-nested fence's owning list item closes the nested fence (CommonMark).
+    // If the dedented line is itself a matching bare closing fence (slightly under-indented),
+    // consume it as the closing delimiter so it cannot open a bogus top-level fence.
+    if (!fence && nestedFence && cols < nestedFence.baseCol) {
+      const closingNested = matchFenceContent(trimmedLeft);
+      const isMatchingNestedClose = Boolean(
+        closingNested &&
+          closingNested.char === nestedFence.char &&
+          closingNested.len >= nestedFence.len &&
+          closingNested.rest.trim() === ''
+      );
+      nestedFence = null;
+      canStartIndentedCode = true;
+      if (isMatchingNestedClose) {
+        inBlockquote = false;
+        inIndentedCode = false;
+        popListStackTo(cols);
+        if (reviewer === 'codex') {
+          inAdvisoryItem = false;
+          hasAdvisoryDisqualifier = true;
+        }
+        continue;
+      }
     }
 
     const fenceMatch = matchTopFenceLine(rawLine);
@@ -1181,12 +1397,15 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
         fence = null;
         isFenceDelimiter = true;
       }
-    } else if (fenceMatch && !(fenceMatch.char === '`' && fenceMatch.rest.includes('`'))) {
+    } else if (!nestedFence && fenceMatch && !(fenceMatch.char === '`' && fenceMatch.rest.includes('`'))) {
       fence = { char: fenceMatch.char, len: fenceMatch.len };
       isFenceDelimiter = true;
     }
     if (isFenceDelimiter) {
       inBlockquote = false;
+      inIndentedCode = false;
+      popListStackTo(cols);
+      canStartIndentedCode = fence === null;
       if (reviewer === 'codex') {
         inAdvisoryItem = false;
         hasAdvisoryDisqualifier = true;
@@ -1195,6 +1414,12 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     }
 
     if (updateHunkHeader(rawLine, hunkState)) {
+      if (!fence) {
+        inIndentedCode = false;
+        nestedFence = null;
+        popListStackTo(cols);
+        canStartIndentedCode = true;
+      }
       if (reviewer === 'codex') {
         inAdvisoryItem = false;
         hasAdvisoryDisqualifier = true;
@@ -1202,10 +1427,12 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
       continue;
     }
 
+    let clearedBlockquoteMarker = false;
     if (!fence) {
       const withoutListPrefix = rawLine.replace(/^(?: {0,3}(?:[-*+]|\d+[.)])[ \t]+)+/, '');
       if (/^ {0,3}>[ \t]*$/.test(withoutListPrefix)) {
         inBlockquote = false;
+        clearedBlockquoteMarker = true;
       } else if (/^ {0,3}>/.test(withoutListPrefix)) {
         inBlockquote = true;
       } else if (
@@ -1217,11 +1444,130 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
       }
     }
 
+    // #893: track CommonMark indented code blocks, nested lists, and list-nested fences so
+    // severity markers quoted inside code blocks do not block verdict recovery while nested
+    // list severity fields stay recognized.
+    let skipSeverity = Boolean(fence || inBlockquote);
+    let allowSeverityHeading = true;
+    let severitySlice = trimmedLeft;
+    if (!fence) {
+      if (nestedFence) {
+        skipSeverity = true;
+        if (cols <= nestedFence.baseCol + 3) {
+          const nfm = matchFenceContent(trimmedLeft);
+          if (nfm && nfm.char === nestedFence.char && nfm.len >= nestedFence.len && nfm.rest.trim() === '') {
+            nestedFence = null;
+            canStartIndentedCode = true;
+          }
+        }
+      } else if (inBlockquote) {
+        inIndentedCode = false;
+        popListStackTo(cols);
+        if (trimmedLeft[0] !== '>') {
+          const bqList = parseListItemMarker(rawLine, cols, contentIdx);
+          if (bqList) {
+            listStack.push({ contentCol: bqList.contentCol, isEmpty: bqList.isEmpty });
+          }
+        }
+        canStartIndentedCode = false;
+      } else if (clearedBlockquoteMarker) {
+        inIndentedCode = false;
+        popListStackTo(cols);
+        canStartIndentedCode = true;
+        skipSeverity = true;
+      } else if (inIndentedCode && cols >= indentedCodeMinCol) {
+        skipSeverity = true;
+      } else {
+        if (inIndentedCode) {
+          inIndentedCode = false;
+          canStartIndentedCode = true;
+        }
+        popListStackTo(cols);
+        const baseCol = listStack.length > 0 ? listStack[listStack.length - 1].contentCol : 0;
+        const relativeIndent = cols - baseCol;
+        allowSeverityHeading = relativeIndent <= 3;
+
+        if (canStartIndentedCode && relativeIndent >= 4) {
+          inIndentedCode = true;
+          indentedCodeMinCol = baseCol + 4;
+          skipSeverity = true;
+        } else {
+          const nfm = relativeIndent <= 3 ? matchFenceContent(trimmedLeft) : null;
+          if (nfm && !(nfm.char === '`' && nfm.rest.includes('`'))) {
+            nestedFence = { char: nfm.char, len: nfm.len, baseCol };
+            canStartIndentedCode = false;
+            skipSeverity = true;
+          } else if (
+            relativeIndent <= 3 &&
+            (isAtxHeading(trimmedLeft) ||
+              isThematicBreakAt(rawLine, contentIdx) ||
+              (!canStartIndentedCode && isSetextH1Underline(trimmedLeft)))
+          ) {
+            canStartIndentedCode = true;
+          } else {
+            const nonBreakState = { mask: 0 };
+            const listItem = relativeIndent <= 3 ? parseListItemMarker(rawLine, cols, contentIdx, nonBreakState) : null;
+            if (listItem) {
+              listStack.push({ contentCol: listItem.contentCol, isEmpty: listItem.isEmpty });
+              if (listItem.restIsIndentedCode) {
+                inIndentedCode = true;
+                indentedCodeMinCol = listItem.contentCol + 4;
+                canStartIndentedCode = false;
+                skipSeverity = true;
+              } else if (listItem.isEmpty) {
+                canStartIndentedCode = true;
+              } else {
+                let lastMarkerIdx = contentIdx;
+                let curCol = listItem.contentCol;
+                let curIdx = listItem.afterMarkerIdx;
+                let nested = parseListItemMarker(rawLine, curCol, curIdx, nonBreakState);
+                while (nested) {
+                  lastMarkerIdx = curIdx;
+                  listStack.push({ contentCol: nested.contentCol, isEmpty: nested.isEmpty });
+                  if (nested.restIsIndentedCode) {
+                    inIndentedCode = true;
+                    indentedCodeMinCol = nested.contentCol + 4;
+                    skipSeverity = true;
+                    break;
+                  }
+                  if (nested.isEmpty) {
+                    canStartIndentedCode = true;
+                    break;
+                  }
+                  curCol = nested.contentCol;
+                  curIdx = nested.afterMarkerIdx;
+                  nested = parseListItemMarker(rawLine, curCol, curIdx, nonBreakState);
+                }
+                if (lastMarkerIdx !== contentIdx) {
+                  severitySlice = rawLine.slice(lastMarkerIdx);
+                }
+                if (!inIndentedCode && !listStack[listStack.length - 1].isEmpty) {
+                  const curSlice = rawLine.slice(curIdx);
+                  const inlineFence = matchFenceContent(curSlice);
+                  if (inlineFence && !(inlineFence.char === '`' && inlineFence.rest.includes('`'))) {
+                    nestedFence = { char: inlineFence.char, len: inlineFence.len, baseCol: curCol };
+                    canStartIndentedCode = false;
+                    skipSeverity = true;
+                  } else if (isAtxHeading(curSlice) || isThematicBreakAt(rawLine, curIdx)) {
+                    canStartIndentedCode = true;
+                  } else {
+                    canStartIndentedCode = false;
+                  }
+                }
+              }
+            } else {
+              canStartIndentedCode = false;
+            }
+          }
+        }
+      }
+    }
+
     if (reviewer === 'codex') {
-      if (!fence && !inBlockquote && allowPass && rawLine.startsWith('Full review comments:')) {
+      if (!fence && !nestedFence && !inBlockquote && allowPass && rawLine.startsWith('Full review comments:')) {
         hasNativeComments = true;
       }
-      if (fence || inBlockquote) {
+      if (fence || nestedFence || inBlockquote) {
         inAdvisoryItem = false;
         hasAdvisoryDisqualifier = true;
       } else {
@@ -1260,8 +1606,8 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
       }
     }
 
-    if (!fence && !inBlockquote) {
-      const severity = matchSeverityMarker(rawLine);
+    if (!skipSeverity) {
+      const severity = matchSeverityMarker(severitySlice, allowSeverityHeading);
       if (severity === 'critical' || severity === 'high') severityBlocking++;
       else if (severity) severityAdvisory++;
     }
@@ -1294,6 +1640,7 @@ function scanAssessmentLines(rawLines, { reviewer, allowPass }) {
     hasNativeComments,
     hasNativeAdvisory,
     hasAdvisoryDisqualifier,
+    hasUnclosedFence: Boolean(fence || nestedFence),
     lastBlockLine,
     severityBlocking,
     severityAdvisory,
@@ -1360,6 +1707,7 @@ export function extractPreCommitAssessment(stdout, reviewer = 'codex') {
     hasNativeBlock,
     hasNativeComments: tail.hasNativeComments,
     hasNativeAdvisoryOnly,
+    hasUnclosedFence: tail.hasUnclosedFence,
     isSeverityBlock,
     severityCounts: { blocking: severityBlocking, advisory: tail.severityAdvisory },
   };
@@ -2522,7 +2870,13 @@ export function needsVerdictRecovery(result, reviewer = 'codex') {
   if (INCOMPLETE_REVIEW_RE.test(result.stdout)) return false;
   if (reviewer === 'codex' && detectCodexFallbackReason(result, { isPreCommit: true }) !== null) return false;
   const assessment = extractPreCommitAssessment(result.stdout, reviewer);
-  if (assessment.isBlock || assessment.hasVerdict || assessment.hasNativeComments || assessment.hasNativeAdvisoryOnly) {
+  if (
+    assessment.isBlock ||
+    assessment.hasVerdict ||
+    assessment.hasNativeComments ||
+    assessment.hasNativeAdvisoryOnly ||
+    assessment.hasUnclosedFence
+  ) {
     return false;
   }
   return extractPreCommitAssessment(`${result.stdout.trimEnd()}\n\nVERDICT: PASS\n`, reviewer).isPass;
