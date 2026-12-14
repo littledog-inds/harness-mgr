@@ -1123,7 +1123,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           run: () => confirmApplyDoctorItemFix(item),
         });
       }
-      if (item.kind === 'path-hygiene' && (item.hygieneKind === 'dead' || item.hygieneKind === 'duplicates')) {
+      if (item.kind === 'path-hygiene' && isItemAutoFixable(item)) {
         actions.push({
           label: 'Clean dead & duplicate User PATH entries',
           hint: '[f] safe-auto',

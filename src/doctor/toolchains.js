@@ -1,10 +1,11 @@
 // Doctor submodule: toolchains.js
 
 import path from 'node:path';
-import { IS_WIN, IS_MAC, IS_WSL } from '../platform.js';
+import { IS_WSL } from '../platform.js';
 import { nativePathEntry } from '../inventory-cache.js';
 import { getWinPathExts, statSafe } from '../fs-safe.js';
 import { isExecutableFilePure, isWslUncPath } from './helpers.js';
+import { splitPathQuoteAware } from './path-split.js';
 import { CORE_TOOLCHAINS } from './constants.js';
 
 const ESSENTIAL_TOOLCHAINS = new Set(['node', 'npm', 'git']);
@@ -45,9 +46,10 @@ function findToolInDirsPure(cmdName, dirs, isWin, winExts) {
  * so stopped WSL2 distributions are never woken.
  */
 export function checkPathAndToolchains(opts = {}) {
-  const isWin = opts.platform ? opts.platform === 'win32' : IS_WIN;
-  const isMac = opts.platform ? opts.platform === 'darwin' : IS_MAC;
-  const isWsl = (opts.platform || process.platform) === 'linux' && (opts.isWsl ?? IS_WSL);
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  const isMac = platform === 'darwin';
+  const isWsl = platform === 'linux' && (opts.isWsl ?? IS_WSL);
   const delimiter = opts.delimiter || (isWin ? ';' : ':');
   const env = opts.env || process.env;
   const rawPath =
@@ -55,10 +57,7 @@ export function checkPathAndToolchains(opts = {}) {
       ? String(opts.pathEnv || '')
       : String(env.PATH || env.Path || '');
 
-  const rawEntries = rawPath
-    .split(delimiter)
-    .map((p) => p.trim().replace(/^"|"$/g, ''))
-    .filter(Boolean);
+  const rawEntries = splitPathQuoteAware(rawPath, delimiter).map(({ unquoted }) => unquoted);
 
   const seen = new Set();
   const validDirs = [];
@@ -133,7 +132,8 @@ export function checkPathAndToolchains(opts = {}) {
       sizeBytes: 0,
       dirs: deadDirs,
       hygieneKind: 'dead',
-      actions: ['fix-path-hygiene'],
+      platform,
+      actions: isWin ? ['fix-path-hygiene'] : [],
     });
   }
 
@@ -150,7 +150,8 @@ export function checkPathAndToolchains(opts = {}) {
       sizeBytes: 0,
       dirs: duplicates,
       hygieneKind: 'duplicates',
-      actions: ['fix-path-hygiene'],
+      platform,
+      actions: isWin ? ['fix-path-hygiene'] : [],
     });
   }
 
@@ -167,6 +168,7 @@ export function checkPathAndToolchains(opts = {}) {
       sizeBytes: 0,
       dirs: unprobedDirs,
       hygieneKind: 'skipped-wsl',
+      platform,
       actions: [],
     });
   }

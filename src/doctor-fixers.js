@@ -42,6 +42,7 @@ import { configFixTier, planConfigFinding } from './doctor/fix-config-findings.j
 import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './doctor/fix-instruction-findings.js';
 import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
+import { splitPathQuoteAware } from './doctor/path-split.js';
 import {
   getCacheBloatFixTier,
   planCacheBloatFix as planCacheBloatFixImpl,
@@ -199,6 +200,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   // Tier 1: deterministic safe auto-fixes
   'auth-perms': 'safe-auto',
   'hook-crlf': 'safe-auto',
+  // Tier 1 on Windows (HKCU\Environment\Path); manual-guided on POSIX (getItemFixTier).
   'path-hygiene': 'safe-auto',
   'stale-lock': 'safe-auto',
   artifact: 'safe-auto',
@@ -301,9 +303,10 @@ export function isFixableWinTomlBackslashItem(item) {
 /**
  * Item-aware fixability tier resolver used uniformly by diagnostics, summaries, planning, CLI, and TUI.
  * @param {any} item
+ * @param {{ platform?: string }} [opts]
  * @returns {FixTier}
  */
-export function getItemFixTier(item) {
+export function getItemFixTier(item, opts) {
   if (!item || typeof item !== 'object') return FIX_TIERS.MANUAL_GUIDED;
   if (isFixableWinTomlBackslashItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
   if (isDuplicateParagraphItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
@@ -312,8 +315,16 @@ export function getItemFixTier(item) {
   if (NODE_DOCTOR_KINDS.has(item.kind)) {
     return isNodeUpgradeAutoFixable(item) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
-  if (item.kind === 'path-hygiene' && item.hygieneKind === 'skipped-wsl') {
-    return FIX_TIERS.MANUAL_GUIDED;
+  if (item.kind === 'path-hygiene') {
+    const platform =
+      typeof opts?.platform === 'string'
+        ? opts.platform
+        : typeof item.platform === 'string'
+          ? item.platform
+          : process.platform;
+    if (platform !== 'win32' || item.hygieneKind === 'skipped-wsl') {
+      return FIX_TIERS.MANUAL_GUIDED;
+    }
   }
   if (item.kind === 'cache-bloat') {
     return getCacheBloatFixTier(item, FIX_TIERS);
@@ -386,12 +397,13 @@ export function summarizeFixTiers(items) {
 /**
  * Returns true if a specific Doctor item has an automated Tier 1 or Tier 2 fixer available.
  * @param {any} item
+ * @param {{ platform?: string }} [opts]
  * @returns {boolean}
  */
-export function isItemAutoFixable(item) {
+export function isItemAutoFixable(item, opts) {
   if (!item || typeof item !== 'object') return false;
   if (isFixableWinTomlBackslashItem(item) || promotedTier(item)) return true;
-  if (getItemFixTier(item) === FIX_TIERS.MANUAL_GUIDED) return false;
+  if (getItemFixTier(item, opts) === FIX_TIERS.MANUAL_GUIDED) return false;
   switch (item.kind) {
     case 'auth-perms':
       return Boolean(item.path);
@@ -1103,7 +1115,7 @@ const WIN_READ_USER_PATH_PS = [
   `} finally { if ($k) { $k.Close() } }`,
 ].join('\n');
 
-const WIN_WRITE_USER_PATH_PS = [
+export const WIN_WRITE_USER_PATH_PS = [
   `$ErrorActionPreference = 'Stop'`,
   `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)`,
   `$newVal = $env:HM_NEW_USER_PATH`,
@@ -1122,47 +1134,14 @@ const WIN_WRITE_USER_PATH_PS = [
   `  Write-Error $_.Exception.Message`,
   `  exit 1`,
   `} finally { $k.Close() }`,
+  `try {`,
+  `  $sig = '[DllImport("user32.dll",SetLastError=true,CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd,uint Msg,UIntPtr wParam,string lParam,uint fuFlags,uint uTimeout,out UIntPtr lpdwResult);'`,
+  `  $u32 = Add-Type -MemberDefinition $sig -Name 'HmEnvBroadcast' -Namespace 'Win32' -PassThru`,
+  `  $res = [UIntPtr]::Zero; $WM_SETTINGCHANGE = 0x001A`,
+  `  [void]$u32::SendMessageTimeout([IntPtr]0xffff, $WM_SETTINGCHANGE, [UIntPtr]::Zero, 'Environment', 0x0002, 1000, [ref]$res)`,
+  `} catch { $null = $_ }`,
   `Write-Output 'OK'`,
 ].join('\n');
-
-/**
- * Quote-aware PATH splitter that preserves quoted Windows entries containing semicolons
- * (e.g. `"C:\dir;with;semi"`).
- *
- * @param {string} rawPath
- * @param {string} delimiter
- * @returns {Array<{ raw: string, unquoted: string }>}
- */
-function splitPathQuoteAware(rawPath, delimiter) {
-  const s = String(rawPath || '');
-  const out = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-      cur += ch;
-      continue;
-    }
-    if (ch === delimiter && !inQuotes) {
-      const trimmed = cur.trim();
-      if (trimmed) {
-        const unquoted = trimmed.replace(/^"|"$/g, '').trim();
-        if (unquoted) out.push({ raw: trimmed, unquoted });
-      }
-      cur = '';
-      continue;
-    }
-    cur += ch;
-  }
-  const tail = cur.trim();
-  if (tail) {
-    const unquoted = tail.replace(/^"|"$/g, '').trim();
-    if (unquoted) out.push({ raw: tail, unquoted });
-  }
-  return out;
-}
 
 function expandWindowsEnvVars(entry, envObj) {
   const upperMap = new Map();
@@ -1418,6 +1397,7 @@ async function planPathHygieneFix(item, opts = {}) {
     const sample = dirs.slice(0, 3).join(', ');
     return {
       ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
       manualGuidance:
@@ -7552,7 +7532,7 @@ export async function planDoctorFix(item, opts = {}) {
         kind: item.kind,
         key: item.key,
         title: item.title,
-        fixTier: getItemFixTier(item),
+        fixTier: getItemFixTier(item, opts),
         reason: 'Manual-guided diagnostic (no automated fixer)',
         remediationSteps: buildTier3RemediationSteps(item, opts),
       };
@@ -7717,7 +7697,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     if (!item || typeof item !== 'object') continue;
     const isWinToml = isFixableWinTomlBackslashItem(item);
     const effectiveKind = isWinToml ? 'mcp-windows' : item.kind;
-    const effectiveTier = getItemFixTier(item);
+    const effectiveTier = getItemFixTier(item, opts);
 
     if (kindFilter) {
       const matchesKind =
