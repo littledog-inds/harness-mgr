@@ -14,6 +14,10 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 ![Harness Manager TUI: 3-Pane Discover view](./images/screenshot-discover.png)
 
+![Harness Manager TUI: Doctor view](./images/screenshot-doctor.png)
+
+![Harness Manager TUI: Ecosystem view](./images/screenshot-ecosystem.png)
+
 ![Harness Manager TUI: Live Theme Selector](./images/screenshot-themes.png)
 
 ## Simple View vs Full View

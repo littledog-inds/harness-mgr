@@ -36,6 +36,8 @@ export const SCREENSHOTS_DIR_REL = 'docs/images';
 export const SCREENSHOTS_META_REL = 'docs/images/.screenshots-meta.json';
 export const SCREENSHOT_FILES = Object.freeze([
   'screenshot-discover.png',
+  'screenshot-doctor.png',
+  'screenshot-ecosystem.png',
   'screenshot-installed.png',
   'screenshot-simple-popup.png',
   'screenshot-themes.png',
@@ -244,7 +246,7 @@ function renderPng(browserPath, html, outPng, widthPx, heightPx) {
 }
 
 /**
- * Render all four deterministic screenshot ANSI frames and return their SHA-256 digests.
+ * Render all six deterministic screenshot ANSI frames and return their SHA-256 digests.
  * Restores previous color, icon, and theme globals before returning so callers (such as
  * unit tests or `check-release.mjs`) observe no side effects.
  *
@@ -317,7 +319,47 @@ export function renderScreenshotFrames(opts = {}) {
       heightPx: 565,
     });
 
-    // 4. Theme Selector Screenshot: Live built-in theme selector (Catppuccin Mocha preview over dimmed backdrop)
+    // 4. Doctor Tab Screenshot: Full View Doctor (tiered findings + Inspector details)
+    setTheme('copper-slate');
+    const stateDoctor = {
+      ...buildSampleState({ viewMode: 'full', themeId: 'copper-slate', appVersion: version }),
+      tab: 2,
+      selected: [0, 0, 0, 0],
+      tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+      tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
+    };
+    const ansiDoctor = renderFrame(stateDoctor, 120, 28, {});
+    frames.push({
+      file: 'screenshot-doctor.png',
+      ansi: ansiDoctor,
+      ansiSha256: sha256Hex(ansiDoctor),
+      title: 'Windows Terminal — hm (Doctor · Tiered Findings & Inspector)',
+      bgHex: '#12151d',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    // 5. Ecosystem Tab Screenshot: Full View Ecosystem (MCP servers, Skills, Hooks, LSPs)
+    setTheme('copper-slate');
+    const stateEcosystem = {
+      ...buildSampleState({ viewMode: 'full', themeId: 'copper-slate', appVersion: version }),
+      tab: 3,
+      selected: [0, 0, 0, 0],
+      tabFilter: { installed: 'all', discover: 'all', doctor: 'all', ecosystem: 'all' },
+      tabSort: { installed: 'default', discover: 'trending', doctor: 'severity', ecosystem: 'type' },
+    };
+    const ansiEcosystem = renderFrame(stateEcosystem, 120, 28, {});
+    frames.push({
+      file: 'screenshot-ecosystem.png',
+      ansi: ansiEcosystem,
+      ansiSha256: sha256Hex(ansiEcosystem),
+      title: 'Windows Terminal — hm (Ecosystem · MCP, Skills, Hooks & LSPs)',
+      bgHex: '#12151d',
+      widthPx: 1080,
+      heightPx: 565,
+    });
+
+    // 6. Theme Selector Screenshot: Live built-in theme selector (Catppuccin Mocha preview over dimmed backdrop)
     setTheme('catppuccin-mocha');
     const state4 = {
       ...buildSampleState({ viewMode: 'full', themeId: 'catppuccin-mocha', appVersion: version }),
