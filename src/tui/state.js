@@ -88,17 +88,16 @@ export const TAB_BY_ID = new Map(ALL_TABS.map((t) => [t.id, t]));
  * so it stays immediately discoverable at 80x24 and 120x34 even in Simple View.
  */
 export function getOrderedTabFilters(tabId, state = null) {
-  const defs = TAB_FILTERS[tabId] || [];
-  if (tabId !== 'installed' || !IS_WIN || !state?.wslInfo?.available) {
-    return defs;
-  }
-  const wslIdx = defs.findIndex((f) => f.id === 'wsl');
-  if (wslIdx <= 3) return defs;
-  const wslDef = defs[wslIdx];
-  const rest = defs.filter((_, idx) => idx !== wslIdx);
+  const isWin = state?.renderWin ?? IS_WIN;
+  const raw = TAB_FILTERS[tabId] || [];
+  const defs = tabId === 'installed' ? raw.filter((f) => f.id !== 'wsl' || isWin) : raw;
+  if (tabId !== 'installed' || !isWin || !state?.wslInfo?.available) return defs;
+  const withWsl = defs.some((f) => f.id === 'wsl') ? defs : [...defs, { id: 'wsl', label: 'WSL' }];
+  const wslIdx = withWsl.findIndex((f) => f.id === 'wsl');
+  if (wslIdx <= 3) return withWsl;
+  const rest = withWsl.filter((_, idx) => idx !== wslIdx);
   const appIdx = rest.findIndex((f) => f.id === 'app');
-  const insertAt = appIdx >= 0 ? appIdx + 1 : Math.min(3, rest.length);
-  rest.splice(insertAt, 0, wslDef);
+  rest.splice(appIdx >= 0 ? appIdx + 1 : Math.min(3, rest.length), 0, withWsl[wslIdx]);
   return rest;
 }
 

@@ -59,7 +59,7 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 | `g` / `s` / `/` | Cycle category filter pills / cycle sort order / live text search |
 | `Enter` | Open contextual Action Palette |
 | `Space` / `I` | Open centered Detail Popup (`c` copies redacted details) |
-| `:` / `Ctrl+P` | Open global Command Palette |
+| `:` / `Ctrl+P` / `Ctrl+K` | Open global Command Palette |
 | `P` / `,` | Open Preferences modal |
 | `V` | Toggle Simple View and Full View |
 | `v` | Preview changelog (`Installed`/`Discover`) or `SKILL.md` / redacted config (`Ecosystem`/`Doctor`) |
@@ -83,13 +83,14 @@ On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, the
 |---|---|---|
 | `Installed` | `u` / `U` | Update (or repair) selected item or batch selection / update visible outdated items |
 | `Installed` | `x` / `p` / `d` | Open Dedupe Picker / add off-`PATH` dir to User `PATH` / run native doctor |
-| `Installed` | `l` / `a` | Launch selected desktop app / toggle companion desktop app detection |
+| `Installed` | `l` / `o` / `a` | Launch selected desktop app / open homepage / toggle companion desktop app detection |
 | `Installed` / `Discover` / `Ecosystem` | `X` | Uninstall the selected MCP server, skill, utility, LSP, desktop app, or harness (`hm uninstall`): a confirmation dialog with Cancel selected lists every config entry, skill link, and package command; MCP servers with several harnesses or a package get checkboxes; a backup is taken first |
 | `Installed` (`WSL` pill) | `w` / `S` | Wake and scan WSL distro / stop running distro or shut down WSL2 |
 | `Discover` | `i` / `o` / `c` / `H` / `L` | Install selected or batched items / open homepage / cycle sub-category (`c`/`C`) / hide installed / cycle category cap (`10` -> `20` -> `All`). An item with missing toolchain prerequisites opens one numbered install plan; `Enter` installs every step in order. The Inspector `Requires:` row shows each prerequisite as installed or missing |
 | `Doctor` | `f` / `F` / `o` | Fix selected issue (Tier 1 auto or Tier 2 confirm-with-diff) / run all Tier 1 safe-auto fixes / open file or native doctor |
 | `Doctor` | `v` / `a` | Preview the redacted file and remediation steps for a `[manual]` finding / Ask Agent |
 | `Doctor` | `d` / `D` / `O` / `C` | Remove selected duplicate / all duplicates / clean `.old` backups / purge all including `.broken-*` |
+| `Doctor` | `i` / `x` / `p` | Jump to Discover install (missing MCP, LSP, or toolchain) / open Dedupe Picker or shadowed `hm` fix / add off-`PATH` dir to `PATH` |
 | `Doctor` | `B` / `c` / `K` | Run batch native doctors / copy redacted Markdown report / prune bloated cache |
 | `Ecosystem` | `G` / `H` / `b` | Toggle grouped MCP sync matrix / hide unconfigured entries / cycle harness pivot |
 | `Ecosystem` | `o` / `p` / `i` / `d` / `f` | Open config or skill directory / add off-`PATH` LSP dir to `PATH` / jump to Discover install / remove duplicate skill / resolve skill drift |

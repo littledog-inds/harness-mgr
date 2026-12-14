@@ -1804,11 +1804,11 @@ export async function refreshRemoteRegistry({
 /**
  * True when an item's `addedAt` ISO date is within `windowDays` (default 30 days) of now.
  */
-export function isRecentlyAdded(addedAt, windowDays = 30) {
+export function isRecentlyAdded(addedAt, windowDays = 30, nowMs = Date.now()) {
   if (!addedAt || typeof addedAt !== 'string' || !SAFE_DATE_RE.test(addedAt)) return false;
   const ts = Date.parse(`${addedAt}T00:00:00Z`);
   if (!Number.isFinite(ts)) return false;
-  const ageMs = Date.now() - ts;
+  const ageMs = nowMs - ts;
   return ageMs >= -86400000 && ageMs <= windowDays * 86400000;
 }
 

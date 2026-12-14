@@ -504,7 +504,7 @@ function detectViaBadge(installAction) {
   return cmd;
 }
 
-function buildMomentumFields(primary, fallback = null) {
+function buildMomentumFields(primary, fallback = null, nowMs = Date.now()) {
   const starDelta7d =
     typeof primary?.starDelta7d === 'number' && Number.isFinite(primary.starDelta7d)
       ? Math.trunc(primary.starDelta7d)
@@ -532,7 +532,7 @@ function buildMomentumFields(primary, fallback = null) {
     lastPushedAt,
     archived,
     isTrending: isTrendingEntry(meta),
-    isStale: isStaleEntry(meta),
+    isStale: isStaleEntry(meta, 365, nowMs),
     velocityLabel: formatStarVelocity(meta),
   };
 }
@@ -1367,12 +1367,12 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         // Built-ins take the active registry's sub-category; user-defined harnesses keep their own
         ...(isUserCustom ? buildSubCategoryFields('cli', h, regMeta) : buildSubCategoryFields('cli', regMeta, h)),
-        ...buildMomentumFields(h, regMeta),
+        ...buildMomentumFields(h, regMeta, opts.nowMs),
         ...buildWorksWithFields(h, regMeta, installedHarnesses),
         discoverKind,
         via: detectViaBadge(defaultInstall),
         addedAt,
-        isNew: isRecentlyAdded(addedAt),
+        isNew: isRecentlyAdded(addedAt, 30, opts.nowMs),
         alreadyInstalled: Boolean(h.installed),
         key: `disc:cli:${h.id}`,
       });
@@ -1390,13 +1390,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
     cliAndTui.push({
       ...rh,
       ...buildSubCategoryFields('cli', rh),
-      ...buildMomentumFields(rh),
+      ...buildMomentumFields(rh, null, opts.nowMs),
       ...buildWorksWithFields(rh, null, installedHarnesses),
       discoverKind,
       defaultInstall,
       via: detectViaBadge(defaultInstall),
       addedAt: rh.addedAt || null,
-      isNew: isRecentlyAdded(rh.addedAt),
+      isNew: isRecentlyAdded(rh.addedAt, 30, opts.nowMs),
       installed: presentOnPath,
       alreadyInstalled: presentOnPath,
       fromRemoteRegistry: true,
@@ -1412,13 +1412,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...a,
         ...buildSubCategoryFields('app', a),
-        ...buildMomentumFields(a),
+        ...buildMomentumFields(a, null, opts.nowMs),
         ...buildWorksWithFields(a, null, installedHarnesses),
         discoverKind: 'app',
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: a.addedAt || null,
-        isNew: isRecentlyAdded(a.addedAt),
+        isNew: isRecentlyAdded(a.addedAt, 30, opts.nowMs),
         // Registry-only apps are detected under their derived desktop id (#637).
         alreadyInstalled: Boolean(registryAppDesktopId(a) && installedAppIds.has(registryAppDesktopId(a))),
         manualInstall: !defaultInstall?.cmd,
@@ -1446,13 +1446,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
         ...u,
         hmCore: u.hmCore === true,
         ...buildSubCategoryFields('utility', u),
-        ...buildMomentumFields(u),
+        ...buildMomentumFields(u, null, opts.nowMs),
         ...buildWorksWithFields(u, null, installedHarnesses),
         discoverKind: 'utility',
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: u.addedAt || null,
-        isNew: isRecentlyAdded(u.addedAt),
+        isNew: isRecentlyAdded(u.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:util:${u.id}`,
       };
@@ -1482,14 +1482,14 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...m,
         ...buildSubCategoryFields('mcp', m),
-        ...buildMomentumFields(m),
+        ...buildMomentumFields(m, null, opts.nowMs),
         ...buildWorksWithFields(m, null, installedHarnesses),
         discoverKind: 'mcp',
         configuredHarnesses,
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: m.addedAt || null,
-        isNew: isRecentlyAdded(m.addedAt),
+        isNew: isRecentlyAdded(m.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:mcp:${m.id}`,
       };
@@ -1517,7 +1517,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...sk,
         ...subFields,
-        ...buildMomentumFields(sk),
+        ...buildMomentumFields(sk, null, opts.nowMs),
         ...buildWorksWithFields(sk, null, installedHarnesses),
         discoverKind: 'skill',
         skillCategory,
@@ -1526,7 +1526,7 @@ export function buildDiscoverCatalog(state, opts = {}) {
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: sk.addedAt || null,
-        isNew: isRecentlyAdded(sk.addedAt),
+        isNew: isRecentlyAdded(sk.addedAt, 30, opts.nowMs),
         alreadyInstalled: ids.length > 0 && matchedCount === ids.length,
         partialMatch: matchedCount > 0 && matchedCount < ids.length,
         configuredHarnesses,
@@ -1550,13 +1550,13 @@ export function buildDiscoverCatalog(state, opts = {}) {
       return {
         ...l,
         ...buildSubCategoryFields('lsp', l),
-        ...buildMomentumFields(l),
+        ...buildMomentumFields(l, null, opts.nowMs),
         ...buildWorksWithFields(l, null, installedHarnesses),
         discoverKind: 'lsp',
         defaultInstall,
         via: detectViaBadge(defaultInstall),
         addedAt: l.addedAt || null,
-        isNew: isRecentlyAdded(l.addedAt),
+        isNew: isRecentlyAdded(l.addedAt, 30, opts.nowMs),
         alreadyInstalled: present,
         key: `disc:lsp:${l.id}`,
       };
