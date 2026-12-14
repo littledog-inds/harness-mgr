@@ -586,4 +586,19 @@ test('#755 AC4: release-to-release UX Delta comparison and qa-ux-review CLI end-
 
   const badRun = spawnSync(process.execPath, [script, '--max-per-week', '99'], { encoding: 'utf8', shell: false });
   assert.equal(badRun.status, 2);
+
+  // CLI error stderr sanitization (prevents log injection via CR/LF, control chars, and Unicode line separators)
+  for (const name of ['ux-check.mjs', 'ux-gallery.mjs', 'qa-ux-review.mjs']) {
+    const cli = path.join(REPO_ROOT, 'scripts', name);
+    const res = spawnSync(process.execPath, [cli, '--bad\r\ninjected\x1b[31m\u0085\u2028\u2029tail'], {
+      encoding: 'utf8',
+      shell: false,
+    });
+    assert.equal(res.status, 2, `${name} should exit 2 on unknown flag`);
+    assert.equal(
+      res.stderr,
+      'Unknown argument "--bad injected tail".\n',
+      `${name} stderr must sanitize newlines, control chars, and Unicode separators into one line`
+    );
+  }
 });

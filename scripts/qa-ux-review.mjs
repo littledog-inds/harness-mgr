@@ -782,7 +782,16 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (err) {
-    console.error(redactSmokeText(err?.message || String(err)));
+    const safeErr = redactSmokeText(err?.message || String(err)).replace(/[\r\n\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ');
+    const onErr = () => {};
+    process.stderr.once('error', onErr);
+    try {
+      process.stderr.write(`${safeErr}\n`, (cbErr) => {
+        if (!cbErr) process.stderr.off('error', onErr);
+      });
+    } catch {
+      process.stderr.off('error', onErr);
+    }
     process.exitCode = err?.exitCode || 1;
   }
 }
