@@ -44,6 +44,12 @@ export function buildClaudeSyncedCacheRoots(homeDir) {
   });
   if (claudeSkillsRes.ok && claudeSkillsRes.isDirectory && claudeSkillsRes.path) {
     addRoot(path.join(claudeSkillsRes.path, 'synced'));
+    if (homeRes.ok && homeRes.isDirectory && homeRes.path && isPathInsideDir(claudeSkillsRes.path, homeRes.path)) {
+      const relFromHome = path.relative(homeRes.path, claudeSkillsRes.path);
+      if (relFromHome !== '..' && !relFromHome.startsWith(`..${path.sep}`) && !path.isAbsolute(relFromHome)) {
+        addRoot(path.join(homeDir, relFromHome, 'synced'));
+      }
+    }
   }
   return roots;
 }
@@ -60,6 +66,45 @@ export function isClaudeSyncedSkillCachePath(targetPath, syncedCacheRoots, platf
   if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
   if (!Array.isArray(syncedCacheRoots) || syncedCacheRoots.length === 0) return false;
   return syncedCacheRoots.some((root) => isPathInsideDir(targetPath, root, platform));
+}
+
+/**
+ * Returns true if `targetPath` or its canonical parent path lies inside Claude Code's
+ * managed `~/.claude/skills/synced/` cache (handles Windows 8.3 short paths and aliased roots).
+ *
+ * @param {string} targetPath
+ * @param {string[]} syncedCacheRoots
+ * @returns {boolean}
+ */
+function isSyncedSkillPathOrCanonical(targetPath, syncedCacheRoots) {
+  if (isClaudeSyncedSkillCachePath(targetPath, syncedCacheRoots)) return true;
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
+  if (!Array.isArray(syncedCacheRoots) || syncedCacheRoots.length === 0) return false;
+  const parentRes = resolveLocalPathSafe(path.dirname(targetPath), { rejectProtectedAuth: false });
+  if (!parentRes.ok || !parentRes.isDirectory || !parentRes.path) return false;
+  return isClaudeSyncedSkillCachePath(path.join(parentRes.path, path.basename(targetPath)), syncedCacheRoots);
+}
+
+/**
+ * Build a per-root `skipDir` predicate that skips Claude Code's synced cache whether
+ * `sRoot` is traversed under its lexical path (e.g. Windows 8.3 short path) or canonical path.
+ *
+ * @param {string} sRoot
+ * @param {string} resolvedSRoot
+ * @param {string[]} syncedCacheRoots
+ * @returns {((name: string, full: string) => boolean) | null}
+ */
+function makeSkipClaudeSyncedDirForRoot(sRoot, resolvedSRoot, syncedCacheRoots) {
+  if (!Array.isArray(syncedCacheRoots) || syncedCacheRoots.length === 0) return null;
+  const sRootRes = resolveLocalPathSafe(sRoot, { rejectProtectedAuth: false });
+  const canonicalSRoot = sRootRes.ok && sRootRes.isDirectory && sRootRes.path ? sRootRes.path : null;
+  return (_name, full) => {
+    if (isClaudeSyncedSkillCachePath(full, syncedCacheRoots)) return true;
+    if (!canonicalSRoot) return false;
+    const rel = path.relative(resolvedSRoot, full);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+    return isClaudeSyncedSkillCachePath(path.join(canonicalSRoot, rel), syncedCacheRoots);
+  };
 }
 
 function collectSkillRoots(homeDir, cwd, xdgConfigHome) {
@@ -101,15 +146,16 @@ export function checkSkillDirectories(c) {
   // ── 4b & 5. Skill directories: dangling symlinks, SKILL.md >500 body lines, frontmatter & integrity ──
   const skillRoots = collectSkillRoots(homeDir, cwd, xdgConfigHome);
   const claudeSyncedRoots = buildClaudeSyncedCacheRoots(homeDir);
-  const skipClaudeSyncedDir =
-    claudeSyncedRoots.length > 0 ? (_name, full) => isClaudeSyncedSkillCachePath(full, claudeSyncedRoots) : null;
 
   const discoveredSkillFiles = [];
   const seenSkillRoot = new Set();
   for (const sRoot of skillRoots) {
-    const normRoot = normalizeFsPath(path.resolve(sRoot));
+    const resolvedSRoot = path.resolve(sRoot);
+    const normRoot = normalizeFsPath(resolvedSRoot);
     if (!normRoot || seenSkillRoot.has(normRoot)) continue;
     seenSkillRoot.add(normRoot);
+
+    const skipClaudeSyncedDir = makeSkipClaudeSyncedDirForRoot(sRoot, resolvedSRoot, claudeSyncedRoots);
 
     const { files: skillMds, danglingSymlinks } = collectBoundedMarkdownAndDanglingSymlinks(sRoot, {
       maxDepth: 3,
@@ -172,7 +218,7 @@ export function checkSkillDirectories(c) {
 
   const seenSkillFile = new Set();
   for (const skillPath of discoveredSkillFiles) {
-    if (isClaudeSyncedSkillCachePath(skillPath, claudeSyncedRoots)) continue;
+    if (isSyncedSkillPathOrCanonical(skillPath, claudeSyncedRoots)) continue;
     const normSkill = normalizeFsPath(skillPath);
     if (!normSkill || seenSkillFile.has(normSkill)) continue;
     seenSkillFile.add(normSkill);

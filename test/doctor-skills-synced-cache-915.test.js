@@ -211,6 +211,43 @@ test('#915: excludes synced cache when ~/.claude/skills is symlinked to ~/.agent
   assert.equal(bodyLineWarns[0].path, userSkillPath);
 });
 
+test('#915: buildClaudeSyncedCacheRoots preserves lexical alias when homeDir differs from its canonical path', (t) => {
+  const { root } = makeTempSandbox('hm-915-aliased-home-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const realHome = path.join(root, 'real-home');
+  const agentsSkillsDir = path.join(realHome, '.agents', 'skills');
+  fs.mkdirSync(agentsSkillsDir, { recursive: true });
+  const claudeSkillsLink = path.join(realHome, '.claude', 'skills');
+  const aliasHome = path.join(root, 'alias-home');
+  if (!tryCreateDirSymlink(agentsSkillsDir, claudeSkillsLink) || !tryCreateDirSymlink(realHome, aliasHome)) {
+    t.skip('Symlink/junction creation not permitted in this environment');
+    return;
+  }
+
+  const syncedRoots = buildClaudeSyncedCacheRoots(aliasHome);
+  const aliasedAgentsSyncedSkill = path.join(
+    aliasHome,
+    '.agents',
+    'skills',
+    'synced',
+    'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    'skill-creator',
+    'SKILL.md'
+  );
+  const canonicalAgentsSyncedSkill = path.join(
+    realHome,
+    '.agents',
+    'skills',
+    'synced',
+    'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    'skill-creator',
+    'SKILL.md'
+  );
+  assert.equal(isClaudeSyncedSkillCachePath(aliasedAgentsSyncedSkill, syncedRoots), true);
+  assert.equal(isClaudeSyncedSkillCachePath(canonicalAgentsSyncedSkill, syncedRoots), true);
+});
+
 test('#915: isClaudeSyncedSkillCachePath handles Windows and POSIX/WSL paths, casing, siblings, and traversal', () => {
   const winRoots = ['C:\\Users\\demo\\.claude\\skills\\synced'];
   assert.equal(
