@@ -350,10 +350,16 @@ test('#935 hm update <id> --dry-run and --check preview single targets (outdated
   assert.equal(upJson.dryRun, true);
   assert.equal(upJson.checkOnly, true);
   assert.equal(upJson.id, 'codex');
-  assert.equal(upJson.planned.length, 0);
-  assert.equal(upJson.skipped.length, 1);
-  assert.equal(upJson.skipped[0].reason, 'up-to-date');
-  assert.equal(upJson.skipped[0].command, 'npm install -g @openai/codex@latest');
+  assert.equal(upJson.alreadyUpToDate, true);
+  assert.equal(upJson.planned.length, 1);
+  assert.equal(upJson.planned[0].alreadyUpToDate, true);
+  assert.equal(upJson.planned[0].command, 'npm install -g @openai/codex@latest');
+  assert.equal(upJson.skipped.length, 0);
+
+  const upToDateText = hm(dir, ['update', 'codex', '--dry-run']);
+  assert.equal(upToDateText.status, 0, upToDateText.stderr);
+  assert.match(upToDateText.stdout, /already up to date/);
+  assert.match(upToDateText.stdout, /npm install -g @openai\/codex@latest/);
 
   const manual = hm(dir, ['update', 'cursor', '--dry-run', '--json']);
   assert.equal(manual.status, 0, manual.stderr);

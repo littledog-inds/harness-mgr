@@ -159,24 +159,12 @@ export function buildSingleUpdatePreview(target, { checkOnly = false } = {}) {
 
   if (!hasCmd) {
     manualTargets.push(toManualRecord(target));
-  } else if (isUpToDate) {
-    skipped.push({
-      id: target.id,
-      kind: target.kind || 'harness',
-      name: target.name || target.id,
-      currentVersion: target.installedVersion ?? null,
-      installedVersion: target.installedVersion ?? null,
-      latestVersion: target.latestVersion ?? null,
-      updateStatus: status,
-      reason: 'up-to-date',
-      command,
-      cmd: target.updateAction.cmd,
-      args: Array.isArray(target.updateAction?.args) ? [...target.updateAction.args] : [],
-      ...(target.pinnedVersion ? { pinnedVersion: target.pinnedVersion } : {}),
-      ...(target.ignored ? { ignored: true } : {}),
-    });
   } else {
-    planned.push(toPlannedRecord(target));
+    // Explicit `hm update <id>` always runs the target's update command even when up-to-date, pinned, or ignored.
+    planned.push({
+      ...toPlannedRecord(target),
+      ...(isUpToDate ? { alreadyUpToDate: true } : {}),
+    });
   }
 
   return {
@@ -191,6 +179,7 @@ export function buildSingleUpdatePreview(target, { checkOnly = false } = {}) {
     installedVersion: target.installedVersion ?? null,
     latestVersion: target.latestVersion ?? null,
     updateStatus: status,
+    ...(isUpToDate ? { alreadyUpToDate: true } : {}),
     command,
     cmd: target.updateAction?.cmd || null,
     args: Array.isArray(target.updateAction?.args) ? [...target.updateAction.args] : [],
@@ -388,8 +377,9 @@ export function renderUpdatePreviewText(preview, { quiet = false } = {}) {
   if (planned.length > 0) {
     console.log(c.bold(c.cyan(`\nPlanned updates (${planned.length}):`)));
     for (const p of planned) {
+      const upToDateSuffix = p.alreadyUpToDate ? ', already up to date' : '';
       console.log(
-        `  • ${formatTargetLabel(p)} (${formatVersionRange(p.currentVersion, p.latestVersion)}): ${c.cyan(asciiVerbatim(cleanSingleLine(p.command || '—')))}`
+        `  • ${formatTargetLabel(p)} (${formatVersionRange(p.currentVersion, p.latestVersion)}${upToDateSuffix}): ${c.cyan(asciiVerbatim(cleanSingleLine(p.command || '—')))}`
       );
       if (p.note) {
         console.log(`    ${c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(p.note))}`)}`);
