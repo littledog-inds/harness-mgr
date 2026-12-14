@@ -26,7 +26,8 @@ export function configFixTier(item) {
     case 'gitignore-leak':
       return item.canAppendIgnore === true && item.tracked === false ? TIER : null;
     case 'hook-hygiene':
-      return item.hygieneKind === 'missing-timeout' && item.hook?.editRef && typeof item.hook.event === 'string' &&
+      return item.hygieneKind === 'missing-timeout' && item.severity === 'warn' &&
+        item.hook?.editRef && typeof item.hook.event === 'string' &&
         ['claude', 'gemini'].includes(item.harness) ? TIER : null;
     case 'hook-duplicate':
       return item.paths?.length === 1 && Array.isArray(item.duplicateRefs) && item.duplicateRefs.length > 1 ? TIER : null;
@@ -161,9 +162,29 @@ function removeDuplicateHooks(text, entries, refs, combined) {
   return kept.join('');
 }
 
-function hookTimeoutSeconds(item) {
-  // Claude SessionEnd has a 1.5-second default budget.
-  return item.harness === 'claude' && item.hook.event.toLowerCase() === 'sessionend' ? 1 : 30;
+// Built-in command-hook defaults: Claude Code 600s (1.5s for SessionEnd, in seconds);
+// Gemini CLI 60s (60000ms, in milliseconds). Never tighten SessionEnd below 1.5s (use a
+// 2s whole-second floor), and never blindly clamp hooks to 30s (normal hooks stay
+// manual-guided; slow/network runner hooks use a safe 60s bound).
+export const CLAUDE_SESSION_END_TIMEOUT_SECONDS = 2;
+export const DEFAULT_HOOK_TIMEOUT_SECONDS = 60;
+
+export function hookTimeoutSeconds(item) {
+  if (item?.harness === 'claude' && String(item?.hook?.event || '').toLowerCase() === 'sessionend') {
+    return CLAUDE_SESSION_END_TIMEOUT_SECONDS;
+  }
+  return DEFAULT_HOOK_TIMEOUT_SECONDS;
+}
+
+function hookTimeoutSummary(item) {
+  const seconds = hookTimeoutSeconds(item);
+  if (item.harness === 'claude' && String(item.hook?.event || '').toLowerCase() === 'sessionend') {
+    return `Set a ${seconds}-second timeout on the slow/network SessionEnd hook (safe floor above Claude's 1.5s default)`;
+  }
+  if (item.harness === 'gemini') {
+    return `Set a ${seconds}-second (${seconds * 1000}ms) timeout on the slow/network hook (Gemini's 60s default)`;
+  }
+  return `Set a ${seconds}-second timeout on the slow/network synchronous hook`;
 }
 
 function editHook(text, item, parseJsoncWithSpans, combined) {
@@ -223,7 +244,7 @@ function hasLiveHookFinding(item, opts) {
   return items.some((live) => live.kind === item.kind && live.key === item.key &&
     live.path === item.path && live.harness === item.harness &&
     live.hook.scope === item.hook.scope && live.hook.event === item.hook.event &&
-    (hygiene ? live.hygieneKind === 'missing-timeout' && sameRef(live.hook.editRef, item.hook.editRef)
+    (hygiene ? live.hygieneKind === 'missing-timeout' && live.severity === 'warn' && sameRef(live.hook.editRef, item.hook.editRef)
       : live.duplicateRefs?.length === item.duplicateRefs.length &&
         live.duplicateRefs.every((ref, i) => sameRef(ref, item.duplicateRefs[i]))));
 }
@@ -287,7 +308,7 @@ export function planConfigFinding(item, opts, io) {
   if (!validate()) return { ...skip(), status: 'noop' };
   return io.planText(item, opts, {
     path: item.path, root, previewText: previewJson, validate,
-    summary: item.kind === 'hook-hygiene' ? `Set a ${hookTimeoutSeconds(item)}-second timeout on the synchronous hook` : 'Keep the first identical hook in this file',
+    summary: item.kind === 'hook-hygiene' ? hookTimeoutSummary(item) : 'Keep the first identical hook in this file',
     transform: (text, context) => editHook(text, item, io.parseJsoncWithSpans, context?.combined),
   });
 }

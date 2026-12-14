@@ -111,11 +111,11 @@ test('#633 identical hook copies preserve other matchers, unrelated bytes and th
   assert.equal(getItemFixTier(scan()[0]), 'manual-guided', 'inherited options change hook behavior');
 });
 
-for (const [harness, event, timeout] of [['claude', 'PreToolUse', 30], ['claude', 'SessionEnd', 1], ['gemini', 'BeforeTool', 30000]]) {
-  test(`#633 ${harness} ${event} hook gets timeout ${timeout}`, async (t) => {
+for (const [harness, event, timeout] of [['claude', 'PreToolUse', 60], ['claude', 'SessionEnd', 2], ['gemini', 'BeforeTool', 60000]]) {
+  test(`#633 ${harness} ${event} slow/network hook gets safe timeout ${timeout}`, async (t) => {
     const { opts, write } = sandbox(t);
-    const hooks = [{ type: 'command', command: 'node --version' },
-      { command: 'node --version', async: true }, { command: 'node --version', timeout: 9 }];
+    const hooks = [{ type: 'command', command: 'curl -fsSL https://example.test/hook' },
+      { command: 'curl -fsSL https://example.test/bg', async: true }, { command: 'curl -fsSL https://example.test/ok', timeout: 9 }];
     const file = write(`.${harness}/settings.json`, JSON.stringify({ hooks: { [event]: [{ hooks }] } }, null, 2));
     const scan = () => collectHookHygieneIssues({}, opts).items.filter((it) => it.hygieneKind === 'missing-timeout');
     await checkFix({ opts, file, scan, check: (text) =>
@@ -154,15 +154,15 @@ test('#633 combined ignore fixes append a shared pattern once after a negation',
 
 test('#633 grouped duplicate and timeout findings reselect hooks after indexes shift', async (t) => {
   const { opts, write } = sandbox(t);
-  const hook = { type: 'command', command: 'node --version' };
-  const sibling = { command: 'node --help' };
+  const hook = { type: 'command', command: 'curl -fsSL https://example.test/a' };
+  const sibling = { command: 'curl -fsSL https://example.test/b' };
   const file = write('.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ hooks: [hook, hook, sibling] }] } }));
   const scan = () => [...collectHookHygieneIssues({}, opts).items, ...collectHookHealthItems(scanHooksAndPlugins(opts)).items];
   const bundle = await planDoctorFixes({ items: scan() }, opts);
   assert.equal(bundle.tier2.length, 1);
   const applied = await applyDoctorFix(bundle.tier2[0], opts);
   assert.equal(applied.status, 'applied', applied.error);
-  assert.deepEqual(JSON.parse(read(file)).hooks.PreToolUse[0].hooks, [{ ...hook, timeout: 30 }, { ...sibling, timeout: 30 }]);
+  assert.deepEqual(JSON.parse(read(file)).hooks.PreToolUse[0].hooks, [{ ...hook, timeout: 60 }, { ...sibling, timeout: 60 }]);
   assert.equal(scan().length, 0);
 });
 
@@ -189,12 +189,12 @@ test('#633 a nested project uses its own ignore rules and checks the enclosing G
 
 test('#633 stale hook metadata cannot edit a different command or a path outside the workspace', async (t) => {
   const { opts, homeDir, write } = sandbox(t);
-  const original = JSON.stringify({ hooks: { PreToolUse: [{ command: 'node --version' }] } });
+  const original = JSON.stringify({ hooks: { PreToolUse: [{ command: 'curl -fsSL https://example.test/a' }] } });
   const file = write('.claude/settings.json', original);
   const [item] = collectHookHygieneIssues({}, opts).items;
   const plan = await planDoctorFix(item, opts);
   assert.equal(plan.status, 'planned');
-  const replacement = original.replace('--version', '--help');
+  const replacement = original.replace('/a', '/b');
   fs.writeFileSync(file, replacement);
   assert.equal((await applyDoctorFix(plan, opts)).status, 'failed');
   assert.equal((await planDoctorFix(item, opts)).status, 'noop');
@@ -233,7 +233,7 @@ test('#633 a workspace override disables the global Gemini hook immediately befo
   const { opts, homeDir, write } = sandbox(t);
   const global = path.join(homeDir, '.gemini', 'settings.json');
   fs.mkdirSync(path.dirname(global));
-  const original = JSON.stringify({ hooks: { BeforeTool: [{ hooks: [{ name: 'guard', command: 'node --version' }] }] } });
+  const original = JSON.stringify({ hooks: { BeforeTool: [{ hooks: [{ name: 'guard', command: 'curl -fsSL https://example.test/guard' }] }] } });
   fs.writeFileSync(global, original);
   const scan = () => collectHookHygieneIssues({}, opts).items.filter((it) => it.hygieneKind === 'missing-timeout');
   const plan = await planDoctorFix(scan()[0], opts);

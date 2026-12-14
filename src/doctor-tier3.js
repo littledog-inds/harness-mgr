@@ -488,8 +488,8 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       if (hygieneKind === 'missing-timeout') {
         steps = [
           `Open ${pathLabel} ([o]) and locate the synchronous ${eventName} hook entry for ${harnessName}.`,
-          'Add an explicit bounded `"timeout"` field (for example, 5 to 15 seconds) so a stalled command cannot hang turns indefinitely.',
-          'Re-run `hm doctor` to confirm the hook hygiene warning is cleared.',
+          `If you want a stricter bound than the harness default, add \`"timeout"\` (${item?.harness === 'gemini' ? 'ms; Gemini defaults to 60000ms' : 's; Claude defaults to 600s, >= 2s for SessionEnd'}).`,
+          'Re-run `hm doctor` to confirm your hook configuration.',
         ];
       } else if (hygieneKind === 'slow-runner') {
         steps = [

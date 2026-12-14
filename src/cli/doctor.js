@@ -1214,11 +1214,11 @@ export async function cmdDoctor(rawCtx) {
       it.kind === 'hook-duplicate'
   );
   if (hookDiagItems.length > 0) {
-    issueCount += hookDiagItems.length;
+    const activeHookCnt = hookDiagItems.filter((it) => it.severity !== 'info').length;
+    issueCount += activeHookCnt;
     const brokenHookCnt = hookDiagItems.filter((it) => it.kind === 'hook-broken' || it.kind === 'statusline-broken').length;
-    console.log(
-      `  ${c.bold(brokenHookCnt > 0 ? c.red('[HOOKS]') : c.yellow('[HOOKS]'))}  ${hookDiagItems.length} hook/statusline issue(s):`
-    );
+    const hookLabel = brokenHookCnt > 0 ? c.red('[HOOKS]') : activeHookCnt > 0 ? c.yellow('[HOOKS]') : c.cyan('[HOOKS]');
+    console.log(`  ${c.bold(hookLabel)}  ${hookDiagItems.length} hook/statusline issue(s):`);
     for (const it of hookDiagItems) {
       const tierBadge = getFixTierBadge(getItemFixTier(it));
       logWrapped(detailVerbatim(it), {
