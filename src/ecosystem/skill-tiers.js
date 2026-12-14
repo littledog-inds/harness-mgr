@@ -237,7 +237,7 @@ export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
   /** @type {DanglingReference[]} */
   const out = [];
   for (const { link, line } of extractTier3Links(body, firstLine)) {
-    let decoded = link;
+    let decoded;
     try {
       decoded = decodeURIComponent(link);
     } catch {
