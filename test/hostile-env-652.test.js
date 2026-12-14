@@ -104,6 +104,8 @@ test('#652: hostile-env-run parses suites and rejects unknown input', () => {
   assert.deepEqual(parseHostileArgs(['--suite=matrix', '--long-path']).longPath, true);
   assert.match(parseHostileArgs(['--suite', 'nope']).error, /Unknown suite/);
   assert.match(parseHostileArgs(['--bogus']).error, /Unknown argument/);
+  // Full unsharded unit suite on loaded Windows runners needs >20m while leaving headroom in the 45m job cap.
+  assert.ok(SUITES.unit.timeoutMs >= 30 * 60 * 1000 && SUITES.unit.timeoutMs <= 40 * 60 * 1000);
 });
 
 test('#652: prepublish-e2e covers every channel and rejects unknown checks', () => {
