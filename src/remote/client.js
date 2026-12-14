@@ -202,27 +202,89 @@ export function resolveRemoteTarget(opts = {}) {
  * Re-checked right before connecting, whichever way the target was chosen. On Windows the pipe's
  * server process and its user are verified too, so a squatted pipe never receives the token (#526).
  */
-async function verifyIpcPeer(target, opts = {}) {
+async function verifyIpcPeer(target, opts = {}, signal = null) {
   const isWin = opts.isWin ?? IS_WIN;
   assertTrustedIpcEndpoint(target.ipcEndpoint, isWin);
-  if (isWin) await (opts.verifyPipeServer || verifyWindowsPipeServerIdentity)(target.ipcEndpoint, target.session?.pid);
+  if (isWin) {
+    const verify = opts.verifyPipeServer || verifyWindowsPipeServerIdentity;
+    await verify(target.ipcEndpoint, target.session?.pid, signal ? { signal } : undefined);
+  }
+}
+
+/**
+ * Race `verifyIpcPeer` against an abort signal and optional deadline so a slow or hung Windows
+ * pipe-identity helper cannot block `--timeout` or Ctrl+C up to `HELPER_TIMEOUT_MS` (#586).
+ *
+ * @param {any} target
+ * @param {any} opts
+ * @param {{ signal?: AbortSignal | null, timeoutMs?: number, timeoutMessage?: string, resolveOnAbort?: boolean }} [race]
+ * @returns {Promise<boolean>} Resolves `true` only when `resolveOnAbort` is set and the signal aborted.
+ */
+function raceIpcPeerVerify(target, opts, { signal = null, timeoutMs = 0, timeoutMessage = '', resolveOnAbort = false } = {}) {
+  if (signal?.aborted) {
+    return resolveOnAbort ? Promise.resolve(true) : Promise.reject(makeAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const probeAbort = new AbortController();
+    let timer = null;
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const finish = (err, aborted = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve(aborted);
+    };
+    const onAbort = () => {
+      probeAbort.abort();
+      if (resolveOnAbort) finish(null, true);
+      else finish(makeAbortError());
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        probeAbort.abort();
+        finish(new Error(timeoutMessage));
+      }, timeoutMs);
+    }
+    verifyIpcPeer(target, opts, probeAbort.signal).then(
+      () => finish(null, false),
+      (err) => finish(err)
+    );
+  });
 }
 
 function callIpc(target, method, params, opts = {}) {
   const timeoutMs = Math.max(200, Math.floor(Number(opts.timeoutMs) || DEFAULT_REMOTE_REQUEST_TIMEOUT_MS));
+  const deadline = Date.now() + timeoutMs;
   const id = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
   const signal = opts.signal || null;
   if (signal?.aborted) return Promise.reject(makeAbortError());
 
-  return verifyIpcPeer(target, opts).then(() => new Promise((resolve, reject) => {
+  const timeoutMessage = `Remote IPC request "${method}" timed out after ${timeoutMs}ms`;
+  const connect = opts.connect || net.createConnection;
+
+  return raceIpcPeerVerify(target, opts, { signal, timeoutMs, timeoutMessage }).then(() => new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(makeAbortError());
       return;
     }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      reject(new Error(timeoutMessage));
+      return;
+    }
     let settled = false;
     let buf = '';
-    const socket = net.createConnection(target.ipcEndpoint);
+    const socket = connect(target.ipcEndpoint);
     const onAbort = () => finish(makeAbortError());
     signal?.addEventListener?.('abort', onAbort, { once: true });
     socket.setEncoding('utf8');
@@ -241,8 +303,8 @@ function callIpc(target, method, params, opts = {}) {
     };
 
     const timer = setTimeout(() => {
-      finish(new Error(`Remote IPC request "${method}" timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+      finish(new Error(timeoutMessage));
+    }, remainingMs);
 
     socket.on('connect', () => {
       socket.write(JSON.stringify({ id, token: target.token, method, params }) + '\n');
@@ -486,68 +548,73 @@ function subscribeRemoteEvents(target, onEvent, opts) {
   const signal = opts.signal || null;
 
   if (target.transport === 'ipc' && target.ipcEndpoint) {
-    return verifyIpcPeer(target, opts).then(() => new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
-      const socket = net.createConnection(target.ipcEndpoint);
-      socket.setEncoding('utf8');
-      let buf = '';
-      let authed = false;
+    if (signal?.aborted) return Promise.resolve();
+    const connect = opts.connect || net.createConnection;
+    return raceIpcPeerVerify(target, opts, { signal, resolveOnAbort: true }).then((aborted) => {
+      if (aborted || signal?.aborted) return;
+      return new Promise(/** @param {(value?: any) => void} resolve */ (resolve, reject) => {
+        const socket = connect(target.ipcEndpoint);
+        socket.setEncoding('utf8');
+        let buf = '';
+        let authed = false;
 
-      const onAbort = () => {
-        try { socket.destroy(); } catch {}
-        resolve();
-      };
-      if (signal) {
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-
-      socket.on('connect', () => {
-        socket.write(JSON.stringify({ id: 'sub', token: target.token, method: 'subscribe', params: {} }) + '\n');
-      });
-      socket.on('data', (chunk) => {
-        buf += chunk;
-        let nlIdx;
-        while ((nlIdx = buf.indexOf('\n')) >= 0) {
-          const rawLine = buf.slice(0, nlIdx);
-          buf = buf.slice(nlIdx + 1);
-          if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
-            socket.destroy();
-            reject(new Error('Remote IPC event frame exceeded safety byte limit'));
+        const onAbort = () => {
+          try { socket.destroy(); } catch {}
+          resolve();
+        };
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
             return;
           }
-          const line = rawLine.trim();
-          if (!line) continue;
-          try {
-            const msg = JSON.parse(line);
-            if (!authed && msg.id === 'sub') {
-              if (!msg.ok) {
-                socket.destroy();
-                reject(new Error(msg.error || 'Failed to subscribe'));
-                return;
-              }
-              authed = true;
-              continue;
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        socket.on('connect', () => {
+          socket.write(JSON.stringify({ id: 'sub', token: target.token, method: 'subscribe', params: {} }) + '\n');
+        });
+        socket.on('data', (chunk) => {
+          buf += chunk;
+          let nlIdx;
+          while ((nlIdx = buf.indexOf('\n')) >= 0) {
+            const rawLine = buf.slice(0, nlIdx);
+            buf = buf.slice(nlIdx + 1);
+            if (Buffer.byteLength(rawLine, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+              socket.destroy();
+              reject(new Error('Remote IPC event frame exceeded safety byte limit'));
+              return;
             }
-            onEvent(msg);
-          } catch {}
-        }
-        if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
-          socket.destroy();
-          reject(new Error('Remote IPC event frame exceeded safety byte limit'));
-        }
+            const line = rawLine.trim();
+            if (!line) continue;
+            try {
+              const msg = JSON.parse(line);
+              if (!authed && msg.id === 'sub') {
+                if (!msg.ok) {
+                  socket.destroy();
+                  reject(new Error(msg.error || 'Failed to subscribe'));
+                  return;
+                }
+                authed = true;
+                continue;
+              }
+              onEvent(msg);
+            } catch {}
+          }
+          if (Buffer.byteLength(buf, 'utf8') > MAX_REMOTE_EVENT_LINE_BYTES) {
+            socket.destroy();
+            reject(new Error('Remote IPC event frame exceeded safety byte limit'));
+          }
+        });
+        socket.on('error', (err) => {
+          if (signal?.aborted) resolve();
+          else reject(err);
+        });
+        socket.on('close', () => {
+          if (signal) signal.removeEventListener?.('abort', onAbort);
+          resolve();
+        });
       });
-      socket.on('error', (err) => {
-        if (signal?.aborted) resolve();
-        else reject(err);
-      });
-      socket.on('close', () => {
-        if (signal) signal.removeEventListener?.('abort', onAbort);
-        resolve();
-      });
-    }));
+    });
   }
 
   assertSafeHttpUrl(new URL(target.url), target.allowInsecureHttp);
