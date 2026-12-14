@@ -185,13 +185,28 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `probeSuperlogicalRexBinary` | Runs `rex version` with shell: false from a neutral CWD to verify Superlogical Rex identity and read version without matching Perl (R)?ex. |
 
-### [`src/desktop.js`](../src/desktop.js)
+### [`src/desktop/index.js`](../src/desktop/index.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `launchDesktopApp` | Spawns a detected desktop app detached from the terminal with shell: false. |
+
+### [`src/desktop/plist.js`](../src/desktop/plist.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `parseInfoPlist` | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
+
+### [`src/desktop/probe-linux.js`](../src/desktop/probe-linux.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `isLinuxZedEditorBinary` | Runs a candidate zed binary with shell: false to tell the editor apart from the ZFS Event Daemon. |
-| `launchDesktopApp` | Spawns a detected desktop app detached from the terminal with shell: false. |
-| `parseInfoPlist` | Runs the system plist converter with shell: false when a macOS Info.plist cannot be parsed natively. |
+
+### [`src/desktop/probe-win.js`](../src/desktop/probe-win.js)
+
+| Symbol | Boundary |
+| --- | --- |
 | `probeWindowsDesktopMeta` | Runs one batched PowerShell query for MSIX package and executable version metadata. |
 
 ### [`src/discover.js`](../src/discover.js)

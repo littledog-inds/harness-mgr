@@ -1113,7 +1113,7 @@ test('#405 finding 3: the desktop.js noExec comment matches the fail-closed retu
   const { fakeFs, spawnSyncFake } = fakeZedProc({ spawnLog: log });
   assert.equal(isLinuxZedEditorBinary('/usr/bin/zed', { noExec: true, fs: fakeFs, desktopEntries: [], spawnSync: spawnSyncFake }), false);
   assert.deepEqual(log, []);
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'desktop.js'), 'utf8');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'desktop', 'probe-linux.js'), 'utf8');
   const at = src.indexOf('if (opts.noExec === true) return false;');
   assert.ok(at > 0);
   const comment = src.slice(at - 300, at);
