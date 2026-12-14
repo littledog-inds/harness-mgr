@@ -19,10 +19,7 @@ on:
   issue_comment: # zizmor: ignore[dangerous-triggers] only trusted maintainer can run /apply-milestones; never checks out PR code
     types: [created]
 
-permissions:
-  contents: read
-  issues: write
-  models: read
+permissions: {}
 
 concurrency:
   group: milestone-rebalance-${{ github.repository }}
@@ -46,6 +43,10 @@ jobs:
          startsWith(github.event.comment.body, '/apply-milestones '))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      models: read
     # Optional ANTHROPIC_API_KEY secret can be scoped to this environment in repository settings.
     environment: milestone-rebalancer
 

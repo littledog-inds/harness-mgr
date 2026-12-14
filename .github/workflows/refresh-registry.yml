@@ -2,7 +2,7 @@ name: Refresh Registry
 
 on:
   schedule:
-    - cron: '0 6 * * 1'
+    - cron: '19 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -51,8 +51,8 @@ jobs:
 
       - name: Install Gitleaks CLI and run secret scan
         env:
-          GITLEAKS_VERSION: 8.24.2
-          GITLEAKS_SHA256: fa0500f6b7e41d28791ebc680f5dd9899cd42b58629218a5f041efa899151a8e
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
           set -euo pipefail
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
@@ -139,43 +139,18 @@ jobs:
           }
 
           # Fail closed: enable server-side auto-merge only when REFRESH_PR_TOKEN is configured,
-          # the repository enables squash + auto-merge, AND main enforces strict up-to-date branch
-          # checks covering all 10 expected CI/CodeQL/Dependency Review gates bound to their exact
-          # GitHub App integration IDs.
+          # the repository enables squash + auto-merge, AND main enforces the live Protect main
+          # ruleset (28872731): squash merge_queue, native CodeQL code_scanning, and required
+          # status checks ("CI Gate" and "Dependency Review & Zero-Dep Guard") bound to GitHub
+          # Actions (integration_id 15368).
           AUTO_MERGE_ALLOWED="false"
           if [ "${HAS_REFRESH_PR_TOKEN}" = "true" ]; then
             REPO_MERGE_OK="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '(.allow_auto_merge == true) and (.allow_squash_merge == true)' 2>/dev/null || echo false)"
             if [ "$REPO_MERGE_OK" != "true" ]; then
               echo "Warning: repository does not enable allow_auto_merge and allow_squash_merge; skipping auto-merge." >&2
             elif RULES_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/rules/branches/main" 2>/dev/null)"; then
-              HAS_STRICT="$(printf '%s' "$RULES_JSON" | jq -r 'any(.[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true)')"
-              if [ "$HAS_STRICT" != "true" ]; then
-                echo "Warning: main branch rules do not enforce strict up-to-date status checks; skipping auto-merge." >&2
-              else
-                MISSING_GATE="false"
-                for gate in \
-                  "15368:ubuntu-latest / Node 20" \
-                  "15368:ubuntu-latest / Node 22" \
-                  "15368:windows-latest / Node 20" \
-                  "15368:windows-latest / Node 22" \
-                  "15368:macos-latest / Node 20" \
-                  "15368:macos-latest / Node 22" \
-                  "15368:Analyze (javascript-typescript)" \
-                  "15368:Analyze (actions)" \
-                  "15368:Dependency Review & Zero-Dep Guard" \
-                  "57789:CodeQL"; do
-                  req_app="${gate%%:*}"
-                  req_ctx="${gate#*:}"
-                  FOUND="$(printf '%s' "$RULES_JSON" | jq -r --arg ctx "$req_ctx" --argjson app "$req_app" \
-                    'any(.[]; .type == "required_status_checks" and any(.parameters.required_status_checks[]?; .context == $ctx and .integration_id == $app))')"
-                  if [ "$FOUND" != "true" ]; then
-                    echo "Warning: main branch rules do not require '${req_ctx}' (app ${req_app}); skipping auto-merge." >&2
-                    MISSING_GATE="true"
-                  fi
-                done
-                if [ "$MISSING_GATE" = "false" ]; then
-                  AUTO_MERGE_ALLOWED="true"
-                fi
+              if printf '%s' "$RULES_JSON" | node scripts/verify-main-ruleset.mjs; then
+                AUTO_MERGE_ALLOWED="true"
               fi
             else
               echo "Warning: unable to verify main branch rules; skipping auto-merge." >&2
@@ -204,7 +179,7 @@ jobs:
 
           # shellcheck disable=SC2016 # single quotes are intentional: the text must not expand
           if [ "${AUTO_MERGE_ALLOWED}" = "true" ]; then
-            MERGE_NOTE='- Server-side auto-merge (squash) enabled; GitHub merges automatically once all 10 strict required CI, CodeQL, and Dependency Review checks on `main` pass'
+            MERGE_NOTE='- Server-side auto-merge (squash) enabled; GitHub merges automatically through the `main` merge queue once `CI Gate`, `Dependency Review & Zero-Dep Guard`, and `CodeQL` pass'
           else
             MERGE_NOTE='- Requires human + PR CI (`ci.yml` + `secrets.yml`) review before merge'
           fi
@@ -244,7 +219,8 @@ jobs:
               if [ -n "$CURRENT_MERGE_METHOD" ]; then
                 gh pr merge "$PR_URL" --disable-auto
               fi
-              gh pr merge "$PR_URL" --auto --squash --delete-branch --match-head-commit "$COMMIT_SHA"
+              # Omit --delete-branch: GitHub CLI rejects it when the target branch enforces merge_queue.
+              gh pr merge "$PR_URL" --auto --squash --match-head-commit "$COMMIT_SHA"
               echo "Enabled server-side auto-merge (squash) on ${PR_URL} for ${COMMIT_SHA}"
             fi
           fi

@@ -24,36 +24,44 @@ concurrency:
 
 jobs:
   distro:
-    name: ${{ matrix.image }} (${{ matrix.expect }})
+    name: ${{ matrix.label }} (${{ matrix.expect }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: debian:bookworm-slim
+          - image: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
             expect: apt
+            label: debian
             node: host
             install: apt-get update && apt-get install -y --no-install-recommends ripgrep jq libatomic1
-          - image: fedora:46
+          - image: fedora:46@sha256:78bb31de333664aa76c4bf54306791cd294c0bd4fbcfc4346e2286261de544c4
             expect: dnf
+            label: fedora
             node: host
             install: dnf install -y ripgrep jq libatomic
-          - image: rockylinux:10
+          - image: rockylinux:10@sha256:48fbd5632d0593a347f3a36b30ae857b3a4a66862a013be9d2ce47d1eb94d61c
             expect: dnf
+            label: rockylinux
             node: host
             install: dnf install -y epel-release && dnf install -y ripgrep jq libatomic
-          - image: opensuse/leap:16.1
+          - image: opensuse/leap:16.1@sha256:90af7b645d646c8c48d562039294e7073ffee7597752b5d447505171d7d1a446
             expect: zypper
+            label: opensuse/leap
             node: host
             install: zypper --non-interactive install ripgrep jq libatomic1
+          # Intentional rolling exception: Arch Linux is a rolling release whose `pacman -Syu`
+          # requires current keyrings/mirrors and is not tracked by Renovate's numeric tag regex.
           - image: archlinux:latest
             expect: pacman
+            label: archlinux
             node: host
             install: pacman -Syu --noconfirm --disable-sandbox ripgrep jq
           # musl: the runner's glibc Node cannot run here, so use Alpine's own.
-          - image: alpine:3.25
+          - image: alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
             expect: apk
+            label: alpine
             node: distro
             install: apk add --no-cache ripgrep jq nodejs
 

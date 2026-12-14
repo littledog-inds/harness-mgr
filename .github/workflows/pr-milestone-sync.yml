@@ -4,9 +4,7 @@ on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] needs a write token; never checks out PR code
     types: [opened, edited, reopened]
 
-permissions:
-  issues: read
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
@@ -17,6 +15,9 @@ jobs:
     name: Sync PR milestone and labels from linked Closes #N issue
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions:
+      issues: read
+      pull-requests: write
     if: github.event.pull_request.head.repo.full_name == github.repository
 
     steps:

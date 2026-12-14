@@ -60,7 +60,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
-| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:00 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
+| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Plans release milestone changes and checks the live issue state before it applies an approved proposal | `node --test test/milestone-rebalance.test.js` |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto PRs; never overwrites a manual milestone/type/priority, never copies issue lifecycle labels, and never checks out PR code | `node --test test/ci-docs-sync-467.test.js` |
 | [`pr-operational-labels.yml`](../.github/workflows/pr-operational-labels.yml) | PR state changes, CI and analysis completion, pushes to `main`, every six hours, manual | Syncs `status: blocked` and `pr: needs-rebase` on open PRs against `main` | `node --test test/pr-operational-labels.test.js` |
@@ -68,7 +68,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened or `/triage` comment from an owner, member, or trusted maintainer; every 3 hours (:11) sweep for bot-filed/maintainer `triage: needed` issues; manual run with optional `issue_number`. | Shared AI triage workflow for open issues using GitHub Models (with bug & Fuzz Monkey priority floors) | None |
-| [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:17 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
+| [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:29 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
 | [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 | [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
@@ -317,7 +317,7 @@ Auto-merge uses GitHub's own auto-merge, so each pull request passes the require
 
 Dependabot no longer opens version updates. Dependabot security alerts and security update pull requests stay on in the repository settings, and `vulnerabilityAlerts` is off in `renovate.json` so that each fix gets one pull request. Merge those by hand. GitHub does not create alerts for SHA-pinned actions, so an action security fix normally arrives as a weekly Renovate update. Dependency Review still runs on every pull request.
 
-Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `debian:bookworm-slim` and `archlinux:latest` images, and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
+Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `archlinux:latest` rolling image (`debian:bookworm-slim` receives digest updates via `renovate.json`), and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
 
 After you change `renovate.json`, check it with `npx --yes --package renovate renovate-config-validator --strict`. This needs a Node.js version that the current Renovate release supports.
 
@@ -402,7 +402,7 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
 
-Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
+`refresh-registry.yml` verifies that `main` enforces the `Protect main` ruleset guards (squash `merge_queue`, native `CodeQL` `code_scanning`, `CI Gate`, and `Dependency Review & Zero-Dep Guard` via `scripts/verify-main-ruleset.mjs`) before enabling server-side squash auto-merge.
 
 ### Tag protection
 
