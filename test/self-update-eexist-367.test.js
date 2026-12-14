@@ -2458,7 +2458,7 @@ test('runSelfUpdate (npm, R6 P2 #5, #7): hm.cmd recreated as a symlink is not a 
     return;
   }
   // #5: a `.cmd` destination that is a symlink to bin/hm.js cannot run in Command Prompt.
-  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'self-update.js'), 'utf8');
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'self-update', 'npm-staging.js'), 'utf8');
   assert.match(src, /destNeedsScriptShim && inspection\.kind !== 'npm-hm-shim'/);
 
   // #7: the file changes between inspection and staging; the restore works but the staging copy cannot be unlinked.
