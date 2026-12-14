@@ -24,6 +24,7 @@ import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
+import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -122,27 +123,8 @@ function getFallbackDoctorItems(state) {
       }
     }
     if (h.installed && h.archMismatch) {
-      const isIncompatible = h.archStatus === 'incompatible';
-      items.push({
-        key: `arch:${h.id}`,
-        kind: 'arch',
-        fixTier: getItemFixTier({ kind: 'arch', harness: h }),
-        severity: isIncompatible ? 'error' : 'warn',
-        title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
-        subtitle: isIncompatible
-          ? 'incompatible'
-          : h.fixArchAction?.available
-            ? 'fixable'
-            : 'emulated',
-        detail:
-          h.archNote ||
-          (isIncompatible
-            ? `Incompatible ${h.arch} binary cannot run on ${h.hostArch} host`
-            : `Running ${h.arch} binary on ${h.hostArch} host`),
-        harness: h,
-        path: h.activePath || null,
-        sizeBytes: 0,
-      });
+      const archItem = buildHarnessArchDoctorItem(h, { platform: state?.platform });
+      items.push({ ...archItem, fixTier: getItemFixTier(archItem) });
     }
     if (h.shimOnly) {
       items.push({
@@ -354,6 +336,8 @@ function doctorKindBadge(item) {
       return theme.warn(`${icons.warn} script`);
     case 'arch':
     case 'arch-mismatch':
+      if (sev === 'error') return theme.err(c.bold(`${icons.error} arch`));
+      if (sev === 'info') return theme.info(`${icons.avail} arch`);
       return theme.warn(`${icons.warn} arch`);
     case 'desktop-cli':
       return sev === 'warn' ? theme.warn(`${icons.pathOff} cli`) : theme.muted(`${icons.avail} cli`);
@@ -1024,16 +1008,20 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     actionRows.push(`${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
   } else if (kind === 'arch' || kind === 'arch-mismatch') {
     const target = item.harness || item.desktopApp || {};
-    content.push(` ${c.bold(theme.warn(sanitizeText(target.name || item.title)))} ${theme.muted('· arch mismatch')}`);
+    const sev = normalizeSeverity(item.severity);
+    const archColor = sev === 'error' ? theme.err : sev === 'info' ? theme.info : theme.warn;
+    const archIcon = sev === 'error' ? icons.error : sev === 'info' ? icons.avail : icons.warn;
+    const archTag = sev === 'error' ? '· incompatible arch' : sev === 'info' ? '· x64-only (emulated)' : '· arch mismatch';
+    content.push(` ${c.bold(archColor(sanitizeText(target.name || item.title)))} ${theme.muted(archTag)}`);
     content.push(sep);
-    content.push(kvRow('Installed', theme.warn(`${icons.warn} ${sanitizeText(target.arch || '—')}`), innerW));
+    content.push(kvRow('Installed', archColor(`${archIcon} ${sanitizeText(target.arch || '—')}`), innerW));
     content.push(kvRow('Host OS', theme.ok(sanitizeText(target.hostArch || '—')), innerW));
     content.push(kvRow('Path', theme.muted(sanitizeText(target.activePath || target.installPath || item.path || '—')), innerW));
     content.push('');
     pushWrapped(content, item.detail, innerW, theme.subtle);
     if (item.harness?.fixArchAction) {
       content.push(kvRow('Action', theme.accent2(sanitizeText(item.harness.fixArchAction.label)), innerW));
-      if (isItemAutoFixable(item) || item.harness.fixArchAction.isCheckOnly) {
+      if (isItemAutoFixable(item) || (item.harness.fixArchAction.isCheckOnly && item.harness.fixArchAction.cmd)) {
         actionRows.push(
           `${theme.keyCap('f')} ${theme.text(item.harness.fixArchAction.available ? `reinstall ${target.hostArch}` : 'check update')}`
         );
