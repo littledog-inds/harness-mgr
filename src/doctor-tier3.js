@@ -14,6 +14,7 @@ import {
   stripJsoncComments,
 } from './ecosystem/shared.js';
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
+import { buildArchRemediationSteps } from './doctor/arch.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -575,11 +576,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
 
     case 'arch':
     case 'arch-mismatch': {
-      steps = [
-        `Check the installed architecture vs host OS architecture for ${harnessName}${safePath ? ` (${safePath})` : ''}.`,
-        'Reinstall the native host-architecture build from the official package manager or installer.',
-        'Re-run `hm doctor` to confirm the binary matches your host architecture.',
-      ];
+      steps = buildArchRemediationSteps(item, harnessName, safePath);
       break;
     }
 

@@ -32,6 +32,7 @@ import { checkAuthPresence } from './auth.js';
 import { buildDuplicateParagraphFinding } from './duplicate-paragraph.js';
 import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 import { collectNodeRuntimeItems } from './node-runtime.js';
+import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './arch.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 
@@ -280,27 +281,7 @@ export function runDoctorDiagnostics({
       }
     }
     if (h.installed && h.archMismatch) {
-      const isIncompatible = h.archStatus === 'incompatible';
-      items.push({
-        key: `arch:${h.id}`,
-        kind: 'arch',
-        severity: isIncompatible ? 'error' : 'warn',
-        title: `${h.name || h.id} · ${h.arch} on ${h.hostArch}`,
-        subtitle: isIncompatible
-          ? 'incompatible'
-          : h.fixArchAction?.available
-            ? 'fixable'
-            : 'emulated',
-        detail:
-          h.archNote ||
-          (isIncompatible
-            ? `Incompatible ${h.arch} binary cannot run on ${h.hostArch} host`
-            : `Running ${h.arch} binary on ${h.hostArch} host`),
-        harness: h,
-        path: h.activePath || null,
-        sizeBytes: 0,
-        actions: h.fixArchAction?.cmd ? ['fix-arch'] : [],
-      });
+      items.push(buildHarnessArchDoctorItem(h, { platform }));
     }
     if (h.shimOnly) {
       items.push({
@@ -321,22 +302,7 @@ export function runDoctorDiagnostics({
   if (detectDesktopApps) {
     for (const app of desktopInfo?.installed || []) {
       if (app?.archMismatch) {
-        const isIncompatible = app.archStatus === 'incompatible';
-        items.push({
-          key: `arch-app:${app.id}`,
-          kind: 'arch',
-          severity: isIncompatible ? 'error' : 'warn',
-          title: `${app.name} · ${app.arch} on ${app.hostArch}`,
-          subtitle: isIncompatible ? 'incompatible' : 'emulated',
-          detail: isIncompatible
-            ? `Desktop app binary (${app.arch}) is incompatible with ${app.hostArch} host`
-            : app.arm64Note || `Desktop app is ${app.arch} on ${app.hostArch} host`,
-          harness: null,
-          desktopApp: app,
-          path: app.installPath || null,
-          sizeBytes: 0,
-          actions: [],
-        });
+        items.push(buildDesktopArchDoctorItem(app, { platform }));
       }
     }
     // #637: editor CLIs (`code`, `zed`...) that the app bundles but PATH does not reach.

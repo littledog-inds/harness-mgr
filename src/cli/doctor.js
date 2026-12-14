@@ -49,6 +49,7 @@ import {
 } from '../doctor-fixers.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
+import { isX64OnlyUpstreamArch } from '../doctor/arch.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
 
@@ -870,15 +871,15 @@ export async function cmdDoctor(rawCtx) {
       console.log('');
     }
     if (h.installed && h.archMismatch) {
-      issueCount++;
-      const isIncompatible = h.archStatus === 'incompatible';
-      const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
-      const archVal = isIncompatible ? c.red(cleanSingleLine(h.arch || '')) : c.yellow(cleanSingleLine(h.arch || ''));
-      const archSuffix = isIncompatible ? ' (incompatible)' : '';
+      const diagSev = (diagnostics.items || []).find((it) => it.key === `arch:${h.id}`)?.severity;
+      const archLevel = h.archStatus === 'incompatible' ? 'error' : diagSev === 'info' || (!diagSev && isX64OnlyUpstreamArch(h)) ? 'info' : 'warn';
+      if (archLevel !== 'info') issueCount++;
+      const archStyle = archLevel === 'error' ? c.red : archLevel === 'info' ? c.cyan : c.yellow;
+      const archSuffix = archLevel === 'error' ? ' (incompatible)' : archLevel === 'info' ? ' (x64-only upstream)' : '';
       logWrapped(`on a ${cleanSingleLine(h.hostArch || '')} host${archSuffix}:`, {
         indent: 2,
         continuationIndent: detailIndent,
-        prefix: `${archBadge}   ${c.bold(safeName)} is ${archVal} `,
+        prefix: `${c.bold(archStyle('[ARCH]'))}   ${c.bold(safeName)} is ${archStyle(cleanSingleLine(h.arch || ''))} `,
       });
       logWrapped(safeActivePath, { prefix: 'Binary: ', preserveWhitespace: true });
       if (h.archNote) logWrapped(cleanSingleLine(h.archNote), { prefix: 'Note:   ', style: c.gray });
@@ -964,16 +965,15 @@ export async function cmdDoctor(rawCtx) {
 
   const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && it.desktopApp);
   for (const it of desktopArchItems) {
-    issueCount++;
     const app = it.desktopApp;
-    const isIncompatible = app.archStatus === 'incompatible';
-    const archBadge = isIncompatible ? c.bold(c.red('[ARCH]')) : c.bold(c.yellow('[ARCH]'));
-    const archVal = isIncompatible ? c.red(cleanSingleLine(app.arch || '')) : c.yellow(cleanSingleLine(app.arch || ''));
-    const archSuffix = isIncompatible ? ' (incompatible)' : '';
+    const archLevel = app.archStatus === 'incompatible' ? 'error' : it.severity === 'info' || (!it.severity && isX64OnlyUpstreamArch(app)) ? 'info' : 'warn';
+    if (archLevel !== 'info') issueCount++;
+    const archStyle = archLevel === 'error' ? c.red : archLevel === 'info' ? c.cyan : c.yellow;
+    const archSuffix = archLevel === 'error' ? ' (incompatible)' : archLevel === 'info' ? ' (x64-only upstream)' : '';
     logWrapped(`on a ${cleanSingleLine(app.hostArch || '')} host${archSuffix}:`, {
       indent: 2,
       continuationIndent: detailIndent,
-      prefix: `${archBadge}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archVal} `,
+      prefix: `${c.bold(archStyle('[ARCH]'))}   ${c.bold(cleanSingleLine(app.name || app.id))} (desktop app) is ${archStyle(cleanSingleLine(app.arch || ''))} `,
     });
     if (it.path) logWrapped(asciiVerbatim(cleanSingleLine(it.path)), { prefix: 'App:    ', preserveWhitespace: true });
     if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
