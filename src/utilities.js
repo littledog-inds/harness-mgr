@@ -640,6 +640,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
       return owner?.manager || 'system';
     }
   }
+  if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
   if (norm.includes('/.local/bin/')) return 'user-bin';
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
@@ -2456,7 +2457,7 @@ function attachNodeUtilityRuntime(row, osPkgResolver, env) {
   row.nodeRuntime = rt;
   if (rt.activeLts) {
     row.latestVersion = rt.activeLts;
-    row.outdated = compareSemver(row.version, rt.activeLts) === -1;
+    row.outdated = !isNonActionableUtility(row) && compareSemver(row.version, rt.activeLts) === -1;
   }
   if (!row.updateAction && !row.updateGuidance && rt.upgradeCommands.length) {
     row.updateGuidance = rt.upgradeCommands.join(IS_WIN ? '; ' : ' && ');
@@ -2931,21 +2932,38 @@ function buildUtilityLatestSource(u) {
   return { type: 'none' };
 }
 
+/** True for OS-immutable (`system`) or harness-private (`bundled (...)`) utilities hm cannot upgrade in place. */
+export function isNonActionableUtility(u) {
+  if (!u || typeof u !== 'object') return false;
+  const src = typeof u.source === 'string' ? u.source.trim().toLowerCase() : '';
+  return (
+    src === 'system' ||
+    src.startsWith('bundled (') ||
+    Boolean((typeof u.bundledByHarnessId === 'string' && u.bundledByHarnessId.trim()) || (typeof u.bundledByHarnessName === 'string' && u.bundledByHarnessName.trim()))
+  );
+}
+
 function computeIsOutdated(version, latestVersion) {
   if (!version || !latestVersion) return false;
   const cmp = compareSemver(version, latestVersion);
   return cmp !== null && cmp < 0;
 }
 
-function computeUtilityUpdateStatus(version, latestVersion, inPath = true) {
+function computeUtilityUpdateStatus(version, latestVersion, inPath = true, nonActionable = false) {
   if (inPath === false) return 'not-in-path';
-  if (!latestVersion) return 'managed';
+  if (nonActionable || !latestVersion) return 'managed';
   if (!version) return 'unknown';
   const cmp = compareSemver(version, latestVersion);
   if (cmp === null) return 'unknown';
   if (cmp < 0) return 'outdated';
   if (cmp > 0) return 'ahead';
   return 'up-to-date';
+}
+
+function applyUtilityUpdateState(u, latest) {
+  const nonActionable = isNonActionableUtility(u);
+  u.outdated = !nonActionable && computeIsOutdated(u.version, latest);
+  u.updateStatus = computeUtilityUpdateStatus(u.version, latest, u.inPath, nonActionable);
 }
 
 /**
@@ -2974,32 +2992,18 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
     }
     const latestSource = buildUtilityLatestSource(u);
     if (latestSource.type === 'none') {
-      u.outdated = computeIsOutdated(u.version, u.latestVersion);
-      u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
+      applyUtilityUpdateState(u, u.latestVersion);
       continue;
     }
 
     if (opts.cacheOnly === true) {
-      const sourceKey =
-        latestSource.type === 'npm'
-          ? `npm:${latestSource.pkg}`
-          : `github:${latestSource.repo}`;
-      const cachedSource =
-        cachedVersionData && Object.hasOwn(cachedVersionData, sourceKey)
-          ? cachedVersionData[sourceKey]
-          : null;
-      const cachedById =
-        cachedVersionData?.installedById && Object.hasOwn(cachedVersionData.installedById, u.id)
-          ? cachedVersionData.installedById[u.id]
-          : null;
-      const matchingById =
-        cachedById && (!cachedById.latestSourceKey || cachedById.latestSourceKey === sourceKey)
-          ? cachedById
-          : null;
+      const sourceKey = latestSource.type === 'npm' ? `npm:${latestSource.pkg}` : `github:${latestSource.repo}`;
+      const cachedSource = cachedVersionData && Object.hasOwn(cachedVersionData, sourceKey) ? cachedVersionData[sourceKey] : null;
+      const cachedById = cachedVersionData?.installedById && Object.hasOwn(cachedVersionData.installedById, u.id) ? cachedVersionData.installedById[u.id] : null;
+      const matchingById = cachedById && (!cachedById.latestSourceKey || cachedById.latestSourceKey === sourceKey) ? cachedById : null;
       const latest = cachedSource?.version || matchingById?.latestVersion || u.latestVersion || null;
       u.latestVersion = latest;
-      u.outdated = computeIsOutdated(u.version, latest);
-      u.updateStatus = computeUtilityUpdateStatus(u.version, latest, u.inPath);
+      applyUtilityUpdateState(u, latest);
       continue;
     }
 
@@ -3028,14 +3032,12 @@ export async function checkUtilityLatestVersions(utilities, opts = {}) {
         if (adapter.latestCheckStatus !== undefined) u.latestCheckStatus = adapter.latestCheckStatus;
         if (adapter.latestCheckError !== undefined) u.latestCheckError = adapter.latestCheckError;
         if (adapter.latestCheckFailed !== undefined) u.latestCheckFailed = adapter.latestCheckFailed;
-        u.outdated = computeIsOutdated(u.version, u.latestVersion);
-        u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
+        applyUtilityUpdateState(u, u.latestVersion);
       }
     } catch {
       for (const u of adapterToUtil.values()) {
         u.latestCheckFailed = true;
-        u.outdated = computeIsOutdated(u.version, u.latestVersion);
-        u.updateStatus = computeUtilityUpdateStatus(u.version, u.latestVersion, u.inPath);
+        applyUtilityUpdateState(u, u.latestVersion);
       }
     }
   }
@@ -3161,10 +3163,9 @@ export function buildUnifiedInstalledRows({
     const id = u.id || u.name || 'unknown-util';
     const version = u.version || u.installedVersion || null;
     const latestVersion = u.latestVersion || null;
-    const outdated =
-      typeof u.outdated === 'boolean'
-        ? u.outdated
-        : u.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
+    const outdated = isNonActionableUtility(u)
+      ? false
+      : typeof u.outdated === 'boolean' ? u.outdated : u.updateStatus === 'outdated' || computeIsOutdated(version, latestVersion);
     const hasIssue = Boolean(u.hasIssue || u.inPath === false || (u.health && u.health !== 'ok'));
     const ww = formatWorksWithSafe(u, harnesses);
     rows.push({

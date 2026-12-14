@@ -22,6 +22,7 @@ import {
   isEntrySupportedInEnvironment,
 } from '../discover.js';
 import { compareSemver } from '../versions.js';
+import { isNonActionableUtility } from '../utilities.js';
 import {
   ALL_TABS,
   TAB_SORTS,
@@ -282,6 +283,7 @@ export function compactDisplayPath(rawPath, maxWidth) {
 
 export function resolveUtilityUpdateStatus(u) {
   if (!u || typeof u !== 'object') return 'managed';
+  if (isNonActionableUtility(u)) return u.inPath === false ? 'not-in-path' : 'managed';
   if (u.updateStatus) return u.updateStatus;
   if (u.inPath === false) return 'not-in-path';
   if (u.outdated) return 'outdated';
@@ -320,6 +322,7 @@ function buildInstalledUnifiedList(state) {
       itemKind: 'utility',
       installedVersion: u.version || null,
       latestVersion: u.latestVersion || null,
+      outdated: isNonActionableUtility(u) ? false : Boolean(u.outdated),
       updateStatus: resolveUtilityUpdateStatus(u),
       key: `util:${u.id}`,
     }));
