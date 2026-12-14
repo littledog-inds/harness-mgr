@@ -458,7 +458,9 @@ export const DESKTOP_CATALOG = attachCliCompanions([
   },
 ]);
 
-function cleanVersion(raw) {
+const PLACEHOLDER_VERSION_RE = /^0+(?:\.0+)*$/;
+
+function sanitizeVersion(raw) {
   if (!raw) return null;
   // Strip ANSI escape sequences and ASCII/C1 control chars so untrusted bundle metadata cannot corrupt terminal output
   const sanitized = String(raw)
@@ -466,9 +468,48 @@ function cleanVersion(raw) {
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ')
     .trim();
-  if (!sanitized) return null;
-  // Strip leading 'v' and cap display length
-  return sanitized.replace(/^v(?=\d)/i, '').slice(0, 64);
+  return sanitized ? sanitized.replace(/^v(?=\d)/i, '').slice(0, 64) : null;
+}
+
+function cleanVersion(raw) {
+  const ver = sanitizeVersion(raw);
+  return ver && !PLACEHOLDER_VERSION_RE.test(ver) ? ver : null;
+}
+
+function readDesktopStampVersion(stampPath, fsOps = fs) {
+  if (!stampPath) return null;
+  try {
+    if (!fsOps.existsSync(stampPath)) return null;
+    const stamp = JSON.parse(fsOps.readFileSync(stampPath, 'utf8'));
+    const ver = cleanVersion(stamp?.version);
+    if (ver) return ver;
+    const date = stamp?.builtAt ? sanitizeVersion(String(stamp.builtAt).slice(0, 10)) : null;
+    if (date) return `built ${date}`;
+    const commit = cleanVersion(stamp?.commit);
+    return commit ? `commit ${commit.slice(0, 8)}` : null;
+  } catch { /* ignore unreadable or malformed local build stamp */ return null; }
+}
+
+function buildStampDesktopApp(entry, stampPath, hostArch, fsOps) {
+  const builtVer = readDesktopStampVersion(stampPath, fsOps) || 'built';
+  const archEval = evaluateArchMatch(hostArch, hostArch);
+  return {
+    ...entry,
+    installed: true,
+    version: builtVer,
+    source: 'Local build',
+    installPath: path.dirname(stampPath),
+    arch: archEval.arch,
+    hostArch: archEval.hostArch,
+    archStatus: archEval.status,
+    archMismatch: false,
+    archLabel: archEval.label,
+    archNote: null,
+    arm64Note: null,
+    launchAction: entry.launchCmd
+      ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
+      : null,
+  };
 }
 
 /**
@@ -485,10 +526,12 @@ function readElectronFallbackVersion(exePath, fsOps = fs) {
       if (!fsOps.existsSync(file)) continue;
       if (file.endsWith('.json')) {
         const pkg = JSON.parse(fsOps.readFileSync(file, 'utf8'));
-        if (pkg.version) return cleanVersion(pkg.version);
+        const ver = cleanVersion(pkg?.version);
+        if (ver) return ver;
       } else {
         const txt = fsOps.readFileSync(file, 'utf8').trim().split(/\r?\n/)[0];
-        if (txt && /\d+\.\d+/.test(txt)) return cleanVersion(txt);
+        const ver = txt && /\d+\.\d+/.test(txt) ? cleanVersion(txt) : null;
+        if (ver) return ver;
       }
     } catch {}
   }
@@ -1729,30 +1772,7 @@ async function scanLinuxDesktopApps(opts = {}) {
     // Hermes desktop local build stamp on Linux (~/.hermes/desktop-build-stamp.json)
     const linuxStamp = entry.id === 'hermes-desktop' ? path.join(home, '.hermes', 'desktop-build-stamp.json') : null;
     if (linuxStamp && fsOps.existsSync(linuxStamp)) {
-      let builtVer = 'built';
-      try {
-        const stamp = JSON.parse(fsOps.readFileSync(linuxStamp, 'utf8'));
-        if (stamp.version) builtVer = cleanVersion(stamp.version);
-        else if (stamp.builtAt) builtVer = `built ${String(stamp.builtAt).slice(0, 10)}`;
-      } catch {}
-      const archEval = evaluateArchMatch(hostArch, hostArch);
-      apps.push({
-        ...entry,
-        installed: true,
-        version: builtVer,
-        source: 'Local build',
-        installPath: path.dirname(linuxStamp),
-        arch: archEval.arch,
-        hostArch: archEval.hostArch,
-        archStatus: archEval.status,
-        archMismatch: false,
-        archLabel: archEval.label,
-        archNote: null,
-        arm64Note: null,
-        launchAction: entry.launchCmd
-          ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
-          : null,
-      });
+      apps.push(buildStampDesktopApp(entry, linuxStamp, hostArch, fsOps));
       continue;
     }
 
@@ -2197,8 +2217,11 @@ export function parseInfoPlist(plistPath, opts = {}) {
 
   if (!dict || typeof dict !== 'object') return null;
 
-  const shortVersion = cleanVersion(dict.CFBundleShortVersionString);
-  const bundleVersion = cleanVersion(dict.CFBundleVersion);
+  const rawShort = sanitizeVersion(dict.CFBundleShortVersionString);
+  const rawBundle = sanitizeVersion(dict.CFBundleVersion);
+  const shortVersion = rawShort && !PLACEHOLDER_VERSION_RE.test(rawShort) ? rawShort : null;
+  const bundleVersion = rawBundle && !PLACEHOLDER_VERSION_RE.test(rawBundle) ? rawBundle : null;
+  const placeholderVersion = Boolean(!shortVersion && !bundleVersion && (rawShort || rawBundle));
   const executable =
     typeof dict.CFBundleExecutable === 'string' && dict.CFBundleExecutable.trim()
       ? dict.CFBundleExecutable.trim()
@@ -2212,6 +2235,7 @@ export function parseInfoPlist(plistPath, opts = {}) {
     version: shortVersion || bundleVersion || null,
     shortVersion,
     bundleVersion,
+    placeholderVersion,
     executable,
     bundleId,
     fromBoundedBytes,
@@ -2455,10 +2479,16 @@ function evaluateMacCatalogEntry(entry, ctx) {
     foundExec = null;
   }
 
+  const macStamp = entry.id === 'hermes-desktop' ? path.join(home, '.hermes', 'desktop-build-stamp.json') : null;
+
   if (foundApp) {
     const machArch = foundExec ? readMachOFn(foundExec) : null;
     const archEval = evaluateArchMatch(machArch, hostArch, { platform: macPlatform });
-    const version = foundMeta?.version || readMacElectronFallbackVersion(foundApp.fullPath, fsOps) || 'installed';
+    const version =
+      foundMeta?.version ||
+      readMacElectronFallbackVersion(foundApp.fullPath, fsOps) ||
+      readDesktopStampVersion(macStamp, fsOps) ||
+      (foundMeta?.placeholderVersion ? null : 'installed');
 
     const archNote = buildDesktopArchNote(entry, archEval, { platform: macPlatform });
     return {
@@ -2529,32 +2559,8 @@ function evaluateMacCatalogEntry(entry, ctx) {
   }
 
   // Hermes desktop local build stamp on macOS (~/.hermes/desktop-build-stamp.json)
-  const macStamp = entry.id === 'hermes-desktop' ? path.join(home, '.hermes', 'desktop-build-stamp.json') : null;
   if (macStamp && fsOps.existsSync(macStamp)) {
-    let builtVer = 'built';
-    try {
-      const stamp = JSON.parse(fsOps.readFileSync(macStamp, 'utf8'));
-      if (stamp.version) builtVer = cleanVersion(stamp.version);
-      else if (stamp.builtAt) builtVer = `built ${String(stamp.builtAt).slice(0, 10)}`;
-    } catch {}
-    const archEval = evaluateArchMatch(hostArch, hostArch);
-    return {
-      ...entry,
-      installed: true,
-      version: builtVer,
-      source: 'Local build',
-      installPath: path.dirname(macStamp),
-      arch: archEval.arch,
-      hostArch: archEval.hostArch,
-      archStatus: archEval.status,
-      archMismatch: false,
-      archLabel: archEval.label,
-      archNote: null,
-      arm64Note: null,
-      launchAction: entry.launchCmd
-        ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
-        : null,
-    };
+    return buildStampDesktopApp(entry, macStamp, hostArch, fsOps);
   }
 
   return {
@@ -2957,30 +2963,7 @@ async function scanDesktopAppsForCatalog(opts) {
 
     // Check desktop stamp (e.g. Hermes Desktop local build)
     if (entry.stampPath && fsOps.existsSync(entry.stampPath)) {
-      let builtVer = 'built';
-      try {
-        const stamp = JSON.parse(fsOps.readFileSync(entry.stampPath, 'utf8'));
-        if (stamp.version) builtVer = cleanVersion(stamp.version);
-        else if (stamp.builtAt) builtVer = `built ${String(stamp.builtAt).slice(0, 10)}`;
-      } catch {}
-      const archEval = evaluateArchMatch(hostArch, hostArch);
-      apps.push({
-        ...entry,
-        installed: true,
-        version: builtVer,
-        source: 'Local build',
-        installPath: path.dirname(entry.stampPath),
-        arch: archEval.arch,
-        hostArch: archEval.hostArch,
-        archStatus: archEval.status,
-        archMismatch: false,
-        archLabel: archEval.label,
-        archNote: null,
-        arm64Note: null,
-        launchAction: entry.launchCmd
-          ? { type: 'cmd', cmd: entry.launchCmd.cmd, args: entry.launchCmd.args, label: entry.launchCmd.label }
-          : null,
-      });
+      apps.push(buildStampDesktopApp(entry, entry.stampPath, hostArch, fsOps));
       continue;
     }
 
