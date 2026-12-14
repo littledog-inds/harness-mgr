@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { getCacheWipeLockPath, readCacheWipeMarker, withCacheWipeLock, writeCacheWipeMarker } from '../src/fs-safe.js';
-import { windowsCoordParent } from '../src/windows-coord-parent.js';
+import { runWithActiveWindowsCoordParent, windowsCoordParent } from '../src/windows-coord-parent.js';
 import { resolveTrustedSystem32Exe } from '../src/remote/win-security.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
@@ -289,4 +290,66 @@ test('windowsCoordParent rejects a missing, non-directory, or symlinked profile 
   profile = path.join(s.home, 'link');
   fs.symlinkSync(s.parent, profile, windows ? 'junction' : 'dir');
   assert.equal(windowsCoordParent(coordName, true), null);
+});
+
+test('runWithActiveWindowsCoordParent reuses validated parent without spawning PowerShell and fails closed on drift', t => {
+  const s = setup(t);
+  const entry = path.join(s.home, coordName);
+  fs.mkdirSync(entry, { mode: 0o700 });
+  let profile = s.home;
+  t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
+
+  // Returns active parent without calling runTrustedPowerShell (which would throw on non-Windows).
+  const reused = runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false));
+  assert.equal(reused, s.home);
+
+  // Removing or symlinking the coord dir invalidates reuse.
+  rmTemp(entry);
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  fs.symlinkSync(s.parent, entry, windows ? 'junction' : 'dir');
+  assert.equal(runWithActiveWindowsCoordParent(s.home, s.home, () => windowsCoordParent(coordName, false)), null);
+  rmTemp(entry);
+  fs.mkdirSync(entry, { mode: 0o700 });
+
+  // Always pops the active scope when fn throws.
+  assert.throws(() => runWithActiveWindowsCoordParent(s.home, s.home, () => { throw new Error('boom'); }), /boom/);
+  profile = path.join(s.home, 'missing');
+  assert.equal(windowsCoordParent(coordName, false), null);
+});
+
+test('concurrent processes serialize cleanly through withCacheWipeLock with nested marker reads and writes', async t => {
+  const s = setup(t);
+  fs.mkdirSync(s.target, { recursive: true });
+  const fsSafeUrl = pathToFileURL(path.resolve('src/fs-safe.js')).href;
+  const script = `
+    import { hasCacheWipeOccurred, readCacheWipeMarker, withCacheWipeLock, writeCacheWipeMarker } from ${JSON.stringify(fsSafeUrl)};
+    const target = process.argv[1];
+    const start = readCacheWipeMarker(target);
+    const res = withCacheWipeLock(target, () => {
+      hasCacheWipeOccurred(target, start);
+      const token = writeCacheWipeMarker(target);
+      const after = readCacheWipeMarker(target);
+      return { ok: Boolean(token && after === token) };
+    }, { onBusy: (r) => ({ ok: false, busy: r }), onError: (r, c) => ({ ok: false, error: r, code: c }) });
+    process.stdout.write(JSON.stringify(res));
+  `;
+  const runWorker = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, s.target], {
+      env: { ...process.env, HOME: s.home, USERPROFILE: s.home, TMPDIR: s.tmp, TMP: s.tmp, TEMP: s.tmp },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      shell: false,
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { err += d; });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, out, err }));
+  });
+
+  const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()]);
+  for (const r of results) {
+    assert.equal(r.code, 0, `worker exited ${r.code}: ${r.err}`);
+    assert.deepEqual(JSON.parse(r.out), { ok: true }, `unexpected worker result: ${r.out}`);
+  }
 });

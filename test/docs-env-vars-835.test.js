@@ -15,6 +15,8 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_ADD_PATH_DIR: 'Internal PowerShell helper parameter for adding a directory to Windows User PATH (src/updater.js)',
   HM_BACKUP_LINK: 'Internal PowerShell helper parameter for Windows junction target inspection during backup (src/backup.js)',
+  HM_COORD_DEEPEST: 'Internal PowerShell helper parameter for Windows cache coordination directory chain verification (src/windows-coord-parent.js)',
+  HM_COORD_PRIVATE_DIRS: 'Internal PowerShell helper parameter for Windows cache coordination private directory count (src/windows-coord-parent.js)',
   HM_HELD: 'Internal PowerShell helper parameter for verified directory removal staging path (src/remove-verified-entry.js)',
   HM_JOB_PARENT_PID: 'Internal handoff launcher IPC parameter carrying parent PID (src/tui/handoff.js)',
   HM_JOB_SPEC: 'Internal handoff launcher IPC parameter carrying base64 job spec (src/tui/handoff.js)',

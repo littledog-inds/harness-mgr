@@ -5,9 +5,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { assertAtomicDestination, checkAtomicAlias, stageHasPosixNames, lockWriteTarget, stagePrefix, reapAbandonedStages } from './atomic-stage.js';
-import { sleepSyncMs } from './file-lock.js';
+import { retryWinTransient, sleepSyncMs } from './file-lock.js';
 import { publishNoReplace, isHardLinkUnavailable } from './publish-no-replace.js';
-import { CACHE_COORD_DIR_NAME, coordParentCandidates } from './coord-parents.js';
+import { CACHE_COORD_DIR_NAME, coordParentCandidates, withLockedCoordParent } from './coord-parents.js';
 
 export { sleepSyncMs };
 const IS_WIN = process.platform === 'win32';
@@ -617,7 +617,10 @@ export function acquireFileLock(lockPath, { timeoutMs, retryMs = 20, reclaim }) 
 export const CACHE_WIPE_MARKER_FILE = '.cache-wipe-epoch';
 export const CACHE_WIPE_LOCK_FILE = '.cache-wipe.lock';
 const CACHE_WIPE_LOCK_STALE_MS = 5_000;
-const CACHE_WIPE_LOCK_RETRIES = 25;
+const CACHE_WIPE_LOCK_WAIT_MS = 2_000;
+const CACHE_WIPE_LOCK_RETRY_MS = 10;
+const CACHE_WIPE_LOCK_WIN_TRANSIENT_LIMIT = 6;
+const CACHE_WIPE_LOCK_MAX_RECOVERIES = 4;
 
 /**
  * Resolve `dir` to a canonical coordination key even when `dir` does not yet exist or was just
@@ -927,13 +930,15 @@ function trySerializedStaleLockRecovery(lockPath, recoverPath) {
     const match = /^(\d+):/.exec(record.raw);
     const canReclaim = !match || !isPidAlive(Number(match[1]));
     if (!canReclaim) return false;
-    fs.unlinkSync(lockPath);
+    retryWinTransient(() => fs.unlinkSync(lockPath), IS_WIN);
     return true;
   } catch {
     return false;
   } finally {
     try {
-      if (readSmallRecord(recoverPath)?.raw === recoverPayload) fs.unlinkSync(recoverPath);
+      if (readSmallRecord(recoverPath)?.raw === recoverPayload) {
+        retryWinTransient(() => fs.unlinkSync(recoverPath), IS_WIN);
+      }
     } catch {}
   }
 }
@@ -952,7 +957,7 @@ function trySerializedStaleLockRecovery(lockPath, recoverPath) {
  * @template T
  * @param {string} dir
  * @param {() => T} fn
- * @param {{ busyValue?: any, onBusy?: (reason?: string, code?: string) => any, onError?: (reason?: string, code?: string) => any, requireExistingDir?: boolean }} [opts]
+ * @param {{ busyValue?: any, onBusy?: (reason?: string, code?: string) => any, onError?: (reason?: string, code?: string) => any, requireExistingDir?: boolean, waitMs?: number }} [opts]
  * @returns {T | any}
  */
 export function withCacheWipeLock(dir, fn, opts = {}) {
@@ -980,11 +985,18 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
   const recoverPath = path.join(coordDir, `lock-${coordKey}.recover.lock`);
   const lockToken = crypto.randomBytes(8).toString('hex');
   const lockPayload = `${process.pid}:${lockToken}`;
+  const waitMs =
+    typeof opts?.waitMs === 'number' && Number.isFinite(opts.waitMs) && opts.waitMs >= 0
+      ? opts.waitMs
+      : CACHE_WIPE_LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   let acquired = false;
   let ioErrorReason = null;
+  let transientWinErrors = 0;
+  let recoveries = 0;
 
   try {
-    for (let attempt = 0; attempt <= CACHE_WIPE_LOCK_RETRIES; attempt++) {
+    for (;;) {
       try {
         const fd = fs.openSync(
           lockPath,
@@ -1000,6 +1012,18 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
         break;
       } catch (err) {
         if (err?.code !== 'EEXIST') {
+          if (
+            IS_WIN &&
+            RETRYABLE_WIN_RENAME_CODES.has(err?.code || '') &&
+            transientWinErrors < CACHE_WIPE_LOCK_WIN_TRANSIENT_LIMIT
+          ) {
+            transientWinErrors++;
+            const remaining = deadline - Date.now();
+            if (remaining > 0) {
+              sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS * transientWinErrors, remaining));
+              continue;
+            }
+          }
           ioErrorReason = err?.message || `Failed to acquire cache lock (${err?.code || 'error'})`;
           break;
         }
@@ -1009,14 +1033,16 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
             !lst.isSymbolicLink() &&
             lst.isFile() &&
             Date.now() - lst.mtimeMs > CACHE_WIPE_LOCK_STALE_MS &&
+            recoveries < CACHE_WIPE_LOCK_MAX_RECOVERIES &&
             trySerializedStaleLockRecovery(lockPath, recoverPath)
           ) {
+            recoveries++;
             continue;
           }
         } catch {}
-        if (attempt < CACHE_WIPE_LOCK_RETRIES) {
-          sleepSyncMs(10);
-        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS, remaining));
       }
     }
 
@@ -1035,11 +1061,13 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
       return handleLockUnavailable(opts, postCheck.reason, 'UNSAFE_TARGET');
     }
 
-    return fn();
+    return withLockedCoordParent(coordDir, fn);
   } finally {
     if (acquired) {
       try {
-        if (readSmallRecord(lockPath)?.raw === lockPayload) fs.unlinkSync(lockPath);
+        if (readSmallRecord(lockPath)?.raw === lockPayload) {
+          retryWinTransient(() => fs.unlinkSync(lockPath), IS_WIN);
+        }
       } catch {}
     }
   }

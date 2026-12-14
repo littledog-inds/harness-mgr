@@ -8,6 +8,7 @@ import { runTrustedPowerShell, TRUSTED_WINDOWS_OWNER_SIDS } from './remote/win-s
 // allow replacement of an existing child, a reparse point, or a change of owner or DACL.
 // The storage parent must also protect new names and the permissions its children inherit.
 const checkProfile = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 trap { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
 $trusted = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, ${TRUSTED_WINDOWS_OWNER_SIDS.map(sid => `'${sid}'`).join(', ')})
 $dir = [IO.DirectoryInfo]::new($env:HM_COORD_DEEPEST)
@@ -42,6 +43,30 @@ while ($null -ne $dir) {
 }
 [Console]::WriteLine('trusted=yes')`;
 
+/** @type {Array<{ profile: string, parent: string }>} */
+const activeWindowsCoordParents = [];
+
+/**
+ * Reuse an already-validated Windows coordination parent for the synchronous duration of `fn`
+ * (used by `withCacheWipeLock` so nested marker reads/writes do not spawn PowerShell while holding
+ * the exclusive lock).
+ *
+ * @template T
+ * @param {string} profile Raw OS profile path from `os.userInfo().homedir`.
+ * @param {string} parent Canonical realpath of `profile`.
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function runWithActiveWindowsCoordParent(profile, parent, fn) {
+  if (!profile || !parent) return fn();
+  activeWindowsCoordParents.push({ profile, parent });
+  try {
+    return fn();
+  } finally {
+    activeWindowsCoordParents.pop();
+  }
+}
+
 /**
  * Filesystem and ACL errors propagate to the lock and marker callers, which return null.
  * @param {string} coordName Name of the directory that holds lock and epoch files.
@@ -55,6 +80,8 @@ export function windowsCoordParent(coordName, create) {
   const entry = path.join(profile, coordName);
   const st = fs.lstatSync(entry, { throwIfNoEntry: false });
   if (st ? !st.isDirectory() : !create) return null;
+  const active = activeWindowsCoordParents[activeWindowsCoordParents.length - 1];
+  if (active && active.profile === profile && st?.isDirectory()) return active.parent;
   // Walk the OS spelling, including every ancestor, before returning the canonical path.
   // An NTFS short name can differ from realpath without traversing a reparse point.
   const result = runTrustedPowerShell(checkProfile, {

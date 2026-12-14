@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { windowsCoordParent } from './windows-coord-parent.js';
+import { runWithActiveWindowsCoordParent, windowsCoordParent } from './windows-coord-parent.js';
 import { isTrustedPathChain } from './posix-path-trust.js';
 
 export const CACHE_COORD_DIR_NAME = `.hm-coord-${process.getuid?.() ?? 'user'}`;
@@ -57,4 +57,25 @@ export function* coordParentCandidates(rawParent, create) {
   if (primary) yield primary;
   const home = posixParent(os.homedir(), false);
   if (home && home !== primary) yield home;
+}
+
+/**
+ * Run `fn` while caching the already-validated Windows coordination parent for the synchronous
+ * lock critical section. On POSIX, runs `fn` directly.
+ *
+ * @template T
+ * @param {string} coordDir
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withLockedCoordParent(coordDir, fn) {
+  if (process.platform !== 'win32') return fn();
+  let profile = '';
+  try {
+    profile = os.userInfo().homedir;
+  } catch {
+    // Fall back to re-validating when OS account lookup fails.
+    return fn();
+  }
+  return runWithActiveWindowsCoordParent(profile, path.dirname(coordDir), fn);
 }
