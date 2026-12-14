@@ -18,6 +18,7 @@ import { attachDesktopApps } from '../desktop.js';
 import { attachProcessInfo } from '../processes.js';
 import { joinProcessesWithMuxPanes } from '../mux/index.js';
 import { getEffectiveCatalog } from '../catalog.js';
+import { maybeAttachAdvisorUpgradeNotice } from './advisor.js';
 
 export class InventoryController {
   /** @param {import('./session.js').TuiSession} session */
@@ -144,6 +145,7 @@ export class InventoryController {
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
     });
     const merged = cachedDoctorWorkerModule.mergeDoctorDiagnostics(inMem, this.cachedFsDoctor);
     merged.pendingFsScan = !this.doctorFsReady;
@@ -167,6 +169,7 @@ export class InventoryController {
       ecosystem: state.ecosystem,
       desktopInfo: state.desktopInfo,
       detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       nodeRuntime,
       signal,
     });
@@ -184,6 +187,7 @@ export class InventoryController {
         ecosystem: state.ecosystem,
         desktopInfo: state.desktopInfo,
         detectDesktopApps: state.detectDesktopApps,
+        keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       });
       const merged = doctorMod.mergeDoctorDiagnostics(inMem, this.cachedFsDoctor);
       merged.pendingFsScan = false;
@@ -355,8 +359,24 @@ export class InventoryController {
   };
 
   hydrateInitialState = () => {
-    const { opts, settings, themeSelection, notices, state, freshLaunch, loadInventoryCacheSvc, cfg, screen } =
-      this.session;
+    const {
+      opts,
+      settings,
+      themeSelection,
+      notices,
+      state,
+      freshLaunch,
+      loadInventoryCacheSvc,
+      cfg,
+      configExisted,
+      initialWelcomeModal,
+      appVersion,
+      stdin,
+      stdout,
+      isCi,
+      env,
+      screen,
+    } = this.session;
     if (opts.initialState && typeof opts.initialState === 'object') {
       if (
         (opts.initialState.harnesses || opts.initialState.ecosystem || opts.initialState.utilities) &&
@@ -368,6 +388,8 @@ export class InventoryController {
 
     if (themeSelection.warning) {
       notices.setNotice('warn', themeSelection.warning);
+    } else if (!initialWelcomeModal && configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
+      maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted);
     }
 
     if (opts.skipInitialRefresh) {

@@ -23,6 +23,7 @@ import { syncSelectionForState, getListForTab } from './lists.js';
 import { withDerivedFrame } from './derived.js';
 import { runWithInputSource, getInputSource } from '../remote/capability.js';
 import { buildTerminalTabTitle, buildTerminalProgressSequence, renderFrame, buildFrameDiffPayload } from './render.js';
+import { createAboutAnimator } from './about-animation.js';
 
 export class ScreenController {
   /** @param {import('./session.js').TuiSession} session */
@@ -31,6 +32,11 @@ export class ScreenController {
     this.spinTimer = null;
     // Streaming log lines mutate the modal at once; their repaints coalesce on this timer (#270).
     this.streamRepaint = createRenderCoalescer({ render: () => this.render({ reuseDerived: true }) });
+    this.aboutAnimator = createAboutAnimator({
+      state: session.state,
+      repaint: () => this.render({ reuseDerived: true }),
+      schedule: (start) => runWithInputSource('local', start),
+    });
     this.activeBusyOps = 0;
     this.pendingReleaseNotesReqId = 0;
     this.oscTitleEnabled =
@@ -57,7 +63,6 @@ export class ScreenController {
       modalItems: [],
       helpBtn: null,
       prefsBtn: null,
-      themeBtn: null,
       confirmBtns: null,
       confirmMaxScroll: 0,
       inspectorBounds: null,
@@ -76,6 +81,7 @@ export class ScreenController {
       psBounds: null,
       noticesMaxScroll: 0,
       noticesBounds: null,
+      noticesItems: [],
       settingsCategories: [],
       settingsBounds: null,
       settingsLeftPaneBounds: null,
@@ -218,6 +224,18 @@ export class ScreenController {
     state.filtering = false;
   };
 
+  stopScreenUpdates = () => {
+    const { notices, stdout } = this.session;
+    notices.clearToastTimer();
+    this.streamRepaint.cancel();
+    this.aboutAnimator.stop();
+    if (this.spinTimer) {
+      clearInterval(this.spinTimer);
+      this.spinTimer = null;
+    }
+    stdout.off?.('resize', this.onResize);
+  };
+
   updateSpinnerLifecycle = () => {
     const { state } = this.session;
     const reduced = Boolean(getEffectiveUi(state).reducedMotion);
@@ -302,6 +320,7 @@ export class ScreenController {
     // QA tooling sees every paint, including ones the next paint replaces at once (#444).
     opts.onFrame?.(frame, cols, rows);
     this.lastHitMap = nextHitMap;
+    this.aboutAnimator.sync(Boolean(nextHitMap.aboutAnimated));
     const forceFullRedraw = Boolean(renderOpts && typeof renderOpts === 'object' && renderOpts.fullRedraw === true);
     const diffRes = buildFrameDiffPayload(this.prevFrameState, frame, cols, rows, { fullRedraw: forceFullRedraw });
     this.prevFrameState = diffRes.nextState;

@@ -29,16 +29,10 @@ export class HandoffController {
   };
 
   suspendScreen() {
-    const { notices, screen, stdin, stdout } = this.session;
+    const { screen, stdin, stdout } = this.session;
     const { capturePosixTermios } = this.session.services;
     this.tuiSuspended = true;
-    notices.clearToastTimer();
-    screen.streamRepaint.cancel();
-    if (screen.spinTimer) {
-      clearInterval(screen.spinTimer);
-      screen.spinTimer = null;
-    }
-    stdout.off?.('resize', screen.onResize);
+    screen.stopScreenUpdates();
     screen.resetFrameBuffer();
     try {
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);

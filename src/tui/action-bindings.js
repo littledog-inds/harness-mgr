@@ -44,6 +44,8 @@ export class ActionBindings {
         sendFullDiagnostics: () =>
           session.reports.openBugReportForActiveContext({ includeDiagnostics: true, diagnosticScope: 'full' }),
         openRemoteInfo: () => session.remote.openRemoteInfoModal(),
+        // #754: palette hotkey entries replay the key through the normal dispatcher.
+        pressKey: (k) => this.handleKeypress(k, { name: k.toLowerCase(), sequence: k, shift: k !== k.toLowerCase() }),
       }),
     };
     this.actionMenu = createActionMenuController({

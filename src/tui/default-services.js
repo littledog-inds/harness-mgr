@@ -172,7 +172,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   scanDesktopApps,
   scanRunningProcesses,
   scanInstalledUtilitiesAsync,
-  scanEcosystem: scanEcosystemAsync,
+  scanEcosystem: (opts) => scanEcosystemAsync({ ...opts, includeLspUpdateTargets: true }),
   runDoctorDiagnostics: (...args) => loadDoctorWorkerModule().then((m) => m.runDoctorDiagnosticsAsync(...args)),
   checkLatestVersions,
   checkUtilityLatestVersions,

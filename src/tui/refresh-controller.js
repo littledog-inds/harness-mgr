@@ -193,7 +193,7 @@ export class RefreshController {
         : [
             footprintTask,
             checkLatestVersions(state.harnesses, { force: forceOnline, env }),
-            checkUtilityLatestVersions(state.utilities, { force: forceOnline, env }),
+            checkUtilityLatestVersions(state.utilities, { force: forceOnline, env, signal }),
             checkSelfUpdate({ force: forceOnline, env }).then((su) => {
               if (!lifecycle.exited && this.refreshTracker.isCurrent(reqId))
                 state.selfUpdate = mergeSelfUpdate(state.selfUpdate, su);
@@ -250,7 +250,7 @@ export class RefreshController {
             !this.catalogTracker.isCurrent(catalogGen)
           )
             return;
-          await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env });
+          await checkUtilityLatestVersions(refreshedUtils, { force: forceOnline, env, signal });
           if (
             lifecycle.exited ||
             signal.aborted ||

@@ -11,7 +11,7 @@ import {
   detectMissingInstallPrerequisite,
   resolveInstalledPrerequisiteTarget,
 } from '../../discover.js';
-import { loadErrorInbox } from '../error-inbox.js';
+import { loadErrorInbox, resolveBugReportActiveContext } from '../error-inbox.js';
 import { cachedBugReportModule, loadBugReportModule } from '../default-services.js';
 import { getListForTab } from '../lists.js';
 
@@ -206,11 +206,11 @@ export class BugReportController {
       statusMessage: null,
       statusKind: null,
       view: bugOpts.view === 'errors' ? 'errors' : 'report',
-      errorTabCount: loadErrorInbox().entries.length,
+      errorTabCount: bugOpts.view === 'errors' ? 0 : loadErrorInbox().entries.length,
     };
     state.bugReportModal = bm;
     if (bm.view === 'errors') notices.errorInboxActions.openRecordedErrors(bm);
-    screen.render();
+    else screen.render();
 
     if (!allowGh) return;
     this.probeGhForBugReportWithMod(bugReportMod, bm);
@@ -240,31 +240,9 @@ export class BugReportController {
     const list = getListForTab(state, tid);
     const slot = getSelectedSlot(state, tid);
     const activeItem = list[state.selected?.[slot] ?? 0] || null;
-    if (tid === 'doctor') {
-      this.openBugReportModal({
-        contextKind: 'doctor',
-        item: activeItem,
-        doctorDiagnostics: state.doctorDiagnostics,
-        includeDiagnostics: true,
-        ...extraOpts,
-      });
-      return;
-    }
-    if (activeItem && extraOpts.forceGeneral !== true) {
-      this.openBugReportModal({
-        contextKind: 'item',
-        item: activeItem,
-        tabId: tid,
-        includeDiagnostics: Boolean(extraOpts.includeDiagnostics),
-        ...extraOpts,
-      });
-      return;
-    }
-    this.openBugReportModal({
-      contextKind: 'general',
-      includeDiagnostics: extraOpts.includeDiagnostics ?? true,
-      ...extraOpts,
-    });
+    const { bugOpts, syncedUnfiled } = resolveBugReportActiveContext({ state, tid, activeItem, extraOpts });
+    if (typeof syncedUnfiled === 'number') state.errorInboxUnfiled = syncedUnfiled;
+    this.openBugReportModal(bugOpts);
   };
 
   toggleBugReportDiagnosticsWithMod = (bugReportMod, bm) => {

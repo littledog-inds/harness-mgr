@@ -1,5 +1,5 @@
 import { createLatestSerialRunner, recordNoticeEntry } from './state.js';
-import { isRecentTuiFailureToast } from './actions/activity.js';
+import { isRecentTuiFailureToast, recordTuiNotice } from './actions/activity.js';
 import { runWithInputSource } from '../remote/capability.js';
 import { recordError } from '../error-journal.js';
 import { createErrorInboxActions } from './actions/error-inbox.js';
@@ -65,6 +65,7 @@ export class NoticeController {
     if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
     state.noticeHistory.unshift(entry);
     if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
+    recordTuiNotice(entry, { config: state.config });
   };
 
   setNotice = (level, text) => {
@@ -91,6 +92,7 @@ export class NoticeController {
     ) {
       this.recordTuiError({ message: entry.text }, 'tui-toast');
     }
+    recordTuiNotice(entry, { config: state.config });
     const durationMs = isSevere ? 6000 : 4000;
     runWithInputSource('local', () => {
       this.toastTimer = setTimeout(() => {

@@ -476,6 +476,8 @@ function createSessionUi(opts, { stdin, stdout, stderr, env, rawServices, servic
   return {
     state,
     cfg,
+    configExisted,
+    initialWelcomeModal,
     appVersion,
     whatsNew,
     themeSelection,

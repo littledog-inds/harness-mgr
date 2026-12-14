@@ -153,18 +153,12 @@ export class LifecycleController {
   };
 
   leaveScreenForJobSuspend = () => {
-    const { handoff, notices, screen, stdout, stdin } = this.session;
+    const { handoff, screen, stdout, stdin } = this.session;
     // During an agent handoff the child owns the terminal, so hm only stops and leaves the screen alone.
     this.jobSuspendOwnsScreen = !this.exited && !handoff.tuiSuspended;
     if (!this.jobSuspendOwnsScreen) return;
     handoff.tuiSuspended = true;
-    notices.clearToastTimer();
-    screen.streamRepaint.cancel();
-    if (screen.spinTimer) {
-      clearInterval(screen.spinTimer);
-      screen.spinTimer = null;
-    }
-    stdout.off?.('resize', screen.onResize);
+    screen.stopScreenUpdates();
     screen.resetFrameBuffer();
     try {
       if (stdin.isTTY && typeof stdin.setRawMode === 'function') stdin.setRawMode(false);
@@ -321,13 +315,7 @@ export class LifecycleController {
       notices.pendingAsyncCopyFinish = null;
       prev(false);
     }
-    notices.clearToastTimer();
-    screen.streamRepaint.cancel();
-    if (screen.spinTimer) {
-      clearInterval(screen.spinTimer);
-      screen.spinTimer = null;
-    }
-    stdout.off?.('resize', screen.onResize);
+    screen.stopScreenUpdates();
     this.jobControl?.dispose();
     input.keyStream?.destroyDemuxer?.();
     remote.remoteInput?.demuxer.destroyDemuxer();
