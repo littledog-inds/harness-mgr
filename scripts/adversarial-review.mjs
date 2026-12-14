@@ -556,7 +556,9 @@ const FINDING_SECRET_PATTERNS = [
   [/\b([A-Za-z0-9_-]{0,40}(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[A-Za-z0-9_-]{0,40}["']?\s{0,3}[:=]\s{0,3})["']?[^\s"',;]{4,512}/gi, '$1[REDACTED]'],
   [/\beyJ[A-Za-z0-9_-]{8,2048}\.[A-Za-z0-9_-]{8,2048}\.[A-Za-z0-9_-]{8,2048}/g, '[REDACTED]'],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|glpat-[A-Za-z0-9_-]{20,255}|xox[abprs]-[A-Za-z0-9-]{10,255}|sk-[A-Za-z0-9_-]{16,255}|npm_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b/g, '[REDACTED]'],
-  [/\b(?:ts|sk|api|key)_[A-Za-z0-9_-]{8,255}\b/gi, '[REDACTED]'],
+  [/\b(?:ts|sk)_[A-Za-z0-9_-]{16,255}\b/gi, '[REDACTED]'],
+  // `api_`/`key_` only with a digit and 20+ chars, so identifiers such as `api_endpoint_url` survive.
+  [/\b(?:api|key)_(?=[A-Za-z_-]{0,254}\d)[A-Za-z0-9_-]{20,255}\b/gi, '[REDACTED]'],
 ];
 
 /**
@@ -584,7 +586,11 @@ export function sanitizeFindingSummary(text, opts = {}) {
   const homeDir = typeof opts.homeDir === 'string' ? opts.homeDir : os.homedir();
   const hostname = typeof opts.hostname === 'string' ? opts.hostname : os.hostname();
   let out = redactFindingSecrets(text, homeDir);
-  if (hostname && hostname.length >= 3) out = out.split(hostname).join('[host]');
+  if (hostname && hostname.length >= 3) {
+    // Whole-word match only: a host named `app` must not turn `src/app.js` into `src/[host].js`.
+    const escaped = hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9_./\\\\-])${escaped}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, 'gi'), '[host]');
+  }
   out = out
     .replace(WIN_USER_HOME_RE, '~')
     .replace(POSIX_USER_HOME_RE, '~')

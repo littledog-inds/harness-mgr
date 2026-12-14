@@ -154,6 +154,11 @@ test('#858: summaries never carry secrets, home paths, or the host name, and are
     assert.match(out, /^- \[HIGH\] leak .*here$/, name);
   }
 
+  // Short host names and plain identifiers are not mangled.
+  assert.equal(sanitizeFindingSummary('- [HIGH] src/app.js on app via api_endpoint_url', { hostname: 'app' }), '- [HIGH] src/app.js on [host] via api_endpoint_url');
+  assert.equal(sanitizeFindingSummary('- [HIGH] development build', { hostname: 'dev' }), '- [HIGH] development build');
+  assert.match(sanitizeFindingSummary('- [HIGH] key ' + 'api_' + 'Z9'.repeat(12), {}), /\[REDACTED\]/);
+
   // Markdown emphasis goes, identifiers keep their underscores.
   assert.equal(sanitizeFindingSummary('- [HIGH] **`MAX_FINDING_CHARS`** is off by one'), '- [HIGH] MAX_FINDING_CHARS is off by one');
 
