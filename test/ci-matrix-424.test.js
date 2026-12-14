@@ -89,8 +89,8 @@ test('#424, #834: CI Gate checks all required jobs and their skip policies', () 
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env]'));
-  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'hostile-env']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env, prepublish-e2e]'));
+  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'hostile-env', 'prepublish-e2e']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
@@ -119,7 +119,7 @@ test('#774: CI Gate accepts a skipped macOS check only on merge groups (for non-
 
   const block = jobBlock('ci-gate');
   const script = block.split('        run: |\n')[1].replace(/^ {10}/gm, '');
-  const env = windows ? { SystemRoot: process.env.SystemRoot } : {};
+  const env = { INSTALLER_CHANGED: 'true', ...(windows && { SystemRoot: process.env.SystemRoot }) };
   for (const [, key] of block.matchAll(/^ {10}(RESULT_[A-Z0-9_]+):/gm)) env[key] = 'success';
   env.DOCS_ONLY = 'false';
   env.HOSTILE_ENV_RELEVANT = 'true';
@@ -171,7 +171,7 @@ test('#469: release depends on a credential-free job that runs the live suites',
   assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const release = jobBlock('release', releaseYml);
   assert.match(flat(release), /needs: \[[^\]]*\blive-e2e\b[^\]]*\]/);
-  assert.doesNotMatch(release, /\n {4}if:/, 'release must not override a failed dependency');
+  assert.ok(release.includes("    if: success() && github.ref_type == 'tag' && !inputs.dry_run\n"));
 });
 
 const readWorkflow = (name) => fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', name), 'utf8').replace(/\r\n/g, '\n');

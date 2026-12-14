@@ -58,11 +58,29 @@ jobs:
     permissions:
       contents: read
 
+    outputs:
+      installer_changed: ${{ steps.installer.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check installer paths in the PR merge commit
+        id: installer
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet HEAD^1 HEAD -- scripts/ packaging/ bin/ package.json \
+            .github/workflows/{ci,prepublish-e2e,release}.yml; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then exit "$status"; fi
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -545,11 +563,16 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false'
     uses: ./.github/workflows/hostile-env.yml
 
+  prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
+    needs: static-analysis
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.installer_changed == 'true')
+    uses: ./.github/workflows/prepublish-e2e.yml
+
   # The gate accepts skips only for the jobs, events, and verified fast-path classifications listed below.
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env]
+    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env, prepublish-e2e]
     runs-on: ubuntu-slim
 
     steps:
@@ -568,6 +591,8 @@ jobs:
           RESULT_TEST_NODE_LTS: ${{ needs.test-node-lts.result }}
           RESULT_FULL_E2E: ${{ needs.full-e2e.result }}
           RESULT_FUZZ_MONKEY_LIFECYCLE: ${{ needs.fuzz-monkey-lifecycle.result }}
+          RESULT_INSTALLER: ${{ needs.prepublish-e2e.result }}
+          INSTALLER_CHANGED: ${{ needs.static-analysis.outputs.installer_changed }}
           RESULT_HOSTILE_ENV: ${{ needs.hostile-env.result }}
         run: |
           set -euo pipefail
@@ -628,4 +653,9 @@ jobs:
           check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"
           check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
+          installer_skip=0
+          if [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
+            installer_skip=1
+          fi
+          check prepublish-e2e "$RESULT_INSTALLER" "$installer_skip"
           exit "${failed}"

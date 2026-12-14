@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run the pre-publish gates on main without publishing'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,25 +22,42 @@ jobs:
   advisory-gate:
     name: Private security advisory sign-off gate
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Checkout dry-run candidate
+        if: inputs.dry_run && github.ref == 'refs/heads/main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - name: Require version-specific maintainer security-advisory sign-off (zero secrets)
         env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           GH_REPO: ${{ github.repository }}
           ACK_VERSION: ${{ vars.RELEASE_ACK_ADVISORIES_VERSION }}
         run: |
           set -euo pipefail
-          if [ "$REF_TYPE" != "tag" ]; then
-            echo "::error::Release workflow must be dispatched from a git tag ref (e.g. v2.7.0)."
+          if [ "$DRY_RUN" = "true" ]; then
+            if [ "$REF_TYPE" != "branch" ] || [ "$REF_NAME" != "main" ]; then
+              echo "::error::Dispatch dry_run from main."
+              exit 1
+            fi
+            candidate_tag="v$(node -p "require('./package.json').version")"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            candidate_tag="$REF_NAME"
+          else
+            echo "::error::Select dry_run on main or dispatch from a release tag."
             exit 1
           fi
-          if ! [[ "$REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid release tag format: $REF_NAME (expected vX.Y.Z or vX.Y.Z-prerelease)"
+          if ! [[ "$candidate_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version (expected vX.Y.Z or vX.Y.Z-prerelease)."
             exit 1
           fi
-          tag_version="${REF_NAME#v}"
+          tag_version="${candidate_tag#v}"
           advisories_url="https://github.com/${GH_REPO}/security/advisories"
 
           # Zero-secret gate: tag-loaded workflows must never hold a classic admin PAT.
@@ -155,24 +177,23 @@ jobs:
       - name: Run live mutating E2E (sandbox)
         run: npm run test:e2e:live -- --sandbox --live-mutate
 
-  # Hard pre-publish gate (#652). Packs and installs the release candidate with every user-facing
-  # channel, in a home with spaces and Unicode. Builds the Windows hm.exe and checks command forwarding.
-  prepublish-e2e:
-    name: Pre-publish installer E2E (${{ matrix.os }})
+  prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: [advisory-gate]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    uses: ./.github/workflows/prepublish-e2e.yml
+
+  validate:
+    name: Release checks, lint, typecheck and coverage
+    needs: [advisory-gate]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+      security-events: read
     steps:
       - name: Checkout exact event commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js 26
@@ -181,19 +202,60 @@ jobs:
           package-manager-cache: false
           node-version: '26'
 
-      - name: Run pre-publish E2E
-        run: npm run test:prepublish
+      - name: Install verified Gitleaks binary (required on releases)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.30.1"
+          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+          echo "${GITLEAKS_SHA256}  ${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR" gitleaks
+          install -m 0755 "${TMP_DIR}/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Install pinned static analysis tools outside repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
+          mkdir -p "${TOOLS_DIR}"
+          cp .github/tools/static-analysis/package.json .github/tools/static-analysis/package-lock.json "${TOOLS_DIR}/"
+          (cd "${TOOLS_DIR}" && npm ci --ignore-scripts --no-audit --no-fund)
+          echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
+
+      - name: Run lint checks (Oxlint + Gitleaks required)
+        env:
+          HM_REQUIRE_OXLINT: '1'
+        run: npm run lint
+
+      - name: Run static typecheck (tsc required)
+        env:
+          HM_REQUIRE_TSC: '1'
+        run: npm run typecheck
+
+      - name: Run pre-release validation gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERIFIED_ALERTS_VERSION: ${{ vars.RELEASE_VERIFIED_ALERTS_VERSION }}
+          RELEASE_ACK_ALERTS_VERSION: ${{ vars.RELEASE_ACK_ALERTS_VERSION }}
+        run: npm run release:check -- --check-alerts
+
+      - name: Run test suite with coverage
+        run: npm run test:coverage
 
   release:
-    name: Validate, pack, GitHub Release & npm publish
-    needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e]
+    name: Pack, GitHub Release & npm publish
+    if: success() && github.ref_type == 'tag' && !inputs.dry_run
+    needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
       issues: write
-      security-events: read
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -308,50 +370,6 @@ jobs:
             echo "version=${tag_version}"
             echo "prerelease=${is_prerelease}"
           } >> "$GITHUB_OUTPUT"
-
-      - name: Install verified Gitleaks binary (required on releases)
-        run: |
-          set -euo pipefail
-          GITLEAKS_VERSION="8.30.1"
-          GITLEAKS_SHA256="551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
-          ARCHIVE="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          TMP_DIR="$(mktemp -d)"
-          trap 'rm -rf "$TMP_DIR"' EXIT
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
-          echo "${GITLEAKS_SHA256}  ${TMP_DIR}/${ARCHIVE}" | sha256sum -c -
-          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR" gitleaks
-          install -m 0755 "${TMP_DIR}/gitleaks" /usr/local/bin/gitleaks
-          gitleaks version
-
-      - name: Install pinned static analysis tools outside repository
-        shell: bash
-        run: |
-          set -euo pipefail
-          TOOLS_DIR="${RUNNER_TEMP}/hm-tools"
-          mkdir -p "${TOOLS_DIR}"
-          cp .github/tools/static-analysis/package.json .github/tools/static-analysis/package-lock.json "${TOOLS_DIR}/"
-          (cd "${TOOLS_DIR}" && npm ci --ignore-scripts --no-audit --no-fund)
-          echo "${TOOLS_DIR}/node_modules/.bin" >> "${GITHUB_PATH}"
-
-      - name: Run lint checks (Oxlint + Gitleaks required)
-        env:
-          HM_REQUIRE_OXLINT: '1'
-        run: npm run lint
-
-      - name: Run static typecheck (tsc required)
-        env:
-          HM_REQUIRE_TSC: '1'
-        run: npm run typecheck
-
-      - name: Run pre-release validation gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERIFIED_ALERTS_VERSION: ${{ vars.RELEASE_VERIFIED_ALERTS_VERSION }}
-          RELEASE_ACK_ALERTS_VERSION: ${{ vars.RELEASE_ACK_ALERTS_VERSION }}
-        run: npm run release:check -- --check-alerts
-
-      - name: Run test suite with coverage
-        run: npm run test:coverage
 
       - name: Download native Windows launchers artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

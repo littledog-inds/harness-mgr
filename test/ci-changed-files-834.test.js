@@ -354,7 +354,7 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       encoding: 'utf8',
       shell: false,
       timeout: 5000,
-      env: { ...baseEnv, DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', ...overrides },
+      env: { ...baseEnv, INSTALLER_CHANGED: 'true', DOCS_ONLY: 'false', HOSTILE_ENV_RELEVANT: 'true', ...overrides },
     });
     assert.ifError(run.error);
     return run;
