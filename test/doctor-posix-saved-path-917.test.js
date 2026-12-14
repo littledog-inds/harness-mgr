@@ -57,7 +57,7 @@ test('#917 detects already-saved unquoted ~/.zshrc export PATH=...:$PATH and dow
   assert.match(item.title, /pending shell restart/);
 
   // safe-auto fix planner must NOT plan a duplicate PATH mutation
-  const plans = await planDoctorFixes({ items: diag.items }, { safeOnly: true });
+  const plans = await planDoctorFixes({ items: diag.items }, { safeOnly: true, platform: 'darwin' });
   assert.deepEqual(plans.planned, []);
   assert.equal(plans.skipped.some((s) => s.key === 'path:opencode'), true);
 });
@@ -198,11 +198,12 @@ test('#917 resolveUserPathProfile targets ~/.profile for sh and dash, and addDir
       assert.equal(fs.existsSync(profilePath), true, `${shell} must write ~/.profile`);
       assert.equal(fs.existsSync(path.join(shHome, '.bashrc')), false, `${shell} must NOT write ~/.bashrc`);
       const text = fs.readFileSync(profilePath, 'utf8');
+      const quotedBinDir = `'${binDir.replace(/'/g, `'\\''`)}'`;
       assert.ok(
-        text.includes(`export PATH="$PATH":'${binDir}'`),
+        text.includes(`export PATH="$PATH":${quotedBinDir}`),
         `${shell} must append with export PATH="$PATH":'<dir>', got:\n${text}`
       );
-      assert.equal(text.includes(`export PATH='${binDir}':"$PATH"`), false, 'must not prepend to PATH');
+      assert.equal(text.includes(`export PATH=${quotedBinDir}:"$PATH"`), false, 'must not prepend to PATH');
       assert.equal(process.env.PATH, `/usr/bin:/bin:${binDir}`, 'in-process PATH must also append');
 
       // Re-running is idempotent and does not append a duplicate line
