@@ -91,7 +91,7 @@ Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set 
 .SH ROOT OPTIONS
 .TP
 .B \-\-update
-Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-apply, \-\-force|\-f, \-\-yes|\-y, \-\-json)
+Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-dry\-run|\-n, \-\-apply, \-\-force|\-f, \-\-yes|\-y, \-\-json)
 .TP
 .B \-U
 Shorthand for hm update, which updates hm itself (alias for \-\-update)
@@ -185,7 +185,7 @@ Custom CA or self\-signed certificate PEM file to trust for HTTPS remote endpoin
 Filter Discover items by normalized sub\-category slug across any type (e.g. ai\-ide, ai\-context, docs\-search, writing, python, cli\-agent)
 .TP
 .B \-\-check
-Check for updates without modifying the local installation
+Check for updates and preview planned update commands without modifying anything
 .TP
 .B \-\-clear
 Delete the persisted activity log (prompts unless \-\-yes)
@@ -1015,16 +1015,18 @@ List detected agent rules/instruction files, audit startup context budget, inspe
 .br
 \ \ hm rules \-\-json
 .TP
-.B hm self\-update [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
+.B hm self\-update [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
 Deprecated alias for hm update: self\-update via git, release installer, or global npm
 .br
 \fBAliases:\fR selfupdate
 .br
-\fBOptions:\fR \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json
+\fBOptions:\fR \-\-check, \-\-dry\-run, \-n, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm self\-update \-\-check
+.br
+\ \ hm self\-update \-\-dry\-run
 .br
 \ \ hm self\-update \-\-apply
 .br
@@ -1158,12 +1160,12 @@ Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, 
 .br
 \ \ hm uninstall gemini \-n
 .TP
-.B hm update [self|hm|<id>|<kind>:<id>|\-\-all] [\-\-check|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json]
+.B hm update [self|hm] [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json] | hm update <id>|<kind>:<id>|\-\-all [\-\-dry\-run|\-n|\-\-check] [\-\-json]
 Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated
 .br
 \fBAliases:\fR upgrade
 .br
-\fBOptions:\fR \-\-all, \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json
+\fBOptions:\fR \-\-all, \-\-dry\-run, \-n, \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1171,11 +1173,17 @@ Update hm itself (no argument), one harness, utility, language server, or app, o
 .br
 \ \ hm update \-\-check
 .br
+\ \ hm update \-\-dry\-run
+.br
 \ \ hm update \-\-apply \-\-json
 .br
 \ \ hm update claude
 .br
 \ \ hm update \-\-all
+.br
+\ \ hm update \-\-all \-\-dry\-run
+.br
+\ \ hm update \-\-all \-\-check \-\-json
 .br
 \ \ hm update \-\-all \-q
 .br

@@ -863,6 +863,12 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 
 Install-mode classification, release version checks, and verified in-place upgrades for git, release, and npm installs.
 
+### [`src/cli/update-plan.js`](../src/cli/update-plan.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `buildSelfUpdatePreview` | Builds read-only self-update dry-run plans (planned commands, versions, and manual/skipped states) without executing any updater or mutating local installs. |
+
 ### [`src/self-update.js`](../src/self-update.js)
 
 | Symbol | Boundary |

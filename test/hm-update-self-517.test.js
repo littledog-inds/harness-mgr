@@ -138,7 +138,7 @@ test('#517 update <id> and update --all still update harnesses', (t) => {
 
 test('#517 self-update flags stay invalid on a harness update', (t) => {
   const dir = sandbox(t);
-  for (const args of [['update', 'fake', '--check'], ['update', '--all', '--apply'], ['update', 'fake', '--yes'], ['update', '--all', '--force']]) {
+  for (const args of [['update', '--all', '--apply'], ['update', 'fake', '--apply'], ['update', 'fake', '--yes'], ['update', '--all', '--force']]) {
     const res = hm(dir, args);
     assert.equal(res.status, 2, String(args));
     assert.match(res.stderr, /Unknown or unsupported option .* for `hm update`/);

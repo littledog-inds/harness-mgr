@@ -42,7 +42,7 @@ function conflict(message, hint) {
 }
 
 const SELF_UPDATE_TARGETS = new Set(['self', 'hm']);
-const HARNESS_UPDATE_FLAGS = ['--all', '--json'];
+const HARNESS_UPDATE_FLAGS = ['--all', '--dry-run', '-n', '--check', '--json'];
 
 /**
  * Decide whether `hm update` targets hm itself or installed harnesses (#517).
@@ -66,12 +66,29 @@ function assertNoIdWithAll(spec, flags, positional) {
   );
 }
 
-/** Validate `hm update` against the flags of the route it takes, so `hm update <id> --check` stays an error. */
+function assertNoPreviewWithApply(flags) {
+  if (!flags.has('--apply')) return;
+  if (isDryRun(flags)) {
+    throw conflict(
+      'Conflicting options `--apply` and `--dry-run` cannot be used together.',
+      "Pass either '--dry-run' (or '-n') to preview, or '--apply' to perform the update."
+    );
+  }
+  if (flags.has('--check')) {
+    throw conflict(
+      'Conflicting options `--apply` and `--check` cannot be used together.',
+      "Pass either '--check' to inspect availability, or '--apply' to perform the update."
+    );
+  }
+}
+
+/** Validate `hm update` against the flags of the route it takes (self-update vs target updates). */
 function validateUpdateRoute(spec, flags, positional) {
   const route = resolveUpdateRoute(flags, positional);
   if (route.self) {
     const { allowedFlags } = findCommandSpec('self-update');
     validateFlagsForSpec({ ...spec, allowedFlags, maxPositionals: 0 }, flags, route.positional);
+    assertNoPreviewWithApply(flags);
   } else {
     validateFlagsForSpec({ ...spec, allowedFlags: HARNESS_UPDATE_FLAGS, maxPositionals: 1 }, flags, positional);
     assertNoIdWithAll(spec, flags, positional);
@@ -88,6 +105,7 @@ function validateUpdateRoute(spec, flags, positional) {
 export function validateInvocation(spec, flags, positional) {
   if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
   validateFlagsForSpec(spec, flags, positional);
+  if (spec.name === 'self-update') assertNoPreviewWithApply(flags);
   if (spec.name === 'repair') assertNoIdWithAll(spec, flags, positional);
   if (spec.name !== 'wsl' || !flags.has('--shutdown')) return null;
   if (flags.has('--stop')) {
