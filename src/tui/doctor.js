@@ -24,6 +24,7 @@ import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
+import { renderPathPendingRestartInspector } from './doctor-path.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
@@ -603,29 +604,6 @@ function pushWrapped(content, text, innerW, colorFn = theme.subtle) {
   }
 }
 
-function renderPathPendingRestartInspector(content, item, sep, innerW, innerH) {
-  content.push(` ${c.bold(theme.info(sanitizeText(item.title || 'PATH update pending restart')))}`);
-  content.push(sep);
-  content.push(kvRow('Status', theme.info('Saved PATH updated — open a new terminal'), innerW));
-  const dirs = Array.isArray(item.dirs) ? item.dirs : [];
-  if (dirs.length > 0) {
-    content.push(kvRow('Entries', theme.subtle(String(dirs.length)), innerW));
-    const maxList = Math.max(2, innerH - 11);
-    for (const d of dirs.slice(0, maxList)) {
-      content.push(' ' + truncateVisible(theme.muted(`• ${sanitizeText(d)}`), innerW - 2));
-    }
-    if (dirs.length > maxList) {
-      content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
-    }
-  } else if (item.addPathDir || item.path) {
-    content.push(kvRow('Path', theme.muted(sanitizeText(item.addPathDir || item.path)), innerW));
-  }
-  if (item.detail) {
-    content.push('');
-    pushWrapped(content, item.detail, innerW, theme.subtle);
-  }
-}
-
 /**
  * Render the `[3] Doctor` inspector panel with rich contextual details and one-key action hints.
  */
@@ -1154,7 +1132,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
     }
   } else if (kind === 'path-pending-restart') {
-    renderPathPendingRestartInspector(content, item, sep, innerW, innerH);
+    renderPathPendingRestartInspector(content, item, sep, innerW, innerH, { kvRow, pushWrapped });
   } else if (kind === 'node-eol' || kind === 'node-outdated') {
     const rt = item.nodeRuntime || {};
     const color = item.severity === 'info' ? theme.info : theme.warn;
