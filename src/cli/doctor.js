@@ -1191,12 +1191,11 @@ export async function cmdDoctor(rawCtx) {
 
   const unwiredLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-unwired');
   if (unwiredLspItems.length > 0) {
-    issueCount += unwiredLspItems.length;
-    console.log(`  ${c.bold(c.yellow('[LSP WIRING]'))} ${unwiredLspItems.length} installed LSP(s) not wired into a harness:`);
+    const warnUnwired = unwiredLspItems.filter((it) => it.severity !== 'info').length;
+    issueCount += warnUnwired;
+    console.log(`  ${c.bold(warnUnwired > 0 ? c.yellow('[LSP WIRING]') : c.cyan('[LSP WIRING]'))} ${unwiredLspItems.length} installed LSP(s) not wired into a harness:`);
     for (const it of unwiredLspItems) {
-      logWrapped(detailVerbatim(it), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
-      });
+      logWrapped(detailVerbatim(it), { prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'LSP'))} — ` });
     }
     console.log('');
   }
@@ -1904,12 +1903,11 @@ export async function runDoctorFixCli(
     targetPath: p.targetPath ?? null,
     summary: p.summary ?? null,
     ...(p.diffText ? { diff: p.diffText } : {}),
+    ...(Array.isArray(p.previewLines) && p.previewLines.length > 0 ? { previewLines: p.previewLines.map((l) => redactDoctorText(l)) } : {}),
     ...(Number.isFinite(p.estimatedBytes) && p.estimatedBytes > 0 ? { estimatedBytes: p.estimatedBytes } : {}),
     ...(p.backupCoverage ? { backupCoverage: p.backupCoverage } : {}),
     ...(Array.isArray(p.warnings) && p.warnings.length > 0 ? { warnings: p.warnings } : {}),
-    ...(Array.isArray(p.remediationSteps) && p.remediationSteps.length > 0
-      ? { remediationSteps: p.remediationSteps }
-      : {}),
+    ...(Array.isArray(p.remediationSteps) && p.remediationSteps.length > 0 ? { remediationSteps: p.remediationSteps } : {}),
     ...(p.reason ? { reason: p.reason } : {}),
     ...(p.error ? { error: p.error } : {}),
     ...(p.kind === 'hm-shadowed'

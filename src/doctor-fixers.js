@@ -50,6 +50,8 @@ import {
   applyCacheBloatFix as applyCacheBloatFixImpl,
 } from './doctor/fix-cache-bloat.js';
 import { isLinuxUserPrivateGroup } from './doctor/posix-path-profiles.js';
+import { isLspUnwiredManualOnly } from './doctor/lsp-unwired.js';
+import { planLspUnwiredFixImpl } from './doctor/fix-lsp-unwired.js';
 import {
   ARTIFACT_RETENTION,
   isManualArtifactItem,
@@ -340,6 +342,9 @@ export function getItemFixTier(item, opts) {
     if (platform !== 'win32' || item.hygieneKind === 'skipped-wsl') {
       return FIX_TIERS.MANUAL_GUIDED;
     }
+  }
+  if (item.kind === 'lsp-unwired' && isLspUnwiredManualOnly(item)) {
+    return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'cache-bloat') {
     return getCacheBloatFixTier(item, FIX_TIERS);
@@ -4629,29 +4634,12 @@ function lspUnwiredHarnessIds(item, lspInstall) {
 
 async function planLspUnwiredFix(item, opts = {}) {
   const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
-  const lsp = item?.lsp || {};
-  const base = {
-    kind: 'lsp-unwired',
-    key: item?.key || `lsp-unwired:${lsp.id}`,
-    title: item?.title || 'Wire LSP into harnesses',
-    fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
-    targetPath: null,
-    item,
-  };
-  const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
-  if (harnessIds.length === 0) return { ...base, ok: true, status: 'skipped', reason: 'No LSP-capable harness to wire' };
-  const plan = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
-  if (!plan.ok) return { ...base, ok: true, status: 'skipped', reason: plan.error };
-  const writes = plan.targets.filter((t) => t.status === 'add' || t.status === 'replace');
-  const lines = plan.targets.map((t) => `${t.label}: ${t.status} ${t.path} (${t.reason})`);
-  if (writes.length === 0) return { ...base, ok: true, status: 'skipped', reason: lines.join('; ') };
-  return {
-    ...base,
-    ok: true,
-    status: 'planned',
-    summary: `Wire ${lsp.name || plan.serverName} into ${writes.map((t) => t.label).join(', ')}`,
-    previewLines: [`Command: ${plan.command}`, ...lines, 'Note:    A backup of each changed file runs first'],
-  };
+  return planLspUnwiredFixImpl(item, opts, {
+    lspInstall,
+    buildRedactedUnifiedDiff,
+    FIX_TIERS,
+    harnessIds: lspUnwiredHarnessIds(item, lspInstall),
+  });
 }
 
 /**
@@ -4665,7 +4653,7 @@ async function applyLspUnwiredFix(plan, opts = {}) {
   const lsp = item.lsp || {};
   const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
   // Plan again: the files may have changed since the preview.
-  const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
+  const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform, cwd: opts.cwd });
   if (!fresh.ok) return { ...plan, ok: false, status: 'failed', error: fresh.error };
   let applied;
   try {
@@ -4678,7 +4666,7 @@ async function applyLspUnwiredFix(plan, opts = {}) {
   if (failed.length > 0) {
     return { ...plan, ok: false, status: 'failed', backupId: applied.backupId, error: failed.map((t) => `${t.label}: ${t.reason}`).join('; ') };
   }
-  const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env });
+  const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env, cwd: opts.cwd });
   const labels = verified.map((id) => lspInstall.LSP_HARNESS_LABELS[id]).join(', ') || 'no harness';
   return {
     ...plan,
@@ -7764,8 +7752,8 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         key: item.key,
         title: item.title,
         fixTier: effectiveTier,
-        reason: item.kind === 'path-pending-restart' ? item.detail : 'Manual-guided diagnostic',
-        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: buildTier3RemediationSteps(item, opts) }),
+        reason: item.kind === 'path-pending-restart' || item.manualOnly ? item.detail : 'Manual-guided diagnostic',
+        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: item.remediationSteps?.length ? item.remediationSteps : buildTier3RemediationSteps(item, opts) }),
       });
       continue;
     }
