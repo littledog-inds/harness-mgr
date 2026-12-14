@@ -657,6 +657,41 @@ test('#894 TUI entry points: Welcome, Preferences, Command Palette, and dismissi
     await onKey('\x1b', { name: 'escape' });
     assert.equal(getTopActiveModal(state), null);
     assert.deepEqual(loadConfigReadOnly({ configDir: sb.configDir }).advisorDecisions, {});
+
+    // 5. Closing What's New preserves the pre-upgrade baseline so the advisor notice still attaches.
+    const upgradeSb = createSandbox('hm-894-whatsnew-');
+    try {
+      const preCfg = normalizeConfig({ ...DEFAULT_CONFIG, lastSeenVersion: '2.15.0' });
+      saveConfigSafe(preCfg, { configDir: upgradeSb.configDir });
+      const wnState = createInitialTuiState({
+        config: preCfg,
+        appVersion: '2.16.0',
+        welcomeModal: createWelcomeModalState({ mode: 'whats-new', config: preCfg }),
+      });
+      const wnActions = createTuiActions({
+        state: wnState,
+        runtime: { exited: false, tuiSuspended: false, pendingReleaseNotesReqId: 0, lastHitMap: {}, lastCols: 110, lastRows: 28 },
+        services: {
+          loadConfig: () => loadConfigReadOnly({ configDir: upgradeSb.configDir }),
+          saveConfigSafe: (patch) => saveConfigSafe(patch, { configDir: upgradeSb.configDir }),
+          resolveIconMode: () => ({ mode: 'unicode', setting: 'auto', detection: { reason: 'test' } }),
+        },
+        core: {
+          stdout: { rows: 28, columns: 110 },
+          env: { platform: 'darwin', isWsl: false, TERM: 'xterm-256color' },
+          setNotice: (level, text) => { wnState.notice = { level, text }; },
+          persistConfig: (patch) => saveConfigSafe(patch, { configDir: upgradeSb.configDir }),
+          applyConfigState: (nextCfg) => { wnState.config = nextCfg; },
+          render: () => {},
+        },
+      });
+      wnActions.getWelcomeCallbacks().onSkip();
+      assert.equal(wnState.welcomeModal, null);
+      assert.equal(wnState.config.lastSeenVersion, '2.16.0');
+      assert.equal(wnState.notice?.kind, 'advisor-upgrade');
+    } finally {
+      upgradeSb.cleanup();
+    }
   } finally {
     sb.cleanup();
   }

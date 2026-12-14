@@ -341,6 +341,7 @@ export function createSettingsActions(ctx) {
         const wm = state.welcomeModal;
         const isManual = wm?.mode === 'manual';
         const isWhatsNew = wm?.mode === 'whats-new';
+        const priorBaseline = state.config?.advisorLastReviewedVersion || wm?.lastSeenVersion || state.config?.lastSeenVersion || null;
         const hasChanges = Object.keys(patch).length > 0;
         state.welcomeModal = null;
         if (isManual && !hasChanges) { render(); return; }
@@ -356,7 +357,7 @@ export function createSettingsActions(ctx) {
             clearSessionIconOverride: Boolean(patch.icons),
           });
           if (hasChanges) setNotice('ok', 'Welcome preferences saved');
-          else if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, res.config || state.config, state.appVersion, env, true);
+          else if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, res.config || state.config, state.appVersion, env, true, null, priorBaseline);
           warnIfSessionBackupFailed(preSave);
         } else {
           if (wm && !isWhatsNew) {
@@ -371,13 +372,14 @@ export function createSettingsActions(ctx) {
         const wm = state.welcomeModal;
         const isManual = wm?.mode === 'manual';
         const isWhatsNew = wm?.mode === 'whats-new';
+        const priorBaseline = state.config?.advisorLastReviewedVersion || wm?.lastSeenVersion || state.config?.lastSeenVersion || null;
         if (wm && !isWhatsNew) {
           if (wm.originalTheme) setTheme(wm.originalTheme);
           if (wm.originalIcons) applyIconSetting(wm.originalIcons);
         }
         state.welcomeModal = null;
         if (!isManual) markVersionSeen();
-        if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, state.config, state.appVersion, env, true);
+        if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, state.config, state.appVersion, env, true, null, priorBaseline);
         render();
       },
       onOpenPrefs: () => {

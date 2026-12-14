@@ -414,6 +414,7 @@ export function getAdvisorStatus(config, env = process.env, options = {}) {
  * @param {{
  *   currentVersion?: string,
  *   configExisted?: boolean,
+ *   sinceVersion?: string | null,
  *   catalog?: readonly AdvisorRecommendation[] | null,
  * }} [options]
  */
@@ -421,10 +422,14 @@ export function getAdvisorUpgradeNotice(config, env = process.env, options = {})
   if (options.configExisted === false) return null;
   const cfg = normalizeConfig(config);
   const currentVersion = normalizeAdvisorVersion(options.currentVersion) || getAppVersion();
-  if (cfg.advisorNoticeDismissedVersion && compareSemver(cfg.advisorNoticeDismissedVersion, currentVersion) >= 0) {
+  const dismissedCmp = cfg.advisorNoticeDismissedVersion
+    ? compareSemver(cfg.advisorNoticeDismissedVersion, currentVersion)
+    : null;
+  if (dismissedCmp !== null && dismissedCmp >= 0) {
     return null;
   }
-  const baselineVersion = cfg.advisorLastReviewedVersion || cfg.lastSeenVersion;
+  const baselineVersion =
+    normalizeAdvisorVersion(options.sinceVersion) || cfg.advisorLastReviewedVersion || cfg.lastSeenVersion;
   if (!baselineVersion) return null;
   const items = getPendingRecommendations(cfg, env, {
     onlyNewSinceLastReview: true,

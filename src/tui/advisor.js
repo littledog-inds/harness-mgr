@@ -405,9 +405,22 @@ export function handleAdvisorModalKey(am, str, key, callbacks = {}) {
  * Attach a dismissible upgrade notice on `state.notice` when a new release introduces
  * unseen applicable recommendations (and no higher-priority notice is already active).
  */
-export function maybeAttachAdvisorUpgradeNotice(state, config, appVersion, env = process.env, configExisted = true, catalog = null) {
+export function maybeAttachAdvisorUpgradeNotice(
+  state,
+  config,
+  appVersion,
+  env = process.env,
+  configExisted = true,
+  catalog = null,
+  sinceVersion = null
+) {
   if (!state || state.notice || state.welcomeModal) return null;
-  const notice = getAdvisorUpgradeNotice(config, env, { currentVersion: appVersion, configExisted, catalog });
+  const notice = getAdvisorUpgradeNotice(config, env, {
+    currentVersion: appVersion,
+    configExisted,
+    sinceVersion,
+    catalog,
+  });
   if (!notice) return null;
   state.notice = {
     level: 'info',
