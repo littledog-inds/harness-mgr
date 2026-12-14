@@ -17,9 +17,8 @@ import {
   isMissingPathError,
 } from './fs-safe.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
-import { computeLineDiff, renderUnifiedDiff } from './diff.js';
+import { computeRedactedLineDiff, renderUnifiedDiff } from './diff.js';
 import { asciiVerbatim, stripAnsi } from './text.js';
-import { redactStructuredConfigText } from './structured-redaction.js';
 import { HARNESS_CATALOG } from './catalog.js';
 import { jsoncAstToPlain, parseJsoncWithSpans } from './jsonc.js';
 import { advanceTomlMultilineState } from './toml-scan.js';
@@ -600,11 +599,7 @@ export function verifyNoSymlinkedAncestors(anchorDir, targetPath, label = 'targe
  * @param {{ filePath?: string, maxLines?: number, isToml?: boolean }} [opts]
  */
 export function buildRedactedUnifiedDiff(beforeText, afterText, opts = {}) {
-  const isToml = Boolean(opts.isToml || (opts.filePath && /\.toml$/i.test(opts.filePath)));
-  const format = isToml ? 'toml' : 'json';
-  const safeBefore = redactStructuredConfigText(String(beforeText ?? ''), { format });
-  const safeAfter = redactStructuredConfigText(String(afterText ?? ''), { format });
-  const diff = computeLineDiff(safeBefore, safeAfter);
+  const diff = computeRedactedLineDiff(beforeText, afterText, { filePath: opts.filePath, isToml: opts.isToml });
   const maxLines = Number.isFinite(opts.maxLines) && opts.maxLines > 0 ? opts.maxLines : 80;
   const rendered = renderUnifiedDiff(diff, {
     changesOnly: true,
