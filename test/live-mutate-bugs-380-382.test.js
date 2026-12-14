@@ -177,9 +177,13 @@ for (const [shell, profile] of [['bash', '.bashrc'], ['zsh', '.zshrc'], ['sh', '
       env: { SHELL: '/bin/' + shell }, pathEnv: '' };
     const target = path.join(home, profile);
     const line = 'export PATH=' + "'" + dir.replaceAll("'", "'\\''") + "'" + ':"$PATH"';
-    fs.writeFileSync(target, `# unmanaged\n${line}\n# Added by harness-mgr (hm)\n${line.replace('bin', 'binary')}\n`);
+    fs.writeFileSync(target, `# commented out\n# ${line}\n# Added by harness-mgr (hm)\n${line.replace('bin', 'binary')}\n`);
     const unpersisted = runDoctorDiagnostics(options);
     assert.equal(unpersisted.items.find((it) => it.key === 'path:test').kind, 'path');
+
+    // Existing unmanaged export in the active profile is also recognized as saved (#917).
+    fs.writeFileSync(target, `# unmanaged\n${line}\n`);
+    await checkRestart(runDoctorDiagnostics(options), ['path:test', 'lsp-off-path:test-lsp']);
 
     fs.writeFileSync(target, `# Added by harness-mgr (hm)\n${line}\n`);
     const diag = runDoctorDiagnostics(options);

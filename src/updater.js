@@ -3010,7 +3010,7 @@ export function resolveUserPathProfile(opts = {}) {
       legacyFishPath: path.join(home, '.config', 'fish', 'conf.d', 'harness-manager.fish'),
     };
   }
-  return { shellName, profilePath: path.join(home, shellName === 'zsh' ? '.zshrc' : '.bashrc'), legacyFishPath: null };
+  return { shellName, profilePath: path.join(home, shellName === 'zsh' ? '.zshrc' : shellName === 'bash' ? '.bashrc' : '.profile'), legacyFishPath: null };
 }
 
 /**
@@ -3064,10 +3064,10 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
     const posixSingleQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     const fishSingleQuote = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
     const { profilePath, legacyFishPath, shellName } = /** @type {NonNullable<ReturnType<typeof resolveUserPathProfile>>} */ (
-      resolveUserPathProfile({ isWin: false })
+      resolveUserPathProfile({ isWin: false, ...(opts.env ? { env: opts.env } : {}), ...(opts.homeDir ? { homeDir: opts.homeDir } : {}) })
     );
     const exportLine =
-      shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH=${posixSingleQuote(safeDir)}:"$PATH"`;
+      shellName === 'fish' ? `fish_add_path ${fishSingleQuote(safeDir)}` : `export PATH="$PATH":${posixSingleQuote(safeDir)}`;
     if (legacyFishPath) {
       let legFd = null;
       try {
@@ -3081,7 +3081,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
             onLine(`Directory is already referenced in ${legacyFishPath}.`, false);
             const curEnv = process.env.PATH || '';
             if (!curEnv.split(':').includes(safeDir)) {
-              process.env.PATH = `${safeDir}:${curEnv}`;
+              process.env.PATH = curEnv ? `${curEnv}:${safeDir}` : safeDir;
             }
             return { ok: true, code: 0 };
           }
@@ -3120,7 +3120,7 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
       }
       const curEnv = process.env.PATH || '';
       if (!curEnv.split(':').includes(safeDir)) {
-        process.env.PATH = `${safeDir}:${curEnv}`;
+        process.env.PATH = curEnv ? `${curEnv}:${safeDir}` : safeDir;
       }
       return { ok: true, code: 0 };
     } catch (err) {

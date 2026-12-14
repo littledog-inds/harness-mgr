@@ -48,6 +48,7 @@ import {
   planCacheBloatFix as planCacheBloatFixImpl,
   applyCacheBloatFix as applyCacheBloatFixImpl,
 } from './doctor/fix-cache-bloat.js';
+import { isLinuxUserPrivateGroup } from './doctor/posix-path-profiles.js';
 import {
   applyNodeUpgradeFix,
   isNodeUpgradeAutoFixable,
@@ -1898,6 +1899,12 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform, opts = {
         : typeof process.getuid === 'function'
           ? process.getuid()
           : null;
+    const currentGid =
+      Number.isInteger(opts.currentGid)
+        ? opts.currentGid
+        : typeof process.getgid === 'function'
+          ? process.getgid()
+          : null;
     const checkPosixDirTrust = (dirPath, isLeaf) => {
       const st = lstatDir(dirPath);
       if (!st) return { ok: false, error: `Directory ancestor missing (${dirPath})` };
@@ -1905,9 +1912,19 @@ function validateSafeUserPathDirTrust(dir, platform = process.platform, opts = {
         return { ok: false, error: `Refusing directory/ancestor owned by another user for User PATH (${dirPath})` };
       }
       if (!st.isSymbolicLink()) {
-        const groupOrWorldWritable = (st.mode & 0o022) !== 0;
+        const worldWritable = (st.mode & 0o002) !== 0;
+        const groupWritable = (st.mode & 0o020) !== 0;
         const allowedStickyRootDir = !isLeaf && st.uid === 0 && (st.mode & 0o1000) !== 0;
-        if (groupOrWorldWritable && !allowedStickyRootDir) {
+        // Linux/WSL User Private Groups (umask 0002) create user-owned 0775 (g+w, not o+w) directories (#917).
+        const allowedUserPrivateGroupDir =
+          !worldWritable &&
+          groupWritable &&
+          isLinuxUserPrivateGroup(platform, currentUid, currentGid, st.uid, st.gid, {
+            etcGroupText: opts.etcGroupText,
+            username: opts.username,
+            allowHostEtcGroup: !customFs,
+          });
+        if ((worldWritable || groupWritable) && !allowedStickyRootDir && !allowedUserPrivateGroupDir) {
           return { ok: false, error: `Refusing group/world-writable directory or ancestor for User PATH (${dirPath})` };
         }
       }

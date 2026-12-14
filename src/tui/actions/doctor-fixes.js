@@ -12,6 +12,7 @@ import {
   isTrustedStaleLockPath,
 } from '../../doctor.js';
 import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes, createDoctorFixBatches } from '../../doctor-fixers.js';
+import { isLinuxUserPrivateGroup } from '../../doctor/posix-path-profiles.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
 
 function isTrustedPosixOwner(uid, myUid) {
@@ -20,6 +21,7 @@ function isTrustedPosixOwner(uid, myUid) {
 
 function isPosixPathSafeForUserPath(targetDir) {
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const myGid = typeof process.getgid === 'function' ? process.getgid() : null;
   const checkAncestorsAndTarget = (dirPath) => {
     let cur = path.normalize(dirPath);
     let isLeaf = true;
@@ -36,12 +38,15 @@ function isPosixPathSafeForUserPath(targetDir) {
       if (lst.isSymbolicLink() && !isTrustedPosixOwner(lst.uid, myUid)) return false;
       if (!st.isDirectory()) return false;
       if (!isTrustedPosixOwner(st.uid, myUid)) return false;
-      const otherWritable = (st.mode & 0o022) !== 0; // group- or world-writable
+      const worldWritable = (st.mode & 0o002) !== 0;
+      const groupWritable = (st.mode & 0o020) !== 0;
       const sticky = (st.mode & 0o1000) !== 0;
-      if (isLeaf) {
-        if (otherWritable) return false;
-      } else if (otherWritable && !sticky) {
-        // Non-sticky group/world-writable ancestor lets another user rename/replace our child directory.
+      const allowedUpg =
+        !worldWritable &&
+        groupWritable &&
+        isLinuxUserPrivateGroup(process.platform, myUid, myGid, st.uid, st.gid, { allowHostEtcGroup: true });
+      if ((worldWritable || groupWritable) && !allowedUpg && (isLeaf || !sticky)) {
+        // Non-sticky group/world-writable dir or ancestor lets another user rename/replace binaries.
         return false;
       }
       const parent = path.dirname(cur);

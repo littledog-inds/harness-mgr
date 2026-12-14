@@ -1,6 +1,5 @@
 // Doctor submodule: diagnostics.js
 
-import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -19,7 +18,8 @@ import {
 } from '../doctor-fixers.js';
 import { recordDoctorScanPath } from '../doctor-tier3.js';
 import { KIND_RANK } from '../doctor-kinds.js';
-import { readTextFileBoundedSafe, formatLimitBytes } from './helpers.js';
+import { formatLimitBytes } from './helpers.js';
+import { readShellPathSettings } from './posix-path-profiles.js';
 import { DEFAULT_CACHE_BLOAT_BYTES, MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
 import { checkNpmAllowScriptsHygiene } from './npm-scripts.js';
 import { validateConfigSyntax } from './syntax.js';
@@ -61,64 +61,7 @@ export function getBatchNativeDoctorTargets(harnesses = []) {
   return targets;
 }
 
-// Read literal PATH settings without executing startup files. Only marked lines
-// establish that hm's fix is saved. Other literal prepends still count as duplicates.
-function readShellPathSettings(home, shell) {
-  const saved = { managed: [], other: [], complete: false };
-  if (!home) return saved;
-  const name = path.basename(shell || '');
-  if (name === 'fish') {
-    // fish_add_path skips entries already present, so only hm's own conf.d files matter.
-    for (const conf of ['harness-mgr.fish', 'harness-manager.fish']) {
-      const text = readTextFileBoundedSafe(path.join(home, '.config', 'fish', 'conf.d', conf));
-      for (const line of (text || '').split(/\r?\n/)) {
-        const added = /^fish_add_path '((?:[^'\\]|\\[\\'])+)'$/.exec(line);
-        if (added) saved.managed.push(added[1].replace(/\\([\\'])/g, '$1'));
-      }
-    }
-    return saved;
-  }
-  const profilesByShell = { bash: ['.bashrc'], zsh: ['.zshrc'], sh: ['.profile'], dash: ['.profile'] };
-  const profiles = Object.hasOwn(profilesByShell, name) ? [...profilesByShell[name]] : [];
-  if (!name) profiles.push('.profile', '.bashrc', '.zshrc');
-  if (name === 'bash') {
-    // A Bash login shell reads only the first of these; ~/.profile is active when
-    // neither exists or when the one that exists sources it.
-    const login = ['.bash_profile', '.bash_login'].find((file) => fs.existsSync(path.join(home, file)));
-    const loginText = login ? readTextFileBoundedSafe(path.join(home, login)) || '' : null;
-    const sourcesProfile = /^\s*(?:[^#\n]*[\s;&|])?(?:\.|source)\s+["']?(?:~|\$HOME|\$\{HOME\})\/\.profile\b/m;
-    if (loginText === null || sourcesProfile.test(loginText)) profiles.unshift('.profile');
-  }
-  for (const profile of profiles) {
-    const text = readTextFileBoundedSafe(path.join(home, profile));
-    if (!text) continue;
-    const lines = text.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!/^(?:export\s+)?PATH=/.test(line)) continue;
-      const marked = /^# (?:Added by harness-mgr \(hm\)|harness-mgr)$/.test(lines[i - 1]?.trim() || '');
-      const prepend = /^export PATH='((?:[^']|'\\'')+)':"\$PATH"$/.exec(line);
-      const quoted = /^export PATH="(\/[^":$`\\]*):\$PATH"$/.exec(line);
-      if (prepend || quoted) {
-        const dir = prepend ? prepend[1].replaceAll("'\\''", "'") : quoted[1];
-        (marked ? saved.managed : saved.other).push(dir);
-        continue;
-      }
-      saved.complete = false;
-      if (/\$PATH\b|\$\{PATH\}/.test(line)) continue;
-      saved.managed = [];
-      saved.other = [];
-      const literal = /^export PATH=(?:'([^']*)'|"([^"$`\\]*)")$/.exec(line);
-      if (marked && literal) {
-        saved.managed = (literal[1] ?? literal[2]).split(':');
-        saved.complete = true;
-      }
-    }
-  }
-  return saved;
-}
-
-function markPersistedPathFixes(items, { platform, env, homeDir, readUserPath }) {
+function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, readUserPath }) {
   const findings = items.filter((it) => it.kind === 'path' || it.kind === 'lsp-off-path' ||
     (it.kind === 'path-hygiene' && ['dead', 'duplicates'].includes(it.hygieneKind)));
   if (!findings.length) return;
@@ -141,21 +84,20 @@ function markPersistedPathFixes(items, { platform, env, homeDir, readUserPath })
       return; // An unavailable registry is not evidence of an applied fix.
     }
   } else {
-    const saved = readShellPathSettings(homeDir, env.SHELL);
+    const saved = readShellPathSettings(homeDir, env.SHELL, expandedHome);
     userDirs = saved.managed;
     otherDirs = saved.other;
     complete = saved.complete;
-    if (!userDirs.length && !complete) return;
+    if (!userDirs.length && !otherDirs.length && !complete) return;
   }
 
-  const userKeys = new Set(userDirs.map(key));
   const counts = new Map();
   for (const dir of [...userDirs, ...otherDirs]) {
     const k = key(dir);
     counts.set(k, (counts.get(k) || 0) + 1);
   }
-  // New Windows processes get Machine PATH plus User PATH, so either one puts a binary on PATH.
-  const allKeys = win ? new Set(counts.keys()) : userKeys;
+  // Any saved PATH entry (Windows User/Machine PATH or active POSIX profile export) puts a binary on PATH.
+  const allKeys = new Set(counts.keys());
   for (const item of findings) {
     if (item.kind === 'path-hygiene') {
       const fixed = item.dirs.every((dir) => {
@@ -583,9 +525,8 @@ export function runDoctorDiagnostics({
   const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform, cwd: effectiveCwd, ...(typeof isWsl === 'boolean' ? { isWsl } : {}) });
   items.push(...pathAndTools.items);
   markPersistedPathFixes(items, {
-    platform: platform || process.platform,
-    env: env || process.env,
-    homeDir: effectiveHomeDir,
+    platform: platform || process.platform, env: env || process.env,
+    homeDir: effectiveHomeDir, expandedHome: env?.HOME || effectiveHomeDir,
     readUserPath: readUserPath ?? (IS_WIN && pathEnv === undefined && env === undefined && !process.env.HM_SANDBOX_ROOT
       ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
       : null),
