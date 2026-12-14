@@ -12,7 +12,7 @@ import {
 
 // A saved PATH entry that waits for a shell restart must not be added again.
 export function doctorItemAllowsAddPath(item) {
-  return Boolean(item) && item.kind !== 'path-pending-restart';
+  return Boolean(item) && item.kind !== 'path-pending-restart' && item.autoAddPath !== false;
 }
 
 // Tab: Doctor & Cleanup

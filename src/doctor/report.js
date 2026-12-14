@@ -108,7 +108,7 @@ export function buildDoctorReport({
     lines.push('| --- | --- | --- |');
     for (const t of toolchains) {
       lines.push(
-        `| \`${escapeMdCell(t.name)}\` | ${t.available ? 'ready' : 'missing'} | ${t.path ? `\`${escapeMdCell(asciiVerbatim(r(t.path)))}\`` : '—'} |`
+        `| \`${escapeMdCell(t.name)}\` | ${t.available ? 'ready' : t.offPath ? 'off PATH' : 'missing'} | ${t.path ? `\`${escapeMdCell(asciiVerbatim(r(t.path)))}\`` : '—'} |`
       );
     }
   }
