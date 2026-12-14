@@ -1136,7 +1136,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (dirs.length > maxList) {
       content.push(' ' + theme.muted(`… and ${dirs.length - maxList} more`));
     }
-    if (item.hygieneKind === 'dead' || item.hygieneKind === 'duplicates') {
+    if (isItemAutoFixable(item)) {
       actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
     }
   } else if (kind === 'node-eol' || kind === 'node-outdated') {

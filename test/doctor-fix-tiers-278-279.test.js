@@ -62,6 +62,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
   const {
     FIX_TIER_BY_KIND,
     getFixTierForKind,
+    getItemFixTier,
     getFixTierBadge,
     KNOWN_DOCTOR_KINDS,
   } = await import('../src/doctor-fixers.js');
@@ -164,7 +165,7 @@ test('#278: FIX_TIER_BY_KIND covers every KIND_RANK kind and runDoctorDiagnostic
         item.fixTier === 'safe-auto' || item.fixTier === 'confirm-with-diff' || item.fixTier === 'manual-guided',
         `missing/invalid fixTier on item ${item.key} (${item.kind}): ${item.fixTier}`
       );
-      assert.equal(item.fixTier, getFixTierForKind(item.kind));
+      assert.equal(item.fixTier, getItemFixTier(item));
     }
     assert.ok(diag.summary.byTier, 'summary.byTier should exist');
     assert.equal(

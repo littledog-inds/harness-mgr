@@ -686,7 +686,7 @@ export function runDoctorDiagnostics({
   let info = 0;
   for (const it of items) {
     if (!it.fixTier) {
-      it.fixTier = getItemFixTier(it);
+      it.fixTier = getItemFixTier(it, platform ? { platform } : undefined);
     }
     recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
