@@ -139,7 +139,7 @@ test('#748: CI and nightly QA use the same hostile suite, with only Ubuntu in th
   assert.match(nightly, /\n  schedule:\n    - cron:/);
   assert.match(
     ci,
-    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false'\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
+    /\n  hostile-env:(?: #[^\n]*)?\n    needs: changes\n    if: needs\.changes\.outputs\.docs_only != 'true' && needs\.changes\.outputs\.hostile_env_relevant != 'false' && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\)\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/
   );
   assert.match(nightly, /\n  hostile-env:(?: #[^\n]*)?\n    uses: \.\/\.github\/workflows\/hostile-env\.yml\n(?=\n  \S)/);
   assert.match(hostile, /\n  workflow_call:\n/);

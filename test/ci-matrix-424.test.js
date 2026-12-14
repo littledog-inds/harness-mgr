@@ -41,7 +41,7 @@ test('#424, #774, #834: Ubuntu runs coverage on non-docs changes and shares its 
   for (const line of [
     '    name: macos-latest / Node 22',
     '    needs: changes',
-    "    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true'",
+    "    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)",
     '    runs-on: macos-latest',
     "      NODE_VERSION: '22'",
     '    steps: *coverage-steps',

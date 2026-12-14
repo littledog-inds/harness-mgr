@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   workflow_dispatch:
@@ -16,6 +17,45 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
+  # Early best-effort concurrency yield (#1012): when a non-draft same-repo release/* PR runs,
+  # cancel queued Draft-PR CI runs so release macos-latest legs start immediately. Checks out
+  # only the helper from refs/heads/main so PR branch code never runs with actions: write.
+  # Not part of CI Gate so an API error never blocks a release PR.
+  yield-draft-ci:
+    name: Yield queued Draft-PR CI runs
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Checkout yield helper from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts/ci-yield-draft-runs.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 26
+        if: hashFiles('scripts/ci-yield-draft-runs.mjs') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Cancel queued Draft-PR CI runs
+        if: hashFiles('scripts/ci-yield-draft-runs.mjs') != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-yield-draft-runs.mjs
+
   # Internal changed-files classifier (#834). Never use top-level paths: filters so CI Gate
   # always runs and reports on pull_request and merge_group.
   changes:
@@ -184,7 +224,7 @@ jobs:
   test-macos:
     name: macos-latest / Node 22
     needs: changes
-    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true'
+    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: macos-latest
     env:
       NODE_VERSION: '22'
@@ -560,12 +600,12 @@ jobs:
 
   hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     uses: ./.github/workflows/hostile-env.yml
 
   prepublish-e2e: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: static-analysis
-    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || needs.static-analysis.outputs.installer_changed == 'true')
+    if: github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && needs.static-analysis.outputs.installer_changed == 'true'))
     uses: ./.github/workflows/prepublish-e2e.yml
 
   # The gate accepts skips only for the jobs, events, and verified fast-path classifications listed below.
@@ -580,6 +620,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           RESULT_CHANGES: ${{ needs.changes.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           HOSTILE_ENV_RELEVANT: ${{ needs.changes.outputs.hostile_env_relevant }}
@@ -611,6 +652,9 @@ jobs:
           is_pr_or_mq=0
           if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi
 
+          is_draft_pr=0
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_DRAFT:-}" = "true" ]; then is_draft_pr=1; fi
+
           if [ "${RESULT_CHANGES}" = "success" ]; then
             if [ "${DOCS_ONLY}" != "true" ] && [ "${DOCS_ONLY}" != "false" ]; then
               echo "::error::changes: invalid docs_only output '${DOCS_ONLY}'"
@@ -636,9 +680,10 @@ jobs:
           fi
 
           macos_skip="${docs_skip}"
-          if [ "${EVENT_NAME}" = "merge_group" ]; then macos_skip=1; fi
+          if [ "${EVENT_NAME}" = "merge_group" ] || [ "${is_draft_pr}" = "1" ]; then macos_skip=1; fi
 
           hostile_skip="${docs_skip}"
+          if [ "${is_draft_pr}" = "1" ]; then hostile_skip=1; fi
           if [ "${is_pr_or_mq}" = "1" ] && [ "${RESULT_CHANGES}" = "success" ] && [ "${HOSTILE_ENV_RELEVANT}" = "false" ]; then
             hostile_skip=1
           fi
@@ -654,7 +699,7 @@ jobs:
           check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           installer_skip=0
-          if [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
+          if [ "$EVENT_NAME" = "merge_group" ] || [ "${is_draft_pr}" = "1" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
             installer_skip=1
           fi
           check prepublish-e2e "$RESULT_INSTALLER" "$installer_skip"

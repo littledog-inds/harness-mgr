@@ -114,7 +114,7 @@ test('#831: CI, nightly and release use the same read-only three-OS installer ma
   assert.match(installer, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(installer, /run: npm run test:prepublish\n/);
   assert.doesNotMatch(installer, /: write|secrets\.|continue-on-error|\n\s+if:/);
-  assert.match(ci, /if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| needs\.static-analysis\.outputs\.installer_changed == 'true'\)/);
+  assert.match(ci, /if: github\.event_name != 'merge_group' && \(github\.event_name != 'pull_request' \|\| \(github\.event\.pull_request\.draft == false && needs\.static-analysis\.outputs\.installer_changed == 'true'\)\)/);
 });
 
 test('#831: dry runs use the shared release checks and cannot reach a publishing job', () => {
@@ -122,9 +122,17 @@ test('#831: dry runs use the shared release checks and cannot reach a publishing
   assert.ok(release.includes("DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}"));
   const [gates, publish] = release.split('\n  release:\n');
   assert.ok(publish);
-  assert.doesNotMatch(gates, /: write|secrets\./);
-  assert.match(gates, /security-events: read/);
-  assert.match(gates, /run: npm run release:check -- --check-alerts/);
+  const [beforeYield, afterYield] = gates.split('\n  yield-draft-ci:\n');
+  assert.ok(afterYield, 'release.yml must define yield-draft-ci before release');
+  const nextGateIdx = afterYield.search(/\n {2}[a-z0-9-]+:\n/);
+  assert.notEqual(nextGateIdx, -1, 'yield-draft-ci must precede pre-release gate jobs');
+  const yieldJob = afterYield.slice(0, nextGateIdx);
+  const otherGates = beforeYield + afterYield.slice(nextGateIdx);
+  assert.doesNotMatch(yieldJob, /secrets\.|(?:contents|id-token|attestations|issues|packages|pull-requests|deployments|security-events): write/);
+  assert.match(yieldJob, /\n {6}actions: write\n/);
+  assert.doesNotMatch(otherGates, /: write|secrets\./);
+  assert.match(otherGates, /security-events: read/);
+  assert.match(otherGates, /run: npm run release:check -- --check-alerts/);
   assert.match(publish, /if: success\(\) && github\.ref_type == 'tag' && !inputs\.dry_run/);
   for (const downstream of publish.split(/\n  [\w-]+:\n/).slice(1)) {
     assert.match(downstream, /\n    needs: (?:release\n|\[release,)/);

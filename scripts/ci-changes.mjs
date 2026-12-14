@@ -30,6 +30,7 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/capture-screenshot.mjs',
   'scripts/check-coverage.mjs',
   'scripts/ci-changes.mjs',
+  'scripts/ci-yield-draft-runs.mjs',
   'scripts/discover-radar.mjs',
   'scripts/empty-catch-baseline.json',
   'scripts/external-tool.mjs',
