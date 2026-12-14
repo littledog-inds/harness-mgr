@@ -455,11 +455,11 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
 6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set or while the bump PR awaits merge checks).
 
-### Release notes and PR categories
+### Release notes and PR label sync
 
 [`.github/release.yml`](../.github/release.yml) groups merged pull requests in GitHub Release notes by label (`type: feature`, `type: bug`, `type: perf`, `accessibility`, `type: docs`, and `type: tooling` / `type: chore`) and excludes `ignore-for-release`, `outcome: duplicate`, `outcome: negative result`, `outcome: wontfix`, `dependabot[bot]`, and `renovate[bot]`.
 
-`pr-milestone-sync.yml` copies the milestone from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto same-repo PRs without overwriting a manual milestone and without checking out PR code. Apply matching `type:*` or `accessibility` labels on PRs so merged changes group cleanly in generated release notes.
+To keep merged PRs out of the fallback `Other Changes` bucket, `pr-milestone-sync.yml` copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto same-repo PRs. It never overwrites a manually set milestone, `type:*`, or `priority:*` label, never copies issue lifecycle labels (`triage: needed`, `status:*`, `outcome:*`, `effort:*`, `owner request`), and never checks out PR code.
 
 ## Distribution install checks
 
