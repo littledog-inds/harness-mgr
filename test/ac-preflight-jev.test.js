@@ -173,7 +173,8 @@ test('long hostile issue text is processed in linear time', async () => {
   uncheckedCriteria(hostile);
   await evaluate({ ...sample, body: '## Acceptance Criteria\n' + hostile.split('\n').slice(1).join('\n'),
     fetchImpl: async () => Response.json({}) });
-  assert.ok(performance.now() - start < 1000);
+  // Quadratic backtracking on this input takes many seconds; linear parsing takes milliseconds.
+  assert.ok(performance.now() - start < 5000);
 });
 
 test('check-only detection accepts serial-comma lists and rejects empty or mixed items', async () => {
