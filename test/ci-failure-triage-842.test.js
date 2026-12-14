@@ -166,12 +166,6 @@ test('#842: Rules++ log signatures match runner, Hostile env, Windows flakes, an
   assert.ok(!flake.evidence.includes('someone'), 'evidence is redacted');
   assert.equal(rules('lint-ratchet.txt')?.category, 'lint_typecheck_ratchet');
   // Hostile env & Windows Rules++ signatures
-  const hostileSigkill = classifyByRules({
-    ruleLines: buildExcerpt('2026-12-13T16:18:32Z hostile suite "unit" failed (signal SIGKILL).\n##[error]Process completed with exit code 1.', IDENTITY).ruleLines,
-  });
-  assert.equal(hostileSigkill?.category, 'known_flake');
-  assert.equal(hostileSigkill?.rule, 'hostile-suite-sigkill');
-  assert.equal(hostileSigkill?.issue, 652);
   const winEperm = classifyByRules({
     ruleLines: buildExcerpt("✖ failing tests:\n  Error: EPERM: operation not permitted, rmdir 'C:\\Users\\someone\\AppData\\Local\\Temp\\hm-1'", IDENTITY).ruleLines,
   });
@@ -189,6 +183,15 @@ test('#842: Rules++ log signatures match runner, Hostile env, Windows flakes, an
   });
   assert.equal(jobTimeout?.category, 'infra_runner');
   assert.equal(jobTimeout?.rule, 'job-timeout');
+  // Ambiguous SIGKILL hangs and product-code EBUSY rename errors fall through to Jev (never mislabeled flake).
+  assert.equal(
+    classifyByRules({ ruleLines: buildExcerpt('2026-12-13T16:18:32Z hostile suite "unit" failed (signal SIGKILL).', IDENTITY).ruleLines }),
+    null,
+  );
+  assert.equal(
+    classifyByRules({ ruleLines: buildExcerpt("Error: EBUSY: resource busy or locked, rename 'a.tmp' -> 'a.json'", IDENTITY).ruleLines }),
+    null,
+  );
   // EBUSY and rmdir appear in passing test titles in this log; the real failure is an assertion.
   assert.equal(rules('spec-regression.txt'), null);
   assert.equal(rules('tap-regression.txt'), null);

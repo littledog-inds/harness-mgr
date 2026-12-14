@@ -136,7 +136,7 @@ The job is shadow mode only:
 The script classifies each failed job in this order (`Rules++` first, Jev only on misses):
 
 1. **Failed step name (`Rules++` step rules).** A failed lint, typecheck, size-ratchet, trust index, API declaration, man page, actionlint, or zizmor step is `lint_typecheck_ratchet`. A failed `Set up job`, checkout, Node.js setup, or `Enable Windows long paths` step is `infra_runner`. These jobs need no log download.
-2. **Normalized log signatures (`Rules++` signature table).** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with `scripts/lib/bug-filer.mjs`, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, job timeout, full disk, npm network errors, action downloads), top `Hostile env` and Windows failure patterns (hostile-suite `SIGKILL` watchdog timeouts, Windows `EBUSY`/`EPERM` teardown cleanup, `powershell`/`npm pack` `ETIMEDOUT`, truncated V8 coverage), and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake. Each known-flake row names its tracking issue.
+2. **Normalized log signatures (`Rules++` signature table).** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with `scripts/lib/bug-filer.mjs`, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, job timeout, full disk, npm network errors, action downloads), known Windows/Hostile env teardown and spawn flakes (Windows `EBUSY`/`EPERM` cleanup, `powershell`/`npm pack` `ETIMEDOUT`, truncated V8 coverage), and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake, and ambiguous hangs (`SIGKILL`) or product-code `rename` errors fall through to Jev so real regressions are never labeled flakes. Each known-flake row names its tracking issue.
 3. **Jev (`jev-1.14.0`).** Only a job that `Rules++` does not classify goes to TypeSafe's `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, plain `fetch`, 20 second timeout). The state has the job name, failed steps, event, whether the run is on `main`, whether the same job failed in the latest finished `main` run, and the redacted excerpt. Jev answers a Choice over the five categories and a Noul, `caused_by_pr`. The job takes Jev's category only when its probability is above `0.7`. Otherwise the job stays `unclassified`, and `triage.json` keeps the answer, latency, and token usage for evaluation.
 
 Jev fails open. A missing `TYPESAFE_API_KEY` (for example, on a fork pull request), a timeout, a network error, a non-200 status, or a response that does not match the schema leaves the job `unclassified` with the reason in `triage.json`. The script never prints the key.
@@ -152,7 +152,7 @@ Without `--summary` and `$GITHUB_STEP_SUMMARY`, the summary goes to stdout.
 
 Stage-0 empirical BEFORE baseline (captured `2026-12-13T16:45Z` across `1,000` `ci.yml` runs over 4.8 days):
 
-- **Run volume:** `526` pass, `237` fail (~344 failed runs/week), `233` cancelled, `47` reruns (`run_attempt > 1`). Failed runs by event: `pull_request` (`111`), `push: main` (`84`), `merge_group` (`37`).
+- **Run volume:** `526` pass, `237` fail (~344 failed runs/week), `233` cancelled, `4` other/in-progress, `47` reruns (`run_attempt > 1`). Failed runs by event: `pull_request` (`111`), `push: main` (`84`), `merge_group` (`37`), other (`5`).
 - **Naive step/job-name rules (`60` sampled failed runs → `296` root failed jobs):** already classify `62.2%` (`184/296`), leaving a `112/296` residual (~642 residual failed jobs/week), dominated by `Hostile env` (`87/112` = 78% of all residuals), `windows-latest / Node 22` shards (`14`), and `Full E2E (windows-latest)` (`11`).
 - **Historical human triage minutes:** `unknown` (never fabricate from push-to-push timestamps).
 
@@ -165,12 +165,12 @@ Evaluation protocol:
 | Metric | BEFORE | Keep bar (ALL required) | Kill bar (ANY kills Jev) |
 | --- | --- | --- | --- |
 | Rules-only coverage (`Rules++`) | `62.2%` (naive step rules) | `<85%` (leaves real residual) | `>=85%` (keep `Rules++`, drop Jev) |
-| Jev residual coverage (`p > 0.7`) | `0%` | `>=40%` of `Rules++` misses | `<40%` or `Rules++` within 5 pts |
+| Jev residual coverage (`p > 0.7`) | `0%` | `>=40%` of `Rules++` misses | `<40%` or `Rules++` within 5 pts of `Rules++` + Jev coverage |
 | Jev precision lower bound (`95% CI`) | N/A | `>=90%` (`>=50` cases, `0` regressions called flake) | `<90%` lower bound or any regression mislabeled flake |
 | Active triage cost (human min + agent tokens) | measured in 2-wk rules-only baseline | `>=25%` drop net of API + upkeep cost (`95% CI > 0`) | `<25%` or CI includes `0` |
 | API reliability | N/A | `<=5%` timeout/error rate | `>5%` timeout/error rate |
 
-Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
+Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` (sum of per-job Jev call latencies across concurrent workers; `totals.latency_ms` is run wall time) in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
 
 ## Fuzz Monkey lifecycle QA
 
