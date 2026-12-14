@@ -675,12 +675,20 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
   const liveRes = checkConfigSurfaceParity(REPO_ROOT);
   assert.equal(liveRes.ok, true, liveRes.errors.join('\n'));
   assert.equal(liveRes.count, Object.keys(DEFAULT_CONFIG).length);
-  assert.deepEqual(INTERNAL_ONLY_CONFIG_KEYS, ['lastSeenVersion']);
+  assert.deepEqual(INTERNAL_ONLY_CONFIG_KEYS, [
+    'lastSeenVersion',
+    'advisorDecisions',
+    'advisorLastReviewedVersion',
+    'advisorNoticeDismissedVersion',
+  ]);
   assert.deepEqual(PREFS_OR_FILE_ONLY_CONFIG_KEYS, [
     'ui',
     'customHarnesses',
     'updateOverrides',
     'lastSeenVersion',
+    'advisorDecisions',
+    'advisorLastReviewedVersion',
+    'advisorNoticeDismissedVersion',
   ]);
 
   // Build an isolated copy of the 4 parity-checked files to simulate adding a new DEFAULT_CONFIG key

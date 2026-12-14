@@ -42,7 +42,7 @@ Usage errors (exit `2`):
 |---|---|
 | `UNKNOWN_COMMAND` | The subcommand does not exist (the message suggests the closest match) |
 | `UNKNOWN_OPTION` | The flag does not exist or the subcommand does not accept it |
-| `UNEXPECTED_ARG` | A positional argument was passed to a command that takes none (`status`, `check`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `self-update`, `update self`, `bug-report`, `version`), or more than one positional argument to a single-argument command (`completion`, `help`, `registry`, `changelog`, `repair`, `wsl`, `update <id>`) |
+| `UNEXPECTED_ARG` | A positional argument was passed to a command that takes none (`status`, `check`, `clean`, `desktop`, `ps`, `ecosystem`, `mcp-server`, `lsp`, `hooks`, `setup`, `self-update`, `update self`, `bug-report`, `version`), or more than one positional argument to a single-argument command (`completion`, `help`, `registry`, `changelog`, `repair`, `wsl`, `update <id>`) |
 | `UNKNOWN_ARG` | `hm remote` got a subcommand it does not know |
 | `MISSING_ARG` | A required argument or subcommand is missing |
 | `INVALID_ARG` / `INVALID_ARGUMENT` | An argument has a value the command does not accept |
@@ -87,7 +87,7 @@ Less common codes appear only in the commands that raise them; the `Code:` line 
 |---|---|
 | `-h`, `--help` | Show root help or scoped help for a subcommand (`hm <cmd> --help`). Help wins over malformed or conflicting flags and exits `0` |
 | `-v`, `-V`, `--version` | Print installed `hm` version. Root only: with any subcommand except `version` it exits `2` (`ROOT_ONLY_OPTION`) |
-| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `dedupe`, `clean`, `install`, `uninstall`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`, `changelog`, `config`, `backup`, `shell`, `dotfiles`, `errors`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
+| `--json` | Output machine-readable JSON on supported commands (`status`, `check`, `refresh`, `doctor`, `repair`, `dedupe`, `clean`, `install`, `uninstall`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`, `changelog`, `setup`, `config`, `backup`, `shell`, `dotfiles`, `errors`, `bug-report`, `remote`, `registry`, `self-update`, `wsl`); suppresses ANSI color and paging on `stdout` |
 | `--plain` | Output stable, uncolored, untruncated tab-separated records, one per line, for `awk`, `cut`, and `grep` (`status`, `check`, `discover`, `desktop`, `ps`, `ecosystem`, `mcp`, `skills`, `lsp`, `rules`, `hooks`, `sessions`, `usage`, `shell`); `--plain` with `--json` exits `2` |
 | `-q`, `--quiet` | Suppress informational `stdout` and progress output; errors still go to `stderr`, and `--json`, `--plain`, and query output are unchanged |
 | `--no-input` | Disable all prompts, paging, and TUI launch (bare `hm --no-input` runs `hm status`; sets `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`) |
@@ -464,6 +464,7 @@ Repository layouts need confirmation: `hm` lists each command and asks `[y/N]`. 
 
 | Command | Aliases | Description |
 |---|---|---|
+| `hm setup [--new] [--all] [--apply-recommended] [--reset] [-n\|--dry-run] [--json]` | `advisor` | Review and apply recommended `harness-mgr` settings interactively (`--new` shows only unreviewed recommendations since your last review, `--all` includes previously decided settings, `--apply-recommended` applies without prompting, and `--reset` clears saved advisor decisions) |
 | `hm config` | | Show active config path, settings, and detected Nerd Fonts |
 | `hm config <key> <value>` | | Update a setting (`view`, `density`, `theme`, `no-color`, `color`, `osc-progress`, `desktop`, `icons`, `mouse`, `reduced-motion`, `whats-new`, `bug-report`, `activity-log`, `error-journal`, `auto-sync-skills`, `env-id`, `share-env-id`, `system-info`, `keep-backup`, `discover-limit`, `timeout`, `registry`, `ask-agent`, `ui.inspectorMode`, `ui.showRamChip`, `ui.showDoctorChip`, `ui.showWslChip`, `ui.showThemeHint`, `ui.tabs.<discover\|doctor\|ecosystem>`) |
 | `hm config pin <id> <version\|off>` | | Pin a harness version (or unpin with `off`) for `hm update --all` |

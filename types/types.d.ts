@@ -620,6 +620,11 @@ export type HmUiConfig = {
         ecosystem: boolean | null;
     };
 };
+export type AdvisorDecisionRecord = {
+    decision: 'accepted' | 'kept' | 'dismissed';
+    decidedAt: string;
+    version: string;
+};
 export type HmConfig = {
     detectDesktopApps: boolean;
     icons: 'auto' | 'nerd' | 'unicode' | 'ascii';
@@ -659,6 +664,9 @@ export type HmConfig = {
     shareEnvironmentId: boolean;
     shareSystemInfo: boolean;
     lastSeenVersion: string | null;
+    advisorDecisions: Record<string, AdvisorDecisionRecord>;
+    advisorLastReviewedVersion: string | null;
+    advisorNoticeDismissedVersion: string | null;
     ui: HmUiConfig;
 };
 export type EffectiveUi = {
@@ -697,6 +705,7 @@ export type TuiState = {
     tempRevealedTab: string | null;
     detailPopup: Record<string, any> | null;
     welcomeModal: Record<string, any> | null;
+    advisorModal: Record<string, any> | null;
     whatsNew: Record<string, any> | null;
     loading: boolean;
     busy: boolean;
@@ -1375,6 +1384,13 @@ export type CliJsonValidationResult = {
  * @property {{ discover: boolean | null, doctor: boolean | null, ecosystem: boolean | null }} tabs
  */
 /**
+ * Persisted settings-advisor decision record for one recommendation id (`#894`).
+ * @typedef {Object} AdvisorDecisionRecord
+ * @property {'accepted' | 'kept' | 'dismissed'} decision
+ * @property {string} decidedAt
+ * @property {string} version
+ */
+/**
  * Normalized Harness Manager configuration object (`config.json`).
  * @typedef {Object} HmConfig
  * @property {boolean} detectDesktopApps
@@ -1411,6 +1427,9 @@ export type CliJsonValidationResult = {
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo
  * @property {string | null} lastSeenVersion
+ * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
+ * @property {string | null} advisorLastReviewedVersion
+ * @property {string | null} advisorNoticeDismissedVersion
  * @property {HmUiConfig} ui
  */
 /**
@@ -1450,6 +1469,7 @@ export type CliJsonValidationResult = {
  * @property {string | null} tempRevealedTab
  * @property {Record<string, any> | null} detailPopup
  * @property {Record<string, any> | null} welcomeModal
+ * @property {Record<string, any> | null} advisorModal
  * @property {Record<string, any> | null} whatsNew
  * @property {boolean} loading
  * @property {boolean} busy

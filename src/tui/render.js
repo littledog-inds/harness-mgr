@@ -29,6 +29,7 @@ import {
 } from './ecosystem.js';
 import { SETTINGS_CATEGORIES, buildSettingsModal, settingsCategoryWidth } from './settings.js';
 import { buildWelcomeModal } from './welcome.js';
+import { buildAdvisorModal } from './advisor.js';
 import { buildAboutModal, setAboutHitMap } from './about.js';
 import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } from './skill-drift.js';
@@ -1177,6 +1178,11 @@ function buildFrame(state, cols, rows, hitMap) {
         }
       }
     }
+  } else if (topModal === 'advisor') {
+    const bgLines = getBgLines();
+    const advisorMeta = { maxScroll: 0 };
+    const builtLines = buildAdvisorModal(renderState.advisorModal, W, bodyH, advisorMeta);
+    lines.push(...renderCenteredOverlay(W, bodyH, builtLines, false, bgLines));
   } else if (topModal === 'welcome') {
     const bgLines = getBgLines();
     const welcomeMeta = { maxScroll: 0 };

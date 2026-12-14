@@ -32,3 +32,64 @@ export function normalizeNetworkTimeout(val) {
     ? val
     : null;
 }
+
+export const ADVISOR_DECISION_VALUES = Object.freeze(['accepted', 'kept', 'dismissed']);
+const ADVISOR_DECISION_SET = new Set(ADVISOR_DECISION_VALUES);
+const ADVISOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const ADVISOR_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]{1,64})?$/;
+const ADVISOR_CTRL_RE = /[\x00-\x1f\x7f]/;
+const ADVISOR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const MAX_ADVISOR_DECISIONS = 200;
+
+/**
+ * Validate a semver string stored in advisor review/dismissal metadata.
+ * @param {unknown} val
+ * @returns {string | null}
+ */
+export function normalizeAdvisorVersion(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return ADVISOR_SEMVER_RE.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * Strictly normalize persisted `advisorDecisions` records.
+ * Invalid entries and forbidden prototype keys are dropped; never throws.
+ *
+ * @param {unknown} value
+ * @returns {Record<string, { decision: 'accepted' | 'kept' | 'dismissed', decidedAt: string, version: string }>}
+ */
+export function normalizeAdvisorDecisions(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return {};
+  /** @type {Map<string, { decision: 'accepted' | 'kept' | 'dismissed', decidedAt: string, version: string }>} */
+  const acc = new Map();
+  for (const rawKey of Object.keys(/** @type {object} */ (value))) {
+    if (acc.size >= MAX_ADVISOR_DECISIONS) break;
+    const id = rawKey.trim().toLowerCase();
+    if (!ADVISOR_ID_RE.test(id) || ADVISOR_FORBIDDEN_KEYS.has(id) || acc.has(id)) continue;
+    const rawEntry = /** @type {Record<string, unknown>} */ (value)[rawKey];
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+    const entryProto = Object.getPrototypeOf(rawEntry);
+    if (entryProto !== Object.prototype && entryProto !== null) continue;
+    const rec = /** @type {Record<string, unknown>} */ (rawEntry);
+    if (typeof rec.decision !== 'string' || !ADVISOR_DECISION_SET.has(rec.decision)) continue;
+    const version = normalizeAdvisorVersion(rec.version);
+    if (!version) continue;
+    let decidedAt = '';
+    if (typeof rec.decidedAt === 'string') {
+      const at = rec.decidedAt.trim();
+      if (at && at.length <= 40 && !ADVISOR_CTRL_RE.test(at) && Number.isFinite(Date.parse(at))) {
+        decidedAt = at;
+      }
+    }
+    if (!decidedAt) continue;
+    acc.set(id, {
+      decision: /** @type {'accepted' | 'kept' | 'dismissed'} */ (rec.decision),
+      decidedAt,
+      version,
+    });
+  }
+  return Object.fromEntries(acc);
+}

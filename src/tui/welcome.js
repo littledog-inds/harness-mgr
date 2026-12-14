@@ -478,6 +478,44 @@ function tabBar(active, innerW, isAscii) {
   return fitVariant([bar(TABS, '  '), bar(TABS, ''), bar(TABS_SHORT, ' ')], innerW, isAscii);
 }
 
+function buildWelcomeFooterLine(mode, lrHint, udHint, innerW, isAscii) {
+  // Each footer lists full, compact, and minimal variants; the first that fits unclipped wins (#437).
+  const kEnter = theme.keyCap('Enter');
+  const kEsc = theme.keyCap('Esc');
+  const kQ = theme.keyCap('q');
+  const kP = theme.keyCap('P');
+  const kW = theme.keyCap('W');
+  if (mode === 'whats-new') {
+    const kUd = theme.keyCap(udHint);
+    return fitVariant(
+      [
+        ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Open Preferences')}  ${kW} ${theme.accent('Advisor')}  ${kUd} ${theme.subtle('scroll')}`,
+        ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kW} ${theme.accent('Advisor')}  ${kUd} ${theme.subtle('scroll')}`,
+        ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
+        ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
+        ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}`,
+      ],
+      innerW,
+      isAscii
+    );
+  }
+  const kLr = theme.keyCap(lrHint);
+  const primary = mode === 'first-run' ? 'Get Started' : 'Save';
+  const primaryShort = mode === 'first-run' ? 'Start' : 'Save';
+  const secondary = mode === 'first-run' ? 'Skip' : 'Close';
+  return fitVariant(
+    [
+      ` ${kEnter} ${c.bold(theme.ok(primary))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}  ${kW} ${theme.accent('Advisor')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primary))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
+      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}`,
+    ],
+    innerW,
+    isAscii
+  );
+}
+
 /**
  * Pure renderer for the Welcome / What's New overlay card (`first-run`, `whats-new`, `manual`).
  * Zero I/O, zero mutation of `wm`, `NO_COLOR`-safe, ASCII-safe, and strictly bounded to `totalW x totalH`.
@@ -668,33 +706,7 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     );
   }
 
-  // Each footer lists a full, a compact, and a minimal variant; the first that fits unclipped wins (#437).
-  const kEnter = theme.keyCap('Enter');
-  const kEsc = theme.keyCap('Esc');
-  const kQ = theme.keyCap('q');
-  const kP = theme.keyCap('P');
-  let footerVariants;
-  if (mode === 'whats-new') {
-    const kUd = theme.keyCap(udHint);
-    footerVariants = [
-      ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Open Preferences')}  ${kUd} ${theme.subtle('scroll')}`,
-      ` ${kEnter}/${kEsc}/${kQ} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
-      ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}  ${kUd} ${theme.subtle('scroll')}`,
-      ` ${kEnter} ${c.bold(theme.ok('Continue'))}  ${kP} ${theme.subtle('Prefs')}`,
-    ];
-  } else {
-    const kLr = theme.keyCap(lrHint);
-    const primary = mode === 'first-run' ? 'Get Started' : 'Save';
-    const primaryShort = mode === 'first-run' ? 'Start' : 'Save';
-    const secondary = mode === 'first-run' ? 'Skip' : 'Close';
-    footerVariants = [
-      ` ${kEnter} ${c.bold(theme.ok(primary))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
-      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc}/${kQ} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
-      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}  ${kP} ${theme.subtle('Prefs')}`,
-      ` ${kEnter} ${c.bold(theme.ok(primaryShort))}  ${kEsc} ${theme.subtle(secondary)}  ${kLr} ${theme.subtle('change')}`,
-    ];
-  }
-  const footerLine = fitVariant(footerVariants, innerW, isAscii);
+  const footerLine = buildWelcomeFooterLine(mode, lrHint, udHint, innerW, isAscii);
   // The footer is the last row to go: when the body is too short, notes rows drop first.
   if (content.length >= maxInnerH) content.length = Math.max(0, maxInnerH - 1);
   content.push(footerLine);
@@ -763,6 +775,7 @@ function isSpaceKey(key, str) {
  *   onComplete?: (patch: Record<string, unknown>) => void,
  *   onSkip?: () => void,
  *   onOpenPrefs?: () => void,
+ *   onOpenAdvisor?: (patch?: Record<string, unknown>) => void,
  *   onOpenChangelog?: () => void,
  *   onQuit?: () => void,
  * }} [callbacks]
@@ -783,6 +796,18 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
 
   if (str === 'P' || str === ',') {
     callbacks?.onOpenPrefs?.();
+    return true;
+  }
+
+  if (str === 'w' || str === 'W') {
+    const patch = {};
+    if (wm.mode !== 'whats-new') {
+      const changed = wm.changedFields instanceof Set ? wm.changedFields : new Set();
+      if (changed.has('viewMode')) patch.viewMode = wm.draftViewMode;
+      if (changed.has('theme')) patch.theme = wm.draftTheme;
+      if (changed.has('icons')) patch.icons = wm.draftIcons;
+    }
+    callbacks?.onOpenAdvisor?.(patch);
     return true;
   }
 

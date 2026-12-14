@@ -1938,13 +1938,21 @@ export function checkSecurityAlerts(options) {
   };
 }
 
-export const INTERNAL_ONLY_CONFIG_KEYS = Object.freeze(['lastSeenVersion']);
+export const INTERNAL_ONLY_CONFIG_KEYS = Object.freeze([
+  'lastSeenVersion',
+  'advisorDecisions',
+  'advisorLastReviewedVersion',
+  'advisorNoticeDismissedVersion',
+]);
 
 export const PREFS_OR_FILE_ONLY_CONFIG_KEYS = Object.freeze([
   'ui',
   'customHarnesses',
   'updateOverrides',
   'lastSeenVersion',
+  'advisorDecisions',
+  'advisorLastReviewedVersion',
+  'advisorNoticeDismissedVersion',
 ]);
 
 function escapeRegExp(str) {

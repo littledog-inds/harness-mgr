@@ -3190,6 +3190,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'uninstall', option: 'harness refused', args: ['uninstall', 'claude', '--dry-run'], expectExit: [1] },
     { command: 'update', option: '(nonexistent)', args: ['update', 'nonexistent-harness-xyz'], expectExit: [1] },
     { command: 'config', option: 'theme list', args: ['config', 'theme', 'list'], expectExit: [0] },
+    { command: 'setup', option: '--json', args: ['setup', '--json'], expectExit: [0], expectJson: true },
+    { command: 'setup', option: '--apply-recommended --dry-run --json', args: ['setup', '--apply-recommended', '--dry-run', '--json'], expectExit: [0], expectJson: true },
+    { command: 'setup', option: '--reset --dry-run --json', args: ['setup', '--reset', '--dry-run', '--json'], expectExit: [0], expectJson: true },
     { command: 'log', option: '--action --limit', args: ['log', '--action', 'update', '--limit', '5'], expectExit: [0] },
     { command: 'log', option: '--clear --yes', args: ['log', '--clear', '--yes'], expectExit: [0] },
     // Earlier cases can populate the shared journal. Keep uploads in dry-run mode.

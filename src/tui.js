@@ -19,6 +19,7 @@ import {
   determineWelcomeMode,
   createWelcomeModalState,
 } from './tui/welcome.js';
+import { maybeAttachAdvisorUpgradeNotice } from './tui/advisor.js';
 import { handleCommandPalettePaste, buildCommandPaletteItems, filterPaletteItems } from './tui/palette.js';
 import { getPasteShortcutLabel, buildSafeHandoffEnv } from './tui/troubleshoot.js';
 import {
@@ -4516,6 +4517,8 @@ export async function runTui(opts = {}) {
 
   if (themeSelection.warning) {
     setNotice('warn', themeSelection.warning);
+  } else if (!initialWelcomeModal && configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
+    maybeAttachAdvisorUpgradeNotice(state, cfg, appVersion, env, configExisted);
   }
 
   if (opts.skipInitialRefresh) {

@@ -294,6 +294,10 @@ export async function cmdConfig(ctx) {
     console.log(`  shareEnvironmentId:${(cfg.shareEnvironmentId ?? true) ? c.green(' on') : c.yellow(' off')} ${c.gray('(Include Environment GUID in diagnostics & remote info)')}`);
     console.log(`  shareSystemInfo:   ${(cfg.shareSystemInfo ?? true) ? c.green('on') : c.yellow('off')} ${c.gray('(Include OS/Node/hardware/terminal info in diagnostics)')}`);
     console.log(`  lastSeenVersion:   ${cfg.lastSeenVersion ? c.cyan(cfg.lastSeenVersion) : c.gray('none')}`);
+    const advisorDecisionCount = Object.keys(cfg.advisorDecisions || {}).length;
+    console.log(`  advisorDecisions:  ${advisorDecisionCount > 0 ? c.cyan(`${advisorDecisionCount} recorded`) : c.gray('none')}`);
+    console.log(`  advisorLastReviewedVersion: ${cfg.advisorLastReviewedVersion ? c.cyan(cfg.advisorLastReviewedVersion) : c.gray('none')}`);
+    console.log(`  advisorNoticeDismissedVersion: ${cfg.advisorNoticeDismissedVersion ? c.cyan(cfg.advisorNoticeDismissedVersion) : c.gray('none')}`);
     const uiOverrides = [];
     if (cfg.ui?.inspectorMode) uiOverrides.push(`inspector=${cfg.ui.inspectorMode}`);
     if (typeof cfg.ui?.showRamChip === 'boolean') uiOverrides.push(`ramChip=${cfg.ui.showRamChip ? 'on' : 'off'}`);

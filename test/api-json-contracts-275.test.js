@@ -61,6 +61,7 @@ const EXPECTED_CLI_JSON_COMMANDS = [
   'wsl',
   'sessions',
   'config',
+  'setup',
   'error',
 ];
 
@@ -606,6 +607,8 @@ test('#275: every --json CLI subcommand in isolated sandbox validates against va
       { cmd: 'sessions', args: ['sessions', '--json'], expectSchemaVersion: false },
       { cmd: 'config', args: ['config', '--json'], expectSchemaVersion: true },
       { cmd: 'config', args: ['config', 'theme', 'list', '--json'], expectSchemaVersion: true },
+      { cmd: 'setup', args: ['setup', '--json'], expectSchemaVersion: true },
+      { cmd: 'setup', args: ['setup', '--apply-recommended', '--dry-run', '--json'], expectSchemaVersion: true },
     ];
 
     for (const tc of cases) {

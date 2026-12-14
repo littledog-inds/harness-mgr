@@ -11,6 +11,7 @@ import { createInstallActions } from './actions/install.js';
 import { createUninstallActions } from './actions/uninstall.js';
 import { createSystemActions } from './actions/system.js';
 import { createSettingsActions } from './actions/settings.js';
+import { createAdvisorActions } from './actions/advisor.js';
 import { createBackupActions } from './actions/backup.js';
 import { createMuxActions } from './actions/mux.js';
 import { createAboutActions } from './actions/about.js';
@@ -37,6 +38,7 @@ export function createTuiActions({ state, runtime, services, core }) {
     createUninstallActions(ctx),
     createSystemActions(ctx),
     createSettingsActions(ctx),
+    createAdvisorActions(ctx),
     createBackupActions(ctx),
     createMuxActions(ctx),
     createAboutActions(ctx),
@@ -93,6 +95,9 @@ export function createTuiActions({ state, runtime, services, core }) {
     openThemeSelector: actions.openThemeSelector,
     openSettingsModal: actions.openSettingsModal,
     openWelcomeModal: actions.openWelcomeModal,
+    openAdvisorModal: actions.openAdvisorModal,
+    getAdvisorCallbacks: actions.getAdvisorCallbacks,
+    dismissAdvisorNoticeAction: actions.dismissAdvisorNoticeAction,
     scrollDetailPopup: actions.scrollDetailPopup,
     openDetailPopup: actions.openDetailPopup,
     copySelectedItemPrimaryTarget: actions.copySelectedItemPrimaryTarget,

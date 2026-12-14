@@ -127,6 +127,10 @@ export async function handleGlobalShortcutKeypress(ctx, str, key) {
   }
   if (key?.name === 'escape' && (state.notice || state.toast)) {
     clearToastTimer();
+    if (state.notice?.kind === 'advisor-upgrade' && typeof actions.dismissAdvisorNoticeAction === 'function') {
+      actions.dismissAdvisorNoticeAction();
+      return true;
+    }
     state.notice = null;
     state.toast = null;
     render();
@@ -154,6 +158,10 @@ export async function handleGlobalShortcutKeypress(ctx, str, key) {
   }
   if (str === 'P' || str === ',') {
     openSettingsModal();
+    return true;
+  }
+  if (str === 'W') {
+    actions.openAdvisorModal?.({ onlyNew: state.notice?.kind === 'advisor-upgrade' });
     return true;
   }
   if (str === 'V') {
