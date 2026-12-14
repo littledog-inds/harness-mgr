@@ -25,7 +25,9 @@ test('#682: every catalog skill selector appears in its skillIds', () => {
 
 // Opt in with HM_LIVE_UPSTREAM=1: checks that the selector still names a skill folder upstream.
 test('#682: live upstream skill folder exists', { skip: process.env.HM_LIVE_UPSTREAM !== '1' }, async () => {
-  const url = `https://raw.githubusercontent.com/${skill.skillRepo}/HEAD/skills/${skill.skillSelector}/SKILL.md`;
+  assert.equal(skill.skillRepo, 'upstash/context7');
+  assert.equal(skill.skillSelector, 'find-docs');
+  const url = 'https://raw.githubusercontent.com/upstash/context7/HEAD/skills/find-docs/SKILL.md';
   const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   assert.equal(res.status, 200, `${url} returned ${res.status}`);
 });
