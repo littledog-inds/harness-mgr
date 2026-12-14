@@ -3,6 +3,7 @@
 // Zero runtime dependencies (Node >= 20, ESM).
 
 import { groupMcpServers } from '../../src/ecosystem/mcp.js';
+import { createAdvisorModalState } from '../../src/tui/advisor.js';
 import { createWelcomeModalState } from '../../src/tui/welcome.js';
 import { buildSampleState } from './sample-state.mjs';
 import { UX_FIXTURES } from './ux-surfaces.mjs';
@@ -262,6 +263,20 @@ export function applySeedModal(state, seedModal) {
       state.welcomeModal = createWelcomeModalState({
         mode: 'first-run',
         config: state.config,
+      });
+      break;
+    case 'advisor':
+      state.advisorModal = createAdvisorModalState({
+        config: {
+          ...state.config,
+          autoBackupEnabled: false,
+          autoSyncSkills: false,
+          theme: 'copper-slate',
+        },
+        env: { platform: 'darwin', isWsl: false, TERM: 'xterm-256color', TERM_PROGRAM: 'iTerm.app' },
+        onlyNew: false,
+        includeDecided: false,
+        version: state.appVersion,
       });
       break;
     case 'processes':

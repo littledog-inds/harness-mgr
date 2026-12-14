@@ -96,6 +96,19 @@
       "redactionLeaks": 0,
       "violationCount": 0
     },
+    "advisor": {
+      "kind": "modal",
+      "fixture": "default",
+      "footerItems": 0,
+      "primaryActionRows": 0,
+      "keypressesToFix": null,
+      "deadEnds": 0,
+      "unreachableDigits": 0,
+      "duplicateChrome": 0,
+      "clipping": 0,
+      "redactionLeaks": 0,
+      "violationCount": 0
+    },
     "ask-agent-picker": {
       "kind": "picker",
       "fixture": "outdated-runtime",

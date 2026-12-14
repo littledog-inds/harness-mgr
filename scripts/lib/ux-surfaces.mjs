@@ -131,6 +131,17 @@ export const UX_SURFACES = Object.freeze([
     keypressFiles: ['src/tui/keypress/simple-modals.js'],
   }),
   surface({
+    id: 'advisor',
+    kind: 'modal',
+    modalId: 'advisor',
+    fixture: 'default',
+    seedModal: 'advisor',
+    routeKeys: [],
+    openers: ['openAdvisorModal'],
+    renderers: ['buildAdvisorModal'],
+    keypressFiles: ['src/tui/keypress/simple-modals.js'],
+  }),
+  surface({
     id: 'theme',
     kind: 'modal',
     modal: 'theme',
@@ -238,7 +249,7 @@ export const UX_SURFACES = Object.freeze([
     seedModal: 'text',
     routeKeys: [],
     openers: ['openReleaseNotesModal', 'openRedactedBundleModal'],
-    renderers: ['renderTextModal'],
+    renderers: ['renderTextModal', 'buildManualGuidanceModal'],
     keypressFiles: ['src/tui/keypress/viewer-modals.js'],
   }),
   surface({
