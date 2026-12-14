@@ -75,7 +75,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 | [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
 | [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Every 3 hours (:41), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
-| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
+| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json`, plus live upstream skill selectors (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` and `HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js` |
 
 Run **Verify release and QA secrets** in Actions to check the configured credentials. Set the `scope` input to pick one environment. `release` checks `HOMEBREW_TAP_TOKEN` and `WINGET_GITHUB_TOKEN`. `qa-ledger` checks `QA_HISTORY_TOKEN`. `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN` are required. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
 
@@ -332,7 +332,7 @@ After you change `renovate.json`, check it with `npx --yes --package renovate re
 
 ## Link check
 
-`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
+`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories, and runs `HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js` in the `upstream-skill-selectors` job to guard `skill-context7`'s upstream selector in `upstash/context7` against renames. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
 
 - A broken link fails the run. The run's job summary lists each one.
 - Fix or remove the link. For a false positive, add a regex to `exclude` in [`.lychee.toml`](../.lychee.toml) with a comment that gives the reason.
