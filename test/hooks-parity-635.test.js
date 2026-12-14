@@ -1016,3 +1016,135 @@ test('#635 review 12: zsh PATH_SCRIPT follows long options in order and applies 
     rmTemp(root);
   }
 });
+
+// ── 11. #706 zsh option-parsing follow-ups ──
+
+test('#706 zsh -o/+o keep hyphens while --name/+-name strip them', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh']);
+    writeFileEnsure(path.join(binDir, 'hook'), 'echo hi\n');
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    // Hyphenated names after -o / +o are not normalized by zsh.
+    assert.equal(check('zsh -o path-script -- hook').broken, true);
+    assert.equal(check('zsh -opath-script -- hook').broken, true);
+    assert.equal(check('zsh -o sh-in-stdin ./missing.sh').broken, true);
+    assert.equal(check('zsh +o no-stdin ./missing.sh').broken, true);
+    // Underscores still normalize for -o / +o, and hyphens still normalize for --name / +-name.
+    assert.deepEqual(check('zsh -o path_script -- hook'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh +o no_stdin ./missing.sh'), { broken: false, issue: null });
+    assert.equal(check('zsh -o path_script +o path_script -- hook').broken, true);
+    assert.deepEqual(check('zsh --path-script -- hook'), { broken: false, issue: null });
+    assert.equal(check('zsh --path-script +-path-script -- hook').broken, true);
+    assert.deepEqual(check('zsh +-no-path-script -- hook'), { broken: false, issue: null });
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#706 bare +- and short clusters containing b end zsh option parsing', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh', 'bash']);
+    writeFileEnsure(path.join(binDir, 'hook'), 'echo hi\n');
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    // Bare +- and short clusters containing b stop later +s from disabling stdin mode.
+    for (const cmd of [
+      'zsh -s +- +s ./missing.sh',
+      'zsh -sb +s ./missing.sh',
+      'zsh -bs +s ./missing.sh',
+      'zsh -s +b +s ./missing.sh',
+      'zsh -s -1b +s ./missing.sh',
+      'zsh -bo stdin +s ./missing.sh',
+      'zsh -bostdin +s ./missing.sh',
+      'zsh -bo path_script hook',
+    ]) {
+      assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+    }
+    // Without stdin mode, the word right after +- / -b / +b is the script operand.
+    assert.equal(check('zsh +- ./missing.sh').issue, 'Missing hook script: ./missing.sh');
+    assert.equal(check('zsh +- +s ./missing.sh').issue, 'Missing hook script: +s');
+    assert.equal(check('zsh -b -s ./missing.sh').issue, 'Missing hook script: -s');
+    assert.equal(check('zsh -s +bs -s ./missing.sh').issue, 'Missing hook script: -s');
+    // `-ob` consumes `b` as the -o option name rather than ending options.
+    assert.equal(check('zsh -s -ob +s ./missing.sh').broken, true);
+    // bash -b is notify, not end-of-options.
+    assert.deepEqual(check('bash -b -s ./missing.sh'), { broken: false, issue: null });
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#706 long option words expand before matching and stay unknown when expansion is incomplete', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh', 'bash']);
+    writeFileEnsure(path.join(binDir, 'hook'), 'echo hi\n');
+    const ctx = createHookCheckContext({
+      homeDir,
+      workDir: cwd,
+      env: stubEnv(binDir, { EMPTY: '', OPT_STDIN: 'stdin', OPT_NO_STDIN: 'no-stdin', OPT_PATH: 'path-script' }),
+    });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    // Incomplete expansion inside an option word cannot be matched statically: unknown, not broken.
+    for (const cmd of [
+      'zsh --${HM_706_UNSET}stdin ./missing.sh',
+      'zsh "--${HM_706_UNSET}stdin" ./missing.sh',
+      'zsh +-no-${HM_706_UNSET}stdin ./missing.sh',
+      'zsh -o ${HM_706_UNSET}stdin ./missing.sh',
+      'zsh -o${HM_706_UNSET}stdin ./missing.sh',
+      'zsh -${HM_706_UNSET}s ./missing.sh',
+      'bash -o ${HM_706_UNSET}pipefail ./missing.sh',
+    ]) {
+      assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+    }
+    // Known expansions are matched after expansion.
+    assert.deepEqual(check('zsh --${EMPTY}stdin ./missing.sh'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh --${OPT_STDIN} ./missing.sh'), { broken: false, issue: null });
+    assert.deepEqual(check('zsh --${OPT_PATH} -- hook'), { broken: false, issue: null });
+    assert.equal(check('zsh -s --${OPT_NO_STDIN} ./missing.sh').broken, true);
+    // Single quotes and literal argv arrays keep `$` literal, so expansion does not run.
+    assert.equal(check("zsh '--${HM_706_UNSET}stdin' ./missing.sh").broken, true);
+    assert.equal(check(['zsh', '--${HM_706_UNSET}stdin', './missing.sh']).broken, true);
+  } finally {
+    rmTemp(root);
+  }
+});
+
+test('#706 --version and --help stop the script check before end-of-options', () => {
+  const { root, homeDir, cwd, binDir } = makeSandbox();
+  try {
+    makeStubs(binDir, ['zsh', 'bash', 'sh', 'node']);
+    const ctx = createHookCheckContext({ homeDir, workDir: cwd, env: stubEnv(binDir, { FLAG: 'version' }) });
+    const check = (cmd) => detectBrokenHookScript(cmd, { homeDir, baseDir: cwd, workDir: cwd, ctx });
+    for (const cmd of [
+      'zsh --version --no-stdin ./missing.sh',
+      'zsh --help --no-stdin ./missing.sh',
+      'zsh +-version --no-stdin ./missing.sh',
+      'zsh +-help --no-stdin ./missing.sh',
+      'zsh --${FLAG} --no-stdin ./missing.sh',
+      'bash --version ./missing.sh',
+      'bash --help ./missing.sh',
+      'bash -version ./missing.sh',
+      'bash -help ./missing.sh',
+      'sh --version ./missing.sh',
+      'sh --help ./missing.sh',
+      'node --version ./missing.js',
+      'node --help ./missing.js',
+    ]) {
+      assert.deepEqual(check(cmd), { broken: false, issue: null }, cmd);
+    }
+    // After end-of-options or after the script operand, --version / --help do not stop the check.
+    assert.equal(check('zsh -- --version').issue, 'Missing hook script: --version');
+    assert.equal(check('zsh -b --version').issue, 'Missing hook script: --version');
+    assert.equal(check('zsh +- --help').issue, 'Missing hook script: --help');
+    assert.equal(check('zsh ./missing.sh --version').issue, 'Missing hook script: ./missing.sh');
+    // zsh --version / --help are exact and lowercase.
+    assert.equal(check('zsh --Version ./missing.sh').broken, true);
+    assert.equal(check('zsh --ver-sion ./missing.sh').broken, true);
+  } finally {
+    rmTemp(root);
+  }
+});

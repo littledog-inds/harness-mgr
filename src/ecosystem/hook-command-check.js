@@ -526,19 +526,27 @@ const VANISHED = Symbol('vanished');
 /**
  * Resolve one shell word as the shell sees it, so `"$MODE"` or `$MODE` may be an option.
  * Returns `undefined` when the value cannot be known statically, and `VANISHED` when the word
- * disappears.
+ * disappears. When `allowUnset` is false, any unset variable makes expansion incomplete
+ * (`undefined`); when true, longer words keep raw text so operands like `$UNSET/run.sh` still
+ * report the unset variable name.
  *
+ * @param {{ text: string, quoted: boolean } | undefined} word
+ * @param {(raw: string) => { value: string, unset: string[], dynamic: boolean }} expand
+ * @param {boolean} [allowUnset]
  * @returns {string | null | undefined | typeof VANISHED}
  */
-function resolveShellWord(word, expand) {
+function resolveShellWord(word, expand, allowUnset = false) {
   if (!word) return null;
   if (DYNAMIC_SHELL_RE.test(word.text)) return undefined;
   if (!HAS_VAR_RE.test(word.text)) return restoreLiterals(word.text);
   const exp = expand(word.text);
   if (exp.dynamic) return undefined;
-  if (exp.unset.length && LONE_VAR_RE.test(word.text)) {
-    // A lone unset variable: quoted it is an empty word, unquoted the word vanishes.
-    return word.quoted ? '' : undefined;
+  if (exp.unset.length) {
+    if (!allowUnset) return undefined;
+    if (LONE_VAR_RE.test(word.text)) {
+      // A lone unset variable: quoted it is an empty word, unquoted the word vanishes.
+      return word.quoted ? '' : undefined;
+    }
   }
   // Inside a longer word (`$UNSET/run.sh`) the shape still decides; the caller reports the unset name.
   // An unquoted expansion that is empty vanishes, and one with spaces splits into several words.
@@ -552,8 +560,8 @@ function resolveShellWord(word, expand) {
  * `-s` (also in clusters such as `-es`) and, for zsh, the named options `stdin` /
  * `shinstdin` select stdin mode. bash and sh read `-o` / `-O` values from the next word;
  * zsh's only value flag is `-o`, whose value may also be attached. zsh named and long options
- * (`no` prefix, `+o`, `+-`) and `+s` apply in order. bash `+s` keeps stdin mode after `-s`,
- * so it gives `UNKNOWN`, which is never reported as broken.
+ * (`no` prefix, `+o`, `+-`) and `+s` apply in order; bare `+-` and `-b`/`+b` end zsh options.
+ * bash `+s` keeps stdin mode after `-s`, so it gives `UNKNOWN`, which is never reported as broken.
  *
  * @param {Array<{ text: string, quoted: boolean }>} words
  * @returns {ScriptArgResult}
@@ -563,11 +571,11 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
   let stdin = false;
   let unknown = false;
   let pathScript = false;
-  // A zsh named option (`-o name`, `+o name`, `--name`, `+-name`): case, `_` and `-` are
-  // ignored, and a `no` prefix inverts it. Only stdin mode and PATH_SCRIPT matter here.
-  const applyNamedOption = (name, on) => {
+  // A zsh named option (`-o name`, `+o name`, `--name`, `+-name`): case and `_` are ignored,
+  // `-` is ignored only in `--name` / `+-name` long forms, and a `no` prefix inverts it.
+  const applyNamedOption = (name, on, stripHyphens = false) => {
     if (!isZsh) return;
-    let norm = name.toLowerCase().replace(/[-_]/g, '');
+    let norm = name.toLowerCase().replace(stripHyphens ? /[-_]/g : /_/g, '');
     let enable = on;
     if (norm.startsWith('no')) {
       norm = norm.slice(2);
@@ -575,6 +583,14 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
     }
     if (ZSH_STDIN_OPTION_NAMES.has(norm)) stdin = enable;
     else if (norm === 'pathscript') pathScript = enable;
+  };
+  const endOptions = (nextIdx) => {
+    if (stdin || unknown) return UNKNOWN;
+    let k = nextIdx;
+    while (k < words.length && resolveShellWord(words[k], expand, true) === VANISHED) k++;
+    if (k >= words.length) return NO_SCRIPT;
+    if (resolveShellWord(words[k], expand, true) === undefined) return UNKNOWN;
+    return { inline: false, script: words[k].text, zshPathScript: pathScript };
   };
   const operand = (j, value) => {
     if (stdin || unknown) return UNKNOWN;
@@ -589,43 +605,47 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
   };
 
   for (let j = startIdx; j < words.length; j++) {
-    const value = resolveShellWord(words[j], expand);
+    const value = resolveShellWord(words[j], expand, true);
     if (value === VANISHED) continue;
     if (value === undefined || value === null) return UNKNOWN;
-    // `--` and a lone `-` end the options: the next word is the script, whatever its name.
-    if (value === '--' || value === '-') {
-      if (stdin || unknown) return UNKNOWN;
-      let k = j + 1;
-      while (k < words.length && resolveShellWord(words[k], expand) === VANISHED) k++;
-      if (k >= words.length) return NO_SCRIPT;
-      if (resolveShellWord(words[k], expand) === undefined) return UNKNOWN;
-      return { inline: false, script: words[k].text, zshPathScript: pathScript };
-    }
+    // `--`, lone `-`, and zsh's bare `+-` end options: the next word is the script, whatever its name.
+    if (value === '--' || value === '-' || (isZsh && value === '+-')) return endOptions(j + 1);
     if (value.length < 2 || (value[0] !== '-' && value[0] !== '+')) return operand(j, value);
+    // Option words whose variable expansion is incomplete cannot be matched statically.
+    if (resolveShellWord(words[j], expand) === undefined) return UNKNOWN;
     if (isRunnerInlineCodeFlag('shell', value)) return UNKNOWN;
     // zsh long options: `--name` sets and `+-name` unsets, applied in order.
     if (isZsh && value.startsWith('+-')) {
-      applyNamedOption(value.slice(2), false);
+      const optName = value.slice(2);
+      if (optName === 'version' || optName === 'help') return NO_SCRIPT;
+      applyNamedOption(optName, false, true);
       continue;
     }
     if (value.startsWith('--')) {
-      if (isZsh) applyNamedOption(value.slice(2), true);
+      if (value === '--version' || value === '--help') return NO_SCRIPT;
+      if (isZsh) applyNamedOption(value.slice(2), true, true);
       if (!value.includes('=') && RUNNER_VALUE_FLAGS.shell.has(value)) j++;
       continue;
     }
-    if (SHELL_SINGLE_DASH_LONG_OPTS.has(value.toLowerCase())) continue;
+    if (SHELL_SINGLE_DASH_LONG_OPTS.has(value.toLowerCase())) {
+      if (!isZsh && (value === '-version' || value === '-help')) return NO_SCRIPT;
+      continue;
+    }
     const on = value[0] === '-';
     let takeNext = 0;
+    let stopOptions = false;
     for (let k = 1; k < value.length; k++) {
       const ch = value[k];
-      // An invalid option character ends what this checker can model in the cluster.
-      if (!/[A-Za-z]/.test(ch)) break;
-      if (ch === 's') {
+      // An invalid option character ends what this checker can model in the cluster (zsh allows 0-9).
+      if (!(isZsh ? /[A-Za-z0-9]/ : /[A-Za-z]/).test(ch)) break;
+      if (ch === 'b' && isZsh) {
+        stopOptions = true;
+      } else if (ch === 's') {
         // zsh `+s` turns stdin mode off; bash keeps it after `-s +s`, so bash `+s` is unknown.
         if (on || isZsh) stdin = on;
         else unknown = true;
       } else if (ch === 'o' && isZsh && k + 1 < value.length) {
-        applyNamedOption(value.slice(k + 1), on);
+        applyNamedOption(value.slice(k + 1), on, false);
         break;
       } else if (ch === 'o' || (!isZsh && ch === 'O')) {
         let nameIdx = j + 1 + takeNext;
@@ -637,11 +657,12 @@ function findShellScriptArg(words, startIdx, shellBase, expand) {
           // `bash -onoclobber ./x.sh`: bash reads `./x.sh` as the option name and exits.
           return { inline: false, script: null, invalidOption: nameWord.text };
         }
-        if (ch === 'o' && name) applyNamedOption(name, on);
+        if (ch === 'o' && name) applyNamedOption(name, on, false);
         takeNext = nameIdx - j;
       }
     }
     j += takeNext;
+    if (stopOptions) return endOptions(j + 1);
   }
   return NO_SCRIPT;
 }
@@ -699,6 +720,7 @@ function findRunnerScriptArg(words, startIdx, runnerFamily, expand, runnerBase =
       return { inline: true, script: null };
     }
     if (arg === '--') return { inline: false, script: words[j + 1]?.text ?? null };
+    if (arg === '--version' || arg === '--help') return NO_SCRIPT;
     if (runnerFamily === 'pwsh' && (lowerArg === '-file' || lowerArg === '-f')) {
       return { inline: false, script: words[j + 1]?.text ?? null };
     }
