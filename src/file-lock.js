@@ -144,6 +144,10 @@ function sameDraft(entry, opened) {
   return entry?.isFile() && opened && entry.dev === opened.dev && entry.ino === opened.ino;
 }
 
+function createOwnerToken(tag = '') {
+  return `${process.pid}.${tag}${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
+}
+
 // A strict lock publishes the completed owner record with one no-replace operation. A reader
 // must never see an ownerless strict lock, even if the process dies during publication.
 function createLock(lockPath, token, atomic) {
@@ -172,7 +176,7 @@ function createLock(lockPath, token, atomic) {
     } finally {
       try {
         if (sameDraft(fs.lstatSync(draft, { bigint: true, throwIfNoEntry: false }), opened)) fs.unlinkSync(draft);
-      } catch {} // The draft name holds a unique token; a leftover draft never blocks the lock path.
+      } catch {} // Every lock and guard attempt passes a fresh random token, so a leftover draft never blocks later opens.
     }
     return;
   }
@@ -202,7 +206,7 @@ function* recoveryGuards(lockPath) {
 function claimRecoveryGuard(lockPath) {
   for (const { guard, guards } of recoveryGuards(lockPath)) {
     try {
-      createLock(guard, `${process.pid}.guard.${OWNER_SCOPE}`, true);
+      createLock(guard, createOwnerToken('guard-'), true);
       return guards;
     } catch (err) {
       if (err?.code !== 'EEXIST' || !readStaleLock(guard, { requireDeadOwner: true })) return null;
@@ -243,7 +247,7 @@ function reclaimWithGuards(lockPath, guards) {
  * @boundary Creates, removes, and takes over stale lock files beside activity.jsonl and config.json with O_CREAT|O_EXCL, deleting only a lock it owns or has verified as abandoned.
  */
 export function acquireWriterLock(lockPath, { waitMs = LOCK_WAIT_MS, isWin = IS_WIN, requireDeadOwner = false, throwOnError = false } = {}) {
-  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
+  const token = createOwnerToken();
   // Monotonic clock and a finite budget: a clock change or a NaN must not make the wait unbounded.
   const deadline = performance.now() + (Number.isFinite(waitMs) ? waitMs : LOCK_WAIT_MS);
   for (let attempt = 0; ; attempt++) {
@@ -299,7 +303,7 @@ async function createStrictLockAsync(lockPath, token) {
   } finally {
     try {
       if (sameDraft(await fs.promises.lstat(draft, { bigint: true }), opened)) await fs.promises.unlink(draft);
-    } catch {} // The draft name holds a unique token; a leftover draft never blocks the lock path.
+    } catch {} // Every lock and guard attempt passes a fresh random token, so a leftover draft never blocks later opens.
   }
 }
 
@@ -307,7 +311,7 @@ async function reclaimStrictLockAsync(lockPath) {
   if (!readStaleLock(lockPath, { requireDeadOwner: true })) return false;
   for (const { guard, guards } of recoveryGuards(lockPath)) {
     try {
-      await createStrictLockAsync(guard, `${process.pid}.guard.${OWNER_SCOPE}`);
+      await createStrictLockAsync(guard, createOwnerToken('guard-'));
     } catch (err) {
       if (err?.code !== 'EEXIST' || !readStaleLock(guard, { requireDeadOwner: true })) return false;
       continue;
@@ -319,7 +323,7 @@ async function reclaimStrictLockAsync(lockPath) {
 
 /** Try a strict lock without blocking the event loop on native publication or Windows backoff. */
 export async function tryStrictWriterLockAsync(lockPath) {
-  const token = `${process.pid}.${crypto.randomBytes(8).toString('hex')}.${OWNER_SCOPE}`;
+  const token = createOwnerToken();
   // The lock may already be visible while the publisher awaits draft cleanup.
   localWriterTokens.add(token);
   let acquired = false;
