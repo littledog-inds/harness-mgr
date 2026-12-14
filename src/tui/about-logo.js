@@ -13,89 +13,106 @@ const WORDMARK = 'littledog industries';
 const SHIMMER_SPAN = 3;
 const SHIMMER_TICKS = 12;
 
+// 2x2 Unicode Quadrant Block glyphs indexed by 4-bit mask (bit 0=TL, 1=TR, 2=BL, 3=BR).
+const QUAD_GLYPHS = Object.freeze([
+  ' ', '▘', '▝', '▀',
+  '▖', '▌', '▞', '▛',
+  '▗', '▚', '▐', '▜',
+  '▄', '▙', '▟', '█',
+]);
+
 /** @type {Record<string, [number, number, number]>} */
 const PALETTE = {
   '.': [2, 56, 68],
-  'A': [38, 72, 69],
-  'B': [70, 89, 72],
-  'C': [17, 59, 68],
-  'D': [144, 121, 79],
-  'E': [211, 141, 73],
-  'F': [241, 152, 78],
-  'G': [211, 126, 59],
-  'H': [157, 81, 31],
-  'I': [190, 104, 47],
-  'J': [123, 110, 78],
-  'K': [0, 39, 58],
-  'L': [111, 95, 65],
-  'M': [172, 107, 60],
-  'N': [255, 169, 87],
-  'O': [181, 126, 76],
-  'P': [93, 118, 114],
-  'Q': [228, 179, 130],
-  'R': [235, 163, 97],
-  'S': [185, 176, 152],
-  'T': [255, 203, 146],
-  'U': [202, 171, 132],
-  'V': [245, 177, 110],
-  'W': [51, 84, 85],
-  'X': [246, 216, 178],
-  'Y': [245, 224, 198],
-  'Z': [64, 36, 20],
-  'a': [32, 20, 16],
-  'b': [221, 195, 162],
-  'c': [110, 62, 29],
-  'd': [90, 52, 25],
-  'e': [140, 140, 122],
-  'f': [74, 56, 42],
-  'g': [180, 134, 96],
-  'h': [45, 48, 42],
-  'i': [139, 95, 61],
-  'j': [241, 201, 164],
-  'k': [94, 99, 83],
-  'l': [191, 155, 117],
-  'm': [172, 146, 110],
-  'n': [120, 135, 129],
-  'o': [219, 154, 88],
-  'p': [153, 159, 144],
-  'q': [255, 241, 209],
+  'A': [22, 13, 10],
+  'B': [252, 245, 234],
+  'C': [202, 122, 60],
+  'D': [77, 111, 109],
+  'E': [182, 180, 164],
+  'F': [255, 176, 94],
+  'G': [146, 72, 29],
+  'H': [46, 73, 71],
+  'I': [247, 211, 169],
+  'J': [138, 125, 96],
+  'K': [82, 38, 7],
+  'L': [108, 99, 72],
+  'M': [236, 184, 130],
+  'N': [216, 157, 95],
+  'O': [172, 95, 41],
+  'P': [6, 49, 52],
+  'Q': [82, 64, 49],
+  'R': [138, 152, 134],
+  'S': [233, 151, 76],
+  'T': [248, 222, 192],
+  'U': [59, 82, 72],
+  'V': [33, 82, 92],
+  'W': [159, 118, 55],
+  'X': [252, 196, 132],
+  'Y': [169, 138, 94],
+  'Z': [107, 46, 16],
+  'a': [99, 130, 129],
+  'b': [235, 159, 87],
+  'c': [0, 4, 31],
+  'd': [253, 237, 208],
+  'e': [209, 194, 166],
+  'f': [135, 110, 78],
+  'g': [248, 203, 152],
+  'h': [130, 85, 51],
+  'i': [156, 122, 80],
+  'j': [21, 60, 62],
+  'k': [240, 173, 107],
+  'l': [42, 60, 55],
+  'm': [185, 107, 50],
+  'n': [188, 139, 81],
+  'o': [159, 84, 38],
+  'p': [218, 138, 69],
+  'q': [127, 123, 100],
+  'r': [82, 85, 64],
+  's': [54, 91, 96],
+  't': [247, 165, 90],
+  'u': [0, 0, 9],
 };
+/** @type {[number, number, number]} */
+const BG_TEAL = PALETTE['.'];
+/** @type {[number, number, number]} */
+const CONTOUR_RGB = [42, 126, 134];
+/** @type {[number, number, number]} */
+const RULE_RGB = [52, 118, 126];
 /** @type {[number, number, number]} */
 const WORDMARK_RGB = [247, 234, 181];
 /** @type {[number, number, number]} */
 const SHIMMER_RGB = [255, 255, 255];
 
-// 28 x 28 anti-aliased portrait, facing left (matching the official littledog-inds avatar);
-// two pixel rows share one half-block cell row (14 portrait rows + 1 wordmark row).
+// 56 x 26 cropped Chihuahua bust facing left (matching the official littledog-inds avatar);
+// each 2x2 subpixel block maps to one optimal Unicode quadrant cell (13 portrait rows +
+// 1 teal hairline divider + 1 italic wordmark row = 15 lines total).
 const BASE = Object.freeze([
-  "............................",
-  "......................AB....",
-  "....................CDEFB...",
-  "...................AEGHIJ...",
-  "..................BFIHHIJ...",
-  ".................AFIHHHIB...",
-  "............A....EEHHHHGA...",
-  "..........KLMBACDNMHHHHO....",
-  "..........PQRRRFREHHHHIJ....",
-  "........CSTRFFFFFEHHHHEC....",
-  ".......CUTFFRFFREEHHHGL.....",
-  "......KJTVVRFRRRRRMHIEC.....",
-  "......WXTOYVRFRRRRGGEB......",
-  "......CXQZaMRRRFRRFEC.......",
-  ".....KAbRcdERRFFRFIOC.......",
-  "....AeXXTVRRFFRRRRGFW.......",
-  "...fdgXYYTTQQRFRRRFNL.......",
-  "...hiQXYYYYXTVFRFFRNO.......",
-  "....eQjXjjXjRRREGRFFRC......",
-  ".....kllmlQRGGGIFRFFNk......",
-  "......CC..AURIIFRFFFNE......",
-  "..........KPYRERRRFRRNJ.....",
-  "..........KnYTRFRFFRNNoC....",
-  "..........CXYjRFRFNoDBA.....",
-  ".........KnYYQFRNNDA........",
-  ".........KpqXRFNoB..........",
-  "..........WYXNoJC...........",
-  "...........WPBC.............",
+  "............................................ULinYU......",
+  ".........................................HibtpCmtN......",
+  ".......................................rNFSOGGGGmk......",
+  ".....................................rNFpoGooooGCN......",
+  "...................................lnFtOGooooooGti......",
+  "........................rl........LFFpGGoooooooOFH......",
+  ".......................nCmLHUUHjPiFtSGooooooooGFi.......",
+  "....................VaegkkFFFFFFtFbtmGooooooGGSN........",
+  ".................PqTdgFSSbbbbbbbbpbFmGoooooooSN.........",
+  "................LgdXSpSbbbbbbbbbbCCtCGooooGGFY..........",
+  "...............WgdktktbSbbbbbbbbbtSSkOGGGGoSkP..........",
+  ".............HTXTgbNkXXXbbbbbbbbbbbbtmomptbYj...........",
+  ".............rIBTXKALBhNkbbbbbbbbbbbttktnU..............",
+  ".............uqdIpKAAAZpbbbbbbbbbbbbSCmCf...............",
+  "..........VDReTgMbkNCpttbSbbbbbbbbbbbOmtb...............",
+  "......lQQQiITTTTTTgXXXkkkkbSbbbbbbbbtpStFL..............",
+  "......QZKKhMgITTTTTIIggXXggkSbbbbtbbbbbbtN..............",
+  ".......ligTIITdddddddddTMMMbbbttbCCbbbbbbFL.............",
+  "........sqYMMgIIgMMXgIgkbtbbbbpCmCbbbbbbbtFj............",
+  "...........UJYYJJqqqYNFSCmmmmOOCStbbbbbbbbFN............",
+  "......................UIgMNmOCbtbbbbbbbbbbbFNj..........",
+  "......................cDdTgMCbtbbbbbbbbbbbbbFbl.........",
+  ".......................EddggMSbbbbbbbbbbtFFFFFkj........",
+  "......................EdTTITMSbbbbbbtFFFNiLHjPj.........",
+  ".....................EBTTTdMSbbbbtFFtnLj................",
+  ".....................TdTTTMSbbtttbYLj...................",
 ]);
 
 /** @param {readonly string[]} rows @param {Array<[number, number, string]>} edits */
@@ -107,19 +124,24 @@ function edit(rows, edits) {
 
 const SPRITES = Object.freeze({
   base: BASE,
-  // Upper lid closes cleanly in warm coat tan; the lower eye row stays dark as the closed-eye line.
+  // Eyelid closes cleanly in warm golden tan across row 6 (subpixel rows 12-13) with a soft closed lash.
   blink: edit(BASE, [
-    [12, 9, "R"],
-    [12, 10, "R"],
-    [13, 9, "R"],
-    [13, 10, "R"],
+    [12, 19, 'k'],
+    [12, 20, 'k'],
+    [12, 21, 'k'],
+    [12, 22, 'k'],
+    [13, 19, 'Q'],
+    [13, 20, 'Q'],
+    [13, 21, 'Q'],
+    [13, 22, 'k'],
   ]),
-  // Sweeping right ear tip perks 1px higher and the nose lifts 1px.
+  // Sweeping right ear tip perks slightly higher on row 0 and the nose tip twitches up on rows 7-8.
   perk: edit(BASE, [
-    [0, 23, "E"],
-    [1, 23, "F"],
-    [15, 3, "d"],
-    [17, 3, '.'],
+    [0, 49, 'S'],
+    [0, 50, 'S'],
+    [14, 6, 'A'],
+    [15, 6, 'A'],
+    [16, 6, '.'],
   ]),
 });
 
@@ -137,7 +159,7 @@ const ASCII_ART = Object.freeze([
   "             )        \\ \\   ",
   "            /          \\ |  ",
   "            \\____  ____/ |  ",
-  "                 ``         ",
+  "  ------------------------  ",
   `    ${WORDMARK}    `,
 ]);
 
@@ -210,21 +232,124 @@ function joinCells(cells) {
   return `${out}\x1b[0m`;
 }
 
-/** @param {readonly string[]} sprite @param {'truecolor' | '256'} mode */
+/** @param {[number, number, number]} a @param {[number, number, number]} b */
+function distSq(a, b) {
+  return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+}
+
+/**
+ * Precompute the 1-cell silhouette dot contour (Afterglyph-inspired subtle teal aura)
+ * from the resting bust so animations never cause background dots to flicker.
+ */
+const CONTOUR_MASK = (() => {
+  const rows = BASE.length / 2;
+  const occ = Array.from({ length: rows }, (_, cy) =>
+    Array.from({ length: ABOUT_LOGO_WIDTH }, (_, cx) => {
+      const y = cy * 2;
+      const x = cx * 2;
+      const pts = [
+        PALETTE[BASE[y][x]],
+        PALETTE[BASE[y][x + 1]],
+        PALETTE[BASE[y + 1][x]],
+        PALETTE[BASE[y + 1][x + 1]],
+      ];
+      return pts.filter((p) => distSq(p, BG_TEAL) > 1600).length >= 2;
+    })
+  );
+  return Object.freeze(
+    Array.from({ length: rows }, (_, cy) =>
+      Object.freeze(
+        Array.from({ length: ABOUT_LOGO_WIDTH }, (_, cx) => {
+          if (occ[cy][cx]) return false;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dy === 0 && dx === 0) continue;
+              const ny = cy + dy;
+              const nx = cx + dx;
+              if (ny >= 0 && ny < rows && nx >= 0 && nx < ABOUT_LOGO_WIDTH && occ[ny][nx]) return true;
+            }
+          }
+          return false;
+        })
+      )
+    )
+  );
+})();
+
+/**
+ * Solve the optimal 2-color Unicode quadrant block (▖▗▘▝▚▞▙▟▛▜▀▄▌▐█) for a 2x2 subpixel cell,
+ * minimizing squared RGB error across the four subpixels.
+ * @param {readonly string[]} sprite
+ * @param {'truecolor' | '256'} mode
+ */
 function renderSprite(sprite, mode) {
   const lines = [];
-  const back = PALETTE['.'];
+  const bgTealSgr = bg(mode, BG_TEAL);
+  const contourSgr = `${fg(mode, CONTOUR_RGB)};${bgTealSgr}`;
+
   for (let y = 0; y < sprite.length; y += 2) {
+    const cy = y / 2;
     const cells = [];
-    for (let x = 0; x < ABOUT_LOGO_WIDTH; x++) {
-      const top = sprite[y][x];
-      const bottom = sprite[y + 1]?.[x] ?? '.';
-      if (top === bottom) {
-        cells.push(top === '.' ? { sgr: bg(mode, back), ch: ' ' } : { sgr: `${fg(mode, PALETTE[top])};${bg(mode, back)}`, ch: '█' });
-      } else if (top === '.') {
-        cells.push({ sgr: `${fg(mode, PALETTE[bottom])};${bg(mode, back)}`, ch: '▄' });
+    for (let cx = 0; cx < ABOUT_LOGO_WIDTH; cx++) {
+      const x = cx * 2;
+      const k0 = sprite[y][x];
+      const k1 = sprite[y][x + 1];
+      const k2 = sprite[y + 1][x];
+      const k3 = sprite[y + 1][x + 1];
+      if (k0 === '.' && k1 === '.' && k2 === '.' && k3 === '.') {
+        cells.push(CONTOUR_MASK[cy][cx] ? { sgr: contourSgr, ch: '·' } : { sgr: bgTealSgr, ch: ' ' });
+        continue;
+      }
+
+      const p = [PALETTE[k0], PALETTE[k1], PALETTE[k2], PALETTE[k3]];
+      /** @type {[number, number, number]} */
+      const meanAll = [
+        Math.round((p[0][0] + p[1][0] + p[2][0] + p[3][0]) / 4),
+        Math.round((p[0][1] + p[1][1] + p[2][1] + p[3][1]) / 4),
+        Math.round((p[0][2] + p[1][2] + p[2][2] + p[3][2]) / 4),
+      ];
+      let err0 = 0;
+      for (let k = 0; k < 4; k++) err0 += distSq(p[k], meanAll);
+
+      let bestErr = err0;
+      let bestMask = 0;
+      /** @type {[number, number, number]} */
+      let bestFg = meanAll;
+      /** @type {[number, number, number]} */
+      let bestBg = meanAll;
+
+      for (let mask = 1; mask <= 7; mask++) {
+        let fgR = 0, fgG = 0, fgB = 0, fgN = 0;
+        let bgR = 0, bgG = 0, bgB = 0, bgN = 0;
+        for (let k = 0; k < 4; k++) {
+          if (mask & (1 << k)) {
+            fgR += p[k][0]; fgG += p[k][1]; fgB += p[k][2]; fgN++;
+          } else {
+            bgR += p[k][0]; bgG += p[k][1]; bgB += p[k][2]; bgN++;
+          }
+        }
+        /** @type {[number, number, number]} */
+        const fgRgb = [Math.round(fgR / fgN), Math.round(fgG / fgN), Math.round(fgB / fgN)];
+        /** @type {[number, number, number]} */
+        const bgRgb = [Math.round(bgR / bgN), Math.round(bgG / bgN), Math.round(bgB / bgN)];
+        let err = 0;
+        for (let k = 0; k < 4; k++) err += distSq(p[k], (mask & (1 << k)) ? fgRgb : bgRgb);
+        if (err < bestErr) {
+          bestErr = err;
+          bestMask = mask;
+          bestFg = fgRgb;
+          bestBg = bgRgb;
+        }
+      }
+
+      if (bestMask === 0 || bestErr === err0) {
+        if (distSq(bestBg, BG_TEAL) < 400 && CONTOUR_MASK[cy][cx]) {
+          cells.push({ sgr: contourSgr, ch: '·' });
+        } else {
+          cells.push({ sgr: bg(mode, bestBg), ch: ' ' });
+        }
       } else {
-        cells.push({ sgr: `${fg(mode, PALETTE[top])};${bg(mode, PALETTE[bottom])}`, ch: '▀' });
+        cells.push({ sgr: `${fg(mode, bestFg)};${bg(mode, bestBg)}`, ch: QUAD_GLYPHS[bestMask] });
       }
     }
     lines.push(joinCells(cells));
@@ -232,13 +357,24 @@ function renderSprite(sprite, mode) {
   return lines;
 }
 
+/** @param {'truecolor' | '256'} mode */
+function renderHairline(mode) {
+  const pad = bg(mode, BG_TEAL);
+  const rule = `${fg(mode, RULE_RGB)};${pad}`;
+  return joinCells([
+    { sgr: pad, ch: '  ' },
+    { sgr: rule, ch: '─'.repeat(ABOUT_LOGO_WIDTH - 4) },
+    { sgr: pad, ch: '  ' },
+  ]);
+}
+
 /** @param {'truecolor' | '256'} mode @param {number | null} shimmer */
 function renderWordmark(mode, shimmer) {
   const padL = Math.floor((ABOUT_LOGO_WIDTH - WORDMARK.length) / 2);
   const padR = ABOUT_LOGO_WIDTH - WORDMARK.length - padL;
   const text = `${' '.repeat(padL)}${WORDMARK}${' '.repeat(padR)}`;
-  const base = `3;${fg(mode, WORDMARK_RGB)};${bg(mode, PALETTE['.'])}`;
-  const lit = `1;3;${fg(mode, SHIMMER_RGB)};${bg(mode, PALETTE['.'])}`;
+  const base = `3;${fg(mode, WORDMARK_RGB)};${bg(mode, BG_TEAL)}`;
+  const lit = `1;3;${fg(mode, SHIMMER_RGB)};${bg(mode, BG_TEAL)}`;
   return joinCells(
     [...text].map((ch, x) => {
       const i = x - padL; // column inside the wordmark
@@ -257,5 +393,5 @@ function renderWordmark(mode, shimmer) {
 export function renderAboutLogo({ mode, tick = 0 }) {
   if (mode !== 'truecolor' && mode !== '256') return [...ASCII_ART];
   const { sprite, shimmer } = aboutLogoFrame(tick);
-  return [...renderSprite(SPRITES[sprite], mode), renderWordmark(mode, shimmer)];
+  return [...renderSprite(SPRITES[sprite], mode), renderHairline(mode), renderWordmark(mode, shimmer)];
 }

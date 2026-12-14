@@ -80,9 +80,12 @@ test('#733 logo: every mode has fixed height and exact width', () => {
   }
 });
 
-test('#733 logo: truecolor and 256-color use half blocks on the teal field; every line resets', () => {
+test('#733 logo: truecolor and 256-color use quadrant blocks, contour dots, and hairline on the teal field; every line resets', () => {
   const tc = renderAboutLogo({ mode: 'truecolor' });
   assert.ok(tc.some((l) => HALF_BLOCKS.test(l)));
+  assert.ok(tc.some((l) => /[▖▗▘▝▚▞▙▟▛▜]/.test(l)), 'uses 2x2 Unicode quadrant blocks');
+  assert.ok(tc.some((l) => l.includes('·')), 'includes subtle silhouette contour dots');
+  assert.equal(stripAnsi(tc.at(-2)).trim(), '─'.repeat(ABOUT_LOGO_WIDTH - 4), 'teal hairline divider above wordmark');
   assert.match(tc.join(''), /48;2;2;56;68/, 'deep teal #023844 background');
   assert.match(tc.at(-1), /\x1b\[0;3;/, 'italic wordmark');
   assert.equal(stripAnsi(tc.at(-1)).trim(), 'littledog industries');
