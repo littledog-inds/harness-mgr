@@ -2316,7 +2316,7 @@ function readSettingsSurfaceSources(absRoot) {
   const facadePath = path.join(absRoot, 'src', 'tui', 'settings.js');
   const sources = [];
   try {
-    sources.push(fs.readFileSync(facadePath, 'utf8'));
+    sources.push({ filePath: facadePath, src: fs.readFileSync(facadePath, 'utf8') });
   } catch (err) {
     return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings.js (${err.message})` };
   }
@@ -2334,8 +2334,9 @@ function readSettingsSurfaceSources(absRoot) {
     .map((entry) => entry.name)
     .sort();
   for (const name of jsFiles) {
+    const filePath = path.join(subDir, name);
     try {
-      sources.push(fs.readFileSync(path.join(subDir, name), 'utf8'));
+      sources.push({ filePath, src: fs.readFileSync(filePath, 'utf8') });
     } catch (err) {
       return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings/${name} (${err.message})` };
     }
@@ -2350,7 +2351,6 @@ function collectRowKeysFromReturnArrays(cleanedBody, registeredCategories, prefK
   while ((rm = returnArrRe.exec(cleanedBody)) !== null) {
     let idx = rm.index + rm[0].length;
     let arrDepth = 1;
-    const arrStart = idx;
     while (idx < cleanedBody.length && arrDepth > 0) {
       const tok = advanceStringOrComment(cleanedBody, idx);
       if (tok) {
@@ -2375,24 +2375,28 @@ function collectRowKeysFromReturnArrays(cleanedBody, registeredCategories, prefK
           idx = rowObj.endIdx;
           continue;
         }
+      } else if (arrDepth === 1 && cleanedBody.startsWith('...', idx)) {
+        const spreadM = /^\.\.\.\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(cleanedBody.slice(idx));
+        if (spreadM) {
+          spreadCalls.push(spreadM[1]);
+          idx += spreadM[0].length;
+          continue;
+        }
       }
       idx++;
-    }
-    const arrSlice = cleanedBody.slice(arrStart, idx);
-    const spreadRe = /\.\.\.\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
-    let sm;
-    while ((sm = spreadRe.exec(arrSlice)) !== null) {
-      spreadCalls.push(sm[1]);
     }
     returnArrRe.lastIndex = idx;
   }
   return spreadCalls;
 }
 
-function indexSettingsFunctions(sources) {
-  const fnBlocks = new Map();
+function indexSettingsModules(sources) {
+  const modules = new Map();
   const fnRe = /(?:export\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{/g;
-  for (const src of sources) {
+  const importRe = /import\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]/g;
+  for (const { filePath, src } of sources) {
+    const fnBlocks = new Map();
+    const imports = new Map();
     let m;
     while ((m = fnRe.exec(src)) !== null) {
       const block = extractBraceBlock(src, m.index + m[0].length - 1);
@@ -2400,8 +2404,20 @@ function indexSettingsFunctions(sources) {
         fnBlocks.set(m[1], block.text);
       }
     }
+    while ((m = importRe.exec(src)) !== null) {
+      const targetPath = path.resolve(path.dirname(filePath), m[2]);
+      for (const part of m[1].split(',')) {
+        const trimmed = part.trim();
+        if (!trimmed) continue;
+        const asM = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?$/.exec(trimmed);
+        if (asM) {
+          imports.set(asM[2] || asM[1], { filePath: targetPath, exportName: asM[1] });
+        }
+      }
+    }
+    modules.set(filePath, { fnBlocks, imports });
   }
-  return fnBlocks;
+  return modules;
 }
 
 function extractSettingsCategoryIds(settingsSource) {
@@ -2535,35 +2551,50 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
     errors.push(settingsRead.error);
   } else {
     const settingsSources = settingsRead.sources;
-    let rowsBlock = null;
-    for (const src of settingsSources) {
-      const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(src);
+    let rowsEntry = null;
+    for (const entry of settingsSources) {
+      const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(entry.src);
       if (rowsMatch) {
-        rowsBlock = extractBraceBlock(src, rowsMatch.index + rowsMatch[0].length - 1);
-        if (rowsBlock) break;
+        const block = extractBraceBlock(entry.src, rowsMatch.index + rowsMatch[0].length - 1);
+        if (block) {
+          rowsEntry = { filePath: entry.filePath, text: block.text };
+          break;
+        }
       }
     }
-    if (!rowsBlock) {
+    if (!rowsEntry) {
       errors.push('config-parity: failed to locate getSettingsRows() in src/tui/settings.js');
     } else {
       const registeredCategories = new Set();
-      for (const src of settingsSources) {
-        for (const id of extractSettingsCategoryIds(src)) {
+      for (const entry of settingsSources) {
+        for (const id of extractSettingsCategoryIds(entry.src)) {
           registeredCategories.add(id);
         }
       }
-      const fnBlocks = indexSettingsFunctions(settingsSources);
+      const modules = indexSettingsModules(settingsSources);
       const prefKeys = new Set();
-      const visited = new Set(['getSettingsRows']);
-      const queue = [rowsBlock.text];
+      const visited = new Set([`${rowsEntry.filePath}::getSettingsRows`]);
+      const queue = [rowsEntry];
       while (queue.length > 0) {
-        const cleaned = stripJsComments(queue.shift());
+        const current = queue.shift();
+        const cleaned = stripJsComments(current.text);
         const delegated = collectRowKeysFromReturnArrays(cleaned, registeredCategories, prefKeys);
+        const mod = modules.get(current.filePath);
+        if (!mod) continue;
         for (const fnName of delegated) {
-          if (visited.has(fnName)) continue;
-          visited.add(fnName);
-          const helperBody = fnBlocks.get(fnName);
-          if (helperBody) queue.push(helperBody);
+          let targetFile = current.filePath;
+          let targetName = fnName;
+          let helperBody = mod.fnBlocks.get(fnName);
+          if (!helperBody && mod.imports.has(fnName)) {
+            const binding = mod.imports.get(fnName);
+            targetFile = binding.filePath;
+            targetName = binding.exportName;
+            helperBody = modules.get(targetFile)?.fnBlocks.get(targetName);
+          }
+          const visitKey = `${targetFile}::${targetName}`;
+          if (!helperBody || visited.has(visitKey)) continue;
+          visited.add(visitKey);
+          queue.push({ filePath: targetFile, text: helperBody });
         }
       }
       const hasNestedUi = Array.from(prefKeys).some((pk) => pk.startsWith('ui.'));

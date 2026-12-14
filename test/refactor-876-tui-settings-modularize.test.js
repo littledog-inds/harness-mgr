@@ -75,16 +75,17 @@ function readRel(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 }
 
-function findImportCycles(files) {
+function findImportCycles(files, readSource = readRel) {
   const fileSet = new Set(files);
   const graph = new Map();
   for (const rel of files) {
     const abs = path.join(REPO_ROOT, rel);
     const deps = new Set();
-    const re = /(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"]/g;
+    const re = /(?:import\s+['"](\.[^'"]+)['"]|(?:import|export)\s+[^'"]*?from\s+['"](\.[^'"]+)['"])/g;
     let m;
-    while ((m = re.exec(readRel(rel))) !== null) {
-      const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), m[1])).replace(/\\/g, '/');
+    while ((m = re.exec(readSource(rel))) !== null) {
+      const spec = m[1] || m[2];
+      const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), spec)).replace(/\\/g, '/');
       if (fileSet.has(target)) deps.add(target);
     }
     graph.set(rel, [...deps]);
@@ -138,6 +139,14 @@ test('#876: every module under src/tui/settings/ and src/tui/settings.js is <= 1
   }
 
   assert.deepEqual(findImportCycles(allFiles), []);
+
+  // Verify findImportCycles detects side-effect import cycles too
+  const syntheticSources = {
+    'src/tui/settings/a.js': "import './b.js';\n",
+    'src/tui/settings/b.js': "import { x } from './a.js';\nexport const y = x;\n",
+  };
+  const syntheticCycles = findImportCycles(Object.keys(syntheticSources), (rel) => syntheticSources[rel]);
+  assert.equal(syntheticCycles.length, 1, 'side-effect import cycle must be detected');
 
   // Size ratchet must no longer list src/tui/settings.js or any src/tui/settings/* entry.
   const ratchet = JSON.parse(readRel('.size-ratchet.json'));
