@@ -18,6 +18,7 @@ import {
 } from '../doctor-fixers.js';
 import { recordDoctorScanPath } from '../doctor-tier3.js';
 import { KIND_RANK } from '../doctor-kinds.js';
+import { attachDoctorGuidance } from '../doctor-guidance.js';
 import { formatLimitBytes } from './helpers.js';
 import { readShellPathSettings } from './posix-path-profiles.js';
 import { DEFAULT_CACHE_BLOAT_BYTES, MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
@@ -577,6 +578,7 @@ export function runDoctorDiagnostics({
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it, platform ? { platform } : undefined);
     }
+    attachDoctorGuidance(it);
     recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
@@ -677,6 +679,7 @@ export function attachLiveProbeResults(diagnostics, liveProbes) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    attachDoctorGuidance(it);
     recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;

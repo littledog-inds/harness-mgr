@@ -295,6 +295,50 @@ function validateStatusPayload(payload, errors) {
   }
 }
 
+const GUIDANCE_BASIS_SET = new Set(['vendor-doc', 'spec', 'security-advisory', 'hm-heuristic']);
+const GUIDANCE_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const GUIDANCE_CTRL_RE = /[\x00-\x1f\x7f-\x9f]/;
+
+/**
+ * @param {unknown} guidance
+ * @param {string[]} errors
+ * @param {string} prefix
+ */
+function checkGuidanceProvenance(guidance, errors, prefix) {
+  if (!isPlainObject(guidance)) {
+    errors.push(`${prefix}: "guidance" must be an object`);
+    return;
+  }
+  if (typeof guidance.basis !== 'string' || !GUIDANCE_BASIS_SET.has(guidance.basis)) {
+    errors.push(`${prefix}: "guidance.basis" must be vendor-doc, spec, security-advisory, or hm-heuristic`);
+  }
+  if (typeof guidance.source !== 'string' || !guidance.source.trim() || GUIDANCE_CTRL_RE.test(guidance.source)) {
+    errors.push(`${prefix}: "guidance.source" must be a non-empty printable string`);
+  }
+  if (guidance.url !== undefined) {
+    let validUrl = false;
+    if (typeof guidance.url === 'string' && guidance.url.startsWith('https://') && !GUIDANCE_CTRL_RE.test(guidance.url) && !/\s/.test(guidance.url)) {
+      try {
+        const parsed = new URL(guidance.url);
+        validUrl = parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+      } catch {
+        validUrl = false;
+      }
+    }
+    if (!validUrl) errors.push(`${prefix}: "guidance.url" must be a valid https:// URL when present`);
+  }
+  const m = typeof guidance.verifiedAt === 'string' ? GUIDANCE_DATE_RE.exec(guidance.verifiedAt) : null;
+  let validDate = false;
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    validDate = y >= 2020 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+  }
+  if (!validDate) errors.push(`${prefix}: "guidance.verifiedAt" must be a valid YYYY-MM-DD date`);
+}
+
 /**
  * @param {unknown} payload
  * @param {string[]} errors
@@ -315,7 +359,16 @@ function validateDoctorPayload(payload, errors) {
     if (typeof payload.ok !== 'boolean') errors.push('doctor(project): "ok" must be a boolean');
     if (!Number.isInteger(payload.exitCode)) errors.push('doctor(project): "exitCode" must be an integer');
     if (!isPlainObject(payload.summary)) errors.push('doctor(project): "summary" must be an object');
-    if (!Array.isArray(payload.items)) errors.push('doctor(project): "items" must be an array');
+    if (!Array.isArray(payload.items)) {
+      errors.push('doctor(project): "items" must be an array');
+    } else {
+      for (let i = 0; i < payload.items.length; i++) {
+        const it = payload.items[i];
+        if (isPlainObject(it) && it.guidance !== undefined) {
+          checkGuidanceProvenance(it.guidance, errors, `doctor(project).items[${i}]`);
+        }
+      }
+    }
     if (!isPlainObject(payload.budget)) errors.push('doctor(project): "budget" must be an object');
     if (!isPlainObject(payload.gitignore)) errors.push('doctor(project): "gitignore" must be an object');
     if (payload.failOn !== 'error' && payload.failOn !== 'warn') {
@@ -360,7 +413,16 @@ function validateDoctorPayload(payload, errors) {
       }
     }
   }
-  if (!Array.isArray(payload.items)) errors.push('doctor: "items" must be an array');
+  if (!Array.isArray(payload.items)) {
+    errors.push('doctor: "items" must be an array');
+  } else {
+    for (let i = 0; i < payload.items.length; i++) {
+      const it = payload.items[i];
+      if (isPlainObject(it) && it.guidance !== undefined) {
+        checkGuidanceProvenance(it.guidance, errors, `doctor.items[${i}]`);
+      }
+    }
+  }
   if (!Array.isArray(payload.configSyntax)) errors.push('doctor: "configSyntax" must be an array');
   if (!isPlainObject(payload.pathHygiene)) errors.push('doctor: "pathHygiene" must be an object');
   if (!isPlainObject(payload.hmInstall)) errors.push('doctor: "hmInstall" must be an object');

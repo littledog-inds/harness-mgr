@@ -42,6 +42,8 @@ import { resolveEffectiveRules } from './rules-effective.js';
 import { JSON_SCHEMA_VERSION } from './json-contracts.js';
 import { buildDuplicateParagraphFinding } from './doctor/duplicate-paragraph.js';
 import { formatProjectSkillBudget, projectSkillLintFindings, startupBudgetFindings } from './doctor/skill-budget.js';
+import { attachDoctorGuidance, resolveDoctorItemGuidance } from './doctor-guidance.js';
+import { cloneGuidance, formatGuidanceCliLine } from './guidance.js';
 import { collectWorkspaceSkills } from './ecosystem/skill-tiers.js';
 import { computeSkillContextBudget, resolveSkillLimits } from './ecosystem/skill-budget.js';
 
@@ -3205,6 +3207,7 @@ export async function runProjectDoctorAudit({
   /** @type {Record<string, number>} */
   const byKind = {};
   for (const it of items) {
+    attachDoctorGuidance(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
     else info++;
@@ -3461,13 +3464,11 @@ export function formatProjectAuditText(audit, { cols = 100 } = {}) {
       })) {
         lines.push(l);
       }
-      for (const l of wrapIndentedText(safeLine(item.detail), cols, {
-        indent: subIndent,
-        continuationIndent: subIndent,
-        style: c.gray,
-      })) {
+      for (const l of wrapIndentedText(safeLine(item.detail), cols, { indent: subIndent, continuationIndent: subIndent, style: c.gray })) {
         lines.push(l);
       }
+      const gLine = formatGuidanceCliLine(resolveDoctorItemGuidance(item));
+      if (gLine) lines.push(...wrapIndentedText(gLine, cols, { indent: subIndent, continuationIndent: subIndent }));
     }
   }
 
@@ -3564,6 +3565,7 @@ export function formatProjectAuditJson(audit) {
       title: rStr(it.title),
       subtitle: rStr(it.subtitle),
       detail: rStr(it.detail),
+      guidance: cloneGuidance(resolveDoctorItemGuidance(it)),
       harnessId: it.harness || null,
       file: rStr(it.relPath || null),
       line: it.line || null,

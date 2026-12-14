@@ -33,6 +33,8 @@ export const CORE_TYPE_NAMES = Object.freeze([
   'StatuslineRecord',
   'EcosystemResult',
   'DoctorSeverity',
+  'GuidanceBasis',
+  'GuidanceProvenance',
   'DoctorDiagnostic',
   'DoctorSummary',
   'DoctorDiagnosticsResult',
@@ -483,6 +485,20 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * Provenance classification for a Doctor rule or Settings Advisor recommendation.
+ * @typedef {'vendor-doc' | 'spec' | 'security-advisory' | 'hm-heuristic'} GuidanceBasis
+ */
+
+/**
+ * Structured provenance metadata for a Doctor diagnostic or Settings Advisor recommendation.
+ * @typedef {Object} GuidanceProvenance
+ * @property {GuidanceBasis} basis
+ * @property {string} source
+ * @property {string} [url]
+ * @property {string} verifiedAt
+ */
+
+/**
  * Individual diagnostic item produced by `runDoctorDiagnostics()`.
  * @typedef {Object} DoctorDiagnostic
  * @property {string} key
@@ -491,6 +507,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string} title
  * @property {string} [subtitle]
  * @property {string} detail
+ * @property {GuidanceProvenance} [guidance]
  * @property {string | HarnessItem | null} [harness]
  * @property {string | null} [path]
  * @property {number} [sizeBytes]
