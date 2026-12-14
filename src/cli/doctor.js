@@ -2085,19 +2085,17 @@ export async function runDoctorFixCli(
     const printOtherSkipped = () => {
       if (otherSkipped.length === 0) return;
       const safeOnlySkipped = safeOnly ? otherSkipped.filter((s) => s.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF) : [];
-      const rest = otherSkipped.length - safeOnlySkipped.length;
+      const safeSet = new Set(safeOnlySkipped);
+      const detailed = otherSkipped.filter((s) => !safeSet.has(s) && (s.gitProtected || (s.kind === 'skill-override' && s.reason)));
+      const rest = otherSkipped.length - safeOnlySkipped.length - detailed.length;
       if (safeOnlySkipped.length > 0) {
-        printWrapped(
-          `${safeOnlySkipped.length} Tier 2 fix(es) skipped by --safe-only. Re-run without --safe-only to include them.`,
-          { indent: 2, continuationIndent: 2, style: c.gray }
-        );
+        printWrapped(`${safeOnlySkipped.length} Tier 2 fix(es) skipped by --safe-only. Re-run without --safe-only to include them.`, { indent: 2, continuationIndent: 2, style: c.gray });
+      }
+      for (const s of detailed) {
+        printWrapped(`${cleanSingleLine(s.kind)} ${dash} ${cleanRedacted(s.reason)}`, { indent: 2, continuationIndent: 4, prefix: `${c.yellow('[skip]')} ` });
       }
       if (rest > 0) {
-        printWrapped(`${rest} item(s) skipped (no automated fix available).`, {
-          indent: 2,
-          continuationIndent: 2,
-          style: c.gray,
-        });
+        printWrapped(`${rest} item(s) skipped (no automated fix available).`, { indent: 2, continuationIndent: 2, style: c.gray });
       }
     };
     const printManualGroup = () => {
@@ -2174,10 +2172,9 @@ export async function runDoctorFixCli(
               printWrapped(safeDl, { indent: 6, continuationIndent: 8, style, preserveWhitespace: true });
             }
           } else if (Array.isArray(p.previewLines) && p.previewLines.length > 0) {
-            for (const pl of p.previewLines.slice(0, 14)) {
-              printWrapped(planTextVerbatim(pl, p), { indent: 6, continuationIndent: 8, style: c.gray });
-            }
+            for (const pl of p.previewLines.slice(0, 14)) printWrapped(planTextVerbatim(pl, p), { indent: 6, continuationIndent: 8, style: c.gray });
           }
+          for (const w of Array.isArray(p.warnings) ? p.warnings.slice(0, 6) : []) printWrapped(`Warning: ${cleanRedacted(w)}`, { indent: 6, continuationIndent: 8, style: c.yellow });
         }
       }
       console.log('');

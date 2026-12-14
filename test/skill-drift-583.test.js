@@ -838,24 +838,32 @@ test('#583 redaction: a token in SKILL.md never reaches the plan diff or preview
   }
 });
 
-test('#583 safety: a stale copy with a unique binary file or .git content is refused, not deleted', async (t) => {
+test('#583 safety: a stale copy with a unique binary file is refused at apply, and .git content is refused at plan and apply', async (t) => {
   const sb = sandbox(t);
   const binary = Buffer.from([0, 1, 2, 3, 255, 0, 7, 0, 9]);
   writeSkill(sb.home, 'agents', 'bin-demo', { version: '2.0.0', body: 'new' });
   const stale = writeSkill(sb.home, 'claude', 'bin-demo', { version: '1.0.0', body: 'old', files: { 'unique.bin': { content: binary } } });
+  for (const strategy of ['link', 'copy']) {
+    const plan = planSkillDriftResolution(itemFor(scanOne(sb.home, 'bin-demo')), { ...sb.opts, strategy });
+    assert.equal(plan.status, 'planned', `bin-demo/${strategy}`);
+    const res = await applySkillDriftResolutions([plan], sb.opts);
+    assert.equal(res.results[0].status, 'failed', `bin-demo/${strategy}`);
+    assert.ok(res.results[0].error.includes('holds unique.bin'), res.results[0].error);
+    assert.ok(!res.results[0].error.includes(sb.home), 'error is home-redacted');
+    assert.equal(fs.lstatSync(stale).isSymbolicLink(), false, 'stale copy left in place');
+    assert.ok(fs.existsSync(path.join(stale, 'unique.bin')), 'unique.bin still on disk');
+  }
+
   writeSkill(sb.home, 'agents', 'git-demo', { version: '2.0.0', body: 'new' });
   const staleGit = writeSkill(sb.home, 'claude', 'git-demo', { version: '1.0.0', body: 'old', files: { '.git/refs/heads/main': 'deadbeef\n' } });
-  for (const [name, dir, rel] of [['bin-demo', stale, 'unique.bin'], ['git-demo', staleGit, '.git/refs/heads/main']]) {
-    for (const strategy of ['link', 'copy']) {
-      const plan = planSkillDriftResolution(itemFor(scanOne(sb.home, name)), { ...sb.opts, strategy });
-      assert.equal(plan.status, 'planned', `${name}/${strategy}`);
-      const res = await applySkillDriftResolutions([plan], sb.opts);
-      assert.equal(res.results[0].status, 'failed', `${name}/${strategy}`);
-      assert.ok(res.results[0].error.includes(`holds ${rel}`), res.results[0].error);
-      assert.ok(!res.results[0].error.includes(sb.home), 'error is home-redacted');
-      assert.equal(fs.lstatSync(dir).isSymbolicLink(), false, 'stale copy left in place');
-      assert.ok(fs.existsSync(path.join(dir, ...rel.split('/'))), `${rel} still on disk`);
-    }
+  for (const strategy of ['link', 'copy']) {
+    const plan = planSkillDriftResolution(itemFor(scanOne(sb.home, 'git-demo')), { ...sb.opts, strategy });
+    assert.equal(plan.status, 'skipped', `git-demo/${strategy}`);
+    assert.equal(plan.gitProtected, true, `git-demo/${strategy}`);
+    assert.match(plan.reason, /\.git repository/i);
+    assert.ok(!plan.reason.includes(sb.home), 'reason is home-redacted');
+    assert.equal(fs.lstatSync(staleGit).isSymbolicLink(), false, 'git copy left in place');
+    assert.ok(fs.existsSync(path.join(staleGit, '.git', 'refs', 'heads', 'main')), '.git still on disk');
   }
 });
 

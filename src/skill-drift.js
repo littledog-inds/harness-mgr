@@ -14,6 +14,7 @@ import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-
 import { compareSemver } from './versions.js';
 import { loadConfigReadOnly } from './config.js';
 import { isShellSafeSkillName, redactDoctorHomePath, redactDoctorText } from './doctor-tier3.js';
+import { buildGitProtectedSkipPlan, formatGitApplyAbortError, formatGitProtectedNote, hasGitMetadata } from './skill-drift-git.js';
 
 export const SKILL_SYNC_STRATEGIES = Object.freeze(['link', 'copy']);
 
@@ -405,12 +406,13 @@ export function planSkillDrift(item, opts, io) {
     const normReal = normalizeFsPath(real);
     if (seen.has(normReal)) continue;
     seen.add(normReal);
-    const copy = { ...info, normReal, homeDir, trusted: false, mtimeMs: 0, tree: null, reason: null };
+    const copy = { ...info, normReal, homeDir, trusted: false, hasGit: false, mtimeMs: 0, tree: null, reason: null };
     const check = io.validateSkillDirInsideAllowedRoots(info.dir, rootSpecs, platform);
     if (!check.ok) {
       copy.reason = scrub(check.error);
     } else {
       const tree = readSkillTree(check.dir, io, { platform });
+      copy.hasGit = hasGitMetadata(check.dir, tree.ok ? tree : null);
       if (!tree.ok) {
         copy.reason = scrub(tree.error);
       } else {
@@ -428,28 +430,16 @@ export function planSkillDrift(item, opts, io) {
   for (const c of untrusted) notes.push(`Left alone: ${display(c.dir)} (${c.reason})`);
   const summarizeCopies = () =>
     [...trusted, ...untrusted].map((c) => ({
-      scope: c.scope,
-      scopeId: c.scopeId,
-      path: display(c.dir),
-      version: c.version,
-      lockProvenance: c.hasLock,
-      linkType: 'directory',
-      trusted: c.trusted,
-      ...(c.reason ? { reason: c.reason } : {}),
+      scope: c.scope, scopeId: c.scopeId, path: display(c.dir), version: c.version,
+      lockProvenance: c.hasLock, linkType: 'directory', trusted: c.trusted,
+      ...(c.hasGit ? { hasGit: true } : {}), ...(c.reason ? { reason: c.reason } : {}),
     }));
 
   if (trusted.length < 2) {
-    return {
-      ...base,
-      ok: true,
-      status: copies.length < 2 ? 'noop' : 'skipped',
-      reason:
-        copies.length < 2
-          ? 'Fewer than 2 physical copies; nothing to resolve'
-          : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand',
-      copies: summarizeCopies(),
-      ...(notes.length ? { warnings: notes } : {}),
-    };
+    const reason = copies.length < 2
+      ? 'Fewer than 2 physical copies; nothing to resolve'
+      : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
+    return { ...base, ok: true, status: copies.length < 2 ? 'noop' : 'skipped', reason, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
 
   // Same content as the winner: keep the copy in the most central scope (the universal store
@@ -479,11 +469,17 @@ export function planSkillDrift(item, opts, io) {
   }
 
   const targets = [];
+  const gitProtected = [];
   let needsConfirmation = false;
   for (const c of trusted) {
     if (c === canonical) continue;
     if (isPathInsideDir(c.dir, canonical.dir, platform) || isPathInsideDir(canonical.dir, c.dir, platform)) {
       notes.push(`Left alone: ${display(c.dir)} (nested inside another copy)`);
+      continue;
+    }
+    if (c.hasGit) {
+      gitProtected.push(c);
+      notes.push(formatGitProtectedNote(c, name, display));
       continue;
     }
     const identical = c.tree.treeHash === canonical.tree.treeHash;
@@ -495,15 +491,10 @@ export function planSkillDrift(item, opts, io) {
   }
 
   if (targets.length === 0) {
-    return {
-      ...base,
-      ok: true,
-      status: 'noop',
-      reason: 'Every trusted copy already matches the canonical copy',
-      canonicalDir: canonical.dir,
-      copies: summarizeCopies(),
-      ...(notes.length ? { warnings: notes } : {}),
-    };
+    if (gitProtected.length > 0) {
+      return buildGitProtectedSkipPlan({ base, canonical, gitProtected, copies: summarizeCopies(), notes, display, name });
+    }
+    return { ...base, ok: true, status: 'noop', reason: 'Every trusted copy already matches the canonical copy', canonicalDir: canonical.dir, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
 
   const canonText = readSkillMdText(canonical.dir, io);
@@ -547,24 +538,10 @@ export function planSkillDrift(item, opts, io) {
     status: 'planned',
     canonicalDir: canonical.dir,
     canonicalTreeHash: canonical.tree.treeHash,
-    canonical: {
-      scope: canonical.scope,
-      scopeId: canonical.scopeId,
-      path: display(canonical.dir),
-      version: canonical.version,
-      lockProvenance: canonical.hasLock,
-    },
+    canonical: { scope: canonical.scope, scopeId: canonical.scopeId, path: display(canonical.dir), version: canonical.version, lockProvenance: canonical.hasLock },
     targets: targets.map((t) => ({
-      dir: t.copy.dir,
-      path: display(t.copy.dir),
-      scope: t.copy.scope,
-      scopeId: t.copy.scopeId,
-      version: t.copy.version,
-      treeHash: t.copy.tree.treeHash,
-      bytes: t.copy.tree.bytes,
-      identical: t.identical,
-      olderVersion: t.olderVersion,
-      newerVersion: t.newerVersion,
+      dir: t.copy.dir, path: display(t.copy.dir), scope: t.copy.scope, scopeId: t.copy.scopeId, version: t.copy.version,
+      treeHash: t.copy.tree.treeHash, bytes: t.copy.tree.bytes, identical: t.identical, olderVersion: t.olderVersion, newerVersion: t.newerVersion,
     })),
     copies: summarizeCopies(),
     needsConfirmation,
@@ -573,6 +550,7 @@ export function planSkillDrift(item, opts, io) {
     previewLines,
     diffLines,
     diffText: diffLines.join('\n'),
+    ...(gitProtected.length ? { protectedGitCopies: gitProtected.map((c) => ({ scope: c.scope, scopeId: c.scopeId, path: display(c.dir), version: c.version })) } : {}),
     ...(notes.length ? { warnings: notes } : {}),
   };
   if (needsConfirmation && !explicitSource && opts.confirmAmbiguous !== true) {
@@ -808,6 +786,10 @@ export async function applySkillDriftPlans(plans, opts, io) {
       const tree = readSkillTree(t.dir, io, { platform });
       if (!tree.ok || tree.treeHash !== t.treeHash) {
         bad = `Aborted: ${t.path} changed since the preview`;
+        break;
+      }
+      if (hasGitMetadata(t.dir, tree)) {
+        bad = formatGitApplyAbortError(t.path);
         break;
       }
       const before = own.manifestOnly.length;
