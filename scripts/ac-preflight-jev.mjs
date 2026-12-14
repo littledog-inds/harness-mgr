@@ -210,7 +210,7 @@ export function compactDiff(diff, maxBytes = MAX_DIFF) {
     header = truncateUtf8AtNewline(header, cap) + '\n... [file list truncated]\n\n';
   }
   const headerBytes = Buffer.byteLength(header, 'utf8');
-  let remaining = maxBytes - headerBytes;
+  const remaining = maxBytes - headerBytes;
   if (remaining <= 0) return truncateUtf8AtNewline(header, maxBytes);
 
   const ordered = sections
@@ -247,7 +247,6 @@ export function compactDiff(diff, maxBytes = MAX_DIFF) {
       const idx = active[k];
       allocations[idx] = share + (k === 0 ? remainder : 0);
     }
-    leftover = 0;
     break;
   }
 
