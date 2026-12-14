@@ -45,7 +45,6 @@
     "src/tui/handoff.js": 20,
     "src/tui/input.js": 4,
     "src/tui/state.js": 1,
-    "src/utilities.js": 26,
     "src/versions.js": 1
   }
 }
