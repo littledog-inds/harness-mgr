@@ -702,22 +702,44 @@ test('#1022: static audit — zero unintended case-folded single-letter shortcut
     return files.sort();
   };
 
-  const violations = [];
-  const re = /str\s*===\s*['"]([a-zA-Z])['"]\s*\|\|\s*str\s*===\s*['"]([a-zA-Z])['"]/g;
-  for (const file of walk(tuiDir)) {
-    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
-    const txt = fs.readFileSync(file, 'utf8');
+  const findDualCaseViolations = (rel, txt) => {
+    const found = [];
+    // Match overlapping pairs in any `||` chain (e.g. `str === 'o' || str === 'g' || str === 'G'`).
+    const re = /str\s*===\s*['"]([a-zA-Z])['"](?:\s*\|\|\s*str\s*===\s*['"]([a-zA-Z])['"])+/g;
     let m;
     while ((m = re.exec(txt))) {
-      if (m[1].toLowerCase() === m[2].toLowerCase()) {
-        const pair = [m[1], m[2]].sort((a) => (a === a.toLowerCase() ? -1 : 1)).join('/');
-        const sig = `${rel}:${pair}`;
-        if (!ALLOWED_DUAL_CASE.has(sig)) {
-          const line = txt.slice(0, m.index).split('\n').length;
-          violations.push(`${rel}:${line} (${m[0]})`);
+      const letters = [...m[0].matchAll(/str\s*===\s*['"]([a-zA-Z])['"]/g)].map((x) => x[1]);
+      const seen = new Map();
+      for (const ch of letters) {
+        const lower = ch.toLowerCase();
+        const prev = seen.get(lower);
+        if (prev && prev !== ch) {
+          const pair = `${lower}/${lower.toUpperCase()}`;
+          const sig = `${rel}:${pair}`;
+          if (!ALLOWED_DUAL_CASE.has(sig)) {
+            const line = txt.slice(0, m.index).split('\n').length;
+            found.push(`${rel}:${line} (${m[0]})`);
+          }
+        } else {
+          seen.set(lower, ch);
         }
       }
     }
+    return found;
+  };
+
+  // Sanity-check that overlapping 3-key chains like `str === 'o' || str === 'g' || str === 'G'` are caught.
+  assert.equal(
+    findDualCaseViolations('synthetic.js', "if (str === 'o' || str === 'g' || str === 'G') {}").length,
+    1,
+    'audit must detect dual-case pairs inside 3+ key || chains'
+  );
+
+  const violations = [];
+  for (const file of walk(tuiDir)) {
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    const txt = fs.readFileSync(file, 'utf8');
+    violations.push(...findDualCaseViolations(rel, txt));
     // Also guard against `.toLowerCase()` case folding on `str` in keypress controllers
     if (rel.startsWith('src/tui/keypress/') && /\bstr\.toLowerCase\(\)/.test(txt)) {
       violations.push(`${rel} uses str.toLowerCase()`);
