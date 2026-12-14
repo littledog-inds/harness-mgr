@@ -44,7 +44,8 @@ function readDoctorSources() {
 }
 
 function makeTempSandbox(prefix = 'hm-doc-152-') {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const root = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
   const homeDir = path.join(root, 'home');
   const cwd = path.join(root, 'workspace');
   fs.mkdirSync(homeDir, { recursive: true });
