@@ -12,6 +12,7 @@ import {
   hydrateHarnessesFromVersionCache,
 } from '../versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from '../net.js';
+import { getReproOverlayHarnesses, isConfinedSandboxExecutable } from '../repro/overlay.js';
 import {
   APPDATA,
   findAllOnPath,
@@ -44,12 +45,12 @@ function normalizeOnlyIds(raw) {
   return new Set(ids);
 }
 
-function collectHarnessHits(harness, pathDirs, pathDirSet, knownBinDirs) {
+function collectHarnessHits(harness, pathDirs, pathDirSet, knownBinDirs, confinedProbes = false, env = process.env) {
   // 1. Check known install locations FIRST so off-PATH binaries and orphaned copies are always found
   const knownHits = [];
   for (const cmd of harness.commands) {
     for (const hit of findKnownLocationInstalls(cmd, harness, pathDirSet, knownBinDirs)) {
-      knownHits.push(hit);
+      if (!confinedProbes || isConfinedSandboxExecutable(hit.path, env)) knownHits.push(hit);
     }
   }
 
@@ -57,7 +58,7 @@ function collectHarnessHits(harness, pathDirs, pathDirSet, knownBinDirs) {
   const pathHits = [];
   for (const cmd of harness.commands) {
     for (const hit of findAllOnPath(cmd, pathDirs)) {
-      pathHits.push(hit);
+      if (!confinedProbes || isConfinedSandboxExecutable(hit.path, env)) pathHits.push(hit);
     }
   }
 
@@ -297,7 +298,8 @@ async function scanSingleHarness(harness, ctx) {
     env,
   } = ctx;
 
-  const allHits = collectHarnessHits(harness, pathDirs, pathDirSet, discovery.knownBinDirs);
+  const confinedProbes = Boolean('confinedProbes' in discovery && discovery.confinedProbes);
+  const allHits = collectHarnessHits(harness, pathDirs, pathDirSet, discovery.knownBinDirs, confinedProbes, env);
   const npmInstalls = collectGlobalNpmInstalls(harness, globalNpm);
   const defaultInstallAction = resolveInstallAction(harness);
   const tier = normalizeSupportTier(harness.tier, 2);
@@ -445,6 +447,10 @@ async function scanSingleHarness(harness, ctx) {
  * Scan the host for all cataloged harnesses, duplicates, off-PATH installs, architecture mismatches, and leftover artifacts.
  */
 export async function scanHostHarnesses(opts = {}) {
+  if ((opts?.env || process.env)?.HM_REPRO_OVERLAY) {
+    const ov = getReproOverlayHarnesses(opts);
+    if (ov) return ov;
+  }
   const startWipeGen = getLocalCacheWipeGeneration();
   const signal = opts?.signal || null;
   if (signal?.aborted) {
@@ -452,11 +458,6 @@ export async function scanHostHarnesses(opts = {}) {
   }
   const cacheDir = opts?.cacheDir ?? null;
   const useCachedInstalledOnly = Boolean(opts?.useCachedInstalledOnly);
-  const offlineSkipProbes = isOfflineMode({
-    env: opts?.env || process.env,
-    offline: opts?.offline,
-    configOffline: opts?.configOffline,
-  });
   const skipCacheWrite = Boolean(opts?.skipCacheWrite);
   const cacheOpts = cacheDir ? { cacheDir } : {};
   const versionCacheDir = path.dirname(getVersionCachePath(cacheOpts));
@@ -476,6 +477,13 @@ export async function scanHostHarnesses(opts = {}) {
       .filter(Boolean)
   );
   const discovery = resolveDiscoveryRoots(opts);
+  const offlineSkipProbes =
+    !('confinedProbes' in discovery && discovery.confinedProbes) &&
+    isOfflineMode({
+      env: opts?.env || process.env,
+      offline: opts?.offline,
+      configOffline: opts?.configOffline,
+    });
   const globalNpm = readGlobalNpmPackages(discovery.npmRoots);
   const { dirs: pathDirs, dirSet: pathDirSet } = getPathDirInfo(discovery.pathDirs);
   const hostArch = getHostArch();

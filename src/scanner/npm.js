@@ -174,7 +174,6 @@ export function extractNpmPkgFromShimText(text, preferredPackages = null) {
 }
 
 export function extractExplicitWinNpmPrefixFromShimText(text, pkgName) {
-  if (typeof text !== 'string' || !text || !pkgName) return null;
   const escaped = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
   const re = new RegExp(`([A-Za-z]:[\\\\/][^"'\\r\\n\\t;]*?)[\\\\/]node_modules[\\\\/]${escaped}(?:[\\\\/"'\\s]|$)`, 'ig');
   let last = null;

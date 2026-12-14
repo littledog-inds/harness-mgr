@@ -4,6 +4,7 @@ import os from 'node:os';
 import { IS_WIN, IS_WSL, normalizeFsPath } from '../platform.js';
 import { isWslInteropDir, partitionWslPathDirs } from '../inventory-cache.js';
 import { isExecutableFile } from '../fs-safe.js';
+import { resolveSandboxedDiscoveryRoots } from '../repro/overlay.js';
 
 export const HOME = os.homedir();
 export const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -63,6 +64,8 @@ export function hostDiscoveryDisabledByEnv() {
 }
 
 export function resolveDiscoveryRoots(opts = {}) {
+  const sandboxed = resolveSandboxedDiscoveryRoots(opts);
+  if (sandboxed) return sandboxed;
   const dr = opts?.discoveryRoots && typeof opts.discoveryRoots === 'object' ? opts.discoveryRoots : null;
   const envDisabled = hostDiscoveryDisabledByEnv();
   const isolateHost = Boolean(opts?.disableHostDiscoveryRoots || dr || envDisabled);

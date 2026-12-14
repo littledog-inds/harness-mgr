@@ -35,7 +35,6 @@
     "src/remote/soak-session.js": 1,
     "src/remote/win-security.js": 3,
     "src/safe-env.js": 6,
-    "src/scanner.js": 25,
     "src/session-usage.js": 4,
     "src/sessions.js": 24,
     "src/subprocess.js": 16,

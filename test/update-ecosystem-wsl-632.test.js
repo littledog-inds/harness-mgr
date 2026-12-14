@@ -194,7 +194,7 @@ test('#632 native droid updates by re-running its official installer; other nati
 // ── 3. One install-spec resolver ────────────────────────────────────────────────────────────
 
 test('#632 scanner and Discover share one install-spec resolver that honors installMac', () => {
-  const scannerSrc = fs.readFileSync(path.join(ROOT, 'src', 'scanner.js'), 'utf8');
+  const scannerSrc = fs.readFileSync(path.join(ROOT, 'src', 'scanner', 'update-actions.js'), 'utf8');
   const discoverSrc = fs.readFileSync(path.join(ROOT, 'src', 'discover.js'), 'utf8');
   assert.match(scannerSrc, /resolveHarnessInstallSpec\(harness, opts\)/);
   assert.match(discoverSrc, /resolveHarnessInstallSpec\(h, \{/);
