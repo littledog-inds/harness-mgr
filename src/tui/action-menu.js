@@ -1244,11 +1244,13 @@ export function createActionMenuController({ state, services, core, actions }) {
         });
       }
       if (item.kind === 'toolchain') {
-        actions.push({
-          label: `Install ${item.toolchain?.name || 'toolchain'} (preview + confirm)`,
-          hint: '[f] confirm',
-          run: () => confirmApplyDoctorItemFix(item),
-        });
+        if (isItemAutoFixable(item)) {
+          actions.push({
+            label: `Install ${item.toolchain?.name || 'toolchain'} (preview + confirm)`,
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
+          });
+        }
         actions.push({
           label: 'Find in Discover',
           hint: '[i]',

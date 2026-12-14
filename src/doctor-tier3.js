@@ -18,6 +18,7 @@ import {
 } from './doctor/dangling-preview.js';
 import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
 import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
+import { buildOptionalToolchainGuidance, isOptionalUnrequiredToolchainItem } from './doctor/toolchains.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -616,7 +617,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     case 'node-eol':
     case 'node-outdated': steps = buildNodeUpgradeGuidance(item); break;
     case 'artifact': steps = buildArtifactRemediationSteps(item, safePath); break;
-    case 'toolchain': steps = buildToolchainGuidance(item); break;
+    case 'toolchain': steps = isOptionalUnrequiredToolchainItem(item) ? buildOptionalToolchainGuidance(item) : buildToolchainGuidance(item); break;
     case 'shim': {
       steps = [
         `Install the standalone CLI for ${harnessName} if you want to invoke it outside the IDE shim${safePath ? ` (${safePath})` : ''}.`,

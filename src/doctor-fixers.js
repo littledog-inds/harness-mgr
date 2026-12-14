@@ -45,7 +45,11 @@ import { installFindingTier, planInstallFinding, applyInstallFinding } from './d
 import { skillDisclosureFixTier, planSkillDisclosureFinding, applySkillSplitDoctorFix } from './doctor/fix-skill-disclosure.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import { splitPathQuoteAware } from './doctor/path-split.js';
-import { isDefaultOptionalToolPath } from './doctor/toolchains.js';
+import {
+  isDefaultOptionalToolPath,
+  isOptionalUnrequiredToolchainItem,
+  buildOptionalToolchainSkipPlan,
+} from './doctor/toolchains.js';
 import {
   getCacheBloatFixTier,
   planCacheBloatFix as planCacheBloatFixImpl,
@@ -347,6 +351,7 @@ export function getItemFixTier(item, opts) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'toolchain') {
+    if (isOptionalUnrequiredToolchainItem(item)) return FIX_TIERS.MANUAL_GUIDED;
     return isToolchainAutoFixable(item, opts) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'path-hygiene') {
@@ -480,7 +485,7 @@ export function isItemAutoFixable(item, opts) {
     case 'lsp-broken':
       return true;
     case 'toolchain':
-      return isToolchainAutoFixable(item, opts);
+      return !isOptionalUnrequiredToolchainItem(item) && isToolchainAutoFixable(item, opts);
     case 'lsp-unwired':
       return Boolean(item.lsp?.id && Array.isArray(item.missingHarnesses) && item.missingHarnesses.length > 0);
     case 'node-eol':
@@ -4253,6 +4258,7 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
 }
 
 async function planInstallFix(item, opts = {}) {
+  if (isOptionalUnrequiredToolchainItem(item)) return buildOptionalToolchainSkipPlan(item);
   const resolved = await resolveCatalogInstallForItem(item, opts);
   const isToolchain = item?.kind === 'toolchain';
   const base = {
@@ -7493,6 +7499,11 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     }
 
     if (effectiveTier === FIX_TIERS.MANUAL_GUIDED) {
+      const manualReason = item.kind === 'path-pending-restart' || item.manualOnly
+        ? item.detail
+        : isOptionalUnrequiredToolchainItem(item)
+          ? `Optional toolchain (${item.toolchain?.name || 'toolchain'}) is not required by any installed harness, MCP server, or LSP`
+          : 'Manual-guided diagnostic';
       skipped.push({
         ok: true,
         status: 'skipped',
@@ -7500,7 +7511,7 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         key: item.key,
         title: item.title,
         fixTier: effectiveTier,
-        reason: item.kind === 'path-pending-restart' || item.manualOnly ? item.detail : 'Manual-guided diagnostic',
+        reason: manualReason,
         ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: item.remediationSteps?.length ? item.remediationSteps : buildTier3RemediationSteps(item, opts) }),
       });
       continue;
