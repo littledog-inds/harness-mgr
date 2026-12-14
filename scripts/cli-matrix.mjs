@@ -2770,8 +2770,15 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
-    // #569: `refresh` writes the version, registry and self-update caches (see `runMatrixCase`).
-    if (c.command === 'refresh' && c.category !== 'help' && c.category !== 'invalid') c.isolatedCache = true;
+    // #569: commands that write the version, registry, or self-update caches need isolated cache dirs
+    // so concurrent matrix cases cannot supersede each other's registry-cache writes (see `runMatrixCase`).
+    const writesRegistryCache =
+      (c.command === 'registry' && args.includes('update')) ||
+      (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
+      (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
+    if ((c.command === 'refresh' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
+      c.isolatedCache = true;
+    }
     cases.push(c);
   };
 

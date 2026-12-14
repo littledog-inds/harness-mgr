@@ -312,7 +312,7 @@ export async function cmdDoctor(rawCtx) {
   const nodeRuntimePromise = isNativeDoctorMode
     ? Promise.resolve(null)
     : import('../node-runtime.js')
-        .then((m) => m.resolveNodeRuntime({ signal, skipCacheWrite: Boolean(isFixMode && hasDryRunFlag) }))
+        .then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag) }))
         .catch(() => null);
 
   progress.start('Scanning harnesses for doctor...');
