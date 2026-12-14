@@ -343,7 +343,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `scanRunningProcesses` | Reads local running process tables (Windows tasklist, Linux /proc, macOS ps) read-only to detect active AI harnesses and desktop apps. |
 
-### [`src/project-audit.js`](../src/project-audit.js)
+### [`src/project-audit/gitignore.js`](../src/project-audit/gitignore.js)
 
 | Symbol | Boundary |
 | --- | --- |
