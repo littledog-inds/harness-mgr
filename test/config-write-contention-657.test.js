@@ -5,12 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { ensureEnvironmentId, loadConfigReadOnly, saveConfigSafe } from '../src/config.js';
 import { silencePathCheck } from '../src/doctor/path-check.js';
+import { realpathPhysical } from '../src/physical-dir.js';
 import { saveWslDistroCache } from '../src/wsl.js';
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-657-config-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return fs.realpathSync(dir);
+  return realpathPhysical(dir);
 }
 
 // Publish the competing bytes when the real writer opens its sibling temp, after it read its input.

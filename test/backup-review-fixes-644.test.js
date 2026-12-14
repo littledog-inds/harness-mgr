@@ -25,6 +25,8 @@ import { activityLogFingerprint, pinActivityLog } from '../src/activity-log.js';
 import { applyDoctorFix } from '../src/doctor-fixers.js';
 import { saveConfig } from '../src/api.js';
 import { exportWithBackup } from '../src/cli/dotfiles.js';
+import { canonicalizeNonLinkPrefix, realpathPhysical } from '../src/physical-dir.js';
+import { runTrustedPowerShell } from '../src/remote/win-security.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HM_BIN = path.join(HERE, '..', 'bin', 'hm.js');
@@ -33,7 +35,7 @@ const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
 function sandbox(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-644r-')));
+  const root = realpathPhysical(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-644r-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const homeDir = path.join(root, 'home');
   const configDir = path.join(root, 'cfg');
@@ -532,4 +534,38 @@ test('hm dotfiles export with nothing to export never runs the real export', asy
   assert.equal(res.ok, true);
   assert.equal(res.dryRun, false);
   assert.deepEqual(res.exported, []);
+});
+
+test('canonicalizeNonLinkPrefix resolves non-link prefixes and stops before any symlink or junction', async (t) => {
+  const s = sandbox(t);
+  const realDir = path.join(s.root, 'real-dir');
+  fs.mkdirSync(realDir, { recursive: true });
+  const linkDir = path.join(s.root, 'link-dir');
+  fs.symlinkSync(realDir, linkDir, IS_WIN ? 'junction' : 'dir');
+  const throughLink = path.join(linkDir, 'nested', 'file.txt');
+  assert.equal(canonicalizeNonLinkPrefix(throughLink), throughLink);
+  const upperReal = path.join(s.root, 'REAL-DIR');
+  if (process.platform !== 'linux' && fs.existsSync(upperReal)) {
+    assert.equal(
+      canonicalizeNonLinkPrefix(path.join(upperReal, 'not-yet', 'file.txt')),
+      path.join(realDir, 'not-yet', 'file.txt'),
+      'case-insensitive real ancestor expands to stored casing while preserving missing suffix',
+    );
+  }
+  await t.test('Windows 8.3 directory ancestor expands while preserving missing suffix', { skip: !IS_WIN }, (st) => {
+    const longDir = path.join(s.root, 'long-directory-name-for-83-alias');
+    fs.mkdirSync(longDir, { recursive: true });
+    const script = `$ErrorActionPreference = 'Stop'
+$fso = [Activator]::CreateInstance([Type]::GetTypeFromProgID('Scripting.FileSystemObject'))
+'short=' + $fso.GetFolder($env:HM_LONG_DIR).ShortPath`;
+    const shortDir = runTrustedPowerShell(script, { env: { HM_LONG_DIR: longDir } }).get('short') || '';
+    if (!shortDir || shortDir === longDir || !fs.existsSync(shortDir)) {
+      st.skip('volume does not provide a distinct 8.3 short name');
+      return;
+    }
+    assert.equal(
+      canonicalizeNonLinkPrefix(path.join(shortDir, 'not-yet', 'file.txt')),
+      path.join(longDir, 'not-yet', 'file.txt'),
+    );
+  });
 });

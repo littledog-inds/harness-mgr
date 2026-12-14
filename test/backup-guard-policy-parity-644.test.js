@@ -28,6 +28,7 @@ import { validateCliJsonPayload } from '../src/json-contracts.js';
 import { MCP_BACKUP_TRIGGER } from '../src/mcp-server-tools.js';
 import { saveConfig } from '../src/api.js';
 import { exportDotfiles } from '../src/dotfiles.js';
+import { realpathPhysical } from '../src/physical-dir.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HM_BIN = path.join(HERE, '..', 'bin', 'hm.js');
@@ -36,7 +37,7 @@ const IS_WIN = process.platform === 'win32';
 const IS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
 
 function sandbox(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-644-')));
+  const root = realpathPhysical(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-644-')));
   t.after(() => {
     // A test may leave a read-only directory behind on failure.
     try {

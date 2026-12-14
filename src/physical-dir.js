@@ -13,6 +13,122 @@ export function realpathPhysical(p) {
   return process.platform === 'linux' ? fs.realpathSync(p) : fs.realpathSync.native(p);
 }
 
+/** Walk upward from `absPath` to resolve the closest existing physical ancestor and rejoin missing segments. */
+export function resolveClosestPhysicalPath(absPath) {
+  const resolved = path.resolve(absPath);
+  try { return realpathPhysical(resolved); } catch { /* walk up */ }
+  const suffix = [];
+  let cur = resolved;
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    suffix.unshift(path.basename(cur));
+    cur = parent;
+    try { return path.join(realpathPhysical(cur), ...suffix); } catch { /* continue */ }
+  }
+  return resolved;
+}
+
+function samePathIdentity(a, b) {
+  return Boolean(a && b) &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.isDirectory() === b.isDirectory() &&
+    a.isFile() === b.isFile();
+}
+
+/**
+ * Expand non-symlink Windows 8.3 / casing ancestors of `absPath` without crossing any symlink or
+ * junction, so lexical root checks match 8.3 spellings of an allowed real root.
+ */
+export function canonicalizeNonLinkPrefix(absPath) {
+  const abs = path.resolve(absPath);
+  const root = path.parse(abs).root;
+  const parts = abs.slice(root.length).split(/[\\/]+/).filter(Boolean);
+  let cur = process.platform === 'win32' && /^[a-z]:[\\/]$/.test(root) ? root.toUpperCase() : root;
+  for (let i = 0; i < parts.length; i++) {
+    const next = path.join(cur, parts[i]);
+    let st;
+    try {
+      st = fs.lstatSync(next, { bigint: true, throwIfNoEntry: false });
+    } catch {
+      return path.join(cur, ...parts.slice(i));
+    }
+    if (!st || st.isSymbolicLink() || (i < parts.length - 1 && !st.isDirectory())) {
+      return path.join(cur, ...parts.slice(i));
+    }
+    try {
+      const realNext = realpathPhysical(next);
+      const rechecked = fs.lstatSync(next, { bigint: true, throwIfNoEntry: false });
+      const realSt = fs.lstatSync(realNext, { bigint: true, throwIfNoEntry: false });
+      if (!rechecked || rechecked.isSymbolicLink() || !realSt || realSt.isSymbolicLink() ||
+          !samePathIdentity(rechecked, st) || !samePathIdentity(realSt, st) ||
+          path.dirname(realNext) !== cur) {
+        return path.join(cur, ...parts.slice(i));
+      }
+      cur = realNext;
+    } catch {
+      return path.join(cur, ...parts.slice(i));
+    }
+  }
+  return cur;
+}
+
+/** Canonical path of an existing non-symlink file beneath its resolved parent, without following a final symlink. */
+export function canonicalPhysicalLeaf(physicalParentPath) {
+  try {
+    const st = fs.lstatSync(physicalParentPath, { bigint: true, throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) return null;
+    const realLeaf = realpathPhysical(physicalParentPath);
+    const rechecked = fs.lstatSync(physicalParentPath, { bigint: true, throwIfNoEntry: false });
+    const realSt = fs.lstatSync(realLeaf, { bigint: true, throwIfNoEntry: false });
+    if (!rechecked || rechecked.isSymbolicLink() || !realSt || realSt.isSymbolicLink() ||
+        !samePathIdentity(rechecked, st) || !samePathIdentity(realSt, st) ||
+        path.dirname(realLeaf) !== path.dirname(physicalParentPath)) {
+      return null;
+    }
+    return realLeaf;
+  } catch {
+    return null;
+  }
+}
+
+/** Detect whether `dirPath` resides on a case-insensitive filesystem without writing to disk. */
+export function isCaseInsensitiveDir(dirPath) {
+  if (process.platform === 'win32') return true;
+  let anchor;
+  try {
+    anchor = fs.lstatSync(dirPath, { bigint: true });
+  } catch {
+    return false;
+  }
+  if (!anchor.ino) return false;
+  let cur = path.resolve(dirPath);
+  for (let i = 0; i < 64; i++) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    let st;
+    try {
+      st = fs.lstatSync(cur, { bigint: true });
+    } catch {
+      break;
+    }
+    if (st.dev !== anchor.dev) break;
+    const base = path.basename(cur);
+    if (/[a-zA-Z]/.test(base)) {
+      const toggled = base.replace(/[a-zA-Z]/, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+      try {
+        const alt = fs.lstatSync(path.join(parent, toggled), { bigint: true, throwIfNoEntry: false });
+        return Boolean(alt && alt.dev === st.dev && alt.ino === st.ino);
+      } catch {
+        return false;
+      }
+    }
+    cur = parent;
+  }
+  return false;
+}
+
 /** A root-owned POSIX link (`/var`, `/tmp` on macOS) is system layout; any other link redirects. */
 function redirects(st) {
   return st.isSymbolicLink() && (process.platform === 'win32' || st.uid !== 0);
@@ -148,14 +264,12 @@ function removePinnedNoLink(filePath, stat, expectedSha256) {
       throw Object.assign(new Error('Entry changed during removal.'), { code: 'ECONFLICT' });
     }
     fs.unlinkSync(sibling);
-    captured = false;
     return { ok: true };
   } catch (err) {
     if (err?.code === 'ENOENT') return { ok: true };
     if (captured && sibling && source) {
       try {
         publishNoReplace(sibling, source);
-        captured = false;
       } catch {
         return { ok: false, error: `Removal stopped; captured entry kept at ${path.basename(sibling)}.` };
       }

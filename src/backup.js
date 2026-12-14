@@ -16,7 +16,7 @@ export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
 import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
-import { realpathPhysical } from './physical-dir.js';
+import { canonicalPhysicalLeaf, canonicalizeNonLinkPrefix, isCaseInsensitiveDir, realpathPhysical, resolveClosestPhysicalPath } from './physical-dir.js';
 import { sanitizeText } from './text.js';
 import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
@@ -197,30 +197,6 @@ function realpathIfExists(p) {
   }
 }
 
-/**
- * Walk upward from `absPath` to find the closest existing physical ancestor, resolve it via `realpathSync`,
- * and rejoin the remaining non-existent suffix segments (Finding #6).
- */
-function resolveClosestPhysicalPath(absPath) {
-  const resolved = path.resolve(absPath);
-  const direct = realpathIfExists(resolved);
-  if (direct) return direct;
-
-  const suffix = [];
-  let cur = resolved;
-  for (let i = 0; i < 64; i++) {
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    suffix.unshift(path.basename(cur));
-    cur = parent;
-    const realAnc = realpathIfExists(cur);
-    if (realAnc) {
-      return path.join(realAnc, ...suffix);
-    }
-  }
-  return resolved;
-}
-
 function getAllowedBackupRoots(opts = {}) {
   const roots = [];
   const seen = new Set();
@@ -287,6 +263,11 @@ export function isCapturableLink(linkPath, rawTarget, opts = {}) {
   return !isProtectedBackupAuthPath(target) && isPathWithinAllowedRoots(target, getAllowedBackupRoots(opts));
 }
 
+function isLexicalPathInRoots(abs, rootPairs) {
+  const matches = (candidate) => rootPairs.some((r) => isPathInsideOrEqual(candidate, r.raw) || isPathInsideOrEqual(candidate, r.real));
+  return matches(abs) || (IS_WIN && matches(canonicalizeNonLinkPrefix(abs)));
+}
+
 function isPathWithinAllowedRoots(targetPath, allowedRoots) {
   if (typeof targetPath !== 'string' || !targetPath.trim()) return false;
   if (isRemoteOrWslUncPath(targetPath)) return false;
@@ -298,7 +279,7 @@ function isPathWithinAllowedRoots(targetPath, allowedRoots) {
   }));
 
   const physicalTarget = resolveClosestPhysicalPath(absTarget);
-  const lexicalOk = rootPairs.some((r) => isPathInsideOrEqual(absTarget, r.raw) || isPathInsideOrEqual(absTarget, r.real));
+  const lexicalOk = isLexicalPathInRoots(absTarget, rootPairs);
   const physicalOk = rootPairs.some((r) => isPathInsideOrEqual(physicalTarget, r.real));
   return lexicalOk && physicalOk;
 }
@@ -312,6 +293,15 @@ function classifyPathRulesOnly(absPath, { storeDir, realStoreDir }) {
   }
 
   return excludedBackupPathReason(absPath);
+}
+
+function classifyPathVariants(candidates, storeCtx) {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const rule = classifyPathRulesOnly(candidate, storeCtx);
+    if (rule) return rule;
+  }
+  return null;
 }
 
 /**
@@ -338,25 +328,22 @@ function classifyPathExclusion(filePath, { allowedRoots, storeDir }) {
     return 'backup-store';
   }
 
+  const canonicalNonLink = IS_WIN ? canonicalizeNonLinkPrefix(abs) : null;
+  if (canonicalNonLink && ((storeDir && isPathInsideOrEqual(canonicalNonLink, storeDir)) || (realStoreDir && isPathInsideOrEqual(canonicalNonLink, realStoreDir)))) {
+    return 'backup-store';
+  }
+
   const rootPairs = allowedRoots.map((r) => ({
     raw: r,
     real: resolveClosestPhysicalPath(r),
   }));
-  const lexicalInRoot = rootPairs.some((r) => isPathInsideOrEqual(abs, r.raw) || isPathInsideOrEqual(abs, r.real));
+  const lexicalInRoot = isLexicalPathInRoots(abs, rootPairs);
   const physicalInRoot = rootPairs.some((r) => isPathInsideOrEqual(physicalParentPath, r.real));
   if (!lexicalInRoot || !physicalInRoot) {
     return 'outside-root';
   }
 
-  const lexicalRule = classifyPathRulesOnly(abs, { storeDir, realStoreDir });
-  if (lexicalRule) return lexicalRule;
-
-  if (exactFsKey(physicalParentPath) !== exactFsKey(abs)) {
-    const physicalRule = classifyPathRulesOnly(physicalParentPath, { storeDir, realStoreDir });
-    if (physicalRule) return physicalRule;
-  }
-
-  return null;
+  return classifyPathVariants([abs, physicalParentPath, canonicalNonLink, process.platform !== 'linux' ? canonicalPhysicalLeaf(physicalParentPath) : null], { storeDir, realStoreDir });
 }
 
 /**
@@ -412,17 +399,10 @@ export function classifyBackupTargetEligibility(filePath, opts = {}) {
   const storeDir = opts.storeDir ? path.resolve(opts.storeDir) : getBackupStoreDir(opts);
   const realStoreDir = storeDir ? resolveClosestPhysicalPath(storeDir) : null;
 
-  const lexicalRule = classifyPathRulesOnly(abs, { storeDir, realStoreDir });
-  if (lexicalRule) {
-    return { eligible: false, reason: lexicalRule };
-  }
   const physicalParentPath = path.join(resolveClosestPhysicalPath(path.dirname(abs)), path.basename(abs));
-  if (exactFsKey(physicalParentPath) !== exactFsKey(abs)) {
-    const physicalRule = classifyPathRulesOnly(physicalParentPath, { storeDir, realStoreDir });
-    if (physicalRule) {
-      return { eligible: false, reason: physicalRule };
-    }
-  }
+  const canonicalNonLink = IS_WIN ? canonicalizeNonLinkPrefix(abs) : null;
+  const pathRule = classifyPathVariants([abs, physicalParentPath, canonicalNonLink, process.platform !== 'linux' ? canonicalPhysicalLeaf(physicalParentPath) : null], { storeDir, realStoreDir });
+  if (pathRule) return { eligible: false, reason: pathRule };
 
   const maxFileBytes =
     Number.isFinite(Number(opts.maxFileBytes)) && Number(opts.maxFileBytes) > 0
@@ -4321,6 +4301,12 @@ export async function diffBackupSnapshotAsync(id, targetPath = undefined, opts =
   );
 }
 
+function claimRestoreTarget(seen, key, absTarget, id) {
+  if (seen.has(key)) return { ok: false, code: 'EAMBIGUOUS', error: `Restore aborted: duplicate resolved restore destination "${absTarget}" in snapshot ${id}`, path: absTarget };
+  seen.add(key);
+  return null;
+}
+
 // Prefer the outermost allowed root so a nested root cannot hide a linked
 // component. A configured root itself may be an intentional home alias.
 function getRestoreRoots(allowedRoots) {
@@ -4329,51 +4315,70 @@ function getRestoreRoots(allowedRoots) {
     const realRoot = resolveClosestPhysicalPath(root);
     if (exactFsKey(realRoot) === exactFsKey(path.parse(realRoot).root)) continue;
     roots.set(root, realRoot);
+    if (IS_WIN) {
+      try { const jsReal = fs.realpathSync(root); if (exactFsKey(jsReal) !== exactFsKey(path.parse(jsReal).root)) roots.set(jsReal, realRoot); } catch { /* root may not exist yet */ }
+    }
     roots.set(realRoot, realRoot);
   }
   return [...roots].sort(([a], [b]) => a.length - b.length);
 }
 
 function planRestorePath(file, roots, storeDir, recovery, linkEntries) {
-  const anchor = roots.find(([dir]) => isPathInsideOrEqual(file, dir));
-  if (!anchor || exactFsKey(anchor[0]) === exactFsKey(file) || isRemoteOrWslUncPath(file)) {
+  if (isRemoteOrWslUncPath(file)) {
+    throw Object.assign(new Error(`Refused restore outside a configured root: "${file}"`), { code: 'EACCES' });
+  }
+  let restoreFile = file;
+  let anchor = roots.find(([dir]) => isPathInsideOrEqual(restoreFile, dir));
+  if (!anchor && IS_WIN) {
+    restoreFile = canonicalizeNonLinkPrefix(file);
+    anchor = roots.find(([dir]) => isPathInsideOrEqual(restoreFile, dir));
+  }
+  if (!anchor || exactFsKey(anchor[0]) === exactFsKey(restoreFile) || isRemoteOrWslUncPath(restoreFile)) {
     throw Object.assign(new Error(`Refused restore outside a configured root: "${file}"`), { code: 'EACCES' });
   }
   const [root, realRoot] = anchor;
   checkRestoreRoot({ root, realRoot });
   const realStoreDir = resolveClosestPhysicalPath(storeDir);
-  const physicalFile = path.join(realRoot, path.relative(root, file));
+  const physicalFile = path.join(realRoot, path.relative(root, restoreFile));
+  const canonicalTarget = IS_WIN ? canonicalizeNonLinkPrefix(restoreFile) : null;
+  const storeCtx = { storeDir, realStoreDir };
   // Check the eventual destination, even when an existing ancestor currently
   // points elsewhere. The restore walk detaches that link before descending.
-  for (const candidate of [file, physicalFile]) {
-    const reason = classifyPathRulesOnly(candidate, { storeDir, realStoreDir });
-    if (reason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${reason})`), { code: 'EACCES' });
+  const initialReason = classifyPathVariants([file, restoreFile, physicalFile, canonicalTarget], storeCtx);
+  if (initialReason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${initialReason})`), { code: 'EACCES' });
+  const state = inspectRestorePath(root, restoreFile, Boolean(recovery), realRoot, linkEntries);
+  const checkedTarget = path.join(state.anchor.path, ...state.parts);
+  const liveRealTarget = state.liveExists ? realpathIfExists(checkedTarget) : null;
+  if (state.liveExists && (!liveRealTarget || path.dirname(liveRealTarget) !== state.anchor.path)) {
+    throw Object.assign(new Error('Restore destination changed during preflight'), { code: 'ECONFLICT' });
   }
-  const state = inspectRestorePath(root, file, Boolean(recovery), realRoot, linkEntries);
+  const dedupeKey = isCaseInsensitiveDir(state.anchor.path) ? exactFsKey(liveRealTarget || checkedTarget).toLowerCase() : exactFsKey(liveRealTarget || checkedTarget);
+  const checkedReason = classifyPathVariants([checkedTarget, liveRealTarget], storeCtx);
+  if (checkedReason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${checkedReason})`), { code: 'EACCES' });
   if (recovery) {
     if (state.link || state.liveExists) {
       throw Object.assign(new Error(`Move the current entry aside before recovering the link at "${file}"`), { code: 'ECONFLICT' });
     }
-    return { root, realRoot, ...state, action: 'create', recovery };
+    return { root, realRoot, dedupeKey, ...state, action: 'create', recovery };
   }
   if (state.link) {
     const linkPath = state.link.path;
     const physicalLink = path.join(realRoot, path.relative(root, linkPath));
-    if (exactFsKey(fs.realpathSync(path.dirname(linkPath))) !== exactFsKey(path.dirname(physicalLink))) {
+    if (exactFsKey(realpathPhysical(path.dirname(linkPath))) !== exactFsKey(path.dirname(physicalLink))) {
       throw Object.assign(new Error('Restore parent changed during preflight'), { code: 'ECONFLICT' });
     }
     if (isPathInsideOrEqual(storeDir, linkPath) || isPathInsideOrEqual(realStoreDir, physicalLink) || storeUsesLink(storeDir, state.link)) {
       throw Object.assign(new Error('Refused to detach an ancestor of the backup store'), { code: 'EACCES' });
     }
     // Preserve exclusions on the link itself and on protected physical parents.
-    const linkReason = classifyPathRulesOnly(linkPath, { storeDir, realStoreDir });
+    const linkReason = classifyPathRulesOnly(linkPath, { storeDir, realStoreDir }) || classifyPathRulesOnly(physicalLink, { storeDir, realStoreDir });
     const linkTarget = path.resolve(path.dirname(physicalLink), state.link.entry.symlinkTarget);
-    const targetFile = path.resolve(linkTarget, path.relative(linkPath, file));
+    const targetFile = path.resolve(linkTarget, ...state.parts.slice(1));
     const reason = linkReason || classifyPathRulesOnly(targetFile, { storeDir, realStoreDir });
     if (reason) throw Object.assign(new Error(`Refused to restore excluded target "${file}" (${reason})`), { code: 'EACCES' });
   }
-  const action = state.liveExists || state.link?.path === file ? 'overwrite' : 'create';
-  return { root, realRoot, action, ...state };
+  const action = state.liveExists || (state.link && state.parts.length === 1) ? 'overwrite' : 'create';
+  return { root, realRoot, dedupeKey, action, ...state };
 }
 
 // A pre-restore snapshot keeps the link text (even for an external target).
@@ -4510,15 +4515,8 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
       return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
     }
     const normTargetKey = exactFsKey(absTarget);
-    if (seenResolvedTargets.has(normTargetKey)) {
-      return {
-        ok: false,
-        code: 'EAMBIGUOUS',
-        error: `Restore aborted: duplicate resolved restore destination "${absTarget}" in snapshot ${id}`,
-        path: absTarget,
-      };
-    }
-    seenResolvedTargets.add(normTargetKey);
+    const dupRaw = claimRestoreTarget(seenResolvedTargets, normTargetKey, absTarget, id);
+    if (dupRaw) return dupRaw;
     let destination;
     if (entry.kind === 'absent') {
       const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
@@ -4537,6 +4535,11 @@ function restoreBackupSnapshotUnlocked(dirs, id, opts = {}) {
 
     try {
       destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      const physicalKey = destination.dedupeKey;
+      if (physicalKey !== normTargetKey) {
+        const dupPhys = claimRestoreTarget(seenResolvedTargets, physicalKey, absTarget, id);
+        if (dupPhys) return dupPhys;
+      }
       if (recovery) {
         verifiedPlan.push({ path: absTarget, ...destination, sizeBytes: 0, sha256: null });
         continue;
@@ -4764,15 +4767,8 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
       return { ok: false, code: 'EINVAL', error: 'Restore target is reserved for the atomic write lock.', path: absTarget };
     }
     const normTargetKey = exactFsKey(absTarget);
-    if (seenResolvedTargets.has(normTargetKey)) {
-      return {
-        ok: false,
-        code: 'EAMBIGUOUS',
-        error: `Restore aborted: duplicate resolved restore destination "${absTarget}" in snapshot ${id}`,
-        path: absTarget,
-      };
-    }
-    seenResolvedTargets.add(normTargetKey);
+    const dupRaw = claimRestoreTarget(seenResolvedTargets, normTargetKey, absTarget, id);
+    if (dupRaw) return dupRaw;
     let destination;
     if (entry.kind === 'absent') {
       const excl = classifyPathExclusion(absTarget, { allowedRoots, storeDir: dirs.storeDir });
@@ -4791,6 +4787,11 @@ async function restoreBackupSnapshotUnlockedAsync(dirs, id, opts = {}) {
 
     try {
       destination = planRestorePath(absTarget, restoreRoots, dirs.storeDir, recovery, linkEntries);
+      const physicalKey = destination.dedupeKey;
+      if (physicalKey !== normTargetKey) {
+        const dupPhys = claimRestoreTarget(seenResolvedTargets, physicalKey, absTarget, id);
+        if (dupPhys) return dupPhys;
+      }
       if (recovery) {
         verifiedPlan.push({ path: absTarget, ...destination, sizeBytes: 0, sha256: null });
         continue;
