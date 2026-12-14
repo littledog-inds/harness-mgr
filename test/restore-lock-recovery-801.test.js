@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { isWriteLockPath, writeTargetLockPath } from '../src/atomic-stage.js';
 import { applyRestore } from '../src/backup-restore-io.js';
 import { inspectRestorePath } from '../src/backup-restore-path.js';
 import { acquireWriterLock, OWNER_SCOPE, tryStrictWriterLockAsync } from '../src/file-lock.js';
@@ -150,7 +151,9 @@ test('#801: raced link putback without hard links never overwrites a newer entry
 
 test('#801: raced link putback preserves moved file when both hard links and native move are unavailable', t => {
   const { homeDir, copy, canonical } = restoreFixture(t);
-  const file = path.join(copy, 'SKILL.md');
+  // Use a non-8.3 name so Windows/non-POSIX alias checks do not require a strict directory lock
+  // (which itself requires hard links or native move) before reaching moveLink's putback path.
+  const file = path.join(copy, 'skill-notes.md');
   fs.symlinkSync(canonical, file, directoryLink);
   const request = { ...inspectRestorePath(homeDir, file), mode: 0o600 };
   const savedCwd = process.cwd();
@@ -165,11 +168,12 @@ test('#801: raced link putback preserves moved file when both hard links and nat
       return rename(from, to);
     });
     t.mock.method(fs, 'linkSync', unsupportedLink);
-    t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: 'ENOTSUP\n' }));
+    const spawnMock = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: 'ENOTSUP\n' }));
     assert.throws(
       () => applyRestore(request, Buffer.from('snapshot')),
       err => err.code === 'ECONFLICT' && /Original entry preserved at /.test(err.message),
     );
+    assert.equal(spawnMock.mock.callCount(), 1);
     assert.equal(fs.existsSync(file), false);
     const stageDirs = fs.readdirSync(copy).filter(name => name.startsWith('.hm-restore-'));
     assert.equal(stageDirs.length, 1);
@@ -366,3 +370,12 @@ for (const asyncLock of [false, true]) {
     assert.deepEqual(fs.readdirSync(dir), [path.basename(legacyDraft)]);
   });
 }
+
+test('#801: atomic write lock reservation recognizes unique recovery guard draft names', t => {
+  const { dir } = lockFixture(t);
+  const writeLock = writeTargetLockPath(path.join(dir, 'target.json'));
+  assert.equal(isWriteLockPath(`${writeLock}.recover.${process.pid}.guard.${OWNER_SCOPE}.tmp`), true);
+  assert.equal(isWriteLockPath(`${writeLock}.recover.${process.pid}.guard-0123456789abcdef.${OWNER_SCOPE}.tmp`), true);
+  assert.equal(isWriteLockPath(`${writeLock}.recover7.${process.pid}.guard-fedcba9876543210.${OWNER_SCOPE}.tmp`), true);
+  assert.equal(isWriteLockPath(`${writeLock}.recover.${process.pid}.guard-short.${OWNER_SCOPE}.tmp`), false);
+});
