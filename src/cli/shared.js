@@ -741,7 +741,7 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Config & Tools',
     summary: 'View, edit, reset, or purge harness-mgr configuration',
-    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|error-journal|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
+    usage: 'hm config [show|view|density|theme|no-color|color|osc-progress|desktop|icons|mouse|reduced-motion|whats-new|bug-report|auto-backup|remote-control|activity-log|error-journal|auto-sync-skills|env-id|share-env-id|system-info|keep-backup|discover-limit|discover-categories|timeout|offline|github-token|registry|pin|ignore|ask-agent|pinned-skill-overrides|ui.<key>|ui.tabs.<tab>|reset|purge] [args...]',
     allowedFlags: ['--json', '--yes', '-y', '--force', '-f'],
     subactions: getConfigSubactions(),
     examples: [

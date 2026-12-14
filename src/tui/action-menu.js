@@ -1528,6 +1528,7 @@ export function createActionMenuController({ state, services, core, actions }) {
           actions.push({
             label: 'Ask another agent…',
             hint: 'pick a different agent',
+            tier: 'more',
             run: () => askAgentForDoctorItem(item, { forcePicker: true }),
           });
         }

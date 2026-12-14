@@ -13,7 +13,7 @@ import {
   resolveAskAgentArg,
 } from '../src/config.js';
 import { listTroubleshootingAgents } from '../src/tui/troubleshoot.js';
-import { createSettingsModalState, getSettingsRows } from '../src/tui/settings.js';
+import { createSettingsModalState, getSettingsRows, getVisibleSettingsRows, handleSettingsModalKey } from '../src/tui/settings.js';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -115,4 +115,53 @@ test('#752: Settings has an Ask Agent enum row that cycles prompt and ids', () =
   const def = getSettingsRows(createSettingsModalState(normalizeConfig({}))).find((r) => r.key === 'askAgent');
   assert.equal(def.value, 'prompt');
   assert.equal(def.modified, false);
+});
+
+test('#988: handleSettingsModalKey cycles askAgent, persists null for prompt, and resets cleanly', () => {
+  const sm = createSettingsModalState(normalizeConfig({}));
+  sm.searchQuery = 'ask agent';
+  sm.focusPane = 'items';
+  sm.selected = 0;
+  assert.equal(getVisibleSettingsRows(sm)[0]?.key, 'askAgent');
+
+  const patches = [];
+  const notices = [];
+  const callbacks = {
+    onSavePatch: (patch) => patches.push(patch),
+    onNotice: (level, text) => notices.push({ level, text }),
+  };
+
+  // Cycle forward from prompt -> ASK_AGENT_IDS[0]
+  handleSettingsModalKey(sm, '', { name: 'right' }, callbacks);
+  assert.deepEqual(patches[0], { askAgent: ASK_AGENT_IDS[0] });
+  assert.equal(sm.configSnapshot.askAgent, ASK_AGENT_IDS[0]);
+  assert.equal(getVisibleSettingsRows(sm)[0].modified, true);
+
+  // Cycle backward back to prompt -> persists null and clears modified
+  handleSettingsModalKey(sm, '', { name: 'left' }, callbacks);
+  assert.deepEqual(patches[1], { askAgent: null });
+  assert.equal(sm.configSnapshot.askAgent, null);
+  assert.equal(getVisibleSettingsRows(sm)[0].value, 'prompt');
+  assert.equal(getVisibleSettingsRows(sm)[0].modified, false);
+
+  // Set again, then Backspace-reset -> persists null and clears modified
+  handleSettingsModalKey(sm, '\r', { name: 'return' }, callbacks);
+  assert.deepEqual(patches[2], { askAgent: ASK_AGENT_IDS[0] });
+  handleSettingsModalKey(sm, '\x7f', { name: 'backspace' }, callbacks);
+  assert.deepEqual(patches[3], { askAgent: null });
+  assert.equal(sm.configSnapshot.askAgent, null);
+  assert.equal(getVisibleSettingsRows(sm)[0].value, 'prompt');
+  assert.equal(getVisibleSettingsRows(sm)[0].modified, false);
+  assert.ok(notices.some((n) => /Reset Ask Agent Default to default/.test(n.text)));
+});
+
+test('#988: hm config --help and unknown-key Supported list include ask-agent', (t) => {
+  const sb = makeSandbox(t);
+  const help = runHm(['config', '--help'], sb);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /\bask-agent\b/);
+
+  const bad = runHm(['config', 'definitely-unknown-key'], sb);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /Supported:[\s\S]*\bask-agent\b/);
 });
