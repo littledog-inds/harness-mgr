@@ -44,6 +44,9 @@ function findToolInDirsPure(cmdName, dirs, isWin, winExts) {
  * using pure filesystem lookup (zero subprocess spawns).
  * On Windows, skips WSL UNC paths (e.g. \\wsl.localhost\... or \\wsl$\...) before any fs.statSync call
  * so stopped WSL2 distributions are never woken.
+ * On WSL (`isWsl`), excludes Windows drive-mount interop entries (`/mnt/<drive>/...`, including
+ * normalized/relative aliases) before duplicate checks and `statSafe` calls so slow DrvFs mounts
+ * are never stat-ed and inherited Windows PATH entries do not trigger Linux `path-hygiene` warnings.
  */
 export function checkPathAndToolchains(opts = {}) {
   const platform = opts.platform || process.platform;
