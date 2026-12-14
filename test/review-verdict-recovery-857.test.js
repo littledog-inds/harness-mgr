@@ -231,12 +231,27 @@ test('#857: applyRecoveredVerdict accepts only a clean standalone verdict and ke
     'signal': ok('VERDICT: PASS\n', { code: null, signal: 'SIGKILL' }),
     'error result': ok('VERDICT: PASS\n', { reviewerError: 'error_during_execution', code: 1 }),
     'spawn error': ok('', { spawnError: new Error('ENOENT') }),
+    'not found': ok('', { notFound: true, code: null }),
+    'preflight error': ok('', { preflightError: new Error('DIFF_TOO_LARGE'), code: null }),
+    'non-string stdout': ok(null),
+    'null reask': null,
+    'undefined reask': undefined,
   })) {
-    const merged = applyRecoveredVerdict(original, reask, 'claude');
-    assert.equal(merged.recovered, null, name);
-    assert.equal(merged.result, original, name);
-    assert.equal(finalizeQuietly(merged.result, 'claude'), 1, `${name} must fail closed`);
+    for (const reviewer of ['claude', 'codex']) {
+      const merged = applyRecoveredVerdict(original, reask, reviewer);
+      assert.equal(merged.recovered, null, `${reviewer}: ${name}`);
+      assert.equal(merged.result.verdictRecoveryFailed, true, `${reviewer}: ${name}`);
+      assert.equal(merged.result.stdout, original.stdout, `${reviewer}: ${name}`);
+      assert.equal(didReviewPass(merged.result, reviewer), false, `${reviewer}: ${name}`);
+      assert.equal(finalizeQuietly(merged.result, reviewer), 1, `${reviewer}: ${name} must fail closed`);
+      assert.equal(
+        finalizeQuietly(merged.result, reviewer, { CODEX_REVIEW_FAIL_OPEN: '1' }),
+        1,
+        `${reviewer}: ${name} must block even with CODEX_REVIEW_FAIL_OPEN=1`
+      );
+    }
   }
+  assert.deepEqual(applyRecoveredVerdict(null, null, 'claude'), { result: null, recovered: null });
   // Truncation in the verdict follow-up (stdout or stderr, including when stopped by a signal)
   // propagates as a hard block so CODEX_REVIEW_FAIL_OPEN=1 cannot allow it.
   for (const [name, reask] of Object.entries({
@@ -249,6 +264,7 @@ test('#857: applyRecoveredVerdict accepts only a clean standalone verdict and ke
     const merged = applyRecoveredVerdict(original, reask, 'claude');
     assert.equal(merged.recovered, null, name);
     assert.equal(merged.result.stdoutTruncated, true, name);
+    assert.equal(merged.result.verdictRecoveryFailed, true, name);
     assert.equal(didReviewPass(merged.result, 'claude'), false, name);
     assert.equal(finalizeQuietly(merged.result, 'claude'), 1, `${name} must fail closed`);
     assert.equal(
@@ -257,7 +273,6 @@ test('#857: applyRecoveredVerdict accepts only a clean standalone verdict and ke
       `${name} must block even with CODEX_REVIEW_FAIL_OPEN=1`
     );
   }
-  assert.equal(applyRecoveredVerdict(original, null, 'claude').recovered, null);
 
   // Blocking evidence in the follow-up is a hard block, even with extra text, another session, or a bad exit.
   for (const [name, reask] of Object.entries({
@@ -350,7 +365,10 @@ test('#857: recoverMissingVerdict re-asks the same session once, only on an unch
     },
     ...quiet,
   });
-  assert.equal(thrown, original);
+  assert.equal(thrown.verdictRecoveryFailed, true);
+  assert.equal(thrown.stdout, original.stdout);
+  assert.equal(finalizeQuietly(thrown, 'claude'), 1);
+  assert.equal(finalizeQuietly(thrown, 'claude', { CODEX_REVIEW_FAIL_OPEN: '1' }), 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -770,6 +788,10 @@ process.stdin.on('end', () => {
   }
   process.stdout.write(stdout);
   process.stderr.write(r.stderr || '');
+  if (r.signal) {
+    process.kill(process.pid, r.signal);
+    return;
+  }
   process.exit(r.code || 0);
 });
 process.stdin.resume();
@@ -996,6 +1018,79 @@ test('#857 subprocess: Codex verdict-less review resumes via `codex exec resume`
     assert.equal(softReset.status, 1);
     assert.match(softReset.stderr, /staged snapshot changed or could not be checked; not re-asking/);
     assert.equal(readCalls(rec4).length, 1, 'no resume call after concurrent git reset --soft in the real worktree');
+  } finally {
+    rmTemp(tempRoot);
+  }
+});
+
+test('#892 subprocess: failed verdict recovery follow-up stays blocked even with CODEX_REVIEW_FAIL_OPEN=1', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-892-failopen-'));
+  try {
+    const { repo, gitCfg } = setupRepo(tempRoot);
+    const mockDir = path.join(tempRoot, 'mock');
+    const header = `OpenAI Codex v0.177.3\n--------\nmodel: gpt-6.2-astra\nsession id: ${SID}\n--------\nuser\nReview ONLY the staged changes\n`;
+
+    // 1. Codex recovery follow-up exits nonzero under CODEX_REVIEW_FAIL_OPEN=1 -> must still block.
+    const recCodexExit = path.join(tempRoot, 'codex-exit.jsonl');
+    createMockCli(mockDir, 'codex', mockScript({
+      recordFile: recCodexExit,
+      responses: {
+        default: { stdout: 'The staged change bumps a constant. No defect is apparent.\n', stderr: header },
+        resume: { stdout: '', stderr: 'network timeout\n', code: 1 },
+      },
+    }));
+    const codexExit = runDriver(tempRoot, {
+      args: ['--reviewer', 'codex'],
+      mockDir,
+      gitCfg,
+      repo,
+      extraEnv: { CODEX_REVIEW_FAIL_OPEN: '1' },
+    });
+    assert.equal(codexExit.status, 1, 'nonzero Codex recovery must block under CODEX_REVIEW_FAIL_OPEN=1');
+    assert.match(codexExit.stderr, /verdict recovery failed; refusing to fail open/);
+    assert.equal(readCalls(recCodexExit).length, 2);
+
+    // 2. Claude recovery follow-up exits nonzero under CODEX_REVIEW_FAIL_OPEN=1 -> must still block.
+    const recClaudeExit = path.join(tempRoot, 'claude-exit.jsonl');
+    createMockCli(mockDir, 'claude', mockScript({
+      recordFile: recClaudeExit,
+      responses: {
+        default: { claudeJson: 'The staged change bumps a constant. No defect is apparent.' },
+        '--resume': { stdout: '', stderr: 'upstream error\n', code: 2 },
+      },
+    }));
+    const claudeExit = runDriver(tempRoot, {
+      args: ['--reviewer', 'claude'],
+      mockDir,
+      gitCfg,
+      repo,
+      extraEnv: { CODEX_REVIEW_FAIL_OPEN: '1' },
+    });
+    assert.equal(claudeExit.status, 1, 'nonzero Claude recovery must block under CODEX_REVIEW_FAIL_OPEN=1');
+    assert.match(claudeExit.stderr, /verdict recovery failed; refusing to fail open/);
+    assert.equal(readCalls(recClaudeExit).length, 2);
+
+    // 3. On POSIX, recovery follow-up terminated by signal under CODEX_REVIEW_FAIL_OPEN=1 -> must still block.
+    if (process.platform !== 'win32') {
+      const recCodexSig = path.join(tempRoot, 'codex-sig.jsonl');
+      createMockCli(mockDir, 'codex', mockScript({
+        recordFile: recCodexSig,
+        responses: {
+          default: { stdout: 'The staged change bumps a constant. No defect is apparent.\n', stderr: header },
+          resume: { stdout: '', stderr: header, signal: 'SIGTERM' },
+        },
+      }));
+      const codexSig = runDriver(tempRoot, {
+        args: ['--reviewer', 'codex'],
+        mockDir,
+        gitCfg,
+        repo,
+        extraEnv: { CODEX_REVIEW_FAIL_OPEN: '1' },
+      });
+      assert.equal(codexSig.status, 1, 'signal-killed Codex recovery must block under CODEX_REVIEW_FAIL_OPEN=1');
+      assert.match(codexSig.stderr, /verdict recovery failed; refusing to fail open/);
+      assert.equal(readCalls(recCodexSig).length, 2);
+    }
   } finally {
     rmTemp(tempRoot);
   }
