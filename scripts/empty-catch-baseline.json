@@ -40,7 +40,6 @@
     "src/sessions.js": 22,
     "src/subprocess.js": 16,
     "src/sync/drift-store.js": 4,
-    "src/sync/mcp-sync.js": 3,
     "src/themes.js": 1,
     "src/tui/handoff.js": 20,
     "src/tui/input.js": 4,
