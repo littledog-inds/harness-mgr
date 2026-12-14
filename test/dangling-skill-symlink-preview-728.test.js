@@ -155,7 +155,8 @@ test('#728 circular symlink loop shows loop metadata and manual loop remediation
     symlinkTarget: linkB,
     danglingInstructionLink: false,
   };
-  const pv = buildRedactedDoctorPreview(item, { homeDir: home, fixTier: 'manual-guided' });
+  const pv = buildRedactedDoctorPreview(item, { homeDir: home, fixTier: 'safe-auto' });
+  assert.match(pv.text, /^Kind:\s+instruction-hygiene \[manual\]$/m, 'loop findings force [manual] badge');
   assert.match(pv.text, /^Type:\s+Symbolic link \(circular loop\)$/m);
   assert.match(pv.text, /^Status:\s+Circular symlink loop — cannot resolve target$/m);
   assert.match(pv.text, /Break the cycle/);
@@ -237,6 +238,9 @@ test('#728 security: dangling symlink preview redacts secrets, protected auth pa
   const authPv = buildRedactedDoctorPreview(authItem, { homeDir: home });
   assert.match(authPv.text, /Target:\s+\[protected path\]/);
   assert.equal(authPv.text.includes('id_rsa'), false);
+  const authInsp = stripAnsi(buildDoctorInspectorPanel({ doctorDiagnostics: { items: [authItem] } }, authItem, 96, 24).join('\n'));
+  assert.match(authInsp, /Target\s+\[protected path\]/);
+  assert.equal(authInsp.includes('id_rsa'), false);
 
   const uncItem = {
     ...secretItem,
@@ -246,6 +250,9 @@ test('#728 security: dangling symlink preview redacts secrets, protected auth pa
   const uncPv = buildRedactedDoctorPreview(uncItem, { homeDir: home });
   assert.match(uncPv.text, /Target:\s+\[remote path withheld\]/);
   assert.equal(uncPv.text.includes('fileserver'), false);
+  const uncInsp = stripAnsi(buildDoctorInspectorPanel({ doctorDiagnostics: { items: [uncItem] } }, uncItem, 96, 24).join('\n'));
+  assert.match(uncInsp, /Target\s+\[remote path withheld\]/);
+  assert.equal(uncInsp.includes('fileserver'), false);
 });
 
 test('#728 non-dangling instruction-hygiene items keep standard instruction-hygiene remediation steps', () => {
@@ -281,6 +288,12 @@ test('#728 detectSkillInstallHarnesses isolates win32 Hermes root to supplied ho
     assert.ok(hermes);
     assert.equal(hermes.detected, false, 'host LOCALAPPDATA\\hermes must not leak into isolated homeDir');
     assert.equal(hermes.path, '~/AppData/Local/hermes/skills');
+
+    // When homeDir matches os.homedir(), redirected LOCALAPPDATA is still honoured
+    const realHomeFound = detectSkillInstallHarnesses({ homeDir: os.homedir(), platform: 'win32', installedHarnessIds: [] });
+    const realHermes = realHomeFound.find((h) => h.id === 'hermes');
+    assert.ok(realHermes);
+    assert.equal(realHermes.detected, true, 'real homeDir continues to honour redirected LOCALAPPDATA');
   } finally {
     if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = prevLocal;

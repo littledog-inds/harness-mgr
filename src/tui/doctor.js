@@ -25,6 +25,8 @@ import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
+import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
+import { redactDoctorHomePath } from '../doctor-tier3.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -924,7 +926,11 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     } else if (item.path) {
       content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
       if (item.symlinkTarget) {
-        content.push(kvRow('Target', theme.muted(sanitizeText(redactDoctorText(item.symlinkTarget))), innerW));
+        const safeTarget = resolveDanglingSymlinkTargetDisplay(item, '', {
+          redactPath: redactDoctorHomePath,
+          redactText: redactDoctorText,
+        });
+        if (safeTarget) content.push(kvRow('Target', theme.muted(sanitizeText(safeTarget)), innerW));
       }
     }
     content.push('');

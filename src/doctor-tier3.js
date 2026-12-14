@@ -17,8 +17,8 @@ import {
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 import { buildArchRemediationSteps } from './doctor/arch.js';
 import {
-  buildDanglingSymlinkPreviewBody, buildDanglingSymlinkRemediationSteps, isDanglingSymlinkFinding,
-  resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
+  buildDanglingSymlinkPreviewBody, buildDanglingSymlinkRemediationSteps, isDanglingLoopFinding,
+  isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
 } from './doctor/dangling-preview.js';
 
 /**
@@ -1017,9 +1017,10 @@ export function buildRedactedDoctorPreview(rawItem, opts = {}) {
   const harnessName = resolveHarnessDisplayName(item);
   const { line: focusLine, column: focusCol } = resolveLineColumn(item);
   const locPhrase = formatLocationPhrase(focusLine, focusCol);
-  const fixTier = [opts?.fixTier, item?.fixTier].find(
+  const rawFixTier = [opts?.fixTier, item?.fixTier].find(
     (t) => t === 'safe-auto' || t === 'confirm-with-diff' || t === 'manual-guided'
   ) || 'manual-guided';
+  const fixTier = isDanglingSymlinkFinding(item) && isDanglingLoopFinding(item) ? 'manual-guided' : rawFixTier;
   const badge = fixTier === 'safe-auto' ? '[auto]' : fixTier === 'confirm-with-diff' ? '[diff]' : '[manual]';
   const steps = buildTier3RemediationSteps(item, { ...opts, fixTier });
   const maxLines = Math.max(8, Math.min(200, Math.floor(Number(opts?.maxLines) || MAX_PREVIEW_LINES_DEFAULT)));

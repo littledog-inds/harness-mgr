@@ -39,9 +39,10 @@ const isSafeSkillName = (name) => typeof name === 'string' && SAFE_SKILL_NAME_RE
 function rootOf(t, opts) {
   const home = homeOf(opts);
   if (t.id === 'hermes' && platformOf(opts) === 'win32') {
+    const isCustomHome = Boolean(opts?.homeDir) && normalizeFsPath(home) !== normalizeFsPath(os.homedir());
     const local = path.resolve(
       opts?.localAppDataDir ||
-        (opts?.homeDir ? path.join(home, 'AppData', 'Local') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'))
+        (isCustomHome ? path.join(home, 'AppData', 'Local') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'))
     );
     return path.join(local, 'hermes', 'skills');
   }

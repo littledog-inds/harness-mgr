@@ -43,7 +43,7 @@ export function isDanglingSymlinkFinding(item) {
   if (typeof item.key === 'string' && item.key.startsWith('instruction-hygiene:dangling-symlink:')) return true;
   if (item.danglingInstructionLink === true) return true;
   if (item.subtitle === 'broken symlink' || item.subtitle === 'symlink loop') return true;
-  return typeof item.title === 'string' && /^dangling\b.*\bsymlink/i.test(item.title);
+  return typeof item.title === 'string' && /^dangling (?:skill|rule|instruction) symlink:/i.test(item.title);
 }
 
 /**
@@ -82,12 +82,12 @@ export function resolveSkillScopeFallbackLabel(item, rawPath) {
   if (inferred) return inferred;
   if (scope) return scope;
   if (typeof rawPath === 'string' && /(?:^|\/)\.agents\/skills(?:\/|$)/i.test(rawPath.replace(/\\/g, '/'))) {
-    return 'shared skills (~/.agents)';
+    return 'Universal (~/.agents)';
   }
   return '';
 }
 
-function isLoopFinding(item, reason = '') {
+export function isDanglingLoopFinding(item, reason = '') {
   return (
     reason === 'loop' ||
     item?.subtitle === 'symlink loop' ||
@@ -160,7 +160,7 @@ export function resolveDanglingSymlinkTargetDisplay(item, rawPath, { redactPath,
  */
 export function buildDanglingSymlinkRemediationSteps(item, { pathLabel, safeTarget, fixTier }) {
   const noun = describeSymlinkNoun(item, pathLabel);
-  const loop = isLoopFinding(item);
+  const loop = isDanglingLoopFinding(item);
   const isAuto = !loop && (fixTier === 'safe-auto' || item?.danglingInstructionLink === true);
 
   if (loop) {
@@ -200,7 +200,7 @@ export function buildDanglingSymlinkRemediationSteps(item, { pathLabel, safeTarg
  * @returns {{ bodyLines: string[], subtitle: string }}
  */
 export function buildDanglingSymlinkPreviewBody(item, { rawPath, reason, safeDetailLine, redactPath, redactText }) {
-  const loop = isLoopFinding(item, reason);
+  const loop = isDanglingLoopFinding(item, reason);
   const linkStat = rawPath ? lstatSafe(rawPath) : null;
   const safeTarget = resolveDanglingSymlinkTargetDisplay(item, rawPath, { redactPath, redactText });
 
