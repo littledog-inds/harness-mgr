@@ -1,5 +1,5 @@
- ◆ hm v2.5.0                                                                       2 CLI · 1 app   1 update   1 doctor  
-  1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                        t  Copper   P  prefs   ?  help 
+ ◆ hm v2.5.0                                                              2 CLI · 1 app   1 update   1 doctor   Copper  
+  1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                                    P  prefs   ?  help 
 ╭─ Installed ─────────────────────────────────────────────────────── 1/7 ─╮ ╭─ Inspector ──────────────────────────────╮
 │  All 7   CLI   App   Util   MCP   Skl   LSP   Upd  ›     ↕ Default [s]  │ │ Claude Code · Anthropic                  │
 │   TYPE   NAME                LOCAL     LATEST    STATUS                 │ │ ──────────────────────────────────────── │
@@ -31,4 +31,4 @@
 │                                                                         │ │                                          │
 │                                                                         │ │                                          │
 ╰─────────────────────────────────────────────────────────────────────────╯ ╰──────────────────────────────────────────╯
-  ←→  tabs   Space  details   Enter  actions   u  update   U  update all (1)   r  refresh   V  simple   :  cmds
+  Enter  actions   U  update all (1)   /  filter   :  commands   q  quit                                                

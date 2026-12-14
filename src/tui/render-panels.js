@@ -1679,9 +1679,64 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
   });
 }
 
+/** Maximum number of key hints in the main-screen footer (#754). */
+export const FOOTER_ITEM_BUDGET = 5;
+
+/**
+ * The one context-sensitive verb the main footer shows for the active tab and selection (#754).
+ * @param {Record<string, any>} state
+ * @param {string} tabId
+ * @param {number} batchCount Number of batch-selected rows on the active tab.
+ * @returns {[string, string] | null}
+ */
+export function getFooterPrimaryVerb(state, tabId, batchCount = 0) {
+  const list = getListForTab(state, tabId);
+  const cur = list[state?.selected?.[getCanonicalTabIndex(tabId)] ?? 0];
+  if (tabId === 'installed') {
+    if (state?.tabFilter?.installed === 'wsl') {
+      return cur?.kind === 'wsl-harness' && cur.harness?.updateLabel ? ['u', 'update'] : ['w', 'scan'];
+    }
+    if (batchCount > 0) return ['u', `update selected (${batchCount})`];
+    if (cur?.itemKind === 'app') return ['l', 'launch'];
+    if (cur?.itemKind === 'skill' && hasSkillDoctorDiagnostic(state, cur)) return ['d', 'doctor'];
+    if (cur?.itemKind !== 'skill' && cur?.health === 'needs-repair') return ['u', 'repair'];
+    const outdated = getScopedUpdateTargets(state, list).length;
+    // #372: the header badge counts every outdated item; show auto/total when some need a manual update.
+    const total = list.filter((h) => h?.updateStatus === 'outdated' && !h.ignored).length;
+    if (outdated > 0) return ['U', `update all (${outdated < total ? `${outdated}/${total}` : outdated})`];
+    if (cur?.itemKind === 'skill') {
+      const multi = (cur.copyHashes?.length ?? 0) >= 2 || (cur.paths?.length ?? 0) >= 2;
+      const dup = resolveSkillDuplicateStatus(cur);
+      if (dup === 'override' || multi || cur.activePath) return ['v', dup === 'override' ? 'diff' : 'preview'];
+      return null;
+    }
+    return cur ? ['u', 'update'] : null;
+  }
+  if (tabId === 'discover') return batchCount > 0 ? ['i', `install selected (${batchCount})`] : ['i', 'install'];
+  if (tabId === 'doctor') {
+    if (!cur) return null;
+    if (cur.fixTier === 'manual-guided') return ['a', 'ask agent'];
+    return ['f', cur.kind === 'skill-override' ? 'resolve' : 'fix'];
+  }
+  return cur ? ['v', 'preview'] : null;
+}
+
+/**
+ * Shorter footer label for narrow terminals, so all five items still fit at 60 columns.
+ * @param {string} lbl
+ * @returns {string}
+ */
+export function compactFooterLabel(lbl) {
+  if (lbl === 'actions') return 'menu';
+  if (lbl === 'commands') return 'cmds';
+  return lbl
+    .replace(/^(?:update|install) all /, 'all ')
+    .replace(/^(?:update|install) selected /, 'sel ')
+    .replace(/^(\d+) new errors?$/, '$1 err');
+}
+
 export function buildFooter(state, width) {
   const isAscii = getIconMode() === 'ascii';
-  const lrHint = isAscii ? '<>' : '←→';
   const topModal = getTopActiveModal(state);
 
   if (!topModal && state?.filtering) {
@@ -1702,128 +1757,32 @@ export function buildFooter(state, width) {
     return renderFooterNotice(state.notice, width, { unfiledErrors: state?.errorInboxUnfiled });
   }
 
-  const effectiveUi = getEffectiveUi(state);
-  const safeTab = clampTabIndex(state?.tab, state);
-  const tabId = getTabId(safeTab, state);
-  const slot = getCanonicalTabIndex(tabId);
-  const viewToggleLabel = effectiveUi.viewMode === 'full' ? 'simple' : 'full';
-  let pairs;
-  if (tabId === 'installed' && state?.tabFilter?.installed === 'wsl') {
-    const cur = getListForTab(state, tabId)[state?.selected?.[slot] ?? 0];
-    pairs = [[lrHint, 'tabs'], ['g', 'filter'], ['w', 'scan'], ['S', 'stop WSL']];
-    if (cur?.kind === 'wsl-harness' && cur.harness?.updateLabel) pairs.push(['u', 'update']);
-    pairs.push(['r', 'refresh'], ['Space', 'details'], ['Enter', 'actions'], ['V', viewToggleLabel], [':', 'cmds'], ['q', 'quit']);
-  } else if (tabId === 'installed') {
-    const batchCount = getSelectedBatchItems(state, 'installed').length;
-    if (batchCount > 0) {
-      pairs = [
-        ['u', `update selected (${batchCount})`],
-        ['b', 'toggle'],
-        ['Esc', 'clear'],
-        ['r', 'refresh'],
-        [lrHint, 'tabs'],
-        [':', 'cmds'],
-        ['q', 'quit'],
-      ];
-    } else {
-      const installedList = getListForTab(state, tabId);
-      const cur = installedList[state?.selected?.[slot] ?? 0];
-      const outdatedCount = getScopedUpdateTargets(state, installedList).length;
-      // #372: the header badge counts every outdated item; show auto/total when some need a manual update.
-      const totalOutdated = installedList.filter((h) => h?.updateStatus === 'outdated' && !h.ignored).length;
-      const updateAllLabel =
-        outdatedCount < totalOutdated
-          ? `update all (${outdatedCount}/${totalOutdated})`
-          : `update all (${outdatedCount})`;
-      pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['Enter', 'actions']];
-      if (cur?.itemKind === 'app') {
-        pairs.push(['l', 'launch']);
-        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
-        pairs.push(['a', 'apps']);
-      } else if (cur?.itemKind === 'skill') {
-        const skDup = resolveSkillDuplicateStatus(cur);
-        const hasMulti =
-          (Array.isArray(cur.copyHashes) && cur.copyHashes.length >= 2) ||
-          (Array.isArray(cur.paths) && cur.paths.length >= 2);
-        if (skDup === 'override' || hasMulti) {
-          pairs.push(['v', skDup === 'override' ? 'diff' : 'preview']);
-        } else if (cur.activePath) {
-          pairs.push(['v', 'preview']);
-        }
-        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
-        if (hasSkillDoctorDiagnostic(state, cur)) {
-          pairs.push(['d', 'doctor']);
-        }
-      } else {
-        pairs.push(['u', cur?.health === 'needs-repair' ? 'repair' : 'update']);
-        if (outdatedCount > 0) pairs.push(['U', updateAllLabel]);
-        if (cur?.duplicates?.length) pairs.push(['x', 'dupes']);
-        if (cur && !cur.inPath && cur.addToPathAction) pairs.push(['p', 'PATH']);
-      }
-      if (['skill', 'mcp', 'utility', 'lsp'].includes(cur?.itemKind)) pairs.push(['X', 'uninstall']);
-      pairs.push(['r', 'refresh'], ['V', viewToggleLabel], [':', 'cmds'], ['P', 'prefs'], ['q', 'quit']);
-    }
-  } else if (tabId === 'discover') {
-    const batchCount = getSelectedBatchItems(state, 'discover').length;
-    if (batchCount > 0) {
-      pairs = [
-        ['i', `install selected (${batchCount})`],
-        ['b', 'toggle'],
-        ['Esc', 'clear'],
-        ['r', 'refresh'],
-        [lrHint, 'tabs'],
-        [':', 'cmds'],
-        ['q', 'quit'],
-      ];
-    } else {
-      pairs = [
-        [lrHint, 'tabs'],
-        ['Space', 'details'],
-        ['i', 'install'],
-        ...(isDiscoverBreakdownEnabled(state) && getSubCategoriesForKind(state?.tabFilter?.discover).length > 0
-          ? [['c', 'category']]
-          : []),
-        ['r', 'refresh'],
-        ['g', 'cat'],
-        ['s', 'sort'],
-        ['V', viewToggleLabel],
-        [':', 'cmds'],
-        ['q', 'quit'],
-      ];
-    }
-  } else if (tabId === 'doctor') {
-    const docList = getListForTab(state, 'doctor');
-    const curDoc = docList[state?.selected?.[slot] ?? 0];
-    const isManualCur = curDoc?.fixTier === 'manual-guided';
-    pairs = [
-      [lrHint, 'tabs'],
-      ['Space', 'details'],
-      ...(isManualCur
-        ? [
-            ...(curDoc?.path ? [['v', 'preview'], ['o', 'open']] : []),
-            ['a', 'ask agent'],
-          ]
-        : [['f', curDoc?.kind === 'skill-override' ? 'resolve' : 'fix'], ['a', 'ask agent']]),
-      ['r', 'refresh'],
-      ['B', 'doctors'],
-      ['c', 'report'],
-      ['Enter', 'actions'],
-      ['V', viewToggleLabel],
-      ['q', 'quit'],
-    ];
-  } else {
-    pairs = [[lrHint, 'tabs'], ['Space', 'details'], ['g', 'section'], ['r', 'refresh'], ['G', 'matrix'], ['b', 'tool'], ['v', 'preview'], ['o', 'open'], ['V', viewToggleLabel], ['q', 'quit']];
-  }
-
-  const safeW = Math.max(1, Math.floor(Number(width) || 80));
-  // Subtle badge while recorded errors wait for `!` > U U (#675, #863).
+  const tabId = getTabId(clampTabIndex(state?.tab, state), state);
+  const batchCount = tabId === 'installed' || tabId === 'discover' ? getSelectedBatchItems(state, tabId).length : 0;
+  // Subtle badge while recorded errors wait for `!` > U U (#675, #863); it takes the `/ filter` slot.
   const unfiledErrors = Math.max(0, Math.floor(Number(state?.errorInboxUnfiled) || 0));
-  if (unfiledErrors > 0) pairs = [['!', `${unfiledErrors} new error${unfiledErrors === 1 ? '' : 's'}`], ...pairs];
+  const lead = unfiledErrors > 0 ? ['!', `${unfiledErrors} new error${unfiledErrors === 1 ? '' : 's'}`] : null;
+  // #754: one standard footer on every tab, capped at FOOTER_ITEM_BUDGET. Every other hotkey keeps
+  // working and is listed in `?` Help and the `:` Command Palette.
+  const pairs = [
+    lead,
+    ['Enter', 'actions'],
+    getFooterPrimaryVerb(state, tabId, batchCount),
+    lead ? null : batchCount > 0 ? ['Esc', 'clear'] : ['/', 'filter'],
+    [':', 'commands'],
+    ['q', 'quit'],
+  ]
+    .filter((p) => p !== null)
+    .slice(0, FOOTER_ITEM_BUDGET);
+  const safeW = Math.max(1, Math.floor(Number(width) || 80));
+  /** @param {boolean} compact */
+  const toParts = (compact) =>
+    pairs.map(([k, lbl]) => `${theme.keyCap(k)} ${theme.subtle(compact ? compactFooterLabel(lbl) : lbl)}`);
+  let parts = toParts(false);
+  if (1 + visibleLength(parts.join('  ')) > safeW) parts = toParts(true);
   const fittedParts = [];
   let usedW = 1; // leading space
-  for (let i = 0; i < pairs.length; i++) {
-    const [k, lbl] = pairs[i];
-    const part = `${theme.keyCap(k)} ${theme.subtle(lbl)}`;
+  for (const part of parts) {
     const partW = visibleLength(part);
     const sepW = fittedParts.length > 0 ? 2 : 0;
     if (fittedParts.length === 0) {
@@ -1844,5 +1803,7 @@ export function buildFooter(state, width) {
     statusText && safeW - usedW >= (state?.statusMessage ? 6 : visibleLength(statusText) + 4)
       ? `  ${theme.accent(isAscii ? '|' : '·')} ${(state?.statusMessage ? theme.subtle : theme.muted)(statusText)}`
       : '';
-  return truncateVisible(' ' + hintBar + status, safeW);
+  // Pad to the full width like Rows 1-2, so `hm remote screen` rows stay column-aligned (#364).
+  const line = truncateVisible(' ' + hintBar + status, safeW);
+  return line + ' '.repeat(Math.max(0, safeW - visibleLength(line)));
 }

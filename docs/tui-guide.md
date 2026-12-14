@@ -18,9 +18,11 @@ Run `hm` with no arguments to open the interactive terminal UI. Startup renders 
 
 ## Simple View vs Full View
 
-`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a compact header (with a clickable Doctor finding badge whenever issues are detected; press `3` or click it to open `Doctor`), a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`Space` or `I`).
+`hm` starts in Simple View by default: two tabs (`Installed` and `Discover`), a quiet header, a `U update all (N)` footer hint on `Installed` when updates are available, and a centered Detail Popup (`Space` or `I`). The header shows only alerts you can act on: `N updates`, a clickable Doctor finding badge (press `3` or click it to open `Doctor`), and `REMOTE` while remote control is on. When nothing needs attention it shows one subtle `✓ healthy` mark.
 
-Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clickable top-bar telemetry chips (self-update, available updates, Doctor count, WSL status, AI RAM usage), and a right-hand split Inspector pane. Pass `--simple` or `--full` for a single session, or persist your default with `hm config view <simple|full>`.
+The footer shows at most five hints on every tab: `Enter actions`, one verb for the selected row (such as `u update`, `U update all (N)`, `i install`, `f fix`, or the active batch verb), `/ filter`, `: commands`, and `q quit`. Every other key still works. `?` Help and the `:` Command Palette list them, and each palette entry shows its key.
+
+Press `V` anytime to switch to Full View, which adds `Doctor`, `Ecosystem`, clickable top-bar telemetry chips (self-update, installed count, available updates, Doctor count, WSL status, AI RAM usage, theme name), and a right-hand split Inspector pane. To keep Simple View but see the telemetry chips, turn on a `Header:` chip in Preferences (`P`). Pass `--simple` or `--full` for a single session, or persist your default with `hm config view <simple|full>`.
 
 On a narrow terminal (down to 60x18) the tab strip drops icons, then counts, then shortens labels to `Inst`, `Disc`, `Doc`, and `Eco`. If the tabs still do not fit, the strip scrolls so the active tab stays on screen. At every size, a toast sits on the bottom border row and covers no content.
 

@@ -1,5 +1,5 @@
- ◆ hm v2.5.0                                                                       2 CLI · 1 app   1 update   1 doctor  
-  1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                        t  Copper   P  prefs   ?  help 
+ ◆ hm v2.5.0                                                              2 CLI · 1 app   1 update   1 doctor   Copper  
+  1 Installed 7  │  2 Discover 8  │  3 Doctor 1  │  4 Ecosystem 3                                    P  prefs   ?  help 
 ╭─ Categories ────╮ ╭─ Discover · Skills ───────────────────────────────── 1/3 ─╮ ╭─ Inspector ────────────────────────╮
 │  ★ All        8 │ │ 3 items · top 10/cat                       ↕ Popular [s]  │ │ Superpowers (15 skills) · obra     │
 │  ◆ New & Hot  0 │ │   NAME                           STARS    VIA     STATE   │ │ ────────────────────────────────── │
@@ -31,4 +31,4 @@
 │  H  hide inst   │ │                                                           │ │                                    │
 │  L  cap: top 10 │ │                                                           │ │                                    │
 ╰─────────────────╯ ╰───────────────────────────────────────────────────────────╯ ╰────────────────────────────────────╯
-  ←→  tabs   Space  details   i  install   c  category   r  refresh   g  cat   s  sort   V  simple   :  cmds   q  quit
+  Enter  actions   i  install   /  filter   :  commands   q  quit                                                       

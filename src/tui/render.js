@@ -1,8 +1,6 @@
 import { addActionMenuHitRegions } from './action-menu-modal.js';
-import os from 'node:os';
 import { renderErrorInboxView } from './error-inbox.js';
 import { redactBackdropRow } from '../redaction.js';
-import { IS_WIN, getPlatformLabel } from '../platform.js';
 import { BRACKETED_PASTE_OFF } from './input.js';
 import {
   renderCenteredOverlay,
@@ -35,6 +33,7 @@ import { buildAboutModal } from './about.js';
 import { buildPathShadowModal, PATH_SHADOW_OPTIONS } from './path-shadow.js';
 import { buildSkillDriftModal, SKILL_DRIFT_OPTIONS } from './skill-drift.js';
 import { buildCommandPaletteItems, buildCommandPaletteModal } from './palette.js';
+import { buildTopChipSpecs, TOP_CHIP_DROP_ORDER } from './render-chips.js';
 import { renderBackupModal } from './backup.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
 import { redactSecretsText } from '../diff.js';
@@ -61,7 +60,6 @@ import {
 } from '../ansi.js';
 import { applyDiscoverCategoryLimit } from '../discover.js';
 import { getAppVersion } from '../app-version.js';
-import { formatBytes } from '../updater.js';
 import {
   getCanonicalTabIndex,
   getEffectiveUi,
@@ -79,10 +77,6 @@ import {
   getInstalledUnifiedList,
   getDiscoverList,
   getDoctorItems,
-  getActionableDoctorSummary,
-  shouldShowSimpleDoctorAlert,
-  canQuickJumpSimpleDoctor,
-  getDesktopList,
   getEcosystemRows,
   applyTabCategoryFilter,
   getListForTab,
@@ -130,7 +124,7 @@ export function buildHelpOverlay(totalW, state = null, totalH = 25, meta = null)
         { keys: `${theme.keyCap('u')} / ${theme.keyCap('U')} ${theme.keyCap('b')} ${theme.keyCap('B')} ${theme.keyCap('X')}`, desc: 'Update / Update ALL / Batch select / Outdated / Uninstall' },
         { keys: `${theme.keyCap('l')} ${theme.keyCap('a')} ${theme.keyCap('x')} ${theme.keyCap('p')} ${theme.keyCap('d')}`, desc: 'Launch / Toggle apps / Dupes / PATH / Doctor' },
         { keys: `${theme.keyCap('w')} ${theme.keyCap('S')}`, desc: `WSL scan / Stop VM (Installed ${g.arrowR} WSL)` },
-        { keys: `${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('H')} ${theme.keyCap('L')}`, desc: 'Install / Web / Batch / Hide / Limit (Discover)' },
+        { keys: `${theme.keyCap('i')} ${theme.keyCap('o')} ${theme.keyCap('b')}/${theme.keyCap('B')} ${theme.keyCap('c')} ${theme.keyCap('H')} ${theme.keyCap('L')}`, desc: 'Install / Web / Batch / Sub-category / Hide / Limit (Discover)' },
         { keys: `${theme.keyCap('f')} ${theme.keyCap('F')} ${theme.keyCap('K')} ${theme.keyCap('O')} ${theme.keyCap('B')} ${theme.keyCap('c')}`, desc: 'Fix / All / Cache prune / Clean .old / Doctors / Copy report' },
         { keys: `${theme.keyCap('G')} ${theme.keyCap('H')} ${theme.keyCap('b')} ${theme.keyCap('f')}`, desc: 'Group MCP / Hide uncfg / Tool pivot / Skill drift (Ecosystem)' },
       ],
@@ -823,7 +817,6 @@ function buildFrame(state, cols, rows, hitMap) {
       hitMap.modalItems = [];
       hitMap.helpBtn = null;
       hitMap.prefsBtn = null;
-      hitMap.themeBtn = null;
       hitMap.confirmBtns = null;
       hitMap.confirmMaxScroll = 0;
       hitMap.inspectorBounds = null;
@@ -886,7 +879,6 @@ function buildFrame(state, cols, rows, hitMap) {
   const outdatedCount = applyTabCategoryFilter('installed', installedAll, 'updates').length;
   const repairCount = installedCli.filter((h) => h.health === 'needs-repair').length;
   const diagErrors = renderState?.doctorDiagnostics?.summary?.errors ?? repairCount;
-  const runningWsl = (renderState?.wslInfo?.distros || []).filter((d) => d.state === 'Running').length;
 
   const lines = [];
 
@@ -911,96 +903,20 @@ function buildFrame(state, cols, rows, hitMap) {
           : '';
   const brand = `${brandPrefix}${selfUpChip}${spin}${refreshingChip}`;
 
-  const hasSecondaryChip = Boolean(
-    effectiveUi.showDoctorChip || effectiveUi.showWslChip || effectiveUi.showRamChip
-  );
-  const showInstalledChip = effectiveUi.viewMode !== 'simple' || hasSecondaryChip;
-  const chipSpecs = [];
-  if (showInstalledChip) {
-    chipSpecs.push({
-      id: 'installed',
-      str: theme.chip(
-        `${installedCli.length} CLI${renderState?.detectDesktopApps ? ` ${isAscii ? '|' : '·'} ${getDesktopList(renderState).length} app` : ''}`,
-        theme.subtle
-      ),
-    });
-  }
-  chipSpecs.push({
-    id: 'updates',
-    str:
-      outdatedCount > 0
-        ? theme.chip(`${outdatedCount} update${outdatedCount > 1 ? 's' : ''}`, theme.warn)
-        : theme.chip('up to date', theme.ok),
+  const chipSpecs = buildTopChipSpecs(renderState, {
+    effectiveUi,
+    width: W,
+    isAscii,
+    installedCount: installedCli.length,
+    outdatedCount,
+    diagErrors,
+    doctor,
+    visibleTabCount: visibleTabs.length,
   });
-  if (effectiveUi.showDoctorChip) {
-    const canKeyJump = canQuickJumpSimpleDoctor(renderState);
-    const keySuffix = canKeyJump ? ` [${visibleTabs.length + 1}]` : '';
-    const baseText =
-      diagErrors > 0
-        ? `${diagErrors} error${diagErrors > 1 ? 's' : ''}`
-        : doctor.length > 0
-          ? `${doctor.length} doctor`
-          : 'clean';
-    const chipColor = diagErrors > 0 ? theme.err : doctor.length > 0 ? theme.warn : theme.ok;
-    chipSpecs.push({
-      id: 'doctor',
-      resetFilter: canKeyJump,
-      str: theme.chip(`${baseText}${keySuffix}`, chipColor),
-    });
-  } else if (effectiveUi.viewMode === 'simple' && renderState?.config?.ui?.showDoctorChip !== false) {
-    const actionableDoc = getActionableDoctorSummary(renderState, doctor);
-    if (shouldShowSimpleDoctorAlert(renderState, actionableDoc)) {
-      const hasErrors = actionableDoc.errors > 0;
-      const glyph = hasErrors ? icons.error : icons.warn;
-      const canKeyJump = canQuickJumpSimpleDoctor(renderState, actionableDoc);
-      const keySuffix = canKeyJump ? ` [${visibleTabs.length + 1}]` : '';
-      chipSpecs.push({
-        id: 'doctor',
-        resetFilter: true,
-        str: theme.chip(
-          `${glyph} ${actionableDoc.actionable} doctor${keySuffix}`,
-          hasErrors ? theme.err : theme.warn
-        ),
-      });
-    }
-  }
-  if (W >= 92) {
-    if (IS_WIN && effectiveUi.showWslChip && renderState?.wslInfo?.available) {
-      const wslRam = renderState?.processInfo?.wslVm?.running
-        ? ` ${formatBytes(renderState.processInfo.wslVm.ramBytes)}`
-        : '';
-      chipSpecs.push({
-        id: 'wsl',
-        str:
-          runningWsl > 0
-            ? theme.chip(`WSL ${runningWsl} on${wslRam}`, theme.ok)
-            : theme.chip('WSL idle', theme.muted),
-      });
-    } else if (!IS_WIN && effectiveUi.viewMode === 'full') {
-      chipSpecs.push({ id: 'platform', str: theme.chip(getPlatformLabel(), theme.accent2) });
-    }
-  }
-  if (W >= 106 && effectiveUi.showRamChip && renderState?.processInfo?.totalAiRamBytes > 0) {
-    const totalHostGb = Math.max(1, Math.round(os.totalmem() / (1024 ** 3)));
-    const aiRamCompact = formatBytes(renderState.processInfo.totalAiRamBytes).replace(' GB', 'G').replace(' MB', 'M');
-    chipSpecs.push({ id: 'ram', str: theme.chip(`AI ${aiRamCompact}/${totalHostGb}G`, theme.info) });
-  }
-  if (renderState?.remoteControl?.enabled) {
-    const rc = renderState.remoteControl;
-    const rcLabel = rc.isLan
-      ? rc.readonly
-        ? 'REMOTE LAN RO'
-        : 'REMOTE LAN'
-      : rc.readonly
-        ? 'REMOTE RO'
-        : 'REMOTE';
-    const rcColor = rc.isLan ? theme.warn : theme.accent2;
-    chipSpecs.push({ id: 'remote', str: theme.chip(rcLabel, rcColor) });
-  }
   // Too narrow: drop whole chips, least important first, so `truncateVisible` never clips REMOTE (#511).
   const joinChips = () => chipSpecs.map((ch) => ch.str).join(' ') + ' ';
   let rightChips = joinChips();
-  for (const id of ['ram', 'platform', 'wsl', 'installed', 'doctor', 'updates']) {
+  for (const id of TOP_CHIP_DROP_ORDER) {
     if (visibleLength(brand) + 1 + visibleLength(rightChips) <= W) break;
     const at = chipSpecs.findIndex((ch) => ch.id === id);
     if (at < 0) continue;
@@ -1033,11 +949,9 @@ function buildFrame(state, cols, rows, hitMap) {
 
   // ── 2. Tab Strip ──
   const showTabIcons = W >= 96 && getIconMode() === 'nerd';
-  const themeShort = (getTheme()?.name || 'theme').split(' ')[0];
-  const themeHint = effectiveUi.showThemeHint && W >= 104 ? `${theme.keyCap('t')} ${theme.muted(themeShort)}  ` : '';
   const prefsHint = W >= 78 ? `${theme.keyCap('P')} ${theme.muted('prefs')}  ` : '';
   const helpHint = `${theme.keyCap('?')} ${theme.muted('help')} `;
-  const rightHints = themeHint + prefsHint + helpHint;
+  const rightHints = prefsHint + helpHint;
   const maxLeftW = W - visibleLength(rightHints) - 1;
   const tabStrip = buildTabStrip(visibleTabs, counts, safeTab, maxLeftW, { showIcons: showTabIcons, isAscii });
   const leftTabs = tabStrip.text;
@@ -1054,19 +968,10 @@ function buildFrame(state, cols, rows, hitMap) {
     }));
     const helpW = visibleLength(helpHint);
     const prefsW = visibleLength(prefsHint);
-    const themeW = visibleLength(themeHint);
     hitMap.helpBtn = { row: 2, startCol: Math.max(1, W - helpW + 1), endCol: W };
     hitMap.prefsBtn =
       prefsW > 0
         ? { row: 2, startCol: Math.max(1, W - helpW - prefsW + 1), endCol: Math.max(1, W - helpW) }
-        : null;
-    hitMap.themeBtn =
-      themeW > 0
-        ? {
-            row: 2,
-            startCol: Math.max(1, W - helpW - prefsW - themeW + 1),
-            endCol: Math.max(1, W - helpW - prefsW),
-          }
         : null;
     hitMap.rows = [];
     hitMap.modalItems = [];

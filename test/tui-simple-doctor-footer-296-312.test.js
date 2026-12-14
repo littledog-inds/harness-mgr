@@ -501,7 +501,8 @@ test('#312: Installed tab footer shows U update all (N) right after u update whe
         const plain = stripAnsi(raw);
         if (!color) assert.equal(raw, plain, 'NO_COLOR footer must emit zero ANSI escapes');
         assert.ok(visibleLength(raw) <= width, `Footer overflow (color=${color}, w=${width}): ${plain}`);
-        assert.match(plain, /u\s*\]?\s+update\s+\[?\s*U\s*\]?\s+update all \(1\)/, `Expected U update all (1) right after u update (${width}): ${plain}`);
+        // #754: one primary verb per footer; with outdated rows it is U update all (N).
+        assert.match(plain, /U\s*\]?\s+update all \(1\)/, `Expected U update all (1) (${width}): ${plain}`);
         assert.ok(!plain.endsWith('[…') && !plain.endsWith('…'), `Footer at ${width} must not awkwardly truncate mid-hint: ${plain}`);
       }
     }
@@ -537,7 +538,7 @@ test('#312: Installed tab footer shows U update all (N) right after u update whe
     const wslState = { ...mixedState, tabFilter: { ...mixedState.tabFilter, installed: 'wsl' } };
     assert.ok(!stripAnsi(buildFooter(wslState, 120)).includes('update all'));
 
-    // 6. Selected desktop app row at 80 cols keeps U update all (1) visible alongside l launch
+    // 6. Selected desktop app row at 80 cols: the one primary verb is l launch (#754)
     const appSelectedState = makeSimpleState({
       harnesses: [
         makeHarness('claude', 'Claude Code', { updateStatus: 'outdated', latestVersion: '2.0.0' }),
@@ -563,7 +564,8 @@ test('#312: Installed tab footer shows U update all (N) right after u update whe
     });
     const appFooter80 = stripAnsi(buildFooter(appSelectedState, 80));
     assert.ok(visibleLength(appFooter80) <= 80);
-    assert.ok(appFooter80.includes('launch') && appFooter80.includes('update all (1)'), `App-selected 80-col footer must keep launch and U update all (1): ${appFooter80}`);
+    assert.match(appFooter80, /l\]?\s+launch/, `App-selected 80-col footer must show l launch: ${appFooter80}`);
+    assert.ok(!appFooter80.includes('update all'), `#754: one primary verb only: ${appFooter80}`);
 
     // 7. Status message at tight 80-col width never corrupts the last fitted key hint
     const tightStatusState = { ...oneOutdatedState, statusMessage: 'Refreshed versions' };

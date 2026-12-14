@@ -1,0 +1,99 @@
+// Command Palette entries for the direct hotkeys that the decluttered main footer no longer lists (#754).
+// Each entry shows its key as the hint and runs that key through the normal keypress dispatcher, so the
+// palette and the hotkey always do the same thing.
+// It must not import state.js: state.js -> settings.js -> palette.js would form an import cycle.
+
+/**
+ * @typedef {{ id: string, category: string, label: string, hint: string, keywords: string[], run: () => any }} ShortcutPaletteItem
+ */
+
+/** Per-tab hotkeys: [key, label, keywords]. */
+const TAB_SHORTCUTS = Object.freeze({
+  installed: [
+    ['u', 'Update / Repair Selected Item', ['update', 'upgrade', 'repair', 'selected']],
+    ['U', 'Update All Outdated', ['update', 'all', 'outdated', 'upgrade', 'bulk']],
+    ['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']],
+  ],
+  discover: [
+    ['i', 'Install Selected Item', ['install', 'add', 'selected']],
+    ['c', 'Cycle Sub-Category', ['category', 'subcategory', 'sub-category', 'skills', 'mcp', 'cycle']],
+    ['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']],
+  ],
+  doctor: [['f', 'Fix Selected Finding', ['fix', 'repair', 'resolve', 'finding', 'doctor']]],
+  ecosystem: [['X', 'Uninstall Selected Item', ['uninstall', 'remove', 'delete', 'selected']]],
+});
+
+/**
+ * Build the hotkey entries for the Command Palette.
+ * @param {Record<string, any>} s TUI state.
+ * @param {Record<string, any>} act Palette actions (`pressKey`, `runAllDoctors`, `copyDoctorReport`).
+ * @param {string[]} visibleTabIds Tab ids in strip order (`effectiveUi.visibleTabIds`).
+ * @returns {ShortcutPaletteItem[]}
+ */
+export function buildShortcutPaletteItems(s, act, visibleTabIds) {
+  /** @param {string} key */
+  const press = (key) => () => act.pressKey?.(key);
+  /** @type {ShortcutPaletteItem[]} */
+  const items = [
+    {
+      id: 'key:filter',
+      category: 'Actions',
+      label: 'Filter List (Live Search)',
+      hint: '/',
+      keywords: ['filter', 'search', 'find', 'live', 'slash'],
+      run: press('/'),
+    },
+    {
+      id: 'key:category',
+      category: 'Actions',
+      label: 'Cycle Category Filter',
+      hint: 'g',
+      keywords: ['category', 'filter', 'group', 'section', 'cycle'],
+      run: press('g'),
+    },
+    {
+      id: 'key:sort',
+      category: 'Actions',
+      label: 'Cycle Sort Order',
+      hint: 's',
+      keywords: ['sort', 'order', 'cycle'],
+      run: press('s'),
+    },
+    {
+      id: 'action:run-all-doctors',
+      category: 'Actions',
+      label: 'Run All Native Doctors',
+      hint: 'B',
+      keywords: ['doctor', 'doctors', 'native', 'run', 'all', 'diagnostics', 'health', 'check', 'audit'],
+      run: () => act.runAllDoctors?.(),
+    },
+    {
+      id: 'action:copy-doctor-report',
+      category: 'Actions',
+      label: 'Copy Redacted Doctor Report',
+      hint: 'c',
+      keywords: ['copy', 'clipboard', 'redacted', 'doctor', 'report', 'diagnostics', 'share', 'bug', 'issue'],
+      run: () => act.copyDoctorReport?.(),
+    },
+  ];
+  const tabId = resolvePaletteTabId(s, visibleTabIds);
+  for (const [key, label, keywords] of TAB_SHORTCUTS[tabId] || []) {
+    items.push({ id: `key:${tabId}:${key}`, category: 'Actions', label, hint: key, keywords, run: press(key) });
+  }
+  return items;
+}
+
+/**
+ * Active tab id, resolved the same way as `getTabId()` in state.js (including a temporarily revealed tab).
+ * @param {Record<string, any>} s
+ * @param {string[]} visibleTabIds
+ * @returns {string}
+ */
+export function resolvePaletteTabId(s, visibleTabIds) {
+  if (typeof s?.tab === 'string') return s.tab;
+  const ids = Array.isArray(visibleTabIds) && visibleTabIds.length > 0 ? [...visibleTabIds] : ['installed', 'discover'];
+  const temp = s?.tempRevealedTab;
+  if (typeof temp === 'string' && !ids.includes(temp)) ids.push(temp);
+  const idx = Number.isFinite(s?.tab) ? Math.max(0, Math.min(Math.floor(s.tab), ids.length - 1)) : 0;
+  return ids[idx];
+}
