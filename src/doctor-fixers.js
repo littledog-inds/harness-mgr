@@ -62,6 +62,11 @@ import {
   resolveKeepLatestOldPolicy,
 } from './doctor/artifacts.js';
 import {
+  isToolchainAutoFixable,
+  resolveAvailableToolchainInstall,
+  buildToolchainGuidance,
+} from './doctor-fix-toolchain.js';
+import {
   applyNodeUpgradeFix,
   isNodeUpgradeAutoFixable,
   NODE_DOCTOR_KINDS,
@@ -236,6 +241,7 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'state-bloat': 'confirm-with-diff',
   'lsp-broken': 'confirm-with-diff',
   'lsp-unwired': 'confirm-with-diff',
+  // Tier 2 when an available installer binary exists on the host, else manual-guided (getItemFixTier).
   toolchain: 'confirm-with-diff',
   duplicate: 'confirm-with-diff',
   'hm-shadowed': 'confirm-with-diff',
@@ -325,7 +331,7 @@ export function isFixableWinTomlBackslashItem(item) {
 /**
  * Item-aware fixability tier resolver used uniformly by diagnostics, summaries, planning, CLI, and TUI.
  * @param {any} item
- * @param {{ platform?: string }} [opts]
+ * @param {{ platform?: string, [key: string]: any }} [opts]
  * @returns {FixTier}
  */
 export function getItemFixTier(item, opts) {
@@ -339,6 +345,9 @@ export function getItemFixTier(item, opts) {
   }
   if (item.kind === 'artifact' && isManualArtifactItem(item)) {
     return FIX_TIERS.MANUAL_GUIDED;
+  }
+  if (item.kind === 'toolchain') {
+    return isToolchainAutoFixable(item, opts) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'path-hygiene') {
     const platform =
@@ -431,7 +440,7 @@ export function summarizeFixTiers(items) {
 /**
  * Returns true if a specific Doctor item has an automated Tier 1 or Tier 2 fixer available.
  * @param {any} item
- * @param {{ platform?: string }} [opts]
+ * @param {{ platform?: string, [key: string]: any }} [opts]
  * @returns {boolean}
  */
 export function isItemAutoFixable(item, opts) {
@@ -469,8 +478,9 @@ export function isItemAutoFixable(item, opts) {
     case 'state-bloat':
       return PRUNABLE_STATE_BLOAT_IDS.has(String(item.stateBloat?.id || ''));
     case 'lsp-broken':
-    case 'toolchain':
       return true;
+    case 'toolchain':
+      return isToolchainAutoFixable(item, opts);
     case 'lsp-unwired':
       return Boolean(item.lsp?.id && Array.isArray(item.missingHarnesses) && item.missingHarnesses.length > 0);
     case 'node-eol':
@@ -4169,61 +4179,6 @@ async function applyStateBloatFix(plan, opts = {}) {
 // Tier 2 Fixer 4: lsp-broken & toolchain (catalog install command preview + exec)
 // ═════════════════════════════════════════════════════════════════════════════
 
-const TOOLCHAIN_TO_UTILITY_ID = Object.freeze({
-  node: 'util-node',
-  npm: 'util-node',
-  npx: 'util-node',
-  git: 'util-git',
-  go: 'util-go',
-  cargo: 'util-rustup',
-  rustup: 'util-rustup',
-  uv: 'util-uv',
-  uvx: 'util-uv',
-  gh: 'util-gh',
-  skills: 'util-skills-cli',
-});
-
-const TOOLCHAIN_CANONICAL_NAME = Object.freeze({
-  node: 'node',
-  npm: 'node',
-  npx: 'node',
-  git: 'git',
-  go: 'go',
-  cargo: 'cargo',
-  rustup: 'cargo',
-  uv: 'uv',
-  uvx: 'uv',
-});
-
-// Minimal defensive fallback used only when active registry omits core utility entries (e.g. empty/synthetic registry).
-const CORE_TOOLCHAIN_INSTALL_FALLBACKS = Object.freeze({
-  node: {
-    win32: { label: 'winget install --id OpenJS.NodeJS.LTS -e', cmd: 'winget', args: ['install', '--id', 'OpenJS.NodeJS.LTS', '-e'] },
-    darwin: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
-    linux: { label: 'brew install node', cmd: 'brew', args: ['install', 'node'] },
-  },
-  git: {
-    win32: { label: 'winget install --id Git.Git -e', cmd: 'winget', args: ['install', '--id', 'Git.Git', '-e'] },
-    darwin: { label: 'brew install git', cmd: 'brew', args: ['install', 'git'] },
-    linux: { label: 'brew install git', cmd: 'brew', args: ['install', 'git'] },
-  },
-  go: {
-    win32: { label: 'winget install --id GoLang.Go -e', cmd: 'winget', args: ['install', '--id', 'GoLang.Go', '-e'] },
-    darwin: { label: 'brew install go', cmd: 'brew', args: ['install', 'go'] },
-    linux: { label: 'brew install go', cmd: 'brew', args: ['install', 'go'] },
-  },
-  cargo: {
-    win32: { label: 'winget install --id Rustlang.Rustup -e', cmd: 'winget', args: ['install', '--id', 'Rustlang.Rustup', '-e'] },
-    darwin: { label: 'brew install rustup', cmd: 'brew', args: ['install', 'rustup'] },
-    linux: { label: 'brew install rustup', cmd: 'brew', args: ['install', 'rustup'] },
-  },
-  uv: {
-    win32: { label: 'winget install --id astral-sh.uv -e', cmd: 'winget', args: ['install', '--id', 'astral-sh.uv', '-e'] },
-    darwin: { label: 'brew install uv', cmd: 'brew', args: ['install', 'uv'] },
-    linux: { label: 'brew install uv', cmd: 'brew', args: ['install', 'uv'] },
-  },
-});
-
 function matchLspCatalogEntryExact(entries, lsp, discoverQuery) {
   const exactIds = [lsp.id, lsp.command, discoverQuery]
     .filter((x) => typeof x === 'string' && x.trim())
@@ -4258,12 +4213,9 @@ function matchLspCatalogEntryExact(entries, lsp, discoverQuery) {
 
 async function resolveCatalogInstallForItem(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  let registry = opts.registry;
-  if (!registry) {
-    const regMod = await loadLazyMod('registry', REGISTRY_MOD_URL);
-    registry = regMod.getActiveRegistry({ readOnly: true });
-  }
-  const { resolveStandaloneUtilityInstallAction } = await loadLazyMod('utilities', UTILITIES_MOD_URL);
+  const regMod = await loadLazyMod('registry', REGISTRY_MOD_URL);
+  const registry = opts.registry || regMod.getActiveRegistry({ readOnly: true });
+  const { resolveStandaloneUtilityInstallAction, resolveStandaloneInstallerCommand } = await loadLazyMod('utilities', UTILITIES_MOD_URL);
 
   if (item?.kind === 'lsp-broken') {
     const lsp = item.lsp || {};
@@ -4288,52 +4240,13 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
 
   if (item?.kind === 'toolchain') {
     const toolName = String(item?.toolchain?.name || '').trim().toLowerCase();
-    const targetUtilId = Object.hasOwn(TOOLCHAIN_TO_UTILITY_ID, toolName) ? TOOLCHAIN_TO_UTILITY_ID[toolName] : null;
-    const queryName = Object.hasOwn(TOOLCHAIN_CANONICAL_NAME, toolName) ? TOOLCHAIN_CANONICAL_NAME[toolName] : toolName;
-    const utilities = Array.isArray(registry?.utilities) ? registry.utilities : [];
-    const matched =
-      (targetUtilId
-        ? utilities.find((u) => typeof u?.id === 'string' && u.id.trim().toLowerCase() === targetUtilId)
-        : null) ||
-      utilities.find((u) => {
-        const alt = Array.isArray(u?.altCmds) ? u.altCmds : [];
-        const hay = [u?.id, u?.checkCmd, ...alt, u?.name]
-          .filter((x) => typeof x === 'string')
-          .map((x) => x.trim().toLowerCase());
-        return hay.includes(toolName) || hay.includes(queryName) || hay.includes(`util-${queryName}`);
-      }) ||
-      null;
-    if (matched) {
-      const resolveOpts = {
-        ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
-        ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
-        ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
-      };
-      const act = resolveStandaloneUtilityInstallAction(matched, resolveOpts);
-      if (act) {
-        return {
-          entry: matched,
-          installAction: act,
-          discoverFilter: 'utility',
-          discoverQuery: matched.checkCmd || queryName,
-        };
-      }
-    }
-    const fallbackGroup =
-      !matched && Object.hasOwn(CORE_TOOLCHAIN_INSTALL_FALLBACKS, queryName)
-        ? CORE_TOOLCHAIN_INSTALL_FALLBACKS[queryName]
-        : null;
-    let fallback =
-      fallbackGroup && Object.hasOwn(fallbackGroup, platform) ? fallbackGroup[platform] : null;
-    if (fallback?.cmd === 'brew' && (opts.hasBrew === false || opts.brewCmd === null)) {
-      fallback = null;
-    }
-    return {
-      entry: matched || null,
-      installAction: fallback ? { ...fallback, args: [...fallback.args] } : null,
-      discoverFilter: 'utility',
-      discoverQuery: queryName,
-    };
+    return resolveAvailableToolchainInstall(toolName, {
+      ...opts,
+      platform,
+      registry,
+      validateAction: regMod.validateInstallAction,
+      verifyOutsideCheckout: resolveStandaloneInstallerCommand,
+    });
   }
 
   return { entry: null, installAction: null, discoverFilter: 'all', discoverQuery: '' };
@@ -4341,6 +4254,7 @@ async function resolveCatalogInstallForItem(item, opts = {}) {
 
 async function planInstallFix(item, opts = {}) {
   const resolved = await resolveCatalogInstallForItem(item, opts);
+  const isToolchain = item?.kind === 'toolchain';
   const base = {
     kind: item?.kind || 'toolchain',
     key: item?.key || `${item?.kind}:${resolved.discoverQuery}`,
@@ -4356,9 +4270,10 @@ async function planInstallFix(item, opts = {}) {
   if (!resolved.installAction?.cmd) {
     return {
       ...base,
+      ...(isToolchain ? { fixTier: FIX_TIERS.MANUAL_GUIDED, remediationSteps: buildToolchainGuidance(item) } : {}),
       ok: true,
       status: 'skipped',
-      reason: `No unambiguous automated installer available for ${resolved.discoverQuery || item?.title} on this platform (open Discover or install manually)`,
+      reason: `No available automated installer found for ${resolved.discoverQuery || item?.title} on this host (open Discover or install manually)`,
     };
   }
 

@@ -21,6 +21,7 @@ import {
   isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
 } from './doctor/dangling-preview.js';
 import { buildArtifactRemediationSteps } from './doctor/artifacts.js';
+import { buildToolchainGuidance } from './doctor-fix-toolchain.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -622,6 +623,9 @@ export function buildTier3RemediationSteps(item, opts = {}) {
       break;
     case 'artifact':
       steps = buildArtifactRemediationSteps(item, safePath);
+      break;
+    case 'toolchain':
+      steps = buildToolchainGuidance(item);
       break;
     case 'shim': {
       steps = [
