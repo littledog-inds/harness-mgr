@@ -112,11 +112,14 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
     } else if (!item.addPathDir || !allKeys.has(key(item.addPathDir))) {
       continue;
     }
+    const wasPathHygiene = item.kind === 'path-hygiene';
     item.kind = 'path-pending-restart';
     item.severity = 'info';
     item.subtitle = 'pending shell restart';
     item.title += ' (pending shell restart)';
-    item.detail += ' Open a new terminal to load the saved PATH.';
+    item.detail += wasPathHygiene
+      ? ' Saved PATH is already clean; open a new terminal to load the saved PATH.'
+      : ' Open a new terminal to load the saved PATH.';
     item.actions = [];
   }
 }
@@ -509,7 +512,15 @@ export function runDoctorDiagnostics({
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform, cwd: effectiveCwd, ...(typeof isWsl === 'boolean' ? { isWsl } : {}) });
+  const pathAndTools = checkPathAndToolchains({
+    pathEnv,
+    pathExt,
+    env,
+    platform,
+    cwd: effectiveCwd,
+    homeDir: effectiveHomeDir,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
+  });
   items.push(...pathAndTools.items);
   markPersistedPathFixes(items, {
     platform: platform || process.platform, env: env || process.env,

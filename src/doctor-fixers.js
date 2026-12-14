@@ -44,6 +44,7 @@ import { installFindingTier, planInstallFinding, applyInstallFinding } from './d
 import { skillDisclosureFixTier, planSkillDisclosureFinding, applySkillSplitDoctorFix } from './doctor/fix-skill-disclosure.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import { splitPathQuoteAware } from './doctor/path-split.js';
+import { isDefaultOptionalToolPath } from './doctor/toolchains.js';
 import {
   getCacheBloatFixTier,
   planCacheBloatFix as planCacheBloatFixImpl,
@@ -1180,14 +1181,22 @@ function expandWindowsEnvVars(entry, envObj) {
   return { expanded, hasUnresolved };
 }
 
+function isOptionalMissingUserPathEntry(expanded, rawUnquoted, opts) {
+  return (
+    isDefaultOptionalToolPath(expanded, opts) ||
+    (rawUnquoted !== expanded && isDefaultOptionalToolPath(rawUnquoted, opts))
+  );
+}
+
 /**
  * Pure deterministic cleaner for Windows User PATH strings.
  * Preserves unexpanded `%VAR%` tokens, WSL/remote UNC entries, relative paths,
- * unresolved `%VAR%` entries, offline/unmounted drive entries (where the drive root cannot be stat'd),
+ * unresolved `%VAR%` entries, default optional SDK tool directories (e.g. `%USERPROFILE%\.dotnet\tools`),
+ * offline/unmounted drive entries (where the drive root cannot be stat'd),
  * and inaccessible/indeterminate directories (only prunes provably missing ENOENT/ENOTDIR local absolute dirs on online drives).
  *
  * @param {string} rawUserPath
- * @param {{ platform?: string, env?: Record<string, string | undefined>, statFn?: (p: string) => any, fsOps?: { statSync?: (p: string) => any }, fs?: { statSync?: (p: string) => any } }} [opts]
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, homeDir?: string | null, statFn?: (p: string) => any, fsOps?: { statSync?: (p: string) => any }, fs?: { statSync?: (p: string) => any } }} [opts]
  */
 export function computeCleanedUserPath(rawUserPath, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -1280,6 +1289,7 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
       continue;
     }
 
+    const optionalCheckOpts = { isWin, env: opts.env, homeDir: opts.homeDir };
     if (customStatFn) {
       try {
         const st = customStatFn(expanded);
@@ -1287,6 +1297,8 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
           keptEntries.push(rawEntry);
         } else if (st && typeof st.isDirectory === 'function' && !st.isDirectory()) {
           removedDead.push(rawEntry);
+        } else if (isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+          keptEntries.push(rawEntry);
         } else if (!isWin || isWinDriveRootAccessible(expanded)) {
           removedDead.push(rawEntry);
         } else {
@@ -1294,7 +1306,9 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
           keptIndeterminate.push(rawEntry);
         }
       } catch (err) {
-        if ((err?.code === 'ENOENT' || err?.code === 'ENOTDIR') && (!isWin || isWinDriveRootAccessible(expanded))) {
+        if (err?.code === 'ENOENT' && isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+          keptEntries.push(rawEntry);
+        } else if ((err?.code === 'ENOENT' || err?.code === 'ENOTDIR') && (!isWin || isWinDriveRootAccessible(expanded))) {
           removedDead.push(rawEntry);
         } else {
           keptEntries.push(rawEntry);
@@ -1314,7 +1328,9 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
         removedDead.push(rawEntry);
       }
     } catch (err) {
-      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      if (err?.code === 'ENOENT' && isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+        keptEntries.push(rawEntry);
+      } else if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
         if (!isWin || isWinDriveRootAccessible(expanded)) {
           removedDead.push(rawEntry);
         } else {
@@ -1377,7 +1393,7 @@ function createDefaultWinUserPathAdapter() {
       const psExe = resolveWindowsPowerShellExe();
       execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_USER_PATH_PS], {
         encoding: 'utf8',
-        timeout: 10000,
+        timeout: 15000,
         windowsHide: true,
         shell: false,
         env: {
@@ -1434,6 +1450,7 @@ async function planPathHygieneFix(item, opts = {}) {
     const cleaned = computeCleanedUserPath(cur.value, {
       platform: 'win32',
       env: opts.env || process.env,
+      homeDir: opts.homeDir,
       statFn: opts.statFn,
       fsOps: opts.fsOps || opts.fs,
     });
@@ -1519,6 +1536,7 @@ async function applyPathHygieneFix(plan, opts = {}) {
     const cleaned = computeCleanedUserPath(cur.value, {
       platform: 'win32',
       env: opts.env || process.env,
+      homeDir: opts.homeDir,
       statFn: opts.statFn,
       fsOps: opts.fsOps || opts.fs,
     });

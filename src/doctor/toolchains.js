@@ -1,5 +1,6 @@
 // Doctor submodule: toolchains.js
 
+import os from 'node:os';
 import path from 'node:path';
 import { IS_WSL } from '../platform.js';
 import { nativePathEntry } from '../inventory-cache.js';
@@ -11,6 +12,95 @@ import { CORE_TOOLCHAINS } from './constants.js';
 const ESSENTIAL_TOOLCHAINS = new Set(['node', 'npm', 'git']);
 const MAC_CRYPTEX_PATH_RE =
   /^(?:\/private)?\/var\/run\/com\.apple\.security\.cryptexd(?:\/|$)|^\/System\/Cryptexes(?:\/|$)/;
+const DEFAULT_OPTIONAL_TOOL_SUBDIRS = Object.freeze([
+  Object.freeze(['.dotnet', 'tools']),
+]);
+
+function collectCandidateHomes(opts, isWin) {
+  const out = [];
+  const add = (val) => {
+    if (typeof val !== 'string') return;
+    const t = val.trim();
+    if (!t || t === '/' || /^[A-Za-z]:[\\/]?$/.test(t)) return;
+    if (!out.includes(t)) out.push(t);
+  };
+  const hasExplicitHome = opts.homeDir !== undefined;
+  const hasExplicitEnv = opts.env !== undefined;
+  if (typeof opts.homeDir === 'string') add(opts.homeDir);
+  if (hasExplicitEnv && opts.env && typeof opts.env === 'object') {
+    if (isWin) add(opts.env.USERPROFILE);
+    add(opts.env.HOME);
+  }
+  if (!hasExplicitHome && !hasExplicitEnv) {
+    if (isWin) add(process.env.USERPROFILE);
+    add(process.env.HOME);
+    add(os.homedir());
+  }
+  return out;
+}
+
+/**
+ * Returns true if `dirPath` is a well-known installer-seeded user tool directory (such as
+ * `~/.dotnet/tools`, added to PATH by the .NET SDK installer before any global tool is installed)
+ * that is expected to be absent on disk until a global tool is installed.
+ * Normalizes paths before matching so traversal segments cannot spoof an allowlisted directory.
+ *
+ * @param {unknown} dirPath
+ * @param {{ isWin?: boolean, platform?: string, homeDir?: string | null, env?: Record<string, string | undefined> }} [opts]
+ * @returns {boolean}
+ */
+export function isDefaultOptionalToolPath(dirPath, opts = {}) {
+  if (typeof dirPath !== 'string') return false;
+  const trimmed = dirPath.trim().replace(/^"|"$/g, '').trim();
+  if (!trimmed) return false;
+  const isWin =
+    typeof opts.isWin === 'boolean'
+      ? opts.isWin
+      : (opts.platform || process.platform) === 'win32';
+
+  if (isWin) {
+    const normWin = path.win32.normalize(trimmed.replace(/\//g, '\\')).replace(/\\+$/, '').toLowerCase();
+    for (const segments of DEFAULT_OPTIONAL_TOOL_SUBDIRS) {
+      const relWin = segments.join('\\').toLowerCase();
+      if (
+        normWin === `%userprofile%\\${relWin}` ||
+        normWin === `%home%\\${relWin}` ||
+        normWin === `~\\${relWin}`
+      ) {
+        return true;
+      }
+    }
+    for (const home of collectCandidateHomes(opts, true)) {
+      const cleanHome = home.replace(/\//g, '\\');
+      for (const segments of DEFAULT_OPTIONAL_TOOL_SUBDIRS) {
+        const expected = path.win32.normalize(path.win32.join(cleanHome, ...segments)).replace(/\\+$/, '').toLowerCase();
+        if (normWin === expected) return true;
+      }
+    }
+    return false;
+  }
+
+  const normPosix = path.posix.normalize(trimmed).replace(/\/+$/, '');
+  for (const segments of DEFAULT_OPTIONAL_TOOL_SUBDIRS) {
+    const relPosix = segments.join('/');
+    if (
+      normPosix === `~/${relPosix}` ||
+      normPosix === `$HOME/${relPosix}` ||
+      normPosix === `\${HOME}/${relPosix}`
+    ) {
+      return true;
+    }
+  }
+  if (!trimmed.startsWith('/')) return false;
+  for (const home of collectCandidateHomes(opts, false)) {
+    if (!home.startsWith('/')) continue;
+    for (const segments of DEFAULT_OPTIONAL_TOOL_SUBDIRS) {
+      const expected = path.posix.normalize(path.posix.join(home, ...segments)).replace(/\/+$/, '');
+      if (normPosix === expected) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Returns true if `dirPath` is a default macOS Cryptex bootstrap PATH entry injected by `path_helper`.
@@ -103,6 +193,10 @@ export function checkPathAndToolchains(opts = {}) {
     } else if (isMac && isMacCryptexPath(dir)) {
       // Default macOS Cryptex bootstrap PATH entries injected by path_helper are expected to be absent
       // on many macOS 13+ installs; ignore them rather than flagging as dead user PATH entries.
+      continue;
+    } else if (!st && isDefaultOptionalToolPath(dir, { isWin, homeDir: opts.homeDir, env: opts.env })) {
+      // Installer-seeded user tool directories (e.g. ~/.dotnet/tools from the .NET SDK) are added
+      // to PATH before any global tool is installed; ignore when absent rather than flagging as dead.
       continue;
     } else {
       deadDirs.push(entry);

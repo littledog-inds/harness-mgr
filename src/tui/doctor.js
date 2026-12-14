@@ -24,6 +24,7 @@ import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
 import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
+import { renderPathPendingRestartInspector } from './doctor-path.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
@@ -342,6 +343,8 @@ function doctorKindBadge(item) {
       return sev === 'warn'
         ? theme.warn(`${icons.pathOff} PATH`)
         : theme.info(`${icons.avail} PATH`);
+    case 'path-pending-restart':
+      return theme.info(`${icons.avail} PATH`);
     case 'node-eol':
     case 'node-outdated':
       return sev === 'warn' ? theme.warn(`${icons.warn} node`) : theme.info(`${icons.avail} node`);
@@ -1128,6 +1131,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (isItemAutoFixable(item)) {
       actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
     }
+  } else if (kind === 'path-pending-restart') {
+    renderPathPendingRestartInspector(content, item, sep, innerW, innerH, { kvRow, pushWrapped });
   } else if (kind === 'node-eol' || kind === 'node-outdated') {
     const rt = item.nodeRuntime || {};
     const color = item.severity === 'info' ? theme.info : theme.warn;
