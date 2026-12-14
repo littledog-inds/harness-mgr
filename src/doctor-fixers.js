@@ -42,6 +42,7 @@ import { planText, applyText, isTextPlan, combineTextPlans } from './doctor/fix-
 import { configFixTier, planConfigFinding } from './doctor/fix-config-findings.js';
 import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './doctor/fix-instruction-findings.js';
 import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
+import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import {
   applyNodeUpgradeFix,
   isNodeUpgradeAutoFixable,
@@ -2684,8 +2685,8 @@ function getLineIndentAt(src, offset) {
  * Scopes strictly to the diagnosed container & server, skips disabled entries, and refuses args with cmd metacharacters.
  *
  * @param {string} rawText
- * @param {{ serverName?: string, projectPath?: string, runner?: string }} [opts]
- * @returns {{ changed: boolean, text: string, updatedServers: string[], skippedUnsafeArgs?: string[], error?: string }}
+ * @param {Record<string, any>} [opts]
+ * @returns {{ changed: boolean, text: string, updatedServers: string[], skippedUnsafeArgs?: string[], skippedNativeRunners?: string[], error?: string }}
  */
 export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
   const src = String(rawText || '');
@@ -2694,21 +2695,19 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
   const runnerFilter =
     typeof opts.runner === 'string' && /^(?:npx|uvx)$/i.test(opts.runner.trim()) ? opts.runner.trim().toLowerCase() : null;
   const runnerRe = runnerFilter ? new RegExp(`^${runnerFilter}$`, 'i') : /^(?:npx|uvx)$/i;
+  const isNativeRunner = createWinMcpNativeRunnerCheck(opts, { implicitHostLookup: false });
 
   let root;
-  try {
-    root = parseJsoncWithSpans(src);
-  } catch (err) {
+  try { root = parseJsoncWithSpans(src); } catch (err) {
     return { changed: false, text: src, updatedServers: [], error: `Unable to parse JSON/JSONC: ${err?.message || err}` };
   }
-  if (!root || root.type !== 'object') {
-    return { changed: false, text: src, updatedServers: [] };
-  }
+  if (!root || root.type !== 'object') return { changed: false, text: src, updatedServers: [] };
 
   /** @type {Array<{ start: number, end: number, text: string }>} */
   const edits = [];
   const updatedServers = [];
   const skippedUnsafeArgs = [];
+  const skippedNativeRunners = [];
   const duplicateKeyServers = [];
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
 
@@ -2735,16 +2734,10 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
       const first = cmdProp.valNode.items[0];
       if (first.type !== 'string' || !runnerRe.test(first.value.trim())) return;
       const runner = first.value.trim().toLowerCase();
+      if (isNativeRunner(runner)) { skippedNativeRunners.push(srvProp.key); return; }
       const rest = cmdProp.valNode.items.slice(1).map(jsoncAstToPlain);
-      if (hasUnsafeWinCmdArgs(rest)) {
-        skippedUnsafeArgs.push(srvProp.key);
-        return;
-      }
-      edits.push({
-        start: first.start,
-        end: first.end,
-        text: `"cmd", "/c", ${JSON.stringify(runner)}`,
-      });
+      if (hasUnsafeWinCmdArgs(rest)) { skippedUnsafeArgs.push(srvProp.key); return; }
+      edits.push({ start: first.start, end: first.end, text: `"cmd", "/c", ${JSON.stringify(runner)}` });
       updatedServers.push(srvProp.key);
       return;
     }
@@ -2752,19 +2745,13 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
     // Standard string command + optional args array — insert prefix at `[` offset so internal comments survive!
     if (cmdProp.valNode.type === 'string' && runnerRe.test(cmdProp.valNode.value.trim())) {
       const runner = cmdProp.valNode.value.trim().toLowerCase();
+      if (isNativeRunner(runner)) { skippedNativeRunners.push(srvProp.key); return; }
       const argsProp = findProp(srvNode, 'args');
       const prevArgs = argsProp?.valNode?.type === 'array' ? jsoncAstToPlain(argsProp.valNode) : [];
       if (argsProp && argsProp.valNode.type !== 'array') return;
-      if (hasUnsafeWinCmdArgs(prevArgs)) {
-        skippedUnsafeArgs.push(srvProp.key);
-        return;
-      }
+      if (hasUnsafeWinCmdArgs(prevArgs)) { skippedUnsafeArgs.push(srvProp.key); return; }
 
-      edits.push({
-        start: cmdProp.valNode.start,
-        end: cmdProp.valNode.end,
-        text: '"cmd"',
-      });
+      edits.push({ start: cmdProp.valNode.start, end: cmdProp.valNode.end, text: '"cmd"' });
 
       if (argsProp) {
         const arrNode = argsProp.valNode;
@@ -2836,20 +2823,17 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
       text: src,
       updatedServers: [],
       ...(skippedUnsafeArgs.length > 0 ? { skippedUnsafeArgs } : {}),
+      ...(skippedNativeRunners.length > 0 ? { skippedNativeRunners } : {}),
     };
   }
 
   // Apply non-overlapping span edits from back to front so offsets stay exact
   edits.sort((a, b) => b.start - a.start);
   let nextText = src;
-  for (const ed of edits) {
-    nextText = nextText.slice(0, ed.start) + ed.text + nextText.slice(ed.end);
-  }
+  for (const ed of edits) nextText = nextText.slice(0, ed.start) + ed.text + nextText.slice(ed.end);
 
   // Validate result parses cleanly as JSON/JSONC before returning
-  try {
-    parseJsoncWithSpans(nextText);
-  } catch (err) {
+  try { parseJsoncWithSpans(nextText); } catch (err) {
     return { changed: false, text: src, updatedServers: [], error: `Rewritten JSON/JSONC failed validation: ${err?.message || err}` };
   }
 
@@ -2858,6 +2842,7 @@ export function rewriteBareWinMcpInJsonText(rawText, opts = {}) {
     text: nextText,
     updatedServers,
     ...(skippedUnsafeArgs.length > 0 ? { skippedUnsafeArgs } : {}),
+    ...(skippedNativeRunners.length > 0 ? { skippedNativeRunners } : {}),
   };
 }
 
@@ -3008,8 +2993,8 @@ function decodeTomlKeyToken(rawKey) {
  * - Inserts `"/c", "<runner>"` immediately after `[` (correct order even for `args = ["-y",\n "pkg"]`)
  *
  * @param {string} rawText
- * @param {{ serverName?: string, runner?: string }} [opts]
- * @returns {{ changed: boolean, text: string, skippedUnsafeArgs?: string[], error?: string }}
+ * @param {Record<string, any>} [opts]
+ * @returns {{ changed: boolean, text: string, skippedUnsafeArgs?: string[], skippedNativeRunners?: string[], error?: string }}
  */
 export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
   const src = String(rawText || '');
@@ -3019,6 +3004,7 @@ export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
   const runnerFilter =
     typeof opts.runner === 'string' && /^(?:npx|uvx)$/i.test(opts.runner.trim()) ? opts.runner.trim().toLowerCase() : null;
   const runnerRe = runnerFilter ? new RegExp(`^${runnerFilter}$`, 'i') : /^(?:npx|uvx)$/i;
+  const isNativeRunner = createWinMcpNativeRunnerCheck(opts, { implicitHostLookup: false });
 
   // Partition into table sections while respecting multiline TOML string boundaries (""" / ''')
   const sections = [];
@@ -3051,6 +3037,7 @@ export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
 
   let changed = false;
   const skippedUnsafeArgs = [];
+  const skippedNativeRunners = [];
 
   for (let s = sections.length - 1; s >= 0; s--) {
     const sec = sections[s];
@@ -3149,6 +3136,7 @@ export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
       return { changed: false, text: src, error: `Duplicate command/args key detected in [mcp_servers.${sec.server}]` };
     }
     if (cmdLineIdx === -1 || !foundRunner) continue;
+    if (isNativeRunner(foundRunner)) { skippedNativeRunners.push(sec.server); continue; }
 
     if (argsStartIdx !== -1) {
       const rawArrBlock = lines.slice(argsStartIdx, argsEndIdx + 1).join('\n');
@@ -3180,6 +3168,7 @@ export function rewriteBareWinMcpInTomlText(rawText, opts = {}) {
     changed,
     text: lines.join(eol),
     ...(skippedUnsafeArgs.length > 0 ? { skippedUnsafeArgs } : {}),
+    ...(skippedNativeRunners.length > 0 ? { skippedNativeRunners } : {}),
   };
 }
 
@@ -3222,34 +3211,28 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
   if (isWorkspaceScoped) {
     workspaceAnchor = path.resolve(opts.cwd || process.cwd());
     const anc = verifyNoSymlinkedAncestors(workspaceAnchor, targetPath, 'workspace MCP config', platform);
-    if (!anc.ok) {
-      return { ...base, ok: false, status: 'failed', error: anc.error };
-    }
+    if (!anc.ok) return { ...base, ok: false, status: 'failed', error: anc.error };
   } else if (opts.cwd && targetPath) {
     const candidateAnchor = path.resolve(opts.cwd);
     if (isPathInsideDir(path.resolve(targetPath), candidateAnchor, platform)) {
       const anc = verifyNoSymlinkedAncestors(candidateAnchor, targetPath, 'workspace MCP config', platform);
-      if (anc.ok) {
-        workspaceAnchor = candidateAnchor;
-      }
+      if (anc.ok) workspaceAnchor = candidateAnchor;
     }
   }
 
   const read = readFileSingleFd(targetPath, MAX_FIX_TEXT_BYTES, opts.fsOps || fs);
-  if (!read.ok) {
-    return { ...base, ok: false, status: 'failed', error: read.error };
-  }
-  if (isBinaryBufferLocal(read.buf)) {
-    return { ...base, ok: false, status: 'failed', error: 'Refusing to modify binary file' };
-  }
+  if (!read.ok) return { ...base, ok: false, status: 'failed', error: read.error };
+  if (isBinaryBufferLocal(read.buf)) return { ...base, ok: false, status: 'failed', error: 'Refusing to modify binary file' };
 
   const beforeText = read.buf.toString('utf8');
   const isToml = /\.toml$/i.test(read.path) || items.some((it) => it?.configResult?.format === 'toml');
   let afterText = beforeText;
   const summaries = [];
   const unsafeArgServers = [];
+  const nativeRunnerServers = [];
 
   for (const it of items) {
+    const isNativeRunner = createWinMcpNativeRunnerCheck(opts, { implicitHostLookup: true, item: it });
     if (isToml) {
       // ONLY run TOML backslash escaper for diagnosed backslash findings (never blindly on bare-runner-only fixes)
       if (isFixableWinTomlBackslashItem(it)) {
@@ -3260,16 +3243,10 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
         }
       }
       if (it?.winMcpIssue === 'bare-runner' || it?.kind === 'mcp-windows') {
-        const mcpToml = rewriteBareWinMcpInTomlText(afterText, {
-          serverName: it?.mcp?.name,
-          runner: it?.runner,
-        });
-        if (mcpToml.error) {
-          return { ...base, ok: false, status: 'failed', error: mcpToml.error };
-        }
-        if (mcpToml.skippedUnsafeArgs?.length) {
-          unsafeArgServers.push(...mcpToml.skippedUnsafeArgs);
-        }
+        const mcpToml = rewriteBareWinMcpInTomlText(afterText, { serverName: it?.mcp?.name, runner: it?.runner, isNativeRunner });
+        if (mcpToml.error) return { ...base, ok: false, status: 'failed', error: mcpToml.error };
+        if (mcpToml.skippedUnsafeArgs?.length) unsafeArgServers.push(...mcpToml.skippedUnsafeArgs);
+        if (mcpToml.skippedNativeRunners?.length) nativeRunnerServers.push(...mcpToml.skippedNativeRunners);
         if (mcpToml.changed) {
           afterText = mcpToml.text;
           summaries.push(`Wrap bare ${it?.runner || 'npx'} with cmd /c for ${it?.mcp?.name || 'server'} in ${path.basename(read.path)}`);
@@ -3277,16 +3254,11 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
       }
     } else {
       const rewritten = rewriteBareWinMcpInJsonText(afterText, {
-        serverName: it?.mcp?.name,
-        projectPath: it?.mcp?.projectPath,
-        runner: it?.runner || 'npx',
+        serverName: it?.mcp?.name, projectPath: it?.mcp?.projectPath, runner: it?.runner || 'npx', isNativeRunner,
       });
-      if (rewritten.error) {
-        return { ...base, ok: false, status: 'failed', error: rewritten.error };
-      }
-      if (rewritten.skippedUnsafeArgs?.length) {
-        unsafeArgServers.push(...rewritten.skippedUnsafeArgs);
-      }
+      if (rewritten.error) return { ...base, ok: false, status: 'failed', error: rewritten.error };
+      if (rewritten.skippedUnsafeArgs?.length) unsafeArgServers.push(...rewritten.skippedUnsafeArgs);
+      if (rewritten.skippedNativeRunners?.length) nativeRunnerServers.push(...rewritten.skippedNativeRunners);
       if (rewritten.changed) {
         afterText = rewritten.text;
         summaries.push(`Wrap bare ${it?.runner || 'npx'} -> cmd /c for ${rewritten.updatedServers.join(', ')} in ${path.basename(read.path)}`);
@@ -3297,10 +3269,14 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
   if (afterText === beforeText) {
     if (unsafeArgServers.length > 0) {
       return {
-        ...base,
-        ok: true,
-        status: 'skipped',
+        ...base, ok: true, status: 'skipped',
         reason: `Skipped ${unsafeArgServers.join(', ')}: args contain Windows cmd metacharacters (&, |, %, etc.) that cannot safely wrap with cmd /c — configure a direct executable path manually`,
+      };
+    }
+    if (nativeRunnerServers.length > 0) {
+      return {
+        ...base, ok: true, status: 'skipped',
+        reason: `Skipped ${nativeRunnerServers.join(', ')}: runner resolves to a native Windows executable (.exe/.com) and must not be wrapped with cmd /c — use the direct executable path if explicit path pinning is needed`,
       };
     }
     return { ...base, ok: true, status: 'noop', reason: 'Config file already fixed or no matching entry found' };
@@ -3335,6 +3311,10 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
 
   const summary = summaries.join('; ');
   const diff = buildRedactedUnifiedDiff(beforeText, afterText, { filePath: read.path, isToml });
+  const planWarnings = [
+    ...(unsafeArgServers.length > 0 ? [`Skipped unsafe cmd-metacharacter server(s): ${unsafeArgServers.join(', ')}`] : []),
+    ...(nativeRunnerServers.length > 0 ? [`Skipped native Windows executable server(s): ${nativeRunnerServers.join(', ')}`] : []),
+  ];
   return {
     ...base,
     ok: true,
@@ -3348,9 +3328,7 @@ async function planMcpWindowsFix(itemOrItems, opts = {}) {
     diffLines: diff.diffLines,
     diffText: diff.diffText,
     summary,
-    ...(unsafeArgServers.length > 0
-      ? { warnings: [`Skipped unsafe cmd-metacharacter server(s): ${unsafeArgServers.join(', ')}`] }
-      : {}),
+    ...(planWarnings.length > 0 ? { warnings: planWarnings } : {}),
     previewLines: [`File: ${read.path}`, `Fix:  ${summary}`, '', ...diff.diffLines.slice(0, 30)],
   };
 }
