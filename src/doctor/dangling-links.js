@@ -6,6 +6,9 @@ import { excludedBackupPathReason } from '../backup-path-rules.js';
 import { isPathInsideDir } from '../fs-safe.js';
 import { isRemoteOrWslUncPath } from '../ecosystem/shared.js';
 
+export const stripExtendedLocalDrivePrefix = (p) =>
+  typeof p === 'string' && /^[\\/]{2}\?[\\/][A-Za-z]:[\\/]/.test(p) ? p.slice(4) : p;
+
 export const ROOT_INSTRUCTIONS = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
 
 const LINK_DIRS = [
@@ -37,10 +40,11 @@ export function readUtf8LinkTarget(file) {
 // time the same lexical path could point elsewhere. Only leading .. components are safe.
 export function safeDanglingTarget(link, raw, roots) {
   if (typeof raw !== 'string' || !raw || isRemoteOrWslUncPath(raw) || /[\0\r\n]/.test(raw)) return false;
-  const segments = raw.split(process.platform === 'win32' ? /[\\/]+/ : '/');
+  const normalizedRaw = process.platform === 'win32' ? stripExtendedLocalDrivePrefix(raw) : raw;
+  const segments = normalizedRaw.split(process.platform === 'win32' ? /[\\/]+/ : '/');
   const firstName = segments.findIndex((part) => part && part !== '..' && part !== '.');
   if (firstName >= 0 && segments.slice(firstName).includes('..')) return false;
-  const target = path.resolve(path.dirname(link), raw);
+  const target = path.resolve(path.dirname(link), normalizedRaw);
   const root = roots.find((dir) => isPathInsideDir(target, dir));
   if (!root || target === root || target === link || excludedBackupPathReason(link) || excludedBackupPathReason(target)) return false;
   let cur = root;

@@ -1,6 +1,7 @@
 // Doctor: skill directory and SKILL.md checks.
 
 import { fixableInstructionLink } from './dangling-links.js';
+import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
@@ -94,12 +95,12 @@ export function checkSkillDirectories(c) {
         title: `Dangling skill symlink: ${ds.name}`,
         subtitle: isLoop ? 'symlink loop' : 'broken symlink',
         detail,
-        harness: null,
+        harness: inferSkillHarnessFromScopeOrPath(null, ds.filePath),
         path: ds.filePath,
         symlinkTarget: displayTarget,
         danglingInstructionLink: !isLoop && fixableInstructionLink(ds.filePath, { cwd, homeDir }),
         sizeBytes: 0,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
     }
   }

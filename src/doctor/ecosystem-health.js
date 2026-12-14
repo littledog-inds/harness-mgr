@@ -1,6 +1,7 @@
 // Doctor submodule: ecosystem-health.js
 
 import { fixableInstructionLink } from './dangling-links.js';
+import { inferSkillHarnessFromScopeOrPath } from './dangling-preview.js';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
@@ -147,13 +148,13 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
         title: `Dangling skill symlink: ${sk.name || path.basename(linkPath)}`,
         subtitle: isLoop ? 'symlink loop' : 'broken symlink',
         detail,
-        harness: null,
+        harness: inferSkillHarnessFromScopeOrPath(dl.scope, linkPath), skillScope: dl.scope || null,
         path: linkPath,
         symlinkTarget: dl.symlinkTarget || null,
         danglingInstructionLink: !isLoop && fixableInstructionLink(linkPath, opts),
         sizeBytes: 0,
         skill: sk,
-        actions: ['open-config'],
+        actions: ['preview', 'open-config'],
       });
     }
 

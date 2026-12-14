@@ -16,6 +16,10 @@ import {
 } from './ecosystem/shared.js';
 import { buildNodeUpgradeGuidance } from './doctor-fix-node.js';
 import { buildArchRemediationSteps } from './doctor/arch.js';
+import {
+  buildDanglingSymlinkPreviewBody, buildDanglingSymlinkRemediationSteps, isDanglingLoopFinding,
+  isDanglingSymlinkFinding, resolveDanglingSymlinkTargetDisplay, resolveSkillScopeFallbackLabel,
+} from './doctor/dangling-preview.js';
 
 /**
  * The 10 canonical Tier 3 (manual-guided) Doctor diagnostic kinds standardized in #280.
@@ -122,8 +126,8 @@ function scrubGenericUserHomePaths(text) {
     .replace(WIN_FSLASH_USER_HOME_RE, '~')
     .replace(MAC_USER_HOME_RE, '~')
     .replace(LINUX_USER_HOME_RE, '~');
-  // Normalize `~\...` or `~\\...` to `~/...` so home-redacted paths stay portable and consistent
-  out = out.replace(/~(?:\\\\|\\)+/g, '~/');
+  // Normalize `~\...` / `~/...` home-redacted paths to forward slashes so Windows paths stay consistent
+  out = out.replace(/~[\\/][^\s"'`),;<>|]*/g, (m) => m.replace(/\\+/g, '/'));
   return out;
 }
 
@@ -215,6 +219,7 @@ function resolveHarnessDisplayName(item) {
     item.mcp?.source ||
     item.desktopApp?.name ||
     item.harnessId ||
+    resolveSkillScopeFallbackLabel(item, resolveItemFilePath(item)) ||
     '';
   const clean = redactDoctorText(raw).replace(/\s+/g, ' ').trim();
   return clean || 'your harness';
@@ -279,12 +284,42 @@ function formatCleanSingleLine(text, opts = {}) {
   return redactDoctorText(text, opts).replace(/\s+/g, ' ').trim();
 }
 
+function formatInstructionHygieneSteps(item, rawPath, pathLabel, opts) {
+  if (isDanglingSymlinkFinding(item)) {
+    const fixTier = opts?.fixTier || item?.fixTier || (item?.danglingInstructionLink ? 'safe-auto' : 'manual-guided');
+    const safeTarget = resolveDanglingSymlinkTargetDisplay(item, rawPath, {
+      redactPath: (p) => redactDoctorHomePath(p, opts),
+      redactText: (t) => redactDoctorText(t, { homeDir: opts?.homeDir, tokenReplacement: '<REDACTED>' }),
+    });
+    return buildDanglingSymlinkRemediationSteps(item, { pathLabel, safeTarget, fixTier });
+  }
+  return [
+    `Open ${pathLabel} ([o]) or preview it ([v]) to inspect the instruction/rules hygiene issue.`,
+    'Repair broken `@import` targets or dangling symlinks, remove binary/NUL corruption, migrate legacy `.cursorrules` to `.cursor/rules/*.mdc`, deduplicate repeated paragraphs, or resolve managed rule drift with `hm rules sync --dry-run` then `hm rules sync --on-drift <keep-local|pull|overwrite>`.',
+    'Re-run `hm doctor` to confirm clean instruction hygiene.',
+  ];
+}
+
+function formatUnavailablePreview(item, kind, rawPath, reason, safeDetailLine, opts) {
+  if (reason === 'broken-symlink' || reason === 'loop' || isDanglingSymlinkFinding(item)) {
+    return buildDanglingSymlinkPreviewBody(item, {
+      rawPath, reason: reason || 'broken-symlink', safeDetailLine,
+      redactPath: (p) => redactDoctorHomePath(p, opts),
+      redactText: (t) => redactDoctorText(t, { homeDir: opts?.homeDir, tokenReplacement: '<REDACTED>' }),
+    });
+  }
+  return {
+    bodyLines: [`Status:   Unavailable (${reason || 'unreadable'})`, safeDetailLine || 'File is not readable on disk.'],
+    subtitle: `${kind} · metadata (redacted)`,
+  };
+}
+
 /**
  * Build structured, kind-specific, strictly redacted remediation steps for any Tier 3 (`manual-guided`)
  * Doctor diagnostic item. Never includes raw secret values or raw personal usernames.
  *
  * @param {any} item
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, fixTier?: string }} [opts]
  * @returns {string[]}
  */
 export function buildTier3RemediationSteps(item, opts = {}) {
@@ -496,11 +531,7 @@ export function buildTier3RemediationSteps(item, opts = {}) {
     }
 
     case 'instruction-hygiene': {
-      steps = [
-        `Open ${pathLabel} ([o]) or preview it ([v]) to inspect the instruction/rules hygiene issue.`,
-        'Repair broken `@import` targets or dangling symlinks, remove binary/NUL corruption, migrate legacy `.cursorrules` to `.cursor/rules/*.mdc`, deduplicate repeated paragraphs, or resolve managed rule drift with `hm rules sync --dry-run` then `hm rules sync --on-drift <keep-local|pull|overwrite>`.',
-        'Re-run `hm doctor` to confirm clean instruction hygiene.',
-      ];
+      steps = formatInstructionHygieneSteps(item, rawPath, pathLabel, opts);
       break;
     }
 
@@ -986,14 +1017,14 @@ export function buildRedactedDoctorPreview(rawItem, opts = {}) {
   const harnessName = resolveHarnessDisplayName(item);
   const { line: focusLine, column: focusCol } = resolveLineColumn(item);
   const locPhrase = formatLocationPhrase(focusLine, focusCol);
-  const steps = buildTier3RemediationSteps(item, opts);
-  const maxLines = Math.max(8, Math.min(200, Math.floor(Number(opts?.maxLines) || MAX_PREVIEW_LINES_DEFAULT)));
-  const contextLines = Math.max(2, Math.min(20, Math.floor(Number(opts?.contextLines) || 5)));
-
-  const fixTier = [opts?.fixTier, item?.fixTier].find(
+  const rawFixTier = [opts?.fixTier, item?.fixTier].find(
     (t) => t === 'safe-auto' || t === 'confirm-with-diff' || t === 'manual-guided'
   ) || 'manual-guided';
+  const fixTier = isDanglingSymlinkFinding(item) && isDanglingLoopFinding(item) ? 'manual-guided' : rawFixTier;
   const badge = fixTier === 'safe-auto' ? '[auto]' : fixTier === 'confirm-with-diff' ? '[diff]' : '[manual]';
+  const steps = buildTier3RemediationSteps(item, { ...opts, fixTier });
+  const maxLines = Math.max(8, Math.min(200, Math.floor(Number(opts?.maxLines) || MAX_PREVIEW_LINES_DEFAULT)));
+  const contextLines = Math.max(2, Math.min(20, Math.floor(Number(opts?.contextLines) || 5)));
 
   const header = [
     `Kind:     ${kind} ${badge}`,
@@ -1127,14 +1158,8 @@ export function buildRedactedDoctorPreview(rawItem, opts = {}) {
     }
   }
   if (!resolved.ok || !resolved.path) {
-    const detailLine = safeDetailLine || 'File is not readable on disk.';
-    return finalize(
-      [
-        `Status:   Unavailable (${resolved.reason || 'unreadable'})`,
-        detailLine,
-      ],
-      `${kind} · metadata (redacted)`
-    );
+    const { bodyLines, subtitle } = formatUnavailablePreview(item, kind, rawPath, resolved.reason || '', safeDetailLine, opts);
+    return finalize(bodyLines, subtitle);
   }
 
   const realPath = resolved.path;
@@ -1340,7 +1365,7 @@ export function buildRedactedDoctorHandoffPrompt(rawItem, opts = {}) {
   const safeDetail =
     item?.detail && !unsafeSkillName && !isHookKind ? formatCleanSingleLine(item.detail, opts) : '';
   const envVar = extractEnvVarName(item);
-  const steps = buildTier3RemediationSteps(item, opts);
+  const steps = buildTier3RemediationSteps(item, { ...opts, fixTier });
 
   const lines = [
     'Help me troubleshoot and resolve this Harness Manager (hm) Doctor diagnostic:',

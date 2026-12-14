@@ -25,6 +25,8 @@ import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
+import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
+import { redactDoctorHomePath } from '../doctor-tier3.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -923,12 +925,23 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       pushWrapped(content, `“${dup.preview}”`, innerW, theme.text);
     } else if (item.path) {
       content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+      if (item.symlinkTarget) {
+        const safeTarget = resolveDanglingSymlinkTargetDisplay(item, '', {
+          redactPath: redactDoctorHomePath,
+          redactText: redactDoctorText,
+        });
+        if (safeTarget) content.push(kvRow('Target', theme.muted(sanitizeText(safeTarget)), innerW));
+      }
     }
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
     if (dup) {
       actionRows.push(
         `${theme.keyCap('f')} ${theme.accent2('dedupe (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
+    } else if (item.path && isItemAutoFixable(item)) {
+      actionRows.push(
+        `${theme.keyCap('f')} ${theme.ok(item.danglingInstructionLink ? 'remove link' : 'fix')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
     } else if (item.path) {
       actionRows.push(
