@@ -298,11 +298,12 @@ export function planCacheBloatFix(item, { FIX_TIERS, verifyNoSymlinkedAncestors 
   const target = item?.harness || item?.pruneTarget?.harness || null;
   const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
   const canPrune = Boolean(item?.severity !== 'info' && item?.pruneTarget?.canPrune && cacheDirs.length > 0);
+  const initialHasLogDirs = cacheDirs.some((d) => typeof d === 'string' && isLogCacheDir(d));
   const base = {
     kind: 'cache-bloat',
     key: item?.key || `cache-bloat:${target?.id || 'unknown'}`,
     title: item?.title || 'Prune harness cache',
-    fixTier: canPrune ? FIX_TIERS.SAFE_AUTO : FIX_TIERS.MANUAL_GUIDED,
+    fixTier: !canPrune ? FIX_TIERS.MANUAL_GUIDED : initialHasLogDirs ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.SAFE_AUTO,
     targetPath: cacheDirs[0] || item?.path || null,
     cacheDirs,
     item,

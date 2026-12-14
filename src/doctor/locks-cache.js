@@ -22,6 +22,7 @@ import {
   DEFAULT_CACHE_BLOAT_BYTES,
   DEFAULT_MIN_RECLAIMABLE_CACHE_BYTES,
 } from './constants.js';
+import { isRetentionManagedStateDir, isLogCacheDir } from './fix-cache-bloat.js';
 
 const MAX_STATE_PROBE_DEPTH = 6;
 const MAX_STATE_PROBE_ENTRIES = 5000;
@@ -601,36 +602,6 @@ function probeHarnessStateBloat(opts = {}) {
   return { items, stateBloat };
 }
 
-const RETENTION_MANAGED_CACHE_SEGMENTS = Object.freeze([
-  ['.claude', 'debug'],
-  ['.claude', 'file-history'],
-  ['.gemini', 'tmp'],
-]);
-
-function isRetentionManagedCacheDirPath(dirPath, homeDir = null, platform = process.platform) {
-  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
-  const resolved = path.resolve(dirPath.trim());
-  const home = homeDir ? path.resolve(homeDir) : os.homedir();
-  const managedRoots = RETENTION_MANAGED_CACHE_SEGMENTS.map((segs) => path.join(home, ...segs));
-  if (managedRoots.some((root) => isPathInsideDir(resolved, root, platform))) return true;
-  const segs = resolved
-    .split(/[\\/]+/)
-    .filter(Boolean)
-    .map((s) => s.toLowerCase());
-  for (let i = 0; i < segs.length - 1; i++) {
-    for (const [parentSeg, childSeg] of RETENTION_MANAGED_CACHE_SEGMENTS) {
-      if (segs[i] === parentSeg && segs[i + 1] === childSeg) return true;
-    }
-  }
-  return false;
-}
-
-function isLogCacheDirPath(dirPath) {
-  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
-  const base = path.basename(path.resolve(dirPath.trim())).toLowerCase();
-  return base === 'log' || base === 'logs';
-}
-
 function buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platform }) {
   const footprintCapped = Boolean(h.diskFootprintCapped);
   const footprintUnscanned = Boolean(
@@ -660,8 +631,8 @@ function buildCacheBloatFinding(h, { limit, minReclaimableBytes, homeDir, platfo
     return null;
   }
 
-  const nonRetentionDirs = rawCacheDirs.filter((d) => !isRetentionManagedCacheDirPath(d, homeDir, platform));
-  const hasLogCacheDirs = nonRetentionDirs.some((d) => isLogCacheDirPath(d));
+  const nonRetentionDirs = rawCacheDirs.filter((d) => !isRetentionManagedStateDir(d, homeDir, platform));
+  const hasLogCacheDirs = nonRetentionDirs.some((d) => isLogCacheDir(d));
   const cacheDirs = isReclaimableCacheBloat && nonRetentionDirs.length > 0 ? rawCacheDirs : [];
   const canPrune = cacheDirs.length > 0;
   const severity = isReclaimableCacheBloat ? 'warn' : 'info';

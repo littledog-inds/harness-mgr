@@ -49,7 +49,7 @@ function resolveSafeCacheAllowedBases(opts = {}) {
  * Verify a cache root is a real non-symlink directory strictly inside HOME or LOCALAPPDATA.
  * @param {string} dir
  * @param {{ homeDir?: string, localAppDataDir?: string }} [opts]
- * @returns {{ status: 'ok' | 'missing' | 'unsafe' }}
+ * @returns {{ status: 'ok' | 'missing' | 'unsafe', realRoot?: string | null }}
  */
 export function inspectSafeCacheRoot(dir, opts = {}) {
   let lst;
@@ -77,10 +77,36 @@ export function inspectSafeCacheRoot(dir, opts = {}) {
     const prefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
     return normReal.startsWith(prefix) && normReal !== normBase;
   });
-  return { status: inside ? 'ok' : 'unsafe' };
+  return { status: inside ? 'ok' : 'unsafe', realRoot: inside ? real : null };
 }
 
-function pruneDirWithRecencyGuard(dir, cutoffMs, state, depth = 0) {
+function isRealPathInsideRoot(realPath, realRoot) {
+  const normReal = IS_WIN ? realPath.toLowerCase() : realPath;
+  const normRoot = IS_WIN ? realRoot.toLowerCase() : realRoot;
+  if (normReal === normRoot) return true;
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+  return normReal.startsWith(prefix);
+}
+
+function pruneDirWithRecencyGuard(dir, cutoffMs, state, depth = 0, realRoot = null, expectedStat = null) {
+  if (realRoot) {
+    let curStat;
+    let curReal;
+    try {
+      curStat = fs.lstatSync(dir);
+      if (curStat.isSymbolicLink() || !curStat.isDirectory()) return { keptAny: true };
+      if (expectedStat && expectedStat.ino !== 0 && (curStat.ino !== expectedStat.ino || curStat.dev !== expectedStat.dev)) {
+        return { keptAny: true };
+      }
+      curReal = fs.realpathSync(dir);
+    } catch {
+      return { keptAny: true }; // Directory vanished or cannot be verified safely
+    }
+    if (!isRealPathInsideRoot(curReal, realRoot)) {
+      state.errors.push({ path: dir, error: 'Skipped subdirectory resolving outside verified cache root' });
+      return { keptAny: true };
+    }
+  }
   let entries;
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -127,7 +153,7 @@ function pruneDirWithRecencyGuard(dir, cutoffMs, state, depth = 0) {
         keptAny = true;
         continue;
       }
-      const sub = pruneDirWithRecencyGuard(full, cutoffMs, state, depth + 1);
+      const sub = pruneDirWithRecencyGuard(full, cutoffMs, state, depth + 1, realRoot, entryStat);
       if (sub.keptAny || entryStat.mtimeMs > cutoffMs) {
         keptAny = true;
         continue;
@@ -195,7 +221,7 @@ export function pruneHarnessCacheSafe(harness, opts = {}) {
     }
 
     if (useRecencyGuard) {
-      pruneDirWithRecencyGuard(dir, cutoffMs, state, 0);
+      pruneDirWithRecencyGuard(dir, cutoffMs, state, 0, check.realRoot, null);
       continue;
     }
 
