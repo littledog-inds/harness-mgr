@@ -11,6 +11,7 @@ import {
 import { HARNESS_CATALOG } from '../catalog.js';
 import { loadConfig } from '../config.js';
 import { isOfflineMode } from '../net.js';
+import { createFailureReasonCollector } from './install-failure-reason.js';
 import { IS_WSL, getPlatformLabel } from '../platform.js';
 import {
   DEFAULT_REGISTRY_URL,
@@ -1436,12 +1437,11 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   }
   // #584: snapshot canonical skill versions so newly drifted harness copies can be reported.
   const skillSnapshot = step2Refusal ? null : await captureSkillSnapshot(target, deps.skillDrift || {});
+  const failureReason = createFailureReasonCollector();
   const res = step2Refusal
     ? { ok: false, code: 1, error: step2Refusal }
-    : await installFn(step2Target, onLine, { signal, ...step2RunOpts });
-  if (signal?.aborted || res?.cancelled) {
-    throw createAbortError('Install aborted');
-  }
+    : await installFn(step2Target, failureReason.tap(onLine), { signal, ...step2RunOpts });
+  if (signal?.aborted || res?.cancelled) throw createAbortError('Install aborted');
   if (quiet && !isJson && !res?.ok) {
     if (res?.skipped) {
       const reason = sanitizeCliErrorText(
@@ -1539,7 +1539,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                   verifyError ||
                   (after && !after.ok
                     ? after.error || `Package installed, but a harness ${after.key === 'lsp' ? 'LSP' : 'MCP'} config was not updated`
-                    : res?.error || `Install failed (exit code ${res?.code ?? 1})`),
+                    : res?.error || failureReason.message(res?.code)),
                 ...(nativeHint ? { hint: nativeHint } : {}),
               }),
         },

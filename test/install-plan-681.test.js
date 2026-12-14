@@ -492,3 +492,29 @@ test('#681 discover sort: hm core toolchains lead the utilities in Popular and T
     assert.deepEqual(ids, ['cli-x', 'util-go', 'util-a'], `sort=${sort}`);
   }
 });
+
+test('#682 cli: a prerequisite error code never becomes the target failure reason', async () => {
+  const dirs = makeSandbox();
+  const prevExit = process.exitCode;
+  const cap = captureConsole();
+  try {
+    const inner = fakeInstaller(dirs, [], {});
+    await runInstallWithPrerequisiteCheck(TARGET, { flags: new Set(['--json', '--yes']), jsonMode: true, noInput: true, signal: null }, {
+      ...cliDeps(dirs, []),
+      installDiscoverHarness: async (item, onLine, opts) => {
+        if (item.id !== 'util-ruff') {
+          onLine('[PREREQ_WARNING] unrelated prerequisite note', false, { final: true });
+          return inner(item, onLine, opts);
+        }
+        return { ok: false, code: 1 };
+      },
+    });
+    const out = JSON.parse(cap.stdout.join('\n'));
+    assert.equal(out.ok, false);
+    assert.equal(out.error, 'Install failed (exit code 1)');
+  } finally {
+    cap.restore();
+    process.exitCode = prevExit;
+    rmTemp(dirs.root);
+  }
+});
