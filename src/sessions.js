@@ -4,6 +4,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { IS_WIN, IS_MAC } from './platform.js';
+import { pruneHarnessCacheSafe } from './cache-prune.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import {
   buildSafeCmdBatchArgs,
@@ -109,7 +110,6 @@ const HERMES_HOME = IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : path.join(HOME
 
 const DEFAULT_FOOTPRINT_MAX_DEPTH = 4;
 const DEFAULT_FOOTPRINT_MAX_ENTRIES_PER_HARNESS = 4000;
-const DEFAULT_FOOTPRINT_MAX_TOTAL_ENTRIES = 16000;
 const FOOTPRINT_YIELD_INTERVAL = 64;
 
 /**
@@ -183,24 +183,6 @@ function yieldFootprintTick(signal = null) {
   });
 }
 
-function dirSizeBounded(target, maxDepth = DEFAULT_FOOTPRINT_MAX_DEPTH, excludedDirs = null) {
-  try {
-    if (excludedDirs && excludedDirs.size > 0 && excludedDirs.has(normalizePathForCompare(target))) {
-      return 0;
-    }
-    const st = fs.lstatSync(target);
-    if (!st.isDirectory()) return st.size;
-    if (maxDepth <= 0) return 0;
-    let total = 0;
-    for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
-      total += dirSizeBounded(path.join(target, entry.name), maxDepth - 1, excludedDirs);
-    }
-    return total;
-  } catch {
-    return 0;
-  }
-}
-
 function resolveFootprintOptions(opts = {}) {
   const maxDepth =
     Number.isFinite(Number(opts?.maxDepth)) && Number(opts.maxDepth) >= 0
@@ -210,10 +192,12 @@ function resolveFootprintOptions(opts = {}) {
     Number.isFinite(Number(opts?.maxEntriesPerHarness)) && Number(opts.maxEntriesPerHarness) >= 1
       ? Math.floor(Number(opts.maxEntriesPerHarness))
       : DEFAULT_FOOTPRINT_MAX_ENTRIES_PER_HARNESS;
-  const maxTotalEntries =
-    Number.isFinite(Number(opts?.maxTotalEntries)) && Number(opts.maxTotalEntries) >= 1
-      ? Math.floor(Number(opts.maxTotalEntries))
-      : DEFAULT_FOOTPRINT_MAX_TOTAL_ENTRIES;
+  const hasMaxTotal =
+    opts?.maxTotalEntries !== undefined &&
+    opts?.maxTotalEntries !== null &&
+    Number.isFinite(Number(opts.maxTotalEntries)) &&
+    Number(opts.maxTotalEntries) >= 1;
+  const maxTotalEntries = hasMaxTotal ? Math.floor(Number(opts.maxTotalEntries)) : Infinity;
   return { maxDepth, maxEntriesPerHarness, maxTotalEntries };
 }
 
@@ -687,7 +671,8 @@ export function buildDataDirMap(opts = {}) {
   return {
   claude: {
     dataDirs: [path.join(HOME, '.claude')],
-    cacheDirs: [path.join(HOME, '.claude', 'debug'), path.join(HOME, '.claude', 'statsig')],
+    // ~/.claude/debug is owned by retention-managed state-bloat (#913)
+    cacheDirs: [path.join(HOME, '.claude', 'statsig')],
   },
   codex: {
     dataDirs: [path.join(HOME, '.codex')],
@@ -1015,67 +1000,17 @@ export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
   return harnesses;
 }
 
-function isSafeCacheRoot(dir) {
-  try {
-    const lst = fs.lstatSync(dir);
-    // Reject symlinks / junctions pointing outside harness cache directories
-    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
-    const real = fs.realpathSync(dir);
-    const allowedBases = [HOME, LOCAL_APPDATA].map((b) => {
-      try { return fs.realpathSync(b); } catch { return path.resolve(b); }
-    });
-    const normReal = IS_WIN ? real.toLowerCase() : real;
-    return allowedBases.some((base) => {
-      const normBase = IS_WIN ? base.toLowerCase() : base;
-      const prefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
-      return normReal.startsWith(prefix) && normReal !== normBase;
-    });
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Safely clear only designated cache subdirectories for a harness.
  * @feature config-writes
  * @boundary Deletes entries only inside the designated cache subdirectories of a harness.
  */
-export function pruneHarnessCache(harness) {
-  const dirs = harness?.cacheDirs || [];
-  let removedCount = 0;
-  let freedBytes = 0;
-  const errors = [];
-
-  for (const dir of dirs) {
-    try {
-      if (!fs.existsSync(dir)) continue;
-      if (!isSafeCacheRoot(dir)) {
-        errors.push({ path: dir, error: 'Skipped redirected or symlinked cache root for safety' });
-        continue;
-      }
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        const sz = dirSizeBounded(full, 3);
-        try {
-          // Never follow symlinks recursively; unlink symlink entries directly
-          const entryStat = fs.lstatSync(full);
-          if (entryStat.isSymbolicLink()) {
-            fs.unlinkSync(full);
-          } else {
-            fs.rmSync(full, { recursive: entryStat.isDirectory(), force: true });
-          }
-          removedCount++;
-          freedBytes += sz;
-        } catch (err) {
-          errors.push({ path: full, error: err.message });
-        }
-      }
-    } catch (err) {
-      errors.push({ path: dir, error: err.message });
-    }
-  }
-
-  return { ok: errors.length === 0, removedCount, freedBytes, errors };
+export function pruneHarnessCache(harness, opts = {}) {
+  return pruneHarnessCacheSafe(harness, {
+    ...opts,
+    homeDir: opts?.homeDir || HOME,
+    localAppDataDir: opts?.localAppDataDir || LOCAL_APPDATA,
+  });
 }
 
 function collectFilesRecursive(dir, maxDepth, predicate, out = [], fsOps = fs) {

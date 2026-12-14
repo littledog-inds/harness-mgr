@@ -44,6 +44,11 @@ import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './
 import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import {
+  getCacheBloatFixTier,
+  planCacheBloatFix as planCacheBloatFixImpl,
+  applyCacheBloatFix as applyCacheBloatFixImpl,
+} from './doctor/fix-cache-bloat.js';
+import {
   applyNodeUpgradeFix,
   isNodeUpgradeAutoFixable,
   NODE_DOCTOR_KINDS,
@@ -134,10 +139,6 @@ function quotePowerShellLiteral(str) {
 }
 
 const MAX_BACKUP_FILE_BYTES = 2 * 1024 * 1024; // 2 MiB
-const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB (matches doctor.js)
-const DEFAULT_STATE_BLOAT_WARN_BYTES = 500 * 1024 * 1024; // 500 MB (matches doctor.js)
-const MAX_CACHE_MEASURE_DEPTH = 6;
-const MAX_CACHE_MEASURE_ENTRIES = 10000;
 const MAX_FIX_TEXT_BYTES = 1024 * 1024; // 1 MiB
 const MAX_LOCK_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_PRUNE_ENTRIES = 10000;
@@ -171,11 +172,6 @@ const GIT_ENV_OVERRIDES_UPPER = new Set([
 ]);
 
 const BENIGN_MANIFEST_ONLY_REASONS = new Set(['binary', 'exceeds-size-cap', 'ephemeral-cache', 'excluded-dir', 'store-cap']);
-const RETENTION_MANAGED_SEGMENT_PAIRS = Object.freeze([
-  ['.claude', 'debug'],
-  ['.claude', 'file-history'],
-  ['.gemini', 'tmp'],
-]);
 
 const PROTECTED_AUTH_BASENAMES = new Set([
   '.credentials.json',
@@ -321,35 +317,7 @@ export function getItemFixTier(item) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'cache-bloat') {
-    if (item.pruneTarget && item.pruneTarget.canPrune === false) {
-      return FIX_TIERS.MANUAL_GUIDED;
-    }
-    const thresholdBytes =
-      Number(item.thresholdBytes || item.pruneTarget?.thresholdBytes || 0) || DEFAULT_CACHE_BLOAT_BYTES;
-    const rawCacheBytes =
-      item.pruneTarget?.cacheBytes !== undefined
-        ? item.pruneTarget.cacheBytes
-        : item.harness?.cacheBytes !== undefined
-          ? item.harness.cacheBytes
-          : item.cacheBytes !== undefined
-            ? item.cacheBytes
-            : item.sizeBytes;
-    const measuredCacheBytes = rawCacheBytes === null || rawCacheBytes === undefined ? 0 : Number(rawCacheBytes);
-    const isUnmeasuredOrBelowCacheThreshold = Boolean(
-      item.footprintUnscanned ||
-      item.pruneTarget?.footprintUnscanned ||
-      !(Number.isFinite(measuredCacheBytes) && measuredCacheBytes > thresholdBytes)
-    );
-    if (isUnmeasuredOrBelowCacheThreshold) {
-      return FIX_TIERS.MANUAL_GUIDED;
-    }
-    const cacheDirs = item.cacheDirs || item.pruneTarget?.cacheDirs || item.harness?.cacheDirs || [];
-    if (cacheDirs.length > 0) {
-      const analysis = analyzeCacheBloatItem(item);
-      if (!analysis.canClearWarning) {
-        return FIX_TIERS.MANUAL_GUIDED;
-      }
-    }
+    return getCacheBloatFixTier(item, FIX_TIERS);
   }
   if (item.kind === 'state-bloat') {
     const sb = item.stateBloat || {};
@@ -2059,367 +2027,16 @@ async function applyAddToPathFix(plan, opts = {}) {
   };
 }
 
-function getRetentionManagedStateDirs(homeDir) {
-  const home = path.resolve(homeDir || os.homedir());
-  return [
-    path.join(home, '.claude', 'debug'),
-    path.join(home, '.claude', 'file-history'),
-    path.join(home, '.gemini', 'tmp'),
-  ];
-}
-
-function isRetentionManagedStateDir(dirPath, homeDir = null, platform = process.platform) {
-  if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
-  const resolved = path.resolve(dirPath.trim());
-  const retentionDirs = getRetentionManagedStateDirs(homeDir || os.homedir());
-  if (retentionDirs.some((rmd) => isPathInsideDir(resolved, rmd, platform))) {
-    return true;
-  }
-  const segs = resolved
-    .split(/[\\/]+/)
-    .filter(Boolean)
-    .map((s) => s.toLowerCase());
-  for (let i = 0; i < segs.length - 1; i++) {
-    for (const [parentSeg, childSeg] of RETENTION_MANAGED_SEGMENT_PAIRS) {
-      if (segs[i] === parentSeg && segs[i + 1] === childSeg) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function measureDirBytesBounded(rootDir) {
-  const lstRoot = lstatSafe(rootDir);
-  if (!lstRoot || lstRoot.isSymbolicLink() || !lstRoot.isDirectory()) {
-    return { exists: false, bytes: 0 };
-  }
-  let bytes = 0;
-  let visited = 0;
-  const stack = [{ dir: rootDir, depth: 0 }];
-  while (stack.length > 0 && visited < MAX_CACHE_MEASURE_ENTRIES) {
-    const { dir, depth } = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const ent of entries) {
-      if (visited >= MAX_CACHE_MEASURE_ENTRIES) break;
-      visited++;
-      const full = path.join(dir, ent.name);
-      const lst = lstatSafe(full);
-      if (!lst || lst.isSymbolicLink()) continue;
-      if (lst.isDirectory()) {
-        if (depth < MAX_CACHE_MEASURE_DEPTH) stack.push({ dir: full, depth: depth + 1 });
-      } else if (lst.isFile()) {
-        bytes += lst.size;
-      }
-    }
-  }
-  return { exists: true, bytes };
-}
-
-function analyzeCacheBloatItem(item, opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const target = item?.harness || item?.pruneTarget?.harness || null;
-  const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
-  const hasExplicitFalse = item?.pruneTarget && item.pruneTarget.canPrune === false;
-  const canPrune = !hasExplicitFalse && cacheDirs.length > 0;
-  const homeDir = opts.homeDir ? path.resolve(opts.homeDir) : null;
-  const thresholdBytes =
-    Number.isFinite(Number(item?.thresholdBytes)) && Number(item.thresholdBytes) > 0
-      ? Number(item.thresholdBytes)
-      : Number.isFinite(Number(item?.pruneTarget?.thresholdBytes)) && Number(item.pruneTarget.thresholdBytes) > 0
-        ? Number(item.pruneTarget.thresholdBytes)
-        : Number.isFinite(Number(opts.cacheThresholdBytes)) && Number(opts.cacheThresholdBytes) > 0
-          ? Number(opts.cacheThresholdBytes)
-          : DEFAULT_CACHE_BLOAT_BYTES;
-  const diagnosedTotalBytes = Number(item?.sizeBytes || target?.cacheBytes || 0);
-
-  if (!canPrune) {
-    return {
-      prunableDirs: [],
-      excludedRetentionDirs: [],
-      prunableBytes: 0,
-      excludedBytes: diagnosedTotalBytes,
-      remainingBytes: diagnosedTotalBytes,
-      thresholdBytes,
-      canClearWarning: false,
-    };
-  }
-
-  const prunableDirs = [];
-  const excludedRetentionDirs = [];
-  for (const dir of cacheDirs) {
-    if (typeof dir !== 'string' || !dir.trim()) continue;
-    const resolved = path.resolve(dir.trim());
-    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
-      excludedRetentionDirs.push(resolved);
-    } else {
-      prunableDirs.push(resolved);
-    }
-  }
-
-  if (prunableDirs.length === 0) {
-    let excludedBytes = 0;
-    for (const d of excludedRetentionDirs) {
-      excludedBytes += measureDirBytesBounded(d).bytes;
-    }
-    const remainingBytes = Math.max(excludedBytes, diagnosedTotalBytes);
-    return {
-      prunableDirs,
-      excludedRetentionDirs,
-      prunableBytes: 0,
-      excludedBytes,
-      remainingBytes,
-      thresholdBytes,
-      canClearWarning: false,
-    };
-  }
-
-  if (excludedRetentionDirs.length === 0) {
-    let prunableBytes = 0;
-    if (opts.measureOnDisk) {
-      for (const d of prunableDirs) {
-        prunableBytes += measureDirBytesBounded(d).bytes;
-      }
-    } else {
-      prunableBytes = diagnosedTotalBytes;
-    }
-    return {
-      prunableDirs,
-      excludedRetentionDirs,
-      prunableBytes,
-      excludedBytes: 0,
-      remainingBytes: 0,
-      thresholdBytes,
-      canClearWarning: true,
-    };
-  }
-
-  let prunableBytes = 0;
-  for (const d of prunableDirs) {
-    prunableBytes += measureDirBytesBounded(d).bytes;
-  }
-  let excludedBytes = 0;
-  for (const d of excludedRetentionDirs) {
-    excludedBytes += measureDirBytesBounded(d).bytes;
-  }
-  const remainingBytes = Math.max(excludedBytes, Math.max(0, diagnosedTotalBytes - prunableBytes));
-  const canClearWarning = prunableBytes > 0 && remainingBytes <= thresholdBytes;
-  return {
-    prunableDirs,
-    excludedRetentionDirs,
-    prunableBytes,
-    excludedBytes,
-    remainingBytes,
-    thresholdBytes,
-    canClearWarning,
-  };
-}
-
-function buildRetentionManagedCacheSkipReason(prunableCount, prunableBytes, remainingBytes, thresholdBytes) {
-  const stateBloatHint =
-    remainingBytes >= DEFAULT_STATE_BLOAT_WARN_BYTES
-      ? 'use `hm doctor --fix state-bloat` for retention-safe pruning'
-      : `below the ${formatBytes(DEFAULT_STATE_BLOAT_WARN_BYTES)} state-bloat threshold — inspect and prune retention-managed files manually`;
-  if (prunableCount === 0) {
-    return `Cache directory is retention-managed (${stateBloatHint})`;
-  }
-  return `Pruning ${prunableCount} non-retention cache director${prunableCount === 1 ? 'y' : 'ies'} (${formatBytes(prunableBytes)}) would leave ${formatBytes(remainingBytes)} in retention-managed directory(ies) above the ${formatBytes(thresholdBytes)} warning threshold (${stateBloatHint})`;
-}
-
 function planCacheBloatFix(item, opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const target = item?.harness || item?.pruneTarget?.harness || null;
-  const cacheDirs = item?.cacheDirs || item?.pruneTarget?.cacheDirs || target?.cacheDirs || [];
-  const canPrune = Boolean(item?.pruneTarget?.canPrune && cacheDirs.length > 0);
-  const base = {
-    kind: 'cache-bloat',
-    key: item?.key || `cache-bloat:${target?.id || 'unknown'}`,
-    title: item?.title || 'Prune harness cache',
-    fixTier: canPrune ? FIX_TIERS.SAFE_AUTO : FIX_TIERS.MANUAL_GUIDED,
-    targetPath: cacheDirs[0] || item?.path || null,
-    cacheDirs,
-    item,
-  };
-  if (!canPrune || !target) {
-    return {
-      ...base,
-      fixTier: FIX_TIERS.MANUAL_GUIDED,
-      ok: true,
-      status: 'skipped',
-      estimatedBytes: 0,
-      reason: 'Large data footprint is not auto-prunable; inspect manually before removing session/config data',
-    };
-  }
-  const thresholdBytes =
-    Number.isFinite(Number(item?.thresholdBytes)) && Number(item.thresholdBytes) > 0
-      ? Number(item.thresholdBytes)
-      : Number.isFinite(Number(item?.pruneTarget?.thresholdBytes)) && Number(item.pruneTarget.thresholdBytes) > 0
-        ? Number(item.pruneTarget.thresholdBytes)
-        : Number.isFinite(Number(opts.cacheThresholdBytes)) && Number(opts.cacheThresholdBytes) > 0
-          ? Number(opts.cacheThresholdBytes)
-          : DEFAULT_CACHE_BLOAT_BYTES;
-  const rawCacheBytes =
-    item?.pruneTarget?.cacheBytes !== undefined
-      ? item.pruneTarget.cacheBytes
-      : target?.cacheBytes !== undefined
-        ? target.cacheBytes
-        : item?.cacheBytes !== undefined
-          ? item.cacheBytes
-          : item?.sizeBytes;
-  const measuredCacheBytes = rawCacheBytes === null || rawCacheBytes === undefined ? 0 : Number(rawCacheBytes);
-  const isUnmeasuredOrBelowCacheThreshold = Boolean(
-    item?.footprintUnscanned ||
-    item?.pruneTarget?.footprintUnscanned ||
-    !(Number.isFinite(measuredCacheBytes) && measuredCacheBytes > thresholdBytes)
-  );
-  const homeDir = path.resolve(opts.homeDir || os.homedir());
-  const localAppData = process.env.LOCALAPPDATA ? path.resolve(process.env.LOCALAPPDATA) : null;
-  const safeCacheDirs = [];
-  const cacheDirChecks = [];
-  const excludedRetentionDirs = [];
-
-  for (const dir of cacheDirs) {
-    const resolved = path.resolve(dir);
-    // Exclude retention-managed state dirs (~/.claude/debug, ~/.claude/file-history, ~/.gemini/tmp)
-    // so Tier 1 safe-auto never wipes recent logs/history that Tier 2 state-bloat retention promises to keep
-    if (isRetentionManagedStateDir(resolved, homeDir, platform)) {
-      excludedRetentionDirs.push(resolved);
-      continue;
-    }
-    const anchor = localAppData && isPathInsideDir(resolved, localAppData, platform) ? localAppData : homeDir;
-    const check = verifyNoSymlinkedAncestors(anchor, resolved, 'cache directory', platform);
-    if (!check.ok) {
-      return { ...base, ok: false, status: 'failed', error: check.error };
-    }
-    const lst = lstatSafe(resolved);
-    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) {
-      return { ...base, ok: false, status: 'failed', error: `Cache directory is not a regular directory (${resolved})` };
-    }
-    safeCacheDirs.push(resolved);
-    cacheDirChecks.push({ dir: resolved, anchor, realDir: check.realDir, dev: lst.dev, ino: lst.ino });
-  }
-
-  const analysis = analyzeCacheBloatItem(item, {
-    ...opts,
-    platform,
-    homeDir,
-    measureOnDisk: true,
-  });
-  const prunableBytes = safeCacheDirs.reduce((sum, d) => sum + measureDirBytesBounded(d).bytes, 0);
-  const diagnosedTotalBytes = Number(item?.sizeBytes || target.cacheBytes || 0);
-  const excludedBytes = excludedRetentionDirs.reduce((sum, d) => sum + measureDirBytesBounded(d).bytes, 0);
-  const remainingBytes =
-    excludedRetentionDirs.length > 0
-      ? Math.max(excludedBytes, Math.max(0, diagnosedTotalBytes - prunableBytes))
-      : 0;
-
-  if (safeCacheDirs.length === 0) {
-    return {
-      ...base,
-      fixTier: FIX_TIERS.MANUAL_GUIDED,
-      ok: true,
-      status: 'skipped',
-      cacheDirs: [],
-      estimatedBytes: 0,
-      excludedBytes: remainingBytes,
-      reason:
-        excludedRetentionDirs.length > 0
-          ? buildRetentionManagedCacheSkipReason(0, 0, remainingBytes, analysis.thresholdBytes)
-          : 'No eligible cache directories to prune',
-    };
-  }
-
-  if (isUnmeasuredOrBelowCacheThreshold) {
-    return {
-      ...base,
-      fixTier: FIX_TIERS.MANUAL_GUIDED,
-      ok: true,
-      status: 'skipped',
-      cacheDirs: safeCacheDirs,
-      estimatedBytes: 0,
-      reason: 'Measured cache size does not exceed the bloat threshold (data size or capped footprint requires manual review); use the manual Clear Cache action if needed',
-    };
-  }
-
-  if (excludedRetentionDirs.length > 0 && (prunableBytes === 0 || remainingBytes > analysis.thresholdBytes)) {
-    return {
-      ...base,
-      fixTier: FIX_TIERS.MANUAL_GUIDED,
-      ok: true,
-      status: 'skipped',
-      cacheDirs: safeCacheDirs,
-      estimatedBytes: prunableBytes,
-      excludedBytes: remainingBytes,
-      reason: buildRetentionManagedCacheSkipReason(
-        safeCacheDirs.length,
-        prunableBytes,
-        remainingBytes,
-        analysis.thresholdBytes
-      ),
-    };
-  }
-
-  return {
-    ...base,
-    fixTier: FIX_TIERS.SAFE_AUTO,
-    ok: true,
-    status: 'planned',
-    cacheDirs: safeCacheDirs,
-    cacheDirChecks,
-    estimatedBytes: prunableBytes,
-    summary: `Prune ${safeCacheDirs.length} cache director${safeCacheDirs.length === 1 ? 'y' : 'ies'} (${formatBytes(prunableBytes)})`,
-    previewLines: [
-      `Harness: ${target.name || target.id}`,
-      `Size:    ${formatBytes(prunableBytes)}`,
-      ...safeCacheDirs.slice(0, 4).map((d) => `Dir:     ${d}`),
-      ...(excludedRetentionDirs.length > 0
-        ? [`Note:    Excluded ${excludedRetentionDirs.length} retention-managed dir(s) (${formatBytes(excludedBytes)} untouched)`]
-        : []),
-    ],
-  };
+  return planCacheBloatFixImpl(item, { FIX_TIERS, verifyNoSymlinkedAncestors }, opts);
 }
 
 async function applyCacheBloatFix(plan, opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const target = plan.item?.harness || plan.item?.pruneTarget?.harness;
-  const checks = Array.isArray(plan.cacheDirChecks) ? plan.cacheDirChecks : [];
-  for (const rec of checks) {
-    const anc = verifyNoSymlinkedAncestors(rec.anchor, rec.dir, 'cache directory', platform);
-    if (!anc.ok) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${anc.error}` };
-    }
-    if (normalizeFsPath(anc.realDir) !== normalizeFsPath(rec.realDir)) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: cache directory realpath changed since planning (${rec.dir})` };
-    }
-    const lst = lstatSafe(rec.dir);
-    if (!lst || lst.isSymbolicLink() || !lst.isDirectory()) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: cache directory replaced or removed (${rec.dir})` };
-    }
-    if (rec.ino !== 0 && (lst.ino !== rec.ino || lst.dev !== rec.dev)) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: cache directory identity changed since planning (${rec.dir})` };
-    }
-  }
-  let pruneFn = opts.pruneHarnessCache;
-  if (typeof pruneFn !== 'function') {
-    const sessionsMod = await loadLazyMod('sessions', SESSIONS_MOD_URL);
-    pruneFn = sessionsMod.pruneHarnessCache;
-  }
-  const res = pruneFn({ ...target, cacheDirs: plan.cacheDirs });
-  if (res?.errors?.length) {
-    return { ...plan, ok: false, status: 'failed', error: res.errors.map((e) => e.error || e.path).join('; ') };
-  }
-  return {
-    ...plan,
-    ok: true,
-    status: 'applied',
-    freedBytes: Number(res?.freedBytes || 0),
-    message: `Cleared ${res?.removedCount || 0} cache item(s), freed ${formatBytes(res?.freedBytes || 0)}`,
-  };
+  return applyCacheBloatFixImpl(
+    plan,
+    { verifyNoSymlinkedAncestors, loadSessionsMod: () => loadLazyMod('sessions', SESSIONS_MOD_URL) },
+    opts
+  );
 }
 
 function planRepairFix(item) {

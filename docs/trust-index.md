@@ -519,6 +519,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `restoreBackupSnapshot` | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
 
+### [`src/cache-prune.js`](../src/cache-prune.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `pruneHarnessCacheSafe` | Deletes entries only inside verified non-symlink harness cache subdirectories under HOME or LOCALAPPDATA, preserving recent files when `minAgeMs` is set. |
+
 ### [`src/cli/bug-report.js`](../src/cli/bug-report.js)
 
 | Symbol | Boundary |
