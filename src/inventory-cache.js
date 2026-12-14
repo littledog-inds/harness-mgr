@@ -40,7 +40,7 @@ const HARNESS_FIELDS = Object.freeze([
 ]);
 const UTILITY_FIELDS = Object.freeze([
   'id', 'name', 'vendor', 'category', 'kind', 'type', 'installed', 'version', 'latestVersion',
-  'outdated', 'activePath', 'activeDir', 'inPath', 'source', 'bundledByHarnessId',
+  'outdated', 'updateStatus', 'activePath', 'activeDir', 'inPath', 'source', 'bundledByHarnessId',
   'bundledByHarnessName', 'worksWithLabel',
 ]);
 const DESKTOP_FIELDS = Object.freeze([
