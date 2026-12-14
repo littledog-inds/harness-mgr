@@ -240,6 +240,8 @@ export const VALUE_FLAGS = Object.freeze([
   Object.freeze({ flag: '--show', metavar: '<name|path>', kind: 'string' }),
   Object.freeze({ flag: '--preset', metavar: '<minimal|standard|full>', kind: 'enum', values: Object.freeze(['minimal', 'standard', 'full']) }),
   Object.freeze({ flag: '--segments', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--globs', metavar: '<list>', kind: 'string' }),
+  Object.freeze({ flag: '--paths', metavar: '<list>', kind: 'string' }),
 ]);
 
 /** @type {Map<string, ValueFlagSpec>} */
@@ -386,6 +388,9 @@ export const FLAG_DESCRIPTIONS = {
   '--repo': 'Alias for --source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)',
   '--preset': 'Curated canonical statusline preset for `hm statusline sync` (<minimal|standard|full>)',
   '--segments': 'Comma-separated statusline segments for `hm statusline sync` or `render`: model, context, git-branch, cwd, tokens, cost (<list>)',
+  '--globs': 'Comma-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy-load conversion (`hm rules lazy-load` or `hm doctor --fix skill-eager-load`) (<list>)',
+  '--paths': 'Comma-separated `paths:` scoping globs for Claude Code skill lazy-load (`hm skills lazy-load` or `hm doctor --fix skill-budget`) (<list>)',
+  '--disable-model-invocation': 'Set `disable-model-invocation: true` in Claude Code `SKILL.md` frontmatter for manual-only skills (`hm skills lazy-load` or `hm doctor --fix skill-budget`)',
   '--wsl': 'Include WSL distros: dotfiles compare/sync with running distros (stopped ones need --scan), or scan every distro on `hm refresh --all` (can start stopped ones)',
   '--targets': 'Comma-separated list of target harnesses to sync (<list>); `hm rules sync` defaults to installed harnesses',
   '--prune': 'On `hm rules sync`, remove previously synced targets that this run no longer selects (needs `--targets` or `--all`; unmodified copies are backed up, then deleted; their baselines are dropped)',
@@ -447,8 +452,8 @@ export const COMMAND_SPECS = [
     aliases: [],
     group: 'Maintenance',
     summary: 'Diagnose issues, run opt-in live MCP/auth probes or repo-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto-fix',
-    usage: 'hm doctor [id|--fix [kind]|--fix-path|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--live [--allow-workspace-mcp]] [--open|--gh] [--save|--output|-o <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
-    allowedFlags: ['--fix', '--fix-path', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--report', '--bug-report', '--open', '--gh', '--save', '--output', '-o', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--cwd', '--format', '--strict', '--json'],
+    usage: 'hm doctor [id|--fix [kind]|--fix-path|--report|--bug-report|--project] [--safe-only] [--dry-run|-n] [--yes|-y] [--globs <list>] [--paths <list>] [--disable-model-invocation] [--live [--allow-workspace-mcp]] [--open|--gh] [--save|--output|-o <path>] [--title <text>] [--description <text>] [--ci] [--cwd <dir>] [--format <text|json|github>] [--strict] [--json]',
+    allowedFlags: ['--fix', '--fix-path', '--safe-only', '--dry-run', '-n', '--yes', '-y', '--globs', '--paths', '--disable-model-invocation', '--report', '--bug-report', '--open', '--gh', '--save', '--output', '-o', '--title', '--description', '--live', '--allow-workspace-mcp', '--project', '--cwd', '--format', '--strict', '--json'],
     examples: [
       'hm doctor',
       'hm doctor --fix --dry-run',
@@ -618,13 +623,14 @@ export const COMMAND_SPECS = [
     name: 'skills',
     aliases: [],
     group: 'Ecosystem',
-    summary: 'List installed agent skills, diff multi-copy overrides across scopes, sync drifted copies to one canonical copy, show the startup vs. on-demand context budget, or lint progressive disclosure',
-    usage: 'hm skills [sync <name>|sync --all|lint] [--budget] [--diff <name>] [--strategy <link|copy>] [--source <scope>] [--cwd <dir>] [--strict] [--dry-run|-n] [--yes|-y] [--plain|--json]',
-    allowedFlags: ['--diff', '--all', '--strategy', '--source', '--budget', '--cwd', '--strict', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
-    subactions: ['sync', 'lint'],
+    summary: 'List installed agent skills, diff multi-copy overrides across scopes, sync drifted copies, split monolithic SKILL.md into references/, toggle lazy-load frontmatter, show context budget, or lint progressive disclosure',
+    usage: 'hm skills [sync <name>|sync --all|split <skill>|lazy-load <skill>|lint] [--budget] [--diff <name>] [--strategy <link|copy>] [--source <scope>] [--disable-model-invocation|--paths <list>] [--cwd <dir>] [--strict] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--diff', '--all', '--strategy', '--source', '--budget', '--cwd', '--strict', '--disable-model-invocation', '--paths', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync', 'split', 'lazy-load', 'lint'],
     examples: [
       'hm skills', 'hm skills --plain',
       'hm skills --budget', 'hm skills --budget --json', 'hm skills lint --ci', 'hm skills lint --strict --cwd .',
+      'hm skills split my-skill --dry-run', 'hm skills lazy-load my-skill --disable-model-invocation --dry-run', 'hm skills lazy-load my-skill --paths "src/**" --dry-run',
       'hm skills --diff superpowers',
       'hm skills sync --all --dry-run',
       'hm skills sync superpowers --yes',
@@ -646,21 +652,17 @@ export const COMMAND_SPECS = [
     name: 'rules',
     aliases: [],
     group: 'Ecosystem',
-    summary: 'List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses',
-    usage: 'hm rules [sync] [--budget|--effective] [--cwd <dir>] [--source <path>] [--targets <list>|--all] [--prune] [--on-drift <keep-local|pull|overwrite>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
-    allowedFlags: ['--budget', '--effective', '--cwd', '--source', '--targets', '--all', '--prune', '--on-drift', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
-    subactions: ['sync'],
+    summary: 'List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, sync canonical AGENTS.md, or convert eager Cursor .mdc rules to glob-scoped lazy loading',
+    usage: 'hm rules [sync|lazy-load [<file>|--all]] [--budget|--effective] [--cwd <dir>] [--source <path>] [--targets <list>|--all] [--prune] [--on-drift <keep-local|pull|overwrite>] [--globs <list>] [--dry-run|-n] [--yes|-y] [--plain|--json]',
+    allowedFlags: ['--budget', '--effective', '--cwd', '--source', '--targets', '--all', '--prune', '--on-drift', '--globs', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
+    subactions: ['sync', 'lazy-load'],
     examples: [
-      'hm rules',
-      'hm rules --plain',
-      'hm rules --budget',
-      'hm rules --budget --json',
-      'hm rules --effective',
-      'hm rules --effective --json',
-      'hm rules sync --dry-run',
-      'hm rules sync --targets claude,gemini,cursor',
-      'hm rules sync --all',
+      'hm rules', 'hm rules --plain',
+      'hm rules --budget', 'hm rules --budget --json',
+      'hm rules --effective', 'hm rules --effective --json',
+      'hm rules sync --dry-run', 'hm rules sync --targets claude,gemini,cursor', 'hm rules sync --all',
       'hm rules sync --targets claude,codex --prune --dry-run',
+      'hm rules lazy-load --all --dry-run', 'hm rules lazy-load .cursor/rules/ts.mdc --globs "**/*.ts,**/*.tsx" --dry-run',
       'hm rules --json',
     ],
   },
@@ -1039,7 +1041,6 @@ export function parseCliArgs(argv) {
   let cliTimeoutOverride = null;
   let cliDiffTarget = null;
   let diffMissingValue = false;
-  let cliShow = null;
   let cliCategoryOverride = null;
   let cliNote = null;
   let cliAction = null;
@@ -1050,33 +1051,16 @@ export function parseCliArgs(argv) {
   let cliTitle = null;
   let cliDescription = null;
   let cliSavePath = null;
-  let cliRemoteListen = null;
-  let cliRemoteTlsCert = null;
-  let cliRemoteTlsKey = null;
-  let cliRemoteTtl = null;
-  let cliRemoteUrl = null;
-  let cliTokenFile = null;
-  let cliCaFile = null;
-  let cliPid = null;
-  let cliSessionFile = null;
+  /** @type {Record<string, string | null>} */
+  const extraVals = {
+    '--remote-listen': null, '--remote-tls-cert': null, '--remote-tls-key': null, '--remote-ttl': null,
+    '--url': null, '--token-file': null, '--ca': null, '--pid': null, '--session': null, '--session-file': null,
+    '--cols': null, '--rows': null, '--out': null, '--actions': null, '--thresholds': null, '--scenario': null,
+    '--tab': null, '--modal': null, '--text': null, '--on-drift': null, '--strategy': null, '--source': null,
+    '--repo': null, '--targets': null, '--harnesses': null, '--show': null, '--preset': null, '--segments': null,
+    '--globs': null, '--paths': null,
+  };
   let sessionEqualsForm = false;
-  let cliCols = null;
-  let cliOutPath = null;
-  let cliSoakActions = null;
-  let cliThresholdsPath = null;
-  let cliScenario = null;
-  let cliRows = null;
-  let cliWaitTab = null;
-  let cliWaitModal = null;
-  let cliWaitText = null;
-  let cliOnDrift = null;
-  let cliStrategy = null;
-  let cliSource = null;
-  let cliSourceDir = null;
-  let cliTargets = null;
-  let cliHarnesses = null;
-  let cliPreset = null;
-  let cliSegments = null;
   let cliArgError = null;
   let afterDoubleDash = false;
 
@@ -1366,7 +1350,7 @@ export function parseCliArgs(argv) {
         cliSavePath = val;
       } else {
         cliSavePath = val;
-        cliOutPath = val;
+        extraVals['--out'] = val;
       }
     } else if (a.startsWith('--save=') || a.startsWith('--output=') || a.startsWith('-o=')) {
       const eq = a.indexOf('=');
@@ -1383,43 +1367,14 @@ export function parseCliArgs(argv) {
         cliSavePath = val;
       } else {
         cliSavePath = val;
-        cliOutPath = val;
+        extraVals['--out'] = val;
       }
     } else if (
       a === '--session' &&
       (nonFlags[0]?.toLowerCase() === 'launch' || (nonFlags.length === 0 && isLaunchSubcommandAhead(i)))
     ) {
       flags.add('--session');
-    } else if (
-      a === '--remote-listen' ||
-      a === '--remote-tls-cert' ||
-      a === '--remote-tls-key' ||
-      a === '--remote-ttl' ||
-      a === '--url' ||
-      a === '--token-file' ||
-      a === '--ca' ||
-      a === '--pid' ||
-      a === '--session' ||
-      a === '--session-file' ||
-      a === '--cols' ||
-      a === '--rows' ||
-      a === '--out' ||
-      a === '--actions' ||
-      a === '--thresholds' ||
-      a === '--scenario' ||
-      a === '--tab' ||
-      a === '--modal' ||
-      a === '--text' ||
-      a === '--on-drift' ||
-      a === '--strategy' ||
-      a === '--source' ||
-      a === '--targets' ||
-      a === '--harnesses' ||
-      a === '--repo' ||
-      a === '--show' ||
-      a === '--preset' ||
-      a === '--segments'
-    ) {
+    } else if (Object.hasOwn(extraVals, a)) {
       flags.add(a);
       const next = rawArgs[i + 1];
       const flagMeta = VALUE_FLAG_MAP.get(a);
@@ -1431,44 +1386,14 @@ export function parseCliArgs(argv) {
           (Boolean(flagMeta?.allowDash) && next === '-') ||
           (Boolean(flagMeta?.signedNumber) && isSignedNumeric(next)));
       if (!allowsNext) {
-        if (!cliArgError) {
-          cliArgError = `Option \`${a}\` requires a value.`;
-        }
+        if (!cliArgError) cliArgError = `Option \`${a}\` requires a value.`;
         continue;
       }
       const val = rawArgs[++i];
-      if (a === '--remote-listen') cliRemoteListen = val;
-      else if (a === '--remote-tls-cert') cliRemoteTlsCert = val;
-      else if (a === '--remote-tls-key') cliRemoteTlsKey = val;
-      else if (a === '--remote-ttl') cliRemoteTtl = val;
-      else if (a === '--url') cliRemoteUrl = val;
-      else if (a === '--token-file') cliTokenFile = val;
-      else if (a === '--ca') cliCaFile = val;
-      else if (a === '--pid') cliPid = val;
-      else if (a === '--session' || a === '--session-file') cliSessionFile = val;
-      else if (a === '--cols') cliCols = val;
-      else if (a === '--rows') cliRows = val;
-      else if (a === '--out') cliOutPath = val;
-      else if (a === '--actions') cliSoakActions = val;
-      else if (a === '--thresholds') cliThresholdsPath = val;
-      else if (a === '--scenario') cliScenario = val;
-      else if (a === '--tab') cliWaitTab = val;
-      else if (a === '--modal') cliWaitModal = val;
-      else if (a === '--text') cliWaitText = val;
-      else if (a === '--on-drift') cliOnDrift = val;
-      else if (a === '--strategy') cliStrategy = val;
-      else if (a === '--source') {
-        cliSource = val;
-        cliSourceDir = val;
-      } else if (a === '--repo') cliSourceDir = val;
-      else if (a === '--targets') cliTargets = val;
-      else if (a === '--harnesses') cliHarnesses = val;
-      else if (a === '--show') cliShow = val;
-      else if (a === '--preset') cliPreset = val;
-      else if (a === '--segments') cliSegments = val;
-    } else if (
-      /^--(?:remote-listen|remote-tls-cert|remote-tls-key|remote-ttl|url|token-file|ca|pid|session|session-file|cols|rows|out|actions|thresholds|scenario|tab|modal|text|on-drift|strategy|source|targets|harnesses|repo|show|preset|segments)=/.test(a)
-    ) {
+      extraVals[a] = val;
+      if (a === '--source') extraVals['--repo'] = val;
+      else if (a === '--session' || a === '--session-file') extraVals['--session-file'] = val;
+    } else if (a.includes('=') && Object.hasOwn(extraVals, a.slice(0, a.indexOf('=')))) {
       const eq = a.indexOf('=');
       const keyName = a.slice(0, eq);
       const rawVal = a.slice(eq + 1);
@@ -1476,40 +1401,12 @@ export function parseCliArgs(argv) {
       flags.add(keyName);
       if (keyName === '--session') sessionEqualsForm = true;
       if (val.length === 0) {
-        if (!cliArgError) {
-          cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
-        }
+        if (!cliArgError) cliArgError = `Option \`${keyName}\` requires a non-empty value.`;
         continue;
       }
-      if (keyName === '--remote-listen') cliRemoteListen = val;
-      else if (keyName === '--remote-tls-cert') cliRemoteTlsCert = val;
-      else if (keyName === '--remote-tls-key') cliRemoteTlsKey = val;
-      else if (keyName === '--remote-ttl') cliRemoteTtl = val;
-      else if (keyName === '--url') cliRemoteUrl = val;
-      else if (keyName === '--token-file') cliTokenFile = val;
-      else if (keyName === '--ca') cliCaFile = val;
-      else if (keyName === '--pid') cliPid = val;
-      else if (keyName === '--session' || keyName === '--session-file') cliSessionFile = val;
-      else if (keyName === '--cols') cliCols = val;
-      else if (keyName === '--rows') cliRows = val;
-      else if (keyName === '--out') cliOutPath = val;
-      else if (keyName === '--actions') cliSoakActions = val;
-      else if (keyName === '--thresholds') cliThresholdsPath = val;
-      else if (keyName === '--scenario') cliScenario = val;
-      else if (keyName === '--tab') cliWaitTab = val;
-      else if (keyName === '--modal') cliWaitModal = val;
-      else if (keyName === '--text') cliWaitText = val;
-      else if (keyName === '--on-drift') cliOnDrift = val;
-      else if (keyName === '--strategy') cliStrategy = val;
-      else if (keyName === '--source') {
-        cliSource = val;
-        cliSourceDir = val;
-      } else if (keyName === '--repo') cliSourceDir = val;
-      else if (keyName === '--targets') cliTargets = val;
-      else if (keyName === '--harnesses') cliHarnesses = val;
-      else if (keyName === '--show') cliShow = val;
-      else if (keyName === '--preset') cliPreset = val;
-      else if (keyName === '--segments') cliSegments = val;
+      extraVals[keyName] = val;
+      if (keyName === '--source') extraVals['--repo'] = val;
+      else if (keyName === '--session' || keyName === '--session-file') extraVals['--session-file'] = val;
     } else if (a.startsWith('-') && a.length > 2 && !a.startsWith('--')) {
       const chars = a.slice(1).split('');
       if (chars.every((ch) => KNOWN_SHORT_FLAGS.has(ch))) {
@@ -1528,7 +1425,7 @@ export function parseCliArgs(argv) {
   const positional = nonFlags.slice(1);
   // `--session` is a boolean mode flag for `hm launch`; only `hm remote` takes `--session=<file>`
   if (cmd === 'launch' && sessionEqualsForm) {
-    cliSessionFile = null;
+    extraVals['--session-file'] = null;
     if (!cliArgError) {
       cliArgError = 'Option `--session` does not take a value for `hm launch` (use `--session` alone).';
     }
@@ -1556,7 +1453,7 @@ export function parseCliArgs(argv) {
     cliLimitOverride,
     cliTimeoutOverride,
     cliDiffTarget,
-    cliShow,
+    cliShow: extraVals['--show'],
     cliCategoryOverride,
     cliNote,
     cliAction,
@@ -1567,32 +1464,34 @@ export function parseCliArgs(argv) {
     cliTitle,
     cliDescription,
     cliSavePath,
-    cliRemoteListen,
-    cliRemoteTlsCert,
-    cliRemoteTlsKey,
-    cliRemoteTtl,
-    cliRemoteUrl,
-    cliTokenFile,
-    cliCaFile,
-    cliPid,
-    cliSessionFile,
-    cliCols,
-    cliOutPath,
-    cliSoakActions,
-    cliThresholdsPath,
-    cliScenario,
-    cliRows,
-    cliWaitTab,
-    cliWaitModal,
-    cliWaitText,
-    cliOnDrift,
-    cliStrategy,
-    cliSource,
-    cliSourceDir,
-    cliTargets,
-    cliHarnesses,
-    cliPreset,
-    cliSegments,
+    cliRemoteListen: extraVals['--remote-listen'],
+    cliRemoteTlsCert: extraVals['--remote-tls-cert'],
+    cliRemoteTlsKey: extraVals['--remote-tls-key'],
+    cliRemoteTtl: extraVals['--remote-ttl'],
+    cliRemoteUrl: extraVals['--url'],
+    cliTokenFile: extraVals['--token-file'],
+    cliCaFile: extraVals['--ca'],
+    cliPid: extraVals['--pid'],
+    cliSessionFile: extraVals['--session-file'],
+    cliCols: extraVals['--cols'],
+    cliOutPath: extraVals['--out'],
+    cliSoakActions: extraVals['--actions'],
+    cliThresholdsPath: extraVals['--thresholds'],
+    cliScenario: extraVals['--scenario'],
+    cliRows: extraVals['--rows'],
+    cliWaitTab: extraVals['--tab'],
+    cliWaitModal: extraVals['--modal'],
+    cliWaitText: extraVals['--text'],
+    cliOnDrift: extraVals['--on-drift'],
+    cliStrategy: extraVals['--strategy'],
+    cliSource: extraVals['--source'],
+    cliSourceDir: extraVals['--repo'],
+    cliTargets: extraVals['--targets'],
+    cliHarnesses: extraVals['--harnesses'],
+    cliPreset: extraVals['--preset'],
+    cliSegments: extraVals['--segments'],
+    cliGlobs: extraVals['--globs'],
+    cliPaths: extraVals['--paths'],
     cliViewModeOverride,
     cliIconOverride,
     cliMouseOverride,
@@ -1853,6 +1752,8 @@ export function createCliContext(
     cliHarnesses: /** @type {any} */ (parsed).cliHarnesses ?? null,
     cliPreset: /** @type {any} */ (parsed).cliPreset ?? null,
     cliSegments: /** @type {any} */ (parsed).cliSegments ?? null,
+    cliGlobs: /** @type {any} */ (parsed).cliGlobs ?? null,
+    cliPaths: /** @type {any} */ (parsed).cliPaths ?? null,
     cliViewModeOverride: parsed.cliViewModeOverride,
     cliIconOverride: parsed.cliIconOverride,
     cliMouseOverride: parsed.cliMouseOverride,

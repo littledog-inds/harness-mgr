@@ -768,14 +768,11 @@ export async function cmdRules(ctx, deps = {}) {
   const subaction = typeof positional?.[0] === 'string' ? positional[0].toLowerCase() : null;
   const targetCwd = resolveValidatedCliCwd(flags, cliCwd);
 
+  if (subaction === 'lazy-load') return (await import('./skills-split.js')).cmdRulesLazyLoad(ctx, targetCwd);
+  if (flags.has('--globs')) throw new CliError('Option `--globs` is only valid with `hm rules lazy-load`.', { exitCode: 2, code: 'INVALID_OPTION', hint: 'Run `hm rules lazy-load <file> --globs "**/*.ts"`.' });
   if (subaction === 'sync') {
     if (positional.length > 1) {
-      const extra = cleanSingleLine(positional[1]);
-      throw new CliError(`Unexpected positional argument "${extra}" for \`hm rules sync\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: `Use \`hm rules sync --targets ${extra}\` to select specific targets.`,
-      });
+      throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[1])}" for \`hm rules sync\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: `Use \`hm rules sync --targets ${cleanSingleLine(positional[1])}\` to select specific targets.` });
     }
     if (flags.has('--plain')) {
       throw new CliError('Conflicting option `--plain` cannot be used with `hm rules sync`.', {
@@ -834,9 +831,7 @@ export async function cmdRules(ctx, deps = {}) {
 
   if (subaction) {
     throw new CliError(`Unknown \`hm rules\` subcommand "${cleanSingleLine(positional[0])}".`, {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: 'Use `hm rules`, `hm rules --budget`, or `hm rules sync`.',
+      exitCode: 2, code: 'INVALID_OPTION', hint: 'Use `hm rules`, `hm rules --budget`, `hm rules sync`, or `hm rules lazy-load`.',
     });
   }
 
@@ -1923,8 +1918,8 @@ export async function cmdSkills(ctx) {
   const mode = getSkillsMode(ctx);
   if (mode !== 'list') {
     const targetCwd = resolveValidatedCliCwd(flags, ctx.cliCwd);
-    const { cmdSkillsBudget, cmdSkillsLint } = await import('./skills-budget.js');
-    return mode === 'lint' ? cmdSkillsLint(ctx, targetCwd) : cmdSkillsBudget(ctx, targetCwd);
+    const mod = await import(mode === 'split' || mode === 'lazy-load' ? './skills-split.js' : './skills-budget.js');
+    return (mode === 'split' ? mod.cmdSkillsSplit : mode === 'lazy-load' ? mod.cmdSkillsLazyLoad : mode === 'lint' ? mod.cmdSkillsLint : mod.cmdSkillsBudget)(ctx, targetCwd);
   }
   const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
   const skills = scanSkills();

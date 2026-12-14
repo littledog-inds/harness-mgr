@@ -179,12 +179,9 @@ export async function cmdDoctor(rawCtx) {
       hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
     });
   }
-  if (isSafeOnly && !isFixMode) {
-    throw new CliError('Option `--safe-only` requires `--fix`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --safe-only' to apply only Tier 1 safe-auto fixes.",
-    });
+  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
+    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
+    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
   }
   if (hasDryRunFlag && !isFixMode) {
     throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
@@ -1890,11 +1887,10 @@ export async function runDoctorFixCli(
           });
 
   const planBundle = await planDoctorFixes(diagnostics, {
-    kindFilter,
-    safeOnly,
-    cwd: targetCwd,
-    dryRun: Boolean(dryRun),
-    isTrustedStaleLockPath,
+    kindFilter, safeOnly, cwd: targetCwd, dryRun: Boolean(dryRun), isTrustedStaleLockPath,
+    ...(ctx?.cliGlobs ? { globs: ctx.cliGlobs } : {}),
+    ...(ctx?.cliPaths ? { paths: ctx.cliPaths } : {}),
+    ...(ctx?.flags?.has?.('--disable-model-invocation') ? { disableModelInvocation: true } : {}),
     ...(diagnostics?._dryRunRegistry ? { registry: diagnostics._dryRunRegistry } : {}),
   });
 

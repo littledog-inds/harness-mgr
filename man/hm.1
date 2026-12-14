@@ -211,6 +211,9 @@ Include the full redacted diagnostic snapshot in the bug report (default)
 .B \-\-diff
 Show redacted unified diff across copies of a multi\-location skill, or (hm shell) of a shell profile against its latest backup
 .TP
+.B \-\-disable\-model\-invocation
+Set `disable\-model\-invocation: true` in Claude Code `SKILL.md` frontmatter for manual\-only skills (`hm skills lazy\-load` or `hm doctor \-\-fix skill\-budget`)
+.TP
 .B \-\-dismiss\-offline
 Dismiss network and offline\-mode errors on `hm errors upload` instead of filing them
 .TP
@@ -243,6 +246,9 @@ Audit the `hm remote screen` layout: torn borders, overflows, truncations, leaks
 .TP
 .B \-\-gh
 Submit the redacted GitHub issue via authenticated `gh` CLI (requires a GitHub account and `gh auth login`; prompts unless \-\-yes)
+.TP
+.B \-\-globs
+Comma\-separated glob patterns for Cursor `.cursor/rules/*.mdc` lazy\-load conversion (`hm rules lazy\-load` or `hm doctor \-\-fix skill\-eager\-load`) (<list>)
 .TP
 .B \-\-grouped
 Group MCP servers into a cross\-harness sync matrix
@@ -312,6 +318,9 @@ Output file for `hm remote screenshot` (.svg or .png), `record`, `animate` (.svg
 .TP
 .B \-\-output
 Write command output to a local file (<path>, alias for \-\-out / \-\-save; use `\-` for stdout on text outputs)
+.TP
+.B \-\-paths
+Comma\-separated `paths:` scoping globs for Claude Code skill lazy\-load (`hm skills lazy\-load` or `hm doctor \-\-fix skill\-budget`) (<list>)
 .TP
 .B \-\-pid
 Target a specific local remote\-control hm session by PID (<pid>)
@@ -655,10 +664,10 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
+.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
 .br
-\fBOptions:\fR \-\-fix, \-\-fix\-path, \-\-safe\-only, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-json
+\fBOptions:\fR \-\-fix, \-\-fix\-path, \-\-safe\-only, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -992,10 +1001,10 @@ Repair broken harness environments and verify with doctor
 .br
 \ \ hm repair \-\-all \-\-dry\-run
 .TP
-.B hm rules [sync] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
-List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, or sync canonical AGENTS.md across harnesses
+.B hm rules [sync|lazy\-load [<file>|\-\-all]] [\-\-budget|\-\-effective] [\-\-cwd <dir>] [\-\-source <path>] [\-\-targets <list>|\-\-all] [\-\-prune] [\-\-on\-drift <keep\-local|pull|overwrite>] [\-\-globs <list>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List detected agent rules/instruction files, audit startup context budget, inspect effective precedence, sync canonical AGENTS.md, or convert eager Cursor .mdc rules to glob\-scoped lazy loading
 .br
-\fBOptions:\fR \-\-budget, \-\-effective, \-\-cwd, \-\-source, \-\-targets, \-\-all, \-\-prune, \-\-on\-drift, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
+\fBOptions:\fR \-\-budget, \-\-effective, \-\-cwd, \-\-source, \-\-targets, \-\-all, \-\-prune, \-\-on\-drift, \-\-globs, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1018,6 +1027,10 @@ List detected agent rules/instruction files, audit startup context budget, inspe
 \ \ hm rules sync \-\-all
 .br
 \ \ hm rules sync \-\-targets claude,codex \-\-prune \-\-dry\-run
+.br
+\ \ hm rules lazy\-load \-\-all \-\-dry\-run
+.br
+\ \ hm rules lazy\-load .cursor/rules/ts.mdc \-\-globs "**/*.ts,**/*.tsx" \-\-dry\-run
 .br
 \ \ hm rules \-\-json
 .TP
@@ -1097,10 +1110,10 @@ List shell startup profiles with PATH and AI env summaries, backup drift, and re
 .br
 \ \ hm shell \-\-diff ~/.zshrc
 .TP
-.B hm skills [sync <name>|sync \-\-all|lint] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
-List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies to one canonical copy, show the startup vs. on\-demand context budget, or lint progressive disclosure
+.B hm skills [sync <name>|sync \-\-all|split <skill>|lazy\-load <skill>|lint] [\-\-budget] [\-\-diff <name>] [\-\-strategy <link|copy>] [\-\-source <scope>] [\-\-disable\-model\-invocation|\-\-paths <list>] [\-\-cwd <dir>] [\-\-strict] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-plain|\-\-json]
+List installed agent skills, diff multi\-copy overrides across scopes, sync drifted copies, split monolithic SKILL.md into references/, toggle lazy\-load frontmatter, show context budget, or lint progressive disclosure
 .br
-\fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
+\fBOptions:\fR \-\-diff, \-\-all, \-\-strategy, \-\-source, \-\-budget, \-\-cwd, \-\-strict, \-\-disable\-model\-invocation, \-\-paths, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-plain, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -1115,6 +1128,12 @@ List installed agent skills, diff multi\-copy overrides across scopes, sync drif
 \ \ hm skills lint \-\-ci
 .br
 \ \ hm skills lint \-\-strict \-\-cwd .
+.br
+\ \ hm skills split my\-skill \-\-dry\-run
+.br
+\ \ hm skills lazy\-load my\-skill \-\-disable\-model\-invocation \-\-dry\-run
+.br
+\ \ hm skills lazy\-load my\-skill \-\-paths "src/**" \-\-dry\-run
 .br
 \ \ hm skills \-\-diff superpowers
 .br

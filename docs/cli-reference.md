@@ -162,10 +162,13 @@ Destructive commands (`hm dedupe`, `hm uninstall`, `hm clean --purge`/`--all`, `
 | `hm skills [--diff <name>] [--json]` | | List installed agent skills (version and override status) or diff duplicate copies |
 | `hm skills --budget [--cwd <dir>] [--plain\|--json]` | | Show each harness's Always-Loaded context (startup rules, Cursor `alwaysApply: true` rules, `@import`s, and auto-invocable skill descriptions) against its On-Demand context (`SKILL.md` bodies, `references/`, `scripts/`), with the top offenders (see [Skill context budget and lint](#skill-context-budget-and-lint)) |
 | `hm skills lint [--ci] [--strict] [--cwd <dir>] [--plain\|--json]` | | Lint the repository's skills and startup rules for progressive disclosure; exits `1` on errors, and on warnings with `--strict` |
+| `hm skills split <skill> [--cwd <dir>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Split large H2 reference/example sections from a monolithic `SKILL.md` into `references/<slug>.md` behind a pre-mutation backup and atomic `0600` writes, leaving a lean router with read-when conditions |
+| `hm skills lazy-load <skill> [--disable-model-invocation\|--paths <list>] [--cwd <dir>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Toggle lazy-load frontmatter (`disable-model-invocation: true` or `paths:` scoping) on a Claude Code skill behind a pre-mutation backup |
 | `hm skills sync <name\|--all> [--strategy <link\|copy>] [--source <scope>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Replace drifted copies of a skill with a link to, or a copy of, one canonical copy (see [Resolving skill drift](#resolving-skill-drift)) |
 | `hm lsp [--json]` | `lsps` | List installed and configured Language Servers with detected versions |
 | `hm rules [--budget\|--effective] [--cwd <dir>] [--plain\|--json]` | | List global and workspace instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, legacy `.cursorrules`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`, `*.local.md`, `.claude/settings.local.json`, `SOUL.md`), run `--budget` to audit per-harness startup lines/bytes/token budgets and duplicate paragraphs, or run `--effective` to see which file each Tier 1 CLI and GitHub Copilot loads and which files are shadowed |
 | `hm rules sync [--cwd <dir>] [--source <path>] [--targets <list>\|--all] [--prune] [--on-drift <keep-local\|pull\|overwrite>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Write a canonical `AGENTS.md` into the instruction file of each installed CLI (see [Syncing rules and MCP servers](#syncing-rules-and-mcp-servers)) |
+| `hm rules lazy-load [<file>\|--all] [--globs <list>] [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--json]` | | Convert eager Cursor `.cursor/rules/*.mdc` rules (`alwaysApply: true` without `globs`) to `alwaysApply: false` with suggested or user-supplied `globs` behind a pre-mutation backup |
 | `hm hooks [--json]` | `plugins` | List hooks, plugins, custom commands, and agent configs for Claude Code, Codex, Cursor, Gemini CLI, Hermes, Antigravity, and OpenCode. Flags broken hooks: missing scripts, commands not on `PATH`, and unset variables |
 | `hm statusline [sync\|render] [--preset <minimal\|standard\|full>] [--segments <list>] [--source <path>] [--targets <list>] [--on-drift <keep-local\|overwrite>] [--cwd <dir>] [-n\|--dry-run] [-y\|--yes] [--plain\|--json]` | `statuslines` | List statusline settings across Claude Code, Codex, Gemini CLI, OpenCode, and Hermes, sync one canonical statusline, or render it for Claude Code (see [Syncing statuslines](#syncing-statuslines)) |
 | `hm discover [kind] [--category <slug>] [--new] [--trending] [--limit <N\|all>] [--fresh] [--update] [--plain\|--json]` | | Browse the Discover catalog (`new`, `cli`, `apps`, `utils`, `mcp`, `skills`, `lsp`), filtered to your active platform/WSL runtime |
@@ -399,6 +402,10 @@ Set the limits in the [`hm.json`](./configuration.md#project-manifest-hmjson) `s
 ```sh
 hm skills --budget
 hm skills lint --ci --strict
+hm skills split my-skill --dry-run
+hm skills lazy-load my-skill --disable-model-invocation --dry-run
+hm skills lazy-load my-skill --paths "src/**" --dry-run
+hm rules lazy-load --all --dry-run
 hm doctor --project --ci --format github
 ```
 
