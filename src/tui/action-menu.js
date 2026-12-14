@@ -8,6 +8,7 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
+import { hasGlobalProjectSameHarnessPair } from '../doctor/duplicate-paragraph.js';
 import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
   isFixableWinTomlBackslashItem,
@@ -1155,20 +1156,23 @@ export function createActionMenuController({ state, services, core, actions }) {
       if (item.duplicateParagraph) {
         const dp = item.duplicateParagraph;
         const names = dp.files.map((f) => path.basename(f));
-        actions.push({
-          label: 'Deduplicate paragraph (diff preview)',
-          hint: '[f] confirm',
-          run: () => confirmApplyDoctorItemFix(item),
-        });
-        if (dp.scopes.includes('global') && dp.scopes.some((s) => s !== 'global')) {
+        if (isItemAutoFixable(item)) {
           actions.push({
-            label: 'Deduplicate: strip the project copy, keep global',
-            hint: 'confirm',
-            rank: 2,
-            run: () => confirmApplyDoctorItemFix(item, { dupStrip: 'project' }),
+            label: 'Deduplicate paragraph (diff preview)',
+            hint: '[f] confirm',
+            run: () => confirmApplyDoctorItemFix(item),
           });
         }
-        if (dp.files.length > 1 && dp.scopes.every((s) => s === 'global')) {
+        if (hasGlobalProjectSameHarnessPair(dp.occurrences)) {
+          actions.push({
+            label: 'Deduplicate: strip the global copy, keep project',
+            hint: 'confirm',
+            destructive: true,
+            rank: 2,
+            run: () => confirmApplyDoctorItemFix(item, { dupStrip: 'global' }),
+          });
+        }
+        if (dp.files.length > 1 && (dp.globalOnly || dp.scopes.every((s) => s === 'global'))) {
           actions.push({
             label: 'Consolidate identical global files with a symlink',
             hint: 'confirm',

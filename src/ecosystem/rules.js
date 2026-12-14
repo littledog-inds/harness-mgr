@@ -6,7 +6,7 @@ import { IS_WIN, getCodexHome, normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, statSafe } from '../fs-safe.js';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
-import { scanProseParagraphs } from './rules-paragraphs.js';
+import { collectDuplicateParagraphs, scanProseParagraphs } from './rules-paragraphs.js';
 import { isWslWindowsHomeBoundary, resolveWorkspaceCwd } from '../wsl-workspace.js';
 import {
   HOME,
@@ -1162,10 +1162,12 @@ export function extractSignificantParagraphs(text) {
  *     scopes: string[],
  *     files: string[],
  *     crossScope: boolean,
+ *     globalOnly: boolean,
+ *     hasAdjacentRepeat: boolean,
  *     classification: 'double-load' | 'maintenance-duplicate',
  *     consumers: string[],
  *     sameFile: boolean,
- *     occurrences: Array<{ path: string, scope: string, lineStart: number, lineEnd: number, harnessIds: string[] }>,
+ *     occurrences: Array<{ path: string, scope: string, originScope: string, lineStart: number, lineEnd: number, harnessIds: string[] }>,
  *   }>,
  *   deprecatedRules: Array<{
  *     path: string,
@@ -1192,6 +1194,15 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
   const effectiveCwd = resolveWorkspaceCwd(cwd === undefined ? process.cwd() : cwd, wslOpts);
   const cleanCwd = effectiveCwd ? path.resolve(effectiveCwd) : null;
   const cleanHome = typeof effectiveHome === 'string' && effectiveHome.trim() ? path.resolve(effectiveHome.trim()) : null;
+  const realCleanCwd = cleanCwd ? realpathSafe(cleanCwd) : null;
+  const realCleanHome = cleanHome ? realpathSafe(cleanHome) : null;
+  const cwdIsHome = Boolean(
+    cleanCwd &&
+      cleanHome &&
+      (normalizeFsPath(cleanCwd) === normalizeFsPath(cleanHome) ||
+        (realCleanCwd && realCleanHome && normalizeFsPath(realCleanCwd) === normalizeFsPath(realCleanHome)))
+  );
+
   const gitRoot = cleanCwd ? findGitRootBounded(cleanCwd, wslOpts) : null;
   const ancestors = cleanCwd ? collectSafeBudgetAncestors(cleanCwd, cleanHome, gitRoot, effectiveIncludeGlobal, wslOpts) : [];
 
@@ -1273,7 +1284,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
     return res;
   };
 
-  /** @type {Map<string, { path: string, bytes: number, lines: number, estimatedTokens: number, scope: string, isMdc: boolean, text: string }>} */
+  /** @type {Map<string, { path: string, bytes: number, lines: number, estimatedTokens: number, scope: string, originScope: string, isMdc: boolean, text: string }>} */
   const uniqueFilesMap = new Map();
   /** @type {Array<{ path: string, fileName: string, harnessId: string, message: string }>} */
   const deprecatedRules = [];
@@ -1304,10 +1315,11 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
     const expandedMinHop = new Map();
 
     /**
-     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], importedFrom?: string | null, allowedRoots?: string[] }} item
+     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', originScope?: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], importedFrom?: string | null, allowedRoots?: string[] }} item
      * @param {number} hop
      */
     const addFile = (item, hop) => {
+      const originScope = item.originScope || (item.scope === 'import' ? 'workspace' : item.scope);
       const targetRoots =
         Array.isArray(item.allowedRoots) && item.allowedRoots.length > 0
           ? item.allowedRoots
@@ -1357,6 +1369,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
             lines,
             estimatedTokens: estTokens,
             scope: item.scope,
+            originScope,
             isMdc: item.format === 'cursor-mdc',
             text: retainedText,
           });
@@ -1397,6 +1410,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
               path: targetReal,
               fileName: path.basename(targetReal),
               scope: 'import',
+              originScope,
               format: 'import',
               importedFrom: item.fileName,
               allowedRoots: targetRoots,
@@ -1502,7 +1516,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
         entries.push({
           path: item.absPath,
           fileName: `.claude/rules/${item.relPosix}`,
-          scope: 'workspace',
+          scope: cwdIsHome ? 'global' : 'workspace',
           format: 'claude-rule',
         });
       }
@@ -1655,7 +1669,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
         entries.push({
           path: item.absPath,
           fileName: `.cursor/rules/${item.relPosix}`,
-          scope: 'workspace',
+          scope: cwdIsHome ? 'global' : 'workspace',
           format: 'cursor-mdc',
           alwaysApply: true,
           globs: fm.globs,
@@ -1739,72 +1753,7 @@ export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarn
   }
 
   // Detect duplicate paragraphs across unique files, and repeats within one file
-  /** @type {Map<string, { hash: string, charLength: number, estimatedTokens: number, preview: string, scopes: Set<string>, files: string[], occurrences: any[] }>} */
-  const paraIndex = new Map();
-  for (const [canonKey, fileInfo] of uniqueFilesMap) {
-    if (!fileInfo.text) continue;
-    const harnessIds = [...(harnessesByFile.get(canonKey) || [])];
-    for (const p of extractSignificantParagraphs(fileInfo.text)) {
-      let bucket = paraIndex.get(p.hash);
-      if (!bucket) {
-        bucket = {
-          hash: p.hash,
-          charLength: p.charLength,
-          estimatedTokens: p.estimatedTokens,
-          preview: p.preview,
-          scopes: new Set(),
-          files: [],
-          occurrences: [],
-        };
-        paraIndex.set(p.hash, bucket);
-      }
-      bucket.scopes.add(fileInfo.scope);
-      if (!bucket.files.includes(fileInfo.path)) {
-        bucket.files.push(fileInfo.path);
-      }
-      bucket.occurrences.push({
-        path: fileInfo.path,
-        scope: fileInfo.scope,
-        lineStart: p.lineStart,
-        lineEnd: p.lineEnd,
-        harnessIds,
-      });
-    }
-  }
-
-  const duplicateParagraphs = [...paraIndex.values()]
-    .filter((b) => b.occurrences.length > 1)
-    .map((b) => {
-      const scopes = [...b.scopes];
-      const hasGlobalOrAnc = scopes.includes('global') || scopes.includes('ancestor');
-      const hasProject = scopes.includes('workspace') || scopes.includes('import');
-      /** @type {Map<string, number>} copies each harness loads in one session */
-      const copies = new Map();
-      for (const occ of b.occurrences) {
-        for (const id of occ.harnessIds) copies.set(id, (copies.get(id) || 0) + 1);
-      }
-      return {
-        hash: b.hash,
-        charLength: b.charLength,
-        estimatedTokens: b.estimatedTokens,
-        preview: b.preview,
-        scopes,
-        files: b.files,
-        crossScope: hasGlobalOrAnc && hasProject,
-        classification: /** @type {'double-load' | 'maintenance-duplicate'} */ (
-          [...copies.values()].some((n) => n > 1) ? 'double-load' : 'maintenance-duplicate'
-        ),
-        consumers: [...copies.keys()],
-        sameFile: b.occurrences.length > b.files.length,
-        occurrences: b.occurrences,
-      };
-    })
-    .sort(
-      (a, b) =>
-        Number(b.classification === 'double-load') - Number(a.classification === 'double-load') ||
-        Number(b.crossScope) - Number(a.crossScope) ||
-        b.estimatedTokens - a.estimatedTokens
-    );
+  const duplicateParagraphs = collectDuplicateParagraphs(uniqueFilesMap, harnessesByFile, extractSignificantParagraphs);
 
   let totalLines = 0;
   let totalBytes = 0;
