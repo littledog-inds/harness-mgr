@@ -6,6 +6,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
+import { attachDoctorGuidance } from './doctor-guidance.js';
 import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js';
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import { collectHookHealthItems } from './doctor/hook-health.js';
@@ -175,6 +176,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    attachDoctorGuidance(it);
     recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;

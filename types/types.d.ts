@@ -481,6 +481,13 @@ export type EcosystemResult = {
     statuslines?: StatuslineRecord[];
 };
 export type DoctorSeverity = 'error' | 'warn' | 'info';
+export type GuidanceBasis = 'vendor-doc' | 'spec' | 'security-advisory' | 'hm-heuristic';
+export type GuidanceProvenance = {
+    basis: GuidanceBasis;
+    source: string;
+    url?: string;
+    verifiedAt: string;
+};
 export type DoctorDiagnostic = {
     key: string;
     kind: string;
@@ -488,6 +495,7 @@ export type DoctorDiagnostic = {
     title: string;
     subtitle?: string;
     detail: string;
+    guidance?: GuidanceProvenance;
     harness?: string | HarnessItem | null;
     path?: string | null;
     sizeBytes?: number;
@@ -1281,6 +1289,18 @@ export type CliJsonValidationResult = {
  * @typedef {'error' | 'warn' | 'info'} DoctorSeverity
  */
 /**
+ * Provenance classification for a Doctor rule or Settings Advisor recommendation.
+ * @typedef {'vendor-doc' | 'spec' | 'security-advisory' | 'hm-heuristic'} GuidanceBasis
+ */
+/**
+ * Structured provenance metadata for a Doctor diagnostic or Settings Advisor recommendation.
+ * @typedef {Object} GuidanceProvenance
+ * @property {GuidanceBasis} basis
+ * @property {string} source
+ * @property {string} [url]
+ * @property {string} verifiedAt
+ */
+/**
  * Individual diagnostic item produced by `runDoctorDiagnostics()`.
  * @typedef {Object} DoctorDiagnostic
  * @property {string} key
@@ -1289,6 +1309,7 @@ export type CliJsonValidationResult = {
  * @property {string} title
  * @property {string} [subtitle]
  * @property {string} detail
+ * @property {GuidanceProvenance} [guidance]
  * @property {string | HarnessItem | null} [harness]
  * @property {string | null} [path]
  * @property {number} [sizeBytes]

@@ -5,6 +5,8 @@
  * Zero runtime dependencies, zero I/O or stdout/stderr side effects on import.
  */
 
+import { validateGuidance } from './guidance-schema.js';
+
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
 
@@ -296,6 +298,30 @@ function validateStatusPayload(payload, errors) {
 }
 
 /**
+ * @param {unknown} guidance
+ * @param {string[]} errors
+ * @param {string} prefix
+ */
+function checkGuidanceProvenance(guidance, errors, prefix) {
+  const res = validateGuidance(guidance);
+  if (!res.ok) {
+    for (const err of res.errors) errors.push(`${prefix}: ${err}`);
+  }
+}
+
+/** @param {unknown} list @param {string[]} errors @param {string} label @param {string} prefix */
+function checkGuidanceArray(list, errors, label, prefix) {
+  if (!Array.isArray(list)) {
+    errors.push(`${label} must be an array`);
+    return;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const it = list[i];
+    if (isPlainObject(it) && it.guidance !== undefined) checkGuidanceProvenance(it.guidance, errors, `${prefix}[${i}]`);
+  }
+}
+
+/**
  * @param {unknown} payload
  * @param {string[]} errors
  */
@@ -315,7 +341,7 @@ function validateDoctorPayload(payload, errors) {
     if (typeof payload.ok !== 'boolean') errors.push('doctor(project): "ok" must be a boolean');
     if (!Number.isInteger(payload.exitCode)) errors.push('doctor(project): "exitCode" must be an integer');
     if (!isPlainObject(payload.summary)) errors.push('doctor(project): "summary" must be an object');
-    if (!Array.isArray(payload.items)) errors.push('doctor(project): "items" must be an array');
+    checkGuidanceArray(payload.items, errors, 'doctor(project): "items"', 'doctor(project).items');
     if (!isPlainObject(payload.budget)) errors.push('doctor(project): "budget" must be an object');
     if (!isPlainObject(payload.gitignore)) errors.push('doctor(project): "gitignore" must be an object');
     if (payload.failOn !== 'error' && payload.failOn !== 'warn') {
@@ -360,7 +386,7 @@ function validateDoctorPayload(payload, errors) {
       }
     }
   }
-  if (!Array.isArray(payload.items)) errors.push('doctor: "items" must be an array');
+  checkGuidanceArray(payload.items, errors, 'doctor: "items"', 'doctor.items');
   if (!Array.isArray(payload.configSyntax)) errors.push('doctor: "configSyntax" must be an array');
   if (!isPlainObject(payload.pathHygiene)) errors.push('doctor: "pathHygiene" must be an object');
   if (!isPlainObject(payload.hmInstall)) errors.push('doctor: "hmInstall" must be an object');
@@ -871,7 +897,7 @@ function validateSetupPayload(payload, errors) {
     }
   } else {
     if (!isPlainObject(obj.summary)) errors.push('setup: "summary" must be an object');
-    if (!Array.isArray(obj.recommendations)) errors.push('setup: "recommendations" must be an array');
+    checkGuidanceArray(obj.recommendations, errors, 'setup: "recommendations"', 'setup.recommendations');
     if (!isPlainObject(obj.decisions)) errors.push('setup: "decisions" must be an object');
   }
 }

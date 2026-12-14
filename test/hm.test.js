@@ -3992,6 +3992,7 @@ test('doctor hardening: projected --json fields, constructor harness ID, strict 
       'title',
       'subtitle',
       'detail',
+      'guidance',
       'harnessId',
       'harnessName',
       'path',

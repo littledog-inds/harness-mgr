@@ -42,6 +42,7 @@ const INTERNAL_MODULE_URLS = Object.freeze({
   desktop: new URL('./desktop.js', import.meta.url),
   discover: new URL('./discover.js', import.meta.url),
   doctor: new URL('./doctor.js', import.meta.url),
+  doctorGuidance: new URL('./doctor-guidance.js', import.meta.url),
   doctorFixers: new URL('./doctor-fixers.js', import.meta.url),
   doctorWorker: new URL('./doctor-worker.js', import.meta.url),
   ecosystem: new URL('./ecosystem.js', import.meta.url),
@@ -669,10 +670,11 @@ function assertBackupScope(o, fnName, rules = {}) {
  * @param {any} diagnostics
  * @param {(item: any) => string} getItemFixTier
  */
-function projectDoctorDiagnostics(diagnostics, getItemFixTier) {
+function projectDoctorDiagnostics(diagnostics, getItemFixTier, resolveGuidance = null) {
   const items = (diagnostics.items || []).map((item) => {
     const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
     const harnessStr = typeof item.harness === 'string' ? item.harness : null;
+    const guidance = resolveGuidance ? resolveGuidance(item) : (item.guidance ?? null);
     return {
       key: item.key ?? null,
       kind: item.kind ?? null,
@@ -681,20 +683,13 @@ function projectDoctorDiagnostics(diagnostics, getItemFixTier) {
       title: item.title ?? null,
       subtitle: item.subtitle ?? null,
       detail: item.detail ?? null,
+      guidance,
       harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
       harnessName: harnessObj?.name || null,
       path: item.path || null,
       sizeBytes: item.sizeBytes ?? null,
       ...(Array.isArray(item.cleanupCommands)
-        ? {
-            cleanupCommands: item.cleanupCommands.map((cmd) => ({
-              role: cmd.role ?? null,
-              installType: cmd.installType ?? null,
-              path: cmd.path ?? null,
-              command: cmd.command ?? null,
-              note: cmd.note ?? null,
-            })),
-          }
+        ? { cleanupCommands: item.cleanupCommands.map((cmd) => ({ role: cmd.role ?? null, installType: cmd.installType ?? null, path: cmd.path ?? null, command: cmd.command ?? null, note: cmd.note ?? null })) }
         : {}),
       ...(item.cloudProvider ? { cloudProvider: item.cloudProvider } : {}),
     };
@@ -1148,6 +1143,7 @@ export async function runDoctor(opts = {}) {
       { attachDiskFootprintsAsync, buildDataDirMap },
       { scanEcosystemAsync },
       { attachLiveProbeResults },
+      { resolveDoctorItemGuidance },
       { getItemFixTier },
       { runDoctorDiagnosticsAsync },
       netMod,
@@ -1158,6 +1154,7 @@ export async function runDoctor(opts = {}) {
       loadInternalModule('sessions'),
       loadInternalModule('ecosystem'),
       loadInternalModule('doctor'),
+      loadInternalModule('doctorGuidance'),
       loadInternalModule('doctorFixers'),
       loadInternalModule('doctorWorker'),
       loadInternalModule('net'),
@@ -1283,7 +1280,7 @@ export async function runDoctor(opts = {}) {
       attachLiveProbeResults(diagnostics, liveProbes);
     }
 
-    return projectDoctorDiagnostics(diagnostics, getItemFixTier);
+    return projectDoctorDiagnostics(diagnostics, getItemFixTier, (it) => { const g = resolveDoctorItemGuidance(it); return g ? { ...g } : null; });
   });
 }
 

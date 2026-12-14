@@ -10,6 +10,7 @@ import {
 import { getAppVersion } from './app-version.js';
 import { IS_WSL } from './platform.js';
 import { compareSemver } from './versions.js';
+import { requireAdvisorGuidance } from './advisor-guidance.js';
 
 export const ADVISOR_CATEGORIES = Object.freeze(['safety', 'workflow', 'ui', 'privacy']);
 export const ADVISOR_DECISIONS = Object.freeze(['accepted', 'kept', 'dismissed']);
@@ -26,6 +27,7 @@ const ADVISOR_DECISION_SET = new Set(ADVISOR_DECISIONS);
  *   recommendedValue: unknown,
  *   title: string,
  *   why: string,
+ *   guidance?: Readonly<import('./guidance-schema.js').GuidanceProvenance>,
  *   applies: (config: import('./types.js').HmConfig, env?: Record<string, any>) => boolean,
  * }} AdvisorRecommendation
  * @typedef {AdvisorRecommendation & {
@@ -268,7 +270,11 @@ export const ADVISOR_CATALOG = Object.freeze([
     why: 'Hard-disables local IPC and HTTP(S) remote-control entry points when you do not automate hm remotely, reducing attack surface. Trade-off: hm --remote-control and hm remote will stay blocked until re-enabled.',
     applies: (config, env = {}) => config.remoteControlEnabled !== false && !isTruthyEnv(env?.HM_NO_REMOTE),
   }),
-]);
+].map((entry) => {
+  const withGuidance = requireAdvisorGuidance(entry);
+  Object.freeze(withGuidance.guidance);
+  return Object.freeze(withGuidance);
+}));
 
 /**
  * Return the active catalog (default `ADVISOR_CATALOG`, or a validated override for tests).

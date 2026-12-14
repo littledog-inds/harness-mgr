@@ -9,6 +9,8 @@ import {
   planHmRecommendations,
   resetAdvisorDecisions,
 } from '../advisor.js';
+import { formatAdvisorGuidanceCliLine, resolveAdvisorGuidance } from '../advisor-guidance.js';
+import { cloneGuidance } from '../guidance-schema.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import {
   CliError,
@@ -22,6 +24,7 @@ function arrowGlyph() {
 }
 
 function serializeRecommendation(rec) {
+  const guidance = cloneGuidance(resolveAdvisorGuidance(rec));
   return {
     id: rec.id,
     introducedIn: rec.introducedIn,
@@ -34,6 +37,7 @@ function serializeRecommendation(rec) {
     currentLabel: formatAdvisorValue(rec.configKey, rec.currentValue),
     recommendedLabel: formatAdvisorValue(rec.configKey, rec.recommendedValue),
     previousDecision: rec.previousDecision || null,
+    ...(guidance ? { guidance } : {}),
   };
 }
 
@@ -63,6 +67,8 @@ function printRecommendationList(items, c, { dryRun = false, modeLabel = 'pendin
     );
     console.log(`        ${c.gray(`${rec.configKey}:`)} ${c.yellow(curLabel)} ${arrow} ${c.green(nextLabel)}`);
     console.log(`        ${c.gray(rec.why)}`);
+    const guidanceLine = formatAdvisorGuidanceCliLine(rec, { indent: '        ' });
+    if (guidanceLine) console.log(guidanceLine);
     console.log('');
   }
 }
@@ -167,6 +173,8 @@ async function runInteractiveWalkthrough(items, cfg, ctx, opts = {}) {
       console.log(`${c.bold(`[${i + 1}/${items.length}]`)} ${c.cyan(`[${rec.category}]`)} ${c.bold(rec.title)}`);
       console.log(`  Setting: ${c.bold(rec.configKey)}   ${c.yellow(curLabel)} ${arrow} ${c.green(nextLabel)}`);
       console.log(`  Why:     ${rec.why}`);
+      const guidanceLine = formatAdvisorGuidanceCliLine(rec, { indent: '  ' });
+      if (guidanceLine) console.log(guidanceLine);
 
       let chosen = null;
       while (!chosen) {
