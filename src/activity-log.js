@@ -27,8 +27,9 @@ export const ACTIVITY_ACTIONS = Object.freeze([
   'wsl',
   'remote',
   'skills-sync',
+  'notice',
 ]);
-const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'dry-run']);
+const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'warn', 'info', 'failed', 'cancelled', 'dry-run']);
 
 const MAX_RAW_FIELD_CHARS = 8192;
 const MAX_SUMMARY_CHARS = 300;

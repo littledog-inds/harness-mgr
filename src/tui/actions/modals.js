@@ -209,7 +209,7 @@ export function createModalActions(ctx) {
   function openNoticesModal() {
     state.filtering = false;
     state.detailPopup = null;
-    state.noticesModal = { scrollOffset: 0, persisted: loadPersistedActivity(50) };
+    state.noticesModal = { scrollOffset: 0, selectedIndex: 0, ensureSelectedVisible: true, persisted: loadPersistedActivity(50) };
     render();
   }
 

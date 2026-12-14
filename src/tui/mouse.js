@@ -1,4 +1,5 @@
 import { scrollLogModal } from './modals.js';
+import { handleNoticesModalMouse } from './notices-modal.js';
 import { getInputSource } from '../remote/capability.js';
 import { getEcosystemHarnesses } from './ecosystem.js';
 import {
@@ -352,26 +353,7 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       return;
     }
     if (topModal === 'notices') {
-      const nm = state.noticesModal;
-      const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.noticesMaxScroll) || 0));
-      if (isWheelUp) {
-        nm.scrollOffset = Math.max(0, (nm.scrollOffset || 0) - 2);
-        render();
-        return;
-      }
-      if (isWheelDown) {
-        nm.scrollOffset = Math.min(maxScroll, (nm.scrollOffset || 0) + 2);
-        render();
-        return;
-      }
-      if (isLeftClick) {
-        const nb = runtime.lastHitMap.noticesBounds;
-        const inside = nb && col >= nb.startCol && col <= nb.endCol && row >= nb.startRow && row <= nb.endRow;
-        if (!inside) {
-          state.noticesModal = null;
-          render();
-        }
-      }
+      handleNoticesModalMouse(state, runtime, { row, col, isLeftClick, isWheelUp, isWheelDown }, render);
       return;
     }
     if (topModal === 'actionMenu') {

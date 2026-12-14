@@ -18,6 +18,7 @@ import {
   resolveWindowsExplorerExe,
 } from './platform.js';
 import { getAppVersion } from './app-version.js';
+import { buildNoticeBugReportSection } from './bug-report-notice.js';
 import {
   buildSafeHandoffEnv,
   resolveSafeExternalCommand,
@@ -798,45 +799,17 @@ export function buildBugReportDraft(opts = {}) {
       ...envLines,
     ];
   } else if (contextKind === 'notice') {
-    const history = Array.isArray(opts.noticeHistory)
-      ? opts.noticeHistory.slice(0, MAX_NOTICES)
-      : Array.isArray(state.noticeHistory)
-        ? state.noticeHistory.slice(0, MAX_NOTICES)
-        : [];
-    const topProblem =
-      history.find((e) => e && (e.level === 'error' || e.level === 'warn') && String(e.text || '').trim()) ||
-      history[0] ||
-      null;
-    const problemSnippet = topProblem
-      ? redactSingleLine(topProblem.text || '', { homeDir, maxLen: 120 })
-      : '';
-    const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
-    autoDescription = problemSnippet
-      ? `Notice/error in \`hm v${verClean}\`: \`${escapeInlineCodeSpan(problemSnippet)}\`.`
-      : `Activity notice report in \`hm v${verClean}\`.`;
-    finalDescription = cleanUserDescription || autoDescription;
-    title = redactSingleLine(
-      problemSnippet ? `Bug: ${problemSnippet.slice(0, 100)}` : `Bug report: Notices (hm v${verClean})`,
-      { homeDir, maxLen: MAX_TITLE_CHARS }
-    );
-    const noticeLines =
-      history.length > 0
-        ? history.map((entry) => {
-            const lvl = redactSingleLine(entry?.level || 'info', { homeDir, maxLen: 16 });
-            const txt = redactSingleLine(entry?.text || '', { homeDir, maxLen: 240 }) || '(empty)';
-            return `- [${lvl}] ${txt}`;
-          })
-        : ['- (none recorded)'];
-
-    bodyLines = [
-      '### Description',
-      finalDescription,
-      '',
-      ...envLines,
-      '',
-      '### Recent Notices / Errors',
-      ...noticeLines,
-    ];
+    ({ title, autoDescription, finalDescription, bodyLines } = buildNoticeBugReportSection(opts, {
+      state,
+      appVersion,
+      envLines,
+      homeDir,
+      cleanUserDescription,
+      redactSingleLine,
+      escapeInlineCodeSpan,
+      maxTitleChars: MAX_TITLE_CHARS,
+      maxNotices: MAX_NOTICES,
+    }));
   } else if (contextKind === 'preview') {
     const preview = opts.preview && typeof opts.preview === 'object' ? opts.preview : {};
     const previewTitle =

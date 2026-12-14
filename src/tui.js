@@ -177,7 +177,7 @@ import {
 } from './tui/render.js';
 import { formatSafeAgentName, createTuiActions, inferTuiActivity, recordTuiActivity } from './tui/actions.js';
 import { createErrorInboxActions } from './tui/actions/error-inbox.js';
-import { isRecentTuiFailureToast } from './tui/actions/activity.js';
+import { isRecentTuiFailureToast, recordTuiNotice } from './tui/actions/activity.js';
 import { loadErrorInbox, resolveBugReportActiveContext } from './tui/error-inbox.js';
 import { onNewErrorRecorded, recordError } from './error-journal.js';
 import { createActionMenuController } from './tui/action-menu.js';
@@ -1220,7 +1220,7 @@ export async function runTui(opts = {}) {
     psMaxScroll: 0,
     psBounds: null,
     noticesMaxScroll: 0,
-    noticesBounds: null,
+    noticesBounds: null, noticesItems: [],
     settingsCategories: [],
     settingsBounds: null,
     settingsLeftPaneBounds: null,
@@ -1502,14 +1502,13 @@ export async function runTui(opts = {}) {
   };
 
   function recordNoticeHistoryOnly(level, text) {
-    if (!text) return;
-    const rawStr = String(text);
-    if (!rawStr.trim()) return;
-    const entry = recordNoticeEntry({ noticeHistory: [] }, level, rawStr);
+    if (!text || !String(text).trim()) return;
+    const entry = recordNoticeEntry({ noticeHistory: [] }, level, String(text));
     if (!entry) return;
     if (!Array.isArray(state.noticeHistory)) state.noticeHistory = [];
     state.noticeHistory.unshift(entry);
     if (state.noticeHistory.length > 50) state.noticeHistory.length = 50;
+    recordTuiNotice(entry, { config: state.config });
   }
 
   function setNotice(level, text) {
@@ -1527,10 +1526,10 @@ export async function runTui(opts = {}) {
     }
     const isSevere = entry.level === 'warn' || entry.level === 'error';
     state.notice = isSevere ? { level: entry.level, text: entry.text } : null;
-    // Skip refused remote input (a policy, not a defect) and a toast that restates a failure the activity log just recorded.
     if (entry.level === 'error' && !/^MUTATION_FORBIDDEN\b/.test(String(entry.text)) && !isRecentTuiFailureToast(entry.text)) {
       recordTuiError({ message: entry.text }, 'tui-toast');
     }
+    recordTuiNotice(entry, { config: state.config });
     const durationMs = isSevere ? 6000 : 4000;
     runWithInputSource('local', () => {
       toastTimer = setTimeout(() => {
