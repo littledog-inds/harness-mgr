@@ -14,16 +14,14 @@ concurrency:
 
 jobs:
   sync-pr-milestone:
-    name: Sync PR milestone from linked Closes #N issue
+    name: Sync PR milestone and labels from linked Closes #N issue
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    if: >-
-      github.event.pull_request.milestone == null &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository
 
     steps:
       # Security invariant: NEVER check out untrusted pull request code in a pull_request_target workflow.
-      - name: Copy linked issue milestone onto PR
+      - name: Copy linked issue milestone and category labels onto PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -42,10 +40,6 @@ jobs:
           const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
           const pr = event?.pull_request;
           if (!pr || !Number.isInteger(pr.number) || pr.number <= 0) {
-            process.exit(0);
-          }
-          if (pr.milestone != null) {
-            console.log(`PR #${pr.number} already has milestone "${pr.milestone.title || pr.milestone.number}"; skipping.`);
             process.exit(0);
           }
           if ((pr.head?.repo?.full_name || '').toLowerCase() !== repo.toLowerCase()) {
@@ -96,19 +90,31 @@ jobs:
             return res;
           };
 
-          // Re-check live PR milestone so a stale webhook never overwrites a manually set milestone.
+          const extractLabelNames = (rawLabels) =>
+            (Array.isArray(rawLabels) ? rawLabels : [])
+              .map((l) => (typeof l === 'string' ? l : l?.name || '').trim())
+              .filter(Boolean);
+
+          // Re-check live PR state so a stale webhook never overwrites a manually set milestone or category label.
           const livePrRes = await apiFetch(`/repos/${repo}/issues/${pr.number}`);
           if (!livePrRes.ok) {
             throw new Error(`Failed to fetch PR #${pr.number}: HTTP ${livePrRes.status}`);
           }
           const livePr = await livePrRes.json();
-          if (livePr?.milestone != null) {
-            console.log(`PR #${pr.number} already has live milestone "${livePr.milestone.title || livePr.milestone.number}"; skipping.`);
-            process.exit(0);
-          }
+          const hasLiveMilestone = livePr?.milestone != null;
+          const existingLabels = extractLabelNames(livePr?.labels);
+          const existingLower = new Set(existingLabels.map((l) => l.toLowerCase()));
+          const prHasType = [...existingLower].some((l) => l.startsWith('type:'));
+          const prHasPriority = [...existingLower].some((l) => l.startsWith('priority:'));
 
           let targetMilestone = null;
-          let sourceIssue = null;
+          let sourceMilestoneIssue = null;
+          const typeLabels = new Map();
+          const areaLabels = new Map();
+          let accessibilityLabel = null;
+          let bestPriority = null;
+          let bestPriorityRank = Number.POSITIVE_INFINITY;
+
           for (const num of issueNumbers) {
             const res = await apiFetch(`/repos/${repo}/issues/${num}`);
             if (res.status === 404 || res.status === 410) continue;
@@ -117,25 +123,75 @@ jobs:
             }
             const issue = await res.json();
             if (issue?.pull_request) continue;
-            if (issue?.milestone && Number.isInteger(issue.milestone.number)) {
+
+            if (!hasLiveMilestone && !targetMilestone && issue?.milestone && Number.isInteger(issue.milestone.number)) {
               targetMilestone = issue.milestone;
-              sourceIssue = num;
-              break;
+              sourceMilestoneIssue = num;
+            }
+
+            for (const label of extractLabelNames(issue?.labels)) {
+              const lower = label.toLowerCase();
+              if (/^type:\s*\S/.test(lower)) {
+                if (!typeLabels.has(lower)) typeLabels.set(lower, label);
+              } else if (/^area:\s*\S/.test(lower)) {
+                if (!areaLabels.has(lower)) areaLabels.set(lower, label);
+              } else if (lower === 'accessibility') {
+                accessibilityLabel ??= label;
+              } else {
+                const prioMatch = lower.match(/^priority:\s*p([0-3])$/);
+                if (prioMatch) {
+                  const rank = Number(prioMatch[1]);
+                  if (rank < bestPriorityRank) {
+                    bestPriorityRank = rank;
+                    bestPriority = label;
+                  }
+                }
+              }
             }
           }
 
-          if (!targetMilestone) {
-            console.log(`No linked issue for PR #${pr.number} has a milestone; skipping.`);
-            process.exit(0);
+          if (!hasLiveMilestone && targetMilestone) {
+            const patchRes = await apiFetch(`/repos/${repo}/issues/${pr.number}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ milestone: targetMilestone.number }),
+            });
+            if (!patchRes.ok) {
+              throw new Error(`Failed to set milestone on PR #${pr.number}: HTTP ${patchRes.status}`);
+            }
+            console.log(`Assigned milestone "${targetMilestone.title || targetMilestone.number}" to PR #${pr.number} from issue #${sourceMilestoneIssue}.`);
           }
 
-          const patchRes = await apiFetch(`/repos/${repo}/issues/${pr.number}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ milestone: targetMilestone.number }),
-          });
-          if (!patchRes.ok) {
-            throw new Error(`Failed to set milestone on PR #${pr.number}: HTTP ${patchRes.status}`);
+          const labelsToAdd = [];
+          const queuedLower = new Set(existingLower);
+          const queueLabel = (label) => {
+            if (!label) return;
+            const lower = label.toLowerCase();
+            if (queuedLower.has(lower)) return;
+            queuedLower.add(lower);
+            labelsToAdd.push(label);
+          };
+
+          if (!prHasType) {
+            for (const label of typeLabels.values()) queueLabel(label);
           }
-          console.log(`Assigned milestone "${targetMilestone.title || targetMilestone.number}" to PR #${pr.number} from issue #${sourceIssue}.`);
+          if (!prHasPriority && bestPriority) {
+            queueLabel(bestPriority);
+          }
+          for (const label of areaLabels.values()) queueLabel(label);
+          if (accessibilityLabel) queueLabel(accessibilityLabel);
+
+          if (labelsToAdd.length > 0) {
+            const labelsRes = await apiFetch(`/repos/${repo}/issues/${pr.number}/labels`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ labels: labelsToAdd }),
+            });
+            if (!labelsRes.ok) {
+              throw new Error(`Failed to add labels on PR #${pr.number}: HTTP ${labelsRes.status}`);
+            }
+            console.log(`Added labels [${labelsToAdd.join(', ')}] to PR #${pr.number}.`);
+          } else if (hasLiveMilestone || !targetMilestone) {
+            console.log(`PR #${pr.number} already up to date; no milestone or label changes needed.`);
+          }
           NODE
