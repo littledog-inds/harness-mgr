@@ -160,14 +160,14 @@ Without `--summary` and `$GITHUB_STEP_SUMMARY`, the summary goes to stdout.
 Stage-0 empirical BEFORE baseline (captured `2026-12-13T16:45Z` across `1,000` `ci.yml` runs over 4.8 days):
 
 - **Run volume:** `526` pass, `237` fail (~344 failed runs/week), `233` cancelled, `4` other/in-progress, `47` reruns (`run_attempt > 1`). Failed runs by event: `pull_request` (`111`), `push: main` (`84`), `merge_group` (`37`), other (`5`).
-- **Naive step/job-name rules (`60` sampled failed runs → `296` root failed jobs):** already classify `62.2%` (`184/296`), leaving a `112/296` residual (~642 residual failed jobs/week), dominated by `Hostile env` (`87/112` = 78% of all residuals), `windows-latest / Node 22` shards (`14`), and `Full E2E (windows-latest)` (`11`).
+- **Naive step/job-name rules (`60` sampled failed runs, `296` root failed jobs):** already classify `62.2%` (`184/296`), leaving a `112/296` residual (~642 residual failed jobs/week), dominated by `Hostile env` (`87/112` = 78% of all residuals), `windows-latest / Node 22` shards (`14`), and `Full E2E (windows-latest)` (`11`).
 - **Historical human triage minutes:** `unknown` (never fabricate from push-to-push timestamps).
 
 Evaluation protocol:
 
 1. **Ground-truth audit (`κ >= 0.8`):** derive labels from (a) the same normalized signature failing on `main` within 24h (`pre_existing_main`) and (b) the same job outcome on the next commit (`pr_regression` vs `known_flake` / `infra_runner`), tracking cancelled runs to avoid survivorship bias and blind-auditing `50` rows to Cohen's `κ >= 0.8`.
-2. **`Rules++` comparison:** invest equivalent engineering effort (~3h of normalized signature rules for top `Hostile env` and Windows failure patterns), tuned on weeks 1–2 and evaluated blind on held-out weeks 3–4 (temporal split holding out whole defect families).
-3. **Baseline and randomized trial:** measure active triage cost (human minutes after seeing the rule result + agent triage tokens) during a 2-week rules-only baseline, then run a 1:1 randomized trial (4–6 weeks, ~100 independent PR episodes per arm; retries stay in the same arm via `episode_id`) comparing Arm A (`Rules++` summary) against Arm B (`Rules++` + `jev-1.14.0` residual summary, identical layout).
+2. **`Rules++` comparison:** invest equivalent engineering effort (~3h of normalized signature rules for top `Hostile env` and Windows failure patterns), tuned on weeks 1 to 2 and evaluated blind on held-out weeks 3 to 4 (temporal split holding out whole defect families).
+3. **Baseline and randomized trial:** measure active triage cost (human minutes after seeing the rule result + agent triage tokens) during a 2-week rules-only baseline, then run a 1:1 randomized trial (4 to 6 weeks, ~100 independent PR episodes per arm; retries stay in the same arm via `episode_id`) comparing Arm A (`Rules++` summary) against Arm B (`Rules++` + `jev-1.14.0` residual summary, identical layout).
 
 | Metric | BEFORE | Keep bar (ALL required) | Kill bar (ANY kills Jev) |
 | --- | --- | --- | --- |
@@ -332,10 +332,10 @@ After you change `renovate.json`, check it with `npx --yes --package renovate re
 
 ## Documentation, JSDoc, and screenshot freshness gates
 
-Automated contract tests and release checks enforce that user-facing docs, JSDoc references, and TUI screenshots cannot drift from the implementation:
+Contract tests and release checks keep user-facing docs, JSDoc references, and TUI screenshots in sync with the code:
 
-- **Environment variables (`test/docs-env-vars-835.test.js`):** Every user-facing `HM_*` environment variable in `bin/` and `src/` (excluding an explicit, reason-documented internal IPC allowlist) must appear in the `## Environment variables and precedence` table of [`docs/configuration.md`](./configuration.md), and every documented `HM_*` variable must still exist in code.
-- **TUI keybindings (`test/docs-tui-keybindings-835.test.js`):** Exported/registered TUI keypress handlers (`src/tui/keypress/*.js`), `SKILL_DRIFT_OPTIONS`, and the `?` Help overlay (`buildHelpOverlay()`) must stay in sync with [`docs/tui-guide.md`](./tui-guide.md).
+- **Environment variables (`test/docs-env-vars-835.test.js`):** Every user-facing `HM_*` environment variable in `bin/` and `src/` (excluding a reason-documented internal IPC allowlist) must appear in the `## Environment variables and precedence` table of [`docs/configuration.md`](./configuration.md), and every documented `HM_*` variable must still exist in code.
+- **TUI keybindings (`test/docs-tui-keybindings-835.test.js`):** TUI keypress handlers (`src/tui/keypress/*.js`), `SKILL_DRIFT_OPTIONS`, and the `?` Help overlay (`buildHelpOverlay()`) must match [`docs/tui-guide.md`](./tui-guide.md).
 - **JSDoc and API doc links (`npm run api:check`, `scripts/lib/jsdoc-links.mjs`):** Validates `{@link ...}`, `@see ...`, and `import('...').Type` symbol and file references across `src/api.js`, `src/json-contracts.js`, `src/types.js`, and `types/*.d.ts`, plus all relative links, heading anchors, and URLs in [`docs/api.md`](./api.md).
 - **Deterministic TUI screenshot freshness (`npm run release:check`, `scripts/capture-screenshot.mjs`):** `node scripts/capture-screenshot.mjs` renders all `docs/images/screenshot-*.png` assets and writes an OS/font-independent sidecar (`docs/images/.screenshots-meta.json`) recording `{ version, ansiSha256 }` for the deterministic ANSI frames. Both `npm run release:check` and `npm test` fail if any screenshot is missing or corrupt, if an untracked `screenshot-*.png` exists, if the sidecar version differs from `package.json`, or if the rendered ANSI hashes diverge.
 - **Narrative-doc version and dynamic-count tripwires (`npm run release:check`, `scripts/lib/narrative-freshness.mjs`):** Flags stale previous-version strings outside `CHANGELOG.md`, verifies current-version pins in `docs/install.md`, `packaging/winget/README.md`, and `ROADMAP.md`, and checks reported dynamic counts (catalog entries, harnesses, companion desktop apps, built-in themes, workflows, and CLI commands) against live repository data.
@@ -400,22 +400,22 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 | `prepublish-e2e` | Merge groups and PRs with no installer path changes |
 | `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
 
-A failure, cancellation, or missing result fails the gate. Add each new required job to the gate’s `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
+A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` run outside the gate.
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 
 ### Tag protection
 
-The organization-level `Org: Restrict release tag creation` ruleset restricts creation of `refs/tags/v*` tags across `littledog-inds`, bypassed strictly by Organization Admin / maintainer release identities. It layers on top of immutable GitHub Releases and zero-bypass tag rulesets that prohibit deletion, updates, and force pushes on release tags.
+The organization-level `Org: Restrict release tag creation` ruleset restricts creation of `refs/tags/v*` tags across `littledog-inds`. Only Organization Admin and maintainer release identities can bypass it. This sits on top of immutable GitHub Releases and zero-bypass tag rulesets that block deleting, updating, or force-pushing release tags.
 
 ### Companion repository rulesets
 
-Companion repositories in `littledog-inds` enforce PR-gated `main` rulesets rather than direct pushes:
+Companion repositories in `littledog-inds` protect `main` with pull-request rulesets:
 
 - **`littledog-inds/.github`:** requires pull requests to `main` passing `actionlint`, `zizmor`, and repository script tests before merge.
 - **`littledog-inds/homebrew-tap`:** requires pull requests to `main` passing `Formula validation` (`ruby -c`, `brew audit --strict`, `brew install`, `brew test`), `actionlint`, and `zizmor` before merge.
 
-`release.yml` opens `bump/harness-mgr-v<version>` pull requests against `littledog-inds/homebrew-tap` and enables `--auto --squash --delete-branch` so formula validation runs before merge. Cross-repo automation tokens such as `HOMEBREW_TAP_TOKEN` need both `Contents: Read and write` and `Pull requests: Read and write`; migrating long-lived PATs to short-lived, scoped GitHub App installation tokens via `actions/create-github-app-token` is the recommended follow-on hardening path once an org-scoped GitHub App is configured.
+`release.yml` opens `bump/harness-mgr-v<version>` pull requests against `littledog-inds/homebrew-tap` and enables `--auto --squash --delete-branch` so formula validation runs before merge. Cross-repo automation tokens such as `HOMEBREW_TAP_TOKEN` need both `Contents: Read and write` and `Pull requests: Read and write`. Once an org-scoped GitHub App is configured, replace long-lived PATs with short-lived, scoped installation tokens from `actions/create-github-app-token`.
 
 ## Node.js support
 
@@ -439,12 +439,18 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 
 ### Tag workflow
 
-1. **Advisory sign-off.** The gate checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION`. A dry run reads the version from the event commit’s `package.json`. A tag run reads it from the tag.
+1. **Advisory sign-off.** The gate checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION`. A dry run reads the version from the event commit's `package.json`. A tag run reads it from the tag.
 2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
 6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set or while the bump PR awaits merge checks).
+
+### Release notes and PR categories
+
+[`.github/release.yml`](../.github/release.yml) groups merged pull requests in GitHub Release notes by label (`type: feature`, `type: bug`, `type: perf`, `accessibility`, `type: docs`, and `type: tooling` / `type: chore`) and excludes `ignore-for-release`, `outcome: duplicate`, `outcome: negative result`, `outcome: wontfix`, `dependabot[bot]`, and `renovate[bot]`.
+
+`pr-milestone-sync.yml` copies the milestone from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto same-repo PRs without overwriting a manual milestone and without checking out PR code. Apply matching `type:*` or `accessibility` labels on PRs so merged changes group cleanly in generated release notes.
 
 ## Distribution install checks
 
@@ -470,7 +476,11 @@ gh workflow run verify-distribution.yml -f version=latest -f mode=both
 - **Dependabot**: `moderate` (`medium`), `high`, and `critical` open alerts fail the gate unless acknowledged for the exact release version.
 - **Secret Scanning**: any open alert (`> 0`) is a hard failure and cannot be bypassed.
 
-Low-only Code Scanning or Dependabot alerts emit a warning without blocking the release. To acknowledge reviewed `medium+` Code Scanning or Dependabot alerts for one specific release version, pass `--allow-alerts-for-version <version>` (or set `RELEASE_ACK_ALERTS_VERSION=<version>` in your local shell) during local preflight, and set the repository variable `RELEASE_ACK_ALERTS_VERSION` (`gh variable set RELEASE_ACK_ALERTS_VERSION --body "<version>"`) for CI; setting the repository variable does not populate your local shell, and the local CLI flag does not apply in CI, so use both when acknowledging the same alert locally and in CI. Because GitHub Actions' `GITHUB_TOKEN` with `security-events: read` can read Code Scanning alerts but receives HTTP 403 (`Resource not accessible by integration`) for Dependabot and Secret Scanning alerts, `release.yml` enforces Code Scanning alerts directly in CI and accepts the CI `GITHUB_TOKEN` 403 warning for Dependabot and Secret Scanning only when the separate version-specific repository variable `RELEASE_VERIFIED_ALERTS_VERSION` matches the release version (`gh variable set RELEASE_VERIFIED_ALERTS_VERSION --body "<version>"`) after running `npm run release:check -- --check-alerts` locally with `gh` authentication.
+Low-only Code Scanning or Dependabot alerts emit a warning without blocking the release.
+
+To acknowledge reviewed `medium+` Code Scanning or Dependabot alerts for one specific release version, pass `--allow-alerts-for-version <version>` (or set `RELEASE_ACK_ALERTS_VERSION=<version>` in your local shell) during local preflight, and set the repository variable `RELEASE_ACK_ALERTS_VERSION` (`gh variable set RELEASE_ACK_ALERTS_VERSION --body "<version>"`) for CI. Setting the repository variable does not populate your local shell, and the local CLI flag does not apply in CI, so set both when acknowledging the same alert locally and in CI.
+
+GitHub Actions' `GITHUB_TOKEN` with `security-events: read` can read Code Scanning alerts, but receives HTTP 403 (`Resource not accessible by integration`) for Dependabot and Secret Scanning alerts. `release.yml` therefore enforces Code Scanning directly in CI and accepts the CI `GITHUB_TOKEN` 403 warning for Dependabot and Secret Scanning only after you run `npm run release:check -- --check-alerts` locally with `gh` authentication and set the matching version in `RELEASE_VERIFIED_ALERTS_VERSION` (`gh variable set RELEASE_VERIFIED_ALERTS_VERSION --body "<version>"`).
 
 npm publishing is skipped unless the `NPM_TRUSTED_PUBLISHER` variable is `true` or the `NPM_TOKEN` secret is set.
 

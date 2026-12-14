@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.15.0] - 2026-12-14
+This release adds skill context-budget auditing (`hm skills --budget`), `hm update --dry-run`, a quieter TUI with 3-action Enter menus and persisted activity logs, broad Doctor and cross-OS update accuracy fixes, and dedicated attested Homebrew and WinGet release assets.
+
+### Highlights
+- **Skill context budgets (`hm skills --budget`):** Measure per-harness skill context overhead, lint progressive-disclosure hygiene, and flag oversized skills before they crowd your agent's prompt window (#742, #798).
+- **Quieter TUI, 3-action Enter menus, and activity log bug reporting:** Simplified the main header and footer chrome, trimmed Enter menus to three primary actions plus `More options`, persisted TUI notices to the activity log so you can file bugs directly from log entries or footer warnings (`!`), added a configurable default `askAgent` for Doctor handoffs, and added an animated littledog portrait with clickable links in About (#754, #751, #864, #863, #783, #733).
+- **Cross-OS Doctor and update accuracy:** Fixed fifteen live-reproduced Doctor and update false positives across Windows, macOS, and WSL, including native Windows `.exe` MCP runners, bounded diffs on large config files, POSIX `~/.zshrc` PATH detection, WSL `/mnt/<drive>` isolation, Cursor auth detection, hook timeout warnings, `hm update --dry-run` / `--all --check`, WinGet `winget upgrade`, `util-rustup` normalization, OS-system/bundled utility filtering, and macOS `0.0.0` `Info.plist` versions (#906, #912, #913, #915, #916, #917, #918, #921, #925, #926, #932, #933, #934, #935, #936).
+- **Dedicated attested release assets and org security hardening:** Shipped separate attested Homebrew tarballs and `winget` ZIPs for clean channel attribution, moved Homebrew tap bumps to checked PRs, scoped release and QA secrets to GitHub Environments, and enforced org-wide `refs/tags/v*` creation rulesets (#781, #804, #778, #779, #898).
+
+### Added
+- Per-harness skill context budget reporting (`hm skills --budget`) and progressive-disclosure Doctor checks (#742).
+- `hm update --dry-run` and `--all --check` / `--id --check` preview modes (#935).
+- Persisted TUI activity log notices with direct GitHub bug filing from selected log entries, plus `!` bug reporting from footer warning/error notices and Recorded Errors (#864, #863).
+- Configurable default Ask Agent (`askAgent`) in config and TUI settings to skip the intermediate agent picker on Doctor handoff (#783).
+- Animated littledog portrait and clickable links in the TUI About modal (#733).
+- Post-install verification for MCP server commands and skill directories after exit-0 installs (#698).
+- Dedicated attested Homebrew release tarball (`harness-mgr-v<version>-homebrew.tar.gz`) and WinGet ZIPs (`harness-mgr-v<version>-winget-{x64,arm64}.zip`) (#781, #804).
+
+### Changed
+- Decluttered the main TUI footer and top-bar chrome, and grouped Enter action menus into three primary actions plus `More options` (#754, #751).
+- Classified x64-only upstream binaries on ARM64 as informational instead of warnings, and separated info data footprints from cache-bloat warnings (#735, #913).
+- Gated `path-hygiene` safe-auto tier to Windows so POSIX `--fix` does not advertise skipped auto-fixes (#918).
+- Switched GitHub issue templates and `.github/release.yml` to the universal `littledog-inds` `type:*` / `outcome:*` label taxonomy (#882).
+
+### Fixed
+- Stopped flagging or `cmd /c`-wrapping bare `uvx` and similar MCP runners on Windows when they resolve to native `.exe` binaries (#906).
+- Rendered bounded diff hunks for large files like `~/.claude.json` during Doctor confirm-with-diff instead of printing `(no differences)` (#912).
+- Stopped hook-timeout warning spam on normal hooks and prevented the Doctor fixer from injecting unsafe `1s` or `30s` timeouts (#921).
+- Detected existing `~/.zshrc` PATH exports without duplicate safe-auto edits, fixed `sh`/`dash` profile handling and `0775` UPG trust checks, and ignored Claude Code's managed `~/.claude/skills/synced/` cache (#917, #915).
+- Excluded Windows `/mnt/<drive>` interop entries from WSL Linux path-hygiene checks, skipped Windows host homes as Linux workspaces in WSL, and fixed WSL mount aliases in PATH lookups and Doctor suggestions (#925, #926, #862, #731).
+- Detected Cursor CLI auth through `CURSOR_API_KEY` and desktop `state.vscdb`, and recognized Antigravity CLI OAuth credentials (#916, #782).
+- Fixed `hm update` on Windows to run `winget upgrade` and detect WinGet-installed `gh` CLI, normalized `util-rustup` versions across OSes with Homebrew latest checks, stopped flagging OS-system (`/usr/bin/jq`) or harness-bundled utilities as outdated, and treated placeholder macOS `0.0.0` `Info.plist` versions as unknown (#933, #934, #932, #936).
+- Fixed workspace skill truncation reporting, structured dangling skill symlink previews, Windows Hermes root isolation, rules sync prune and drift follow-ups, updater ownership and backup scope checks, CLI quiet sync and option validation, WinGet catalog and policy checks, npm `allowScripts` pin verification, zsh hook option parsing, Vitest and `upstash/context7` catalog skill selectors, and Windows `.old` locked-file messages (#798, #728, #747, #805, #838, #860, #734, #706, #787, #682, #741).
+- Propagated `HM_CACHE_DIR` / `--url` hints on Windows remote ownership failures and enforced `--timeout` / abort during Windows pipe identity checks (#587, #586).
+
+### Security
+- Removed the shared `os.tmpdir()` fallback from cache coordination directories and hardened backup lock putback races and guard draft tokens (#826, #801).
+- Scoped release and QA secrets to `release` (`v*`) and `qa-ledger` (`main`) GitHub Environments, switched `homebrew-tap` bumps to checked PRs, and documented org `refs/tags/v*` tag rulesets (#898, #778, #779).
+
+### Internal
+- Renamed QAos Monkey to Fuzz Monkey with attribution to Netflix Chaos Monkey, moved Fuzz Monkey Downlevel to a 3-hour schedule, added pm-mode shims for sandboxed prerequisite installs, and reduced `verify-distribution.yml` to weekly (#840, #865, #825, #884).
+- Added doc, screenshot, and JSDoc freshness gates (`test/docs-freshness-835.test.js`), PR installer checks and pre-tag release dry runs, docs-only CI fast paths, blocked/needs-rebase PR operational labels, a daily Milestone Rebalancer workflow, scheduled AI triage sweeps for bot-filed issues, and reduced merge conflicts in `man/hm.1` and `docs/trust-index.md` (#835, #839, #856, #848, #828, #889, #795).
+- Added Jev-backed developer tooling: shadow-mode CI failure triage, fail-fast acceptance-criteria preflight, pre-commit repeated-HIGH loop breaker, bounded evidence-claim verifier, and missing `VERDICT:` recovery with token usage logging (#850, #855, #858, #859, #857, #892, #893).
+- Hardened the CodeQL `file-system-race` lint rule, fixed Windows Node 24 coverage retries, and bumped `@openai/codex` dev tooling to `v0.177.4` (#768, #817, #976).
+
 ## [2.14.1] - 2026-12-13
 First published `v2.14.x` release, delivering all `v2.14.0` features plus a Windows fix for the pre-publish installer E2E check (`v2.14.0` was tagged but halted before publishing when that check failed).
 
@@ -592,7 +637,8 @@ This release completes the rename to `harness-mgr`, adds zero-dependency local C
 ### Security
 - Enforced `shell: false` execution, safe `cmd.exe` batch shim quoting, symlink-safe cache pruning, URL credential redaction, protected auth file previews, and Codex CLI adversarial pre-commit review (`scripts/adversarial-review.mjs`).
 
-[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...HEAD
+[Unreleased]: https://github.com/littledog-inds/harness-mgr/compare/v2.15.0...HEAD
+[2.15.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.1...v2.15.0
 [2.14.1]: https://github.com/littledog-inds/harness-mgr/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.13.0...v2.14.0
 [2.13.0]: https://github.com/littledog-inds/harness-mgr/compare/v2.12.0...v2.13.0
