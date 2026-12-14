@@ -140,7 +140,8 @@ test('storage unavailable blocks the locked operation and ignores an old temp ma
     const planted = path.join(s.tmp, coordName);
     fs.renameSync(path.dirname(lock), planted);
     const before = fs.readdirSync(planted);
-    fs.rmdirSync(s.home);
+    // PowerShell, started with the redirected profile variables, can create AppData in the fake home.
+    fs.rmSync(s.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     fs.rmdirSync(s.parent);
     fs.writeFileSync(s.parent, '');
     assert.equal(readCacheWipeMarker(s.target), null);
@@ -152,6 +153,7 @@ test('storage unavailable blocks the locked operation and ignores an old temp ma
     });
     assert.equal(ran, false);
     assert.equal(reason, 'STORAGE_UNAVAILABLE');
+    assert.equal(fs.existsSync(s.home), false);
     assert.deepEqual(fs.readdirSync(planted), before);
   });
 });
@@ -193,11 +195,15 @@ test('Windows uses the OS profile when the cache parent and environment name wri
     assert.ok(epoch);
     assert.equal(readCacheWipeMarker(s.target), epoch);
     assert.deepEqual(fs.readdirSync(s.parent), []);
-    assert.deepEqual(fs.readdirSync(s.tmp), []);
+    // PowerShell, started with the redirected profile variables, creates AppData in the fake profile.
+    assert.deepEqual(fs.readdirSync(s.tmp).filter(n => n !== 'AppData'), []);
     const alias = path.join(s.parent, 'redirected');
     fs.symlinkSync(profile, alias, 'junction');
     profile = alias;
     assert.equal(readCacheWipeMarker(s.target), null);
+    assert.equal(writeCacheWipeMarker(s.target), null);
+    fs.mkdirSync(path.join(s.home, 'nested'));
+    profile = path.join(alias, 'nested');
     assert.equal(writeCacheWipeMarker(s.target), null);
   });
 });
@@ -268,4 +274,18 @@ test('an available POSIX parent works when a container UID has no home', { skip:
   const epoch = writeCacheWipeMarker(s.target);
   assert.ok(epoch);
   assert.equal(readCacheWipeMarker(s.target), epoch);
+});
+
+test('windowsCoordParent rejects a missing, non-directory, or symlinked profile before spawning PowerShell', t => {
+  const s = setup(t);
+  let profile = path.join(s.home, 'missing');
+  t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
+  assert.equal(windowsCoordParent(coordName, true), null);
+  assert.equal(fs.existsSync(profile), false);
+  profile = path.join(s.home, 'file');
+  fs.writeFileSync(profile, '');
+  assert.equal(windowsCoordParent(coordName, true), null);
+  profile = path.join(s.home, 'link');
+  fs.symlinkSync(s.parent, profile, windows ? 'junction' : 'dir');
+  assert.equal(windowsCoordParent(coordName, true), null);
 });

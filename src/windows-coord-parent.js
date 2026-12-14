@@ -50,6 +50,8 @@ while ($null -ne $dir) {
 export function windowsCoordParent(coordName, create) {
   const profile = os.userInfo().homedir;
   if (!path.isAbsolute(profile) || profile === path.parse(profile).root) return null;
+  const profileSt = fs.lstatSync(profile, { throwIfNoEntry: false });
+  if (!profileSt?.isDirectory()) return null;
   const entry = path.join(profile, coordName);
   const st = fs.lstatSync(entry, { throwIfNoEntry: false });
   if (st ? !st.isDirectory() : !create) return null;
