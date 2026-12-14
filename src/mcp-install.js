@@ -471,7 +471,7 @@ function planRemoveTarget(t, names, opts) {
  * Plan removing a catalog MCP server from `harnessIds` (default: every supported harness). Reads only.
  *
  * @param {any} entry
- * @param {{ harnessIds?: string[], homeDir?: string }} [opts]
+ * @param {{ harnessIds?: string[], homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export function planMcpUninstall(entry, opts = {}) {
   const names = catalogMcpNames(entry);
@@ -521,7 +521,7 @@ export async function applyMcpUninstallPlan(plan, opts) {
  * count as still registered, so a package is never removed from under a harness hm could not check.
  *
  * @param {Set<string>} names
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export function mcpHarnessesStillRegistered(names, opts = {}) {
   return MCP_INSTALL_TARGETS.map((t) => planRemoveTarget(t, names, opts))

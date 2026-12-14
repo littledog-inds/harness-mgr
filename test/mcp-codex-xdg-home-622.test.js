@@ -18,9 +18,9 @@ import {
   MCP_INSTALL_TARGETS,
   planMcpInstall as planMcpInstallRaw,
   planMcpUninstall,
-  requiredMcpSnapshot,
   verifyMcpInstall,
 } from '../src/mcp-install.js';
+import { validateRegistryPayload } from '../src/registry.js';
 import { cmdInstall } from '../src/cli/packages.js';
 import { createCliContext, parseCliArgs } from '../src/cli/shared.js';
 import { redactCliArgCredentials, redactSecretsText } from '../src/redaction.js';
@@ -79,25 +79,36 @@ async function runInstallInProcess(homeDir, argv, extraEnv = {}) {
   console.log = (...a) => out.push(a.join(' '));
   console.error = () => {};
   process.exitCode = 0;
+  const entry = validateRegistryPayload(RAW_REGISTRY).mcps.find((m) => m.id === 'mcp-github');
+  const binDir = path.join(homeDir, 'bin');
+  const plantServerBin = () => {
+    fs.mkdirSync(binDir, { recursive: true });
+    const binFile = path.join(binDir, IS_WIN ? 'mcp-server-github.exe' : 'mcp-server-github');
+    fs.writeFileSync(binFile, IS_WIN ? 'MZ' : '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  };
+  const installEnv = { PATH: binDir, ...extraEnv };
   try {
     await cmdInstall(ctx, {
-      getActiveRegistry: () => ({ registry: RAW_REGISTRY }),
-      scanHostHarnesses: () => [],
-      isCommandAvailable: () => true,
-      runStandaloneDiscoverInstall: async () => ({ ok: true, code: 0 }),
+      scanner: { scanHostHarnesses: async () => ({ harnesses: [] }) },
+      desktop: { scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }) },
+      ecosystem: { scanEcosystemAsync: async () => ({}) },
+      registry: { getActiveRegistry: () => null, refreshRemoteRegistry: async () => null },
+      discover: {
+        buildDiscoverCatalog: () => [{ ...entry, discoverKind: 'mcp', alreadyInstalled: false, defaultInstall: entry.install }],
+        isEntrySupportedInEnvironment: () => true,
+        detectMissingInstallPrerequisite: () => null,
+        resolveInstalledPrerequisiteTarget: () => ({ resolved: true }),
+      },
+      resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
+      installDiscoverHarness: async () => {
+        plantServerBin();
+        return { ok: true, code: 0 };
+      },
+      env: installEnv,
+      verifySearchDirs: [],
       mcpInstall: {
         homeDir,
-        env: extraEnv,
-        guardPreMutation: async (_ctx, _action, paths) => {
-          const snap = requiredMcpSnapshot(null, {
-            homeDir,
-            extraAllowedRoots: [
-              ...(extraEnv.CODEX_HOME ? [extraEnv.CODEX_HOME] : []),
-              ...(extraEnv.XDG_CONFIG_HOME ? [extraEnv.XDG_CONFIG_HOME] : []),
-            ],
-          });
-          return snap(paths);
-        },
+        env: installEnv,
       },
     });
     const text = out.join('\n').trim();

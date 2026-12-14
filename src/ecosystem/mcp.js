@@ -736,13 +736,8 @@ export function scanHarnessConfigsAndMcps(params = {}) {
   const explicitHome = params.home || params.homeDir || opts.homeDir;
   const isDefaultHomeDir = params.isDefaultHomeDir !== undefined ? Boolean(params.isDefaultHomeDir) : !explicitHome;
   const callerEnv = params.env || opts.env;
-  const effectiveEnv = callerEnv || (isDefaultHomeDir ? process.env : {});
   const { home, codexConfig, codexAuth, opencodeConfig } = resolveHarnessMcpPaths({
-    home: explicitHome,
-    env: effectiveEnv,
-    codexHome: params.codexHome || opts.codexHome,
-    xdgConfigHome: params.xdgConfigHome || opts.xdgConfigHome,
-    fallbackHome: HOME,
+    home: explicitHome, env: callerEnv || (isDefaultHomeDir ? process.env : {}), codexHome: params.codexHome || opts.codexHome, xdgConfigHome: params.xdgConfigHome || opts.xdgConfigHome, fallbackHome: HOME,
   });
   const appData = params.appData || params.appDataDir || opts.appDataDir || (explicitHome ? path.join(home, 'AppData', 'Roaming') : APPDATA);
   const localAppData = params.localAppData || params.localAppDataDir || opts.localAppDataDir || (explicitHome ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
