@@ -16,6 +16,7 @@ import * as latestMod from '../src/utilities/latest.js';
 import * as unifiedRowsMod from '../src/utilities/unified-rows.js';
 import * as wingetOwnerMod from '../src/winget-owner.js';
 import { measureSource } from '../scripts/lib/size-ratchet.mjs';
+import { tokenizeJs } from '../scripts/lib/js-tokenize.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,24 +110,93 @@ test('#875: src/utilities.js preserves all 30 public exports with identical subm
   }
 });
 
+function extractRelativeSpecifiers(src) {
+  const tokens = tokenizeJs(src);
+  const specifiers = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.type !== 'ident' || (tok.value !== 'import' && tok.value !== 'export')) continue;
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (prev?.type === 'punct' && prev.value === '.') continue;
+    if (!next || (next.type === 'punct' && next.value === ':')) continue;
+
+    if (tok.value === 'import') {
+      if (next.type === 'punct' && next.value === '.') continue;
+      if (next.type === 'punct' && next.value === '(') {
+        const arg = tokens[i + 2];
+        const after = tokens[i + 3];
+        if (arg?.type === 'string' && after?.type === 'punct' && (after.value === ')' || after.value === ',')) {
+          if (arg.value.startsWith('.')) specifiers.push(arg.value);
+        }
+        continue;
+      }
+      if (next.type === 'string') {
+        if (next.value.startsWith('.')) specifiers.push(next.value);
+        continue;
+      }
+      let j = i + 1;
+      let depth = 0;
+      while (j < tokens.length) {
+        const cur = tokens[j];
+        if (cur.type === 'punct' && cur.value === '{') depth++;
+        else if (cur.type === 'punct' && cur.value === '}') {
+          if (--depth < 0) break;
+        } else if (depth === 0 && cur.type === 'ident' && cur.value === 'from') {
+          const spec = tokens[j + 1];
+          if (spec?.type === 'string' && spec.value.startsWith('.')) specifiers.push(spec.value);
+          break;
+        } else if (depth === 0 && cur.type === 'punct' && cur.value === ';') {
+          break;
+        }
+        j++;
+      }
+      continue;
+    }
+
+    if (next.type === 'punct' && next.value === '*') {
+      let j = i + 2;
+      if (tokens[j]?.type === 'ident' && tokens[j].value === 'as') j += 2;
+      if (tokens[j]?.type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'string') {
+        if (tokens[j + 1].value.startsWith('.')) specifiers.push(tokens[j + 1].value);
+      }
+      continue;
+    }
+
+    if (next.type === 'punct' && next.value === '{') {
+      let j = i + 2;
+      while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === '}')) j++;
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '}') {
+        j++;
+        if (tokens[j]?.type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'string') {
+          if (tokens[j + 1].value.startsWith('.')) specifiers.push(tokens[j + 1].value);
+        }
+      }
+    }
+  }
+  return specifiers;
+}
+
 test('#875: src/utilities.js and src/utilities/* form a strict DAG with zero circular imports', () => {
+  // Verify extractor catches side-effect, named, re-export, and dynamic imports without skipping across statements
+  assert.deepEqual(
+    extractRelativeSpecifiers(
+      `import './classify.js';\nimport { IS_WIN } from '../platform.js';\nexport { x } from './probe.js';\nconst m = await import('./detect.js');\n`
+    ),
+    ['./classify.js', '../platform.js', './probe.js', './detect.js']
+  );
+
   const files = listUtilityModuleFiles();
   const fileSet = new Set(files);
   const graph = new Map();
-  const staticImportRe = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
-  const dynamicImportRe = /import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
 
   for (const rel of files) {
     const abs = path.join(REPO_ROOT, rel);
     const src = fs.readFileSync(abs, 'utf8');
     const deps = new Set();
-    for (const re of [staticImportRe, dynamicImportRe]) {
-      re.lastIndex = 0;
-      let match;
-      while ((match = re.exec(src))) {
-        const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), match[1])).replace(/\\/g, '/');
-        if (fileSet.has(target)) deps.add(target);
-      }
+    for (const spec of extractRelativeSpecifiers(src)) {
+      const target = path.relative(REPO_ROOT, path.resolve(path.dirname(abs), spec)).replace(/\\/g, '/');
+      if (fileSet.has(target)) deps.add(target);
     }
     graph.set(rel, [...deps]);
   }
