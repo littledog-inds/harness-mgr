@@ -5,9 +5,10 @@ import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFileSync, fork } from 'node:child_process';
+import { execFile, execFileSync, fork } from 'node:child_process';
 import { rmTemp } from './helpers/rm-temp.js';
 import { stagePrefix, reapAbandonedStages, reapAbandonedStagesAsync } from '../src/atomic-stage.js';
+import { resolveAuthoritativeWindowsSystemRoot } from '../src/win-system-root.js';
 
 const childModule = new URL('./helpers/durability-child.js', import.meta.url);
 const read = file => fs.readFileSync(file, 'utf8');
@@ -31,7 +32,38 @@ function sandbox(t) {
     if (process.env[key]) env[key] = process.env[key];
   }
   for (const dir of ['home', 'config', 'project', 'tmp', 'git-template']) fs.mkdirSync(at(dir), { mode: 0o700 });
-  return { at, env, cwd: at('project') };
+  return { at, env, cwd: at('project'), t };
+}
+
+// Windows can reuse the writer PID between SIGKILL and the retry. Hold a process
+// handle through the test so the real lock and stage probes see the exited writer.
+function pinWindowsWriter(t, pid) {
+  const root = resolveAuthoritativeWindowsSystemRoot();
+  assert.ok(root, 'Cannot resolve the Windows system directory');
+  const cwd = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0');
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$writer = [Diagnostics.Process]::GetProcessById([int]$env:WRITER_PID)',
+    'try { $null = $writer.Handle; [Console]::WriteLine("ready"); [void][Console]::ReadLine() } finally { $writer.Dispose() }',
+  ].join('; ');
+  return new Promise((resolve, reject) => {
+    const holder = execFile(path.join(cwd, 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', script], {
+      cwd, env: { SystemRoot: root, WRITER_PID: String(pid) }, windowsHide: true, timeout: 180_000,
+    }, error => reject(error ?? new Error('Process handle closed before it was ready')));
+    const closed = new Promise(done => holder.once('close', done));
+    t.after(async () => {
+      const premature = holder.exitCode !== null || holder.signalCode !== null;
+      holder.stdin.end();
+      assert.equal(await closed, 0, 'Windows process handle helper failed');
+      assert.equal(premature, false, 'Windows process handle closed before the retry finished');
+    });
+    holder.stdout.setEncoding('utf8');
+    let output = '';
+    holder.stdout.on('data', chunk => {
+      output += chunk;
+      if (output.trim() === 'ready') resolve();
+    });
+  });
 }
 
 async function childRun(sb, operation, boundary = '', snapshotId = '') {
@@ -47,10 +79,15 @@ async function childRun(sb, operation, boundary = '', snapshotId = '') {
   child.stderr.on('data', chunk => { stderr += chunk; });
   let stdout = '';
   child.stdout.on('data', chunk => { stdout += chunk; });
-  child.on('message', message => {
+  let pinError;
+  child.on('message', async message => {
     if ('result' in message) result = message.result;
     else {
       receipt = message;
+      if (process.platform === 'win32') {
+        try { await pinWindowsWriter(sb.t, child.pid); }
+        catch (err) { pinError = err; }
+      }
       killed = child.kill('SIGKILL'); // Node uses TerminateProcess on native Windows.
     }
   });
@@ -60,6 +97,7 @@ async function childRun(sb, operation, boundary = '', snapshotId = '') {
       child.once('error', reject);
       child.once('close', (code, signal) => resolve([code, signal]));
     });
+    if (pinError) throw pinError;
     assert.equal(timedOut, false, `${operation} timed out: ${stderr}`);
     if (boundary) {
       assert.ok(receipt && killed, `${operation} missed checkpoint: ${JSON.stringify(result)} ${stderr}`);

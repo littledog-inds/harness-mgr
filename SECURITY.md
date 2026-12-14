@@ -54,7 +54,7 @@ This also applies to issues found by maintainers, automated reviews, or AI agent
 
 ### Security-Boundary Code Index
 
-For code audits, see the CI-verified [Trust & Security-Boundary Code Index](./docs/trust-index.md), which maps every JSDoc-annotated `@feature` / `@boundary` entrypoint across `bin/` and `src/` to its exact file and line number. Verify index freshness locally with `npm run trust:check`.
+For code audits, see the CI-verified [Trust & Security-Boundary Code Index](./docs/trust-index.md), which maps every JSDoc-annotated `@feature` / `@boundary` entrypoint across `bin/` and `src/` to its source file and symbol. Verify index freshness locally with `npm run trust:check`.
 
 ### Out of Scope
 

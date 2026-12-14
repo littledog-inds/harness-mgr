@@ -529,6 +529,25 @@ test('#239 manpage: escapeRoffText escapes backslashes, hyphens, and leading dot
   assert.equal(escapeRoffText('a\r\nb'), 'a\nb');
 });
 
+test('#788 manpage groups flags by scope and gives shared command flags one definition', () => {
+  const alpha = { name: 'alpha', allowedFlags: ['--shared', '--update', '--quiet'] };
+  const beta = { name: 'beta', allowedFlags: ['--shared'] };
+  const options = {
+    commandSpecs: [beta, alpha],
+    flagDescriptions: { '--shared': 'Shared meaning.', '--update': 'Scoped meaning.', '--quiet': 'Quiet meaning.' },
+  };
+  const page = generateManPage(options);
+  assert.equal(page, generateManPage({ ...options, commandSpecs: [alpha, beta] }));
+  assert.deepEqual(options.commandSpecs, [beta, alpha]);
+  assert.equal(page.split('Shared meaning.').length - 1, 1);
+  assert.equal(page.split('Quiet meaning.').length - 1, 1);
+  assert.ok(page.includes('.B \\-\\-update\nScoped meaning.'));
+  assert.ok(page.includes('Shorthand for hm update'));
+  const commands = page.split('.SH COMMANDS\n')[1].split('.SH ENVIRONMENT\n')[0];
+  assert.ok(commands.includes('.B hm alpha\n.br\n\\fBOptions:\\fR \\-\\-shared, \\-\\-update, \\-\\-quiet\n'));
+  assert.ok(commands.includes('.B hm beta\n.br\n\\fBOptions:\\fR \\-\\-shared\n'));
+});
+
 test('#239 manpage: generateManPage is deterministic, covers every COMMAND_SPECS and GLOBAL_FLAGS, and matches man/hm.1 byte-for-byte', () => {
   const generated1 = generateManPage();
   const generated2 = generateManPage();

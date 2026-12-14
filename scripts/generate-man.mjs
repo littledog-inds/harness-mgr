@@ -181,7 +181,9 @@ export function generateManPage(options = {}) {
     typeof options.version === 'string' && options.version.trim()
       ? options.version.trim()
       : getAppVersion();
-  const commandSpecs = Array.isArray(options.commandSpecs) ? options.commandSpecs : COMMAND_SPECS;
+  const commandSpecs = (Array.isArray(options.commandSpecs) ? options.commandSpecs : COMMAND_SPECS)
+    .filter((spec) => spec?.name?.trim())
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const globalFlags = Array.isArray(options.globalFlags) ? options.globalFlags : GLOBAL_FLAGS;
   const flagDescriptions =
     options.flagDescriptions && typeof options.flagDescriptions === 'object'
@@ -234,11 +236,21 @@ export function generateManPage(options = {}) {
     }
   }
 
+  // Keep a shared flag's definition in one place, even when many commands accept it.
+  const scopedFlags = new Set(commandSpecs.flatMap((spec) => Array.isArray(spec.allowedFlags) ? spec.allowedFlags.filter(Boolean) : []));
+  const definedFlags = new Set([...globalFlags, ...rootFlags.filter((flag) => !ROOT_FLAG_DESCRIPTIONS[flag])]);
+  const commandFlags = [...scopedFlags].filter((flag) => !definedFlags.has(flag)).sort();
+  if (commandFlags.length > 0) {
+    lines.push('.SH COMMAND OPTIONS');
+    for (const flag of commandFlags) {
+      lines.push('.TP', formatRoffBoldLine(flag), escapeRoffText(flagDescriptions[flag] || 'Option.'));
+    }
+  }
+
   // COMMANDS
   lines.push('.SH COMMANDS');
   for (const spec of commandSpecs) {
-    const name = String(spec?.name || '').trim();
-    if (!name) continue;
+    const name = spec.name.trim();
     const usage = typeof spec.usage === 'string' && spec.usage.trim() ? spec.usage.trim() : `hm ${name}`;
     const summary = typeof spec.summary === 'string' ? spec.summary.trim() : '';
     const aliases = Array.isArray(spec.aliases) ? spec.aliases.filter(Boolean) : [];
@@ -256,11 +268,7 @@ export function generateManPage(options = {}) {
     }
     if (allowedFlags.length > 0) {
       lines.push('.br');
-      const flagParts = allowedFlags.map((flag) => {
-        const desc = flagDescriptions[flag];
-        return desc ? `${flag} (${desc})` : flag;
-      });
-      lines.push(`\\fBOptions:\\fR ${escapeRoffText(flagParts.join('; '))}`);
+      lines.push(`\\fBOptions:\\fR ${escapeRoffText(allowedFlags.join(', '))}`);
     }
     if (examples.length > 0) {
       lines.push('.br');
