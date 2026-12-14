@@ -245,7 +245,8 @@ test('POSIX treats a foreign-owned ancestor as unavailable even with mode 0700',
 
 test('Windows rejects a writable ACL on the coordination directory, profile, or an ancestor', { skip: !windows }, t => {
   const s = setup(t);
-  t.mock.method(os, 'userInfo', () => ({ homedir: s.home }));
+  let profile = s.home;
+  t.mock.method(os, 'userInfo', () => ({ homedir: profile }));
   const grant = (dir, right) => execFileSync(resolveTrustedSystem32Exe('icacls.exe'), [
     dir, '/grant', `*S-1-1-0:${right}`,
   ], { shell: false, windowsHide: true, timeout: 5000 });
@@ -261,7 +262,7 @@ test('Windows rejects a writable ACL on the coordination directory, profile, or 
     assert.deepEqual(fs.readdirSync(s.home), []);
     const nested = path.join(s.home, 'nested');
     fs.mkdirSync(nested);
-    t.mock.method(os, 'userInfo', () => ({ homedir: nested }));
+    profile = nested;
     grant(s.home, '(DC)');
     assert.equal(writeCacheWipeMarker(s.target), null);
     assert.deepEqual(fs.readdirSync(nested), []);
