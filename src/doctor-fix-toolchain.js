@@ -396,13 +396,20 @@ export function hasAvailableToolchainInstaller(toolName, opts = {}) {
   return Boolean(resolveAvailableToolchainInstall(toolName, opts).installAction?.cmd);
 }
 
-function hasToolchainProbeOverrides(opts) {
+function hasToolchainProbeOverrides(item, opts) {
   if (!opts || typeof opts !== 'object') return false;
+  const platformOverridden =
+    opts.platform !== undefined &&
+    (typeof item?.platform !== 'string' || opts.platform !== item.platform);
   return (
-    opts.platform !== undefined ||
+    platformOverridden ||
     opts.env !== undefined ||
     opts.pathEnv !== undefined ||
+    opts.pathExt !== undefined ||
     opts.homeDir !== undefined ||
+    opts.appDataDir !== undefined ||
+    opts.localAppDataDir !== undefined ||
+    opts.isWsl !== undefined ||
     opts.hasBrew !== undefined ||
     opts.brewCmd !== undefined ||
     typeof opts.resolveInstallerCommand === 'function' ||
@@ -420,7 +427,7 @@ function hasToolchainProbeOverrides(opts) {
  */
 export function isToolchainAutoFixable(item, opts) {
   if (!item || typeof item !== 'object' || item.kind !== 'toolchain') return false;
-  if (!hasToolchainProbeOverrides(opts) && typeof item.installerAvailable === 'boolean') {
+  if (!hasToolchainProbeOverrides(item, opts) && typeof item.installerAvailable === 'boolean') {
     return item.installerAvailable;
   }
   const toolName = String(item.toolchain?.name || '').trim().toLowerCase();

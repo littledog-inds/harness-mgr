@@ -433,6 +433,7 @@ function buildToolchainFindingItems(toolchains, isWin, platform, probeOpts) {
         path: null,
         sizeBytes: 0,
         toolchain: combinedUv ? { ...t, alsoMissing: ['uvx'] } : t,
+        platform,
         installerAvailable,
         discoverQuery: t.name === 'uvx' ? 'uv' : t.name,
         actions: installerAvailable ? ['install-toolchain', 'discover'] : ['discover'],
@@ -611,13 +612,15 @@ export function checkPathAndToolchains(opts = {}) {
   }
 
   const probeOpts = {
-    platform: opts.platform || process.platform,
+    platform,
     isWsl,
     env,
     pathEnv: rawPath,
     pathExt: opts.pathExt ?? env.PATHEXT,
     homeDir: opts.homeDir,
     cwd: opts.cwd,
+    ...(opts.appDataDir !== undefined ? { appDataDir: opts.appDataDir } : {}),
+    ...(opts.localAppDataDir !== undefined ? { localAppDataDir: opts.localAppDataDir } : {}),
     ...(opts.hasBrew !== undefined ? { hasBrew: opts.hasBrew } : {}),
     ...(opts.brewCmd !== undefined ? { brewCmd: opts.brewCmd } : {}),
     ...(typeof opts.resolveInstallerCommand === 'function' ? { resolveInstallerCommand: opts.resolveInstallerCommand } : {}),
