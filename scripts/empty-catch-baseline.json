@@ -11,7 +11,6 @@
     "src/cli/shared.js": 11,
     "src/cli/status.js": 2,
     "src/cli/workspace.js": 1,
-    "src/desktop.js": 27,
     "src/diagnostics.js": 7,
     "src/discover.js": 4,
     "src/doctor-worker.js": 5,
