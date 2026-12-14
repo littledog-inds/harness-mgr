@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { lstatSafe, writeFileAtomic } from '../fs-safe.js';
+import { normalizeFsPath } from '../platform.js';
 import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
 import { parseMdcFrontmatter } from './rules.js';
 import { parseSkillDisclosure } from './skill-tiers.js';
@@ -17,20 +18,20 @@ import { buildRedactedTextDiff } from './skill-split.js';
 const FILENAME_GLOB_HINTS = Object.freeze([
   [/typescript|tsconfig|\bts\b/i, ['**/*.ts', '**/*.tsx']],
   [/javascript|\bjs\b|node|mjs|cjs/i, ['**/*.js', '**/*.mjs', '**/*.cjs']],
-  [/react|next|jsx|tsx|frontend|ui|component/i, ['**/*.tsx', '**/*.jsx']],
+  [/react|nextjs|next\.js|\bjsx\b|\btsx\b|frontend|\bui\b|component/i, ['**/*.tsx', '**/*.jsx']],
   [/python|pytest|django|fastapi|\bpy\b/i, ['**/*.py']],
   [/rust|cargo|\brs\b/i, ['**/*.rs']],
   [/golang|\bgo\b/i, ['**/*.go']],
-  [/css|scss|sass|tailwind|style/i, ['**/*.css', '**/*.scss']],
-  [/sql|postgres|sqlite|prisma|database|\bdb\b|migration/i, ['**/*.sql']],
+  [/\bcss\b|\bscss\b|\bsass\b|tailwind|\bstyles?\b/i, ['**/*.css', '**/*.scss']],
+  [/\bsql\b|postgres|sqlite|prisma|database|\bdb\b|migration/i, ['**/*.sql']],
   [/docker|container/i, ['Dockerfile*', '**/docker-compose*.yml']],
-  [/test|spec|vitest|jest/i, ['**/*.test.*', '**/*.spec.*', 'test/**']],
-  [/docs?|markdown|readme/i, ['**/*.md']],
-  [/workflow|github|ci|actions/i, ['.github/workflows/*.yml', '.github/workflows/*.yaml']],
-  [/shell|bash|zsh|sh\b/i, ['**/*.sh', '**/*.bash']],
-  [/json|config/i, ['**/*.json']],
-  [/yaml|yml/i, ['**/*.yml', '**/*.yaml']],
-  [/toml/i, ['**/*.toml']],
+  [/\btests?\b|\bspec\b|vitest|jest/i, ['**/*.test.*', '**/*.spec.*', 'test/**']],
+  [/\bdocs?\b|markdown|readme/i, ['**/*.md']],
+  [/workflow|github|\bci\b|actions/i, ['.github/workflows/*.yml', '.github/workflows/*.yaml']],
+  [/\bshell\b|\bbash\b|\bzsh\b|\bsh\b/i, ['**/*.sh', '**/*.bash']],
+  [/\bjson\b/i, ['**/*.json']],
+  [/\byaml\b|\byml\b/i, ['**/*.yml', '**/*.yaml']],
+  [/\btoml\b/i, ['**/*.toml']],
 ]);
 
 const EXT_MENTION_RE = /\b\*?\.([a-z0-9]{1,8})\b/gi;
@@ -512,8 +513,9 @@ export async function applyFrontmatterToggle(plan, opts = {}) {
     }
     backupId = backup.backupId || backup.snapshot?.id || null;
     if (Array.isArray(backup.snapshot?.entries)) {
-      const saved = backup.snapshot.entries.find((e) => e.path === targetPath);
-      if (saved && (saved.kind !== 'file' || saved.sha256 !== plan.beforeHash)) {
+      const targetKey = normalizeFsPath(targetPath);
+      const saved = backup.snapshot.entries.find((e) => typeof e?.path === 'string' && normalizeFsPath(e.path) === targetKey);
+      if (!saved || saved.kind !== 'file' || saved.sha256 !== plan.beforeHash) {
         return fail('Backup snapshot differs from previewed file. Aborting edit.', backupId);
       }
     }

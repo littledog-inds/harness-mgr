@@ -170,6 +170,21 @@ test('#743 skill-split: preserves exact frontmatter, skips fenced headings, and 
     existingRefFiles: preview.refFiles.map((r) => `${r.slug}.md`),
   });
   assert.equal(second.status, 'noop');
+
+  // Relative links inside moved sections are rewritten for `references/<slug>.md`, skipping fences.
+  const withLinks = [
+    '---', 'name: linked', 'description: test', '---',
+    '# Linked', '', '## API Reference',
+    'See [helper](scripts/run.sh) and [extra](references/extra.md).',
+    '```md', '[fenced](scripts/fenced.sh)', '```',
+    ...Array.from({ length: 20 }, (_, i) => `- line ${i}`),
+    '',
+  ].join('\n');
+  const linkedPreview = buildSkillSplitPreview(withLinks, { fallbackName: 'linked' });
+  assert.equal(linkedPreview.status, 'planned');
+  assert.ok(linkedPreview.refFiles[0].content.includes('[helper](../scripts/run.sh)'));
+  assert.ok(linkedPreview.refFiles[0].content.includes('[extra](extra.md)'));
+  assert.ok(linkedPreview.refFiles[0].content.includes('[fenced](scripts/fenced.sh)'));
 });
 
 test('#743 slugifyHeading: handles Windows reserved names, diacritics, and collision disambiguation', () => {
@@ -310,6 +325,9 @@ test('#743 Cursor .mdc lazy-load toggle: suggested & explicit globs, metadata pr
   const original = fs.readFileSync(mdcPath, 'utf8');
 
   assert.deepEqual(suggestCursorGlobs({ filePath: mdcPath }), ['**/*.ts', '**/*.tsx']);
+  assert.deepEqual(suggestCursorGlobs({ filePath: 'build-guidelines.mdc' }), ['**/*'], 'build must not match ui');
+  assert.deepEqual(suggestCursorGlobs({ filePath: 'english-prose.mdc' }), ['**/*'], 'english must not match sh');
+  assert.deepEqual(suggestCursorGlobs({ filePath: 'decision-log.mdc' }), ['**/*'], 'decision must not match ci');
   assert.throws(() => parseGlobListInput('**/*.ts\ninjected: true'), /newlines|control/i);
 
   // Suggested globs preview + apply.

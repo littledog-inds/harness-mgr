@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeLineDiff, readFileBoundedSingleFd, renderUnifiedDiff } from '../diff.js';
 import { isMissingPathError, isPathInsideDir, lstatSafe, writeFileAtomic } from '../fs-safe.js';
+import { normalizeFsPath } from '../platform.js';
 import { redactSecretsText } from '../redaction.js';
 import { stripAnsi } from '../text.js';
 import { MAX_ECO_READ_BYTES, isRemoteOrWslUncPath, resolveLocalPathSafe } from './shared.js';
@@ -254,6 +255,37 @@ export function selectSplitSections(sections, opts = {}) {
 }
 
 /**
+ * Rewrite skill-root-relative Markdown links (`references/...`, `scripts/...`) inside a moved H2
+ * section so they remain valid from inside `references/<slug>.md`, skipping CommonMark code fences.
+ *
+ * @param {string[]} lines
+ * @returns {string[]}
+ */
+function rewriteMovedSectionLinks(lines) {
+  /** @type {string | null} */
+  let fence = null;
+  return lines.map((line) => {
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmed);
+    if (fence === null) {
+      if (fenceMatch) {
+        fence = fenceMatch[0];
+        return line;
+      }
+    } else {
+      if (fenceMatch) {
+        const delim = fenceMatch[0];
+        if (delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
+      }
+      return line;
+    }
+    return line
+      .replace(/\]\((?:\.\/)?references\/([^)\s]+)\)/g, ']($1)')
+      .replace(/\]\((?:\.\/)?scripts\/([^)\s]+)\)/g, '](../scripts/$1)');
+  });
+}
+
+/**
  * Pure computation: build a split preview (new `SKILL.md` router + `references/<slug>.md` files)
  * without touching disk.
  *
@@ -304,7 +336,7 @@ export function buildSkillSplitPreview(rawText, opts = {}) {
     const slug = slugifyHeading(sec.title, sec.index, usedSlugsLower, existingFilesLower);
     const relPath = `references/${slug}.md`;
     const readWhen = buildReadWhenCondition(sec.title, sec.subheadings);
-    const bodyLines = [...sec.bodyLines];
+    const bodyLines = rewriteMovedSectionLinks([...sec.bodyLines]);
     while (bodyLines.length > 0 && bodyLines[0].trim() === '') bodyLines.shift();
     while (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].trim() === '') bodyLines.pop();
     const content = `# ${sec.title}${fm.eol}${fm.eol}${bodyLines.join(fm.eol)}${fm.eol}`;
@@ -562,8 +594,8 @@ function rollbackCreatedRefs(created, createdRefsDir) {
         fs.unlinkSync(item.absPath);
       }
     } catch (err) {
-      // Best-effort cleanup during rollback; primary error is already reported to caller.
-      if (!isMissingPathError(err)) continue;
+      // Best-effort cleanup during rollback; ignore missing files and report primary error to caller.
+      void isMissingPathError(err);
     }
   }
   if (createdRefsDir) {
@@ -656,8 +688,9 @@ export async function applySkillSplit(plan, opts = {}) {
     }
     backupId = backup.backupId || backup.snapshot?.id || null;
     if (Array.isArray(backup.snapshot?.entries)) {
-      const saved = backup.snapshot.entries.find((e) => e.path === skillPath);
-      if (saved && (saved.kind !== 'file' || saved.sha256 !== plan.beforeHash)) {
+      const targetKey = normalizeFsPath(skillPath);
+      const saved = backup.snapshot.entries.find((e) => typeof e?.path === 'string' && normalizeFsPath(e.path) === targetKey);
+      if (!saved || saved.kind !== 'file' || saved.sha256 !== plan.beforeHash) {
         return fail('Backup snapshot differs from previewed SKILL.md. Aborting split.', backupId);
       }
     }
