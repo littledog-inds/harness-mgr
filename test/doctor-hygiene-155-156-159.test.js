@@ -342,7 +342,7 @@ test('#156: warns on bare npx and uvx stdio MCP commands on Windows and skips di
     ],
   };
 
-  const winHealth = checkEcosystemHealth(eco, { platform: 'win32' });
+  const winHealth = checkEcosystemHealth(eco, { platform: 'win32', pathEnv: '' });
   const runnerWarns = winHealth.items.filter((it) => it.winMcpIssue === 'bare-runner');
   assert.equal(runnerWarns.length, 2, 'Expected warnings for active bare npx and uvx only');
   const npxWarn = runnerWarns.find((it) => it.title.includes('ctx'));

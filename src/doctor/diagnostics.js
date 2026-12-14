@@ -473,7 +473,7 @@ export function runDoctorDiagnostics({
     platform,
     homeDir: effectiveHomeDir,
     cwd: effectiveCwd,
-    appDataDir,
+    appDataDir, env, pathEnv, pathExt,
   });
   items.push(...ecosystemHealth.items);
 

@@ -1,8 +1,11 @@
 // Doctor submodule: mcp.js
 
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { getWinPathExts } from '../fs-safe.js';
+import { getEnvCaseInsensitive } from '../win-system-exe.js';
 import { isRemoteTransport, normalizeTransport } from '../ecosystem/mcp.js';
 import {
   canonicalizeForFingerprint,
@@ -20,6 +23,183 @@ import {
 import { MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
 
 const MSYS_MANGLED_DRIVE_ARG_RE = /^[A-Za-z]:[\\/]?$/;
+const BARE_WIN_MCP_RUNNER_RE = /^(?:npx|uvx)$/i;
+const WIN_NATIVE_EXE_EXTS = new Set(['.exe', '.com']);
+const WIN_BATCH_SHIM_EXTS = new Set(['.cmd', '.bat']);
+const WIN_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/;
+const WIN_UNC_ABS_RE = /^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]+/;
+
+/**
+ * @param {string} resolvedPath
+ * @param {boolean} [isBatchHint]
+ * @returns {{ kind: 'native' | 'batch' | 'other', path: string, ext: string | null }}
+ */
+function classifyResolvedWinRunnerPath(resolvedPath, isBatchHint = false) {
+  const ext = path.win32.extname(resolvedPath).toLowerCase();
+  if (isBatchHint || WIN_BATCH_SHIM_EXTS.has(ext)) {
+    return { kind: 'batch', path: resolvedPath, ext: ext || '.cmd' };
+  }
+  if (WIN_NATIVE_EXE_EXTS.has(ext)) {
+    return { kind: 'native', path: resolvedPath, ext };
+  }
+  return { kind: 'other', path: resolvedPath, ext: ext || null };
+}
+
+/**
+ * Resolve a bare Windows MCP runner name (`npx`, `uvx`, etc.) against Windows `PATH`
+ * using `PATHEXT` precedence, distinguishing native `.exe`/`.com` binaries from
+ * `.cmd`/`.bat` batch shims. Never executes binaries and skips relative `PATH` entries.
+ *
+ * @param {string} runnerName
+ * @param {Record<string, any>} [opts]
+ * @returns {{ kind: 'native' | 'batch' | 'other' | 'unresolved', path: string | null, ext: string | null }}
+ */
+export function resolveWindowsMcpRunner(runnerName, opts = {}) {
+  const unresolved = { kind: /** @type {'unresolved'} */ ('unresolved'), path: null, ext: null };
+  if (typeof runnerName !== 'string') return unresolved;
+  const trimmed = runnerName.trim();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
+    return unresolved;
+  }
+
+  const fsOps = opts.fsOps || opts.fs || fs;
+  if (typeof opts.resolveWindowsCommand === 'function') {
+    const res = opts.resolveWindowsCommand(trimmed, {
+      platform: 'win32',
+      env: opts.env || process.env,
+      cwd: opts.cwd,
+      fs: fsOps,
+    });
+    if (!res || typeof res.path !== 'string' || !res.path || res.blockedCwdShadow) {
+      return unresolved;
+    }
+    if (!res.path.includes('\\') && !res.path.includes('/')) {
+      return unresolved;
+    }
+    return classifyResolvedWinRunnerPath(res.path, res.isBatch === true);
+  }
+
+  const rawPathEnv =
+    opts.pathEnv !== undefined
+      ? opts.pathEnv
+      : opts.env !== undefined
+        ? getEnvCaseInsensitive(opts.env, 'PATH')
+        : IS_WIN
+          ? getEnvCaseInsensitive(process.env, 'PATH')
+          : '';
+  if (!rawPathEnv) return unresolved;
+
+  const rawPathExt =
+    opts.pathExt !== undefined
+      ? opts.pathExt
+      : opts.env !== undefined
+        ? getEnvCaseInsensitive(opts.env, 'PATHEXT') || '.COM;.EXE;.BAT;.CMD;.PS1'
+        : (IS_WIN ? getEnvCaseInsensitive(process.env, 'PATHEXT') : '') || '.COM;.EXE;.BAT;.CMD;.PS1';
+  const exts = getWinPathExts(rawPathExt);
+  const lower = trimmed.toLowerCase();
+  const explicitExt = exts.find((e) => lower.endsWith(e)) || null;
+  const probeExts = explicitExt ? [''] : exts;
+
+  const seenDirs = new Set();
+  for (const rawDir of String(rawPathEnv).split(';')) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir) continue;
+    const isWinAbs = WIN_DRIVE_ABS_RE.test(dir) || WIN_UNC_ABS_RE.test(dir);
+    const isPosixAbs = !IS_WIN && dir.startsWith('/');
+    if (!isWinAbs && !isPosixAbs) continue;
+    const dirKey = (isWinAbs ? dir.toLowerCase() : dir).replace(/[\\/]+$/, '');
+    if (seenDirs.has(dirKey)) continue;
+    seenDirs.add(dirKey);
+
+    for (const ext of probeExts) {
+      const cand = isWinAbs ? path.win32.join(dir, lower + ext) : path.join(dir, lower + ext);
+      try {
+        if (fsOps.statSync(cand).isFile()) {
+          return classifyResolvedWinRunnerPath(cand, false);
+        }
+      } catch {
+        // Candidate probe: missing or unreadable entry means not this candidate.
+      }
+    }
+  }
+
+  return unresolved;
+}
+
+/**
+ * Create a cached predicate returning `true` when a bare Windows runner resolves to a native
+ * `.exe`/`.com` executable and therefore must NOT be wrapped with `cmd /c`.
+ *
+ * @param {Record<string, any>} [opts]
+ * @param {{ implicitHostLookup?: boolean, item?: any }} [cfg]
+ * @returns {(runnerName: string) => boolean}
+ */
+export function createWinMcpNativeRunnerCheck(opts = {}, cfg = {}) {
+  const cache = new Map();
+  const item = cfg.item || null;
+  const hasExplicitOpts =
+    opts.pathEnv !== undefined || opts.env !== undefined || typeof opts.resolveWindowsCommand === 'function';
+
+  return (runnerName) => {
+    const key = String(runnerName || '').trim().toLowerCase();
+    if (!key) return false;
+    if (cache.has(key)) return cache.get(key);
+
+    let isNative = false;
+    if (typeof opts.isNativeRunner === 'function') {
+      isNative = Boolean(opts.isNativeRunner(key));
+    } else if (
+      (item?.resolvedRunnerKind === 'native' && (!item.runner || String(item.runner).toLowerCase() === key)) ||
+      opts.resolvedRunnerKind === 'native'
+    ) {
+      isNative = true;
+    } else if (cfg.implicitHostLookup || hasExplicitOpts) {
+      isNative = resolveWindowsMcpRunner(key, opts).kind === 'native';
+    }
+
+    cache.set(key, isNative);
+    return isNative;
+  };
+}
+
+function buildBareWinRunnerFinding(rec, runner, resolved, safeMcpMeta, projSuffix) {
+  const sourceLabel = rec.source || rec.harnessId || 'unknown';
+  const shimLabel = resolved.kind === 'batch' && resolved.ext ? `${runner}${resolved.ext}` : runner;
+  const record = {
+    name: rec.name,
+    harnessId: rec.harnessId,
+    source: sourceLabel,
+    configPath: rec.configPath,
+    issueKind: 'bare-runner',
+    runner,
+    resolvedKind: resolved.kind,
+    ...(resolved.ext ? { resolvedExt: resolved.ext } : {}),
+  };
+  const detail =
+    runner === 'npx'
+      ? `MCP server "${rec.name}" uses bare "npx" on Windows. Many harnesses cannot spawn .cmd shims directly without shell wrapping — prefer a direct binary/node entry or wrap with "cmd" + ["/c", "npx", ...] (note: "cmd /c npx" has shell-wrapper signal/quoting caveats, and Git Bash requires MSYS_NO_PATHCONV=1 so "/c" is not mangled to "C:/").`
+      : resolved.kind === 'batch'
+        ? `MCP server "${rec.name}" uses bare "uvx" on Windows, which resolves to a ${shimLabel} batch shim. Many harnesses cannot spawn ${resolved.ext} shims directly without shell wrapping — prefer a native uvx.exe install or wrap with "cmd" + ["/c", "uvx", ...] (noting "cmd /c" signal/quoting caveats and Git Bash MSYS_NO_PATHCONV=1).`
+        : `MCP server "${rec.name}" uses bare "uvx" on Windows. Prefer a direct installed executable path (or "cmd" + ["/c", "uvx", ...] where a harness requires shell wrapping, noting "cmd /c" signal/quoting caveats and Git Bash MSYS_NO_PATHCONV=1).`;
+  const item = {
+    key: `mcp-win-runner:${rec.harnessId || sourceLabel}:${projSuffix}${rec.name}`,
+    kind: 'mcp-windows',
+    severity: 'warn',
+    title: `MCP ${rec.name} (${sourceLabel}) — bare ${runner} on Windows`,
+    subtitle: `bare ${runner}`,
+    detail,
+    harness: rec.harnessId || sourceLabel,
+    path: rec.configPath || null,
+    sizeBytes: 0,
+    mcp: { ...safeMcpMeta, target: runner },
+    winMcpIssue: 'bare-runner',
+    runner,
+    resolvedRunnerKind: resolved.kind,
+    ...(resolved.ext ? { resolvedRunnerExt: resolved.ext } : {}),
+    actions: rec.configPath ? ['fix-mcp-windows', 'open-config', 'preview'] : [],
+  };
+  return { record, item };
+}
 
 function normalizeMcpCommandAndArgs(rawCommand, rawArgs) {
   if (Array.isArray(rawCommand)) {
@@ -385,6 +565,7 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
     mergeRecords(extractCodexTomlMcpRecords(rawToml, tomlPath));
   }
 
+  const runnerCache = new Map();
   for (const rec of byKey.values()) {
     if (!rec.enabled || rec.disabled) continue;
     if (isRemoteTransport(rec.transport)) {
@@ -447,37 +628,18 @@ export function collectWindowsMcpIssues(ecosystem, opts = {}) {
       continue;
     }
 
-    // Check 2: Bare `npx` or `uvx` stdio MCP command on Windows
-    if (/^(?:npx|uvx)$/i.test(cleanCmd)) {
+    // Check 2: Bare `npx` or `uvx` stdio MCP command on Windows (skip native `.exe`/`.com` executables)
+    if (BARE_WIN_MCP_RUNNER_RE.test(cleanCmd)) {
       const runner = cleanCmd.toLowerCase();
-      const record = {
-        name: rec.name,
-        harnessId: rec.harnessId,
-        source: sourceLabel,
-        configPath: rec.configPath,
-        issueKind: 'bare-runner',
-        runner,
-      };
-      issues.push(record);
-      const detail =
-        runner === 'npx'
-          ? `MCP server "${rec.name}" uses bare "npx" on Windows. Many harnesses cannot spawn .cmd shims directly without shell wrapping — prefer a direct binary/node entry or wrap with "cmd" + ["/c", "npx", ...] (note: "cmd /c npx" has shell-wrapper signal/quoting caveats, and Git Bash requires MSYS_NO_PATHCONV=1 so "/c" is not mangled to "C:/").`
-          : `MCP server "${rec.name}" uses bare "uvx" on Windows. Prefer a direct installed executable path (or "cmd" + ["/c", "uvx", ...] where a harness requires shell wrapping, noting "cmd /c" signal/quoting caveats and Git Bash MSYS_NO_PATHCONV=1).`;
-      items.push({
-        key: `mcp-win-runner:${rec.harnessId || sourceLabel}:${projSuffix}${rec.name}`,
-        kind: 'mcp-windows',
-        severity: 'warn',
-        title: `MCP ${rec.name} (${sourceLabel}) — bare ${runner} on Windows`,
-        subtitle: `bare ${runner}`,
-        detail,
-        harness: rec.harnessId || sourceLabel,
-        path: rec.configPath || null,
-        sizeBytes: 0,
-        mcp: { ...safeMcpMeta, target: runner },
-        winMcpIssue: 'bare-runner',
-        runner,
-        actions: rec.configPath ? ['fix-mcp-windows', 'open-config', 'preview'] : [],
-      });
+      let resolved = runnerCache.get(runner);
+      if (!resolved) {
+        resolved = resolveWindowsMcpRunner(runner, opts);
+        runnerCache.set(runner, resolved);
+      }
+      if (resolved.kind === 'native') continue;
+      const finding = buildBareWinRunnerFinding(rec, runner, resolved, safeMcpMeta, projSuffix);
+      issues.push(finding.record);
+      items.push(finding.item);
     }
   }
 
