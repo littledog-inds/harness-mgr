@@ -1,5 +1,6 @@
 // Inspector action hints for Installed desktop apps and CLIs (#813). Pure: builds `fitActionHints` input only.
 import { theme } from '../ansi.js';
+import { canOfferPrimaryUpdate } from './update-gating.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 
 /** @typedef {{ key: string, label: string, short?: string, style?: (s: string) => string }} ActionHint */
@@ -30,16 +31,17 @@ export function installedAppHints(item) {
  * primary hint and stays visible longest; without one, `Enter` actions takes the primary slot.
  *
  * @param {any} item
+ * @param {Record<string, any> | null} [state]
  * @returns {ActionHint[]}
  */
-export function installedCliHints(item) {
+export function installedCliHints(item, state = null) {
   const acts = [];
   if (item?.duplicates?.length) acts.push({ key: 'x', label: 'fix dupes', short: 'dupes', style: theme.warn });
   if (item && !item.inPath && item.addToPathAction) acts.push({ key: 'p', label: 'add PATH', short: 'PATH', style: theme.warn });
   if (item?.doctorAction) acts.push({ key: 'd', label: 'doctor' });
   acts.push(...uninstallHint(item));
   if (item?.health === 'needs-repair') acts.push({ key: 'u', label: 'repair' });
-  else if (item?.updateAction?.cmd) acts.push({ key: 'u', label: 'update' });
+  else if (canOfferPrimaryUpdate(item, state)) acts.push({ key: 'u', label: 'update' });
   else acts.push({ key: 'Enter', label: 'actions', style: theme.subtle });
   return acts;
 }

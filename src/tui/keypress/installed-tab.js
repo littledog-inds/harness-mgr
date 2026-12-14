@@ -3,6 +3,7 @@
 import { buildScopedUpdateAllConfirm } from '../state.js';
 import { getSelectedBatchItems, getScopedUpdateTargets, toggleBatchSelectVisibleOutdated } from '../lists.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from '../owned-update.js';
+import { formatAlreadyUpToDateNotice, isItemAlreadyUpToDate } from '../update-gating.js';
 
 /**
  * Status-bar text for `u` on an Installed item that has no runnable update command (#441).
@@ -32,7 +33,7 @@ export function describeUpdateUnavailable(item) {
 async function handleInstalledUpdateKey(ctx, item) {
   const { state, services, core, actions } = ctx;
   const { updateHostHarness, repairHostHarness } = services;
-  const { render, runInModal } = core;
+  const { setNotice, render, runInModal } = core;
   const batchTargets = getSelectedBatchItems(state, 'installed');
   if (batchTargets.length > 0) {
     actions.confirmBatchUpdateInstalled(batchTargets);
@@ -40,6 +41,13 @@ async function handleInstalledUpdateKey(ctx, item) {
   }
   if (!item) return true;
   if (item.itemKind === 'app' || item.itemKind === 'lsp') {
+    if (isItemAlreadyUpToDate(item, state)) {
+      const msg = formatAlreadyUpToDateNotice(item);
+      if (typeof setNotice === 'function') setNotice('info', msg);
+      state.statusMessage = msg;
+      render();
+      return true;
+    }
     const owned = resolveInstalledOwnedUpdate(item, services);
     if (owned) {
       await runInModal(
@@ -61,13 +69,6 @@ async function handleInstalledUpdateKey(ctx, item) {
     render();
     return true;
   }
-  if (item.health !== 'needs-repair' && !item.updateAction?.cmd) {
-    // #441: bundled, OS-package-manager, and manual installs have no runnable update command.
-    // Show the guidance instead of opening a modal that can only fail.
-    state.statusMessage = describeUpdateUnavailable(item);
-    render();
-    return true;
-  }
   if (item.health === 'needs-repair') {
     await runInModal(
       `Repairing ${item.name}`,
@@ -79,19 +80,33 @@ async function handleInstalledUpdateKey(ctx, item) {
         versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
       }
     );
-  } else {
-    await runInModal(
-      `Updating ${item.name}`,
-      (onLine, signal) => updateHostHarness(item, onLine, { signal }),
-      {
-        actionLabel: `Updating ${item.name}`,
-        commandLabel: item.updateAction?.label || null,
-        beforeVersion: item.installedVersion || item.version || null,
-        allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
-        versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
-      }
-    );
+    return true;
   }
+  if (isItemAlreadyUpToDate(item, state)) {
+    const msg = formatAlreadyUpToDateNotice(item);
+    if (typeof setNotice === 'function') setNotice('info', msg);
+    state.statusMessage = msg;
+    render();
+    return true;
+  }
+  if (!item.updateAction?.cmd) {
+    // #441: bundled, OS-package-manager, and manual installs have no runnable update command.
+    // Show the guidance instead of opening a modal that can only fail.
+    state.statusMessage = describeUpdateUnavailable(item);
+    render();
+    return true;
+  }
+  await runInModal(
+    `Updating ${item.name}`,
+    (onLine, signal) => updateHostHarness(item, onLine, { signal }),
+    {
+      actionLabel: `Updating ${item.name}`,
+      commandLabel: item.updateAction?.label || null,
+      beforeVersion: item.installedVersion || item.version || null,
+      allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
+      versionTarget: { kind: item.itemKind === 'utility' ? 'utility' : 'harness', id: item.id, name: item.name },
+    }
+  );
   return true;
 }
 
@@ -136,6 +151,13 @@ export async function handleInstalledTabKeypress(ctx, str, _key) {
       return true;
     }
     if (str === 'u' && item?.kind === 'wsl-harness') {
+      if (isItemAlreadyUpToDate(item, state)) {
+        const msg = formatAlreadyUpToDateNotice(item);
+        setNotice('info', msg);
+        state.statusMessage = msg;
+        render();
+        return true;
+      }
       if (!item.harness.updateLabel) {
         const note = item.harness.updateNote || 'No update command is known for this install.';
         setNotice('info', note);
