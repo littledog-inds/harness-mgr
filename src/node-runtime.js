@@ -3,7 +3,7 @@
 // Zero runtime dependencies. Every subprocess runs with shell: false and an explicit argv.
 
 import fs from 'node:fs';
-import { nodeTarballLayout, tarballGuidance } from './node-tarball-layout.js';
+import { nodeTarballLayout } from './node-tarball-layout.js';
 import os from 'node:os';
 import path from 'node:path';
 import { getCacheDir } from './platform.js';
@@ -19,8 +19,26 @@ import { isOfflineMode } from './net.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
 import { NODE_MANAGER_UPGRADE_COMMANDS } from './doctor-fix-node.js';
+import {
+  NODE_MANAGERS,
+  OS_PKG_RE,
+  SCOOP_APP_RE,
+  TRUSTED_BREW_PREFIXES,
+  buildNodeReinstallNotice,
+  buildNodeUpgradePlan,
+  parseNodeVersion,
+  sanitizeBrewPrefix,
+} from './node-runtime-plan.js';
 
-export { NEXT_MIN_NODE_MAJOR };
+export {
+  NEXT_MIN_NODE_MAJOR,
+  NODE_MANAGERS,
+  NODE_MANAGER_UPGRADE_COMMANDS,
+  TRUSTED_BREW_PREFIXES,
+  buildNodeReinstallNotice,
+  buildNodeUpgradePlan,
+  parseNodeVersion,
+};
 
 export const NODE_DIST_INDEX_URL = 'https://nodejs.org/dist/index.json';
 export const NODE_LTS_CACHE_FILE = 'node-lts.json';
@@ -51,70 +69,120 @@ export const NODE_EOL_DATES = Object.freeze({
 });
 const EOL_TABLE_MIN_MAJOR = 16;
 
-/**
- * Node.js managers hm recognizes. `perVersionPrefix` managers give each Node.js version its own
- * global npm prefix, so a major switch needs global packages reinstalled.
- * @type {Readonly<Record<string, Readonly<{ label: string, kind: 'version-manager' | 'package-manager' | 'distro' | 'installer' | 'unknown', perVersionPrefix: boolean }>>>}
- */
-export const NODE_MANAGERS = Object.freeze({
-  volta: Object.freeze({ label: 'Volta', kind: 'version-manager', perVersionPrefix: false }),
-  fnm: Object.freeze({ label: 'fnm', kind: 'version-manager', perVersionPrefix: true }),
-  nvm: Object.freeze({ label: 'nvm', kind: 'version-manager', perVersionPrefix: true }),
-  'nvm-windows': Object.freeze({ label: 'nvm-windows', kind: 'version-manager', perVersionPrefix: true }),
-  mise: Object.freeze({ label: 'mise', kind: 'version-manager', perVersionPrefix: true }),
-  asdf: Object.freeze({ label: 'asdf', kind: 'version-manager', perVersionPrefix: true }),
-  winget: Object.freeze({ label: 'WinGet', kind: 'package-manager', perVersionPrefix: false }),
-  scoop: Object.freeze({ label: 'Scoop', kind: 'package-manager', perVersionPrefix: false }),
-  choco: Object.freeze({ label: 'Chocolatey', kind: 'package-manager', perVersionPrefix: false }),
-  brew: Object.freeze({ label: 'Homebrew', kind: 'package-manager', perVersionPrefix: false }),
-  port: Object.freeze({ label: 'MacPorts', kind: 'package-manager', perVersionPrefix: false }),
-  snap: Object.freeze({ label: 'snap', kind: 'package-manager', perVersionPrefix: false }),
-  nix: Object.freeze({ label: 'Nix', kind: 'package-manager', perVersionPrefix: false }),
-  apt: Object.freeze({ label: 'apt (distro package)', kind: 'distro', perVersionPrefix: false }),
-  dnf: Object.freeze({ label: 'dnf (distro package)', kind: 'distro', perVersionPrefix: false }),
-  yum: Object.freeze({ label: 'yum (distro package)', kind: 'distro', perVersionPrefix: false }),
-  zypper: Object.freeze({ label: 'zypper (distro package)', kind: 'distro', perVersionPrefix: false }),
-  rpm: Object.freeze({ label: 'rpm (distro package)', kind: 'distro', perVersionPrefix: false }),
-  pacman: Object.freeze({ label: 'pacman (distro package)', kind: 'distro', perVersionPrefix: false }),
-  apk: Object.freeze({ label: 'apk (distro package)', kind: 'distro', perVersionPrefix: false }),
-  system: Object.freeze({ label: 'distro package', kind: 'distro', perVersionPrefix: false }),
-  tarball: Object.freeze({ label: 'standalone Node.js tarball', kind: 'installer', perVersionPrefix: true }),
-  official: Object.freeze({ label: 'official installer', kind: 'installer', perVersionPrefix: false }),
-  unknown: Object.freeze({ label: 'unknown', kind: 'unknown', perVersionPrefix: false }),
-});
-
-export { NODE_MANAGER_UPGRADE_COMMANDS };
-
-const VERSION_RE = /^v?(\d{1,4})\.(\d{1,6})\.(\d{1,6})$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CODENAME_RE = /^[A-Za-z][A-Za-z0-9 _-]{0,31}$/;
-const SCOOP_APP_RE = /^nodejs[a-z0-9.-]{0,40}$/;
-const BREW_FORMULA_RE = /^node(?:@\d{1,3})?$/;
-const OS_PKG_RE = /^[A-Za-z0-9][A-Za-z0-9.+_@-]{0,127}$/;
-const NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,100}\/)?[a-z0-9][a-z0-9._-]{0,100}$/;
+const MISE_ENV_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const MISE_TOML_FILES = Object.freeze([
+  'mise.local.toml',
+  '.mise.local.toml',
+  '.config/mise.local.toml',
+  '.config/mise/config.local.toml',
+  'mise.toml',
+  '.mise.toml',
+  '.config/mise.toml',
+  '.config/mise/config.toml',
+]);
+const MISE_IDIOMATIC_FILES = Object.freeze(['.node-version', '.nvmrc']);
+const MISE_PIN_MAX_BYTES = 32 * 1024;
+const MISE_WALK_MAX_DEPTH = 64;
 const WINGET_IDS = Object.freeze(['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
 const DISTRO_MANAGERS = new Set(['apt', 'dnf', 'yum', 'zypper', 'rpm', 'pacman', 'apk']);
-
-/**
- * Parse `v22.11.0` / `22.11.0` into numeric parts.
- * @param {unknown} raw
- * @returns {{ version: string, major: number, minor: number, patch: number } | null}
- */
-export function parseNodeVersion(raw) {
-  const m = VERSION_RE.exec(String(raw ?? '').trim());
-  if (!m) return null;
-  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  return { version: `${major}.${minor}.${patch}`, major, minor, patch };
-}
 
 /** @param {number} major */
 export function getNodeEolDate(major) {
   return Number.isInteger(major) && Object.hasOwn(NODE_EOL_DATES, String(major)) ? NODE_EOL_DATES[major] : null;
 }
 
-/** Homebrew prefixes whose `bin/brew` hm trusts to upgrade a keg it owns. */
-/** Kept in sync with `TRUSTED_BREW_BINS` in doctor-fix-node.js. */
-export const TRUSTED_BREW_PREFIXES = Object.freeze(['/opt/homebrew', '/usr/local', '/home/linuxbrew/.linuxbrew']);
+function hasMiseTomlNodePin(raw) {
+  let section = '';
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed.startsWith('[')) {
+      const close = trimmed.indexOf(']');
+      if (close > 1) {
+        section = trimmed.slice(trimmed.startsWith('[[') ? 2 : 1, close).replace(/[\s"']/g, '');
+        if (section === 'tools.node' || section === 'tools.nodejs') return true;
+      }
+      continue;
+    }
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().replace(/["']/g, '');
+    const val = trimmed.slice(eq + 1).replace(/#.*$/, '').trim();
+    if (!val || val === '""' || val === "''" || val === '[]' || val === '{}') continue;
+    if (section === 'tools' && (key === 'node' || key === 'nodejs')) return true;
+    if (!section && (key === 'tools.node' || key === 'tools.nodejs')) return true;
+    if (!section && key === 'tools' && val.startsWith('{') && /(?:^|[{,\s])["']?(?:node|nodejs)["']?\s*=/.test(val)) return true;
+  }
+  return false;
+}
+
+function detectMiseLocalPin({ envGet, home, inHome, winRoaming, isWin, sameHost, norm, opts }) {
+  if (envGet('MISE_NODE_VERSION')) return 'MISE_NODE_VERSION';
+  if (opts.cwd === null) return null;
+  const startDir = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : sameHost ? safeCwd() : '';
+  if (!startDir) return null;
+  const readText = (/** @type {string} */ p) => {
+    if (typeof opts.readFileSync === 'function') {
+      try {
+        const out = opts.readFileSync(p);
+        return typeof out === 'string' ? out : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof opts.existsSync === 'function' && !opts.existsSync(p)) return null;
+    if (!sameHost && typeof opts.cwd !== 'string') return null;
+    const res = readRegularFileNoFollowSafe(p, { maxBytes: MISE_PIN_MAX_BYTES });
+    return res.status === 'ok' ? res.raw : null;
+  };
+  const globalConfigs = new Set();
+  const addGlobal = (/** @type {string} */ p) => {
+    if (p) globalConfigs.add(norm(p));
+  };
+  addGlobal(envGet('MISE_GLOBAL_CONFIG_FILE'));
+  const miseCfgDir = envGet('MISE_CONFIG_DIR');
+  const xdgConfig = envGet('XDG_CONFIG_HOME') || inHome('.config');
+  if (miseCfgDir) addGlobal(`${miseCfgDir}/config.toml`);
+  if (xdgConfig) addGlobal(`${xdgConfig}/mise/config.toml`);
+  if (home) addGlobal(`${home}/.config/mise/config.toml`);
+  if (isWin && winRoaming) addGlobal(`${winRoaming}/mise/config.toml`);
+  const envNames = envGet('MISE_ENV')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => MISE_ENV_NAME_RE.test(s));
+  const tomlNames = [
+    ...envNames.flatMap((n) => [`mise.${n}.local.toml`, `.mise.${n}.local.toml`, `mise.${n}.toml`, `.mise.${n}.toml`]),
+    ...MISE_TOML_FILES,
+  ];
+  const idiomaticOff = /^(?:0|false|no)$/i.test(envGet('MISE_IDIOMATIC_VERSION_FILE') || envGet('MISE_LEGACY_VERSION_FILE'));
+  const pathMod = isWin || /^[A-Za-z]:[\\/]/.test(startDir) ? path.win32 : path.posix;
+  let dir = startDir;
+  for (let depth = 0; depth < MISE_WALK_MAX_DEPTH && dir; depth++) {
+    const rel = depth === 0 ? '' : '../'.repeat(depth);
+    for (const name of tomlNames) {
+      const full = pathMod.join(dir, ...name.split('/'));
+      if (globalConfigs.has(norm(full))) continue;
+      const raw = readText(full);
+      if (raw !== null && hasMiseTomlNodePin(raw)) return `${rel}${name}`;
+    }
+    const tvRaw = readText(pathMod.join(dir, '.tool-versions'));
+    if (tvRaw !== null && tvRaw.split(/\r?\n/).some((l) => /^(?:node|nodejs)\s+\S/.test(l.split('#')[0].trim()))) {
+      return `${rel}.tool-versions`;
+    }
+    if (!idiomaticOff) {
+      for (const name of MISE_IDIOMATIC_FILES) {
+        const raw = readText(pathMod.join(dir, name));
+        if (raw !== null && raw.split(/\r?\n/).some((l) => Boolean(l.split('#')[0].trim()))) return `${rel}${name}`;
+      }
+    }
+    const parent = pathMod.dirname(dir);
+    if (!parent || parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
 
 function makeManager(id, extra = {}) {
   const meta = Object.hasOwn(NODE_MANAGERS, id) ? NODE_MANAGERS[id] : NODE_MANAGERS.unknown;
@@ -127,6 +195,8 @@ function makeManager(id, extra = {}) {
     ...(typeof extra.brewPrefix === 'string' ? { brewPrefix: extra.brewPrefix } : {}),
     ...(extra.scope === 'global' ? { scope: 'global' } : {}),
     ...(extra.rootMismatch ? { rootMismatch: true } : {}),
+    ...(typeof extra.localPin === 'string' && extra.localPin ? { localPin: extra.localPin } : {}),
+    ...(extra.installStyle === 'archive' ? { installStyle: 'archive' } : {}),
   };
 }
 
@@ -143,6 +213,8 @@ function makeManager(id, extra = {}) {
  *   osPkgResolver?: { resolve: (p: string) => { manager?: string, packageName?: string } | null } | null,
  *   wingetPackageId?: string | null,
  *   homedir?: string | null,
+ *   cwd?: string | null,
+ *   readFileSync?: ((p: string) => string | null) | null,
  * }} [opts]
  */
 export function classifyNodeManager(execPath, opts = {}) {
@@ -220,24 +292,42 @@ export function classifyNodeManager(execPath, opts = {}) {
   if (!isWin && (under(envGet('NVM_DIR')) || match(/\/\.nvm\/versions\/node\//))) return makeManager('nvm');
   const miseData = envGet('MISE_DATA_DIR');
   const miseInstalls = miseData ? path.join(miseData, 'installs') : '';
-  if (under(miseInstalls) || match(/\/mise\/installs\/node(?:js)?\//)) return makeManager('mise', { rootMismatch: !ownedRoot(miseInstalls, [miseDefault ? `${miseDefault}/installs` : '']) });
+  if (under(miseInstalls) || match(/\/mise\/installs\/node(?:js)?\//)) {
+    const localPin = detectMiseLocalPin({ envGet, home, inHome, winRoaming, isWin, sameHost, norm, opts });
+    return makeManager('mise', {
+      rootMismatch: !ownedRoot(miseInstalls, [miseDefault ? `${miseDefault}/installs` : '']),
+      ...(localPin ? { localPin } : {}),
+    });
+  }
   const asdfData = envGet('ASDF_DATA_DIR');
   if ((asdfData && under(path.join(asdfData, 'installs'))) || match(/\/\.asdf\/installs\/nodejs\//)) return makeManager('asdf');
 
   // Scoop apps live in `<root>/apps/<app>/`: the default `scoop` roots, or custom `SCOOP` / `SCOOP_GLOBAL` roots.
+  const scoopUserRoot = envGet('SCOOP');
   const scoopGlobalRoot = envGet('SCOOP_GLOBAL');
+  const scoopUserDefault = inHome('scoop');
+  const scoopGlobalDefault = isWin ? `${envGet('ProgramData') || 'C:\\ProgramData'}/scoop` : '';
   const appUnder = (/** @type {string} */ root) => {
     if (!root) return null;
     const prefix = `${norm(root)}/apps/`;
     const hit = cands.find((c) => c.startsWith(prefix));
     return hit ? hit.slice(prefix.length).split('/')[0] : null;
   };
-  const scoopApp = match(/\/scoop\/apps\/([^/]+)\//)?.[1] || appUnder(scoopGlobalRoot) || appUnder(envGet('SCOOP'));
+  const scoopGlobalApp = appUnder(scoopGlobalRoot);
+  const scoopUserApp = appUnder(scoopUserRoot);
+  const scoopApp = scoopGlobalApp || scoopUserApp || match(/\/scoop\/apps\/([^/]+)\//)?.[1] || null;
   if (scoopApp && SCOOP_APP_RE.test(scoopApp)) {
-    const globalScoop = Boolean(appUnder(scoopGlobalRoot)) || Boolean(match(/^[a-z]:\/programdata\/scoop\/apps\//));
-    return makeManager('scoop', { packageName: scoopApp, scope: globalScoop ? 'global' : 'user' });
+    const globalScoop = Boolean(scoopGlobalApp) || (!scoopUserApp && Boolean(match(/^[a-z]:\/programdata\/scoop\/apps\//)));
+    const scoopOwned = globalScoop
+      ? Boolean(scoopGlobalRoot ? scoopGlobalApp : appUnder(scoopGlobalDefault))
+      : Boolean(scoopUserRoot ? scoopUserApp : appUnder(scoopUserDefault));
+    return makeManager('scoop', { packageName: scoopApp, scope: globalScoop ? 'global' : 'user', rootMismatch: !scoopOwned });
   }
-  if (match(/\/scoop\/shims\/node(?:\.exe)?$/)) return makeManager('scoop');
+  if (match(/\/scoop\/shims\/node(?:\.exe)?$/)) {
+    const shimGlobal = Boolean(match(/^[a-z]:\/programdata\/scoop\/shims\//));
+    const shimOwned = shimGlobal ? ownedRoot(scoopGlobalRoot, [scoopGlobalDefault]) : ownedRoot(scoopUserRoot, [scoopUserDefault]);
+    return makeManager('scoop', { scope: shimGlobal ? 'global' : 'user', rootMismatch: !shimOwned });
+  }
   const chocoLib = match(/\/chocolatey\/lib\/(nodejs[^/]*)\//);
   if (chocoLib) return makeManager('choco', { packageName: chocoLib[1].replace(/\.install$/, '') });
   if (match(/\/chocolatey\/bin\/node(?:\.exe)?$/)) return makeManager('choco');
@@ -251,12 +341,17 @@ export function classifyNodeManager(execPath, opts = {}) {
     if (nodeTarballLayout(real || raw)) return makeManager('tarball');
     const cellar = match(/^(.*)\/Cellar\/(node(?:@\d{1,3})?)\/[^/]+\/bin\/node$/);
     if (cellar) {
-      const brewPrefix = TRUSTED_BREW_PREFIXES.includes(cellar[1]) ? cellar[1] : null;
+      const brewPrefix = sanitizeBrewPrefix(cellar[1]);
       return makeManager('brew', { packageName: cellar[2], ...(brewPrefix ? { brewPrefix } : {}) });
     }
-    if (match(/^\/opt\/homebrew\//) || match(/^\/home\/linuxbrew\/\.linuxbrew\//)) return makeManager('brew');
+    if (match(/^\/opt\/homebrew\//)) return makeManager('brew', { brewPrefix: '/opt/homebrew' });
+    if (match(/^\/home\/linuxbrew\/\.linuxbrew\//)) return makeManager('brew', { brewPrefix: '/home/linuxbrew/.linuxbrew' });
     if (match(/^\/opt\/local\//)) return makeManager('port');
-    if (match(/^\/snap\//)) return makeManager('snap', { packageName: 'node' });
+    const snapRev = match(/^(?:\/var\/lib\/snapd)?\/snap\/([^/]+)\/[^/]+\//);
+    if (snapRev && snapRev[1] !== 'bin') {
+      return snapRev[1] === 'node' ? makeManager('snap', { packageName: 'node' }) : makeManager('unknown');
+    }
+    if (match(/^(?:\/var\/lib\/snapd)?\/snap\/bin\/node$/)) return makeManager('snap', { packageName: 'node' });
     if (match(/^\/nix\/store\//) || match(/\/\.nix-profile\//)) return makeManager('nix');
   }
 
@@ -274,7 +369,10 @@ export function classifyNodeManager(execPath, opts = {}) {
     return makeManager('unknown');
   }
 
-  if (match(/^\/usr\/local\/(?:bin|lib\/nodejs)\//) || match(/^\/opt\/node[^/]*\/bin\/node$/)) return makeManager('official');
+  if (match(/^\/usr\/local\/lib\/nodejs\//) || match(/^\/opt\/node[^/]*(?:\/node[^/]*)?\/bin\/node$/)) {
+    return makeManager('official', { installStyle: 'archive' });
+  }
+  if (match(/^\/usr\/local\/bin\//)) return makeManager('official', platform === 'darwin' ? {} : { installStyle: 'archive' });
   if (match(/^\/(?:usr\/)?bin\/node(?:js)?$/) || match(/^\/usr\/lib\/node/)) {
     const resolver = opts.osPkgResolver;
     const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(real || raw) : null;
@@ -290,6 +388,14 @@ export function classifyNodeManager(execPath, opts = {}) {
 function safeHomedir() {
   try {
     return os.homedir();
+  } catch {
+    return '';
+  }
+}
+
+function safeCwd() {
+  try {
+    return process.cwd();
   } catch {
     return '';
   }
@@ -529,208 +635,6 @@ export function evaluateNodeRuntimeStatus({ nodeVersion, lts = null, now = Date.
   };
 }
 
-const step = (cmd, args) => ({ cmd, args, label: [cmd, ...args].join(' ') });
-
-/**
- * The manager-specific upgrade to the Active LTS line. `auto` plans run their `steps` (shell: false)
- * after confirmation; the rest are `guided` with exact commands to run by hand.
- *
- * @param {{ id: string, packageName?: string | null, brewPrefix?: string, scope?: string, rootMismatch?: boolean }} manager
- * @param {{ ltsMajor?: number | null, ltsVersion?: string | null, platform?: string }} [opts]
- * @returns {{ managerId: string, auto: boolean, steps: { cmd: string, args: string[], label: string }[], commands: string[], notes: string[] }}
- */
-export function buildNodeUpgradePlan(manager, opts = {}) {
-  const id = manager && Object.hasOwn(NODE_MANAGERS, manager.id) ? manager.id : 'unknown';
-  const pkg = manager?.packageName || null;
-  const lts = Number.isInteger(opts.ltsMajor) && opts.ltsMajor > 0 ? opts.ltsMajor : null;
-  const ltsVersion = parseNodeVersion(opts.ltsVersion)?.version ?? null;
-  const otherRoot = (/** @type {string} */ envVar) =>
-    `The Node.js running hm is outside the root that ${envVar} (or its default) names, so the command would change a different install. Run these with ${envVar} set to the root that owns this Node.js.`;
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const auto = (/** @type {{ cmd: string, args: string[], label: string }[]} */ steps, notes = []) => ({
-    managerId: id,
-    auto: true,
-    steps,
-    commands: steps.map((s) => s.label),
-    notes,
-  });
-  const guided = (/** @type {string[]} */ commands, notes = []) => ({ managerId: id, auto: false, steps: [], commands, notes });
-  const newShell = 'Open a new terminal afterwards so PATH picks up the new version.';
-  const download = 'Download the LTS installer from https://nodejs.org/en/download and run it; it upgrades the existing install in place.';
-  const noTarget = 'The Node.js release index is unavailable, so hm does not know the LTS major. Run `hm doctor` online to get the exact commands.';
-
-  switch (id) {
-    // Only packages that track the LTS line upgrade unattended; a Current-channel package would move
-    // to a newer non-LTS major, so it gets a guided channel switch instead.
-    case 'winget':
-      if (pkg === 'OpenJS.NodeJS.LTS') return auto([step('winget', ['upgrade', '--id', 'OpenJS.NodeJS.LTS', '-e'])], [newShell]);
-      if (pkg === 'OpenJS.NodeJS') {
-        return guided(['winget uninstall --id OpenJS.NodeJS -e', 'winget install --id OpenJS.NodeJS.LTS -e'], [
-          'OpenJS.NodeJS tracks the Current release line; switch to the LTS package.',
-          newShell,
-        ]);
-      }
-      return guided(['winget upgrade --id OpenJS.NodeJS.LTS -e'], ['Check the package id with `winget list node` first.', newShell]);
-    case 'scoop':
-      if (pkg === 'nodejs-lts' && manager?.scope === 'global') {
-        return guided(['scoop update nodejs-lts --global'], ['This is a global Scoop install; run it from an elevated (administrator) terminal.', newShell]);
-      }
-      if (pkg === 'nodejs-lts') return auto([step('scoop', ['update', 'nodejs-lts'])], [newShell]);
-      if (pkg && SCOOP_APP_RE.test(pkg)) {
-        const g = manager?.scope === 'global' ? ' --global' : '';
-        return guided([`scoop uninstall ${pkg}${g}`, `scoop install nodejs-lts${g}`], [
-          `The Scoop app ${pkg} does not track the LTS line; switch to nodejs-lts.`,
-          newShell,
-        ]);
-      }
-      return guided(['scoop update nodejs-lts'], ['Check the app name with `scoop list node` first.', newShell]);
-    case 'brew': {
-      const formula = pkg && BREW_FORMULA_RE.test(pkg) ? pkg : 'node';
-      const kegMajor = /^node@(\d+)$/.exec(formula);
-      const brewBin = manager?.brewPrefix && TRUSTED_BREW_PREFIXES.includes(manager.brewPrefix) ? `${manager.brewPrefix}/bin/brew` : null;
-      if (kegMajor && lts && Number(kegMajor[1]) >= lts) {
-        // Run the `brew` of the prefix that owns this keg: with Intel and ARM Homebrew side by side, PATH may name the other one.
-        if (brewBin) return auto([step(brewBin, ['upgrade', formula])], [newShell]);
-        return guided([`brew upgrade ${formula}`], [newShell]);
-      }
-      if (!lts) return guided([], [noTarget]);
-      const brewCmd = brewBin || 'brew';
-      const optDir = manager?.brewPrefix ? `${manager.brewPrefix}/opt` : '<brew prefix>/opt';
-      return guided([`${brewCmd} install node@${lts}`, `${brewCmd} unlink ${formula}`, `${brewCmd} link --overwrite --force node@${lts}`], [
-        formula === 'node'
-          ? 'The Homebrew `node` formula tracks the Current release line, so `brew upgrade node` may skip LTS. These commands switch to the LTS formula.'
-          : `${formula} is a versioned formula; move to node@${lts} rather than installing a second Node.js.`,
-        `If your PATH lists ${optDir}/${formula}/bin, replace it with ${optDir}/node@${lts}/bin.`,
-        newShell,
-      ]);
-    }
-    case 'volta': {
-      const pinned = 'Volta pins each global tool to the Node.js it was installed with; reinstall them with `volta install` so they move to the new version.';
-      if (manager?.rootMismatch) {
-        return guided(['volta install node@lts'], [otherRoot('VOLTA_HOME'), pinned]);
-      }
-      return auto([step('volta', ['install', 'node@lts'])], [pinned]);
-    }
-    case 'fnm': {
-      const steps = [step('fnm', ['install', '--lts']), step('fnm', ['default', 'lts-latest'])];
-      if (manager?.rootMismatch) return guided(steps.map((s) => s.label), [otherRoot('FNM_DIR'), newShell]);
-      return auto(steps, [newShell]);
-    }
-    case 'mise': {
-      const steps = [step('mise', ['use', '-g', 'node@lts'])];
-      if (manager?.rootMismatch) return guided(steps.map((s) => s.label), [otherRoot('MISE_DATA_DIR'), newShell]);
-      return auto(steps, [newShell]);
-    }
-    case 'nvm':
-      return guided(["nvm install --lts --reinstall-packages-from=current", "nvm alias default 'lts/*'"], [
-        'nvm is a shell function, so hm cannot run it for you. Run these in your shell.',
-        newShell,
-      ]);
-    case 'nvm-windows':
-      return guided(['nvm install lts', 'nvm use lts'], ['Run these in a terminal; `nvm use` may ask for administrator approval.', newShell]);
-    case 'asdf':
-      // `asdf set` writes its argument to .tool-versions verbatim, so both commands name the exact release.
-      if (!ltsVersion) return guided([], [noTarget]);
-      return guided([`asdf install nodejs ${ltsVersion}`, `asdf set --home nodejs ${ltsVersion}`], [
-        'asdf before 0.16 uses `asdf global nodejs <version>` instead of `asdf set --home`.',
-        newShell,
-      ]);
-    case 'choco': {
-      const elevated = 'Run these from an elevated (administrator) terminal.';
-      if (pkg === 'nodejs') {
-        return guided(['choco uninstall nodejs -y', 'choco install nodejs-lts -y'], [
-          'The Chocolatey nodejs package tracks the Current release line; switch to nodejs-lts.',
-          elevated,
-          newShell,
-        ]);
-      }
-      return guided(['choco upgrade nodejs-lts -y'], [...(pkg === 'nodejs-lts' ? [] : ['Check the package name with `choco list nodejs` first.']), elevated, newShell]);
-    }
-    case 'snap':
-      if (!lts) return guided([], [noTarget]);
-      return guided([`sudo snap refresh node --channel=${lts}/stable`], [newShell]);
-    case 'port':
-      if (!lts) return guided([], [noTarget]);
-      return guided([`sudo port install nodejs${lts}`, `sudo port select --set nodejs nodejs${lts}`], [newShell]);
-    case 'nix':
-      if (!lts) return guided([], [noTarget]);
-      return guided([`nix profile install nixpkgs#nodejs_${lts}`], ['Or update the nixpkgs input that provides Node.js in your configuration.', newShell]);
-    case 'apt':
-    case 'dnf':
-    case 'yum':
-    case 'zypper':
-    case 'rpm':
-    case 'pacman':
-    case 'apk':
-    case 'system': {
-      const name = pkg && OS_PKG_RE.test(pkg) ? pkg : 'nodejs';
-      const byPm = {
-        apt: `sudo apt-get install --only-upgrade ${name}`,
-        dnf: `sudo dnf upgrade ${name}`,
-        yum: `sudo yum update ${name}`,
-        zypper: `sudo zypper update ${name}`,
-        pacman: `sudo pacman -Syu ${name}`,
-        apk: `sudo apk upgrade ${name}`,
-      };
-      return guided(Object.hasOwn(byPm, id) ? [byPm[id]] : [], [
-        ...(id === 'rpm' ? ['rpm owns this Node.js but hm found no dnf, yum, or zypper; upgrade the package with your distribution tools.'] : []),
-        'Distro repositories often lag the Node.js LTS line. If the packaged version stays old, either add the NodeSource repository (its nodejs package replaces the distro one; keep it), or install Node.js with one version manager and then remove the distro nodejs package so only one Node.js stays on PATH.',
-      ]);
-    }
-    case 'tarball':
-      return guided([], [tarballGuidance(ltsVersion)]);
-    case 'official':
-      if (platform === 'win32') {
-        return guided(['winget upgrade --id OpenJS.NodeJS.LTS -e'], ['If WinGet does not list Node.js:', download]);
-      }
-      return guided([], [download, newShell]);
-    default:
-      return guided([], [
-        'hm could not tell which tool installed this Node.js. Upgrade it with the same tool you used to install it.',
-        'Do not add a second Node.js manager on top of an existing one; two installs on PATH shadow each other.',
-      ]);
-  }
-}
-
-/**
- * Global-package migration notice for per-version prefix managers (`nvm`, `nvm-windows`, `fnm`, `mise`, `asdf`).
- * @param {{ id: string, label?: string, perVersionPrefix?: boolean }} manager
- * @param {{ npmPackages?: string[], includeHarnessMgr?: boolean }} [opts]
- * @returns {{ packages: string[], command: string, notice: string } | null}
- */
-export function buildNodeReinstallNotice(manager, opts = {}) {
-  const isVolta = manager?.id === 'volta';
-  if (!manager || !Object.hasOwn(NODE_MANAGERS, manager.id) || (!NODE_MANAGERS[manager.id].perVersionPrefix && !isVolta)) return null;
-  const packages = [];
-  if (opts.includeHarnessMgr !== false) packages.push('harness-mgr');
-  for (const p of Array.isArray(opts.npmPackages) ? opts.npmPackages : []) {
-    if (typeof p === 'string' && NPM_PKG_RE.test(p) && !packages.includes(p)) packages.push(p);
-  }
-  const label = NODE_MANAGERS[manager.id].label;
-  if (isVolta) {
-    if (opts.includeHarnessMgr === false) return null;
-    const command = `volta install ${packages.join(' ')}`;
-    return {
-      packages,
-      command,
-      notice: `Volta pins each global tool to the Node.js it was installed with. If Volta installed hm, run \`${command}\` after the upgrade so hm runs on the new version.`,
-    };
-  }
-  if (packages.length === 0) {
-    return {
-      packages,
-      command: '',
-      notice: `${label} keeps global npm packages per Node.js version. After switching majors, reinstall your global npm tools under the new version.`,
-    };
-  }
-  const command = `npm install -g ${packages.join(' ')}`;
-  return {
-    packages,
-    command,
-    notice: `${label} keeps global npm packages per Node.js version. After switching majors, reinstall harness-mgr and npm-installed harnesses under the new version: \`${command}\``,
-  };
-}
-
 /**
  * Plain, JSON-safe runtime report for Doctor, Status and Utilities.
  * @param {{ nodeVersion: string, execPath: string, manager: ReturnType<typeof classifyNodeManager>, lts?: any, now?: number, platform?: string }} input
@@ -766,7 +670,7 @@ export function buildNodeRuntimeReport({ nodeVersion, execPath, manager, lts = n
 
 /**
  * Cache-only runtime report: no network and no subprocess (Utilities rows, sync callers).
- * @param {{ nodeVersion?: string, execPath?: string, platform?: string, env?: Record<string, string | undefined>, cacheDir?: string | null, now?: number, osPkgResolver?: any, realpathSync?: any, existsSync?: any }} [opts]
+ * @param {{ nodeVersion?: string, execPath?: string, platform?: string, env?: Record<string, string | undefined>, cacheDir?: string | null, now?: number, osPkgResolver?: any, realpathSync?: any, existsSync?: any, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export function detectNodeRuntimeSync(opts = {}) {
   const now = Number.isFinite(opts.now) ? Number(opts.now) : Date.now();
@@ -796,7 +700,7 @@ export function hostProbesAllowed(env = process.env) {
  * bounded fetch). On Windows an MSI install in `%ProgramFiles%\nodejs` is matched to WinGet with a
  * read-only `winget list` probe.
  *
- * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any }} [opts]
+ * @param {Parameters<typeof getNodeLtsInfo>[0] & { nodeVersion?: string, execPath?: string, platform?: string, ltsInfo?: ReturnType<typeof getNodeLtsInfo>, probeWinget?: boolean, runCapture?: any, osPkgResolver?: any, realpathSync?: any, existsSync?: any, cwd?: string | null, readFileSync?: any }} [opts]
  */
 export async function resolveNodeRuntime(opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;

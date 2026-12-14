@@ -7560,8 +7560,10 @@ export async function planDoctorFix(item, opts = {}) {
     case 'npm-allow-scripts':
       return planNpmAllowScriptsFix(item, opts);
     case 'node-eol':
-    case 'node-outdated':
-      return planNodeUpgradeFix(item);
+    case 'node-outdated': {
+      const plan = planNodeUpgradeFix(item);
+      return plan.status === 'skipped' ? { ...plan, remediationSteps: buildTier3RemediationSteps(item, opts) } : plan;
+    }
     default:
       return {
         ok: true,
