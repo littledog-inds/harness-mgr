@@ -456,11 +456,11 @@ test('#94: buildUtilityUpdateAction enforces package-manager ownership, Windows 
     label: 'cargo install ripgrep',
   });
 
-  // WinGet-installed binary on Windows selects winget
+  // WinGet-installed binary on Windows selects winget upgrade (never winget install)
   assert.deepEqual(buildUtilityUpdateAction(rgSpec, 'winget', { platform: 'win32' }), {
     cmd: 'winget',
-    args: ['install', '--id', 'BurntSushi.ripgrep.MSVC', '-e'],
-    label: 'winget install --id BurntSushi.ripgrep.MSVC -e',
+    args: ['upgrade', '--id', 'BurntSushi.ripgrep.MSVC', '-e'],
+    label: 'winget upgrade --id BurntSushi.ripgrep.MSVC -e',
   });
 
   // Go-installed binary selects go directly even on Windows with installWin
