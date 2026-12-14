@@ -30,3 +30,25 @@ jobs:
           args: --config .lychee.toml --no-progress README.md 'docs/**/*.md' catalog/registry.json
           fail: true
           jobSummary: true
+
+  upstream-skill-selectors:
+    name: Live upstream skill selectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Verify live upstream skill-context7 selector
+        env:
+          HM_LIVE_UPSTREAM: '1'
+        run: node --test test/skill-context7-selector-682.test.js
