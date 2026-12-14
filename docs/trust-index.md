@@ -421,7 +421,7 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `redactSecretsText` | Applies single-pass secret redaction to arbitrary diagnostic or log text before display or export. |
 | `redactSensitiveOutput` | Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs. |
 | `redactStandaloneJwts` | Redacts standalone three-part base64url JWT tokens in linear time. |
-| `redactUrlMatch` | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments. |
+| `redactUrlMatch` | Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and non-anchor URL fragments. |
 | `redactYamlSecretBlocks` | Redacts YAML secret key lines and indented multiline continuation blocks fail-closed. |
 
 ### [`src/remote/recorder.js`](../src/remote/recorder.js)

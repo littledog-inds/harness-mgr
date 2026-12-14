@@ -49,6 +49,11 @@ const CAPABILITY_URL_HOST_RE =
   /(?:^|\.)(?:hooks\.slack\.com|discord(?:app)?\.com|webhook\.office\.com|logic\.azure\.com|api\.telegram\.org)$/i;
 const CAPABILITY_URL_PATH_RE =
   /^(\/(?:services|workflows|triggers|api(?:\/v\d+)?\/webhooks|webhooks?|hooks?|webhookb2|bot\d+)(?:\/|$)).+$/i;
+const DOC_URL_PATH_RE = /\.(?:md|markdown|mdx|mkd|rst|adoc|asciidoc|html?|xhtml)$/i;
+const SAFE_DOC_ANCHOR_RE = /^(?:[a-z]{2,}|[a-z0-9][a-z0-9._-]*[a-z0-9])$/;
+const SAFE_LINE_ANCHOR_RE = /^L\d{1,7}(?:-L?\d{1,7})?$/;
+const FRAGMENT_SECRET_WORD_RE =
+  /(?:^|[-_.])(?:secret|token|password|passwd|pwd|credential|apikey|api_key|api-key|auth|bearer|cookie|private|signing|jwt)(?:$|[-_.])/i;
 const MAX_REDACT_INPUT_CHARS = 256 * 1024;
 const WIN_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
 
@@ -82,7 +87,7 @@ function stripTrailingProsePunctuation(rawMatch) {
   }
   while (end > 0) {
     const last = rawMatch[end - 1];
-    if (last === '.' || last === ',' || last === ';' || last === ':' || last === '!' || last === '?' || last === "'") {
+    if (last === '.' || last === ',' || last === ';' || last === ':' || last === '!' || last === '?' || last === "'" || last === '`') {
       end--;
       continue;
     }
@@ -371,12 +376,38 @@ export function redactYamlSecretBlocks(text, { dropLeadingIndented = false, pres
 }
 
 /**
- * Redact credentials, non-diagnostic query parameters, webhook capability paths, and fragments from a URL match.
+ * Allow harmless documentation heading anchors (`.../patterns.md#structure-mode`) and code line
+ * anchors (`#L10-L25`) on clean URLs, while continuing to fail-closed on capability keys, OAuth
+ * fragments, secret-like tokens, and any URL carrying credentials or redacted query/path tokens.
+ *
+ * @param {URL} parsed
+ * @param {string} hashOut
+ * @param {{ hasUserinfo: boolean, queryRedacted: boolean, pathRedacted: boolean, isCapabilityHost: boolean }} ctx
+ * @returns {boolean}
+ */
+function isSafeDocUrlFragment(parsed, hashOut, { hasUserinfo, queryRedacted, pathRedacted, isCapabilityHost }) {
+  if (hasUserinfo || queryRedacted || pathRedacted || isCapabilityHost) return false;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'file:') return false;
+  const frag = hashOut.slice(1);
+  if (!frag || frag.length > 64) return false;
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && SAFE_LINE_ANCHOR_RE.test(frag)) return true;
+  if (!DOC_URL_PATH_RE.test(parsed.pathname)) return false;
+  if (!SAFE_DOC_ANCHOR_RE.test(frag)) return false;
+  if (SECRET_VALUE_RE.test(frag) || FRAGMENT_SECRET_WORD_RE.test(frag)) return false;
+  if (!/[a-z]{2,}/.test(frag)) return false;
+  if (/^[a-f0-9]{16,}$/.test(frag)) return false;
+  if (frag.length >= 20 && !frag.includes('-') && !frag.includes('.')) return false;
+  if ((frag.match(/\d/g) || []).length >= 8) return false;
+  return true;
+}
+
+/**
+ * Redact credentials, non-diagnostic query parameters, webhook capability paths, and sensitive fragments from a URL match.
  *
  * @param {string} rawMatch
  * @returns {string}
  * @feature secret-redaction
- * @boundary Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and URL fragments.
+ * @boundary Redacts URL userinfo credentials, non-diagnostic query parameters, webhook capability paths, and non-anchor URL fragments.
  */
 export function redactUrlMatch(rawMatch) {
   const { trimmed, suffix } = stripTrailingProsePunctuation(rawMatch);
@@ -413,6 +444,7 @@ export function redactUrlMatch(rawMatch) {
   }
 
   const rebuiltParams = [];
+  let queryRedacted = false;
   for (const [k, v] of parsed.searchParams.entries()) {
     const isSafeKey = SAFE_DIAGNOSTIC_QUERY_KEY_RE.test(k);
     if (isSafeKey && !SECRET_VALUE_RE.test(v)) {
@@ -420,16 +452,19 @@ export function redactUrlMatch(rawMatch) {
     } else if (!v || !/^[A-Za-z0-9_.-]{1,32}$/.test(k) || SECRET_VALUE_RE.test(k)) {
       // Bare opaque query token (e.g. `?opaqueSecret`) or secret-like key: drop the token completely
       changed = true;
+      queryRedacted = true;
       rebuiltParams.push('[REDACTED]');
     } else {
       changed = true;
+      queryRedacted = true;
       rebuiltParams.push(`${encodeURIComponent(k)}=[REDACTED]`);
     }
   }
 
   let pathnameOut = parsed.pathname;
   let pathRedacted = false;
-  if (CAPABILITY_URL_HOST_RE.test(parsed.hostname) && pathnameOut.length > 1) {
+  const isCapabilityHost = CAPABILITY_URL_HOST_RE.test(parsed.hostname);
+  if (isCapabilityHost && pathnameOut.length > 1) {
     if (parsed.hostname.toLowerCase() === 'api.telegram.org' && /^\/(?:file\/)?bot[^/]+/i.test(pathnameOut)) {
       pathnameOut = pathnameOut.replace(/^(\/(?:file\/)?)bot[^/]+/i, '$1bot[REDACTED]');
       changed = true;
@@ -443,11 +478,17 @@ export function redactUrlMatch(rawMatch) {
   if (!pathRedacted && /\/(?:webhooks?|incoming-webhooks?)\/[^/\s]{8,}/i.test(pathnameOut)) {
     pathnameOut = pathnameOut.replace(/(\/(?:webhooks?|incoming-webhooks?)\/).+$/i, '$1[REDACTED]');
     changed = true;
+    pathRedacted = true;
   }
 
   let hashOut = parsed.hash || '';
-  if (hashOut && hashOut.length > 1) {
-    // Strip all URL fragments by default so capability/decryption keys in `#...` cannot leak
+  if (
+    hashOut &&
+    hashOut.length > 1 &&
+    !isSafeDocUrlFragment(parsed, hashOut, { hasUserinfo, queryRedacted, pathRedacted, isCapabilityHost })
+  ) {
+    // Strip URL fragments by default so capability/decryption keys in `#...` cannot leak,
+    // preserving only provably harmless doc heading anchors and code line anchors.
     changed = true;
     hashOut = '#[REDACTED]';
   }
