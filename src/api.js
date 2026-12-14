@@ -1248,8 +1248,8 @@ export async function runDoctor(opts = {}) {
       harnesses,
       artifacts,
       ecosystem,
-      desktopInfo,
-      detectDesktopApps,
+      desktopInfo, detectDesktopApps,
+      keepLatestOldBackup: cfg.keepLatestOldBackup !== false,
       ...dirOpts,
       ...(o.pathEnv !== undefined ? { pathEnv: o.pathEnv } : {}),
     });

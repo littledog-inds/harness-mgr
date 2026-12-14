@@ -2076,8 +2076,8 @@ export async function runTui(opts = {}) {
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
-      desktopInfo: state.desktopInfo,
-      detectDesktopApps: state.detectDesktopApps,
+      desktopInfo: state.desktopInfo, detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
     });
     const merged = cachedDoctorWorkerModule.mergeDoctorDiagnostics(inMem, cachedFsDoctor);
     merged.pendingFsScan = !doctorFsReady;
@@ -2098,8 +2098,8 @@ export async function runTui(opts = {}) {
       harnesses: state.harnesses,
       artifacts: state.artifacts,
       ecosystem: state.ecosystem,
-      desktopInfo: state.desktopInfo,
-      detectDesktopApps: state.detectDesktopApps,
+      desktopInfo: state.desktopInfo, detectDesktopApps: state.detectDesktopApps,
+      keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       nodeRuntime,
       signal,
     });
@@ -2114,8 +2114,8 @@ export async function runTui(opts = {}) {
         harnesses: state.harnesses,
         artifacts: state.artifacts,
         ecosystem: state.ecosystem,
-        desktopInfo: state.desktopInfo,
-        detectDesktopApps: state.detectDesktopApps,
+        desktopInfo: state.desktopInfo, detectDesktopApps: state.detectDesktopApps,
+        keepLatestOldBackup: state.config?.keepLatestOldBackup !== false,
       });
       const merged = doctorMod.mergeDoctorDiagnostics(inMem, cachedFsDoctor);
       merged.pendingFsScan = false;

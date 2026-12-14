@@ -611,6 +611,7 @@ export async function collectDiagnosticBundle(opts = {}) {
         ecosystem,
         desktopInfo: null,
         detectDesktopApps: false,
+        keepLatestOldBackup: config?.keepLatestOldBackup !== false,
         cwd: targetCwd,
       });
     } catch {
