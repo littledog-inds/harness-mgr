@@ -380,7 +380,7 @@ export function isProtectedAuthFile(filePath, explicitIsAuth = false) {
   const base = path.basename(filePath.trim()).toLowerCase();
   if (!base) return false;
   if (base === '.env' || base.startsWith('.env.')) return true;
-  if (base === '.netrc' || base === '.npmrc' || base === '.pypirc') return true;
+  if (base === '.netrc' || base === '.npmrc' || base === '.pypirc' || base === 'state.vscdb' || base === 'state.vscdb.backup') return true;
   if (/\.(?:pem|key|p12|pfx)$/i.test(base)) return true;
   if (
     /(?:^|[\W_])(?:auth|oauth|cred(?:ential)?s?|tokens?|secrets?|api[-_]?keys?|private[-_]?keys?|passwd|password)(?:$|[\W_])/i.test(
