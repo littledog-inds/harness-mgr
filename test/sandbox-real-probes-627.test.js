@@ -180,7 +180,7 @@ test(
     assert.equal(out.fix.ruffInPath, true);
     assert.deepEqual(out.fix.remaining, []);
     const profile = fs.readFileSync(path.join(home, '.bashrc'), 'utf8');
-    assert.match(profile, new RegExp(`export PATH=${posixQuote(offPathDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:"\\$PATH"`));
+    assert.match(profile, new RegExp(`export PATH="\\$PATH":${posixQuote(offPathDir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     assert.equal(profile.split(posixQuote(offPathDir)).length - 1, 1, 'the second PATH fix did not append the directory again');
 
     assert.equal(out.direct.status, 'applied', 'a second PATH fix for the same directory is a no-op');
