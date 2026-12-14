@@ -1323,19 +1323,19 @@ export async function cmdDoctor(rawCtx) {
     console.log('');
   }
 
-  // Expanded diagnostics: cache bloat (> 250 MB)
+  // Expanded diagnostics: cache bloat & disk footprint notices
   const cacheBloatItems = (diagnostics.items || []).filter((it) => it.kind === 'cache-bloat');
   if (cacheBloatItems.length > 0) {
-    issueCount += cacheBloatItems.length;
-    logWrapped(`${cacheBloatItems.length} harness(es) exceed 250 MB cache/disk threshold:`, {
-      indent: 2,
-      continuationIndent: detailIndent,
-      prefix: `${c.bold(c.yellow('[CACHE]'))}  `,
-    });
+    const actionableCacheCnt = cacheBloatItems.filter((it) => it.severity === 'warn' || it.severity === 'error').length;
+    issueCount += actionableCacheCnt;
+    const cacheBadge = actionableCacheCnt > 0 ? c.yellow('[CACHE]') : c.cyan('[CACHE]');
+    const cacheHeader = actionableCacheCnt > 0
+      ? `${cacheBloatItems.length} harness cache/footprint finding(s) (${actionableCacheCnt} actionable):`
+      : `${cacheBloatItems.length} harness disk footprint notice(s):`;
+    logWrapped(cacheHeader, { indent: 2, continuationIndent: detailIndent, prefix: `${c.bold(cacheBadge)}  ` });
     for (const it of cacheBloatItems) {
-      logWrapped(detailVerbatim(it), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'Cache'))} (${formatBytes(it.sizeBytes || 0)}): `,
-      });
+      const metric = it.subtitle ? cleanSingleLine(it.subtitle) : formatBytes(it.sizeBytes || 0);
+      logWrapped(detailVerbatim(it), { prefix: `${c.bold(cleanSingleLine(it.title || 'Cache'))} (${metric}): ` });
       logPath('Path:', it.path);
     }
     console.log('');

@@ -470,8 +470,10 @@ test('#342.1: cache-bloat counts only prunable directories and downgrades to man
     fs.mkdirSync(statsigDir, { recursive: true });
 
     // Case A: debug (4096 B, retention-managed) > threshold (1024 B), statsig (256 B, prunable) -> cannot clear warning!
+    const staleSec = Math.floor((Date.now() - 48 * 60 * 60 * 1000) / 1000);
     fs.writeFileSync(path.join(debugDir, 'session.log'), 'd'.repeat(4096), 'utf8');
     fs.writeFileSync(path.join(statsigDir, 'cache.json'), 's'.repeat(256), 'utf8');
+    fs.utimesSync(path.join(statsigDir, 'cache.json'), staleSec, staleSec);
 
     const cannotClearItem = {
       key: 'cache-bloat:claude',
@@ -499,6 +501,7 @@ test('#342.1: cache-bloat counts only prunable directories and downgrades to man
     // Case B: debug (256 B) <= threshold (1024 B), statsig (4096 B) -> pruning statsig WILL clear warning!
     fs.writeFileSync(path.join(debugDir, 'session.log'), 'd'.repeat(256), 'utf8');
     fs.writeFileSync(path.join(statsigDir, 'cache.json'), 's'.repeat(4096), 'utf8');
+    fs.utimesSync(path.join(statsigDir, 'cache.json'), staleSec, staleSec);
 
     const canClearItem = {
       key: 'cache-bloat:claude',

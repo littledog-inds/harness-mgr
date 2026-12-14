@@ -2,6 +2,8 @@
 
 export const MAX_CONFIG_VALIDATION_BYTES = 512 * 1024; // 512 KiB safety cap
 export const DEFAULT_CACHE_BLOAT_BYTES = 250 * 1024 * 1024; // 250 MB
+export const DEFAULT_MIN_RECLAIMABLE_CACHE_BYTES = 10 * 1024 * 1024; // 10 MB minimum actionable cache
+export const DEFAULT_CACHE_PRUNE_MIN_AGE_MS = 24 * 60 * 60 * 1000; // 24h recency guard for active cache/logs
 export const DEFAULT_STATE_BLOAT_WARN_BYTES = 500 * 1024 * 1024; // 500 MB
 export const DEFAULT_STATE_BLOAT_ERROR_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 export const DEFAULT_CODEX_TURN_DIFF_REF_WARN_COUNT = 200;

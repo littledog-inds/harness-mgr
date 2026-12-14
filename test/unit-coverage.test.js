@@ -754,12 +754,12 @@ test('sessions: isolated attachDiskFootprints, pruneHarnessCache, and scanRecent
   fs.writeFileSync(path.join(outsideDir, 'keep.txt'), 'must not be deleted', 'utf8');
 
   // Populate Claude, Codex, Antigravity, Hermes fixtures inside isolated ISOLATED_HOME
-  const claudeDebug = path.join(ISOLATED_HOME, '.claude', 'debug');
+  const claudeStatsig = path.join(ISOLATED_HOME, '.claude', 'statsig');
   const claudeProj = path.join(ISOLATED_HOME, '.claude', 'projects', 'demo-repo');
-  fs.mkdirSync(path.join(claudeDebug, 'nested'), { recursive: true });
+  fs.mkdirSync(path.join(claudeStatsig, 'nested'), { recursive: true });
   fs.mkdirSync(claudeProj, { recursive: true });
-  fs.writeFileSync(path.join(claudeDebug, 'a.log'), 'x'.repeat(200), 'utf8');
-  fs.writeFileSync(path.join(claudeDebug, 'nested', 'b.log'), 'y'.repeat(100), 'utf8');
+  fs.writeFileSync(path.join(claudeStatsig, 'a.log'), 'x'.repeat(200), 'utf8');
+  fs.writeFileSync(path.join(claudeStatsig, 'nested', 'b.log'), 'y'.repeat(100), 'utf8');
   fs.writeFileSync(
     path.join(claudeProj, 'sess-claude-1.jsonl'),
     JSON.stringify({ summary: 'Fix unit coverage tests' }) + '\n',
@@ -787,7 +787,7 @@ test('sessions: isolated attachDiskFootprints, pruneHarnessCache, and scanRecent
   attachDiskFootprints(harnesses);
   assert.ok(harnesses[0].dataBytes >= 300);
   assert.ok(harnesses[0].cacheBytes >= 300);
-  assert.deepEqual(harnesses[0].cacheDirs, [claudeDebug]);
+  assert.deepEqual(harnesses[0].cacheDirs, [claudeStatsig]);
   assert.equal(harnesses[1].dataBytes, 0);
   assert.equal(harnesses[1].cacheBytes, 0);
   assert.deepEqual(harnesses[1].cacheDirs, []);
@@ -816,11 +816,11 @@ test('sessions: isolated attachDiskFootprints, pruneHarnessCache, and scanRecent
   assert.equal(scanRecentSessions(2).length, 2);
 
   // 3. pruneHarnessCache: valid cache root succeeds
-  const pruneOk = pruneHarnessCache({ cacheDirs: [claudeDebug] });
+  const pruneOk = pruneHarnessCache({ cacheDirs: [claudeStatsig] });
   assert.equal(pruneOk.ok, true);
   assert.equal(pruneOk.removedCount, 2);
   assert.ok(pruneOk.freedBytes >= 300);
-  assert.deepEqual(fs.readdirSync(claudeDebug), []);
+  assert.deepEqual(fs.readdirSync(claudeStatsig), []);
 
   // 4. pruneHarnessCache: refuses cache root outside isolated HOME/LOCALAPPDATA
   const pruneOutside = pruneHarnessCache({ cacheDirs: [outsideDir] });

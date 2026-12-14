@@ -123,6 +123,8 @@ test('#338 interactive TUI: K, f, F, and Doctor action-menu opens Cancel-presele
   fs.mkdirSync(cacheDir, { recursive: true });
   const cacheFile = path.join(cacheDir, 'blob.bin');
   fs.writeFileSync(cacheFile, Buffer.alloc(4096, 0x41));
+  const staleCacheTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(cacheFile, staleCacheTime, staleCacheTime);
 
   const artOld = path.join(tmpRoot, 'codex.exe.old.1');
   const artNew = path.join(tmpRoot, 'codex.exe.old.2');
@@ -662,18 +664,22 @@ test('#351: capped and unscanned footprints stay marked in TUI/CLI, keep cache a
     const res = checkCacheAndLocks([syncHarnesses[0], syncHarnesses[1], cleanHarness], {
       thresholdBytes: 250 * 1024 * 1024,
     });
-    assert.equal(res.items.length, 2, 'Capped & unscanned harnesses must emit cache-bloat warnings; clean below-threshold must not');
+    assert.equal(res.items.length, 2, 'Capped & unscanned harnesses must emit info notices; clean below-threshold must not');
     const item1 = res.items.find((it) => it.key === 'cache-bloat:h1');
     const item2 = res.items.find((it) => it.key === 'cache-bloat:h2');
-    assert.ok(item1, 'Capped harness h1 must emit cache-bloat warning');
+    assert.ok(item1, 'Capped harness h1 must emit cache-bloat info notice');
+    assert.equal(item1.severity, 'info', 'Capped harness without proven cache bloat must emit info (never warn)');
     assert.equal(item1.footprintCapped, true);
     assert.match(item1.subtitle, /≥/, 'Capped cache-bloat subtitle must include ≥');
-    assert.equal(item1.pruneTarget?.canPrune, true, 'Capped cache-bloat with cacheDirs must keep prune action enabled');
+    assert.equal(item1.pruneTarget?.canPrune, false, 'Capped footprint without proven cache bloat must not claim auto-prunable');
+    assert.doesNotMatch(item1.detail, /can be safely pruned/i, 'Capped footprint notice must not claim safe pruning');
 
-    assert.ok(item2, 'Unscanned harness h2 must emit cache-bloat warning');
+    assert.ok(item2, 'Unscanned harness h2 must emit cache-bloat info notice');
+    assert.equal(item2.severity, 'info', 'Unscanned harness without proven cache bloat must emit info (never warn)');
     assert.equal(item2.footprintUnscanned, true);
     assert.match(item2.subtitle, /unscanned/i, 'Unscanned cache-bloat subtitle must indicate unscanned');
-    assert.equal(item2.pruneTarget?.canPrune, true, 'Unscanned cache-bloat with cacheDirs must keep prune action enabled');
+    assert.equal(item2.pruneTarget?.canPrune, false, 'Unscanned footprint must not claim auto-prunable');
+    assert.doesNotMatch(item2.detail, /can be safely pruned/i, 'Unscanned footprint notice must not claim safe pruning');
 
     // Doctor inspector & CLI report show ≥ / unscanned markers
     const docInsp = stripAnsi(buildDoctorInspectorPanel(createInitialTuiState(), item1, 60, 22).join('\n'));

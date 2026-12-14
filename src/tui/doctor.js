@@ -362,7 +362,7 @@ function doctorKindBadge(item) {
       if (sev === 'info') return theme.info(`${icons.avail} state`);
       return theme.warn(`${icons.warn} state`);
     case 'cache-bloat':
-      return theme.warn(`${icons.warn} cache`);
+      return sev === 'info' ? theme.info(`${icons.avail} cache`) : theme.warn(`${icons.warn} cache`);
     case 'stale-lock':
       return theme.warn(`${icons.warn} lock`);
     case 'path-hygiene':
@@ -1090,9 +1090,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       unscanned: isUnscanned,
       ascii,
     });
-    content.push(` ${c.bold(theme.warn(sanitizeText(h.name || item.title)))} ${theme.muted(canPrune ? '· cache bloat' : '· data footprint')}`);
+    const paintSev = item.severity === 'info' ? theme.info : theme.warn;
+    content.push(` ${c.bold(paintSev(sanitizeText(h.name || item.title)))} ${theme.muted(canPrune ? '· cache bloat' : '· data footprint')}`);
     content.push(sep);
-    content.push(kvRow('Footprint', theme.warn(footprintVal), innerW));
+    content.push(kvRow('Footprint', paintSev(footprintVal), innerW));
     if (canPrune) {
       content.push(kvRow('Caches', theme.subtle(`${cacheDirs.length} dir${cacheDirs.length === 1 ? '' : 's'}`), innerW));
       for (const dir of cacheDirs.slice(0, 3)) {
