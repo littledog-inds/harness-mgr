@@ -48,7 +48,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
@@ -128,6 +128,54 @@ Fail-closed guarantees:
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
+
+## CI failure triage (shadow mode)
+When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow)**) runs [`scripts/ci-failure-triage.mjs`](../scripts/ci-failure-triage.mjs) and gives each failed job one category: `known_flake`, `pre_existing_main`, `infra_runner`, `pr_regression`, `lint_typecheck_ratchet`, or `unclassified`. The job runs after `CI Gate` and the coverage upload, so it also sees the failures of the hostile environment legs that `ci.yml` calls. `hostile-env.yml` has no trigger of its own (`workflow_call` only), so it has no separate triage job.
+
+The job is shadow mode only:
+
+- Its token has `actions: read` and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
+- It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days) with `episode_id`, rule verdict, Jev verdict, `latency_ms`, and token usage (`jev_input_tokens`, `jev_output_tokens`, `jev_est_usd`) for BEFORE/AFTER scoring.
+- The script exits `0` on every runtime failure. Only bad arguments exit `2`.
+
+The script classifies each failed job in this order (`Rules++` first, Jev only on misses):
+
+1. **Failed step name (`Rules++` step rules).** A failed lint, typecheck, size-ratchet, trust index, API declaration, man page, actionlint, or zizmor step is `lint_typecheck_ratchet`. A failed `Set up job`, checkout, Node.js setup, or `Enable Windows long paths` step is `infra_runner`. These jobs need no log download.
+2. **Normalized log signatures (`Rules++` signature table).** The script downloads the job log with `gh api` (`execFile`, `shell: false`), removes the BOM, CRLF, timestamps, and ANSI escapes, and drops passing-test lines. It keeps the node test runner's `failing tests` section, or each TAP `not ok` block, or the log tail, and puts earlier error lines in front. It redacts tokens, home directories, user names, and host names with `scripts/lib/bug-filer.mjs`, and caps the excerpt at 72,000 characters (about 24k tokens). `LOG_RULES` in [`scripts/lib/ci-triage-core.mjs`](../scripts/lib/ci-triage-core.mjs) then matches runner failures (shutdown, job timeout, full disk, npm network errors, action downloads), known Windows/Hostile env teardown and spawn flakes (Windows `EBUSY`/`EPERM` cleanup, `powershell`/`npm pack` `ETIMEDOUT`, truncated V8 coverage), and lint or typecheck reports. Rules never match a test title, so a passing or failing test named after `EBUSY` does not count as the flake, and ambiguous hangs (`SIGKILL`) or product-code `rename` errors fall through to Jev so real regressions are never labeled flakes. Each known-flake row names its tracking issue.
+3. **Jev (`jev-1.14.0`).** Only a job that `Rules++` does not classify goes to TypeSafe's `jev-1.14.0` (`POST https://api.typesafe.ai/v1/systemone`, plain `fetch`, 20 second timeout). The state has the job name, failed steps, event, whether the run is on `main`, whether the same job failed in the latest finished `main` run, and the redacted excerpt. Jev answers a Choice over the five categories and a Noul, `caused_by_pr`. The job takes Jev's category only when its probability is above `0.7`. Otherwise the job stays `unclassified`, and `triage.json` keeps the answer, latency, and token usage for evaluation.
+
+Jev fails open. A missing `TYPESAFE_API_KEY` (for example, on a fork pull request), a timeout, a network error, a non-200 status, or a response that does not match the schema leaves the job `unclassified` with the reason in `triage.json`. The script never prints the key.
+
+Run it locally against a finished run with read access to Actions:
+
+```sh
+GH_TOKEN="$(gh auth token)" node scripts/ci-failure-triage.mjs --repo littledog-inds/harness-mgr --run-id <run-id> --out triage.json
+```
+Without `--summary` and `$GITHUB_STEP_SUMMARY`, the summary goes to stdout.
+
+### Stage-0 baseline, `Rules++` comparison, and keep/kill bar
+
+Stage-0 empirical BEFORE baseline (captured `2026-12-13T16:45Z` across `1,000` `ci.yml` runs over 4.8 days):
+
+- **Run volume:** `526` pass, `237` fail (~344 failed runs/week), `233` cancelled, `4` other/in-progress, `47` reruns (`run_attempt > 1`). Failed runs by event: `pull_request` (`111`), `push: main` (`84`), `merge_group` (`37`), other (`5`).
+- **Naive step/job-name rules (`60` sampled failed runs → `296` root failed jobs):** already classify `62.2%` (`184/296`), leaving a `112/296` residual (~642 residual failed jobs/week), dominated by `Hostile env` (`87/112` = 78% of all residuals), `windows-latest / Node 22` shards (`14`), and `Full E2E (windows-latest)` (`11`).
+- **Historical human triage minutes:** `unknown` (never fabricate from push-to-push timestamps).
+
+Evaluation protocol:
+
+1. **Ground-truth audit (`κ >= 0.8`):** derive labels from (a) the same normalized signature failing on `main` within 24h (`pre_existing_main`) and (b) the same job outcome on the next commit (`pr_regression` vs `known_flake` / `infra_runner`), tracking cancelled runs to avoid survivorship bias and blind-auditing `50` rows to Cohen's `κ >= 0.8`.
+2. **`Rules++` comparison:** invest equivalent engineering effort (~3h of normalized signature rules for top `Hostile env` and Windows failure patterns), tuned on weeks 1–2 and evaluated blind on held-out weeks 3–4 (temporal split holding out whole defect families).
+3. **Baseline and randomized trial:** measure active triage cost (human minutes after seeing the rule result + agent triage tokens) during a 2-week rules-only baseline, then run a 1:1 randomized trial (4–6 weeks, ~100 independent PR episodes per arm; retries stay in the same arm via `episode_id`) comparing Arm A (`Rules++` summary) against Arm B (`Rules++` + `jev-1.14.0` residual summary, identical layout).
+
+| Metric | BEFORE | Keep bar (ALL required) | Kill bar (ANY kills Jev) |
+| --- | --- | --- | --- |
+| Rules-only coverage (`Rules++`) | `62.2%` (naive step rules) | `<85%` (leaves real residual) | `>=85%` (keep `Rules++`, drop Jev) |
+| Jev residual coverage (`p > 0.7`) | `0%` | `>=40%` of `Rules++` misses | `<40%` or `Rules++` within 5 pts of `Rules++` + Jev coverage |
+| Jev precision lower bound (`95% CI`) | N/A | `>=90%` (`>=50` cases, `0` regressions called flake) | `<90%` lower bound or any regression mislabeled flake |
+| Active triage cost (human min + agent tokens) | measured in 2-wk rules-only baseline | `>=25%` drop net of API + upkeep cost (`95% CI > 0`) | `<25%` or CI includes `0` |
+| API reliability | N/A | `<=5%` timeout/error rate | `>5%` timeout/error rate |
+
+Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` (sum of per-job Jev call latencies across concurrent workers; `totals.latency_ms` is run wall time) in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
 
 ## Fuzz Monkey lifecycle QA
 

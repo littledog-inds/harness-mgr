@@ -1,0 +1,8 @@
+2026-12-12T21:09:34.3799921Z ✔ #475 lock: transient Windows EPERM/EBUSY/EACCES on the lock file is retried, not treated as fatal (1694.9313ms)
+2026-12-12T21:09:34.5000000Z ✖ failing tests:
+2026-12-12T21:09:34.5000001Z 
+2026-12-12T21:09:34.5000002Z test at test\backup-379.test.js:88:1
+2026-12-12T21:09:34.5000003Z ✖ #379 backup lock teardown removes the store (52.1ms)
+2026-12-12T21:09:34.5000004Z   Error: EBUSY: resource busy or locked, rmdir 'C:\Users\someone\AppData\Local\Temp\hm-379-abc\store'
+2026-12-12T21:09:34.5000005Z       at Object.rmdirSync (node:fs:1215:10)
+2026-12-12T21:09:34.6967091Z ##[error]Process completed with exit code 1.

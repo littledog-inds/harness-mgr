@@ -1,0 +1,19 @@
+2026-12-13T16:08:38.8560318Z Current runner version: '2.338.2'
+2026-12-13T16:08:40.1000000Z ##[group]Run npm run test:hostile
+2026-12-13T16:09:04.7163950Z ✔ #475 lock: transient Windows EPERM/EBUSY/EACCES on the lock file is retried, not treated as fatal (1135.3673ms)
+2026-12-13T16:10:32.6173409Z ✔ #379 Windows EBUSY during acquisition and lock inspection reports contention (3.8185ms)
+2026-12-13T16:11:41.7475760Z ✔ #362: refuses git checkout, manual binary, sole install, and handles EBUSY rmdir without half-deleting (44.2416ms)
+2026-12-13T16:14:21.7782392Z ✖ #657 doctor --fix retries an interrupted instruction file repair (19466.8508ms)
+2026-12-13T16:18:32.0500000Z ℹ tests 2293
+2026-12-13T16:18:32.0500001Z ℹ pass 2292
+2026-12-13T16:18:32.0500002Z ℹ fail 1
+2026-12-13T16:18:32.0546217Z ✖ failing tests:
+2026-12-13T16:18:32.0546300Z 
+2026-12-13T16:18:32.0546400Z test at test/durability-crash-657.test.js:145:1
+2026-12-13T16:18:32.0547821Z ✖ #657 doctor --fix retries an interrupted instruction file repair (19466.8508ms)
+2026-12-13T16:18:32.0547900Z   AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+2026-12-13T16:18:32.0548000Z   
+2026-12-13T16:18:32.0548100Z   false !== true
+2026-12-13T16:18:32.0548200Z   
+2026-12-13T16:18:32.0548300Z       at TestContext.<anonymous> (file:///home/someone/work/harness-mgr/test/durability-crash-657.test.js:171:10)
+2026-12-13T16:18:32.1547881Z ##[error]Process completed with exit code 1.

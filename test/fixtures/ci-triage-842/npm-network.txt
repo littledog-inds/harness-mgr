@@ -1,0 +1,4 @@
+2026-12-13T07:00:00.0000000Z Run npm ci --ignore-scripts
+2026-12-13T07:00:30.0000000Z npm error code ECONNRESET
+2026-12-13T07:00:30.0000001Z npm error network aborted
+2026-12-13T07:00:30.1000000Z ##[error]Process completed with exit code 1.
