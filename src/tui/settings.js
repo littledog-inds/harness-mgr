@@ -797,11 +797,11 @@ export function getSettingsRows(sm, currentThemeName) {
       kind: 'enum',
       options: ASK_AGENT_OPTIONS,
       label: 'Ask Agent Default',
-      value: cfg.askAgent || 'prompt',
-      displayValue: cfg.askAgent || 'prompt',
+      value: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
+      displayValue: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
       defaultValue: 'prompt',
       resetPatch: { askAgent: null },
-      modified: Boolean(cfg.askAgent),
+      modified: Boolean(cfg.askAgent && cfg.askAgent !== 'prompt'),
       keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
       hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
     },
@@ -2471,7 +2471,7 @@ function resetSingleSetting(sm, row, callbacks) {
     return true;
   }
 
-  sm.configSnapshot[row.key] = row.defaultValue;
+  sm.configSnapshot[row.key] = Object.hasOwn(row.resetPatch, row.key) ? row.resetPatch[row.key] : row.defaultValue;
   if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
     sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
   }
@@ -3131,14 +3131,14 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
       );
       const currentVal = useEffective ? row.effectiveValue : row.value;
       const nextVal = cycleEnumValue(row.options, currentVal, forward ? 1 : -1);
-      sm.configSnapshot[row.key] = nextVal;
+      sm.configSnapshot[row.key] = row.key === 'askAgent' && nextVal === 'prompt' ? null : nextVal;
       if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
         sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
       }
       if (row.key === 'icons' && (sm.sessionOverrides?.icons || sm.sessionOverrides?.iconOverride)) {
         sm.sessionOverrides = { ...sm.sessionOverrides, icons: null, iconOverride: null, iconsSource: null, iconsCleared: true };
       }
-      callbacks?.onSavePatch?.({ [row.key]: nextVal });
+      callbacks?.onSavePatch?.({ [row.key]: sm.configSnapshot[row.key] });
       const labelVal =
         row.key === 'discoverLimitPerCategory'
           ? formatDiscoverLimit(nextVal)
