@@ -3201,10 +3201,17 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'errors', option: 'clear --yes', args: ['errors', 'clear', '--yes'], expectExit: [0] },
     { command: 'self-update', option: '--check --force', args: ['self-update', '--check', '--force'], expectExit: [0, 1] },
     { command: 'self-update', option: '--check -f', args: ['self-update', '--check', '-f'], expectExit: [0, 1] },
-    // #517: bare `hm update` is the self-update command; `--check` keeps these read-only.
+    // #517: bare `hm update` is the self-update command; `--check` / `--dry-run` keep these read-only.
     { command: 'update', option: '--check --force', args: ['update', '--check', '--force'], expectExit: [0, 1] },
     { command: 'update', option: '--check -f', args: ['update', '--check', '-f'], expectExit: [0, 1] },
     { command: 'update', option: 'self --check --yes -y', args: ['update', 'self', '--check', '--yes', '-y'], expectExit: [0, 1] },
+    // #935: read-only update preview modes (--dry-run/-n and --check on targets, --all, and self-update).
+    { command: 'update', option: '--dry-run --json', args: ['update', '--dry-run', '--json'], expectExit: [0, 1], expectJson: true },
+    { command: 'update', option: '--all --dry-run --json', args: ['update', '--all', '--dry-run', '--json'], expectExit: [0], expectJson: true },
+    { command: 'update', option: '--all --check --json', args: ['update', '--all', '--check', '--json'], expectExit: [0], expectJson: true },
+    { command: 'update', option: 'target --check (not installed)', args: ['update', 'claude', '--check'], expectExit: [1] },
+    { command: 'update', option: 'target -n (not installed)', args: ['update', 'claude', '-n'], expectExit: [1] },
+    { command: 'self-update', option: '--dry-run --json', args: ['self-update', '--dry-run', '--json'], expectExit: [0, 1], expectJson: true },
     // #254: root `hm --update` / `-U` dispatch to `hm update`.
     { command: 'update', option: 'root --update --check', args: ['--update', '--check'], expectExit: [0, 1] },
     { command: 'update', option: 'root -U --check', args: ['-U', '--check'], expectExit: [0, 1] },
@@ -3278,7 +3285,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'uninstall', option: '--harnesses unknown id', args: ['uninstall', 'mcp-github', '--harnesses', 'not-a-harness', '--dry-run'] },
     { command: 'uninstall', option: '--keep-package on a non-MCP item', args: ['uninstall', 'util-tokenade', '--keep-package', '--dry-run'] },
     { command: 'uninstall', option: '--all-harnesses (install only)', args: ['uninstall', 'mcp-github', '--all-harnesses', '--dry-run'] },
-    { command: 'update', option: '--check on a harness', args: ['update', 'claude', '--check'] },
+    { command: 'update', option: '--apply on a harness', args: ['update', 'claude', '--apply'] },
+    { command: 'update', option: '--apply --dry-run (conflict)', args: ['update', '--apply', '--dry-run'] },
+    { command: 'update', option: '--apply --check (conflict)', args: ['update', '--apply', '--check'] },
     { command: 'changelog', option: 'missing arg', args: ['changelog'] },
     { command: 'registry', option: 'missing arg', args: ['registry'] },
     { command: 'backup', option: 'missing arg', args: ['backup'] },
