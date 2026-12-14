@@ -247,6 +247,7 @@ export function createCliContext(
     cliWaitText: /** @type {any} */ (parsed).cliWaitText ?? null,
     cliOnDrift: /** @type {any} */ (parsed).cliOnDrift ?? null,
     cliStrategy: /** @type {any} */ (parsed).cliStrategy ?? null,
+    cliFeed: /** @type {any} */ (parsed).cliFeed ?? null,
     cliSource: /** @type {any} */ (parsed).cliSource ?? null,
     cliSourceDir: /** @type {any} */ (parsed).cliSourceDir ?? null,
     cliTargets: /** @type {any} */ (parsed).cliTargets ?? null,

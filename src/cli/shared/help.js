@@ -66,7 +66,7 @@ const HELP_COMMAND_SIGNATURES = {
   'self-update': 'hm self-update [--check|--apply] [--force|-f]',
   ecosystem: 'hm ecosystem [--plain|--json]',
   mcp: 'hm mcp [sync] [--grouped] [--plain|--json]',
-  'mcp-server': 'hm mcp-server [--allow-write]',
+  'mcp-server': 'hm mcp-server [--allow-write] [--allow-network] [--session <dir>] | hm mcp-server install|uninstall|verify [--harnesses <list>|--all-harnesses] [--json] [--dry-run] [--force] [--allow-write]',
   skills: 'hm skills [sync] [--diff <name>] [--json]',
   lsp: 'hm lsp [--plain|--json]',
   rules: 'hm rules [sync] [--budget] [--cwd <dir>] [--plain|--json]',
@@ -143,7 +143,7 @@ ${c.bold('Environment:')}
   HM_OFFLINE=1                  Block all outbound HTTP(S) network requests (overrides \`hm config offline\`; overridden by \`--offline\`)
   HM_DEBUG_NET=1                Print every redacted outbound HTTP(S) request URL and purpose to stderr (same as \`--trace-net\`)
   HM_NO_GITHUB_AUTH=1           Do not attach ambient \`GITHUB_TOKEN\`/\`GH_TOKEN\` to \`api.github.com\` requests
-  HM_TIMEOUT=<duration>         Default network timeout (e.g. \`10s\`, \`5000ms\`, \`2m\`; overridden by \`--timeout\`)
+  HM_TIMEOUT=<duration>         Default timeout for network requests and \`hm doctor --live\` probes (overridden by \`--timeout\`)
   HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY  Standard corporate HTTP(S) proxy & bypass rules
   PAGER                         Override TTY pager for long outputs (default: \`less -FIRX\` on POSIX; set \`PAGER=""\` to disable)
   HM_THEME=<id>                 Override the default TUI color theme

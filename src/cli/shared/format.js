@@ -12,7 +12,7 @@ import {
   setAsciiLiterals,
   installAsciiOutputFilter,
 } from '../../ansi.js';
-import { redactJsonSecretValues, redactPemBlocks } from '../../redaction.js';
+import { redactHttpUrlsInText, redactJsonSecretValues, redactPemBlocks, redactUrlOriginPath } from '../../redaction.js';
 
 /**
  * Explicit ASCII request (`--ascii`, `HM_ICONS=ascii`, or `hm config icons ascii`): swap `SYM` and
@@ -87,21 +87,11 @@ export function cleanSingleLine(val) {
 }
 
 export function redactUrlForLog(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
-  try {
-    const u = new URL(rawUrl);
-    if (u.origin && u.origin !== 'null') {
-      return `${u.origin}${u.pathname}`;
-    }
-    return `${u.protocol}//<redacted>`;
-  } catch {
-    return '<invalid-url>';
-  }
+  return redactUrlOriginPath(rawUrl);
 }
 
 export function redactUrlsInText(text) {
-  if (typeof text !== 'string' || !text) return '';
-  return text.replace(/https?:\/\/[^\s"<>]+/gi, (match) => redactUrlForLog(match.replace(/'+$/, '')));
+  return redactHttpUrlsInText(text);
 }
 
 export function linkUrl(url, label = url, stream = process.stdout) {

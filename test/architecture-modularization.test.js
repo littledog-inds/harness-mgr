@@ -987,7 +987,7 @@ test('terminateChildProcess sync on Windows runs taskkill /T /F and falls back t
   assert.deepEqual(child.signals, ['SIGKILL']);
 });
 
-test('updater.js (and src/updater/*) and cli/shared.js do not run taskkill or signal process groups for kills', () => {
+test('updater.js (and src/updater/*) and cli/shared/pager.js do not run taskkill or signal process groups for kills', () => {
   const updaterDir = path.join(ROOT, 'src', 'updater');
   const updaterFiles = [
     'src/updater.js',
@@ -1006,10 +1006,10 @@ test('updater.js (and src/updater/*) and cli/shared.js do not run taskkill or si
   }
   assert.match(updaterCombined, /terminateChildProcess/, 'src/updater');
 
-  const sharedSrc = read('src/cli/shared.js');
-  assert.doesNotMatch(sharedSrc, /['"]\/T['"],\s*['"]\/F['"]/, 'src/cli/shared.js');
-  assert.doesNotMatch(sharedSrc, /process\.kill\(-[^)]*SIG/, 'src/cli/shared.js');
-  assert.match(sharedSrc, /terminateChildProcess/, 'src/cli/shared.js');
+  const sharedSrc = read('src/cli/shared/pager.js');
+  assert.doesNotMatch(sharedSrc, /['"]\/T['"],\s*['"]\/F['"]/, 'src/cli/shared/pager.js');
+  assert.doesNotMatch(sharedSrc, /process\.kill\(-[^)]*SIG/, 'src/cli/shared/pager.js');
+  assert.match(sharedSrc, /terminateChildProcess/, 'src/cli/shared/pager.js');
 });
 
 // ── dead exports / public API ────────────────────────────────────────────────
@@ -1281,8 +1281,9 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     edges.set(file, deps);
   }
 
-  // Only the declarative specs belong in the shared CLI startup path.
-  assert.deepEqual(new Set(edges.get('shared.js')), new Set(['command-specs.js']));
+  // Only the declarative specs and ./shared/*.js submodules belong in the shared CLI startup path.
+  const sharedSiblingDeps = (edges.get('shared.js') || []).filter((dep) => !dep.startsWith('shared/'));
+  assert.deepEqual(new Set(sharedSiblingDeps), new Set(['command-specs.js']));
   assert.deepEqual(edges.get('command-specs.js'), []);
 
   // Verify acyclic graph via DFS

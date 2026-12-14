@@ -285,8 +285,7 @@ export const ROOT_FLAG_DESCRIPTIONS = {
 
 export const ROOT_ALLOWED_FLAGS = new Set([
   ...GLOBAL_FLAGS,
-  '--update',
-  '-U',
+  '-v', '-V', '--version', '--update', '-U',
   '--fresh',
   '--desktop',
   '--no-desktop',
