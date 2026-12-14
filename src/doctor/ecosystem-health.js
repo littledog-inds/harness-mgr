@@ -6,12 +6,86 @@ import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
 import { classifySkillLocations, formatSkillLocationBreakdown } from '../ecosystem/shared.js';
-import { isShellSafeSkillName } from '../doctor-tier3.js';
+import { isShellSafeSkillName, redactDoctorText } from '../doctor-tier3.js';
+import { evaluateSkillDuplicateCopies } from './skill-tree.js';
 import { collectWindowsMcpIssues } from './mcp.js';
 import { collectHookHygieneIssues } from './hooks.js';
 import { collectLspUnwiredItems } from './lsp-unwired.js';
 import { collectHookHealthItems } from './hook-health.js';
 import { collectStatuslineDoctorItems } from '../statusline/doctor.js';
+
+/**
+ * Build the Doctor diagnostic item for a multi-copy skill whose `SKILL.md` matched (`status === 'identical'`).
+ * Uses the shared tree comparison pipeline from `skill-tree.js` so Doctor never advertises a Tier 2
+ * `confirm-with-diff` `"identical duplicate"` when `planSkillDuplicateFix` would refuse it (#919).
+ */
+function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts) {
+  const evalRes = evaluateSkillDuplicateCopies(sk, {
+    fallbackPath: primaryPath,
+    platform: opts.platform,
+    homeDir: opts.homeDir,
+    localAppDataDir: opts.localAppDataDir,
+    allowedSkillRoots: opts.allowedSkillRoots,
+    requireTrustedRoots: Boolean(opts.homeDir),
+  });
+  if (evalRes.verdict === 'noop') return null;
+
+  if (evalRes.verdict === 'companion-diff') {
+    return {
+      key: `skill-override:${sk.name}`,
+      kind: 'skill-override',
+      severity: 'info',
+      title: `Skill ${sk.name} (companion files differ)`,
+      subtitle: 'companion files differ',
+      detail: isShellSafeSkillName(sk.name)
+        ? `Matching SKILL.md but companion files differ across ${locationSummary} — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
+        : `Matching SKILL.md but companion files differ across ${locationSummary} — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
+      harness: null,
+      path: primaryPath,
+      sizeBytes: 0,
+      companionDiffers: true,
+      skill: sk,
+      actions: primaryPath ? ['preview', 'open-config'] : [],
+    };
+  }
+
+  const symlinkNote = breakdown.sharedSymlinkCount > 0 ? ' (valid symlinks are preserved)' : '';
+  if (evalRes.verdict === 'manual' || evalRes.verdict === 'failed') {
+    const safeReason = redactDoctorText(
+      evalRes.reason || 'Automatic deduplication is unavailable for these copies',
+      { homeDir: opts.homeDir }
+    );
+    return {
+      key: `skill-dup:${sk.name}`,
+      kind: 'skill-duplicate',
+      severity: 'warn',
+      fixTier: 'manual-guided',
+      title: `Skill ${sk.name} (duplicate — manual review)`,
+      subtitle: 'manual review',
+      detail: `Matching SKILL.md across ${locationSummary} — ${safeReason}${symlinkNote}.`,
+      harness: null,
+      path: primaryPath,
+      sizeBytes: 0,
+      manualReason: safeReason,
+      skill: sk,
+      actions: primaryPath ? ['preview', 'open-config'] : [],
+    };
+  }
+
+  return {
+    key: `skill-dup:${sk.name}`,
+    kind: 'skill-duplicate',
+    severity: 'warn',
+    title: `Skill ${sk.name} (identical duplicate)`,
+    subtitle: 'identical',
+    detail: `Matching SKILL.md across ${locationSummary} — check companion files before deduplicating${symlinkNote}.`,
+    harness: null,
+    path: primaryPath,
+    sizeBytes: 0,
+    skill: sk,
+    actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+  };
+}
 
 /**
  * Inspect ecosystem scan results for broken MCP servers, Windows MCP hygiene,
@@ -189,21 +263,11 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     const primaryPath = breakdown.countedCopies[0]?.path || paths[0] || null;
     const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
     if (status === 'identical') {
-      duplicateSkills.push(sk);
-      const symlinkNote = breakdown.sharedSymlinkCount > 0 ? ' (valid symlinks are preserved)' : '';
-      items.push({
-        key: `skill-dup:${sk.name}`,
-        kind: 'skill-duplicate',
-        severity: 'warn',
-        title: `Skill ${sk.name} (identical duplicate)`,
-        subtitle: 'identical',
-        detail: `Matching SKILL.md across ${locationSummary} — check companion files before deduplicating${symlinkNote}.`,
-        harness: null,
-        path: primaryPath,
-        sizeBytes: 0,
-        skill: sk,
-        actions: primaryPath ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
-      });
+      const dupItem = buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts);
+      if (dupItem) {
+        duplicateSkills.push(sk);
+        items.push(dupItem);
+      }
     } else if (status === 'override') {
       duplicateSkills.push(sk);
       items.push({
