@@ -4107,28 +4107,23 @@ function runDotfilesExport(destDir, opts) {
   const env = resolveDotfilesEnv(opts);
   const dryRun = Boolean(opts.dryRun);
 
-  if (typeof destDir !== 'string' || !destDir.trim()) {
-    return { ok: false, code: 'EINVAL', error: 'Export destination directory (`--source <dir>`) is required.' };
-  }
-  if (isRemoteOrWslUncPath(destDir)) {
-    return { ok: false, code: 'EACCES', error: 'Refused remote SMB or WSL UNC path as dotfiles export directory.' };
-  }
+  if (typeof destDir !== 'string' || !destDir.trim()) return { ok: false, code: 'EINVAL', error: 'Export destination directory (`--source <dir>`) is required.' };
+  if (isRemoteOrWslUncPath(destDir)) return { ok: false, code: 'EACCES', error: 'Refused remote SMB or WSL UNC path as dotfiles export directory.' };
 
   const absDest = path.resolve(destDir.trim());
   const existingDest = lstatSafe(absDest, env.fsOps);
   if (existingDest && (existingDest.isSymbolicLink() || !existingDest.isDirectory())) {
-    return {
-      ok: false,
-      code: 'ENOTDIR',
-      error: `Refused symlink or non-directory export target: ${absDest}`,
-    };
+    return { ok: false, code: 'ENOTDIR', error: `Refused symlink or non-directory export target: ${absDest}` };
   }
 
   const manifestPath = path.join(absDest, 'hm-dotfiles.json');
   if (!dryRun && !isPhysicallyInsideDir(manifestPath, absDest, env)) {
     return { ok: false, code: 'EACCES', error: `Refused export manifest outside the export directory: ${manifestPath}` };
   }
-  const manifestHash = dryRun ? undefined : readFileHash(manifestPath, env.fsOps);
+  // #644: a run with `overwritePlan` (path -> hash, null = absent) replaces only what its dry run planned.
+  const planned = (p) => (opts.overwritePlan ? (opts.overwritePlan.get(p) ?? null) : readFileHash(p, env.fsOps));
+  if (dryRun) opts.overwritePlan?.set(manifestPath, readFileHash(manifestPath, env.fsOps));
+  const manifestHash = dryRun ? undefined : planned(manifestPath);
   const discovered = discoverHostDotfiles(opts);
   const approvedRoots = getApprovedReferentRoots(env, opts);
   const maxDirBytes = Number(opts.maxExportDirBytes) > 0 ? Number(opts.maxExportDirBytes) : MAX_EXPORT_DIR_BYTES;
@@ -4165,9 +4160,10 @@ function runDotfilesExport(destDir, opts) {
         skipped.push({ path: entry.hostPath, reason: 'export-in-place' });
         continue;
       }
-      const expectedHash = dryRun || inPlace ? undefined : readFileHash(outPath, env.fsOps);
+      const expectedHash = dryRun || inPlace ? undefined : planned(outPath);
       const destExists = expectedHash === undefined ? Boolean(lstatSafe(outPath, env.fsOps)) : expectedHash !== null;
       const action = inPlace ? 'unchanged' : destExists ? 'overwrite' : 'create';
+      if (dryRun && action === 'overwrite') opts.overwritePlan?.set(outPath, readFileHash(outPath, env.fsOps));
       if (!dryRun && !inPlace) {
         writeFileAtomic(outPath, content, {
           expectedHash,
@@ -4244,7 +4240,7 @@ function runDotfilesExport(destDir, opts) {
           relPath: f.relPath,
           destPath,
           content: inPlace ? '' : content,
-          expectedHash: dryRun || inPlace ? undefined : readFileHash(destPath, env.fsOps),
+          expectedHash: dryRun || inPlace ? undefined : planned(destPath),
           inPlace,
           redacted,
           mode: portableCopyMode(read.mode, env),
@@ -4258,6 +4254,7 @@ function runDotfilesExport(destDir, opts) {
       }
       const destExists = Boolean(lstatSafe(outDir, env.fsOps));
       const action = destExists ? 'overwrite' : 'create';
+      if (dryRun) for (const pf of preparedFiles) if (!pf.inPlace && lstatSafe(pf.destPath, env.fsOps)) opts.overwritePlan?.set(pf.destPath, readFileHash(pf.destPath, env.fsOps));
       if (!dryRun) {
         env.fsOps.mkdirSync(outDir, { recursive: true });
         for (const pf of preparedFiles) {

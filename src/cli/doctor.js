@@ -2297,7 +2297,7 @@ export async function runDoctorFixCli(
           cwd: targetCwd,
           signal,
           onLine,
-          isTrustedStaleLockPath,
+          isTrustedStaleLockPath, force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
           batches,
         })
       );
@@ -3408,7 +3408,7 @@ async function runCleanCommand(ctx, deps = null) {
     const beforeBackup = new Map();
     for (const p of doomed) beforeBackup.set(p, await treeIdentity(p));
     try {
-      await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true });
+      await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true, destructive: true });
     } catch (err) {
       // Ctrl+C during the backup: nothing was removed, and the report below says so.
       if (!ctx.signal?.aborted) throw err;

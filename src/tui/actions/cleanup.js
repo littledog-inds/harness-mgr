@@ -10,6 +10,10 @@ import { isTrustedStaleLockPath } from '../../doctor.js';
 import { formatBytes } from '../../updater.js';
 import { formatDiskFootprint } from '../../sessions.js';
 import { verifyNoSymlinkedAncestors } from '../state.js';
+import { createDestructiveGate } from '../../destructive-gate.js';
+
+/** A stale lockfile whose backup failed is kept; removing it again soon is the override (#644). */
+const gateStaleLock = createDestructiveGate();
 
 const EXPECTED_SKILL_SKIPS = new Set(['binary', 'ephemeral-cache', 'protected-auth', 'excluded-dir', 'symlink', 'symlink-dir', 'outside-root', 'not-regular-file']);
 
@@ -459,6 +463,12 @@ export function createCleanupActions(ctx) {
                 )
             );
             if (captured) snapId = snapRes.snapshot.id;
+            const gate = gateStaleLock(recheck.path, captured ? snapRes : { ok: false, error: snapRes?.error || 'the lockfile was not captured' });
+            if (!gate.proceed) {
+              setNotice('warn', `Kept stale lockfile: ${gate.error}`);
+              render();
+              return;
+            }
           }
           // Revalidate trusted path & exact lockfile identity/content immediately before unlinking
           const postLockCheck = validateSafeStaleLockPath(lockPath, item?.harness);
@@ -480,16 +490,9 @@ export function createCleanupActions(ctx) {
             return;
           }
           fs.unlinkSync(postLockCheck.path);
-          if (snapId) {
-            setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)} (backup: ${snapId})`);
-          } else if (backupAttempted) {
-            setNotice(
-              'warn',
-              `Removed stale lockfile: ${path.basename(recheck.path)} (deleted without restorable backup)`
-            );
-          } else {
-            setNotice('ok', `Removed stale lockfile: ${path.basename(recheck.path)}`);
-          }
+          const removed = `Removed stale lockfile: ${path.basename(recheck.path)}`;
+          if (snapId) setNotice('ok', `${removed} (backup: ${snapId})`);
+          else setNotice(backupAttempted ? 'warn' : 'ok', backupAttempted ? `${removed} (deleted without restorable backup)` : removed);
         } catch (err) {
           actions.showErrorDetails('Remove stale lockfile', [{ path: recheck.path, error: err?.message || String(err) }]);
         }

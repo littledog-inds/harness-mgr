@@ -164,7 +164,7 @@ Explicitly allow unencrypted HTTP on LAN binds for `hm remote spawn`
 Allow \-\-live doctor probes to execute repository/workspace\-scoped MCP servers
 .TP
 .B \-\-allow\-write
-Expose the `hm mcp\-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift after a mandatory backup)
+Expose the `hm mcp\-server` write tools (hm_backup_create, hm_doctor_fix for Tier 1 fixes and skill drift, each backed up first)
 .TP
 .B \-\-ansi
 Preserve ANSI escape codes in `hm remote screen` output
@@ -346,6 +346,9 @@ Let `backup export` mask secrets and home paths in the exported copy
 .B \-\-refresh
 Fetch live GitHub issue status for `hm errors` now, ignoring the 15\-minute cache
 .TP
+.B \-\-repair
+Let `backup verify` move unreadable snapshot manifests into the store quarantine folder
+.TP
 .B \-\-repo
 Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles repository directory (<dir>)
 .TP
@@ -470,18 +473,20 @@ Write command output to a local file (<path>, alias for \-\-output / \-\-out / \
 Confirm non\-interactively without prompting
 .SH COMMANDS
 .TP
-.B hm backup <create|list|show|diff|restore|delete|prune|export|import> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-redact] [\-\-json]
-Create, inspect, diff, restore, export, import, and prune local file backups
+.B hm backup <create|list|show|diff|restore|delete|prune|verify|export|import> [args...] [\-\-note <text>] [\-\-cwd <dir>] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-include\-manual] [\-\-repair] [\-\-redact] [\-\-json]
+Create, inspect, diff, restore, export, import, prune, and verify local file backups
 .br
 \fBAliases:\fR backups
 .br
-\fBOptions:\fR \-\-note, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-include\-manual, \-\-redact, \-\-json
+\fBOptions:\fR \-\-note, \-\-cwd, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-include\-manual, \-\-repair, \-\-redact, \-\-json
 .br
 \fBExamples:\fR
 .br
 \ \ hm backup create \-\-note "before mcp edit"
 .br
 \ \ hm backup list
+.br
+\ \ hm backup verify \-\-repair
 .br
 \ \ hm backup show <id>
 .br
@@ -548,10 +553,10 @@ Force an online version check for all installed harnesses
 .br
 \ \ hm check \-\-json
 .TP
-.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-json]
+.B hm clean [\-\-all|\-\-purge] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-force|\-f] [\-\-json]
 Remove leftover .old backup binaries and .broken\-* directories
 .br
-\fBOptions:\fR \-\-all, \-\-purge, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-json
+\fBOptions:\fR \-\-all, \-\-purge, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-force, \-f, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -664,10 +669,10 @@ Browse available AI harnesses, apps, utilities, MCPs, skills, and LSPs
 .br
 \ \ hm discover mcp \-\-json
 .TP
-.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-json]
+.B hm doctor [id|\-\-fix [kind]|\-\-fix\-path|\-\-report|\-\-bug\-report|\-\-project] [\-\-safe\-only] [\-\-dry\-run|\-n] [\-\-yes|\-y] [\-\-globs <list>] [\-\-paths <list>] [\-\-disable\-model\-invocation] [\-\-live [\-\-allow\-workspace\-mcp]] [\-\-open|\-\-gh] [\-\-save|\-\-output|\-o <path>] [\-\-title <text>] [\-\-description <text>] [\-\-ci] [\-\-cwd <dir>] [\-\-format <text|json|github>] [\-\-strict] [\-\-force|\-f] [\-\-json]
 Diagnose issues, run opt\-in live MCP/auth probes or repo\-only CI project audits, output redacted Markdown report, open bug report, run native doctor, or auto\-fix
 .br
-\fBOptions:\fR \-\-fix, \-\-fix\-path, \-\-safe\-only, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-json
+\fBOptions:\fR \-\-fix, \-\-fix\-path, \-\-safe\-only, \-\-dry\-run, \-n, \-\-yes, \-y, \-\-globs, \-\-paths, \-\-disable\-model\-invocation, \-\-report, \-\-bug\-report, \-\-open, \-\-gh, \-\-save, \-\-output, \-o, \-\-title, \-\-description, \-\-live, \-\-allow\-workspace\-mcp, \-\-project, \-\-cwd, \-\-format, \-\-strict, \-\-force, \-f, \-\-json
 .br
 \fBExamples:\fR
 .br
@@ -830,12 +835,12 @@ Launch an installed AI harness into the active multiplexer (rex/tmux/herdr/wt) o
 .br
 \ \ hm launch gemini \-\-new\-session \-\-dry\-run \-\-json
 .TP
-.B hm log [\-\-limit <N|all>] [\-\-action <type>] [\-\-json] [\-\-clear] [\-\-yes|\-y]
+.B hm log [\-\-limit <N|all>] [\-\-action <type>] [\-\-json] [\-\-clear] [\-\-yes|\-y] [\-\-force|\-f]
 Show or clear the persistent, secret\-redacted activity log of past hm mutations
 .br
 \fBAliases:\fR activity
 .br
-\fBOptions:\fR \-\-limit, \-\-action, \-\-json, \-\-clear, \-\-yes, \-y
+\fBOptions:\fR \-\-limit, \-\-action, \-\-json, \-\-clear, \-\-yes, \-y, \-\-force, \-f
 .br
 \fBExamples:\fR
 .br

@@ -40,7 +40,7 @@ import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { hmConfigTargets } from '../auto-backup.js';
-import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
+import { guardHarnessMutation, guardPreMutation, guardReinstall } from './pre-mutation.js';
 import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
 import { formatUpdateResultRecord } from './update-plan.js';
 
@@ -1183,10 +1183,9 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const isNoInput = Boolean(ctx?.noInput || flags.has('--no-input'));
   const assumeYes = flags.has('--yes') || flags.has('-y');
   const planMod = await import('../install-plan.js');
-  const installFn =
-    typeof deps.installDiscoverHarness === 'function'
-      ? deps.installDiscoverHarness
-      : (await import('../updater.js')).installDiscoverHarness;
+  const installFn = guardReinstall(ctx, typeof deps.installDiscoverHarness === 'function'
+    ? deps.installDiscoverHarness
+    : (await import('../updater.js')).installDiscoverHarness, deps.preMutation); // a reinstall backs up first (#644)
   const isInteractiveFn =
     typeof deps.canPromptInteractively === 'function'
       ? deps.canPromptInteractively
@@ -1817,7 +1816,7 @@ async function runInstallCommand(ctx, deps = null) {
   await runInstallWithPrerequisiteCheck(target, ctx, {
     detectMissingInstallPrerequisite,
     resolveInstalledPrerequisiteTarget,
-    installDiscoverHarness,
+    installDiscoverHarness, preMutation: deps ? deps.preMutation : guardHarnessMutation,
     ...(appCli ? { scanDesktopApps: scanApps } : {}),
     ...deps,
     ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),

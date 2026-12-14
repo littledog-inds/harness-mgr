@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 // A creation receipt lets restore remove only the exact file Doctor published.
 // It stores a content hash, never the generated contents.
 import { removeVerifiedEntry } from './remove-verified-entry.js';
@@ -65,4 +66,40 @@ export function creationDiff(entry, readFile, maxBytes, resolvePhysical) {
 
 export function createdFileId(stat) {
   return [stat.dev, stat.ino, stat.birthtimeMs].join('/');
+}
+
+/**
+ * Hold a capture to the file the caller checked (#644): with `expectId` (a `createdFileId`), any
+ * other inode, a link, or a special file at that path is skipped, so its bytes never reach the store.
+ */
+export function expectedPinId(expect) {
+  return typeof expect === 'string' ? expect : expect?.id || null;
+}
+
+export function pinRejectsHardLink(expect) {
+  return typeof expect === 'string' ? true : Boolean(expect?.id && !expect?.allowHardLinks);
+}
+
+export function pinnedRead(read, expectId) {
+  const id = expectedPinId(expectId);
+  if (!id) return read;
+  if (read.status !== 'file' || read.fileId !== id) {
+    return { status: 'skip', reason: read.status === 'skip' ? read.reason : 'changed-identity' };
+  }
+  if (typeof expectId === 'object' && expectId?.sha256) {
+    const actual = crypto.createHash('sha256').update(read.buffer).digest('hex');
+    if (actual !== expectId.sha256) return { status: 'skip', reason: 'changed-identity' };
+  }
+  return read;
+}
+
+/** A pinned path (`expectedFileIds`) that vanished or became a directory is a failed capture before discovery walks it. */
+export function missingPinned(expectedFileIds, present) {
+  const pins = Object.keys(expectedFileIds || {});
+  const gone = pins.filter((p) => !present.some((q) => path.resolve(q) === p));
+  if (gone.length) return { ok: false, backupId: null, error: `backup skipped ${gone.length} file(s): ${gone[0]} (not-found)` };
+  const dirs = pins.filter((p) => {
+    try { return fs.lstatSync(p).isDirectory(); } catch { return false; }
+  });
+  return dirs.length ? { ok: false, backupId: null, error: `backup skipped ${dirs.length} file(s): ${dirs[0]} (changed-identity)` } : null;
 }

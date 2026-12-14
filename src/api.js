@@ -35,6 +35,7 @@ export {
  * `jsconfig.typecheck.json` scoped to typed modules without pulling unchecked files.
  */
 const INTERNAL_MODULE_URLS = Object.freeze({
+  configBackup: new URL('./config-backup.js', import.meta.url),
   backup: new URL('./backup.js', import.meta.url),
   catalog: new URL('./catalog.js', import.meta.url),
   config: new URL('./config.js', import.meta.url),
@@ -1894,26 +1895,24 @@ export async function loadConfig(opts = {}) {
  * @returns {Promise<import('./types.js').ApiResult<{
  *   path: string,
  *   config: import('./types.js').HmConfig,
+ *   backupId: string | null,
+ *   backupWarning?: string,
  * }>>}
  */
 export async function saveConfig(config, opts = {}) {
   return withApiOperation(opts, async ({ signal, timeoutMs, deadlineAt, opts: o }) => {
-    if (!isPlainObject(config)) {
-      throw new ApiOperationError('INVALID_ARGUMENT', 'Argument "config" must be a plain object.');
-    }
+    if (!isPlainObject(config)) throw new ApiOperationError('INVALID_ARGUMENT', 'Argument "config" must be a plain object.');
     const cfgOpts = resolveConfigDirOption(o, 'saveConfig');
     const { saveConfigSafe, replaceConfigSafe } = await loadInternalModule('config');
+    const backup = await (await loadInternalModule('configBackup')).backupConfigBeforeSave(cfgOpts, signal);
+    if (backup.code === 'ECONFLICT') throwIfInternalFailure(backup, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
+    const writeOpts = { ...cfgOpts, expectedTarget: backup.expectedTarget, ...(backup.expectedHash === undefined ? {} : { expectedHash: backup.expectedHash }) };
     // Last cancellation point: the write is synchronous, so nothing can cancel it once it starts.
     assertNotAborted(signal);
-    if (deadlineAt !== null && performance.now() >= deadlineAt) {
-      throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);
-    }
-    const res = o.replace === true ? replaceConfigSafe(config, cfgOpts) : saveConfigSafe(config, cfgOpts);
+    if (deadlineAt !== null && performance.now() >= deadlineAt) throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);
+    const res = o.replace === true ? replaceConfigSafe(config, writeOpts) : saveConfigSafe(config, writeOpts);
     // No abort check here: an `ok` result means the config is written and must be reported.
     throwIfInternalFailure(res, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
-    return {
-      path: res.path,
-      config: res.config,
-    };
+    return { path: res.path, config: res.config, backupId: backup.backupId ?? null, ...(backup.ok ? {} : { backupWarning: `Pre-save backup failed: ${backup.error}` }) };
   }, { awaitRunnerOnCancel: true });
 }

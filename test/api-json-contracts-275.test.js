@@ -1721,15 +1721,16 @@ test('#275 R4: a committed saveConfig never returns TIMEOUT or ABORTED', async (
     const warm = await api.saveConfig({ theme: 'nord' }, { configDir: sb.configDir });
     assert.equal(warm.ok, true, warm.ok ? '' : warm.error.message);
 
-    // The write overruns the deadline: the save is on disk, so the result is ok.
+    // The write overruns the deadline: the save is on disk, so the result is ok. The budget leaves
+    // room for the pre-save backup (#644), which runs before the deadline check.
     let slowReads = 0;
     const slowPatch = {
       get theme() {
-        if (slowReads++ === 0) busyWait(120);
+        if (slowReads++ === 0) busyWait(1200);
         return 'dracula';
       },
     };
-    const overrun = await api.saveConfig(slowPatch, { configDir: sb.configDir, timeoutMs: 60 });
+    const overrun = await api.saveConfig(slowPatch, { configDir: sb.configDir, timeoutMs: 1000 });
     assert.equal(overrun.ok, true, overrun.ok ? '' : `${overrun.error.code}: ${overrun.error.message}`);
     assert.equal(JSON.parse(fs.readFileSync(cfgFile, 'utf8')).theme, 'dracula');
 

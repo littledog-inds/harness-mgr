@@ -1,13 +1,18 @@
-import { c, padRight } from '../ansi.js';
+import path from 'node:path';
+import { c, padRight, cErr } from '../ansi.js';
 import {
   ACTIVITY_ACTIONS,
+  activityLogFingerprint,
   clearActivityLog,
+  getActivityLogPath,
   isActivityLogEnabled,
+  pinActivityLog,
   readActivityLog,
   selectActivityEntries,
 } from '../activity-log.js';
 import { canPromptInteractively, promptConfirm, cleanSingleLine, findCommandSpec, CliError, writePagedOutput } from './shared.js';
 import { isQuietMode } from './plain.js';
+import { guardPreMutation, preBackupBlockedError } from './pre-mutation.js';
 
 const DEFAULT_LOG_LIMIT = 20;
 
@@ -38,8 +43,25 @@ function colorOutcome(outcome) {
 }
 
 /**
+ * Back up the log pinned to the inode that `fingerprint` names (#644): the backup reads only that
+ * file, never a link or a file swapped in since the check. A pin that fails is a failed backup.
+ * @param {any} ctx
+ * @param {string} fingerprint
+ * @returns {Promise<string | null>}
+ */
+async function backupActivityLog(ctx, fingerprint) {
+  const logPath = path.resolve(getActivityLogPath());
+  const fileId = pinActivityLog(fingerprint);
+  if (fileId) return guardPreMutation(ctx, 'log-clear', [logPath], { destructive: true, expectedFileIds: { [logPath]: fileId } });
+  const error = 'the activity log changed or cannot be opened safely';
+  if (!(ctx.flags.has('--force') || ctx.flags.has('-f'))) throw preBackupBlockedError('log-clear', error);
+  console.error(cErr.yellow(`Warning: pre-log-clear backup failed: ${error}`));
+  return null;
+}
+
+/**
  * @feature config-writes
- * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes.
+ * @boundary Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force).
  */
 export async function cmdLog(ctx) {
   const { flags, positional } = ctx;
@@ -81,7 +103,22 @@ export async function cmdLog(ctx) {
         return;
       }
     }
-    const res = clearActivityLog();
+    // Clearing deletes history: back the log up first. A failed backup stops here unless --force (#644).
+    // Only a log that hm itself would read is backed up, pinned to the inode checked here. A symlink
+    // or a hard link is removed as a directory entry, so the content it points at is not lost.
+    const before = activityLogFingerprint();
+    if (before?.startsWith('other:')) {
+      throw new CliError('Refusing to clear the activity log: its path is not a regular file or a link.', { exitCode: 1, code: 'ACTIVITY_LOG_CLEAR_FAILED' });
+    }
+    // Another user's file is never read, so nothing backs it up: deleting it needs --force.
+    if (before?.startsWith('foreign:') && !(flags.has('--force') || flags.has('-f'))) {
+      throw new CliError('Refusing to clear the activity log: it is owned by another user and cannot be backed up.', {
+        exitCode: 1, code: 'ACTIVITY_LOG_CLEAR_FAILED', hint: 'Pass --force to delete it without a backup.',
+      });
+    }
+    const backupId = before?.startsWith('file:') ? await backupActivityLog(ctx, before) : null;
+    ctx.signal?.throwIfAborted();
+    const res = clearActivityLog({ expectedFingerprint: before });
     if (!res.ok) {
       throw new CliError(`Failed to clear the activity log: ${cleanSingleLine(res.error || 'unknown error')}`, {
         exitCode: 1,
@@ -90,7 +127,7 @@ export async function cmdLog(ctx) {
       });
     }
     if (isJson) {
-      console.log(JSON.stringify({ ok: true, cleared: res.removed, path: res.path }, null, 2));
+      console.log(JSON.stringify({ ok: true, cleared: res.removed, path: res.path, backupId }, null, 2));
       return;
     }
     if (!isQuietMode(ctx)) {

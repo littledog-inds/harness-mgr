@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { acquireWriterLock } from './file-lock.js';
+import { removePinnedFile, stageInPhysicalDir } from './physical-dir.js';
 import {
   writeFileAtomic,
   lstatSafe,
@@ -719,6 +720,7 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     ...(stopAtStoreCap ? { stopAtStoreCap: true } : {}),
     ...(opts.fileTargets ? { fileTargets: opts.fileTargets, requireComplete: opts.requireComplete === true } : {}),
     ...(opts.expectedCreation ? { expectedCreation: opts.expectedCreation } : {}),
+    ...(opts.expectedFileIds ? { expectedFileIds: opts.expectedFileIds } : {}),
   };
   try {
     const res = await Promise.resolve(fn(actionName, targetPaths, backupCallOpts));
@@ -1527,18 +1529,11 @@ async function resolveValidatedBackupStoreDir(opts = {}) {
 
 /**
  * @feature config-writes
- * @boundary Writes a 0600 backup of the user PATH before replacing it.
+ * @boundary Writes a 0600 record of the user PATH and snapshots it into the backup store before replacing it.
  */
 async function applyPathHygieneFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  if (platform !== 'win32') {
-    return {
-      ...plan,
-      ok: true,
-      status: 'skipped',
-      message: plan.reason || 'POSIX PATH profiles are not auto-rewritten',
-    };
-  }
+  if (platform !== 'win32') return { ...plan, ok: true, status: 'skipped', message: plan.reason || 'POSIX PATH profiles are not auto-rewritten' };
   const adapter = opts.winUserPathAdapter || createDefaultWinUserPathAdapter();
   try {
     const cur = await adapter.readUserPath();
@@ -1553,43 +1548,41 @@ async function applyPathHygieneFix(plan, opts = {}) {
       return { ...plan, ok: true, status: 'noop', message: 'Windows User PATH is already clean' };
     }
 
-    const storeRes = await resolveValidatedBackupStoreDir(opts);
-    if (!storeRes.ok) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${storeRes.error}` };
+    // The registry value is not a file: record it in one, then snapshot that file into the CAS store,
+    // so `hm backup list/restore/prune` see it like every other pre-mutation backup (#644).
+    const { resolveBackupConfigDir } = await loadLazyMod('backup', BACKUP_MOD_URL);
+    const configDir = resolveBackupConfigDir(opts);
+    const storeRes = await resolveValidatedBackupStoreDir(opts); // never a remote or linked store
+    if (!storeRes.ok || isRemoteOrWslUncPathLocal(configDir) || isWslUncPathLocal(configDir)) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${storeRes.ok ? `refusing remote config directory (${configDir})` : storeRes.error}` };
     }
-    const backupDir = storeRes.backupDir;
-    const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    const tok = crypto.randomBytes(4).toString('hex');
-    const backupPath = path.join(backupDir, `path-hygiene-${ts}-${tok}.json`);
-    const backupPayload = JSON.stringify(
-      {
-        action: 'doctor-fix-path-hygiene',
-        timestamp: new Date().toISOString(),
-        registryKey: 'HKCU\\Environment\\Path',
-        valueKind: cur.kind,
-        previousValue: cur.value,
-        nextValue: cleaned.cleanedPath,
-        removedDead: cleaned.removedDead,
-        removedDuplicates: cleaned.removedDuplicates,
-      },
-      null,
-      2
-    ) + '\n';
-    writeFileAtomic(backupPath, backupPayload, { mode: 0o600, platform, tmpPrefix: '.hm-path-bak', expectedHash: null });
-
+    const backupPayload = `${JSON.stringify({
+      action: 'doctor-fix-path-hygiene', timestamp: new Date().toISOString(), registryKey: 'HKCU\\Environment\\Path', valueKind: cur.kind,
+      previousValue: cur.value, nextValue: cleaned.cleanedPath, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+    }, null, 2)}\n`;
+    // Stage directly via O_CREAT|O_EXCL in a verified physical directory, pinning dev/ino on the open fd (#644).
+    const staged = stageInPhysicalDir(configDir, `path-hygiene-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`, backupPayload);
+    if (!staged.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${staged.error}` };
+    let backup, cleanup;
+    try {
+      backup = await invokeBackupStrict('doctor-fix-path-hygiene', [staged.filePath], {
+        ...opts, note: 'Before cleaning the Windows User PATH', fileTargets: [staged.filePath], expectedFileIds: staged.expectedFileIds, requireComplete: true,
+      });
+    } finally {
+      cleanup = removePinnedFile(staged.filePath, staged.stat, staged.sha256, staged.fd); // keeps POSIX fd open until cleanup finishes
+    }
+    if (!backup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}${cleanup.ok ? '' : ` (staged PATH record retained at ${staged.filePath}: ${cleanup.error})`}` };
+    if (!cleanup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: backup ${backup.backupId} succeeded, but could not remove staged PATH record at ${staged.filePath}: ${cleanup.error}` };
+    if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
+    // The backup can wait on the store lock: never write over a PATH that changed in the meantime.
+    const now = await adapter.readUserPath();
+    if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
+    if (now.value !== cur.value || now.kind !== cur.kind) return { ...plan, ok: false, status: 'failed', error: 'Aborted: the User PATH changed during the backup; run the fix again' };
     const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind);
-    if (writeRes && writeRes.ok === false) {
-      return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
-    }
+    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
     return {
-      ...plan,
-      ok: true,
-      status: 'applied',
-      backupPath,
-      valueKind: cur.kind,
-      removedDead: cleaned.removedDead,
-      removedDuplicates: cleaned.removedDuplicates,
-      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${path.basename(backupPath)})`,
+      ...plan, ok: true, status: 'applied', backupId: backup.backupId, valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId})`,
     };
   } catch (err) {
     return { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
@@ -1834,11 +1827,9 @@ async function applyArtifactFix(plan, opts) {
     clean = createGuardedMutators(updater, null).cleanLeftoverArtifacts;
   }
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
-  const res = await clean(list, {
-    includeDirs: Boolean(plan.includeDirs),
-    keepLatestOld: false,
-    signal: opts.signal,
-  });
+  // A failed backup blocks the deletion unless `--force` (#644); MCP and the TUI fix list never force.
+  const res = await clean(list, { includeDirs: Boolean(plan.includeDirs), keepLatestOld: false, signal: opts.signal, force: opts.force === true });
+  if (res.backupBlocked) return { ...plan, ok: false, status: 'failed', error: `${res.backupWarning} Pass --force to remove it without a backup.` };
   const errors = Array.isArray(res.errors) ? res.errors : [];
   // A failed backup or a skipped item is worth knowing even when other items were removed.
   const warnings = res.backupWarning ? [res.backupWarning] : [];
@@ -1875,7 +1866,7 @@ async function applyArtifactFix(plan, opts) {
     ...counts,
     ok: true,
     status: 'applied',
-    warnings,
+    warnings, ...(res.backupId ? { backupId: res.backupId } : {}),
     message: `Removed ${counts.removedCount} leftover artifact(s), freed ${formatBytes(counts.freedBytes)}`,
   };
 }
@@ -2050,7 +2041,7 @@ async function applyAddToPathFix(plan, opts = {}) {
       if (typeof opts.onLine === 'function') opts.onLine(line, false);
     },
     // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
-    { signal: opts.signal, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
+    { signal: opts.signal, requireBackup: opts.requireBackup === true, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
   );
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || lines.join(' ') || 'Failed to add directory to PATH' };
@@ -2058,7 +2049,7 @@ async function applyAddToPathFix(plan, opts = {}) {
   return {
     ...plan,
     ok: true,
-    status: 'applied',
+    status: 'applied', ...(res.backupId ? { backupId: res.backupId } : {}),
     message: lines[lines.length - 1] || `Added ${trust.dir} to User PATH`,
   };
 }

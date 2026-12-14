@@ -63,6 +63,8 @@ export const MCP_DOCTOR_FIX_KINDS = Object.freeze([...MCP_TIER1_FIX_KINDS, SKILL
 const MCP_DOCTOR_FIX_KIND_SET = new Set(MCP_DOCTOR_FIX_KINDS);
 const MAX_FIX_DIFF_CHARS = 4000;
 const SAFE_AUTO_TIER = 'safe-auto';
+/** `hm_backup_create` snapshots are prunable (#644); `manual` ones are kept until a user prunes them. */
+export const MCP_BACKUP_TRIGGER = 'auto:mcp-backup';
 
 /** Read-only tools added by Issue #405 (advertised with or without `--allow-write`). */
 export const MCP_EXTRA_READ_TOOL_DEFINITIONS = Object.freeze([
@@ -206,7 +208,7 @@ export const MCP_WRITE_TOOL_DEFINITIONS = Object.freeze([
     name: 'hm_doctor_fix',
     title: 'Harness Manager Doctor Fix (Tier 1, skill drift)',
     description:
-      'Apply Tier 1 `safe-auto` Doctor fixes, after a mandatory backup snapshot; if the backup fails, no fix runs (write tool; needs `hm mcp-server --allow-write`). With `kind: "skill-override"` it instead resolves skill version drift: it relinks only copies that are identical to, or strictly older than, the canonical copy, and returns a redacted diff in dry-run mode. Other Tier 2 and all Tier 3 findings are never changed.',
+      'Apply Tier 1 `safe-auto` Doctor fixes. Each fix that changes file content backs up those files first and does not run if that backup fails (write tool; needs `hm mcp-server --allow-write`). With `kind: "skill-override"` it instead resolves skill version drift: it relinks only copies that are identical to, or strictly older than, the canonical copy, and returns a redacted diff in dry-run mode. Other Tier 2 and all Tier 3 findings are never changed.',
     inputSchema: Object.freeze({
       type: 'object',
       properties: {
@@ -650,7 +652,8 @@ export function createExtendedToolHandlers(ctx) {
         throwIfCancelled(signal);
         const backupMod = await ctx.loadSiblingModule('backup');
         const note = typeof args.note === 'string' && args.note.trim() ? args.note.trim() : 'Created by hm mcp-server';
-        const res = await backupMod.createBackupSnapshotAsync({ trigger: 'manual', note, signal });
+        // A dedicated `auto:` trigger: agent-made snapshots fall under retention instead of piling up as manual ones.
+        const res = await backupMod.createBackupSnapshotAsync({ trigger: MCP_BACKUP_TRIGGER, note, signal });
         if (!res?.ok || !res.snapshot?.id) {
           throw new Error(res?.error || 'Failed to create a backup snapshot.');
         }
@@ -759,27 +762,10 @@ export function createExtendedToolHandlers(ctx) {
           });
         }
 
-        // Mandatory pre-mutation backup, fail-closed: no snapshot id, no fix.
-        const backupMod = await ctx.loadSiblingModule('backup');
-        /** @type {any} */
-        let backup = null;
-        try {
-          backup = await backupMod.createBackupSnapshotAsync({
-            trigger: 'auto:mcp-doctor-fix',
-            note: 'Automatic backup before hm mcp-server Doctor fixes',
-            signal,
-          });
-        } catch (err) {
-          backup = { ok: false, error: err?.message || String(err) };
-        }
-        throwIfCancelled(signal);
-        const backupId = backup?.ok === true && typeof backup.snapshot?.id === 'string' ? backup.snapshot.id : '';
-        if (!backupId) {
-          throw new Error(
-            `Pre-mutation backup failed; no Doctor fix was applied: ${backup?.error || 'the backup returned no snapshot id'}`
-          );
-        }
-
+        // One backup per fix (#644): every eligible fixer that changes file content snapshots exactly
+        // those files and changes nothing when that backup fails (`requireBackup` makes the PATH fix
+        // strict too). A whole-store snapshot here would only double the work. `auth-perms` changes
+        // modes only and `cache-bloat` removes caches that backups exclude, so neither needs one.
         /** @type {Record<string, any>[]} */
         const applied = [];
         for (const plan of eligible) {
@@ -790,7 +776,7 @@ export function createExtendedToolHandlers(ctx) {
           /** @type {any} */
           let res;
           try {
-            res = await fixersMod.applyDoctorFix(plan, { cwd: targetCwd, signal, onLine: () => {}, isTrustedStaleLockPath });
+            res = await fixersMod.applyDoctorFix(plan, { cwd: targetCwd, signal, onLine: () => {}, isTrustedStaleLockPath, requireBackup: true });
           } catch (err) {
             res = { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
           }
@@ -799,6 +785,7 @@ export function createExtendedToolHandlers(ctx) {
           else if (res?.status === 'skipped' || res?.status === 'noop') skipped.push(rec);
           else failed.push({ ...rec, status: 'failed' });
         }
+        const backupId = applied.find((r) => typeof r.backupId === 'string' && r.backupId)?.backupId ?? null;
         return finish({ ok: failed.length === 0, backupId, applied: applied.slice(0, MAX_FIX_RECORDS) });
       });
     },

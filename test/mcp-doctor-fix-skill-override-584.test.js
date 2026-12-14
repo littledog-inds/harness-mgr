@@ -129,7 +129,7 @@ test('#584: dry run plans the strictly-older copy, skips the local edit, and red
   assert.equal(text.includes('"dir"'), false, 'raw target directories are not projected');
 });
 
-test('#584: apply backs up first, relinks only safe plans, and reports both backups', async () => {
+test('#584: apply relinks only safe plans and reports the resolver backup as the only one (#644)', async () => {
   const unsafe = { ...skillPlan('mislabelled'), needsConfirmation: true };
   const { calls, call } = setup({
     items: [driftItem('pdf'), driftItem('mislabelled'), driftItem('newer')],
@@ -144,8 +144,9 @@ test('#584: apply backs up first, relinks only safe plans, and reports both back
   });
   const body = await call({ kind: 'skill-override' });
   assert.equal(body.mode, 'apply');
-  assert.equal(body.backupId, 'mcp-snap');
-  assert.equal(calls.backup[0].trigger, 'auto:mcp-doctor-fix');
+  // #644: the skill resolver's own backup is the single backup; no whole-store snapshot first.
+  assert.equal(body.backupId, 'skill-snap');
+  assert.equal(calls.backup.length, 0);
   assert.deepEqual(calls.apply.map((p) => p.skillName), ['pdf'], 'a planned record that needs confirmation is re-checked and refused');
   assert.equal(body.applied[0].backupId, 'skill-snap');
   assert.deepEqual(body.skipped.map((r) => r.skillName).sort(), ['mislabelled', 'newer']);

@@ -480,6 +480,8 @@ export declare function loadConfig(opts?: import('./types.js').ApiCallOptions & 
  * @returns {Promise<import('./types.js').ApiResult<{
  *   path: string,
  *   config: import('./types.js').HmConfig,
+ *   backupId: string | null,
+ *   backupWarning?: string,
  * }>>}
  */
 export declare function saveConfig(config: Record<string, unknown>, opts?: import('./types.js').ApiCallOptions & {
@@ -488,4 +490,6 @@ export declare function saveConfig(config: Record<string, unknown>, opts?: impor
 }): Promise<import('./types.js').ApiResult<{
     path: string;
     config: import('./types.js').HmConfig;
+    backupId: string | null;
+    backupWarning?: string;
 }>>;
