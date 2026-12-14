@@ -622,6 +622,30 @@ test('#934 brew utility checks skip Windows, respect offline mode, and degrade s
     assert.equal(brewGh.outdated, true);
     assert.equal(brewGh.updateStatus, 'outdated');
     assert.equal(brewGh.latestCheckFailed, false);
+
+    // Aborted signal is forwarded to brew captureSubprocess and does not mutate rows to failed
+    const abortCtrl = new AbortController();
+    const abortedGit = makeBrewGit();
+    let receivedSignal = null;
+    await checkUtilityLatestVersions([abortedGit], {
+      cacheDir,
+      force: true,
+      platform: 'darwin',
+      signal: abortCtrl.signal,
+      captureSubprocess: async (_cmd, _args, callOpts) => {
+        receivedSignal = callOpts?.signal || null;
+        abortCtrl.abort();
+        return { ok: false, code: -1, timedOut: false, aborted: true, stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(receivedSignal, abortCtrl.signal);
+    assert.equal(abortedGit.latestVersion, null);
+    assert.equal(abortedGit.outdated, false);
+    assert.notEqual(abortedGit.latestCheckFailed, true);
+
+    // Bundled non-actionable utilities are excluded from brew target resolution (#943)
+    const bundled = makeBrewGit({ bundledByHarnessId: 'codex' });
+    assert.equal(resolveBrewUtilityTarget(bundled), null);
   } finally {
     cleanupDir(cacheDir);
   }

@@ -200,7 +200,7 @@ export function isBrewVersionOutdated(installedVersion, latestVersion, compareSe
  * @returns {{ brewCmd: string, formula: string } | null}
  */
 export function resolveBrewUtilityTarget(u, deps = {}) {
-  if (!u || !u.installed || u.source !== 'brew') return null;
+  if (!u || !u.installed || u.source !== 'brew' || u.bundledByHarnessId || u.bundledByHarnessName) return null;
   // `util-node` intentionally compares against Node.js Active LTS via `nodeRuntime` (#595).
   if (u.id === 'util-node' && u.nodeRuntime) return null;
 
@@ -357,7 +357,7 @@ export async function fetchBrewOutdatedForUtilities(utilities, opts = {}, deps =
           signal: opts.signal || null,
           env: brewEnv,
         });
-        const usable = Boolean(res?.ok || (res?.code === 1 && !res?.timedOut));
+        const usable = Boolean(res?.ok || (res?.code === 1 && !res?.timedOut && !res?.aborted));
         mapsByBrew.set(brewCmd, usable ? parseBrewOutdated(res.stdout, 'formula') : null);
       } catch {
         mapsByBrew.set(brewCmd, null);
@@ -381,7 +381,7 @@ export async function fetchBrewOutdatedForUtilities(utilities, opts = {}, deps =
  * }} deps
  */
 export function applyBrewUtilityLatestResults(brewState, opts, deps) {
-  if (!brewState || !Array.isArray(brewState.entries) || brewState.entries.length === 0) return;
+  if (!brewState || !Array.isArray(brewState.entries) || brewState.entries.length === 0 || opts?.signal?.aborted) return;
 
   const cacheOpts = opts?.cacheDir ? { cacheDir: opts.cacheDir } : {};
   let cachedVersionData = null;
