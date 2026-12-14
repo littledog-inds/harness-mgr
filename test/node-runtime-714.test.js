@@ -342,10 +342,28 @@ test('#714: mise detects project pins (mise.toml, ancestor, idiomatic, env) and 
 // ── 6. Linux archive install ─────────────────────────────────────────────────
 
 test('#714: Linux archive installs get archive extraction/symlink guidance instead of installer steps', () => {
+  // Canonical extracted official tarballs classify as `tarball` (#722) and get archive/SHA-256/link guidance.
   for (const execPath of [
     '/opt/node-v20.19.0-linux-x64/bin/node',
     '/opt/nodejs/node-v20.19.0-linux-x64/bin/node',
     '/usr/local/lib/nodejs/node-v20.19.0-linux-x64/bin/node',
+  ]) {
+    const mgr = linux(execPath);
+    assert.equal(mgr.id, 'tarball', execPath);
+    const plan = buildNodeUpgradePlan(mgr, { ltsMajor: 26, ltsVersion: '26.15.0', platform: 'linux' });
+    assert.deepEqual([plan.auto, plan.commands], [false, []], execPath);
+    const joined = plan.notes.join(' ');
+    assert.match(joined, /archive/i, execPath);
+    assert.match(joined, /extract/i, execPath);
+    assert.match(joined, /links/i, execPath);
+    assert.doesNotMatch(joined, /download the LTS installer.*run it/i, execPath);
+  }
+
+  // Custom-named / unversioned Linux archive directories and /usr/local/bin/node get official archive guidance.
+  for (const execPath of [
+    '/opt/node/bin/node',
+    '/opt/nodejs/current/bin/node',
+    '/usr/local/lib/nodejs/current/bin/node',
     '/usr/local/bin/node',
   ]) {
     const mgr = linux(execPath);
@@ -359,9 +377,12 @@ test('#714: Linux archive installs get archive extraction/symlink guidance inste
     assert.doesNotMatch(joined, /download the LTS installer.*run it/i, execPath);
   }
 
-  // macOS /opt/node-v... archive also gets archive guidance, while macOS /usr/local/bin/node keeps installer guidance.
-  const macArchive = mac('/opt/node-v20.19.0-darwin-arm64/bin/node');
-  assert.equal(macArchive.installStyle, 'archive');
+  // macOS extracted tarball and custom /opt archive get archive guidance, while macOS /usr/local/bin/node keeps installer guidance.
+  const macTarball = mac('/opt/node-v20.19.0-darwin-arm64/bin/node');
+  assert.equal(macTarball.id, 'tarball');
+  assert.match(buildNodeUpgradePlan(macTarball, { ltsMajor: 26, ltsVersion: '26.15.0', platform: 'darwin' }).notes.join(' '), /archive/i);
+  const macArchive = mac('/opt/node-lts/bin/node');
+  assert.deepEqual([macArchive.id, macArchive.installStyle], ['official', 'archive']);
   assert.match(buildNodeUpgradePlan(macArchive, { ltsMajor: 26, platform: 'darwin' }).notes.join(' '), /archive/i);
   const macPkg = mac('/usr/local/bin/node');
   assert.equal(macPkg.installStyle, undefined);

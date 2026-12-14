@@ -369,7 +369,7 @@ export function classifyNodeManager(execPath, opts = {}) {
     return makeManager('unknown');
   }
 
-  if (match(/^\/usr\/local\/lib\/nodejs\//) || match(/^\/opt\/node[^/]*(?:\/node[^/]*)?\/bin\/node$/)) {
+  if (match(/^\/usr\/local\/lib\/nodejs\//) || match(/^\/opt\/node[^/]*(?:\/(?:node[^/]*|current))?\/bin\/node$/)) {
     return makeManager('official', { installStyle: 'archive' });
   }
   if (match(/^\/usr\/local\/bin\//)) return makeManager('official', platform === 'darwin' ? {} : { installStyle: 'archive' });
