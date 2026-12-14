@@ -44,6 +44,10 @@ after(() => {
 });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await wait(20);
+}
 
 function mockTty() {
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin });
@@ -101,8 +105,11 @@ async function startWithAbout(config) {
   tty.stdin.write('?');
   await wait(30);
   tty.stdin.write('a');
-  await wait(30);
+  await until(() => getTopActiveModal(ctl.state) === 'about');
   assert.equal(getTopActiveModal(ctl.state), 'about');
+  // Let the async install-mode lookup finish and repaint so it is not counted as animation.
+  await until(() => ctl.state.aboutModal?.info?.installMode !== 'detecting');
+  assert.notEqual(ctl.state.aboutModal?.info?.installMode, 'detecting', 'install-mode lookup did not finish');
   return { ctl, tty, frames: () => frames, resetFrames: () => (frames = 0) };
 }
 
@@ -111,12 +118,12 @@ test('#733 live: the portrait animates while About is open and the timer stops o
   try {
     assert.equal(run.ctl.getLastHitMap().aboutAnimated, true);
     run.resetFrames();
-    await wait(900);
+    await until(() => run.frames() >= 2);
     assert.ok(run.frames() >= 2, `expected animation repaints, got ${run.frames()}`);
     assert.ok(run.ctl.state.aboutModal.animTick > 0);
 
     run.tty.stdin.write('\x1b');
-    await wait(60);
+    await until(() => run.ctl.state.aboutModal === null);
     assert.equal(run.ctl.state.aboutModal, null);
     run.resetFrames();
     await wait(700);
