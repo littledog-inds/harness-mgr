@@ -8,7 +8,6 @@
     "src/cli/launch.js": 15,
     "src/cli/packages.js": 1,
     "src/cli/progress.js": 3,
-    "src/cli/shared.js": 11,
     "src/cli/status.js": 2,
     "src/cli/workspace.js": 1,
     "src/desktop.js": 27,

@@ -286,8 +286,8 @@ test('terminateChildProcess sync on Windows runs taskkill /T /F and falls back t
   assert.deepEqual(child.signals, ['SIGKILL']);
 });
 
-test('updater.js and cli/shared.js do not run taskkill or signal process groups for kills', () => {
-  for (const rel of ['src/updater.js', 'src/cli/shared.js']) {
+test('updater.js and cli/shared/pager.js do not run taskkill or signal process groups for kills', () => {
+  for (const rel of ['src/updater.js', 'src/cli/shared/pager.js']) {
     assert.doesNotMatch(read(rel), /['"]\/T['"],\s*['"]\/F['"]/, rel);
     assert.doesNotMatch(read(rel), /process\.kill\(-[^)]*SIG/, rel);
     assert.match(read(rel), /terminateChildProcess/, rel);
