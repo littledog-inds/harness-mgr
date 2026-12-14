@@ -44,7 +44,6 @@
     "src/tui/render.js": 1446,
     "src/tui/settings.js": 3222,
     "src/tui/state.js": 1024,
-    "src/updater.js": 3273,
     "src/versions.js": 1929,
     "src/wsl.js": 1083
   },
@@ -164,9 +163,6 @@
     "src/tui/settings.js::getSettingsRows": 851,
     "src/tui/settings.js::handleMainKey": 299,
     "src/tui/welcome.js::buildWelcomeModal": 227,
-    "src/updater.js::approveAndRebuildNpmScriptsUnlocked": 473,
-    "src/updater.js::runStreamingCommand": 272,
-    "src/updater.js::runStreamingCommand>anon#2": 267,
     "src/versions.js::fetchReleaseNotes": 228
   }
 }

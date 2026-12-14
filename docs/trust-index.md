@@ -477,17 +477,33 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `applyUninstall` | Runs the owning package manager's uninstall command (npm uninstall -g, uv tool uninstall, cargo uninstall, rustup component remove, brew uninstall [--cask], winget uninstall, scoop uninstall, flatpak uninstall --user) resolved outside the current checkout with shell: false, after the harness config and skill removals or harness config backup that follow one pre-mutation backup. |
 
-### [`src/updater.js`](../src/updater.js)
+### [`src/updater/actions.js`](../src/updater/actions.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `installDiscoverHarness` | Executes an allowlisted Discover catalog install command via runStreamingCommand (refused when offline mode is active). |
-| `killProcessTree` | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
 | `removeInstallAction` | Uninstalls duplicate npm or standalone harness installations and cleans associated user PATH entries. |
-| `resolveNpmGlobalPrefix` | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
-| `runStreamingCommand` | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
 | `updateHostHarness` | Executes a harness's configured host update command via runStreamingCommand (refused when offline mode is active). |
 | `updateWslHarness` | Executes a harness update inside a specified WSL distribution via wsl.exe with bash pipefail wrapping (refused when offline mode is active). |
+
+### [`src/updater/npm-scripts-approve.js`](../src/updater/npm-scripts-approve.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `approveAndRebuildNpmScripts` | Approves version-pinned npm 11.20+ install scripts in a verified local prefix with shell: false and atomic package.json policy rollback on mismatch or failure. |
+
+### [`src/updater/process.js`](../src/updater/process.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `killProcessTree` | Terminates active streaming child processes and their process trees cleanly via taskkill /T /F on Windows or process-group signals on POSIX. |
+
+### [`src/updater/runner.js`](../src/updater/runner.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `resolveNpmGlobalPrefix` | Runs `npm prefix -g` (read-only) through the same command resolution as the removal it checks. |
+| `runStreamingCommand` | Executes package-manager, repair, or update commands with shell: false, Windows CWD-shadow protection, bash pipefail enforcement, and live streaming output. |
 
 ### [`src/utilities/detect.js`](../src/utilities/detect.js)
 
@@ -1434,11 +1450,23 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `runUninstall` | Uninstalls one catalog MCP server, skill, utility, LSP, desktop app or harness after a required pre-mutation backup; refuses hm itself. |
 
-### [`src/updater.js`](../src/updater.js)
+### [`src/updater/cleanup.js`](../src/updater/cleanup.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `cleanLeftoverArtifacts` | Deletes approved leftover .old/.broken backup binaries while retaining the newest rollback copy unless purged. |
+
+### [`src/updater/npm-scripts-approve.js`](../src/updater/npm-scripts-approve.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `approveAndRebuildNpmScripts` | Approves version-pinned npm 11.20+ install scripts in a verified local prefix with shell: false and atomic package.json policy rollback on mismatch or failure. |
+
+### [`src/updater/user-path.js`](../src/updater/user-path.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `addDirToUserPath` | Appends a validated directory entry to the user's POSIX shell profile (single-FD a+ read/append) or Windows User PATH via PowerShell. |
 
 ### [`src/versions.js`](../src/versions.js)
 
@@ -1490,7 +1518,7 @@ Read-only WSL distro enumeration, batched Linux inventory probes, and explicit d
 | `buildWslCompareProbeScript` | Probes only allowlisted non-auth dotfiles, global rules, skills, utilities, and shell profiles inside a WSL distro using bounded reads and base64 framing. |
 | `collectWslInventorySnapshot` | Collects a read-only, strictly redacted WSL distro inventory via wsl.exe with shell: false and --noprofile --norc, never reading protected auth files. |
 
-### [`src/updater.js`](../src/updater.js)
+### [`src/updater/actions.js`](../src/updater/actions.js)
 
 | Symbol | Boundary |
 | --- | --- |
