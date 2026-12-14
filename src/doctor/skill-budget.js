@@ -49,14 +49,14 @@ export function* hostSkillBudgetFindings({ rulesBudget, ecosystem, cwd, homeDir,
   let skillCopies = skillCopiesFromScan(scannedSkills);
   /** @type {number | null} */
   let scanTruncatedAt = null;
-  if (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir)) {
+  if (cwd && (!homeDir || normalizeFsPath(cwd) !== normalizeFsPath(homeDir))) {
     const ws = collectWorkspaceSkills({ cwd, containmentRoots: [cwd] });
     skillCopies = skillCopies.concat(ws.skills);
     if (ws.truncated) scanTruncatedAt = ws.limit;
   }
   const skillBudget = computeSkillContextBudget({ rulesBudget, skills: skillCopies });
   yield* startupBudgetFindings(rulesBudget, skillBudget, formatHostBytes);
-  const limits = resolveSkillLimits(manifest.valid ? manifest.manifest?.skills : null);
+  const limits = resolveSkillLimits(manifest?.valid ? manifest.manifest?.skills : null);
   for (const finding of lintSkillDisclosure({ skills: skillCopies, rulesBudget, budget: skillBudget, limits, scanTruncatedAt })) {
     yield { ...finding, sizeBytes: 0 };
   }

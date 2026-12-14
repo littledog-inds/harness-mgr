@@ -3,6 +3,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { getCodexHome, normalizeFsPath } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { stripJsoncComments } from '../ecosystem.js';
 import { resolveEnvOverrideDir, openAndReadNoFollowSingleFd, formatLimitBytes } from './helpers.js';
 import { MAX_CONFIG_VALIDATION_BYTES } from './constants.js';
@@ -181,7 +182,7 @@ export function validateConfigSyntax(opts = {}) {
   const codexHome = home
     ? getCodexHome(home, { CODEX_HOME: resolveEnvOverrideDir(opts.codexHome, 'CODEX_HOME', opts, '') })
     : null;
-  const cwd =
+  const rawCwd =
     opts.cwd !== undefined
       ? typeof opts.cwd === 'string' && opts.cwd.trim()
         ? opts.cwd
@@ -189,6 +190,7 @@ export function validateConfigSyntax(opts = {}) {
       : opts.homeDir !== undefined
         ? null
         : process.cwd();
+  const cwd = resolveWorkspaceCwd(rawCwd, opts);
   const maxBytes =
     typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes >= 0
       ? Math.floor(opts.maxBytes)

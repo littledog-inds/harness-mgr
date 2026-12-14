@@ -7,6 +7,7 @@ import { isPathInsideDir, lstatSafe, realpathSafe, statSafe } from '../fs-safe.j
 import { readFileBoundedSingleFd } from '../diff.js';
 import { redactSecretsText } from '../redaction.js';
 import { scanProseParagraphs } from './rules-paragraphs.js';
+import { isWslWindowsHomeBoundary, resolveWorkspaceCwd } from '../wsl-workspace.js';
 import {
   HOME,
   LOCAL_APPDATA,
@@ -566,7 +567,7 @@ function inferLocalMdHarness(fileName) {
 /**
  * Scan global and workspace-level agent rules/instructions files (read-only metadata; never reads secret/auth files).
  *
- * @param {{ homeDir?: string | null, cwd?: string | null }} [opts]
+ * @param {{ homeDir?: string | null, cwd?: string | null, isWsl?: boolean, platform?: string, env?: Record<string, string | undefined> | null }} [opts]
  * @returns {Array<import('../types.js').RuleRecord & {
  *   realPath?: string,
  *   mtimeMs?: number,
@@ -590,9 +591,9 @@ function inferLocalMdHarness(fileName) {
  *   estimatedTokens?: number,
  * }>}
  */
-export function scanRulesFiles({ homeDir, cwd } = {}) {
+export function scanRulesFiles({ homeDir, cwd, isWsl, platform, env } = {}) {
   const home = homeDir === undefined ? HOME : homeDir;
-  const workDir = cwd !== undefined ? cwd : process.cwd();
+  const workDir = resolveWorkspaceCwd(cwd !== undefined ? cwd : process.cwd(), { isWsl, platform, env });
   const hermesLocalAppData = homeDir === undefined && IS_WIN ? path.join(LOCAL_APPDATA, 'hermes') : null;
 
   /** @type {Array<Record<string, any>>} */
@@ -943,7 +944,7 @@ export function scanRulesFiles({ homeDir, cwd } = {}) {
  * @param {string} startDir
  * @returns {string | null}
  */
-function findGitRootBounded(startDir) {
+function findGitRootBounded(startDir, wslOpts = {}) {
   const absStart = path.resolve(startDir);
   const normStart = normalizeFsPath(absStart);
   const normTmp = normalizeFsPath(path.resolve(os.tmpdir()));
@@ -953,7 +954,7 @@ function findGitRootBounded(startDir) {
 
   let cur = absStart;
   for (let hop = 0; hop <= MAX_BUDGET_ANCESTOR_HOPS; hop++) {
-    if (isRemoteOrWslUncPath(cur)) return null;
+    if (isRemoteOrWslUncPath(cur) || isWslWindowsHomeBoundary(cur, wslOpts)) return null;
     const normCur = normalizeFsPath(cur);
     if (hop > 0) {
       if (normCur === normTmp || (normRealTmp && normCur === normRealTmp) || (normCur === normHome && normStart !== normHome)) {
@@ -981,7 +982,7 @@ function findGitRootBounded(startDir) {
  * @param {boolean} includeGlobal
  * @returns {string[]}
  */
-function collectSafeBudgetAncestors(cwd, homeDir, gitRoot, includeGlobal) {
+function collectSafeBudgetAncestors(cwd, homeDir, gitRoot, includeGlobal, wslOpts = {}) {
   const normCwd = normalizeFsPath(path.resolve(cwd));
   const normGit = gitRoot ? normalizeFsPath(path.resolve(gitRoot)) : null;
 
@@ -1011,7 +1012,7 @@ function collectSafeBudgetAncestors(cwd, homeDir, gitRoot, includeGlobal) {
   for (let hop = 0; hop < MAX_BUDGET_ANCESTOR_HOPS; hop++) {
     const parent = path.dirname(cur);
     if (parent === cur || path.dirname(parent) === parent) break;
-    if (isRemoteOrWslUncPath(parent)) break;
+    if (isRemoteOrWslUncPath(parent) || isWslWindowsHomeBoundary(parent, wslOpts)) break;
     const normParent = normalizeFsPath(parent);
     if (!includeGlobal && normGit && !isPathInsideDir(parent, gitRoot)) {
       break;
@@ -1120,6 +1121,9 @@ export function extractSignificantParagraphs(text) {
  *   includeGlobal?: boolean,
  *   tokenWarnThreshold?: number,
  *   tokenErrorThreshold?: number,
+ *   isWsl?: boolean,
+ *   platform?: string,
+ *   env?: Record<string, string | undefined> | null,
  * }} [opts]
  * @returns {{
  *   cwd: string | null,
@@ -1181,22 +1185,15 @@ export function extractSignificantParagraphs(text) {
  *   },
  * }}
  */
-export function auditRulesBudget({
-  homeDir,
-  cwd,
-  includeGlobal = true,
-  tokenWarnThreshold = DEFAULT_STARTUP_TOKEN_WARN,
-  tokenErrorThreshold = DEFAULT_STARTUP_TOKEN_ERROR,
-} = {}) {
+export function auditRulesBudget({ homeDir, cwd, includeGlobal = true, tokenWarnThreshold = DEFAULT_STARTUP_TOKEN_WARN, tokenErrorThreshold = DEFAULT_STARTUP_TOKEN_ERROR, isWsl, platform, env } = {}) {
+  const wslOpts = { isWsl, platform, env };
   const effectiveIncludeGlobal = Boolean(includeGlobal) && homeDir !== null;
   const effectiveHome = effectiveIncludeGlobal ? (homeDir === undefined ? HOME : homeDir) : null;
-  const effectiveCwd = cwd === undefined ? process.cwd() : cwd;
-  // Trimmed only to reject blank input: on POSIX `repo` and `repo ` are different directories.
-  const cleanCwd = typeof effectiveCwd === 'string' && effectiveCwd.trim() ? path.resolve(effectiveCwd) : null;
+  const effectiveCwd = resolveWorkspaceCwd(cwd === undefined ? process.cwd() : cwd, wslOpts);
+  const cleanCwd = effectiveCwd ? path.resolve(effectiveCwd) : null;
   const cleanHome = typeof effectiveHome === 'string' && effectiveHome.trim() ? path.resolve(effectiveHome.trim()) : null;
-
-  const gitRoot = cleanCwd ? findGitRootBounded(cleanCwd) : null;
-  const ancestors = cleanCwd ? collectSafeBudgetAncestors(cleanCwd, cleanHome, gitRoot, effectiveIncludeGlobal) : [];
+  const gitRoot = cleanCwd ? findGitRootBounded(cleanCwd, wslOpts) : null;
+  const ancestors = cleanCwd ? collectSafeBudgetAncestors(cleanCwd, cleanHome, gitRoot, effectiveIncludeGlobal, wslOpts) : [];
 
   /**
    * Append a resolved local non-root directory and its canonical realpath (if distinct) to `roots`.

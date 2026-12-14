@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { isWslWindowsHomeBoundary } from '../wsl-workspace.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../fs-safe.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
 import { advanceTomlMultilineState, parseTomlStringArray, resolveLocalPathSafe } from '../ecosystem/shared.js';
@@ -327,7 +328,7 @@ export function collectSafeAncestors(cwd, homeDir, opts = {}) {
   let cur = resolvedCwd;
   for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH; depth++) {
     const parent = path.dirname(cur);
-    if (!parent || parent === cur) break;
+    if (!parent || parent === cur || isWslWindowsHomeBoundary(parent, opts)) break;
     const normParent = normalizeFsPath(parent);
     if (cwdInsideTmp && (normParent === normTmp || (normRealTmp && normParent === normRealTmp))) {
       break;

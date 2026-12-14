@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
+import { resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
 import { hostSkillBudgetFindings } from './skill-budget.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from '../project-audit.js';
@@ -198,6 +199,7 @@ export function runDoctorDiagnostics({
   pathExt,
   env,
   platform,
+  isWsl,
   hmInstallDir,
   argv1,
   readUserPath,
@@ -214,22 +216,10 @@ export function runDoctorDiagnostics({
 } = {}) {
   const items = [];
   const isDefaultHomeDir = homeDir === undefined;
-  const effectiveHomeDir =
-    homeDir === undefined
-      ? Array.isArray(configFiles)
-        ? null
-        : os.homedir()
-      : typeof homeDir === 'string' && homeDir.trim()
-        ? homeDir.trim()
-        : null;
-  const effectiveCwd =
-    cwd === undefined
-      ? Array.isArray(configFiles)
-        ? null
-        : process.cwd()
-      : typeof cwd === 'string' && cwd.trim()
-        ? cwd
-        : null;
+  const effectiveHomeDir = homeDir === undefined ? (Array.isArray(configFiles) ? null : os.homedir()) : typeof homeDir === 'string' && homeDir.trim() ? homeDir.trim() : null;
+  const effectiveCwd = cwd === undefined ? (Array.isArray(configFiles) ? null : process.cwd()) : typeof cwd === 'string' && cwd.trim() ? cwd : null;
+  const wslOpts = { ...(typeof isWsl === 'boolean' ? { isWsl } : {}), platform, env };
+  const workspaceCwd = resolveWorkspaceCwd(effectiveCwd, wslOpts);
 
   // 1. Existing harness health checks
   for (const h of harnesses || []) {
@@ -333,14 +323,8 @@ export function runDoctorDiagnostics({
 
   // 2. Config syntax validation (global + project-scoped workspace configs)
   const configSyntax = validateConfigSyntax({
-    homeDir: effectiveHomeDir,
-    _isDefaultHomeDir: isDefaultHomeDir,
-    localAppDataDir,
-    xdgConfigHome,
-    env,
-    platform,
-    cwd: effectiveCwd,
-    files: configFiles,
+    homeDir: effectiveHomeDir, _isDefaultHomeDir: isDefaultHomeDir, localAppDataDir, xdgConfigHome,
+    ...wslOpts, cwd: workspaceCwd, files: configFiles,
   });
   for (const cfg of configSyntax) {
     const baseName = path.basename(cfg.filePath);
@@ -422,13 +406,14 @@ export function runDoctorDiagnostics({
   const configSecurity = checkConfigSecurity({
     homeDir: effectiveHomeDir,
     _isDefaultHomeDir: isDefaultHomeDir,
-    cwd: effectiveCwd,
+    cwd: workspaceCwd,
     appDataDir,
     localAppDataDir,
     xdgDataHome,
     xdgConfigHome,
     env,
     platform,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
     files: configFiles,
     lstatSync,
   });
@@ -439,7 +424,8 @@ export function runDoctorDiagnostics({
     installedHarnessIds: (harnesses || []).filter((h) => h?.installed).map((h) => h.id),
     platform,
     homeDir: effectiveHomeDir,
-    cwd: effectiveCwd,
+    cwd: workspaceCwd,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
     appDataDir, env, pathEnv, pathExt,
   });
   items.push(...ecosystemHealth.items);
@@ -450,10 +436,11 @@ export function runDoctorDiagnostics({
     ecosystem,
     homeDir: effectiveHomeDir,
     _isDefaultHomeDir: isDefaultHomeDir,
-    cwd: effectiveCwd,
+    cwd: workspaceCwd,
     xdgConfigHome,
     env,
     platform,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
   });
   const existingDanglingKeys = new Set(
     items
@@ -472,8 +459,9 @@ export function runDoctorDiagnostics({
     const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
     const rulesBudget = auditRulesBudget({
       homeDir: effectiveHomeDir,
-      cwd: effectiveCwd,
+      cwd: workspaceCwd,
       includeGlobal: Boolean(effectiveHomeDir),
+      ...wslOpts,
     });
     for (const dep of rulesBudget.deprecatedRules) {
       const k = `instruction-hygiene:deprecated-cursorrules:${normalizeFsPath(dep.path)}`;
@@ -492,9 +480,9 @@ export function runDoctorDiagnostics({
         actions: ['preview', 'open-config'],
       });
     }
-    manifestDiscoveryCache = discoverProjectManifest(effectiveCwd, { platform });
+    manifestDiscoveryCache = workspaceCwd ? discoverProjectManifest(workspaceCwd, { platform }) : null;
     const skillFindings = hostSkillBudgetFindings({
-      rulesBudget, ecosystem, cwd: effectiveCwd, homeDir: effectiveHomeDir, manifest: manifestDiscoveryCache, formatHostBytes: formatBytes,
+      rulesBudget, ecosystem, cwd: workspaceCwd, homeDir: effectiveHomeDir, manifest: manifestDiscoveryCache, formatHostBytes: formatBytes,
     });
     for (const finding of skillFindings) {
       if (existingKeys.has(finding.key)) continue;
@@ -515,7 +503,7 @@ export function runDoctorDiagnostics({
         actions: dup.files[0] ? ['preview', 'open-config'] : [],
       });
     }
-    const gitignoreLeaks = checkGitignoreLeaksSync(effectiveCwd);
+    const gitignoreLeaks = workspaceCwd ? checkGitignoreLeaksSync(workspaceCwd) : { items: [] };
     for (const it of gitignoreLeaks.items) {
       if (existingKeys.has(it.key)) continue;
       existingKeys.add(it.key);
@@ -525,11 +513,11 @@ export function runDoctorDiagnostics({
 
   // 3d. Optional project manifest (`hm.json`) validation (#298)
   let projectManifest = null;
-  if (effectiveCwd) {
-    const manifestDiscovery = manifestDiscoveryCache || discoverProjectManifest(effectiveCwd, { platform });
+  if (workspaceCwd) {
+    const manifestDiscovery = manifestDiscoveryCache || discoverProjectManifest(workspaceCwd, { platform });
     if (manifestDiscovery.found) {
       const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
-      const repoMcps = collectRepoMcpServersInChain(effectiveCwd, {
+      const repoMcps = collectRepoMcpServersInChain(workspaceCwd, {
         topDir: manifestDiscovery.gitRoot || manifestDiscovery.projectRoot,
         projectRoot: manifestDiscovery.projectRoot,
       });
@@ -537,7 +525,7 @@ export function runDoctorDiagnostics({
       const hasEcosystemInventory = Array.isArray(ecosystem?.mcpServers);
       const manifestEval = evaluateProjectManifest({
         manifestResult: manifestDiscovery,
-        cwd: effectiveCwd,
+        cwd: workspaceCwd,
         harnesses,
         repoMcpServers: repoMcps,
         ecosystemMcpServers: hasEcosystemInventory ? ecosystem.mcpServers : [],
@@ -580,17 +568,19 @@ export function runDoctorDiagnostics({
     stateProbeMaxEntries,
     homeDir: effectiveHomeDir,
     _isDefaultHomeDir: isDefaultHomeDir,
-    cwd: effectiveCwd,
+    cwd: workspaceCwd,
     appDataDir,
     localAppDataDir,
     xdgDataHome,
     xdgConfigHome,
     env,
+    platform,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
   });
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform, cwd: effectiveCwd });
+  const pathAndTools = checkPathAndToolchains({ pathEnv, pathExt, env, platform, cwd: effectiveCwd, ...(typeof isWsl === 'boolean' ? { isWsl } : {}) });
   items.push(...pathAndTools.items);
   markPersistedPathFixes(items, {
     platform: platform || process.platform,
@@ -609,6 +599,7 @@ export function runDoctorDiagnostics({
     pathExt,
     env,
     platform,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
     cwd: effectiveCwd,
     homeDir: effectiveHomeDir,
     localAppDataDir,

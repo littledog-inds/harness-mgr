@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeFsPath } from '../platform.js';
+import { isWslWindowsHomeBoundary, resolveWorkspaceCwd } from '../wsl-workspace.js';
 import { HOME, readJsonSafe } from './shared.js';
 
 const ext = (map) => Object.freeze({ ...map });
@@ -92,9 +93,10 @@ export function openCodeGlobalConfigPath(homeDir = HOME) {
   return isFile(json) || !isFile(jsonc) ? json : jsonc;
 }
 
-function findGitRoot(start) {
+function findGitRoot(start, wslOpts = {}) {
   let cur = path.resolve(start);
   for (let i = 0; i < 32; i++) {
+    if (isWslWindowsHomeBoundary(cur, wslOpts)) return null;
     if (fs.existsSync(path.join(cur, '.git'))) return cur;
     const parent = path.dirname(cur);
     if (parent === cur) return null;
@@ -110,7 +112,7 @@ function findGitRoot(start) {
  *
  * `accept` filters candidates before any file-system lookup (a sandbox session never stats outside its root).
  *
- * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, accept?: (p: string) => boolean }} [opts]
+ * @param {{ homeDir?: string, cwd?: string | null, env?: Record<string, string | undefined>, accept?: (p: string) => boolean, isWsl?: boolean, platform?: string }} [opts]
  */
 export function openCodeConfigPaths(opts = {}) {
   const home = opts.homeDir || HOME;
@@ -128,11 +130,13 @@ export function openCodeConfigPaths(opts = {}) {
   add(path.join(globalDir, 'opencode.jsonc'));
   const custom = String(env.OPENCODE_CONFIG || '').trim();
   if (custom && path.isAbsolute(custom)) add(custom);
-  if (opts.cwd) {
-    const cwd = path.resolve(opts.cwd);
-    const top = findGitRoot(cwd) || cwd;
+  const workspaceCwd = resolveWorkspaceCwd(opts.cwd, opts);
+  if (workspaceCwd) {
+    const cwd = path.resolve(workspaceCwd);
+    const top = findGitRoot(cwd, opts) || cwd;
     const dirs = [];
     for (let cur = cwd; ; cur = path.dirname(cur)) {
+      if (isWslWindowsHomeBoundary(cur, opts)) break;
       dirs.unshift(cur);
       if (cur === top || path.dirname(cur) === cur) break;
     }
