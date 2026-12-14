@@ -125,7 +125,11 @@ export function resolveRemoteTarget(opts = {}) {
 
   /** A discovered descriptor names where a token will be sent, so it gets the same checks as `--session`. */
   const trustDiscovered = (listed) => {
-    const desc = readTrustedSessionDescriptor(listed.sessionFile, { sessionDir: path.dirname(listed.sessionFile) });
+    const desc = readTrustedSessionDescriptor(listed.sessionFile, {
+      sessionDir: path.dirname(listed.sessionFile),
+      isWin: opts.isWin ?? IS_WIN,
+      ...(opts.winOps ? { winOps: opts.winOps } : {}),
+    });
     if (desc.pid !== listed.pid) throw new Error('Remote session file changed while it was being read.');
     return desc;
   };
@@ -161,7 +165,11 @@ export function resolveRemoteTarget(opts = {}) {
   }
 
   if (explicitSession) {
-    const desc = readTrustedSessionDescriptor(explicitSession, { sessionDir: getRemoteSessionDir(opts), isWin: opts.isWin ?? IS_WIN });
+    const desc = readTrustedSessionDescriptor(explicitSession, {
+      sessionDir: getRemoteSessionDir(opts),
+      isWin: opts.isWin ?? IS_WIN,
+      ...(opts.winOps ? { winOps: opts.winOps } : {}),
+    });
     if (desc.ipcEndpoint) assertTrustedIpcEndpoint(desc.ipcEndpoint);
     return sessionTarget(desc);
   }

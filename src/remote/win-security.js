@@ -22,6 +22,19 @@ const PROBE_TIMEOUT_MS = 15_000;
 // The first probe of a helper includes the PowerShell start, which can be slow on a loaded machine.
 const HELPER_TIMEOUT_MS = 30_000;
 
+/** Recovery hint shown when Windows local-remote ownership or identity checks fail closed (#587). */
+export const WINDOWS_REMOTE_RECOVERY_HINT =
+  'Set HM_CACHE_DIR to a directory under your own profile, or connect with --url.';
+
+/**
+ * @param {string} message
+ * @param {string} [hint]
+ * @returns {Error & { hint: string }}
+ */
+function winSecurityError(message, hint = WINDOWS_REMOTE_RECOVERY_HINT) {
+  return Object.assign(new Error(message), { hint });
+}
+
 /**
  * Absolute path of a program under `<authoritative system root>\System32`. Throws when the root
  * cannot be established: an environment-supplied root could point at another user's programs.
@@ -31,7 +44,7 @@ const HELPER_TIMEOUT_MS = 30_000;
  */
 export function resolveTrustedSystem32Exe(relPath, { resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}) {
   const root = resolveSystemRoot();
-  if (!root) throw new Error('Cannot establish the Windows system root.');
+  if (!root) throw winSecurityError('Cannot establish the Windows system root.');
   return path.win32.join(root, 'System32', relPath);
 }
 
@@ -72,7 +85,7 @@ function firstPlainLine(text) {
  */
 export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSync, resolveSystemRoot = resolveAuthoritativeWindowsSystemRoot } = {}) {
   const root = resolveSystemRoot();
-  if (!root) throw new Error('Cannot establish the Windows system root.');
+  if (!root) throw winSecurityError('Cannot establish the Windows system root.');
   const res = spawnSync(powerShellExe(root), powerShellArgs(script), {
     encoding: 'utf8',
     shell: false,
@@ -82,7 +95,7 @@ export function runTrustedPowerShell(script, { env = {}, spawnSync = nodeSpawnSy
   });
   if (res.error || res.status !== 0) {
     const detail = firstPlainLine(res.stderr) || res.error?.message || `exit ${res.status}`;
-    throw new Error(`Windows identity check failed: ${detail}`);
+    throw winSecurityError(`Windows identity check failed: ${detail}`);
   }
   return parseKeyValueLines(res.stdout);
 }
@@ -142,15 +155,15 @@ export function windowsPathChain(target, realpath = null) {
  */
 export function assertWindowsOwnerChain(target, opts = {}) {
   const checked = windowsPathChain(target, opts.realpath);
-  if (checked.some((p) => /[\r\n]/.test(p))) throw new Error('Refusing a path that contains a line break.');
+  if (checked.some((p) => /[\r\n]/.test(p))) throw winSecurityError('Refusing a path that contains a line break.');
   const out = runTrustedPowerShell(OWNER_SCRIPT, { ...opts, env: { HM_OWNER_CHECK_PATHS: checked.join('\n') } });
   const selfSid = out.get('self') || '';
-  if (!SID_RE.test(selfSid)) throw new Error('Unable to determine the current Windows user.');
+  if (!SID_RE.test(selfSid)) throw winSecurityError('Unable to determine the current Windows user.');
   const trusted = new Set([selfSid, ...TRUSTED_WINDOWS_OWNER_SIDS]);
   checked.forEach((p, i) => {
     const owner = out.get(`owner${i}`) || '';
     if (!trusted.has(owner)) {
-      throw new Error(
+      throw winSecurityError(
         owner === '?' || !owner
           ? `Cannot read the owner of "${p}"; refusing to trust the remote session directory.`
           : `"${p}" is owned by another user; refusing to trust the remote session directory.`
@@ -293,7 +306,7 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
     try {
       old?.kill();
     } catch {}
-    const err = new Error(`Windows identity check failed: ${reason}`);
+    const err = winSecurityError(`Windows identity check failed: ${reason}`);
     for (const r of queue.splice(0)) {
       clearTimeout(r.timer);
       r.cleanup?.();
@@ -302,7 +315,7 @@ export function createPipeIdentityHelper({ spawn = nodeSpawn, resolveSystemRoot 
   };
   const start = () => {
     const root = resolveSystemRoot();
-    if (!root) throw new Error('Cannot establish the Windows system root.');
+    if (!root) throw winSecurityError('Cannot establish the Windows system root.');
     errText = '';
     const c = spawn(powerShellExe(root), powerShellArgs(PIPE_LOOP_SCRIPT), {
       shell: false,
@@ -396,6 +409,6 @@ export async function verifyWindowsPipeServerIdentity(endpoint, expectedPid, opt
   const line = await helper.probe(parsed.name, opts.signal ? { signal: opts.signal } : undefined);
   const tab = line.indexOf('\t');
   const kind = tab >= 0 ? line.slice(0, tab) : line;
-  if (kind !== 'ok') throw new Error(`Windows identity check failed: ${line.slice(tab + 1) || 'no answer'}`);
+  if (kind !== 'ok') throw winSecurityError(`Windows identity check failed: ${line.slice(tab + 1) || 'no answer'}`);
   return judgePipeProbe(parsed, line.slice(tab + 1));
 }
