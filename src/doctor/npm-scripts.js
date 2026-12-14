@@ -13,6 +13,12 @@ import {
   deriveNpmPackageNameFromLockfilePath,
   evaluateNpmAllowScriptsPolicy,
 } from '../updater.js';
+import {
+  HIDDEN_LOCKFILE_REL,
+  readPrefixLockfileWithHidden,
+  checkHiddenLockfileAgreement,
+  findInstalledVersionsInLockfile,
+} from '../npm-lockfile-verify.js';
 import { isWslUncPath } from './helpers.js';
 import { CONTROL_CHAR_RE } from './constants.js';
 
@@ -86,6 +92,60 @@ function extractInstallLifecycleScripts(depPkg, depDir = null, fsOps = null) {
   return scripts;
 }
 
+function isPathSymlinkBelowPrefixZeroSpawn(absPrefix, filePath, fsOps = null) {
+  const rel = path.relative(absPrefix, path.resolve(filePath));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return true;
+  let cur = absPrefix;
+  for (const seg of rel.split(path.sep)) {
+    cur = path.join(cur, seg);
+    try {
+      const st = fsOps && typeof fsOps.lstatSync === 'function' ? fsOps.lstatSync(cur) : lstatSafe(cur);
+      if (st?.isSymbolicLink?.()) return true;
+    } catch {
+      // Missing path components are checked by the caller; lstat failure is not a symlink hit.
+    }
+  }
+  return false;
+}
+
+function readLockfileForZeroSpawn(absPrefix, fsOps = null) {
+  return readPrefixLockfileWithHidden(
+    absPrefix,
+    (filePath, maxBytes) => {
+      let exists = false;
+      try {
+        exists =
+          fsOps && typeof fsOps.existsSync === 'function'
+            ? Boolean(fsOps.existsSync(filePath))
+            : Boolean(lstatSafe(filePath));
+      } catch {
+        exists = true;
+      }
+      if (!exists) return { ok: false, reason: 'missing' };
+      if (isPathSymlinkBelowPrefixZeroSpawn(absPrefix, filePath, fsOps)) {
+        return { ok: false, reason: 'symlink' };
+      }
+      const json = readJsonManifestZeroSpawn(filePath, fsOps, maxBytes);
+      return json ? { ok: true, json } : { ok: false, reason: 'unreadable' };
+    },
+    MAX_NPM_LOCKFILE_BYTES
+  );
+}
+
+function collectStaleAllowScriptPins(allowScripts, allowKeys, pkgName, spec, installedVersions) {
+  const stalePrefix = `${pkgName}@`;
+  return allowKeys.filter((k) => {
+    if (!k.startsWith(stalePrefix) || k === spec || allowScripts[k] !== true) return false;
+    const parts = k
+      .slice(stalePrefix.length)
+      .split('||')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return true;
+    return !parts.some((p) => p === '*' || installedVersions.has(p));
+  });
+}
+
 function isPinnableLockfileEntryZeroSpawn(lockEntry, expectedName, expectedVersion, relPath) {
   if (!lockEntry || typeof lockEntry !== 'object' || Array.isArray(lockEntry)) return false;
   if (lockEntry.link === true || lockEntry.inBundle === true) return false;
@@ -96,6 +156,25 @@ function isPinnableLockfileEntryZeroSpawn(lockEntry, expectedName, expectedVersi
   if (canonicalName !== expectedName) return false;
   if (typeof lockEntry.version !== 'string' || lockEntry.version.trim() !== expectedVersion) return false;
   return isPinnableNpmTarballUrl(lockEntry.resolved, expectedName, expectedVersion);
+}
+
+function checkZeroSpawnPinAndHiddenSync(lockfileRes, lockEntry, pkgName, installedVersion, relPath, absPrefix) {
+  const rootPinnable = isPinnableLockfileEntryZeroSpawn(lockEntry, pkgName, installedVersion, relPath);
+  if (!rootPinnable) return { rootPinnable: false, pinnable: false, hiddenReason: null };
+  const hidden = checkHiddenLockfileAgreement(
+    lockfileRes,
+    relPath,
+    pkgName,
+    installedVersion,
+    isPinnableNpmTarballUrl,
+    deriveNpmPackageNameFromLockfilePath
+  );
+  if (hidden.ok) return { rootPinnable: true, pinnable: true, hiddenReason: null };
+  return {
+    rootPinnable: true,
+    pinnable: false,
+    hiddenReason: `${HIDDEN_LOCKFILE_REL} in ${absPrefix} is out of sync, unreadable, or lacks a pinnable registry resolved URL for ${pkgName}@${installedVersion}; run \`npm install\` in ${absPrefix} to refresh it before approving.`,
+  };
 }
 
 function isLocalNpmWrapperCandidate(entry, dir, fsOps = null) {
@@ -139,7 +218,11 @@ function isLocalNpmWrapperCandidate(entry, dir, fsOps = null) {
     ) {
       return false;
     }
-    if (!exists(path.join(absDir, 'package-lock.json'))) {
+    if (
+      !exists(path.join(absDir, 'package-lock.json')) &&
+      !exists(path.join(absDir, 'npm-shrinkwrap.json')) &&
+      !exists(path.join(absDir, 'node_modules', '.package-lock.json'))
+    ) {
       return false;
     }
     if (act?.cmd && act.cmd !== 'npm') return false;
@@ -188,25 +271,10 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
       return;
     }
 
-    // npm prefers npm-shrinkwrap.json whenever it exists: never fall back from an existing but
-    // unreadable/oversized shrinkwrap to package-lock.json (only when the shrinkwrap is absent).
-    const shrinkwrapPath = path.join(absPrefix, 'npm-shrinkwrap.json');
-    let shrinkwrapExists = false;
-    try {
-      shrinkwrapExists =
-        fsOps && typeof fsOps.existsSync === 'function'
-          ? Boolean(fsOps.existsSync(shrinkwrapPath))
-          : Boolean(lstatSafe(shrinkwrapPath));
-    } catch {
-      shrinkwrapExists = true;
-    }
-    const lockfile = shrinkwrapExists
-      ? readJsonManifestZeroSpawn(shrinkwrapPath, fsOps, MAX_NPM_LOCKFILE_BYTES)
-      : readJsonManifestZeroSpawn(path.join(absPrefix, 'package-lock.json'), fsOps, MAX_NPM_LOCKFILE_BYTES);
-    const lockPackages =
-      lockfile?.packages && typeof lockfile.packages === 'object' && !Array.isArray(lockfile.packages)
-        ? lockfile.packages
-        : null;
+    // Strict npm lockfile precedence: shrinkwrap -> package-lock -> hidden lockfile only when both are absent.
+    // Also reads node_modules/.package-lock.json alongside a root lockfile to detect stale/unpinnable hidden state.
+    const lockfileRes = readLockfileForZeroSpawn(absPrefix, fsOps);
+    const lockPackages = lockfileRes.ok && lockfileRes.packages ? lockfileRes.packages : null;
 
     const allowKeys = Object.keys(allowScripts);
     const harnessLabel = harness?.name || harness?.id || path.basename(absPrefix);
@@ -252,9 +320,13 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
 
       emittedSpecs.add(spec);
       const stalePrefix = `${pkgName}@`;
-      const stalePins = allowKeys.filter(
-        (k) => k.startsWith(stalePrefix) && k !== spec && allowScripts[k] === true
+      const installedVersions = findInstalledVersionsInLockfile(
+        lockPackages,
+        pkgName,
+        deriveNpmPackageNameFromLockfilePath
       );
+      installedVersions.add(installedVersion);
+      const stalePins = collectStaleAllowScriptPins(allowScripts, allowKeys, pkgName, spec, installedVersions);
       const scriptsSummary = scripts.map((s) => `${s.event}: ${s.command}`).join(', ');
       // `detail` goes into shareable Doctor reports: it names lifecycle events only. Command bodies can
       // carry secrets (a license key argument), so they stay in the local approval preview (`scriptsSummary`).
@@ -262,9 +334,7 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
       const remediation = canAutoFix
         ? buildNpmAllowScriptsRemediation([{ pkgName, version: installedVersion, spec }], absPrefix, {
             rootPkg,
-            lockfile: lockPackages
-              ? { ok: true, packages: lockPackages }
-              : { ok: false, reason: 'missing-lockfile' },
+            lockfile: lockfileRes,
           })
         : null;
 
@@ -285,7 +355,8 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
       };
       findings.push(finding);
 
-      const staleVersionLabel = stalePins.length > 0 ? stalePins[0].slice(stalePrefix.length) : null;
+      const staleVersionLabel =
+        stalePins.length > 0 ? stalePins.map((k) => k.slice(stalePrefix.length)).join(', ') : null;
       const aliasTag = aliasName ? ` (aliased as ${aliasName})` : '';
       const guidance = withheldReason
         ? withheldReason
@@ -358,19 +429,12 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
         (Boolean(lockName) && lockName !== depKey);
 
       if (isAlias) {
-        const trustedAliasMatch =
-          Boolean(lockName) &&
-          lockName === installedName &&
-          isSafeNpmPackageName(installedName) &&
-          isPinnableLockfileEntryZeroSpawn(lockEntry, installedName, installedVersion, relPath);
-        if (trustedAliasMatch) {
-          recordCandidate({
-            pkgName: installedName,
-            installedVersion,
-            scripts,
-            aliasName: depKey,
-            canAutoFix: true,
-          });
+        const aliasCheck =
+          Boolean(lockName) && lockName === installedName && isSafeNpmPackageName(installedName)
+            ? checkZeroSpawnPinAndHiddenSync(lockfileRes, lockEntry, installedName, installedVersion, relPath, absPrefix)
+            : { rootPinnable: false, pinnable: false, hiddenReason: null };
+        if (aliasCheck.pinnable) {
+          recordCandidate({ pkgName: installedName, installedVersion, scripts, aliasName: depKey, canAutoFix: true });
         } else {
           const displayPkgName = isSafeNpmPackageName(installedName) ? installedName : depKey;
           recordCandidate({
@@ -379,24 +443,28 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
             scripts,
             aliasName: depKey,
             canAutoFix: false,
-            withheldReason: `Aliased dependency "${depKey}" (${rawSpec || installedName || 'alias'}) lacks a matching pinnable lockfile package identity; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+            withheldReason:
+              aliasCheck.hiddenReason ||
+              `Aliased dependency "${depKey}" (${rawSpec || installedName || 'alias'}) lacks a matching pinnable lockfile package identity; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
           });
         }
         continue;
       }
 
-      const pinnableDirect = isPinnableLockfileEntryZeroSpawn(lockEntry, depKey, installedVersion, relPath);
+      const directCheck = checkZeroSpawnPinAndHiddenSync(lockfileRes, lockEntry, depKey, installedVersion, relPath, absPrefix);
       recordCandidate({
         pkgName: depKey,
         installedVersion,
         scripts,
-        canAutoFix: pinnableDirect,
-        ...(pinnableDirect
+        canAutoFix: directCheck.pinnable,
+        ...(directCheck.pinnable
           ? {}
           : {
-              withheldReason: !lockPackages
-                ? `Missing package-lock.json or npm-shrinkwrap.json in ${absPrefix}; automatic version-pinned approval is withheld. Review and approve manually with \`npm install-scripts\`.`
-                : `Lockfile entry for ${depKey}@${installedVersion} is missing or lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+              withheldReason:
+                directCheck.hiddenReason ||
+                (!lockPackages
+                  ? `Missing package-lock.json or npm-shrinkwrap.json in ${absPrefix}; automatic version-pinned approval is withheld. Review and approve manually with \`npm install-scripts\`.`
+                  : `Lockfile entry for ${depKey}@${installedVersion} is missing or lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`),
             }),
       });
     }
@@ -435,19 +503,20 @@ export function checkNpmAllowScriptsHygiene(harnesses = [], opts = {}) {
 
         const pathPkgName = deriveNpmPackageNameFromLockfilePath(relKey);
         const aliasName = pathPkgName && pathPkgName !== canonicalName ? pathPkgName : null;
-        const pinnableTransitive = isPinnableLockfileEntryZeroSpawn(entry, canonicalName, installedVersion, relKey);
-
+        const transCheck = checkZeroSpawnPinAndHiddenSync(lockfileRes, entry, canonicalName, installedVersion, relKey, absPrefix);
         recordCandidate({
           pkgName: canonicalName,
           installedVersion,
           scripts,
           aliasName,
           transitive: true,
-          canAutoFix: pinnableTransitive,
-          ...(pinnableTransitive
+          canAutoFix: transCheck.pinnable,
+          ...(transCheck.pinnable
             ? {}
             : {
-                withheldReason: `Lockfile entry for ${canonicalName}@${installedVersion} lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
+                withheldReason:
+                  transCheck.hiddenReason ||
+                  `Lockfile entry for ${canonicalName}@${installedVersion} lacks a pinnable registry resolved URL; automatic approval is withheld. Review and approve manually with \`npm install-scripts\`.`,
               }),
         });
       }
