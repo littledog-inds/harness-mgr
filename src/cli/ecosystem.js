@@ -1,3 +1,4 @@
+import { getSkillsMode, validateSkillsSyncArgs } from './skills-args.js';
 import { asciiVerbatim, c, cErr, stripAnsi, visibleLength } from '../ansi.js';
 import {
   canPromptInteractively,
@@ -1622,53 +1623,8 @@ function resolveSkillOrThrow(skills, query, resolveSkillByQuery) {
   });
 }
 
-const SKILLS_SYNC_ONLY_FLAGS = ['--all', '--strategy', '--source', '--dry-run', '-n', '--yes', '-y'];
-
 /** Statuses that leave a requested skill drifted and make `hm skills sync` exit 1. */
 const SKILL_SYNC_INCOMPLETE = new Set(['failed', 'partial', 'needs-source']);
-
-/**
- * Validate `hm skills sync` arguments; returns the skill query (or null for `--all`).
- *
- * @param {any} ctx
- * @returns {string | null}
- */
-function validateSkillsSyncArgs(ctx) {
-  const { flags, positional } = ctx;
-  for (const f of ['--plain', '--diff']) {
-    if (flags.has(f)) {
-      throw new CliError(`Conflicting option \`${f}\` cannot be used with \`hm skills sync\`.`, {
-        exitCode: 2,
-        code: 'CONFLICTING_OPTIONS',
-        hint: 'Run `hm skills sync <name> --dry-run` to preview, or `hm skills sync --all --json` for machine-readable results.',
-      });
-    }
-  }
-  if (positional.length > 2) {
-    throw new CliError(`Unexpected argument "${cleanSingleLine(positional[2])}": \`hm skills sync\` takes one skill name.`, {
-      exitCode: 2,
-      code: 'UNEXPECTED_ARG',
-      hint: 'Run `hm skills sync <name>` for one skill, or `hm skills sync --all` for every drifted skill.',
-    });
-  }
-  const name = typeof positional[1] === 'string' && positional[1].trim() ? positional[1].trim() : null;
-  const all = flags.has('--all');
-  if (name && all) {
-    throw new CliError('Conflicting arguments: pass a skill name or `--all`, not both.', {
-      exitCode: 2,
-      code: 'CONFLICTING_OPTIONS',
-      hint: `Run \`hm skills sync ${cleanSingleLine(name)}\` or \`hm skills sync --all\`.`,
-    });
-  }
-  if (!name && !all) {
-    throw new CliError('`hm skills sync` needs a skill name or `--all`.', {
-      exitCode: 2,
-      code: 'MISSING_ARG',
-      hint: 'Run `hm skills sync <name>` for one skill, or `hm skills sync --all --dry-run` to preview every drifted skill.',
-    });
-  }
-  return name;
-}
 
 /**
  * The JSON/text record for one skill in `hm skills sync`.
@@ -1964,14 +1920,11 @@ export async function cmdSkills(ctx) {
   if (typeof positional?.[0] === 'string' && positional[0].toLowerCase() === 'sync') {
     return cmdSkillsSync(ctx);
   }
-  for (const f of SKILLS_SYNC_ONLY_FLAGS) {
-    if (flags.has(f)) {
-      throw new CliError(`Option \`${f}\` is only valid with \`hm skills sync\`.`, {
-        exitCode: 2,
-        code: 'INVALID_OPTION',
-        hint: `Run \`hm skills sync ${f === '--all' ? '' : '<name> '}${f}\` or \`hm skills --help\`.`,
-      });
-    }
+  const mode = getSkillsMode(ctx);
+  if (mode !== 'list') {
+    const targetCwd = resolveValidatedCliCwd(flags, ctx.cliCwd);
+    const { cmdSkillsBudget, cmdSkillsLint } = await import('./skills-budget.js');
+    return mode === 'lint' ? cmdSkillsLint(ctx, targetCwd) : cmdSkillsBudget(ctx, targetCwd);
   }
   const { scanSkills, resolveSkillByQuery } = await import('../ecosystem/skills.js');
   const skills = scanSkills();

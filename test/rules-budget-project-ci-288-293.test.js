@@ -315,7 +315,10 @@ test('#288: auditRulesBudget walks global + project + @imports + alwaysApply .md
   );
   writeEnsure(path.join(sb.cwd, '.cursorrules'), '# Legacy cursorrules\nOld rule.\n');
 
+  writeEnsure(path.join(sb.cwd, '.windsurfrules'), '# Windsurf rules\n');
   const budget = auditRulesBudget({ homeDir: sb.homeDir, cwd: sb.cwd, includeGlobal: true });
+  const windsurf = budget.harnesses.find((h) => h.harnessId === 'windsurf');
+  assert.equal(windsurf?.files[0]?.format, 'windsurfrules');
   const claude = budget.harnesses.find((h) => h.harnessId === 'claude');
   assert.ok(claude, 'Expected Claude Code budget chain');
   assert.equal(claude.totalFiles, 3, 'Global CLAUDE.md + project CLAUDE.md + @imported extra-standards.md');

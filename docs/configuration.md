@@ -197,7 +197,8 @@ A repository can commit an optional `hm.json` that declares what a contributor's
   "harnesses": ["claude", { "id": "codex", "minVersion": "0.10.0", "optional": true }],
   "mcp": ["github", { "name": "context7", "scope": "project", "harness": ["claude", "codex"] }],
   "instructions": ["AGENTS.md"],
-  "rules": { "maxChars": 8000, "maxLines": 200, "maxTokens": 2000, "requireCanonical": true }
+  "rules": { "maxChars": 8000, "maxLines": 200, "maxTokens": 2000, "requireCanonical": true },
+  "skills": { "maxDescriptionChars": 300, "maxDiscoveryTokens": 2000, "maxBodyLines": false }
 }
 ```
 
@@ -209,6 +210,7 @@ A repository can commit an optional `hm.json` that declares what a contributor's
 | `mcp` (alias `requiredMcps`) | Server names or `{ name, scope, harness, optional }` objects, where `scope` is `any`, `project`, `user`, or `global` | Each MCP server is configured in that scope for the named CLIs |
 | `instructions` (alias `canonicalInstructions`) | Repository-relative paths | Each instruction file exists and is readable |
 | `rules` | `maxChars`, `maxLines`, `maxTokens`, `requireCanonical` | Instruction files stay under the limits; `requireCanonical` requires `AGENTS.md` when `instructions` is empty |
+| `skills` | `maxDescriptionChars` (default `1024`), `maxDiscoveryTokens` (default `4000`), `maxBodyLines` (default `300`), `requireCursorGlobs` (default `true`), `allowStartupSkillImports` (default `false`). Set a numeric limit to `false` to turn its check off | The [skill progressive-disclosure checks](./cli-reference.md#skill-context-budget-and-lint) in `hm skills lint`, `hm doctor --project`, and `hm doctor` |
 
 A missing required CLI, MCP server, or instruction file is an error, and an entry marked `optional` is a warning. Size limits, an outdated CLI, and a version `hm` cannot read are warnings. An invalid `hm.json` is an error that lists each problem.
 

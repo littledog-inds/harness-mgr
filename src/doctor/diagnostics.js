@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
 import { auditRulesBudget } from '../ecosystem/rules.js';
+import { hostSkillBudgetFindings } from './skill-budget.js';
 import { checkGitignoreLeaksSync, collectRepoMcpServersInChain } from '../project-audit.js';
 import { discoverProjectManifest, evaluateProjectManifest } from '../project-manifest.js';
 import { redactSensitiveOutput } from '../redaction.js';
@@ -498,6 +499,8 @@ export function runDoctorDiagnostics({
     items.push(it);
   }
 
+  /** @type {ReturnType<typeof discoverProjectManifest> | null} */
+  let manifestDiscoveryCache = null;
   // 3c. Startup rules budget, deprecated .cursorrules, duplicate paragraphs & Git .gitignore leaks (#288)
   if (effectiveCwd) {
     const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
@@ -523,24 +526,14 @@ export function runDoctorDiagnostics({
         actions: ['preview', 'open-config'],
       });
     }
-    for (const h of rulesBudget.harnesses) {
-      if (h.status === 'ok') continue;
-      const primary = h.files[0];
-      const k = `instruction-size:startup-budget:${h.harnessId}`;
-      if (existingKeys.has(k)) continue;
-      existingKeys.add(k);
-      items.push({
-        key: k,
-        kind: 'instruction-size',
-        severity: h.status === 'error' ? 'error' : 'warn',
-        title: `Startup instruction budget high for ${h.harness} (~${h.estimatedTokens} tokens)`,
-        subtitle: `${h.totalFiles} file(s) · ~${h.estimatedTokens} tok`,
-        detail: `${h.harness} loads ${h.totalFiles} startup instruction file(s) totaling ${h.totalLines} lines (${formatBytes(h.totalBytes)}, ~${h.estimatedTokens} tokens). Run \`hm rules --budget\` to inspect.`,
-        harness: h.harnessId,
-        path: primary?.path || null,
-        sizeBytes: h.totalBytes,
-        actions: primary?.path ? ['preview', 'open-config'] : [],
-      });
+    manifestDiscoveryCache = discoverProjectManifest(effectiveCwd, { platform });
+    const skillFindings = hostSkillBudgetFindings({
+      rulesBudget, ecosystem, cwd: effectiveCwd, homeDir: effectiveHomeDir, manifest: manifestDiscoveryCache, formatHostBytes: formatBytes,
+    });
+    for (const finding of skillFindings) {
+      if (existingKeys.has(finding.key)) continue;
+      existingKeys.add(finding.key);
+      items.push({ ...finding, actions: finding.path ? ['preview', 'open-config'] : [] });
     }
     for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
       const k = `instruction-hygiene:duplicate-paragraph:${dup.hash}`;
@@ -567,7 +560,7 @@ export function runDoctorDiagnostics({
   // 3d. Optional project manifest (`hm.json`) validation (#298)
   let projectManifest = null;
   if (effectiveCwd) {
-    const manifestDiscovery = discoverProjectManifest(effectiveCwd, { platform });
+    const manifestDiscovery = manifestDiscoveryCache || discoverProjectManifest(effectiveCwd, { platform });
     if (manifestDiscovery.found) {
       const existingKeys = new Set(items.map((it) => it?.key).filter(Boolean));
       const repoMcps = collectRepoMcpServersInChain(effectiveCwd, {

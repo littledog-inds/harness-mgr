@@ -14,6 +14,7 @@ import { readFileBoundedSingleFd } from './diff.js';
 import { redactSensitiveOutput } from './redaction.js';
 import { isRemoteOrWslUncPath, resolveLocalPathSafe } from './ecosystem/shared.js';
 import { countRuleLines, estimateRuleTokens } from './ecosystem/rules.js';
+import { isPlainObject, parseManifestRules, parseManifestSkills, safeErrorToken } from './project-manifest-validation.js';
 
 const MANIFEST_FILENAME = 'hm.json';
 export const MAX_MANIFEST_BYTES = 128 * 1024; // 128 KiB hard cap
@@ -38,11 +39,11 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   'instructions',
   'canonicalInstructions',
   'rules',
+  'skills',
 ]);
 const ALLOWED_HARNESS_OBJ_KEYS = new Set(['id', 'minVersion', 'optional']);
 const ALLOWED_HARNESS_MAP_VAL_KEYS = new Set(['minVersion', 'optional']);
 const ALLOWED_MCP_OBJ_KEYS = new Set(['name', 'scope', 'harness', 'optional']);
-const ALLOWED_RULES_KEYS = new Set(['maxChars', 'maxLines', 'maxTokens', 'requireCanonical']);
 const VALID_MCP_SCOPES = new Set(['any', 'project', 'user', 'global']);
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
@@ -76,6 +77,8 @@ const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
  * }} ManifestRulesConfig
  */
 
+/** @typedef {import('./project-manifest-validation.js').ManifestSkillsConfig} ManifestSkillsConfig */
+
 /**
  * @typedef {{
  *   schemaVersion: number,
@@ -85,6 +88,7 @@ const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
  *   mcp: ManifestMcpReq[],
  *   instructions: string[],
  *   rules: ManifestRulesConfig,
+ *   skills: ManifestSkillsConfig,
  * }} NormalizedProjectManifest
  */
 
@@ -124,35 +128,12 @@ function foldPathKey(relPath, platform = process.platform) {
 }
 
 /**
- * Redact and bound an untrusted label (e.g. unknown key name) before placing in validation errors.
- * @param {unknown} raw
- * @param {number} [maxLen]
- * @returns {string}
- */
-function safeErrorToken(raw, maxLen = 48) {
-  const redacted = redactSensitiveOutput(String(raw ?? '')).replace(/[\r\n\t]+/g, ' ').trim();
-  if (redacted.length <= maxLen) return redacted;
-  return `${redacted.slice(0, maxLen)}...`;
-}
-
-/**
  * Redact all validation error strings before storing or returning them.
  * @param {string[]} errors
  * @returns {string[]}
  */
 function redactErrorList(errors) {
   return errors.map((msg) => redactSensitiveOutput(String(msg ?? '')));
-}
-
-/**
- * Return true when `val` is a plain JSON object (non-null, non-array).
- * @param {unknown} val
- * @returns {val is Record<string, unknown>}
- */
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -735,54 +716,8 @@ export function validateProjectManifest(rawTextOrObj, opts = {}) {
     }
   }
 
-  // rules constraints
-  /** @type {ManifestRulesConfig} */
-  const rules = {
-    maxChars: null,
-    maxLines: null,
-    maxTokens: null,
-    requireCanonical: false,
-  };
-  if (parsed.rules !== undefined) {
-    if (!isPlainObject(parsed.rules)) {
-      errors.push('Field "rules" must be an object.');
-    } else {
-      for (const k of Object.keys(parsed.rules)) {
-        if (!ALLOWED_RULES_KEYS.has(k)) {
-          errors.push(`Unknown property "${safeErrorToken(k)}" in "rules".`);
-        }
-      }
-      const rObj = parsed.rules;
-      if (rObj.maxChars !== undefined && rObj.maxChars !== null) {
-        if (typeof rObj.maxChars !== 'number' || !Number.isInteger(rObj.maxChars) || rObj.maxChars < 1 || rObj.maxChars > 10_000_000) {
-          errors.push('Field "rules.maxChars" must be a positive integer (1..10000000).');
-        } else {
-          rules.maxChars = rObj.maxChars;
-        }
-      }
-      if (rObj.maxLines !== undefined && rObj.maxLines !== null) {
-        if (typeof rObj.maxLines !== 'number' || !Number.isInteger(rObj.maxLines) || rObj.maxLines < 1 || rObj.maxLines > 100_000) {
-          errors.push('Field "rules.maxLines" must be a positive integer (1..100000).');
-        } else {
-          rules.maxLines = rObj.maxLines;
-        }
-      }
-      if (rObj.maxTokens !== undefined && rObj.maxTokens !== null) {
-        if (typeof rObj.maxTokens !== 'number' || !Number.isInteger(rObj.maxTokens) || rObj.maxTokens < 1 || rObj.maxTokens > 2_500_000) {
-          errors.push('Field "rules.maxTokens" must be a positive integer (1..2500000).');
-        } else {
-          rules.maxTokens = rObj.maxTokens;
-        }
-      }
-      if (rObj.requireCanonical !== undefined) {
-        if (typeof rObj.requireCanonical !== 'boolean') {
-          errors.push('Field "rules.requireCanonical" must be a boolean.');
-        } else {
-          rules.requireCanonical = rObj.requireCanonical;
-        }
-      }
-    }
-  }
+  const rules = parseManifestRules(parsed.rules, errors);
+  const skills = parseManifestSkills(parsed.skills, errors);
 
   if (errors.length > 0) {
     return { valid: false, errors: redactErrorList(errors), errorLine, manifest: null };
@@ -800,6 +735,7 @@ export function validateProjectManifest(rawTextOrObj, opts = {}) {
       mcp: mcpList,
       instructions,
       rules,
+      skills,
     },
   };
 }

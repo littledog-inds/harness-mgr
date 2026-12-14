@@ -1,0 +1,482 @@
+// Skill progressive-disclosure measurement (#742).
+// Tier 1: frontmatter `name` + `description`, which harnesses load at startup for every
+// auto-invocable skill. Tier 2: the SKILL.md body, loaded when the skill runs. Tier 3: files under
+// `references/` and `scripts/`, loaded only when the body asks for them.
+// Read-only and bounded: no symlink is followed out of a skill directory, and no remote path is probed.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { readFileBoundedSingleFd } from '../diff.js';
+import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
+import { normalizeFsPath } from '../platform.js';
+import { MAX_ECO_READ_BYTES, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
+import { parseSkillFrontmatter } from './skill-frontmatter.js';
+
+export const TIER3_DIRS = Object.freeze(['references', 'scripts']);
+const MAX_TIER3_DEPTH = 6;
+const MAX_TIER3_ENTRIES = 1000;
+const MAX_TIER3_FILE_READ_BYTES = 512 * 1024;
+// Line counts stop (and `capped` is set) past this per-skill read budget; bytes and tokens still count every walked file.
+const MAX_TIER3_TOTAL_READ_BYTES = 2 * 1024 * 1024;
+const MAX_REFERENCE_LINKS = 64;
+const MAX_REFERENCE_SPEC_LEN = 512;
+const MAX_WORKSPACE_SKILLS = 1024;
+
+// Same semantics as `countRuleLines` / `estimateRuleTokens` in rules.js. Kept local so `scanSkills`
+// (which imports this module) does not load the rules scanner (#269 startup-scan budget).
+/** @param {string} text */
+function countRuleLines(text) {
+  if (typeof text !== 'string' || !text) return 0;
+  const trimmedEnd = text.endsWith('\r\n') ? text.slice(0, -2) : text.endsWith('\n') ? text.slice(0, -1) : text;
+  return trimmedEnd ? trimmedEnd.split(/\r?\n/).length : 0;
+}
+/** @param {number} bytes */
+function estimateRuleTokens(bytes) {
+  return typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes / 4) : 0;
+}
+
+/**
+ * Workspace skill roots that `hm skills lint` and `hm doctor --project` read, and the harnesses that load each.
+ * @type {ReadonlyArray<{ rel: string[], label: string, harnessIds: string[] }>}
+ */
+export const WORKSPACE_SKILL_ROOTS = Object.freeze([
+  { rel: ['.claude', 'skills'], label: '.claude/skills', harnessIds: ['claude', 'opencode'] },
+  { rel: ['.agents', 'skills'], label: '.agents/skills', harnessIds: ['codex', 'gemini', 'opencode'] },
+  { rel: ['.codex', 'skills'], label: '.codex/skills', harnessIds: ['codex'] },
+  { rel: ['.gemini', 'skills'], label: '.gemini/skills', harnessIds: ['gemini'] },
+  { rel: ['.opencode', 'skills'], label: '.opencode/skills', harnessIds: ['opencode'] },
+  { rel: ['.cursor', 'skills'], label: '.cursor/skills', harnessIds: ['cursor'] },
+]);
+
+/**
+ * @typedef {{ chars: number, bytes: number, lines: number, estimatedTokens: number }} TierSize
+ * @typedef {{ link: string, line: number, reason: 'missing' | 'outside-skill' }} DanglingReference
+ * @typedef {{
+ *   name: string,
+ *   description: string,
+ *   hasFrontmatter: boolean,
+ *   disableModelInvocation: boolean,
+ *   paths: string[],
+ *   tier1: TierSize,
+ *   tier2: TierSize,
+ *   tier3: { files: number, bytes: number, lines: number, estimatedTokens: number, referencesFiles: number, scriptsFiles: number, symlinksSkipped: number, capped: boolean },
+ *   hasReferencesDir: boolean,
+ *   danglingReferences: DanglingReference[],
+ *   truncated: boolean,
+ * }} SkillDisclosure
+ */
+
+/**
+ * @param {string} text
+ * @returns {TierSize}
+ */
+/**
+ * Count Unicode code points, not UTF-16 code units, so an emoji counts as one character.
+ *
+ * @param {string} text
+ * @returns {number}
+ */
+export function countChars(text) {
+  let n = 0;
+  for (const _ of typeof text === 'string' ? text : '') n++;
+  return n;
+}
+
+function measureText(text) {
+  const bytes = Buffer.byteLength(text, 'utf8');
+  return { chars: countChars(text), bytes, lines: countRuleLines(text), estimatedTokens: estimateRuleTokens(bytes) };
+}
+
+/**
+ * Parse a YAML `paths:` value: an inline flow list, a comma-separated scalar, or block `- item` lines.
+ *
+ * @param {string} rawVal
+ * @param {string[]} blockItems
+ * @returns {string[]}
+ */
+function parsePathsValue(rawVal, blockItems) {
+  const val = rawVal.trim();
+  /** @type {string[]} */
+  let parts = [];
+  if (val.startsWith('[') && val.endsWith(']')) parts = val.slice(1, -1).split(',');
+  else if (val) parts = val.split(',');
+  else parts = blockItems;
+  return parts.map((p) => stripYamlScalar(p.trim())).filter((p) => typeof p === 'string' && p.length > 0);
+}
+
+/**
+ * Split SKILL.md text into frontmatter facts that decide disclosure and the body text.
+ *
+ * @param {string} text
+ * @param {string} [fallbackName]
+ * @returns {{ name: string, description: string, hasFrontmatter: boolean, disableModelInvocation: boolean, paths: string[], body: string, bodyStartLine: number }}
+ */
+export function parseSkillDisclosure(text, fallbackName = 'unknown') {
+  const src = typeof text === 'string' ? text.replace(/^﻿/, '') : '';
+  const meta = parseSkillFrontmatter(src, fallbackName);
+  const out = {
+    name: meta.name,
+    description: meta.description || '',
+    hasFrontmatter: false,
+    disableModelInvocation: false,
+    paths: /** @type {string[]} */ ([]),
+    body: src,
+    bodyStartLine: 1,
+  };
+  const lines = src.split(/\r?\n/);
+  if (lines.length < 2 || lines[0].trim() !== '---') return out;
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx === -1) return out;
+  out.hasFrontmatter = true;
+  out.body = lines.slice(endIdx + 1).join('\n');
+  out.bodyStartLine = endIdx + 2;
+  for (let i = 1; i < endIdx; i++) {
+    const raw = lines[i];
+    if (raw.length === 0 || raw[0] === ' ' || raw[0] === '\t' || raw[0] === '#') continue;
+    const colon = raw.indexOf(':');
+    if (colon <= 0) continue;
+    const key = raw.slice(0, colon).trim().toLowerCase();
+    const afterColon = raw.slice(colon + 1);
+    const commentIdx = afterColon.search(/[ \t]#/);
+    const rawVal = commentIdx === -1 ? afterColon : afterColon.slice(0, commentIdx);
+    if (key === 'disable-model-invocation') {
+      out.disableModelInvocation = stripYamlScalar(rawVal.trim()).toLowerCase() === 'true';
+    } else if (key === 'paths') {
+      /** @type {string[]} */
+      const blockItems = [];
+      for (let j = i + 1; j < endIdx; j++) {
+        const t = lines[j].trim();
+        if (!t) continue;
+        if (!t.startsWith('- ')) break;
+        blockItems.push(t.slice(2));
+      }
+      out.paths = parsePathsValue(rawVal, blockItems);
+    }
+  }
+  return out;
+}
+
+/** Characters that end a link target in Markdown prose. */
+const LINK_TERMINATORS = new Set([' ', '\t', ')', '`', "'", '"', '<', '>', ']', '#', '?', '|', '*']);
+/** Characters allowed directly before a `references/` link. */
+const LINK_PREFIXES = new Set(['(', '`', '"', "'", '[', '<', ' ', '\t', ':']);
+
+/**
+ * Find `references/...` and `scripts/...` link targets in a SKILL.md body, skipping fenced code.
+ * Linear scan (no regex backtracking).
+ *
+ * @param {string} body
+ * @param {number} [firstLine] 1-based line number of the body's first line in SKILL.md
+ * @returns {Array<{ link: string, line: number }>}
+ */
+export function extractTier3Links(body, firstLine = 1) {
+  /** @type {Array<{ link: string, line: number }>} */
+  const out = [];
+  const seen = new Set();
+  if (typeof body !== 'string' || !body) return out;
+  const lines = body.split(/\r?\n/);
+  /** @type {string | null} opening fence delimiter (``` or ~~~, 3+ chars) */
+  let fence = null;
+  for (let li = 0; li < lines.length && out.length < MAX_REFERENCE_LINKS; li++) {
+    const line = lines[li];
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(?:`{3,}|~{3,})/.exec(trimmed);
+    if (fence === null) {
+      if (fenceMatch) {
+        fence = fenceMatch[0];
+        continue;
+      }
+    } else {
+      // CommonMark: a closing fence uses the same character, is at least as long, and has nothing after it.
+      const delim = fenceMatch ? fenceMatch[0] : '';
+      if (delim && delim[0] === fence[0] && delim.length >= fence.length && !trimmed.slice(delim.length).trim()) fence = null;
+      continue;
+    }
+    for (const dir of TIER3_DIRS) {
+      const needle = `${dir}/`;
+      let from = 0;
+      while (from < line.length) {
+        const idx = line.indexOf(needle, from);
+        if (idx === -1) break;
+        from = idx + needle.length;
+        let start = idx;
+        if (idx >= 2 && line[idx - 1] === '/' && line[idx - 2] === '.') start = idx - 2;
+        const before = start > 0 ? line[start - 1] : ' ';
+        if (!LINK_PREFIXES.has(before)) continue;
+        let end = idx + needle.length;
+        while (end < line.length && !LINK_TERMINATORS.has(line[end]) && end - idx < MAX_REFERENCE_SPEC_LEN) end++;
+        let link = line.slice(idx, end);
+        while (link.length > needle.length && /[.,:;!]$/.test(link)) link = link.slice(0, -1);
+        if (link.length <= needle.length || link.includes('{') || link.includes('$')) continue;
+        if (seen.has(link)) continue;
+        seen.add(link);
+        out.push({ link, line: firstLine + li });
+        if (out.length >= MAX_REFERENCE_LINKS) break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Check `references/` and `scripts/` links against the skill directory. A link that leaves the
+ * directory (`references/../../x`) counts as dangling without touching the outside path.
+ *
+ * @param {string} body
+ * @param {string} skillRealDir
+ * @param {number} [firstLine]
+ * @returns {DanglingReference[]}
+ */
+export function findDanglingTier3Links(body, skillRealDir, firstLine = 1) {
+  /** @type {DanglingReference[]} */
+  const out = [];
+  for (const { link, line } of extractTier3Links(body, firstLine)) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(link);
+    } catch {
+      decoded = link;
+    }
+    const segments = decoded.split('/').filter(Boolean);
+    if (!isPathInsideDir(path.resolve(skillRealDir, ...segments), skillRealDir)) {
+      out.push({ link, line, reason: 'outside-skill' });
+      continue;
+    }
+    // Resolve every component physically, `..` included (`path.resolve` would collapse `linked/..`
+    // before a linked directory is followed): the result must still land inside the skill.
+    const res = resolveLocalPathSafe(`${skillRealDir}${path.sep}${segments.join(path.sep)}`, { rejectProtectedAuth: false });
+    if (!res.ok || !res.path) {
+      out.push({ link, line, reason: 'missing' });
+    } else if (!isPathInsideDir(res.path, skillRealDir)) {
+      out.push({ link, line, reason: 'outside-skill' });
+    }
+  }
+  return out;
+}
+
+/**
+ * Sum Tier 3 files under `references/` and `scripts/`. Symlinks are counted as skipped, never followed.
+ *
+ * @param {string} skillRealDir
+ */
+export function measureTier3(skillRealDir) {
+  const totals = {
+    files: 0,
+    bytes: 0,
+    lines: 0,
+    estimatedTokens: 0,
+    referencesFiles: 0,
+    scriptsFiles: 0,
+    symlinksSkipped: 0,
+    capped: false,
+  };
+  let entries = 0;
+  let readBudget = MAX_TIER3_TOTAL_READ_BYTES;
+  for (const dir of TIER3_DIRS) {
+    const root = path.join(skillRealDir, dir);
+    const rootSt = lstatSafe(root);
+    if (!rootSt) continue;
+    if (rootSt.isSymbolicLink()) {
+      totals.symlinksSkipped++;
+      continue;
+    }
+    if (!rootSt.isDirectory()) continue;
+    /** @type {Array<{ dir: string, depth: number }>} */
+    const stack = [{ dir: root, depth: 0 }];
+    while (stack.length > 0) {
+      const cur = /** @type {{ dir: string, depth: number }} */ (stack.pop());
+      let dirents;
+      try {
+        dirents = fs.readdirSync(cur.dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      dirents.sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of dirents) {
+        if (++entries > MAX_TIER3_ENTRIES) {
+          totals.capped = true;
+          break;
+        }
+        const full = path.join(cur.dir, ent.name);
+        if (ent.isSymbolicLink()) {
+          totals.symlinksSkipped++;
+        } else if (ent.isDirectory()) {
+          if (cur.depth + 1 < MAX_TIER3_DEPTH) stack.push({ dir: full, depth: cur.depth + 1 });
+          else totals.capped = true;
+        } else if (ent.isFile()) {
+          const st = lstatSafe(full);
+          if (!st) continue;
+          totals.files++;
+          if (dir === 'references') totals.referencesFiles++;
+          else totals.scriptsFiles++;
+          totals.bytes += st.size;
+          if (st.size <= MAX_TIER3_FILE_READ_BYTES && st.size <= readBudget) {
+            const res = readFileBoundedSingleFd(full, MAX_TIER3_FILE_READ_BYTES);
+            if (res.ok) {
+              readBudget -= st.size;
+              totals.lines += countRuleLines(res.text);
+            }
+          } else {
+            totals.capped = true;
+          }
+        }
+      }
+      if (totals.capped && entries > MAX_TIER3_ENTRIES) break;
+    }
+  }
+  totals.estimatedTokens = estimateRuleTokens(totals.bytes);
+  return totals;
+}
+
+/**
+ * Measure Tier 1/2/3 footprints of one skill from its SKILL.md text and real directory.
+ *
+ * @param {{ text: string, skillRealDir: string | null, fallbackName?: string, truncated?: boolean }} opts
+ * @returns {SkillDisclosure}
+ */
+export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unknown', truncated = false }) {
+  const parsed = parseSkillDisclosure(text, fallbackName);
+  const tier1Text = parsed.description ? `${parsed.name}: ${parsed.description}` : parsed.name;
+  const tier3 = skillRealDir
+    ? measureTier3(skillRealDir)
+    : { files: 0, bytes: 0, lines: 0, estimatedTokens: 0, referencesFiles: 0, scriptsFiles: 0, symlinksSkipped: 0, capped: false };
+  const refsSt = skillRealDir ? lstatSafe(path.join(skillRealDir, 'references')) : null;
+  return {
+    name: parsed.name,
+    description: parsed.description,
+    hasFrontmatter: parsed.hasFrontmatter,
+    disableModelInvocation: parsed.disableModelInvocation,
+    paths: parsed.paths,
+    tier1: measureText(tier1Text),
+    tier2: measureText(parsed.body),
+    tier3,
+    hasReferencesDir: Boolean(refsSt && refsSt.isDirectory()),
+    danglingReferences: skillRealDir ? findDanglingTier3Links(parsed.body, skillRealDir, parsed.bodyStartLine) : [],
+    truncated: Boolean(truncated),
+  };
+}
+
+/**
+ * Read a SKILL.md through a validated local path and measure it. Returns `null` when the file is
+ * missing, remote, or unreadable.
+ *
+ * @param {string} skillFile
+ * @param {{ fallbackName?: string, containmentRoots?: string[] | null }} [opts]
+ * @returns {(SkillDisclosure & { realPath: string, realDir: string }) | null}
+ */
+export function measureSkillFile(skillFile, { fallbackName, containmentRoots = null } = {}) {
+  const res = resolveLocalPathSafe(skillFile, { rejectProtectedAuth: true });
+  if (!res.ok || !res.isFile || !res.path) return null;
+  if (Array.isArray(containmentRoots) && !containmentRoots.some((r) => isPathInsideDir(res.path, r))) return null;
+  const read = readFileBoundedSingleFd(res.path, MAX_ECO_READ_BYTES, res.identity ? { expectedIdentity: res.identity } : null);
+  if (!read.ok) return null;
+  const realDir = path.dirname(res.path);
+  const measured = measureSkillDisclosure({
+    text: read.text,
+    skillRealDir: realDir,
+    fallbackName: fallbackName || path.basename(path.dirname(skillFile)),
+    truncated: read.truncated,
+  });
+  return { ...measured, realPath: res.path, realDir };
+}
+
+/**
+ * @typedef {{
+ *   name: string,
+ *   scope: string,
+ *   path: string,
+ *   harnessIds: string[],
+ *   disclosure: SkillDisclosure & { realPath?: string, realDir?: string },
+ * }} SkillCopy
+ */
+
+/**
+ * Collect repository skills from the workspace skill roots. Repo-only: a skill whose real path
+ * leaves `containmentRoots` (for example a link into the home directory) is skipped. `truncated`
+ * is true when the skill cap stopped the scan, so callers never report an incomplete scan as clean.
+ *
+ * @param {{ cwd: string, containmentRoots?: string[] }} opts
+ * @returns {{ skills: SkillCopy[], truncated: boolean, limit: number }}
+ */
+export function collectWorkspaceSkills({ cwd, containmentRoots }) {
+  /** @type {SkillCopy[]} */
+  const out = [];
+  const done = (truncated = false) => ({ skills: out, truncated, limit: MAX_WORKSPACE_SKILLS });
+  if (typeof cwd !== 'string' || !cwd.trim()) return done();
+  const roots = Array.isArray(containmentRoots) && containmentRoots.length > 0 ? containmentRoots : [path.resolve(cwd)];
+  /** @type {Map<string, SkillCopy>} */
+  const byReal = new Map();
+  for (const root of WORKSPACE_SKILL_ROOTS) {
+    const dir = path.join(cwd, ...root.rel);
+    const dirRes = resolveLocalPathSafe(dir, { rejectProtectedAuth: false });
+    if (!dirRes.ok || !dirRes.isDirectory || !dirRes.path) continue;
+    if (!roots.some((r) => isPathInsideDir(dirRes.path, r))) continue;
+    let dirents;
+    try {
+      dirents = fs.readdirSync(dirRes.path, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    dirents.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of dirents) {
+      if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
+      const skillFile = path.join(dir, ent.name, 'SKILL.md');
+      // Identify the skill before measuring it, so an alias of a measured skill is merged, not re-read.
+      const identity = resolveLocalPathSafe(skillFile, { rejectProtectedAuth: true });
+      if (!identity.ok || !identity.isFile || !identity.path) continue;
+      const existing = byReal.get(normalizeFsPath(identity.path));
+      if (existing) {
+        for (const id of root.harnessIds) if (!existing.harnessIds.includes(id)) existing.harnessIds.push(id);
+        continue;
+      }
+      if (out.length >= MAX_WORKSPACE_SKILLS) return done(true);
+      const measured = measureSkillFile(skillFile, { fallbackName: ent.name, containmentRoots: roots });
+      if (!measured) continue;
+      const realKey = normalizeFsPath(measured.realPath);
+      const copy = {
+        name: measured.name,
+        scope: root.label,
+        path: skillFile,
+        harnessIds: [...root.harnessIds],
+        disclosure: measured,
+      };
+      byReal.set(realKey, copy);
+      out.push(copy);
+    }
+  }
+  return done();
+}
+
+/**
+ * Measure every valid copy of scanned skills once per real path. Sets `disclosure` on each copy and
+ * on the skill itself (its primary copy).
+ *
+ * @template {Array<any>} T
+ * @param {T} skills `scanSkills()` records
+ * @returns {T}
+ */
+export function attachSkillDisclosure(skills) {
+  /** @type {Map<string, ReturnType<typeof measureSkillFile>>} */
+  const cache = new Map();
+  for (const sk of Array.isArray(skills) ? skills : []) {
+    for (const copy of Array.isArray(sk?.copyHashes) ? sk.copyHashes : []) {
+      if (!copy || copy.isDanglingSymlink || copy.disclosure || typeof copy.realPath !== 'string') continue;
+      const key = normalizeFsPath(copy.realPath);
+      if (!cache.has(key)) {
+        const fallbackName = path.basename(path.dirname(copy.path || copy.realPath));
+        cache.set(key, measureSkillFile(copy.realPath, { fallbackName }));
+      }
+      const m = cache.get(key);
+      if (m) copy.disclosure = m;
+    }
+    const primary = (Array.isArray(sk?.copyHashes) ? sk.copyHashes : []).find((c) => c && c.disclosure);
+    if (primary) sk.disclosure = primary.disclosure;
+  }
+  return skills;
+}

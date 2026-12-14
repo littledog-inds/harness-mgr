@@ -1140,6 +1140,7 @@ export function extractSignificantParagraphs(text) {
  *       truncated: boolean,
  *       deprecated: boolean,
  *       alwaysApply?: boolean,
+ *       globs?: string[],
  *       importedFrom?: string | null,
  *     }>,
  *     totalFiles: number,
@@ -1292,7 +1293,7 @@ export function auditRulesBudget({
    * @param {{
    *   harnessId: string,
    *   harness: string,
-   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, allowedRoots?: string[] }>,
+   *   entries: Array<{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], allowedRoots?: string[] }>,
    *   followImports?: boolean,
    *   conditionalMdcCount?: number,
    *   conditionalRuleCount?: number,
@@ -1306,7 +1307,7 @@ export function auditRulesBudget({
     const expandedMinHop = new Map();
 
     /**
-     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, importedFrom?: string | null, allowedRoots?: string[] }} item
+     * @param {{ path: string, fileName: string, scope: 'global' | 'ancestor' | 'workspace' | 'import', format: string, deprecated?: boolean, alwaysApply?: boolean, globs?: string[], importedFrom?: string | null, allowedRoots?: string[] }} item
      * @param {number} hop
      */
     const addFile = (item, hop) => {
@@ -1337,6 +1338,7 @@ export function auditRulesBudget({
           truncated: readRes.truncated,
           deprecated: Boolean(item.deprecated),
           ...(typeof item.alwaysApply === 'boolean' ? { alwaysApply: item.alwaysApply } : {}),
+          ...(Array.isArray(item.globs) ? { globs: item.globs } : {}),
           ...(item.importedFrom ? { importedFrom: item.importedFrom } : {}),
         };
         chainFiles.push(rec);
@@ -1659,6 +1661,7 @@ export function auditRulesBudget({
           scope: 'workspace',
           format: 'cursor-mdc',
           alwaysApply: true,
+          globs: fm.globs,
         });
       } else {
         conditionalMdcCount++;
@@ -1681,38 +1684,19 @@ export function auditRulesBudget({
     if (rep) harnessReports.push(rep);
   }
 
-  // 5. GitHub Copilot
+  // 5–6. GitHub Copilot and Windsurf each load one workspace instruction file.
   if (cleanCwd) {
-    const rep = buildHarnessChain({
-      harnessId: 'copilot',
-      harness: 'GitHub Copilot',
-      entries: [
-        {
-          path: path.join(cleanCwd, '.github', 'copilot-instructions.md'),
-          fileName: '.github/copilot-instructions.md',
-          scope: 'workspace',
-          format: 'copilot-instructions',
-        },
-      ],
-    });
-    if (rep) harnessReports.push(rep);
-  }
-
-  // 6. Windsurf
-  if (cleanCwd) {
-    const rep = buildHarnessChain({
-      harnessId: 'windsurf',
-      harness: 'Windsurf',
-      entries: [
-        {
-          path: path.join(cleanCwd, '.windsurfrules'),
-          fileName: '.windsurfrules',
-          scope: 'workspace',
-          format: 'windsurfrules',
-        },
-      ],
-    });
-    if (rep) harnessReports.push(rep);
+    for (const [harnessId, harness, fileName, format] of [
+      ['copilot', 'GitHub Copilot', '.github/copilot-instructions.md', 'copilot-instructions'],
+      ['windsurf', 'Windsurf', '.windsurfrules', 'windsurfrules'],
+    ]) {
+      const rep = buildHarnessChain({
+        harnessId,
+        harness,
+        entries: [{ path: path.join(cleanCwd, fileName), fileName, scope: 'workspace', format }],
+      });
+      if (rep) harnessReports.push(rep);
+    }
   }
 
   // 7. Cline (.clinerules file or .clinerules/*.md)
