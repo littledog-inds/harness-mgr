@@ -565,6 +565,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `replaceConfigSafe` | Atomically replaces config.json with a normalized full configuration object without preserving stale or unknown keys. |
 | `saveConfigSafe` | Validates and atomically persists partial config.json updates with symlink traversal protection and structured error reporting. |
 
+### [`src/coord-parents.js`](../src/coord-parents.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `coordParentCandidates` | Selects an ACL-checked OS account profile on Windows or a user-owned POSIX parent with protected ancestry. Never falls back to the process temp directory. |
+
 ### [`src/doctor-fix-dup-paragraph.js`](../src/doctor-fix-dup-paragraph.js)
 
 | Symbol | Boundary |

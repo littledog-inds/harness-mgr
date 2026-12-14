@@ -5,7 +5,7 @@
 
 import path from 'node:path';
 import { spawn as nodeSpawn, spawnSync as nodeSpawnSync } from 'node:child_process';
-import { resolveAuthoritativeWindowsSystemRoot } from '../platform.js';
+import { resolveAuthoritativeWindowsSystemRoot } from '../win-system-root.js';
 
 /** @typedef {(command: string, args: string[], options: any) => any} SpawnSyncLike */
 
