@@ -923,12 +923,19 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       pushWrapped(content, `“${dup.preview}”`, innerW, theme.text);
     } else if (item.path) {
       content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
+      if (item.symlinkTarget) {
+        content.push(kvRow('Target', theme.muted(sanitizeText(redactDoctorText(item.symlinkTarget))), innerW));
+      }
     }
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
     if (dup) {
       actionRows.push(
         `${theme.keyCap('f')} ${theme.accent2('dedupe (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
+      );
+    } else if (item.path && isItemAutoFixable(item)) {
+      actionRows.push(
+        `${theme.keyCap('f')} ${theme.ok(item.danglingInstructionLink ? 'remove link' : 'fix')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`
       );
     } else if (item.path) {
       actionRows.push(
