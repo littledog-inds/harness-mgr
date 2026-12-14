@@ -60,6 +60,7 @@ function writeSkill(root, name, { description = `Use ${name} for tests.`, extraF
 
 function trySymlink(target, link, type) {
   try {
+    fs.mkdirSync(path.dirname(link), { recursive: true });
     fs.symlinkSync(target, link, type);
     return true;
   } catch {
@@ -515,6 +516,102 @@ test('#742 collectWorkspaceSkills maps repo skill roots to harnesses and stays r
     assert.equal(got.filter((s) => s.name === 'shared').length, 1, 'one record per real SKILL.md');
   }
   if (!linkedOut) t.diagnostic('symlinks unavailable: outside-link case not exercised');
+});
+
+test('#798 collectWorkspaceSkills ignores ineligible entries at the cap and merges later aliases', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'alpha');
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'beta');
+  write(path.join(sb.cwd, '.claude', 'skills', 'z-no-skill-md', 'README.md'), 'x');
+  const homeSkill = writeSkill(path.join(sb.homeDir, '.claude', 'skills'), 'outside-skill');
+  const linkedOut = trySymlink(path.dirname(homeSkill), path.join(sb.cwd, '.claude', 'skills', 'z-outside'), 'junction');
+  const linkedOutAgents = trySymlink(path.dirname(homeSkill), path.join(sb.cwd, '.agents', 'skills', 'a-outside'), 'junction');
+  const linkedAgents = trySymlink(path.join(sb.cwd, '.claude', 'skills', 'alpha'), path.join(sb.cwd, '.agents', 'skills', 'z-alpha-alias'), 'junction');
+  const linkedCursor = trySymlink(path.join(sb.cwd, '.claude', 'skills', 'beta'), path.join(sb.cwd, '.cursor', 'skills', 'beta'), 'junction');
+
+  const res = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: 2 });
+  assert.equal(res.limit, 2);
+  assert.equal(res.truncated, false, 'outside-repo links and non-skill entries at the cap must not set truncated');
+  assert.deepEqual(res.skills.map((s) => s.name), ['alpha', 'beta']);
+  const byName = Object.fromEntries(res.skills.map((s) => [s.name, s]));
+  assert.equal(byName['outside-skill'], undefined);
+  if (linkedAgents) {
+    assert.deepEqual(byName.alpha.harnessIds.slice().sort(), ['claude', 'codex', 'gemini', 'opencode']);
+  }
+  if (linkedCursor) {
+    assert.deepEqual(byName.beta.harnessIds.slice().sort(), ['claude', 'cursor', 'opencode']);
+  }
+  if (!linkedOut || !linkedOutAgents) t.diagnostic('symlinks unavailable: outside-link case not exercised');
+});
+
+test('#798 collectWorkspaceSkills sets truncated only for a new in-repo skill and still merges aliases after the cap', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'alpha');
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'beta');
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'gamma');
+  const linkedAgents = trySymlink(path.join(sb.cwd, '.claude', 'skills', 'alpha'), path.join(sb.cwd, '.agents', 'skills', 'alpha'), 'junction');
+  const linkedCursor = trySymlink(path.join(sb.cwd, '.claude', 'skills', 'beta'), path.join(sb.cwd, '.cursor', 'skills', 'beta'), 'junction');
+
+  const res = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: 2 });
+  assert.equal(res.limit, 2);
+  assert.equal(res.truncated, true, 'a third eligible in-repo skill must set truncated');
+  assert.deepEqual(res.skills.map((s) => s.name), ['alpha', 'beta']);
+  const byName = Object.fromEntries(res.skills.map((s) => [s.name, s]));
+  if (linkedAgents) {
+    assert.deepEqual(byName.alpha.harnessIds.slice().sort(), ['claude', 'codex', 'gemini', 'opencode']);
+  }
+  if (linkedCursor) {
+    assert.deepEqual(byName.beta.harnessIds.slice().sort(), ['claude', 'cursor', 'opencode']);
+  }
+});
+
+test('#798 collectWorkspaceSkills merges later aliases in the same root after truncation', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'alpha');
+  writeSkill(path.join(sb.cwd, '.agents', 'skills'), 'beta');
+  writeSkill(path.join(sb.cwd, '.agents', 'skills'), 'gamma');
+  const linkedSameRoot = trySymlink(
+    path.join(sb.cwd, '.claude', 'skills', 'alpha'),
+    path.join(sb.cwd, '.agents', 'skills', 'z-alpha-alias'),
+    'junction',
+  );
+
+  const res = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: 2 });
+  assert.equal(res.truncated, true);
+  assert.deepEqual(res.skills.map((s) => s.name), ['alpha', 'beta']);
+  const byName = Object.fromEntries(res.skills.map((s) => [s.name, s]));
+  if (linkedSameRoot) {
+    assert.deepEqual(byName.alpha.harnessIds.slice().sort(), ['claude', 'codex', 'gemini', 'opencode']);
+  }
+});
+
+test('#798 collectWorkspaceSkills validates limit option edge cases', (t) => {
+  const sb = sandbox();
+  t.after(() => rmTemp(sb.root));
+  const homeSkill = writeSkill(path.join(sb.homeDir, '.claude', 'skills'), 'outside-only');
+  const linkedOut = trySymlink(path.dirname(homeSkill), path.join(sb.cwd, '.claude', 'skills', 'outside-only'), 'junction');
+
+  const zeroOutside = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: 0 });
+  assert.equal(zeroOutside.limit, 0);
+  assert.equal(zeroOutside.truncated, false);
+  assert.equal(zeroOutside.skills.length, 0);
+
+  writeSkill(path.join(sb.cwd, '.claude', 'skills'), 'alpha');
+  const zeroInRepo = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: 0 });
+  assert.equal(zeroInRepo.limit, 0);
+  assert.equal(zeroInRepo.truncated, true);
+  assert.equal(zeroInRepo.skills.length, 0);
+
+  for (const badLimit of [-1, Number.NaN, 1.5, undefined]) {
+    const res = collectWorkspaceSkills({ cwd: sb.cwd, containmentRoots: [sb.cwd], limit: badLimit });
+    assert.equal(res.limit, 1024);
+    assert.equal(res.truncated, false);
+    assert.deepEqual(res.skills.map((s) => s.name), ['alpha']);
+  }
+  if (!linkedOut) t.diagnostic('symlinks unavailable: outside-only case not exercised');
 });
 
 test('#742 scanSkills measures disclosure only when asked', (t) => {

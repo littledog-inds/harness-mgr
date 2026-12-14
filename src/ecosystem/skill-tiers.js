@@ -397,22 +397,40 @@ export function measureSkillFile(skillFile, { fallbackName, containmentRoots = n
  */
 
 /**
+ * Merge harness IDs from a workspace root into an already-collected skill copy.
+ *
+ * @param {SkillCopy} target
+ * @param {string[]} harnessIds
+ */
+function mergeHarnessIds(target, harnessIds) {
+  for (const id of harnessIds) {
+    if (!target.harnessIds.includes(id)) target.harnessIds.push(id);
+  }
+}
+
+/**
  * Collect repository skills from the workspace skill roots. Repo-only: a skill whose real path
  * leaves `containmentRoots` (for example a link into the home directory) is skipped. `truncated`
- * is true when the skill cap stopped the scan, so callers never report an incomplete scan as clean.
+ * is true only when a new, in-repository skill would exceed `limit`, so callers never report an
+ * incomplete scan as clean or flag an ineligible entry at the cap. Aliases of already-measured
+ * skills are still merged after the cap is reached.
  *
- * @param {{ cwd: string, containmentRoots?: string[] }} opts
+ * @param {{ cwd: string, containmentRoots?: string[], limit?: number }} opts
  * @returns {{ skills: SkillCopy[], truncated: boolean, limit: number }}
  */
-export function collectWorkspaceSkills({ cwd, containmentRoots }) {
+export function collectWorkspaceSkills({ cwd, containmentRoots, limit = MAX_WORKSPACE_SKILLS }) {
+  const maxSkills = typeof limit === 'number' && Number.isInteger(limit) && limit >= 0 ? limit : MAX_WORKSPACE_SKILLS;
   /** @type {SkillCopy[]} */
   const out = [];
-  const done = (truncated = false) => ({ skills: out, truncated, limit: MAX_WORKSPACE_SKILLS });
+  const done = (truncated = false) => ({ skills: out, truncated, limit: maxSkills });
   if (typeof cwd !== 'string' || !cwd.trim()) return done();
   const roots = Array.isArray(containmentRoots) && containmentRoots.length > 0 ? containmentRoots : [path.resolve(cwd)];
   /** @type {Map<string, SkillCopy>} */
   const byReal = new Map();
+  let truncated = false;
+  const rootCanMergeAlias = (root) => out.some((copy) => root.harnessIds.some((id) => !copy.harnessIds.includes(id)));
   for (const root of WORKSPACE_SKILL_ROOTS) {
+    if (truncated && !rootCanMergeAlias(root)) continue;
     const dir = path.join(cwd, ...root.rel);
     const dirRes = resolveLocalPathSafe(dir, { rejectProtectedAuth: false });
     if (!dirRes.ok || !dirRes.isDirectory || !dirRes.path) continue;
@@ -432,13 +450,23 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
       if (!identity.ok || !identity.isFile || !identity.path) continue;
       const existing = byReal.get(normalizeFsPath(identity.path));
       if (existing) {
-        for (const id of root.harnessIds) if (!existing.harnessIds.includes(id)) existing.harnessIds.push(id);
+        mergeHarnessIds(existing, root.harnessIds);
         continue;
       }
-      if (out.length >= MAX_WORKSPACE_SKILLS) return done(true);
+      if (truncated) continue;
       const measured = measureSkillFile(skillFile, { fallbackName: ent.name, containmentRoots: roots });
       if (!measured) continue;
       const realKey = normalizeFsPath(measured.realPath);
+      const existingAfter = byReal.get(realKey);
+      if (existingAfter) {
+        mergeHarnessIds(existingAfter, root.harnessIds);
+        continue;
+      }
+      if (out.length >= maxSkills) {
+        truncated = true;
+        if (!rootCanMergeAlias(root)) break;
+        continue;
+      }
       const copy = {
         name: measured.name,
         scope: root.label,
@@ -450,7 +478,7 @@ export function collectWorkspaceSkills({ cwd, containmentRoots }) {
       out.push(copy);
     }
   }
-  return done();
+  return done(truncated);
 }
 
 /**
