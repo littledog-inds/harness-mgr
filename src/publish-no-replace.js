@@ -28,7 +28,7 @@ rc = fn.call(ARGV[0], ARGV[1], 4)
 puts(rc == 0 ? 'OK' : SystemCallError.new('', Fiddle.last_error).class.name.split('::').last)
 `;
 
-// Two-argument File.Move refuses existing names. Both paths must be siblings on the same volume.
+// Two-argument File.Move refuses existing names. Both paths must sit on the same volume.
 const WINDOWS_RENAME = `$ErrorActionPreference = 'Stop'
 try {
   [IO.File]::Move($env:HM_STAGE_PATH, $env:HM_PUBLISH_PATH)
@@ -54,10 +54,22 @@ function publishError(code) {
   return Object.assign(new Error(message), { code });
 }
 
-function nativeMoveCommand(tmpPath, destPath) {
+function nativeMoveCommand(tmpPath, destPath, { allowChildDir = false } = {}) {
   const source = path.resolve(tmpPath);
   const dest = path.resolve(destPath);
-  if (source === dest || path.dirname(source) !== path.dirname(dest)) throw publishError('EINVAL');
+  const sourceDir = path.dirname(source);
+  const destDir = path.dirname(dest);
+  const sameDir = sourceDir === destDir;
+  const directChildDir = allowChildDir && !sameDir && path.dirname(sourceDir) === destDir;
+  if (source === dest || dest === sourceDir || (!sameDir && !directChildDir)) throw publishError('EINVAL');
+  if (directChildDir) {
+    const srcDirStat = fs.lstatSync(sourceDir, { bigint: true, throwIfNoEntry: false });
+    const destDirStat = fs.statSync(destDir, { bigint: true, throwIfNoEntry: false });
+    if (!srcDirStat || !destDirStat || !srcDirStat.isDirectory() || srcDirStat.isSymbolicLink()) {
+      throw publishError('EINVAL');
+    }
+    if (srcDirStat.dev !== destDirStat.dev) throw publishError('EXDEV');
+  }
 
   let command;
   let args;
@@ -101,16 +113,19 @@ function checkNativeMove(result, dest) {
 }
 
 /**
- * Publish an already-written sibling without replacing any existing entry. A successful move
- * consumes the temp name. Never fall back to copying bytes or to an overwrite-capable rename.
+ * Publish an already-written file without replacing any existing entry. A successful move
+ * consumes the source name. Never fall back to copying bytes or to an overwrite-capable rename.
+ * By default both paths must be siblings; `allowChildDir` permits moving from a direct child
+ * staging directory on the same volume back to its parent.
  * @param {string} tmpPath
  * @param {string} destPath
+ * @param {{ allowChildDir?: boolean }} [opts]
  * @feature config-writes
  * @feature subprocess
- * @boundary Uses a bounded system helper and a native no-replace move to publish a complete sibling temp on filesystems without hard links.
+ * @boundary Uses a bounded system helper and a native no-replace move to publish a complete sibling or child-staged temp on filesystems without hard links.
  */
-export function publishNoReplace(tmpPath, destPath) {
-  const { command, args, options, dest } = nativeMoveCommand(tmpPath, destPath);
+export function publishNoReplace(tmpPath, destPath, opts = {}) {
+  const { command, args, options, dest } = nativeMoveCommand(tmpPath, destPath, opts);
   checkNativeMove(childProcess.spawnSync(command, args, options), dest);
 }
 

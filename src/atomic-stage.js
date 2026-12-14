@@ -8,7 +8,7 @@ import { resolveAuthoritativeWindowsSystemRoot } from './win-system-root.js';
 
 const WRITE_LOCK = '.hm-write-directory.lock';
 // The strict owner protocol also uses these names beside its lock.
-const LOCK_SUFFIX = /^(?:\.recover[1-7]?)?(?:\.[1-9]\d*\.(?:[0-9a-f]{16}|guard)\.ns-[0-9a-f]{12}\.(?:tmp|stale))?$/;
+const LOCK_SUFFIX = /^(?:\.recover[1-7]?)?(?:\.[1-9]\d*\.(?:[0-9a-f]{16}|guard(?:-[0-9a-f]{16})?)\.ns-[0-9a-f]{12}\.(?:tmp|stale))?$/;
 // SMB can expose a custom 8.3 alias even when the client is not Windows.
 function mayAliasWriteLock(destPath) {
   const leaf = path.basename(destPath).split(':', 1)[0].replace(/[. ]+$/g, '');

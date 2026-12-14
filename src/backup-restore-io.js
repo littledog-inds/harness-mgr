@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { restoreConflict, sameIdentity } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { BACKUP_FSYNC_FALLBACK_CODES, writeFileAtomic } from './fs-safe.js';
+import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
 
 function checkedName(name) {
   if (!name || name === '.' || name === '..' || name !== path.basename(name) ||
@@ -55,6 +56,17 @@ function matchesLink(name, link, beforeMove) {
     && fs.readlinkSync(name, { encoding: 'buffer' }).equals(Buffer.from(link.entry.symlinkTarget));
 }
 
+function putBackFile(moved, name) {
+  try {
+    fs.linkSync(moved, name);
+  } catch (err) {
+    if (!isHardLinkUnavailable(err?.code)) throw err;
+    publishNoReplace(moved, name, { allowChildDir: true });
+    return;
+  }
+  fs.unlinkSync(moved);
+}
+
 // Move first, then check what moved. Never unlink a raced replacement.
 function moveLink(name, link, install) {
   if (!matchesLink(name, link, true)) throw restoreConflict();
@@ -71,8 +83,7 @@ function moveLink(name, link, install) {
       // A writer replaced the link before the move. Put its file back without replacing a newer entry.
       if (fs.lstatSync(moved).isFile()) {
         try {
-          fs.linkSync(moved, name);
-          fs.unlinkSync(moved);
+          putBackFile(moved, name);
         } catch {} // The outer handler reports where the entry was preserved.
       }
       throw restoreConflict();

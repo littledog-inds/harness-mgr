@@ -252,7 +252,7 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | Symbol | Boundary |
 | --- | --- |
 | `linkOrMoveNoReplaceAsync` | Uses an asynchronous native no-replace move when the volume cannot publish a hard link. |
-| `publishNoReplace` | Uses a bounded system helper and a native no-replace move to publish a complete sibling temp on filesystems without hard links. |
+| `publishNoReplace` | Uses a bounded system helper and a native no-replace move to publish a complete sibling or child-staged temp on filesystems without hard links. |
 
 ### [`src/registry.js`](../src/registry.js)
 
@@ -712,7 +712,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Boundary |
 | --- | --- |
-| `publishNoReplace` | Uses a bounded system helper and a native no-replace move to publish a complete sibling temp on filesystems without hard links. |
+| `publishNoReplace` | Uses a bounded system helper and a native no-replace move to publish a complete sibling or child-staged temp on filesystems without hard links. |
 
 ### [`src/registry.js`](../src/registry.js)
 
