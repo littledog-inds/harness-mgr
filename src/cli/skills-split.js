@@ -426,7 +426,7 @@ export async function cmdSkillsLazyLoad(ctx, targetCwd) {
 function resolveCursorMdcTarget(rawTarget, cwd) {
   const trimmed = String(rawTarget || '').trim();
   if (!trimmed || isRemoteOrWslUncPath(trimmed)) {
-    throw new CliError(`Invalid Cursor rule path "${cleanSingleLine(rawTarget || '')}".`, { exitCode: 2, code: 'INVALID_OPTION' });
+    throw new CliError(`Invalid Cursor rule path "${cleanSingleLine(trimmed)}".`, { exitCode: 2, code: 'INVALID_OPTION' });
   }
   const candidates = [
     path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed),
