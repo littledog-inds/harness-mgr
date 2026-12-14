@@ -1,16 +1,30 @@
 // Contributor tooling only. Run from the repository root, on code you trust to test.
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { readRegularFileNoFollowSafe, writeFileAtomic } from '../src/fs-safe.js';
 import { buildExternalEnv, resolveExternalTool } from './external-tool.mjs';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
 
 const MODEL = 'jev-1.14.0';
 const MAX_DIFF = 48 * 1024;
+const MAX_CAPTURE_DIFF = 4 * 1024 * 1024;
 const MAX_BODY = 64 * 1024;
 const MAX_REQUEST = 96 * 1024;
+const VERIFIED_THRESHOLD = 0.8;
 const REPO = 'littledog-inds/harness-mgr';
+
+const GENERATED_FILES = new Set([
+  'types/types.d.ts',
+  'docs/api.md',
+  'docs/trust-index.md',
+  'man/hm.1',
+  '.size-ratchet.json',
+  'package-lock.json',
+]);
 
 // Match headings with plain string operations so long issue text cannot cause regex backtracking.
 function isCriteriaHeading(text) {
@@ -59,17 +73,200 @@ function scrub(text, key) {
   return redactSmokeText(text, { extraTokens: localNames.filter(Boolean) });
 }
 
-// Only omit a checklist item when the entire item names checks we actually ran.
+// Only match a checklist item when the entire item names deterministic checks we know how to verify.
 // Keep mixed items (for example, "add a regression test and run npm test").
-function isCheckOnly(ac) {
+function parseCheckOnlyNames(ac) {
   let text = ac.toLowerCase().replaceAll('`', '').trim();
   while (text && '.,;'.includes(text.at(-1) ?? '')) text = text.slice(0, -1).trimEnd();
   const suffix = [' passes', ' pass'].find(end => text.endsWith(end));
   if (suffix) text = text.slice(0, -suffix.length);
   const checks = text.split(/&&|,| and /u).map(check => check.trim()).filter(Boolean)
     .map(check => check.startsWith('run ') ? check.slice(4).trim() : check);
-  return checks.length > 0 && checks.every(check =>
-    /^(?:npm test|npm run (?:lint|typecheck|man:check|api:check|trust:check|test))$/u.test(check));
+  if (checks.length === 0) return null;
+  const names = [];
+  for (const check of checks) {
+    if (check === 'npm test' || check === 'npm run test') names.push('tests');
+    else if (check === 'npm run lint') names.push('lint');
+    else if (check === 'npm run typecheck') names.push('typecheck');
+    else if (check === 'npm run man:check') names.push('man:check');
+    else if (check === 'npm run api:check') names.push('api:check');
+    else if (check === 'npm run trust:check') names.push('trust:check');
+    else return null;
+  }
+  return names;
+}
+
+function passedCheckSet(tests) {
+  const passed = new Set();
+  if (!Array.isArray(tests)) return passed;
+  let apiTypes = false;
+  let apiDocs = false;
+  for (const entry of tests) {
+    const line = String(entry || '').trim().toLowerCase();
+    if (!line.endsWith(' passed')) continue;
+    const name = line.slice(0, -' passed'.length).trim();
+    if (name === 'lint') passed.add('lint');
+    else if (name === 'typecheck') passed.add('typecheck');
+    else if (name === 'man:check') passed.add('man:check');
+    else if (name === 'trust:check') passed.add('trust:check');
+    else if (name === 'api:check') passed.add('api:check');
+    else if (name === 'api:check (types)') apiTypes = true;
+    else if (name === 'api:check (docs)') apiDocs = true;
+    else if (name === 'tests (includes docs-sync)') passed.add('tests');
+  }
+  if (apiTypes && apiDocs) passed.add('api:check');
+  return passed;
+}
+
+function filePriority(filePath) {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^b\//, '');
+  if (GENERATED_FILES.has(normalized)) return 3;
+  if (/^(?:src|bin|scripts|\.github|catalog|lib)\//.test(normalized) || normalized === 'package.json') return 0;
+  if (/^(?:docs|types)\//.test(normalized) || /^(?:README|CONTRIBUTING)\.md$/.test(normalized)) return 1;
+  if (normalized.startsWith('test/')) return 2;
+  return 1;
+}
+
+function unquoteGitPath(raw) {
+  let text = raw.trim();
+  if (text.startsWith('"') && text.endsWith('"') && text.length >= 2) {
+    text = text.slice(1, -1).replace(/\\(["\\tnr]|[0-7]{3})/g, (_, seq) => {
+      if (seq === '"') return '"';
+      if (seq === '\\') return '\\';
+      if (seq === 't') return '\t';
+      if (seq === 'n') return '\n';
+      if (seq === 'r') return '\r';
+      return String.fromCharCode(Number.parseInt(seq, 8));
+    });
+  }
+  return text.replace(/^[ab]\//, '');
+}
+
+function parseDiffHeaderPath(line) {
+  const prefixed = /^diff --git (?:"a\/(.+?)"|a\/(.+?)) (?:"b\/(.+?)"|b\/(.+))$/.exec(line);
+  if (prefixed) {
+    return unquoteGitPath(prefixed[3] ? `"${prefixed[3]}"` : prefixed[4]);
+  }
+  const rest = line.slice('diff --git '.length).trim();
+  const quoted = /^"((?:[^"\\]|\\.)+)"\s+"((?:[^"\\]|\\.)+)"$/.exec(rest);
+  if (quoted) return unquoteGitPath(`"${quoted[2]}"`);
+  const parts = rest.split(/\s+/);
+  if (parts.length === 2 && parts[0] === parts[1]) return unquoteGitPath(parts[1]);
+  return unquoteGitPath(rest);
+}
+
+function parseDiffSections(diff) {
+  const lines = diff.split('\n');
+  const sections = [];
+  let current = null;
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      if (current) sections.push(current);
+      const filePath = parseDiffHeaderPath(line);
+      current = { filePath, lines: [line], added: 0, removed: 0, index: sections.length };
+      continue;
+    }
+    if (!current) continue;
+    current.lines.push(line);
+    if (line.startsWith('+++ ') && !line.startsWith('+++ /dev/null')) {
+      const target = unquoteGitPath(line.slice(4));
+      if (target) current.filePath = target;
+    } else if (line.startsWith('+') && !line.startsWith('+++ ')) current.added++;
+    else if (line.startsWith('-') && !line.startsWith('--- ')) current.removed++;
+  }
+  if (current) sections.push(current);
+  return sections;
+}
+
+function truncateUtf8AtNewline(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(text, 'utf8');
+  let end = maxBytes;
+  // Walk back past UTF-8 continuation bytes so we never split a multi-byte character.
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+  let sliced = buf.subarray(0, end).toString('utf8');
+  const lastNl = sliced.lastIndexOf('\n');
+  if (lastNl > 0 && lastNl >= sliced.length * 0.5) {
+    sliced = sliced.slice(0, lastNl);
+  }
+  return sliced;
+}
+
+export function compactDiff(diff, maxBytes = MAX_DIFF) {
+  const rawBytes = Buffer.byteLength(diff, 'utf8');
+  if (rawBytes <= maxBytes) return diff;
+  const sections = parseDiffSections(diff);
+  if (sections.length === 0) return diff;
+
+  const summaryLines = [
+    `[compacted diff: ${sections.length} files, ${rawBytes} bytes -> budget ${maxBytes} bytes]`,
+    ...sections.map(s => `- ${s.filePath} (+${s.added}/-${s.removed})`),
+    '',
+  ];
+  let header = summaryLines.join('\n');
+  if (Buffer.byteLength(header, 'utf8') > Math.floor(maxBytes * 0.25)) {
+    const cap = Math.max(256, Math.floor(maxBytes * 0.25) - 64);
+    header = truncateUtf8AtNewline(header, cap) + '\n... [file list truncated]\n\n';
+  }
+  const headerBytes = Buffer.byteLength(header, 'utf8');
+  const remaining = maxBytes - headerBytes;
+  if (remaining <= 0) return truncateUtf8AtNewline(header, maxBytes);
+
+  const ordered = sections
+    .map(s => {
+      const text = s.lines.join('\n') + '\n';
+      return { ...s, priority: filePriority(s.filePath), text, bytes: Buffer.byteLength(text, 'utf8') };
+    })
+    .sort((a, b) => a.priority - b.priority || a.index - b.index);
+
+  const minSlice = 256;
+  const allocations = Array.from({ length: ordered.length }, () => 0);
+  let active = ordered.map((_, idx) => idx);
+  let leftover = remaining;
+
+  // Water-fill budget: small files claim their exact size and redistribute unused bytes
+  // to higher-priority larger files; drop lowest-priority files if share falls below minSlice.
+  while (active.length > 0 && leftover > 0) {
+    const share = Math.floor(leftover / active.length);
+    if (share < minSlice && active.length > 1) {
+      active.pop();
+      continue;
+    }
+    const fitting = active.filter(idx => ordered[idx].bytes <= share);
+    if (fitting.length > 0) {
+      for (const idx of fitting) {
+        allocations[idx] = ordered[idx].bytes;
+        leftover -= ordered[idx].bytes;
+      }
+      active = active.filter(idx => ordered[idx].bytes > share);
+      continue;
+    }
+    const remainder = leftover - share * active.length;
+    for (let k = 0; k < active.length; k++) {
+      const idx = active[k];
+      allocations[idx] = share + (k === 0 ? remainder : 0);
+    }
+    break;
+  }
+
+  const parts = [];
+  for (let i = 0; i < ordered.length; i++) {
+    const item = ordered[i];
+    const budget = allocations[i];
+    if (budget <= 0) continue;
+    if (item.bytes <= budget) {
+      parts.push(item.text);
+      continue;
+    }
+    const marker = `\n... [truncated from ${item.filePath}]\n`;
+    const markerBytes = Buffer.byteLength(marker, 'utf8');
+    if (budget <= markerBytes + 64) continue;
+    const body = truncateUtf8AtNewline(item.text, budget - markerBytes);
+    parts.push(body + marker);
+  }
+
+  return header + parts.join('');
 }
 
 const skip = (reason) => ({ verdict: 'skip', reason });
@@ -80,10 +277,31 @@ export async function evaluate({ issue, body, diff, tests, key, fetchImpl = fetc
   }
   try {
     const criteria = uncheckedCriteria(body);
-    const questions = Object.fromEntries(criteria.flatMap((ac, index) => isCheckOnly(ac) ? [] : [[
-      'ac' + (index + 1), { type: 'noul', instructions: 'Does the change satisfy this acceptance criterion? ' + scrub(ac, key) },
+    if (!criteria.length) return skip('no remaining criteria');
+    const passedChecks = passedCheckSet(tests);
+    const scrubbedCriteria = criteria.map((ac, index) => {
+      const requiredChecks = parseCheckOnlyNames(ac);
+      const checkVerified = Boolean(
+        requiredChecks && requiredChecks.every(name => passedChecks.has(name)),
+      );
+      return {
+        ac: 'ac' + (index + 1),
+        text: scrub(ac, key),
+        checkOnly: checkVerified,
+      };
+    });
+    const questions = Object.fromEntries(scrubbedCriteria.flatMap((entry) => entry.checkOnly ? [] : [[
+      entry.ac, { type: 'noul', instructions: 'Does the change satisfy this acceptance criterion? ' + entry.text },
     ]]));
-    if (!Object.keys(questions).length) return skip('no remaining criteria');
+    if (!Object.keys(questions).length) {
+      return {
+        issue,
+        verdict: 'pass',
+        criteria: scrubbedCriteria.map(({ ac, text }) => ({ ac, text, noul: null, method: 'checks' })),
+        elapsedMs: 0,
+        tokens: 0,
+      };
+    }
     const payload = JSON.stringify({ model: MODEL, state: { diff: scrub(diff, key), tests }, questions });
     if (Buffer.byteLength(payload) > MAX_REQUEST) return skip('request too large');
     const start = performance.now();
@@ -104,22 +322,53 @@ export async function evaluate({ issue, body, diff, tests, key, fetchImpl = fetc
     }
     const { answers, usage } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (Object.keys(answers).length !== Object.keys(questions).length) return skip('incomplete batch');
-    const rows = Object.keys(questions).map((ac) => {
-      const answer = answers?.[ac];
+    const rows = scrubbedCriteria.map((entry) => {
+      if (entry.checkOnly) {
+        return { ac: entry.ac, text: entry.text, noul: null, method: 'checks' };
+      }
+      const answer = answers?.[entry.ac];
       if (answer?.type !== 'noul' || !Number.isFinite(answer.noul) || answer.noul < 0 || answer.noul > 1) {
         throw new Error('Invalid answer');
       }
-      return { ac, noul: answer.noul };
+      return { ac: entry.ac, text: entry.text, noul: answer.noul, method: 'jev' };
     });
     const counts = [usage?.input_tokens, usage?.output_tokens];
     if (!counts.every(n => Number.isSafeInteger(n) && n >= 0)) return skip('invalid token usage');
+    const hasMissing = rows.some(row => row.method === 'jev' && row.noul < 0.2);
     return {
-      issue, verdict: rows.some(row => row.noul < 0.2) ? 'missing' : 'pass',
+      issue, verdict: hasMissing ? 'missing' : 'pass',
       criteria: rows, elapsedMs: Math.round(performance.now() - start), tokens: counts[0] + counts[1],
     };
   } catch {
     return skip('API or evidence unavailable');
   }
+}
+
+export function formatPrEvidence(result, { threshold = VERIFIED_THRESHOLD } = {}) {
+  const issueLabel = result?.issue ? ` (#${result.issue})` : '';
+  const lines = ['<!-- hm-ac-evidence -->', `### Acceptance Criteria Verification${issueLabel}`];
+  const rows = Array.isArray(result?.criteria) ? result.criteria : [];
+  if (rows.length === 0) {
+    const reason = String(result?.reason || 'verification skipped').replace(/[\r\n]+/g, ' ').trim();
+    lines.push(`- Verification skipped: ${reason}`);
+  } else {
+    for (const row of rows) {
+      const label = String(row.text || row.ac || 'criterion').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+      if (row.method === 'checks') {
+        lines.push(`- [x] ${label} (checks: pass)`);
+      } else if (typeof row.noul === 'number' && Number.isFinite(row.noul)) {
+        const checked = row.noul >= threshold ? 'x' : ' ';
+        lines.push(`- [${checked}] ${label} (jev: ${row.noul.toFixed(2)})`);
+      } else {
+        lines.push(`- [ ] ${label} (unverified)`);
+      }
+    }
+    if (result?.compacted && result?.verdict === 'incomplete') {
+      lines.push('- Note: diff was compacted to fit request budget; review unchecked items manually.');
+    }
+  }
+  lines.push('<!-- /hm-ac-evidence -->');
+  return lines.join('\n');
 }
 
 const CHECKS = [
@@ -147,47 +396,234 @@ function runTool(name, args, opts = {}) {
 
 function capture(name, args, maxBuffer = MAX_BODY) {
   const result = runTool(name, args, { maxBuffer });
+  if (result.error?.code === 'ENOBUFS') {
+    const err = new Error('Output too large');
+    err.code = 'ENOBUFS';
+    throw err;
+  }
   if (result.error || result.status !== 0) throw new Error('Evidence unavailable');
   return result.stdout;
 }
 
-export function collectDiff(base, git = (...args) => capture('git', args, MAX_DIFF)) {
-  const scope = ['--cached'];
-  if (base) {
-    const oid = git('rev-parse', '--verify', '--end-of-options', base + '^{commit}').trim();
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new Error('Invalid revision');
-    scope.splice(0, 1, oid + '...HEAD');
-  }
-  return git('diff', '--no-ext-diff', '--no-textconv', '--no-color', ...scope, '--');
+function resolveCommitOid(ref, git) {
+  const oid = git('rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new Error('Invalid revision');
+  return oid;
 }
 
-async function assess(issue, base, tests) {
+function buildRangeSpec(ref, git) {
+  if (ref.includes('...')) {
+    const parts = ref.split('...');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('Invalid revision');
+    const left = resolveCommitOid(parts[0], git);
+    const right = resolveCommitOid(parts[1], git);
+    return { range: `${left}...${right}`, rightOid: right };
+  }
+  return { range: `${resolveCommitOid(ref, git)}...HEAD`, rightOid: null };
+}
+
+function resolveValidatedRange(ref, git = (...args) => capture('git', args, MAX_BODY)) {
+  const headOid = resolveCommitOid('HEAD', git);
+  if (ref.includes('...')) {
+    const parts = ref.split('...');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('Invalid revision');
+    const left = resolveCommitOid(parts[0], git);
+    const right = resolveCommitOid(parts[1], git);
+    if (right !== headOid) return null;
+    return `${left}...${right}`;
+  }
+  return `${resolveCommitOid(ref, git)}...${headOid}`;
+}
+
+export function rangeMatchesHead(ref, git = (...args) => capture('git', args, MAX_BODY)) {
+  if (!ref || !ref.includes('...')) return true;
+  return resolveValidatedRange(ref, git) !== null;
+}
+
+const CANONICAL_DIFF_ARGS = [
+  '-c', 'diff.noprefix=false', '-c', 'core.quotepath=false',
+  'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/',
+];
+
+export function collectDiff(base, git = (...args) => capture('git', args, MAX_CAPTURE_DIFF), { fallbackBase = null } = {}) {
+  if (base) {
+    const { range } = buildRangeSpec(base, git);
+    return git(...CANONICAL_DIFF_ARGS, range, '--');
+  }
+  const staged = git(...CANONICAL_DIFF_ARGS, '--cached', '--');
+  if (staged.trim() || !fallbackBase) return staged;
+  const candidates = Array.isArray(fallbackBase) ? fallbackBase : [fallbackBase];
+  for (const ref of candidates) {
+    let range;
+    try {
+      ({ range } = buildRangeSpec(ref, git));
+    } catch {
+      // Candidate ref does not exist; try next fallback candidate.
+      continue;
+    }
+    // Let diff capture failures (such as ENOBUFS) propagate to the caller instead of silently skipping.
+    return git(...CANONICAL_DIFF_ARGS, range, '--');
+  }
+  return staged;
+}
+
+function canonicalPathForAliasCheck(filePath) {
+  const resolved = path.resolve(filePath);
+  const missing = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync.native(cursor);
+      const full = missing.length ? path.join(real, ...missing.reverse()) : real;
+      return process.platform === 'win32' || process.platform === 'darwin' ? full.toLowerCase() : full;
+    } catch (err) {
+      if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+        return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+      }
+      missing.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+export function sameOutputTarget(pathA, pathB) {
+  if (!pathA || !pathB) return false;
+  if (canonicalPathForAliasCheck(pathA) === canonicalPathForAliasCheck(pathB)) {
+    return true;
+  }
   try {
-    const key = process.env.TYPESAFE_API_KEY;
-    if (!key) return skip('no API key');
-    // The test summary describes the working tree. Discard it if tracked files differ.
+    const statA = fs.statSync(path.resolve(pathA), { bigint: true });
+    const statB = fs.statSync(path.resolve(pathB), { bigint: true });
+    if (statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino) {
+      return true;
+    }
+  } catch {
+    // One or both paths do not exist yet; canonical ancestor comparison above covers directory aliases.
+  }
+  return false;
+}
+
+function writeSafeOutputFile(filePath, content, { append = false } = {}) {
+  const resolved = path.resolve(filePath);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  if (!append) {
+    // Use repo's atomic, symlink-safe writer (never opens existing destination with O_TRUNC).
+    writeFileAtomic(resolved, content, { mode: 0o600 });
+    return;
+  }
+  if (fs.constants.O_NOFOLLOW) {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_APPEND | fs.constants.O_NOFOLLOW;
+    const fd = fs.openSync(resolved, flags, 0o600);
+    try {
+      fs.writeFileSync(fd, content, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    return;
+  }
+  // On Windows (where O_NOFOLLOW is 0), read through a single no-follow descriptor and publish atomically.
+  const prior = readRegularFileNoFollowSafe(resolved, { maxBytes: 16 * 1024 * 1024 });
+  if (prior.status === 'invalid' || prior.status === 'error' || (prior.status === 'ok' && prior.truncated)) {
+    throw new Error('Refusing to append to unsafe or oversized output target');
+  }
+  const existing = prior.status === 'ok' ? prior.raw : '';
+  writeFileAtomic(resolved, existing + content, { mode: 0o600 });
+}
+
+export function finalizeCompactedVerdict(result, { diffBytes, compacted }) {
+  const verdict = compacted && result.verdict === 'missing' ? 'incomplete' : result.verdict;
+  return {
+    ...result,
+    verdict,
+    diffBytes,
+    ...(compacted ? { compacted: true } : {}),
+  };
+}
+
+async function assess(issue, base, tests, { commit = false, fallbackBase = null } = {}) {
+  const key = process.env.TYPESAFE_API_KEY;
+  if (!key) return skip('no API key');
+  let validatedBase = base;
+  let validatedFallback = null;
+  try {
+    // The test summary describes the working tree. Discard it if tracked files or the requested
+    // range's right endpoint differ from HEAD, and pin the validated OID range once.
     const clean = runTool('git', ['diff', '--no-ext-diff', '--no-textconv', '--quiet', ...(base ? ['HEAD'] : []), '--']);
     if (clean.status !== 0) return skip('test worktree differs from review scope');
-    const diff = collectDiff(base);
-    const body = capture('gh', ['issue', 'view', issue, '--repo', REPO, '--json', 'body', '--jq', '.body']);
-    // Include deleted lines and diff context in the secret scan before external disclosure.
-    const scanned = runTool('gitleaks', ['stdin', '--redact', '--no-banner', '--ignore-gitleaks-allow'], {
-      input: [diff, ...uncheckedCriteria(body)].join('\n'), stdio: ['pipe', 'ignore', 'ignore'],
-    });
-    if (scanned.status !== 0 || scanned.error) return skip('diff did not clear secret scan');
-    return await evaluate({ issue, body, diff, tests, key });
+    if (base) {
+      validatedBase = resolveValidatedRange(base);
+      if (!validatedBase) return skip('test worktree differs from review scope');
+    } else if (!commit && fallbackBase) {
+      validatedFallback = resolveValidatedRange(fallbackBase);
+      if (!validatedFallback) return skip('test worktree differs from review scope');
+    }
   } catch {
-    return skip('evidence unavailable');
+    return skip('git diff failed');
   }
+  let rawDiff;
+  try {
+    rawDiff = collectDiff(validatedBase, undefined, { fallbackBase: validatedFallback });
+  } catch (err) {
+    return skip(err?.code === 'ENOBUFS' ? 'diff too large' : 'git diff failed');
+  }
+  if (!rawDiff.trim()) return skip('empty diff');
+
+  let body;
+  try {
+    body = capture('gh', ['issue', 'view', issue, '--repo', REPO, '--json', 'body', '--jq', '.body']);
+  } catch {
+    return skip('issue fetch failed');
+  }
+
+  // Always scan the FULL raw diff (including deleted lines and tail context) before scrubbing or compaction.
+  try {
+    const scanned = runTool('gitleaks', ['stdin', '--redact', '--no-banner', '--ignore-gitleaks-allow'], {
+      input: [rawDiff, ...uncheckedCriteria(body)].join('\n'),
+      stdio: ['pipe', 'ignore', 'ignore'],
+      timeout: 30_000,
+    });
+    if (scanned.error) return skip('gitleaks unavailable');
+    if (scanned.status !== 0) return skip('diff did not clear secret scan');
+  } catch {
+    return skip('gitleaks unavailable');
+  }
+
+  const diffBytes = Buffer.byteLength(rawDiff, 'utf8');
+  // Scrub BEFORE compaction so truncation cannot slice a hostname, username, or credential in half.
+  const scrubbedDiff = scrub(rawDiff, key);
+  const diff = compactDiff(scrubbedDiff, MAX_DIFF);
+  const compacted = diff !== scrubbedDiff;
+  const result = await evaluate({ issue, body, diff, tests, key });
+  return finalizeCompactedVerdict(result, { diffBytes, compacted });
 }
 
-export async function preflight({ issue, base, commit }, {
-  check = (args) => spawnSync(process.execPath, args, { ...childOptions(), stdio: 'inherit' }).status,
+export function runCheck(args) {
+  return spawnSync(process.execPath, args, { ...childOptions(), stdio: ['inherit', 2, 2] }).status;
+}
+
+export function runCommit() {
+  return runTool('git', ['commit'], { stdio: ['inherit', 2, 2], timeout: 0 }).status;
+}
+
+export async function preflight({ issue, base, diffRef, fallbackBase, commit, jsonOut, formatPrEvidence: printPrEvidence, evidenceOut }, {
+  check = runCheck,
   assessChange = assess, log = console.log, warn = console.error,
-  commitStaged = () => runTool('git', ['commit'], { stdio: 'inherit', timeout: 0 }).status,
+  writeOutput = writeSafeOutputFile,
+  commitStaged = runCommit,
 } = {}) {
-  if (!/^[1-9][0-9]{0,9}$/.test(issue) || (commit && base)) {
-    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --commit]');
+  const effectiveBase = diffRef ?? base;
+  if (
+    !/^[1-9][0-9]{0,9}$/.test(issue) ||
+    (base && diffRef && base !== diffRef) ||
+    (commit && (effectiveBase || fallbackBase)) ||
+    (effectiveBase && fallbackBase) ||
+    sameOutputTarget(jsonOut, evidenceOut)
+  ) {
+    warn('Usage: node scripts/ac-preflight-jev.mjs --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE]');
     return 2;
   }
   const tests = [];
@@ -198,11 +634,23 @@ export async function preflight({ issue, base, commit }, {
     }
     tests.push(name + ' passed');
   }
-  const result = await assessChange(issue, base, tests);
-  log(JSON.stringify({ issue, ...result }));
+  const result = await assessChange(issue, effectiveBase, tests, { commit: Boolean(commit), fallbackBase: fallbackBase ?? null });
+  const record = { issue, ...result };
+  const jsonLine = JSON.stringify(record);
+  if (jsonOut) {
+    writeOutput(jsonOut, jsonLine + '\n', { append: true });
+  }
+  const prEvidence = (printPrEvidence || evidenceOut) ? formatPrEvidence(record) : null;
+  if (evidenceOut && prEvidence) {
+    writeOutput(evidenceOut, prEvidence + '\n', { append: false });
+  }
+  log(printPrEvidence ? prEvidence : jsonLine);
   if (result.verdict === 'missing') {
-    warn('Check issue #' + issue + ': ' + result.criteria.filter(row => row.noul < 0.2).map(row => row.ac).join(', '));
+    warn('Check issue #' + issue + ': ' + result.criteria.filter(row => row.method !== 'checks' && row.noul < 0.2).map(row => row.ac).join(', '));
     return 1;
+  }
+  if (result.verdict === 'incomplete') {
+    warn('Review compacted diff for issue #' + issue + ': ' + result.criteria.filter(row => row.method !== 'checks' && row.noul < 0.2).map(row => row.ac).join(', '));
   }
   return commit ? commitStaged() ?? 1 : 0;
 }
@@ -210,11 +658,27 @@ export async function preflight({ issue, base, commit }, {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const { values } = parseArgs({ options: {
-      issue: { type: 'string' }, base: { type: 'string' }, commit: { type: 'boolean' },
+      issue: { type: 'string' },
+      base: { type: 'string' },
+      'diff-ref': { type: 'string' },
+      'fallback-base': { type: 'string' },
+      commit: { type: 'boolean' },
+      'json-out': { type: 'string' },
+      'format-pr-evidence': { type: 'boolean' },
+      'evidence-out': { type: 'string' },
     } });
-    process.exitCode = await preflight(values);
+    process.exitCode = await preflight({
+      issue: values.issue,
+      base: values.base,
+      diffRef: values['diff-ref'],
+      fallbackBase: values['fallback-base'],
+      commit: values.commit,
+      jsonOut: values['json-out'],
+      formatPrEvidence: values['format-pr-evidence'],
+      evidenceOut: values['evidence-out'],
+    });
   } catch {
-    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --commit].');
+    console.error('Could not run AC preflight. Use --issue NUMBER [--base REF | --diff-ref REF | --fallback-base REF | --commit] [--json-out FILE] [--format-pr-evidence] [--evidence-out FILE].');
     process.exitCode = 2;
   }
 }
