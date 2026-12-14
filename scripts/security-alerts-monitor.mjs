@@ -4,6 +4,10 @@
 // counts and links only, never alert details.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  GENERIC_SECRET_SCANNING_TYPES_QUERY,
+  dedupeSecretScanningAlerts,
+} from './lib/secret-scanning-types.mjs';
 
 export const ISSUE_MARKER = '<!-- security-alerts-monitor -->';
 const STATE_RE = /<!-- security-alerts-state: (\{[^\n]*?\}) -->/;
@@ -41,9 +45,14 @@ const SOURCES = [
     key: 'secretScanning',
     title: 'Secret scanning',
     scope: 'all',
-    path: 'secret-scanning/alerts?state=open&hide_secret=true&per_page=100',
+    // Query both default provider patterns and explicit generic/non-provider patterns (#1006).
+    paths: [
+      'secret-scanning/alerts?state=open&hide_secret=true&per_page=100',
+      `secret-scanning/alerts?state=open&hide_secret=true&secret_type=${GENERIC_SECRET_SCANNING_TYPES_QUERY}&per_page=100`,
+    ],
     link: 'security/secret-scanning',
     tracked: () => true,
+    dedupe: dedupeSecretScanningAlerts,
     tokenEnv: 'SECURITY_ALERTS_TOKEN',
   },
 ];
@@ -113,7 +122,12 @@ function formatIssueBody(results, repoUrl) {
     let last = '';
     if (r.carried === null) last = ', last count unknown';
     else if (r.carried) last = `, ${r.carried} at last check`;
-    const cell = r.count ?? `not checked (HTTP ${r.status})${last}`;
+    const cell =
+      r.count === null
+        ? `not checked (HTTP ${r.status})${last}`
+        : r.status !== undefined
+          ? `at least ${r.count} (partial, HTTP ${r.status})`
+          : r.count;
     return `| ${r.title} (${r.scope}) | ${cell} | [view](${repoUrl}/${r.link}) |`;
   });
   return [
@@ -143,11 +157,29 @@ export async function runMonitor({ env = process.env, fetchImpl = fetch, log = c
   const results = [];
   for (const source of SOURCES) {
     const sourceToken = (source.tokenEnv && env[source.tokenEnv]) || token;
-    // 403: the token lacks the scope. 404: the feature is off or has no analysis yet.
-    const { items, status } = await list(sourceToken, `${api}/${source.path}`, [403, 404]);
-    const count = items ? items.filter(source.tracked).length : null;
-    log(`[security-alerts] ${source.title}: ${count ?? `not checked (HTTP ${status})`}`);
-    results.push({ ...source, count, status });
+    const sourcePaths = source.paths ?? [source.path];
+    const collected = [];
+    let deniedStatus;
+    for (const relPath of sourcePaths) {
+      // 403: the token lacks the scope. 404: the feature is off or has no analysis yet.
+      const { items, status } = await list(sourceToken, `${api}/${relPath}`, [403, 404]);
+      if (!items) {
+        deniedStatus = status;
+        break;
+      }
+      collected.push(...items);
+    }
+    const merged = source.dedupe ? source.dedupe(collected) : collected;
+    const trackedCount = merged.filter(source.tracked).length;
+    const count = deniedStatus !== undefined ? (trackedCount > 0 ? trackedCount : null) : trackedCount;
+    const statusLabel =
+      count === null
+        ? `not checked (HTTP ${deniedStatus})`
+        : deniedStatus !== undefined
+          ? `at least ${count} (partial, HTTP ${deniedStatus})`
+          : count;
+    log(`[security-alerts] ${source.title}: ${statusLabel}`);
+    results.push({ ...source, count, status: deniedStatus });
   }
   if (results.every((r) => r.count === null)) {
     throw new Error('No alert source could be read; check the workflow token permissions');

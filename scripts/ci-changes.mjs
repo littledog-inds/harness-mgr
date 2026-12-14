@@ -55,6 +55,7 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/lib/js-tokenize.mjs',
   'scripts/lib/regex-analysis.mjs',
   'scripts/lib/sample-state.mjs',
+  'scripts/lib/secret-scanning-types.mjs',
   'scripts/lib/size-ratchet.mjs',
   'scripts/lib/ux-gallery-child.mjs',
   'scripts/lib/v8-coverage-env.mjs',

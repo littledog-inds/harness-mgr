@@ -341,7 +341,7 @@ Automated contract tests and release checks enforce that user-facing docs, JSDoc
 - **Narrative-doc version and dynamic-count tripwires (`npm run release:check`, `scripts/lib/narrative-freshness.mjs`):** Flags stale previous-version strings outside `CHANGELOG.md`, verifies current-version pins in `docs/install.md`, `packaging/winget/README.md`, and `ROADMAP.md`, and checks reported dynamic counts (catalog entries, harnesses, companion desktop apps, built-in themes, workflows, and CLI commands) against live repository data.
 
 ## Security alerts monitor
-`scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main` and open Dependabot alerts (medium severity or higher), and all open secret scanning alerts.
+`scripts/security-alerts-monitor.mjs` counts open code scanning alerts on `main`, open Dependabot alerts (medium severity or higher), and all open secret scanning alerts (querying both default provider patterns and explicit generic/non-provider `secret_type` patterns, deduplicated by alert number; keep the org-level `security-alerts-monitor-reusable.yml` tracked under `#984` aligned).
 
 - If any count is above 0, it creates or updates one issue marked `<!-- security-alerts-monitor -->`, labeled `type: chore`, `priority: P1`, and `area: cli`, assigned to the repository owner, and tries to pin it. Only an issue created by `github-actions[bot]` counts.
 - When every count is 0, it closes that issue with a comment.

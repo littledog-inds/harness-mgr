@@ -40,5 +40,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Optional fine-grained PAT with "Secret scanning alerts: read". GITHUB_TOKEN cannot read them.
+          # scripts/security-alerts-monitor.mjs queries both default provider and generic/non-provider
+          # secret_type patterns (#1006); keep org-level security-alerts-monitor-reusable.yml (#984) in sync.
           SECURITY_ALERTS_TOKEN: ${{ secrets.SECURITY_ALERTS_TOKEN }}
         run: node scripts/security-alerts-monitor.mjs

@@ -78,6 +78,7 @@ test('#484: every include entry resolves to files, and scripts/ entries stay exp
       'scripts/lib/codeql-patterns.mjs',
       'scripts/lib/js-tokenize.mjs',
       'scripts/lib/regex-analysis.mjs',
+      'scripts/lib/secret-scanning-types.mjs',
       'scripts/lib/workflow-lint.mjs',
       'scripts/typecheck.mjs',
     ]

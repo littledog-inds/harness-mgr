@@ -21,8 +21,13 @@ import { DEFAULT_CONFIG } from '../src/config.js';
 import { checkScreenshotsFreshness } from './capture-screenshot.mjs';
 import { checkTrustIndex } from './generate-trust-index.mjs';
 import { checkNarrativeDocFreshness } from './lib/narrative-freshness.mjs';
+import {
+  GENERIC_SECRET_SCANNING_TYPES,
+  GENERIC_SECRET_SCANNING_TYPES_QUERY,
+  dedupeSecretScanningAlerts,
+} from './lib/secret-scanning-types.mjs';
 
-export { checkScreenshotsFreshness, checkNarrativeDocFreshness };
+export { checkScreenshotsFreshness, checkNarrativeDocFreshness, GENERIC_SECRET_SCANNING_TYPES };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1401,6 +1406,34 @@ function parseGhHttpResponse(rawStdout) {
   return { statusCode, headers: lastHeaders, body: remaining };
 }
 
+function splitLinkHeaderEntries(value) {
+  const entries = [];
+  let start = 0;
+  let inAngles = false;
+  let inQuotes = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (inAngles) {
+      if (ch === '>') inAngles = false;
+    } else if (inQuotes) {
+      if (ch === '\\' && i + 1 < value.length) {
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      }
+    } else if (ch === '<') {
+      inAngles = true;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      entries.push(value.slice(start, i));
+      start = i + 1;
+    }
+  }
+  entries.push(value.slice(start));
+  return entries;
+}
+
 function parseNextAlertEndpoint(headerBlock, repoSlug, expectedSuffix) {
   if (!headerBlock) return { next: null, invalid: false };
   const linkLines = headerBlock.split(/\r?\n/).filter((line) => /^link\s*:/i.test(line));
@@ -1408,7 +1441,7 @@ function parseNextAlertEndpoint(headerBlock, repoSlug, expectedSuffix) {
   const repoIdRe = new RegExp(`^/repositories/\\d+/${escapeRegExp(expectedSuffix)}$`);
   for (const line of linkLines) {
     const value = line.replace(/^link\s*:/i, '');
-    const parts = value.split(',');
+    const parts = splitLinkHeaderEntries(value);
     for (const part of parts) {
       if (!/;[^\r\n]*\brel\s*=\s*(?:"next"|'next'|next(?=\s|;|$))/i.test(part)) continue;
       const m = /^\s*<([^>]+)>\s*;/.exec(part);
@@ -1665,6 +1698,58 @@ function fetchPaginatedSecurityAlerts({
   return { ok: true, items, pages, truncated: false, error: null };
 }
 
+function fetchSecretScanningAlerts({ invokeGh, repoSlug, maxPages }) {
+  const providerRes = fetchPaginatedSecurityAlerts({
+    invokeGh,
+    repoSlug,
+    endpointSuffix: 'secret-scanning/alerts',
+    initialEndpoint: `repos/${repoSlug}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100`,
+    sourceLabel: 'secret-scanning',
+    maxPages,
+    stopWhenNonEmpty: true,
+  });
+
+  if (
+    providerRes.missingGh ||
+    (!providerRes.ok && providerRes.forbiddenByIntegration && providerRes.pages === 1 && providerRes.items.length === 0)
+  ) {
+    return {
+      ...providerRes,
+      items: dedupeSecretScanningAlerts(providerRes.items),
+    };
+  }
+
+  // GitHub omits generic/non-provider patterns (e.g. http_bearer_authentication_header,
+  // private keys, connection strings, password) unless `secret_type` is queried explicitly (#1006).
+  const genericRes = fetchPaginatedSecurityAlerts({
+    invokeGh,
+    repoSlug,
+    endpointSuffix: 'secret-scanning/alerts',
+    initialEndpoint: `repos/${repoSlug}/secret-scanning/alerts?state=open&hide_secret=true&secret_type=${GENERIC_SECRET_SCANNING_TYPES_QUERY}&per_page=100`,
+    sourceLabel: 'secret-scanning (generic)',
+    maxPages,
+    stopWhenNonEmpty: true,
+  });
+
+  const mergedItems = dedupeSecretScanningAlerts([...providerRes.items, ...genericRes.items]);
+  const errors = [];
+  if (!providerRes.ok && providerRes.error) errors.push(providerRes.error);
+  if (!genericRes.ok && genericRes.error) errors.push(genericRes.error);
+
+  return {
+    ok: providerRes.ok && genericRes.ok,
+    items: mergedItems,
+    pages: providerRes.pages + genericRes.pages,
+    truncated: Boolean(
+      providerRes.truncated || genericRes.truncated || (mergedItems.length > 0 && (!providerRes.ok || !genericRes.ok))
+    ),
+    missingGh: Boolean(providerRes.missingGh || genericRes.missingGh),
+    rateLimited: Boolean(providerRes.rateLimited || genericRes.rateLimited),
+    forbiddenByIntegration: false,
+    error: errors.length > 0 ? errors.join('; ') : null,
+  };
+}
+
 /**
  * Inspect GitHub repository Code Scanning (`refs/heads/main`), Dependabot, and
  * Secret Scanning open alerts via `gh api`.
@@ -1743,14 +1828,10 @@ export function checkSecurityAlerts(options) {
     maxPages,
   });
 
-  const secretScanningRes = fetchPaginatedSecurityAlerts({
+  const secretScanningRes = fetchSecretScanningAlerts({
     invokeGh,
     repoSlug,
-    endpointSuffix: 'secret-scanning/alerts',
-    initialEndpoint: `repos/${repoSlug}/secret-scanning/alerts?state=open&per_page=100`,
-    sourceLabel: 'secret-scanning',
     maxPages,
-    stopWhenNonEmpty: true,
   });
 
   const csSummary = summarizeAlertSeverities(codeScanningRes.items, classifyCodeScanningSeverity);
