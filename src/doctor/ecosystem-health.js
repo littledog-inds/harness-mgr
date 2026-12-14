@@ -191,7 +191,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
   const seenDanglingSkillKeys = new Set();
   for (const sk of ecosystem.skills || []) {
     if (!sk || typeof sk !== 'object') continue;
-    items.push(...largeSkillFindings(sk));
+    items.push(...largeSkillFindings(sk, opts.homeDir));
     const paths = Array.isArray(sk.paths) ? sk.paths : [];
     const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
     const locInfo = classifySkillLocations(sk);

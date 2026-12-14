@@ -3,7 +3,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isSafeSkillName, normalizeSkillSource } from './skill-uninstall.js';
-import { normalizeFsPath } from './platform.js';
+import { IS_WIN, normalizeFsPath } from './platform.js';
+import { formatSymlinkTargetDisplay } from './ecosystem/shared.js';
 import { readRegularFileNoFollowSafe } from './fs-safe.js';
 
 import { countTextLines, inspectSkillFrontmatter, readInstructionFileNoFollowSafe } from './doctor/instruction-files.js';
@@ -91,19 +92,44 @@ export function annotateSkillOverlap(skills, home) {
   return skills;
 }
 
-export function largeSkillFinding(sk) {
+function linkedScopesNote(sk, realPath, homeDir) {
+  if (typeof realPath !== 'string' || !realPath) return '';
+  const normReal = normalizeFsPath(realPath);
+  const normAlias = (d) => (IS_WIN ? d.replace(/\\/g, '/').toLowerCase() : d);
+  const canonDir = formatSymlinkTargetDisplay(path.dirname(realPath), homeDir);
+  const canonKey = canonDir ? normAlias(canonDir) : '';
+  const seen = new Set(canonKey ? [canonKey] : []);
+  const aliases = [];
+  for (const c of Array.isArray(sk.copyHashes) ? sk.copyHashes : []) {
+    if (!c?.isSymlink || c.isDanglingSymlink || !c.path || normalizeFsPath(c.realPath) !== normReal) continue;
+    const display = formatSymlinkTargetDisplay(path.dirname(c.path), homeDir);
+    const key = display ? normAlias(display) : '';
+    if (!display || !key || seen.has(key)) continue;
+    seen.add(key);
+    aliases.push(display);
+  }
+  if (!aliases.length) return '';
+  const shown = aliases.slice(0, 6);
+  const tail = aliases.length > shown.length ? `, +${aliases.length - shown.length} more` : '';
+  return `Also linked from: ${shown.join(', ')}${tail}.`;
+}
+
+export function largeSkillFinding(sk, homeDir = null) {
   if (!sk.footprint?.bloated || sk.keptLarge) return null;
   const alternatives = sk.alternatives || [];
   const kind = alternatives.length ? 'skill-overlap' : 'skill-size';
   const safe = isSafeSkillName(sk.id);
   const selector = sk.selector || sk.id;
+  const realPath = sk.copyHashes?.[0]?.realPath || sk.path;
   const hints = alternatives.map((a) => `${a.kind} ${a.id} (${a.lines} lines, ${a.bytes} bytes)`);
   if (safe) hints.push(`Preview: hm skills remove ${selector} --dry-run. Keep: hm skills keep ${selector}.`);
   if (safe && alternatives.length) hints.push(`Replace: hm skills replace ${selector} ${alternatives[0].id} --dry-run.`);
+  const linked = linkedScopesNote(sk, realPath, homeDir);
+  if (linked) hints.push(linked);
   return {
-    key: `${kind}:${normalizeFsPath(sk.copyHashes[0].realPath)}`, kind, severity: 'warn',
+    key: `${kind}:${normalizeFsPath(realPath)}`, kind, severity: 'warn',
     title: `Large SKILL.md (${sk.id})`, subtitle: footprintLabel(sk.footprint),
-    detail: hints.join(' · '), sizeBytes: sk.footprint.bytes, path: sk.path, skill: sk,
+    detail: hints.join(' · '), sizeBytes: sk.footprint.bytes, path: realPath, skill: sk,
     largeSkill: true, harness: null, actions: ['preview', 'keep-skill', 'remove-skill', ...(alternatives.length ? ['replace-skill'] : [])],
   };
 }
@@ -120,6 +146,6 @@ export function measureSkillFootprint(resolvedRealPath, readRes, provenance) {
     bloated: !fm.missingClosing && !fm.truncatedFrontmatter && fm.bodyLines > SKILL_MD_BODY_MAX_LINES };
 }
 
-export function largeSkillFindings(sk) {
-  return largeInstallations(sk).map(largeSkillFinding).filter(Boolean);
+export function largeSkillFindings(sk, homeDir = null) {
+  return largeInstallations(sk).map((copy) => largeSkillFinding(copy, homeDir)).filter(Boolean);
 }

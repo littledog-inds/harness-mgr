@@ -126,9 +126,15 @@ test('#920: deduplicates instruction-size:skill-body-lines by realpath across sy
   const doctorBodyItems = doctorRes.items.filter(
     (it) => typeof it.key === 'string' && it.key.startsWith('instruction-size:skill-body-lines:')
   );
-  assert.equal(doctorBodyItems.length, 1, `Live doctor path must emit 1 finding, got ${doctorBodyItems.length}`);
-  assert.equal(doctorBodyItems[0].path, canonicalSkill);
-  assert.match(doctorBodyItems[0].detail, /Also linked from:/);
+  assert.equal(doctorBodyItems.length, 0, 'Bloated scanned skill must not emit a duplicate instruction-size finding');
+  const doctorLargeItems = doctorRes.items.filter(
+    (it) => it.kind === 'skill-size' || it.kind === 'skill-overlap'
+  );
+  assert.equal(doctorLargeItems.length, 1, `Live doctor path must emit 1 finding, got ${doctorLargeItems.length}`);
+  assert.equal(doctorLargeItems[0].path, canonicalSkill);
+  assert.match(doctorLargeItems[0].detail, /Also linked from:/);
+  assert.match(doctorLargeItems[0].detail, /\.claude[\\/]skills[\\/]refactor/);
+  assert.match(doctorLargeItems[0].detail, /\.hermes[\\/]skills[\\/]refactor/);
 });
 
 test('#920: resolves canonical path even when symlinked copies appear first or canonical dir is outside default skill roots', (t) => {
