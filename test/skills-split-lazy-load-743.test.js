@@ -24,7 +24,7 @@ import {
   applyFrontmatterToggle,
 } from '../src/ecosystem/lazy-load-toggles.js';
 import { parseMdcFrontmatter, auditRulesBudget } from '../src/ecosystem/rules.js';
-import { parseSkillDisclosure, measureSkillFile } from '../src/ecosystem/skill-tiers.js';
+import { parseSkillDisclosure, measureSkillFile, collectWorkspaceSkills } from '../src/ecosystem/skill-tiers.js';
 import { computeSkillContextBudget, lintSkillDisclosure } from '../src/ecosystem/skill-budget.js';
 import { restoreBackupSnapshot } from '../src/backup.js';
 import {
@@ -43,7 +43,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 function makeSandbox() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-743-')));
+  const rawRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-743-'));
+  const root = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(rawRoot) : fs.realpathSync(rawRoot);
   const homeDir = path.join(root, 'home');
   const cwd = path.join(root, 'repo');
   const configDir = path.join(root, 'config');
@@ -614,4 +615,48 @@ test('#743 CLI integration: hm skills split, hm skills lazy-load, hm rules lazy-
   assert.ok(plannedCursor.diff.includes('+alwaysApply: false'));
   assert.ok(plannedCursor.diff.includes('**/*.go'));
   assert.equal(parseMdcFrontmatter(fs.readFileSync(eagerRule, 'utf8')).alwaysApply, true);
+});
+
+test('#743 containment root canonicalization: aliased/symlinked cwd still measures repo skills while rejecting outside links', (t) => {
+  const sb = makeSandbox();
+  t.after(() => rmTemp(sb.root));
+  const skillFile = writeFile(
+    path.join(sb.cwd, '.claude', 'skills', 'aliased-skill', 'SKILL.md'),
+    buildMonolithicSkill({ name: 'aliased-skill' })
+  );
+  const outsideSkill = writeFile(
+    path.join(sb.homeDir, '.claude', 'skills', 'outside-skill', 'SKILL.md'),
+    buildMonolithicSkill({ name: 'outside-skill' })
+  );
+
+  const aliasCwd = path.join(sb.root, 'repo-alias');
+  let aliasCreated = false;
+  try {
+    fs.symlinkSync(sb.cwd, aliasCwd, process.platform === 'win32' ? 'junction' : 'dir');
+    aliasCreated = true;
+  } catch {
+    // Symlinks/junctions unavailable; fall back to verifying canonical containment directly.
+  }
+
+  if (aliasCreated) {
+    try {
+      fs.symlinkSync(
+        path.dirname(outsideSkill),
+        path.join(sb.cwd, '.claude', 'skills', 'outside-skill'),
+        process.platform === 'win32' ? 'junction' : 'dir'
+      );
+    } catch {
+      // Ignore if secondary symlink cannot be created.
+    }
+    const aliasedSkillFile = path.join(aliasCwd, '.claude', 'skills', 'aliased-skill', 'SKILL.md');
+    const measured = measureSkillFile(aliasedSkillFile, { fallbackName: 'aliased-skill', containmentRoots: [aliasCwd] });
+    assert.ok(measured, 'measureSkillFile must accept canonical target when containmentRoot is an alias of cwd');
+    assert.equal(measured.name, 'aliased-skill');
+
+    const collected = collectWorkspaceSkills({ cwd: aliasCwd, containmentRoots: [aliasCwd] });
+    assert.deepEqual(collected.skills.map((s) => s.name), ['aliased-skill'], 'outside-repo symlink must remain excluded');
+  } else {
+    const measured = measureSkillFile(skillFile, { fallbackName: 'aliased-skill', containmentRoots: [sb.cwd] });
+    assert.ok(measured);
+  }
 });

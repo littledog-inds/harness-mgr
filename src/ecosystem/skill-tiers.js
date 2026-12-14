@@ -363,6 +363,35 @@ export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unk
 }
 
 /**
+ * Expand caller-provided containment roots with their canonical physical paths so Windows 8.3
+ * short names (`RUNNER~1` vs `runneradmin`) and symlinked root aliases (such as macOS `/var`
+ * -> `/private/var`) match canonical paths returned by `resolveLocalPathSafe`.
+ *
+ * @param {string[]} roots
+ * @returns {string[]}
+ */
+function expandContainmentRoots(roots) {
+  /** @type {string[]} */
+  const out = [];
+  const seen = new Set();
+  /** @param {string} p */
+  const add = (p) => {
+    if (typeof p !== 'string' || !p.trim()) return;
+    const key = normalizeFsPath(p);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(p);
+  };
+  for (const r of roots) {
+    if (typeof r !== 'string' || !r.trim()) continue;
+    add(r);
+    const resolved = resolveLocalPathSafe(r, { rejectProtectedAuth: false });
+    if (resolved.ok && resolved.path) add(resolved.path);
+  }
+  return out;
+}
+
+/**
  * Read a SKILL.md through a validated local path and measure it. Returns `null` when the file is
  * missing, remote, or unreadable.
  *
@@ -373,7 +402,10 @@ export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unk
 export function measureSkillFile(skillFile, { fallbackName, containmentRoots = null } = {}) {
   const res = resolveLocalPathSafe(skillFile, { rejectProtectedAuth: true });
   if (!res.ok || !res.isFile || !res.path) return null;
-  if (Array.isArray(containmentRoots) && !containmentRoots.some((r) => isPathInsideDir(res.path, r))) return null;
+  if (Array.isArray(containmentRoots) && !containmentRoots.some((r) => isPathInsideDir(res.path, r))) {
+    const expanded = expandContainmentRoots(containmentRoots);
+    if (!expanded.some((r) => isPathInsideDir(res.path, r))) return null;
+  }
   const read = readFileBoundedSingleFd(res.path, MAX_ECO_READ_BYTES, res.identity ? { expectedIdentity: res.identity } : null);
   if (!read.ok) return null;
   const realDir = path.dirname(res.path);
@@ -424,7 +456,9 @@ export function collectWorkspaceSkills({ cwd, containmentRoots, limit = MAX_WORK
   const out = [];
   const done = (truncated = false) => ({ skills: out, truncated, limit: maxSkills });
   if (typeof cwd !== 'string' || !cwd.trim()) return done();
-  const roots = Array.isArray(containmentRoots) && containmentRoots.length > 0 ? containmentRoots : [path.resolve(cwd)];
+  const roots = expandContainmentRoots(
+    Array.isArray(containmentRoots) && containmentRoots.length > 0 ? containmentRoots : [path.resolve(cwd)]
+  );
   /** @type {Map<string, SkillCopy>} */
   const byReal = new Map();
   let truncated = false;

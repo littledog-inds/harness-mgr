@@ -338,7 +338,7 @@ function planFrontmatterToggleFile(targetPath, spec) {
 
   const resolved = resolveLocalPathSafe(targetPath, { rejectProtectedAuth: true });
   if (!resolved.ok || !resolved.isFile || !resolved.path) {
-    return fail(`Cannot read target file: ${resolved.error || 'not found'}`);
+    return fail(`Cannot read target file: ${resolved.reason || 'not found'}`);
   }
   const realPath = resolved.path;
   const lst = lstatSafe(realPath);
