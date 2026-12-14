@@ -70,10 +70,29 @@ function validateRemoteTargetSelectors(ctx) {
   }
 }
 
-function resolveTargetOrThrow(ctx, env) {
+const GENERIC_TARGET_HINT =
+  "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url https://<host>:<port>' with HM_REMOTE_TOKEN.";
+
+function extractErrorHint(err) {
+  if (typeof err?.hint !== 'string') return null;
+  const cleaned = cleanRemoteValue(err.hint).trim();
+  return cleaned || null;
+}
+
+function wrapRemoteError(err) {
+  if (err instanceof CliError || err?.name === 'AbortError') return err;
+  return new CliError(cleanRemoteValue(String(err?.message || 'Remote command failed.')), {
+    exitCode: err?.code === 'REMOTE_DISABLED' ? 2 : 1,
+    code: err?.code || 'REMOTE_ERROR',
+    hint: extractErrorHint(err),
+  });
+}
+
+function resolveTargetOrThrow(ctx, env, deps = {}) {
   validateRemoteTargetSelectors(ctx);
+  const resolveTarget = deps.resolveRemoteTarget || resolveRemoteTarget;
   try {
-    return resolveRemoteTarget({
+    return resolveTarget({
       env,
       url: ctx.cliRemoteUrl || null,
       tokenFile: ctx.cliTokenFile || null,
@@ -86,7 +105,7 @@ function resolveTargetOrThrow(ctx, env) {
     throw new CliError(err?.message || 'Unable to resolve remote hm target.', {
       exitCode: 1,
       code: 'REMOTE_TARGET_ERROR',
-      hint: "Run 'hm remote sessions' to list active local sessions, 'hm remote spawn' to start one, or pass '--url https://<host>:<port>' with HM_REMOTE_TOKEN.",
+      hint: extractErrorHint(err) || GENERIC_TARGET_HINT,
     });
   }
 }
@@ -302,8 +321,10 @@ function formatGeometrySummary(g) {
  * @feature remote-control
  * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions.
  */
-export async function cmdRemote(ctx) {
+export async function cmdRemote(ctx, deps = {}) {
   const { flags, positional, jsonMode, signal } = ctx;
+  const callRemoteFn = deps.callRemote || callRemote;
+  const watchRemoteFn = deps.watchRemoteEvents || watchRemoteEvents;
   const sub = positional[0]?.toLowerCase() || '';
   const rest = positional.slice(1);
 
@@ -451,25 +472,27 @@ export async function cmdRemote(ctx) {
       viewModeOverride: ctx.cliViewModeOverride,
     };
 
-    if (flags.has('--foreground')) {
-      // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
-      const foregroundOpts = { ...spawnOpts, env: remoteEnv };
-      if (sandbox) return runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
-      const ctl = await runHeadlessRemoteTui(foregroundOpts);
-      watchSoakParent(ctl);
-      if (ctl?.waitForExit) {
-        await ctl.waitForExit();
+    let desc;
+    try {
+      if (flags.has('--foreground')) {
+        // `remoteEnv` holds the `HM_REMOTE_*` values that were scrubbed from `process.env`.
+        const foregroundOpts = { ...spawnOpts, env: remoteEnv };
+        if (sandbox) return await runSandboxForeground({ ...foregroundOpts, token: remoteEnv.HM_REMOTE_TOKEN, scenario, signal });
+        const ctl = await (deps.runHeadlessRemoteTui || runHeadlessRemoteTui)(foregroundOpts);
+        watchSoakParent(ctl);
+        if (ctl?.waitForExit) await ctl.waitForExit();
+        return;
       }
-      return;
+      desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
+        ...spawnOpts,
+        token: remoteEnv.HM_REMOTE_TOKEN,
+        scenario,
+        timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
+        signal,
+      });
+    } catch (err) {
+      throw wrapRemoteError(err);
     }
-
-    const desc = await (sandbox ? spawnSandboxProcess : spawnHeadlessRemoteProcess)({
-      ...spawnOpts,
-      token: remoteEnv.HM_REMOTE_TOKEN,
-      scenario,
-      timeoutMs: resolveRequestTimeoutMs(ctx, 12_000),
-      signal,
-    });
 
     const showToken = flags.has('--show-token');
     if (jsonMode) {
@@ -507,9 +530,7 @@ export async function cmdRemote(ctx) {
     try {
       return await (sub === 'animate' ? cmdRemoteAnimate(rest, ctx) : cmdRemoteSoak(rest, ctx));
     } catch (err) {
-      if (err instanceof CliError || err?.name === 'AbortError') throw err;
-      const exitCode = err?.code === 'REMOTE_DISABLED' ? 2 : 1;
-      throw new CliError(err?.message || 'Remote command failed.', { exitCode, code: err?.code || 'REMOTE_ERROR' });
+      throw wrapRemoteError(err);
     }
   }
 
@@ -524,28 +545,17 @@ export async function cmdRemote(ctx) {
 
   validateRemoteTargetSelectors(ctx);
   const visual = prepareVisualArgs(sub, rest, ctx);
-  const target = resolveTargetOrThrow(ctx, remoteEnv);
+  const target = resolveTargetOrThrow(ctx, remoteEnv, deps);
   const reqTimeoutMs = resolveRequestTimeoutMs(ctx, 10_000);
 
-  if (sub === 'watch') {
-    try {
-      await watchRemoteEvents(
-        target,
-        (ev) => {
-          console.log(JSON.stringify(cleanRemoteValue(ev)));
-        },
-        { signal }
-      );
-    } catch (err) {
-      if (err?.code !== 'REMOTE_DISABLED') throw err;
-      throw new CliError(err.message, { exitCode: 2, code: err.code });
-    }
-    return;
-  }
-
   try {
+    if (sub === 'watch') {
+      await watchRemoteFn(target, (ev) => console.log(JSON.stringify(cleanRemoteValue(ev))), { signal });
+      return;
+    }
+
     if (sub === 'info' || sub === 'ping') {
-      const res = cleanRemoteValue(await callRemote(target, sub, {}, { timeoutMs: reqTimeoutMs, signal }));
+      const res = cleanRemoteValue(await callRemoteFn(target, sub, {}, { timeoutMs: reqTimeoutMs, signal }));
       if (jsonMode) {
         console.log(JSON.stringify(res, null, 2));
         return;
@@ -571,10 +581,10 @@ export async function cmdRemote(ctx) {
       return;
     }
 
-    const call = (method, params = {}) => callRemote(target, method, params, { timeoutMs: reqTimeoutMs, signal });
+    const call = (method, params = {}) => callRemoteFn(target, method, params, { timeoutMs: reqTimeoutMs, signal });
     /** `call` for results that get printed; screen frames are sanitized separately to keep layout and colour. */
     const callClean = async (method, params = {}, opts = {}) =>
-      cleanRemoteValue(await callRemote(target, method, params, { timeoutMs: reqTimeoutMs, signal, ...opts }), method === 'diagnostics');
+      cleanRemoteValue(await callRemoteFn(target, method, params, { timeoutMs: reqTimeoutMs, signal, ...opts }), method === 'diagnostics');
 
     if (sub === 'resize') {
       const res = await callClean('resize', { cols: visual.size.cols, rows: visual.size.rows });
@@ -814,10 +824,6 @@ export async function cmdRemote(ctx) {
       return;
     }
   } catch (err) {
-    if (err instanceof CliError) throw err;
-    throw new CliError(cleanRemoteValue(String(err?.message || 'Remote command failed.')), {
-      exitCode: err?.code === 'REMOTE_DISABLED' ? 2 : 1,
-      code: err?.code || 'REMOTE_ERROR',
-    });
+    throw wrapRemoteError(err);
   }
 }
