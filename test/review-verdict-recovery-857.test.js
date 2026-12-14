@@ -795,7 +795,7 @@ function setupRepo(tempRoot) {
 function runDriver(tempRoot, { args, mockDir, gitCfg, repo, extraEnv = {} }) {
   const env = {};
   for (const [k, v] of Object.entries(withoutV8Coverage())) {
-    if (/^(PATH|GIT_.*|HM_REVIEW.*|HM_REVIEWER|SKIP_CODEX_REVIEW|CODEX_REVIEW_FAIL_OPEN|CLAUDE_CODE_SAFE_MODE|CODEX_HOME)$/i.test(k)) continue;
+    if (/^(PATH|GIT_.*|HM_REVIEW.*|HM_REVIEWER|SKIP_CODEX_REVIEW|CODEX_REVIEW_FAIL_OPEN|CLAUDE_CODE_SAFE_MODE|CODEX_HOME|TYPESAFE_API_KEY)$/i.test(k)) continue;
     env[k] = v;
   }
   Object.assign(env, {
