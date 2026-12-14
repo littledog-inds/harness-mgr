@@ -18,6 +18,11 @@ export function parseUpdateTargetId(raw) {
   return { kind: null, id: text };
 }
 
+export function isNodeUtilityTarget(raw) {
+  const { kind, id } = parseUpdateTargetId(raw);
+  return kind === 'utility' ? id === 'node' || id === 'util-node' : !kind && id === 'util-node';
+}
+
 /** Ids a user may type for an item: its id, the id without an `lsp-`/`util-`/`app-` prefix, and its command. */
 export function updateTargetAliases(item) {
   const out = new Set();

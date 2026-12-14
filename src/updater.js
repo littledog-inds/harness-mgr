@@ -2525,6 +2525,10 @@ async function checkOfflinePackageAction(label, onLine, opts = {}) {
 export async function updateHostHarness(harness, onLine, opts = {}) {
   const offlineRes = await checkOfflinePackageAction(harness?.name, onLine, opts);
   if (offlineRes) return offlineRes;
+  if (harness.id === 'util-node' && (harness.kind === 'utility' || harness.itemKind === 'utility')) {
+    const { runNodeUtilityUpdate } = await import('./node-utility.js');
+    return runNodeUtilityUpdate(harness, onLine, opts);
+  }
   const action = harness.updateAction;
   if (!action || !action.cmd) {
     onLine(`[${harness.name}] ${action?.label || 'No automated update command available.'}`, false);
@@ -3249,14 +3253,4 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   return { removedCount, keptCount: plan.kept.length, freedBytes, errors };
 }
 
-export function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let idx = 0;
-  let val = bytes;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
+export { formatBytes } from './text.js';

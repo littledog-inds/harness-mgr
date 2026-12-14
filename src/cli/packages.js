@@ -793,6 +793,15 @@ export async function handleBlockedInstallScriptsCli(res, ctx = {}, opts = {}) {
   };
 }
 
+function requireOnlinePackageCommand(command) {
+  if (!isOfflineMode()) return;
+  throw new CliError(`Cannot run \`hm ${command}\` while offline mode is active.`, {
+    exitCode: 1,
+    code: 'OFFLINE_MODE',
+    hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
+  });
+}
+
 export async function cmdUpdate(ctx, deps = null) {
   const targetId = ctx.positional[0]?.toLowerCase();
   const targets = ctx.flags.has('--all') ? ['all'] : targetId ? [targetId] : [];
@@ -804,22 +813,23 @@ async function runUpdateCommand(ctx, deps = null) {
   const quiet = isQuietMode(ctx);
   throwIfAborted(signal);
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
-  const isDry = isDryRun(flags);
+  const isDry = isDryRun(ctx);
   const isCheck = flags.has('--check');
   const isPreview = isDry || isCheck;
-  const { parseUpdateTargetId } = await import('../update-target-id.js');
+  const { isNodeUtilityTarget, parseUpdateTargetId } = await import('../update-target-id.js');
   const parsedTarget = parseUpdateTargetId(positional[0]);
   const targetId = parsedTarget.id;
   if (!flags.has('--all') && !targetId) {
     throwMissingArgumentError(findCommandSpec('update'), 'Missing required <id> (or pass --all).');
   }
-  if (isOfflineMode()) {
-    throw new CliError('Cannot run `hm update` while offline mode is active.', {
-      exitCode: 1,
-      code: 'OFFLINE_MODE',
-      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
-    });
+  // #722: util-node --dry-run previews from cached Active LTS even when offline.
+  if (isNodeUtilityTarget(positional[0])) {
+    if (!isDry) requireOnlinePackageCommand('update');
+    const { updateNodeFromCli } = await import('./update-node.js');
+    return updateNodeFromCli(ctx);
   }
+  // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-update-dry-run-check-935.test.js).
+  requireOnlinePackageCommand('update');
   const [{ scanHostHarnesses }, { checkLatestVersions }, { updateHostHarness }] =
     deps?.scanner && deps?.versions && deps?.updater
       ? [deps.scanner, deps.versions, deps.updater]
@@ -856,7 +866,7 @@ async function runUpdateCommand(ctx, deps = null) {
     }
     let runTarget = harness;
     let runEnv = null;
-    if ((harness.kind || 'harness') !== 'harness' && harness.updateAction?.cmd) {
+    if ((harness.kind || 'harness') !== 'harness' && !(harness.kind === 'utility' && harness.id === 'util-node') && harness.updateAction?.cmd) {
       // Utilities, servers and apps (#632): run the manager found outside the current project checkout.
       const [{ resolveUpdateTargetOutsideCheckout }, resolveOutside] = await Promise.all([
         import('../update-targets.js'),
@@ -970,7 +980,7 @@ async function runUpdateCommand(ctx, deps = null) {
               name: h.name,
               installedVersion: h.installedVersion ?? null,
               latestVersion: h.latestVersion ?? null,
-              label: h.updateAction?.label || 'Manual update required',
+              label: h.updateAction?.label || h.updateGuidance || 'Manual update required',
             })),
           },
           null,
@@ -984,7 +994,7 @@ async function runUpdateCommand(ctx, deps = null) {
       console.log(c.bold(c.yellow(`\nManual update / migration required (${manualTargets.length}):`)));
       for (const h of manualTargets) {
         console.log(
-          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${asciiVerbatim(cleanSingleLine(h.updateAction?.label || 'Manual update required'))}`
+          `  • ${c.bold(h.name)} (${cleanSingleLine(String(h.installedVersion || '—'))} -> ${cleanSingleLine(String(h.latestVersion || '—'))}): ${asciiVerbatim(cleanSingleLine(h.updateAction?.label || h.updateGuidance || 'Manual update required'))}`
         );
         if (h.updateAction?.note) {
           console.log(`    ${c.yellow(`Note: ${asciiVerbatimData(cleanSingleLine(h.updateAction.note))}`)}`);
@@ -1555,13 +1565,7 @@ async function runInstallCommand(ctx, deps = null) {
   if (!targetId) {
     throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
-  if (isOfflineMode()) {
-    throw new CliError('Cannot run `hm install` while offline mode is active.', {
-      exitCode: 1,
-      code: 'OFFLINE_MODE',
-      hint: 'Disable offline mode (omit --offline, unset HM_OFFLINE, or run `hm config offline off`) and retry.',
-    });
-  }
+  requireOnlinePackageCommand('install');
   const [
     { scanHostHarnesses },
     { scanDesktopApps },

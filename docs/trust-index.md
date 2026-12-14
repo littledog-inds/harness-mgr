@@ -61,6 +61,12 @@ Outbound HTTP(S) requests, proxy/NO_PROXY routing, remote registry fetches, and 
 | --- | --- |
 | `getNodeLtsInfo` | Fetches https://nodejs.org/dist/index.json via fetchWithNetPolicy (honors --offline and --timeout) and reuses a cached copy for 24 h; the cache holds the Active LTS summary and the latest version per major. |
 
+### [`src/node-tarball-update.js`](../src/node-tarball-update.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `updateNodeTarball` | Downloads the exact official Node.js release archive and SHA-256 manifest over HTTPS without redirects. Extracts only after checksum verification.; Stages under the user's .local/share, preserves the old install, and replaces owned .local/bin symlinks by rename with rollback. |
+
 ### [`src/registry.js`](../src/registry.js)
 
 | Symbol | Boundary |
@@ -696,6 +702,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `writeNodeLtsCache` | Atomically writes the sanitized node-lts.json Active LTS cache (mode 0600) under the hm cache directory. |
+
+### [`src/node-tarball-update.js`](../src/node-tarball-update.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `updateNodeTarball` | Downloads the exact official Node.js release archive and SHA-256 manifest over HTTPS without redirects. Extracts only after checksum verification.; Stages under the user's .local/share, preserves the old install, and replaces owned .local/bin symlinks by rename with rollback. |
 
 ### [`src/platform.js`](../src/platform.js)
 

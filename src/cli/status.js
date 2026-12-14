@@ -19,6 +19,7 @@ import {
   wrapSegments,
   wrapIndentedText,
 } from './layout.js';
+import { formatBytes } from '../text.js';
 import { loadConfig } from '../config.js';
 import { IS_WIN, getPlatformLabel } from '../platform.js';
 import {
@@ -437,7 +438,6 @@ export async function cmdStatus(ctx, force = false) {
   let attachDesktopApps;
   let compareSemver;
   let getHostArch;
-  let formatBytes;
   let hostRes;
   let desktopInfo;
   let installedUtilities;
@@ -454,7 +454,7 @@ export async function cmdStatus(ctx, force = false) {
       { scanEcosystemAsync },
       { checkLatestVersions, compareSemver: cmpSemver },
       { getHostArch: hostArchFn },
-      { formatBytes: fmtBytes },
+      runtime,
     ] = await Promise.all([
       import('../scanner.js'),
       import('../desktop.js'),
@@ -462,12 +462,11 @@ export async function cmdStatus(ctx, force = false) {
       import('../ecosystem.js'),
       import('../versions.js'),
       import('../arch.js'),
-      import('../updater.js'),
+      import('../node-runtime.js'),
     ]);
     attachDesktopApps = attachDesktop;
     compareSemver = cmpSemver;
     getHostArch = hostArchFn;
-    formatBytes = fmtBytes;
     throwIfAborted(signal);
 
     // Offload ecosystem scan to worker thread and overlap desktop/utility scans with host
@@ -503,6 +502,7 @@ export async function cmdStatus(ctx, force = false) {
     const desktopBranch = detectDesktop
       ? scanDesktopApps({ signal: scanController.signal })
       : Promise.resolve(null);
+    const ltsInfo = runtime.getNodeLtsInfo({ signal: scanController.signal, force: Boolean(force) });
     const utilitiesBranch = getInstalledUtilitiesAsync({
       probeVersions: true,
       signal: scanController.signal,
@@ -511,6 +511,7 @@ export async function cmdStatus(ctx, force = false) {
       await raceWithAbort(
         checkUtilityLatestVersions(utils, {
           force,
+          ltsInfo,
           cacheOnly: !force,
           signal: scanController.signal,
         }),
@@ -520,10 +521,9 @@ export async function cmdStatus(ctx, force = false) {
     });
     const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
     // #595: Node.js runtime manager + EOL / Active LTS status (cached, else one bounded fetch).
-    const nodeRuntimeBranch = import('../node-runtime.js')
-      .then(async (m) => {
-        const report = await m.resolveNodeRuntime({ signal: scanController.signal, force: Boolean(force) });
-        nodeRuntimeSummary = m.formatNodeRuntimeSummary(report);
+    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo })
+      .then((report) => {
+        nodeRuntimeSummary = runtime.formatNodeRuntimeSummary(report);
         return report;
       })
       .catch(() => null);
@@ -925,9 +925,8 @@ export async function cmdDesktop(ctx) {
 export async function cmdPs(ctx, deps = null) {
   const { flags, signal } = ctx;
   throwIfAborted(signal);
-  const [{ scanRunningProcesses }, { formatBytes }, { listLiveMuxPanes, joinProcessesWithMuxPanes }] = await Promise.all([
+  const [{ scanRunningProcesses }, { listLiveMuxPanes, joinProcessesWithMuxPanes }] = await Promise.all([
     import('../processes.js'),
-    import('../updater.js'),
     import('../mux/index.js'),
   ]);
   throwIfAborted(signal);

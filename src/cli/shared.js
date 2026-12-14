@@ -435,7 +435,8 @@ export const COMMAND_SPECS = [
     examples: [
       'hm update', 'hm update --check', 'hm update --dry-run', 'hm update --apply --json',
       'hm update claude', 'hm update --all', 'hm update --all --dry-run', 'hm update --all --check --json',
-      'hm update --all -q', 'hm update opencode --json', 'hm update lsp:pyright', 'hm update app:claude-desktop --json',
+      'hm update --all -q', 'hm update opencode --json', 'hm update util-node --dry-run',
+      'hm update lsp:pyright', 'hm update app:claude-desktop --json',
     ],
   },
   {
