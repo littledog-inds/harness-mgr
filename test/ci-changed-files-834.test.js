@@ -142,6 +142,14 @@ test('#834: allowlisted static configs, types, and non-runtime scripts run runti
     assert.equal(res.workflows, false);
     assert.equal(res.fail_closed, false);
   }
+
+  // .github/actionlint.yaml sets workflows=true (so actionlint/zizmor run in security-lint) without hostile-env.
+  const actionlintCfg = classifyChangedFiles(['.github/actionlint.yaml']);
+  assert.equal(actionlintCfg.docs_only, false);
+  assert.equal(actionlintCfg.code_or_scripts, true);
+  assert.equal(actionlintCfg.hostile_env_relevant, false);
+  assert.equal(actionlintCfg.workflows, true);
+  assert.equal(actionlintCfg.fail_closed, false);
 });
 
 test('#834: fails closed on empty lists, unrecognized files, code inside docs/man, and malformed paths', () => {
@@ -391,9 +399,6 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       RESULT_TEST: 'skipped',
       RESULT_TEST_MACOS: 'skipped',
       RESULT_TEST_WINDOWS: 'skipped',
-      RESULT_TEST_NODE20_COMPAT: 'skipped',
-      RESULT_TEST_NODE_LTS: 'skipped',
-      RESULT_FULL_E2E: 'skipped',
       RESULT_FUZZ_MONKEY_LIFECYCLE: 'skipped',
       RESULT_HOSTILE_ENV: 'skipped',
     });
@@ -403,8 +408,8 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
       `${event} docs-only must exercise skipping fuzz-monkey-lifecycle: ${pass.stdout}`
     );
 
-    // static-analysis or changes skipped/failed MUST fail even on docs-only
-    for (const mustPassKey of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS']) {
+    // changes, static-analysis, or security-lint skipped/failed MUST fail even on docs-only
+    for (const mustPassKey of ['RESULT_CHANGES', 'RESULT_STATIC_ANALYSIS', 'RESULT_SECURITY_LINT']) {
       for (const bad of ['skipped', 'failure', 'cancelled']) {
         const fail = runGate({
           EVENT_NAME: event,
@@ -438,9 +443,6 @@ test('#834: CI Gate enforces fast-path, hostile-env, fail-closed, and output-val
     EVENT_NAME: 'pull_request',
     DOCS_ONLY: 'false',
     HOSTILE_ENV_RELEVANT: 'false',
-    RESULT_TEST_NODE20_COMPAT: 'skipped',
-    RESULT_TEST_NODE_LTS: 'skipped',
-    RESULT_FULL_E2E: 'skipped',
     RESULT_HOSTILE_ENV: 'skipped',
   });
   assert.equal(nonHostilePass.status, 0, nonHostilePass.stdout);

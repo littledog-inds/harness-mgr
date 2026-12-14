@@ -99,9 +99,9 @@ test('#477: macOS never probes the Linuxbrew prefix under the autofs-backed /hom
   assert.equal(getKnownInstallDirs(null, { platform: 'linux', homeDir: '/home/x' }).includes(linuxbrew), true);
 });
 
-test('#477: test:e2e:mcp is declared, documented, and wired into CI and the release gate', () => {
+test('#477, #777: test:e2e:mcp is declared, documented, and wired into nightly QA and the release gate', () => {
   assert.equal(JSON.parse(read('package.json')).scripts['test:e2e:mcp'], 'node ./scripts/e2e-mcp-smoke.mjs');
-  for (const file of [['.github', 'workflows', 'ci.yml'], ['.github', 'workflows', 'release.yml']]) {
+  for (const file of [['.github', 'workflows', 'nightly-qa.yml'], ['.github', 'workflows', 'release.yml']]) {
     assert.ok(read(...file).includes('run: npm run test:e2e:mcp\n'), file.join('/'));
   }
   assert.ok(read('docs', 'ci.md').includes('npm run test:e2e:mcp'));
