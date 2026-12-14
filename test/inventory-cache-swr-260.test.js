@@ -737,7 +737,9 @@ test('#260 TUI: Frame 1 renders cached inventory with a Refreshing indicator, th
     assert.ok(frame1.includes(nameOf('claude')), 'Frame 1 must show the cached harness rows');
     assert.ok(frame1.includes(nameOf('codex')));
     assert.ok(frame1.includes('Refreshing…'), 'Frame 1 must show the subtle Refreshing indicator');
-    assert.equal(frame1.includes('Scanning installed harnesses'), false, 'no blank loading panel when a cache exists');
+    // #754: the decluttered footer has room for the scan status (`· Scanning…`); only the loading panel must be absent.
+    const outsideFooterStatus = frame1.replace(/[·|] Scanning installed harnesses/g, '');
+    assert.equal(outsideFooterStatus.includes('Scanning installed harnesses'), false, 'no blank loading panel when a cache exists');
     assert.equal(t.events[0], 'cache:load');
     assert.equal(t.events.includes('scan:fast'), false, 'the fast pre-scan is skipped when the cache hydrated Frame 1');
     assert.equal(t.events.includes('scan:harnesses:done'), false);

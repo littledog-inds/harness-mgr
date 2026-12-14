@@ -5370,7 +5370,8 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.ok(!row2.includes('Doctor') && !row2.includes('Ecosystem'));
   assert.ok(/(\[P\]|\bP\b)\s+prefs/.test(row2), 'Row 2 must render P prefs shortcut');
   assert.ok(hitMap.prefsBtn && hitMap.prefsBtn.row === 2);
-  assert.equal(hitMap.themeBtn, null);
+  assert.ok(!hitMap.topChips.some((ch) => ch.id === 'theme'), 'Simple View hides the theme pill');
+  assert.ok(!/(\[t\]|\bt\b)\s+\w/.test(row2), 'Row 2 never renders the t theme hint (#754)');
   assert.equal(hitMap.inspectorBounds, null, 'Simple View hides right split Inspector pane');
   assert.equal(hitMap.tabs.length, 2);
 
@@ -5384,7 +5385,7 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.ok(!cleanRow1.includes('doctor'), 'Clean Simple View with 0 actionable findings must hide Doctor chip');
   assert.ok(!cleanHitMap.topChips.some((ch) => ch.id === 'doctor'), 'Clean Simple View must not register Doctor chip hitbox');
 
-  // Width gating: prefsHint gated at W >= 78, themeHint gated at W >= 104
+  // Width gating: prefsHint gated at W >= 78, Row 1 theme pill gated at W >= 104
   const narrowChromeHit = {};
   renderFrame(baseState, 74, 24, narrowChromeHit);
   assert.equal(narrowChromeHit.prefsBtn, null, 'prefsHint should be hidden when W < 78');
@@ -5399,13 +5400,14 @@ test('v25 task5 tui: Simple View chrome, visibleTabs hiding & tempRevealedTab, S
   assert.ok(fullRow1.includes('1 CLI'), 'Full View shows installed count chip');
   assert.ok(fullRow1.includes('AI ') && fullRow1.includes('doctor'));
   assert.ok(fullRow2.includes('Doctor') && fullRow2.includes('Ecosystem'));
-  assert.ok(fullHit.themeBtn !== null, 'Full View shows themeHint at W >= 104');
+  assert.ok(fullHit.topChips.some((ch) => ch.id === 'theme'), 'Full View shows the theme pill in Row 1 at W >= 104 (#754)');
+  assert.ok(!('themeBtn' in fullHit), 'Row 2 no longer registers a theme button (#754)');
   assert.ok(fullHit.inspectorBounds !== null);
   assert.equal(fullHit.tabs.length, 4);
 
   const midFullHit = {};
   renderFrame(fullState, 100, 28, midFullHit);
-  assert.equal(midFullHit.themeBtn, null, 'themeHint should be hidden when W < 104');
+  assert.ok(!midFullHit.topChips.some((ch) => ch.id === 'theme'), 'theme pill should be hidden when W < 104');
   assert.ok(midFullHit.prefsBtn !== null, 'prefsHint remains visible at W = 100');
 
   // Centered detail popup renders cleanly over Simple View without mutating state and reports detailPopupMaxScroll
@@ -7405,7 +7407,9 @@ test('waveB #48: multi-select checkboxes on Installed/Discover, renderProgressBa
         const plain = stripAnsi(frame);
         assert.ok(plain.includes(expectMark), `Installed must render ${expectMark} (${iconMode}, ${cols}x${rows})`);
         assert.ok(plain.includes('2 selected'), `Installed rightTitle must show 2 selected (${cols}x${rows})`);
-        assert.ok(plain.includes('update selected (2)'), `Installed footer must show update selected (2) (${cols}x${rows})`);
+        // #754: at 60 cols the footer uses compact labels so all five items fit (`u sel (2)`).
+        const batchVerb = cols >= 80 ? 'update selected (2)' : 'sel (2)';
+        assert.ok(plain.includes(batchVerb), `Installed footer must show ${batchVerb} (${cols}x${rows})`);
         for (const line of frame.split('\n')) {
           assert.ok(
             visibleLength(line) <= cols,

@@ -451,15 +451,16 @@ test('#77: Discover Inspector and Detail Popup render Works with row including e
 // #78: Discoverable manual refresh footer + refreshAll completion/fallback notice
 // ---------------------------------------------------------------------------
 
-test('#78: main tab footers display r refresh across all 4 tabs and fit narrow widths', () => {
+test('#78: main tab footers point to r refresh (via : commands) across all 4 tabs and fit narrow widths', () => {
   const harnesses = [makeHarness()];
   for (let tabIdx = 0; tabIdx < 4; tabIdx++) {
     const st = makeFullState({ tab: tabIdx, harnesses });
     const wideFrame = stripAnsi(renderFrame(st, 110, 26));
     const footerLine = wideFrame.split('\n').at(-1);
+    // #754: `r` moved out of the <= 5-item footer into `?` Help and the `:` Command Palette.
     assert.ok(
-      /\[r\]\s+refresh|r\s+refresh/.test(footerLine),
-      `Tab ${tabIdx} footer must show refresh key hint; got: ${footerLine}`
+      /\[:\]\s+commands|:\s+commands/.test(footerLine),
+      `Tab ${tabIdx} footer must show the : commands hint that lists r refresh; got: ${footerLine}`
     );
 
     const narrowFrame = renderFrame(st, 60, 18);

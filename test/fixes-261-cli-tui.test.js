@@ -597,6 +597,7 @@ test('#173: header update badge and tab title count outdated utilities identical
   const topLine1 = frame1.split('\n')[0];
   assert.ok(topLine1.includes('1 update'), `Header must show '1 update' when a utility is outdated: ${topLine1}`);
   assert.ok(!topLine1.includes('up to date'), `Header must not claim 'up to date' when a utility is outdated: ${topLine1}`);
+  assert.ok(!topLine1.includes('healthy'), `Header must not claim 'healthy' when a utility is outdated: ${topLine1}`);
   assert.equal(buildTerminalTabTitle(utilOutdatedState), 'hm · 1 update');
 
   // Case 2: 1 outdated harness + 1 outdated utility + 1 ignored outdated harness + 1 ignored outdated utility => 2 updates
@@ -687,7 +688,9 @@ test('#173: header update badge and tab title count outdated utilities identical
   });
 
   const topLine3 = stripAnsi(renderFrame(ignoredUtilOnly, 120, 28, {})).split('\n')[0];
-  assert.ok(topLine3.includes('up to date'), `Header must show 'up to date' when only outdated utility is ignored: ${topLine3}`);
+  // #754: Simple View replaces the passive 'up to date' chip with one subtle healthy mark.
+  assert.ok(topLine3.includes('healthy'), `Header must show 'healthy' when only outdated utility is ignored: ${topLine3}`);
+  assert.ok(!topLine3.includes('update'), `Header must show no update chip when only outdated utility is ignored: ${topLine3}`);
 });
 
 // ── #173c: LSP off-PATH `p` key offers adding folder or gives accurate message ──

@@ -962,9 +962,10 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
         await sendSgrMouse(tty.stdin, 64, ib.startCol + 2, ib.startRow + 2);
       }
 
-      // Click theme button, then outside click to cancel
-      if (hmInst.themeBtn) {
-        await sendSgrMouse(tty.stdin, 0, hmInst.themeBtn.startCol, hmInst.themeBtn.row);
+      // Click the Row 1 theme pill (#754: moved from Row 2), then outside click to cancel
+      const themeChip = (hmInst.topChips || []).find((ch) => ch.id === 'theme');
+      if (themeChip) {
+        await sendSgrMouse(tty.stdin, 0, themeChip.startCol, themeChip.row);
         assert.ok(ctl.state.themeModal);
         await sendSgrMouse(tty.stdin, 0, 1, 1);
         assert.equal(ctl.state.themeModal, null);
@@ -977,6 +978,16 @@ test('runTui: SGR mouse clicks & wheel scrolling, resize clamping (<60x18 lock),
         await sendSgrMouse(tty.stdin, 0, 1, 1);
         assert.equal(ctl.state.settingsModal, null);
       }
+      assert.ok(themeChip, '#754: Full View at 120 cols shows the clickable Row 1 theme pill');
+
+      // #754: palette hotkey entries replay their key through the dispatcher (`s` cycles the sort)
+      const sortBefore = ctl.state.tabSort?.installed;
+      await sendKey(tty.stdin, ':');
+      assert.ok(ctl.state.paletteModal, ': must open the Command Palette');
+      for (const ch of 'Cycle Sort Order') await sendKey(tty.stdin, ch, 5);
+      await sendKey(tty.stdin, '\r', 60);
+      assert.equal(ctl.state.paletteModal, null, 'running a palette entry closes the palette');
+      assert.notEqual(ctl.state.tabSort?.installed, sortBefore, 'palette "Cycle Sort Order" must act like the s hotkey');
 
       // Click help button, then click to close
       if (hmInst.helpBtn) {

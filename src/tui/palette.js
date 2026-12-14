@@ -2,6 +2,7 @@
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
 import { IS_WIN } from '../platform.js';
+import { buildShortcutPaletteItems } from './palette-shortcuts.js';
 import { DEFAULT_CONFIG, resolveEffectiveUi } from '../config.js';
 import {
   c,
@@ -576,22 +577,6 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       run: () => act.selfUpdate?.(),
     },
     {
-      id: 'action:run-all-doctors',
-      category: 'Actions',
-      label: 'Run All Native Doctors',
-      hint: 'Doctor',
-      keywords: ['doctor', 'doctors', 'native', 'run', 'all', 'diagnostics', 'health', 'check', 'audit'],
-      run: () => act.runAllDoctors?.(),
-    },
-    {
-      id: 'action:copy-doctor-report',
-      category: 'Actions',
-      label: 'Copy Redacted Doctor Report',
-      hint: 'Doctor',
-      keywords: ['copy', 'clipboard', 'redacted', 'doctor', 'report', 'diagnostics', 'share', 'bug', 'issue'],
-      run: () => act.copyDoctorReport?.(),
-    },
-    {
       id: 'action:create-backup',
       category: 'Actions',
       label: 'Create Backup Checkpoint',
@@ -684,6 +669,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
     }
   );
 
+  items.push(...buildShortcutPaletteItems(s, act, visibleTabIds));
   if (isWin) {
     items.push({
       id: 'action:stop-wsl',

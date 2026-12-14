@@ -612,13 +612,12 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       } else if (chipHit.id === 'wsl') {
         switchToTab('installed', 'wsl');
         return;
+      } else if (chipHit.id === 'theme') {
+        openThemeSelector();
+        return;
       }
       state.inspectorScroll = 0;
       render();
-      return;
-    }
-    if (runtime.lastHitMap.themeBtn && row === runtime.lastHitMap.themeBtn.row && col >= runtime.lastHitMap.themeBtn.startCol && col <= runtime.lastHitMap.themeBtn.endCol) {
-      openThemeSelector();
       return;
     }
     if (runtime.lastHitMap.prefsBtn && row === runtime.lastHitMap.prefsBtn.row && col >= runtime.lastHitMap.prefsBtn.startCol && col <= runtime.lastHitMap.prefsBtn.endCol) {

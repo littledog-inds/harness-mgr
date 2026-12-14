@@ -1202,7 +1202,6 @@ export async function runTui(opts = {}) {
     modalItems: [],
     helpBtn: null,
     prefsBtn: null,
-    themeBtn: null,
     confirmBtns: null,
     confirmMaxScroll: 0,
     inspectorBounds: null,
@@ -4283,6 +4282,8 @@ export async function runTui(opts = {}) {
       openBugReport: () => openBugReportModal({ contextKind: 'general' }),
       sendFullDiagnostics: () => openBugReportForActiveContext({ includeDiagnostics: true, diagnosticScope: 'full' }),
       openRemoteInfo: () => openRemoteInfoModal(),
+      // #754: palette hotkey entries replay the key through the normal dispatcher.
+      pressKey: (k) => handleKeypress(k, { name: k.toLowerCase(), sequence: k, shift: k !== k.toLowerCase() }),
     }),
   };
   const actionMenu = createActionMenuController({ state, services, core, actions });

@@ -518,7 +518,7 @@ function runPosixPtySession(pyBin, sandbox, mode) {
     '    if screen_has(modal_title) or screen_has("Preferences") or screen_has("Activity & Notices"):',
     '        return False',
     '    footer = screen.get(resized_rows, "")',
-    '    if ("tabs" in footer) and ("details" in footer) and ("actions" in footer):',
+    '    if ("actions" in footer) and ("commands" in footer) and ("quit" in footer):',
     '        return True',
     '    return ("dismiss" in footer) and (not screen_has("Close")) and (not screen_has("close"))',
     'def press_escape(modal_title):',

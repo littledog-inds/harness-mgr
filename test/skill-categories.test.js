@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { renderFrame, createInitialTuiState, getListForTab } from '../src/tui.js';
 import { visibleLength, stripAnsi, setColorEnabled, setIconMode } from '../src/ansi.js';
+import { buildCommandPaletteItems } from '../src/tui/palette.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
@@ -355,7 +356,12 @@ test('#90 tui: contextual 1-row Skill Sub-Filter Pill Bar renders ONLY on Discov
   assert.ok(filteredList.every((it) => it.discoverKind === 'skill' && it.skillCategory === 'writing'));
   const plainSkill = stripAnsi(frameSkill);
   assert.ok(plainSkill.includes('Writing') && plainSkill.includes('5'));
-  assert.ok(plainSkill.includes('[c] category') || plainSkill.includes('c category'));
+  // #754: `c` left the <= 5-item footer; Help and the Discover Command Palette list it.
+  assert.ok(!plainSkill.includes('[c] category'));
+  assert.ok(
+    buildCommandPaletteItems(skillState, {}).some((it) => it.hint === 'c' && /Sub-Category/.test(it.label)),
+    'Discover palette lists c (Cycle Sub-Category)'
+  );
 
   // When Discover filter is 'mcp', skillCategoryPills is empty while MCP subCategoryPills expands
   const mcpState = createInitialTuiState({
