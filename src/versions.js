@@ -181,11 +181,8 @@ function sanitizeHarnessId(val) {
 function sanitizeSourceKey(key) {
   if (!isSafePropKey(key) || key.length > 180) return null;
   if (
-    !key.startsWith('npm:') &&
-    !key.startsWith('pypi:') &&
-    !key.startsWith('github:') &&
-    !key.startsWith('stars:') &&
-    !key.startsWith('notes:')
+    !key.startsWith('npm:') && !key.startsWith('pypi:') && !key.startsWith('github:') &&
+    !key.startsWith('brew:') && !key.startsWith('stars:') && !key.startsWith('notes:')
   ) {
     return null;
   }
@@ -197,7 +194,7 @@ function sanitizeSourceKey(key) {
 function sanitizeLatestSourceKey(val) {
   const key = sanitizeSourceKey(val);
   if (!key) return null;
-  if (!key.startsWith('npm:') && !key.startsWith('pypi:') && !key.startsWith('github:')) {
+  if (!key.startsWith('npm:') && !key.startsWith('pypi:') && !key.startsWith('github:') && !key.startsWith('brew:')) {
     return null;
   }
   return key;
@@ -311,7 +308,7 @@ function sanitizeVersionCache(raw) {
     const key = sanitizeSourceKey(rawKey);
     if (!key || !isPlainObject(rawVal)) continue;
 
-    if (key.startsWith('npm:') || key.startsWith('pypi:') || key.startsWith('github:')) {
+    if (key.startsWith('npm:') || key.startsWith('pypi:') || key.startsWith('github:') || key.startsWith('brew:')) {
       if (sourceCount >= MAX_SOURCE_ENTRIES) continue;
       const version = sanitizeVersionValue(rawVal.version);
       const ts = sanitizeNonNegInt(rawVal.ts);

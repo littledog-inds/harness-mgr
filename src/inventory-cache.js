@@ -39,7 +39,7 @@ const HARNESS_FIELDS = Object.freeze([
   'archStatus', 'archMismatch', 'archLabel', 'sizeBytes', 'health',
 ]);
 const UTILITY_FIELDS = Object.freeze([
-  'id', 'name', 'vendor', 'category', 'kind', 'type', 'installed', 'version', 'latestVersion',
+  'id', 'name', 'vendor', 'category', 'kind', 'type', 'installed', 'version', 'versionTool', 'latestVersion',
   'outdated', 'updateStatus', 'activePath', 'activeDir', 'inPath', 'source', 'bundledByHarnessId',
   'bundledByHarnessName', 'worksWithLabel',
 ]);
