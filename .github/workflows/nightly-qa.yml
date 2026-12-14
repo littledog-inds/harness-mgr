@@ -46,7 +46,11 @@ jobs:
 
       - name: Run UX gallery sweep
         shell: bash
-        run: npm run ux:gallery -- --out "${QA_DIR}/ux-gallery" --no-png
+        run: npm run ux:gallery -- --out "${QA_DIR}/ux-gallery" --no-png --metrics "${QA_DIR}/ux-metrics.json"
+
+      - name: Record nightly UX QA metrics
+        shell: bash
+        run: npm run qa:ux:review -- --metrics "${QA_DIR}/ux-metrics.json" --out "${QA_DIR}/ux-review"
 
       - name: Run fleet contact sheet
         shell: bash

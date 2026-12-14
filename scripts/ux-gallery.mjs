@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Vision-in-the-loop UX QA sweep (#448): capture every major TUI screen and modal across themes,
-// icon modes, and NO_COLOR into redacted ANSI/SVG/PNG + geometry JSON and a self-contained HTML
-// gallery. Uses the same `resize` + `screen` RPCs and renderer as `hm remote screenshot`.
+// Vision-in-the-loop UX QA sweep (#448, #755): capture every registered TUI surface in UX_SURFACES
+// across themes, icon modes, viewports, NO_COLOR, and deterministic fixtures into redacted
+// ANSI/SVG/PNG + geometry JSON + UX invariant metrics and a self-contained HTML gallery.
+// Uses the same `resize` + `screen` RPCs and renderer as `hm remote screenshot`.
 // Zero runtime npm dependencies (Node >= 20, ESM, shell: false everywhere).
 
 import crypto from 'node:crypto';
@@ -10,24 +11,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { visibleLength } from '../src/ansi.js';
+import { getAppVersion } from '../src/app-version.js';
 import { detectNerdFont } from '../src/fonts.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { HOME_PATH_RE, findLocalBrowser, redactHomePaths, renderAnsiToPng, renderAnsiToSvg } from '../src/remote/ansi-render.js';
-import { analyzeScreenGeometry } from '../src/remote/geometry.js';
 import { startIsolatedSession } from '../src/remote/soak-session.js';
 import { BUILTIN_THEMES } from '../src/themes.js';
 import { redactSmokeText } from './lib/smoke-remote-core.mjs';
+import { aggregateSurfaceMetrics, evaluateFrameInvariants } from './lib/ux-invariants.mjs';
+import { UX_FIXTURES, UX_SURFACES } from './lib/ux-surfaces.mjs';
 
+export { UX_FIXTURES, UX_SURFACES };
 export const REPRESENTATIVE_THEMES = Object.freeze(['copper-slate', 'catppuccin-latte']);
 export const ICON_MODES = Object.freeze(['nerd', 'unicode', 'ascii']);
 export const DEFAULT_VIEWPORTS = Object.freeze(['60x18', '110x32', '140x40']);
-// `ps` and `remote-info` are left out on purpose: they show host processes and connection details.
-export const SCREENS = Object.freeze([
-  ...['installed', 'discover', 'doctor', 'ecosystem'].map((id) => Object.freeze({ id, tab: id })),
-  ...['help', 'settings', 'theme', 'palette', 'notices', 'backup', 'bug-report'].map((id) =>
-    Object.freeze({ id, modal: id })
-  ),
-]);
+// Driven directly from UX_SURFACES (#755). Live `ps` and `remote-info` modal RPCs remain excluded.
+export const SCREENS = UX_SURFACES;
 
 // Terminal backdrop per theme. The TUI paints on a transparent base, so a light theme is only
 // judged fairly on a light terminal.
@@ -117,7 +116,9 @@ function hostIdentityTokens() {
   const names = [os.hostname(), os.hostname().split('.')[0], path.basename(os.homedir())];
   try {
     names.push(os.userInfo().username);
-  } catch {}
+  } catch {
+    // Ignore restricted userInfo lookup in hardened environments.
+  }
   const generic = new Set(['user', 'users', 'root', 'admin', 'home', 'runner', 'localhost', 'shared', 'default']);
   return [...new Set(names)].filter((n) => n && n.length >= 3 && !generic.has(n.toLowerCase()));
 }
@@ -197,17 +198,51 @@ async function waitUntil(ready, what, { signal, timeoutMs }) {
   }
 }
 
-async function showScreen(call, screen, wait) {
+async function dismissAllModals(call) {
   for (let i = 0; i < 4; i++) {
     const { activeModal } = await call('action', { action: 'dismiss' });
     if (!activeModal) break;
   }
-  if (screen.tab) {
+}
+
+async function showScreen(call, screen, wait) {
+  // Seeded modals are already open at session start — wait for idle/modal without dismissing.
+  if (screen.seedModal) {
+    await waitUntil(
+      async () => Boolean((await call('state')).activeModal) && !LOADING_RE.test((await call('screen')).text || ''),
+      `the ${screen.id} modal`,
+      wait
+    );
+    return;
+  }
+
+  await dismissAllModals(call);
+
+  // Pure tab / state view without an active modal.
+  if (screen.tab && !screen.modal && !screen.modalId) {
     await call('action', { action: 'tab', value: screen.tab });
-  } else {
-    await call('action', { action: 'tab', value: 'installed' });
+    return;
+  }
+
+  // Standard RPC-opened modal (backward-compatible path used by existing gallery tests).
+  if (screen.modal) {
+    await call('action', { action: 'tab', value: screen.tab || 'installed' });
     await call('action', { action: 'open-modal', value: screen.modal });
     // Some modals open after a lazy import, then load their content.
+    await waitUntil(
+      async () => Boolean((await call('state')).activeModal) && !LOADING_RE.test((await call('screen')).text || ''),
+      `the ${screen.id} modal`,
+      wait
+    );
+    return;
+  }
+
+  // Keypress-driven modal / action-menu / submenu / confirm / detail-popup.
+  await call('action', { action: 'tab', value: screen.tab || 'installed' });
+  if (Array.isArray(screen.routeKeys) && screen.routeKeys.length > 0) {
+    await call('keys', { keys: [...screen.routeKeys], delayMs: 25 });
+  }
+  if (screen.modalId) {
     await waitUntil(
       async () => Boolean((await call('state')).activeModal) && !LOADING_RE.test((await call('screen')).text || ''),
       `the ${screen.id} modal`,
@@ -234,7 +269,7 @@ export function sandboxEnv(variant, env = process.env) {
 }
 
 /** A session over fixed sample data: no host scan, no WSL probe, no network. */
-function startGallerySession({ variant, viewport, signal }) {
+function startGallerySession({ variant, viewport, fixture = 'default', seedModal = null, signal }) {
   return startIsolatedSession({
     cols: viewport.cols,
     rows: viewport.rows,
@@ -246,7 +281,12 @@ function startGallerySession({ variant, viewport, signal }) {
     env: sandboxEnv(variant),
     prepare: (root) => ({
       cwd: root,
-      env: { HM_BACKUP_DIR: path.join(root, 'backups'), CODEX_HOME: path.join(root, 'home', '.codex') },
+      env: {
+        HM_BACKUP_DIR: path.join(root, 'backups'),
+        CODEX_HOME: path.join(root, 'home', '.codex'),
+        HM_UX_FIXTURE: fixture,
+        ...(seedModal ? { HM_UX_SEED_MODAL: seedModal } : {}),
+      },
     }),
   });
 }
@@ -258,6 +298,21 @@ function prepareOutDir(outDir) {
 }
 
 /**
+ * Group screens into minimal headless sessions by `(fixture, seedModal)` while preserving order.
+ */
+function groupScreensBySession(screens) {
+  const groups = new Map();
+  for (const screen of screens) {
+    const fixture = screen.fixture || 'default';
+    const seedModal = screen.seedModal || null;
+    const key = `${fixture}::${seedModal || ''}`;
+    if (!groups.has(key)) groups.set(key, { fixture, seedModal, screens: [] });
+    groups.get(key).screens.push(screen);
+  }
+  return [...groups.values()];
+}
+
+/**
  * Run the capture sweep. `startSession` and `renderPng` are injectable for tests.
  * A frame that cannot be captured or rendered is recorded in `failures` and the sweep continues.
  */
@@ -265,8 +320,9 @@ export async function runGallery({
   outDir,
   variants = buildVariants(),
   viewports = DEFAULT_VIEWPORTS,
-  screens = SCREENS,
+  screens = UX_SURFACES,
   png = true,
+  metricsOut = null,
   signal,
   startSession = startGallerySession,
   renderPng = renderAnsiToPng,
@@ -281,72 +337,109 @@ export async function runGallery({
   const frames = [];
   const failures = [];
   const pending = [];
+  const invariantRows = [];
+  const sessionGroups = groupScreensBySession(screens);
   if (png && !nerdFont && variants.some((v) => v.icons === 'nerd')) log(`warning: ${NO_NERD_FONT}`);
 
   for (const variant of variants) {
     signal?.throwIfAborted();
     log(`capture ${variant.id}`);
-    let session;
-    try {
-      session = await startSession({ variant, viewport: sizes[0], signal });
-      const { call } = session;
-      await waitUntil(
-        async () => {
-          const state = await call('state');
-          return !state.loading && !state.busy;
-        },
-        'the session to become idle',
-        wait
-      );
-      for (const viewport of sizes) {
-        await session.call('resize', { cols: viewport.cols, rows: viewport.rows });
-        for (const screen of screens) {
-          const id = `${variant.id}.${viewport.spec}.${screen.id}`;
-          try {
-            await showScreen(call, screen, wait);
-            const shot = await session.call('screen', { ansi: true });
-            const { ansi, text, degraded } = redactFrame(shot.text || '', identityTokens);
-            const dims = { cols: shot.cols, rows: shot.rows };
-            const render = { ...dims, ...backdropFor(variant.theme) };
-            const geometry = { ...analyzeScreenGeometry(text, dims), tightPuaGlyphs: findTightPuaGlyphs(text) };
-            const files = {};
-            const save = (kind, ext, data) => {
-              files[kind] = `frames/${id}.${ext}`;
-              writePrivate(path.join(outDir, files[kind]), data);
-            };
-            save('ansi', 'ansi', ansi);
-            save('text', 'txt', `${text.replace(/\x1b\[[0-9;]*m/g, '')}\n`);
-            save('svg', 'svg', renderAnsiToSvg(ansi, render));
-            save('geometry', 'geometry.json', `${JSON.stringify(geometry, null, 2)}\n`);
-            const frame = {
-              id,
-              variant: variant.id,
-              theme: variant.noColor ? null : variant.theme,
-              icons: variant.icons,
-              noColor: variant.noColor,
-              viewport: viewport.spec,
-              screen: screen.id,
-              geometryOk: geometry.ok,
-              tightPuaGlyphs: geometry.tightPuaGlyphs.length,
-              // `hasColor` comes from the server's unredacted frame.
-              colorLeak: variant.noColor && Boolean(shot.hasColor || COLOR_SGR_RE.test(shot.text || '')),
-              // The server also drops every color when it redacts a frame.
-              redactionDegraded: degraded || Boolean(shot.hasColor && !COLOR_SGR_RE.test(shot.text || '')),
-              files,
-            };
-            frames.push(frame);
-            if (png) pending.push({ frame, ansi, render });
-          } catch (err) {
-            signal?.throwIfAborted();
-            failures.push({ id, error: redactSmokeText(err?.message || String(err)) });
+    for (const group of sessionGroups) {
+      signal?.throwIfAborted();
+      let session;
+      try {
+        session = await startSession({
+          variant,
+          viewport: sizes[0],
+          fixture: group.fixture,
+          seedModal: group.seedModal,
+          signal,
+        });
+        const { call } = session;
+        await waitUntil(
+          async () => {
+            const state = await call('state');
+            return !state.loading && !state.busy;
+          },
+          'the session to become idle',
+          wait
+        );
+        for (const viewport of sizes) {
+          await session.call('resize', { cols: viewport.cols, rows: viewport.rows });
+          for (const screen of group.screens) {
+            const id = `${variant.id}.${viewport.spec}.${screen.id}`;
+            try {
+              await showScreen(call, screen, wait);
+              const shot = await session.call('screen', { ansi: true });
+              const { ansi, text, degraded } = redactFrame(shot.text || '', identityTokens);
+              const dims = { cols: shot.cols, rows: shot.rows };
+              const render = { ...dims, ...backdropFor(variant.theme) };
+              const colorLeak = variant.noColor && Boolean(shot.hasColor || COLOR_SGR_RE.test(shot.text || ''));
+              const plainText = text.replace(/\x1b\[[0-9;]*m/g, '');
+              const inv = evaluateFrameInvariants(plainText, {
+                surface: screen,
+                viewport: dims,
+                noColor: variant.noColor,
+                colorLeak,
+                identityTokens: identityTokens ?? [],
+              });
+              const geometry = { ...inv.geometry, tightPuaGlyphs: findTightPuaGlyphs(text) };
+              const files = {};
+              const save = (kind, ext, data) => {
+                files[kind] = `frames/${id}.${ext}`;
+                writePrivate(path.join(outDir, files[kind]), data);
+              };
+              save('ansi', 'ansi', ansi);
+              save('text', 'txt', `${plainText}\n`);
+              save('svg', 'svg', renderAnsiToSvg(ansi, render));
+              save('geometry', 'geometry.json', `${JSON.stringify(geometry, null, 2)}\n`);
+              const frame = {
+                id,
+                variant: variant.id,
+                theme: variant.noColor ? null : variant.theme,
+                icons: variant.icons,
+                noColor: variant.noColor,
+                viewport: viewport.spec,
+                screen: screen.id,
+                fixture: group.fixture,
+                kind: screen.kind || 'tab',
+                geometryOk: geometry.ok,
+                invariantOk: inv.ok,
+                metrics: inv.metrics,
+                violations: inv.violations,
+                tightPuaGlyphs: geometry.tightPuaGlyphs.length,
+                // `hasColor` comes from the server's unredacted frame.
+                colorLeak,
+                // The server also drops every color when it redacts a frame.
+                redactionDegraded: degraded || Boolean(shot.hasColor && !COLOR_SGR_RE.test(shot.text || '')),
+                files,
+              };
+              frames.push(frame);
+              invariantRows.push({
+                surfaceId: screen.id,
+                kind: screen.kind || 'tab',
+                fixture: group.fixture,
+                viewport: viewport.spec,
+                variant: variant.id,
+                metrics: inv.metrics,
+                violations: inv.violations,
+              });
+              if (png) pending.push({ frame, ansi, render });
+            } catch (err) {
+              signal?.throwIfAborted();
+              failures.push({ id, error: redactSmokeText(err?.message || String(err)) });
+            }
           }
         }
+      } catch (err) {
+        signal?.throwIfAborted();
+        failures.push({
+          id: group.seedModal ? `${variant.id}.${group.fixture}.${group.seedModal}` : variant.id,
+          error: redactSmokeText(err?.message || String(err)),
+        });
+      } finally {
+        await session?.stop();
       }
-    } catch (err) {
-      signal?.throwIfAborted();
-      failures.push({ id: variant.id, error: redactSmokeText(err?.message || String(err)) });
-    } finally {
-      await session?.stop();
     }
   }
 
@@ -373,8 +466,32 @@ export async function runGallery({
       Object.entries(frame.files).map(([kind, rel]) => [kind, sha256(fs.readFileSync(path.join(outDir, rel)))])
     );
   }
-  const manifest = { schema: 'hm-ux-gallery/1', generatedAt: new Date().toISOString(), png, nerdFont, frames, failures };
+  const generatedAt = new Date().toISOString();
+  const aggregated = aggregateSurfaceMetrics(invariantRows);
+  const metricsReport = {
+    schema: 'hm-ux-metrics/1',
+    date: generatedAt.slice(0, 10),
+    generatedAt,
+    version: getAppVersion(),
+    summary: aggregated.summary,
+    surfaces: aggregated.surfaces,
+  };
+  const manifest = {
+    schema: 'hm-ux-gallery/1',
+    generatedAt,
+    png,
+    nerdFont,
+    summary: aggregated.summary,
+    surfaces: aggregated.surfaces,
+    frames,
+    failures,
+  };
   writePrivate(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  writePrivate(path.join(outDir, 'metrics.json'), `${JSON.stringify(metricsReport, null, 2)}\n`);
+  if (metricsOut) {
+    fs.mkdirSync(path.dirname(path.resolve(metricsOut)), { recursive: true, mode: 0o700 });
+    writePrivate(path.resolve(metricsOut), `${JSON.stringify(metricsReport, null, 2)}\n`);
+  }
   writeGalleryHtml(manifest, outDir);
   return manifest;
 }
@@ -396,7 +513,9 @@ function writeGalleryHtml(manifest, outDir) {
   } catch (err) {
     try {
       fs.closeSync(fd);
-    } catch {}
+    } catch {
+      // Ignore secondary close error during cleanup.
+    }
     fs.rmSync(tmp, { force: true });
     throw err;
   }
@@ -429,6 +548,7 @@ function* galleryChunks(manifest, outDir) {
     }
     const flags = [
       !f.geometryOk && 'geometry problems',
+      f.invariantOk === false && `${(f.violations || []).length} UX invariant violation(s)`,
       f.tightPuaGlyphs && `${f.tightPuaGlyphs} tight PUA glyph(s)`,
       f.colorLeak && 'color under NO_COLOR',
       f.redactionDegraded && 'colors dropped by redaction',
@@ -535,7 +655,9 @@ Capture options:
   --themes <ids|all>   Comma-separated theme ids (default: ${REPRESENTATIVE_THEMES.join(',')})
   --icons <modes>      ${ICON_MODES.join(',')} (default: all three)
   --viewports <list>   COLSxROWS list (default: ${DEFAULT_VIEWPORTS.join(',')})
-  --screens <ids>      ${SCREENS.map((s) => s.id).join(',')}
+  --screens <ids>      Comma-separated UX_SURFACES ids (default: all ${UX_SURFACES.length} surfaces)
+  --fixtures <names>   ${UX_FIXTURES.join(',')} (filter surfaces by fixture)
+  --metrics <file>     Also write aggregated per-surface metrics JSON to <file>
   --no-no-color        Skip the NO_COLOR variants
   --no-png             SVG only (default needs a local Edge, Chrome, or Chromium)
   -h, --help           Show this help
@@ -546,7 +668,7 @@ export function parseGalleryArgs(argv) {
   const evidence = argv[0] === 'evidence';
   const valueFlags = evidence
     ? ['--gallery', '--frame', '--rows', '--asset-base-url']
-    : ['--out', '--themes', '--icons', '--viewports', '--screens'];
+    : ['--out', '--themes', '--icons', '--viewports', '--screens', '--fixtures', '--metrics'];
   const boolFlags = evidence ? [] : ['--no-png', '--no-no-color'];
   const values = {};
   for (let i = evidence ? 1 : 0; i < argv.length; i++) {
@@ -580,13 +702,17 @@ export function parseGalleryArgs(argv) {
   const icons = values['--icons'] ? pickList(values['--icons'], 'icon mode', [...ICON_MODES]) : [...ICON_MODES];
   const viewports = values['--viewports'] ? String(values['--viewports']).split(',') : [...DEFAULT_VIEWPORTS];
   viewports.forEach(parseViewport);
-  const screenIds = values['--screens'] ? pickList(values['--screens'], 'screen', SCREENS.map((s) => s.id)) : null;
+  const screenIds = values['--screens'] ? pickList(values['--screens'], 'screen', UX_SURFACES.map((s) => s.id)) : null;
+  const fixtureNames = values['--fixtures'] ? pickList(values['--fixtures'], 'fixture', [...UX_FIXTURES]) : null;
+  let screens = screenIds ? UX_SURFACES.filter((s) => screenIds.includes(s.id)) : [...UX_SURFACES];
+  if (fixtureNames) screens = screens.filter((s) => fixtureNames.includes(s.fixture));
   return {
     command: 'capture',
     outDir: path.resolve(values['--out']),
     variants: buildVariants({ themes, icons, noColor: !values['--no-no-color'] }),
     viewports,
-    screens: screenIds ? SCREENS.filter((s) => screenIds.includes(s.id)) : [...SCREENS],
+    screens,
+    metricsOut: values['--metrics'] ? path.resolve(values['--metrics']) : null,
     png: !values['--no-png'],
   };
 }
@@ -610,9 +736,10 @@ async function main(argv) {
   const manifest = await runGallery({ ...opts, signal: abort.signal, log: (line) => console.error(line) });
   const leaks = manifest.frames.filter((f) => f.colorLeak).length;
   const problems = manifest.frames.filter((f) => !f.geometryOk).length;
+  const invViolations = manifest.summary?.totalViolations || 0;
   console.log(`Gallery: ${path.join(opts.outDir, 'index.html')}`);
   console.log(
-    `${manifest.frames.length} frame(s) · ${problems} with geometry problems · ${leaks} NO_COLOR leak(s) · ${manifest.failures.length} failure(s)`
+    `${manifest.frames.length} frame(s) · ${problems} with geometry problems · ${invViolations} UX invariant violation(s) · ${leaks} NO_COLOR leak(s) · ${manifest.failures.length} failure(s)`
   );
   return manifest.failures.length || leaks ? 1 : 0;
 }

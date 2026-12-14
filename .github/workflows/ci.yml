@@ -609,6 +609,41 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # TUI UX surface coverage and downward-only budget ratchet (#755): captures every registered
+  # UX_SURFACES screen at 60x18 + 110x32, verifies focus restoration, and fails only on regressions.
+  ux-invariants:
+    name: TUI UX invariants (PR budget ratchet)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Run TUI UX coverage and downward-only budget check
+        shell: bash
+        run: npm run ux:check -- --out "${RUNNER_TEMP}/ux-invariants"
+
+      - name: Upload UX invariant capture report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ux-invariants-pr
+          path: ${{ runner.temp }}/ux-invariants
+          if-no-files-found: ignore
+          retention-days: 7
+
   hostile-env: # zizmor: ignore[self-repository] same commit; actionlint 1.7.12 rejects the $/ syntax
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.hostile_env_relevant != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
@@ -623,7 +658,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env, prepublish-e2e]
+    needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, ux-invariants, hostile-env, prepublish-e2e]
     runs-on: ubuntu-slim
     timeout-minutes: 5
 
@@ -644,6 +679,7 @@ jobs:
           RESULT_TEST_NODE_LTS: ${{ needs.test-node-lts.result }}
           RESULT_FULL_E2E: ${{ needs.full-e2e.result }}
           RESULT_FUZZ_MONKEY_LIFECYCLE: ${{ needs.fuzz-monkey-lifecycle.result }}
+          RESULT_UX_INVARIANTS: ${{ needs.ux-invariants.result }}
           RESULT_INSTALLER: ${{ needs.prepublish-e2e.result }}
           INSTALLER_CHANGED: ${{ needs.static-analysis.outputs.installer_changed }}
           RESULT_HOSTILE_ENV: ${{ needs.hostile-env.result }}
@@ -709,6 +745,7 @@ jobs:
           check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"
           check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"
           check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"
+          check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"
           check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"
           installer_skip=0
           if [ "$EVENT_NAME" = "merge_group" ] || [ "${is_draft_pr}" = "1" ] || { [ "$EVENT_NAME" = "pull_request" ] && [ "$INSTALLER_CHANGED" = "false" ]; }; then
