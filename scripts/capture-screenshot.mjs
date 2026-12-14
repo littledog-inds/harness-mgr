@@ -394,7 +394,7 @@ export function buildScreenshotsMeta(opts = {}) {
  */
 export function checkScreenshotsFreshness(repoRoot = ROOT, opts = {}) {
   const absRoot = path.resolve(repoRoot);
-  let realRoot = absRoot;
+  let realRoot;
   try {
     realRoot = fs.realpathSync.native(absRoot);
   } catch {
