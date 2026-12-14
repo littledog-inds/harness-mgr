@@ -306,6 +306,19 @@ test('#736: shim conversion refuses when AGENTS.md directly or transitively impo
   assert.equal(p2.status, 'skipped');
   assert.match(p2.reason, /@import cycle/);
   assert.equal(s2.read('GEMINI.md'), `${PARA}\n`);
+
+  // Fail-closed when @import chain exceeds hop bound
+  const s3 = sandbox(t);
+  s3.write('AGENTS.md', `@chain-0.md\n\n${PARA}\n`);
+  for (let i = 0; i < 18; i++) {
+    s3.write(`chain-${i}.md`, `@chain-${i + 1}.md\n`);
+  }
+  s3.write('chain-18.md', '@CLAUDE.md\n');
+  s3.write('CLAUDE.md', `${PARA}\n`);
+  const p3 = await planDoctorFix(s3.items()[0], s3.opts);
+  assert.equal(p3.status, 'skipped');
+  assert.match(p3.reason, /deep or large @import graph/);
+  assert.equal(s3.read('CLAUDE.md'), `${PARA}\n`);
 });
 
 // ── TUI Manual Guidance modal deduplication & subtitle ──────────────────────

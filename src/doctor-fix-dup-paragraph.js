@@ -237,16 +237,16 @@ function importsFile(file, targetPath) {
 }
 
 /**
- * Bounded transitive `@import` reachability check: returns true if `startFile`
+ * Bounded transitive `@import` reachability check: returns `'cycle'` if `startFile`
  * already reaches `targetFile` directly or transitively (or resolves to the same file),
- * meaning adding `@<startFile>` to `targetFile` would create an `@import` cycle.
+ * `'bounded'` if the traversal hit hop/visit limits (fail-closed), or `'none'`.
  */
-function wouldCreateImportCycle(startFile, targetFile, rootDir, loadedFiles, opts, io) {
+function checkImportCycle(startFile, targetFile, rootDir, loadedFiles, opts, io) {
   const startReal = realpathSafe(startFile.path);
   const targetReal = realpathSafe(targetFile.path);
   const targetRealKey = targetReal ? normalizeFsPath(targetReal) : null;
   if (startFile.key === targetFile.key || (startReal && targetRealKey && normalizeFsPath(startReal) === targetRealKey)) {
-    return true;
+    return 'cycle';
   }
   const visited = new Set([startFile.key]);
   if (startReal) visited.add(normalizeFsPath(startReal));
@@ -255,15 +255,17 @@ function wouldCreateImportCycle(startFile, targetFile, rootDir, loadedFiles, opt
 
   while (queue.length > 0) {
     const cur = queue.shift();
-    if (!cur || cur.hop >= MAX_IMPORT_CYCLE_HOPS) continue;
-    for (const imp of extractMarkdownAtImports(cur.text)) {
-      if (++visits > MAX_IMPORT_CYCLE_VISITS) return false;
+    if (!cur) continue;
+    const imports = extractMarkdownAtImports(cur.text);
+    if (imports.length > 0 && cur.hop >= MAX_IMPORT_CYCLE_HOPS) return 'bounded';
+    for (const imp of imports) {
+      if (++visits > MAX_IMPORT_CYCLE_VISITS) return 'bounded';
       const candPath = canonicalPath(path.resolve(path.dirname(cur.path), imp.spec));
       const candKey = normalizeFsPath(candPath);
       const candReal = realpathSafe(candPath);
       const candRealKey = candReal ? normalizeFsPath(candReal) : null;
       if (candKey === targetFile.key || (candRealKey && targetRealKey && candRealKey === targetRealKey)) {
-        return true;
+        return 'cycle';
       }
       if (visited.has(candKey) || (candRealKey && visited.has(candRealKey))) continue;
       visited.add(candKey);
@@ -281,7 +283,7 @@ function wouldCreateImportCycle(startFile, targetFile, rootDir, loadedFiles, opt
       queue.push({ path: candPath, text: read.buf.toString('utf8'), hop: cur.hop + 1 });
     }
   }
-  return false;
+  return 'none';
 }
 
 function versionAtLeast(version, min) {
@@ -404,9 +406,16 @@ function applyShimConsolidation(involved, agents, dp, matches, ctx, opts, io, st
     }
     const sharedText = new Set(extractSignificantParagraphs(agents.text).map((p) => p.normalized));
     const hasImport = importsFile(local, agents.path);
-    if (!hasImport && wouldCreateImportCycle(agents, local, ctx.root, state.files, opts, io)) {
-      state.notes.push(`${agents.path} already imports ${local.path}; skipping @${shim.spec} shim to avoid an @import cycle.`);
-      continue;
+    if (!hasImport) {
+      const cycleStatus = checkImportCycle(agents, local, ctx.root, state.files, opts, io);
+      if (cycleStatus === 'cycle') {
+        state.notes.push(`${agents.path} already imports ${local.path}; skipping @${shim.spec} shim to avoid an @import cycle.`);
+        continue;
+      }
+      if (cycleStatus === 'bounded') {
+        state.notes.push(`${agents.path} has a deep or large @import graph; review manually before converting ${local.path} to a @${shim.spec} shim.`);
+        continue;
+      }
     }
     const allRedundant = extractSignificantParagraphs(local.text).filter(
       (p) => sharedText.has(p.normalized) && (!hasImport || p.hash === dp.hash)

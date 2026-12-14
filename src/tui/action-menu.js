@@ -8,6 +8,7 @@ import {
 } from './ecosystem.js';
 import { c, theme, sanitizeText, wrapText, getIconMode } from '../ansi.js';
 import { getBatchNativeDoctorTargets } from '../doctor.js';
+import { hasGlobalProjectSameHarnessPair } from '../doctor/duplicate-paragraph.js';
 import {
   TIER3_FILE_BACKED_PREVIEW_KINDS,
   isFixableWinTomlBackslashItem,
@@ -1162,7 +1163,7 @@ export function createActionMenuController({ state, services, core, actions }) {
             run: () => confirmApplyDoctorItemFix(item),
           });
         }
-        if (dp.crossScope) {
+        if (hasGlobalProjectSameHarnessPair(dp.occurrences)) {
           actions.push({
             label: 'Deduplicate: strip the global copy, keep project',
             hint: 'confirm',

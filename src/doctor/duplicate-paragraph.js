@@ -61,7 +61,7 @@ export function hasGlobalProjectSameHarnessPair(occurrences) {
  */
 export function shouldEmitDoctorDuplicateParagraph(dup) {
   if (!dup || typeof dup !== 'object') return false;
-  if (dup.classification === 'double-load') return true;
+  if (dup.classification === 'double-load' || dup.sameFile) return true;
   if (dup.globalOnly) return false;
   return hasWorkspaceShimPair(dup.occurrences);
 }
