@@ -69,6 +69,33 @@ HM_MAC_TOKEN=<token> npm run qa:fleet -- --local \
 
 See [CI and release pipeline](./docs/ci.md) for the checks a pull request must pass and how to troubleshoot them.
 
+### Optional acceptance-criteria preflight
+
+Run this from the repository root after staging a trusted change. Use the linked issue number.
+Set `TYPESAFE_API_KEY` through your local secret manager to enable the external check.
+With the repository hook installed, this command opens the normal Git commit editor after the preflight passes:
+
+```sh
+node scripts/ac-preflight-jev.mjs --issue 855 --commit
+```
+
+Omit `--commit` to check staged changes only. Use `--base origin/main` instead to check committed branch changes since the merge base.
+Lint, typecheck, generated-file checks, and the full test suite (including docs-sync) run first. A failed local check stops the command.
+
+Jev receives one redacted diff, the check summary, and the remaining unchecked items under **Acceptance Criteria**.
+The preflight skips Jev when tracked files differ from the test scope, the diff exceeds 48 KiB, or the secret scan cannot clear the evidence.
+A missing key, a five-second API timeout, or an invalid batch also lets the normal review proceed.
+Only a score below 0.2 stops the commit. Check the named item in the linked issue.
+The existing Gitleaks and frontier review hook still runs on commit.
+
+The final JSON verdict identifies each item by its position among the unchecked criteria (`ac1`, `ac2`, …).
+It records Jev's `noul` probability per item and `elapsedMs` and `tokens` once per batch.
+For the baseline, sample 30–50 submissions and count those needing frontier review fixes or a Studio FIXPR loop for a missed criterion.
+Record the average frontier tokens per such loop from the reviewer logs.
+After rollout, label each block as a caught omission or a false rejection.
+Track false rejections as a share of reviewed blocks (target below 5%).
+Estimate net frontier savings as avoided loops times the baseline average, less frontier tokens spent on false-rejection rework.
+
 ## Security reports
 
 Do **not** open public issues for security vulnerabilities. Follow [SECURITY.md](./SECURITY.md) to submit a private GitHub Security Advisory.
