@@ -156,6 +156,41 @@ test('selector findings name only the entries that use the missing selector; inl
   assert.deepEqual(res.findings.map((f) => [f.kind, f.ids]), [['skill-selector-missing', ['s2']], ['skill-selector-missing', ['s3']]]);
 });
 
+test('selectors named like Object.prototype keys do not crash target collection', () => {
+  const [t] = collectTargets({ registry: registry({ skills: [{ id: 's1', skillRepo: 'o/sk', skillSelector: 'constructor' }] }), harnesses: [] });
+  assert.deepEqual(t.selectorIds.constructor, ['s1']);
+});
+
+test('malformed inline skillRepo and conflicting or blank selectors are rejected without network calls', async () => {
+  const targets = collectTargets({
+    registry: registry({
+      skills: [
+        { id: 's-ok', skillRepo: 'o/sk@good', skillSelector: 'good' },
+        { id: 's-multi', skillRepo: 'o/sk@a@extra' },
+        { id: 's-trail', skillRepo: 'o/sk@' },
+        { id: 's-conflict', skillRepo: 'o/sk@a', skillSelector: 'b' },
+        { id: 's-blank', skillRepo: 'o/sk', skillSelector: '   ' },
+      ],
+    }),
+    harnesses: [],
+  });
+  const { http: h, calls } = http({
+    'api.github.com/repos/o/sk': { full_name: 'o/sk', default_branch: 'main' },
+    'api.github.com/repos/o/sk/git/trees/main': { tree: [{ type: 'blob', path: 'skills/good/SKILL.md' }] },
+  });
+  const res = await runChecks({ targets, http: h, nodeDist: false });
+  assert.deepEqual(
+    res.findings.map((f) => [f.kind, f.subject, f.ids]).sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1])),
+    [
+      ['repo-invalid-name', 'o/sk@', ['s-trail']],
+      ['repo-invalid-name', 'o/sk@a@extra', ['s-multi']],
+      ['skill-selector-conflict', 'o/sk', ['s-conflict']],
+      ['skill-selector-invalid', 'o/sk', ['s-blank']],
+    ],
+  );
+  assert.equal(calls.length, 2, 'only the valid sibling target hits GitHub');
+});
+
 test('invalid slugs are reported without any network call', async () => {
   const { http: h, calls } = http({});
   const res = await runChecks({
@@ -198,8 +233,8 @@ test('a plain 403 without rate-limit markers is not treated as a rate limit', as
 
 test('network errors and truncated trees are inconclusive', async () => {
   const fetchImpl = async (input) => {
-    if (String(input).includes('registry.npmjs.org')) throw Object.assign(new Error('boom'), { code: 'ECONNRESET' });
     const u = new URL(input);
+    if (u.hostname === 'registry.npmjs.org') throw Object.assign(new Error('boom'), { code: 'ECONNRESET' });
     if (u.pathname.endsWith('/o/sk')) return json({ full_name: 'o/sk', default_branch: 'main' });
     return json({ truncated: true, tree: [] });
   };
@@ -244,10 +279,59 @@ test('issue body is deduplicated state plus an escaped table', () => {
   assert.doesNotMatch(body, /ECONNRESET/, 'raw error text stays out of the public issue');
 });
 
-test('mergeWithPrevious keeps a previous finding only while its source is inconclusive', () => {
+test('mergeWithPrevious scopes carried findings to the inconclusive check kind', async () => {
+  // Shorthand subject-only inconclusive entries still carry matching subjects.
   const { carried } = mergeWithPrevious([], [{ subject: 'p', reason: 'x' }], ['npm-missing|p', 'npm-missing|q']);
   assert.deepEqual(carried, ['npm-missing|p']);
   assert.deepEqual(readState('garbage <!-- upstream-drift-state: [not json] -->'), []);
+
+  // Repo check succeeds (not archived/moved) while releases/latest hits 503: carry release findings only.
+  const relFlaky = http({
+    'api.github.com/repos/o/r': { full_name: 'o/r', archived: false },
+    'api.github.com/repos/o/r/releases/latest': [503, {}],
+  });
+  const relRes = await runChecks({ targets: [{ kind: 'github-release', subject: 'o/r', ids: ['u'], expectVersion: true, selectors: [] }], http: relFlaky.http, nodeDist: false });
+  assert.deepEqual(
+    mergeWithPrevious(relRes.findings, relRes.inconclusive, ['github-archived|o/r', 'github-moved|o/r', 'github-no-release|o/r', 'version-unparseable|o/r']).carried,
+    ['github-no-release|o/r', 'version-unparseable|o/r'],
+  );
+
+  // Repo check itself hits 503: carry both repo and release findings.
+  const repoFlaky = http({ 'api.github.com/repos/o/r': [503, {}] });
+  const repoRes = await runChecks({ targets: [{ kind: 'github-release', subject: 'o/r', ids: ['u'], expectVersion: true, selectors: [] }], http: repoFlaky.http, nodeDist: false });
+  assert.deepEqual(
+    mergeWithPrevious(repoRes.findings, repoRes.inconclusive, ['github-archived|o/r', 'github-no-release|o/r']).carried,
+    ['github-archived|o/r', 'github-no-release|o/r'],
+  );
+
+  // Skill repo check succeeds while tree is truncated: carry selector finding only, not repo findings.
+  const treeFlaky = http({
+    'api.github.com/repos/o/sk': { full_name: 'o/sk', default_branch: 'main' },
+    'api.github.com/repos/o/sk/git/trees/main': { truncated: true, tree: [] },
+  });
+  const treeRes = await runChecks({ targets: [{ kind: 'skill-repo', subject: 'o/sk', ids: ['s'], expectVersion: false, selectors: ['one'] }], http: treeFlaky.http, nodeDist: false });
+  assert.deepEqual(
+    mergeWithPrevious(treeRes.findings, treeRes.inconclusive, ['github-moved|o/sk', 'skill-selector-missing|o/sk']).carried,
+    ['skill-selector-missing|o/sk'],
+  );
+
+  // Shared package name across npm and PyPI: a PyPI outage does not carry an npm finding.
+  const pypiFlaky = http({
+    'registry.npmjs.org/tool/latest': { version: '1.0.0' },
+    'pypi.org/pypi/tool/json': [503, {}],
+  });
+  const sharedRes = await runChecks({
+    targets: [
+      { kind: 'npm', subject: 'tool', ids: ['a'], expectVersion: true, selectors: [] },
+      { kind: 'pypi', subject: 'tool', ids: ['b'], expectVersion: true, selectors: [] },
+    ],
+    http: pypiFlaky.http,
+    nodeDist: false,
+  });
+  assert.deepEqual(
+    mergeWithPrevious(sharedRes.findings, sharedRes.inconclusive, ['npm-missing|tool', 'pypi-missing|tool']).carried,
+    ['pypi-missing|tool'],
+  );
 });
 
 function fakeIssues({ open = [] } = {}) {

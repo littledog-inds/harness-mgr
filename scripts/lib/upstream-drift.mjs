@@ -25,11 +25,13 @@ export function isParseableVersion(v) {
 }
 
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+const isValidRepo = (s) => REPO_RE.test(s) && !s.includes('..') && !s.endsWith('.');
+const isValidSelector = (s) => SELECTOR_RE.test(s) && s.length <= 64 && !s.endsWith('.') && !s.includes('..');
 
 /**
  * Build the deduplicated list of upstream checks for catalog entries.
  * @param {{ registry: any, harnesses: any[], exemptions?: Record<string,string> }} input
- * @returns {{ kind: string, subject: string, ids: string[], expectVersion: boolean, selectors?: string[] }[]}
+ * @returns {{ kind: string, subject: string, ids: string[], expectVersion: boolean, selectors?: string[], selectorIds?: Record<string, string[]> }[]}
  */
 export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMPTIONS }) {
   /** @type {Map<string, any>} */
@@ -37,12 +39,13 @@ export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMP
   const add = (kind, subject, id, expectVersion = false, selector = null) => {
     if (!subject) return;
     const key = `${kind}:${subject.toLowerCase()}`;
-    const t = map.get(key) || { kind, subject, ids: [], expectVersion: false, selectors: [], selectorIds: {} };
+    const t = map.get(key) || { kind, subject, ids: [], expectVersion: false, selectors: [], selectorIds: Object.create(null) };
     if (!t.ids.includes(id)) t.ids.push(id);
     if (expectVersion && !exemptions[id]) t.expectVersion = true;
     if (selector) {
       if (!t.selectors.includes(selector)) t.selectors.push(selector);
-      t.selectorIds[selector] = [...new Set([...(t.selectorIds[selector] || []), id])];
+      const prev = Object.hasOwn(t.selectorIds, selector) ? t.selectorIds[selector] : [];
+      t.selectorIds[selector] = [...new Set([...prev, id])];
     }
     map.set(key, t);
   };
@@ -65,9 +68,24 @@ export function collectTargets({ registry, harnesses, exemptions = VERSION_EXEMP
       // Utilities with no npm package resolve their version from GitHub releases (src/utilities.js).
       if (repo && cat === 'utilities' && !npm) add('github-release', repo, e.id, true);
       else add('github-repo', repo, e.id);
-      // The installer also accepts an inline `owner/repo@skill` form.
-      const [skillRepo, inline] = (str(e.skillRepo) || '').split('@');
-      if (skillRepo) add('skill-repo', skillRepo, e.id, false, str(e.skillSelector) || str(inline));
+      // Match the installer's skillRepo/skillSelector rules: reject extra `@`, trailing `@`, invalid explicit
+      // selectors, and conflicting inline vs explicit selectors without tainting sibling entries on the repo.
+      const rawSkillRepo = str(e.skillRepo);
+      if (rawSkillRepo) {
+        const atIdx = rawSkillRepo.indexOf('@');
+        const hasExplicit = e.skillSelector !== undefined && e.skillSelector !== null;
+        const explicit = str(e.skillSelector);
+        if (atIdx !== -1 && (rawSkillRepo.indexOf('@', atIdx + 1) !== -1 || !str(rawSkillRepo.slice(atIdx + 1)))) {
+          add('skill-repo', rawSkillRepo, e.id);
+        } else {
+          const skillRepo = atIdx === -1 ? rawSkillRepo : str(rawSkillRepo.slice(0, atIdx));
+          const inline = atIdx === -1 ? null : str(rawSkillRepo.slice(atIdx + 1));
+          if (!skillRepo) add('skill-repo', rawSkillRepo, e.id);
+          else if (hasExplicit && !explicit) add('skill-selector-invalid', skillRepo, e.id);
+          else if (inline && explicit && inline !== explicit) add('skill-selector-conflict', skillRepo, e.id);
+          else add('skill-repo', skillRepo, e.id, false, explicit || inline);
+        }
+      }
     }
   }
   return [...map.values()];
@@ -123,55 +141,63 @@ export function createHttp({ fetchImpl = fetch, delayMs = DEFAULT_DELAY_MS, gith
 }
 
 /** @typedef {{ kind:string, subject:string, ids:string[], detail:string }} Finding */
+/** @typedef {{ subject:string, reason:string, kinds:string[] }} Inconclusive */
 
 /**
  * Run one target. Resolves to `{ findings, inconclusive }` for that subject.
- * @returns {Promise<{ findings: Finding[], inconclusive: string|null }>}
+ * @returns {Promise<{ findings: Finding[], inconclusive: { reason: string, kinds: string[] }|null }>}
  */
 async function checkTarget(t, http, tree) {
   const out = { findings: [], inconclusive: null };
   const fail = (kind, detail) => out.findings.push({ kind, subject: t.subject, ids: t.ids, detail });
-  const unsure = (r) => { out.inconclusive = r.error || `HTTP ${r.status}`; return out; };
+  const unsure = (r, kinds) => { out.inconclusive = { reason: r.error || `HTTP ${r.status}`, kinds }; return out; };
   const encodeRepo = (repo) => repo.split('/').map(encodeURIComponent).join('/');
 
+  if (t.kind === 'skill-selector-conflict') { fail('skill-selector-conflict', 'Inline and explicit skill selectors conflict'); return out; }
+  if (t.kind === 'skill-selector-invalid') { fail('skill-selector-invalid', 'Explicit skill selector is empty or invalid'); return out; }
   if (t.kind === 'npm') {
     if (!NPM_NAME_RE.test(t.subject)) { fail('npm-invalid-name', 'Package name is not a valid npm name'); return out; }
     const r = await http.getJson(`https://registry.npmjs.org/${encodeURIComponent(t.subject).replaceAll('%40', '@')}/latest`);
     if (r.status === 404) fail('npm-missing', 'Package not found on the npm registry');
-    else if (r.status !== 200) return unsure(r);
+    else if (r.status !== 200) return unsure(r, t.expectVersion ? ['npm-missing', 'version-unparseable'] : ['npm-missing']);
     else if (t.expectVersion && !isParseableVersion(r.data?.version)) fail('version-unparseable', 'npm `latest` has no parseable version');
     return out;
   }
   if (t.kind === 'pypi') {
     const r = await http.getJson(`https://pypi.org/pypi/${encodeURIComponent(t.subject)}/json`);
     if (r.status === 404) fail('pypi-missing', 'Package not found on PyPI');
-    else if (r.status !== 200) return unsure(r);
+    else if (r.status !== 200) return unsure(r, t.expectVersion ? ['pypi-missing', 'version-unparseable'] : ['pypi-missing']);
     else if (t.expectVersion && !isParseableVersion(r.data?.info?.version)) fail('version-unparseable', 'PyPI has no parseable version');
     return out;
   }
-  if (!REPO_RE.test(t.subject)) { fail('repo-invalid-name', 'Repository is not an `owner/name` slug'); return out; }
+  if (!isValidRepo(t.subject)) { fail('repo-invalid-name', 'Repository is not an `owner/name` slug'); return out; }
   const repoPath = encodeRepo(t.subject);
   const repoRes = await http.getJson(`https://api.github.com/repos/${repoPath}`);
   if (repoRes.status === 404) { fail('github-missing', 'Repository not found (deleted, private, or renamed without redirect)'); return out; }
-  if (repoRes.status !== 200) return unsure(repoRes);
+  if (repoRes.status !== 200) {
+    const kinds = ['github-missing', 'github-moved', 'github-archived'];
+    if (t.kind === 'github-release' && t.expectVersion) kinds.push('github-no-release', 'version-unparseable');
+    if (t.kind === 'skill-repo' && t.selectors.length) kinds.push('skill-selector-missing');
+    return unsure(repoRes, kinds);
+  }
   const fullName = repoRes.data?.full_name;
   if (typeof fullName === 'string' && fullName.toLowerCase() !== t.subject.toLowerCase()) {
-    fail('github-moved', `Repository moved to \`${REPO_RE.test(fullName) ? fullName : 'another repository'}\``);
+    fail('github-moved', `Repository moved to \`${isValidRepo(fullName) ? fullName : 'another repository'}\``);
   }
   if (repoRes.data?.archived === true) fail('github-archived', 'Repository is archived');
   if (t.kind === 'github-release' && t.expectVersion) {
     const rel = await http.getJson(`https://api.github.com/repos/${repoPath}/releases/latest`);
     if (rel.status === 404) fail('github-no-release', 'No latest GitHub release to read a version from');
-    else if (rel.status !== 200) return unsure(rel);
+    else if (rel.status !== 200) return unsure(rel, ['github-no-release', 'version-unparseable']);
     else if (!isParseableVersion(String(rel.data?.tag_name ?? '').replace(/^[^\d]*(?=\d)/, ''))) fail('version-unparseable', 'Latest release tag has no parseable version');
   }
   if (t.kind === 'skill-repo' && t.selectors.length) {
     const names = await tree(t.subject, repoRes.data?.default_branch, repoPath);
-    if (names.error) { out.inconclusive = names.error; return out; }
+    if (names.error) { out.inconclusive = { reason: names.error, kinds: ['skill-selector-missing'] }; return out; }
     for (const sel of t.selectors) {
-      const ids = t.selectorIds?.[sel] || t.ids;
+      const ids = (t.selectorIds && Object.hasOwn(t.selectorIds, sel) ? t.selectorIds[sel] : null) || t.ids;
       const miss = (detail) => out.findings.push({ kind: 'skill-selector-missing', subject: t.subject, ids, detail });
-      if (!SELECTOR_RE.test(sel)) miss(`Selector \`${sel}\` is not a valid skill name`);
+      if (!isValidSelector(sel)) miss(`Selector \`${sel}\` is not a valid skill name`);
       else if (!hasSkill(names.paths, sel, t.subject)) miss(`No \`SKILL.md\` found for selector \`${sel}\``);
     }
   }
@@ -197,7 +223,7 @@ export function hasSkill(paths, selector, repo) {
  */
 export async function runChecks({ targets, http, nodeDist = true, log = () => {} }) {
   /** @type {Finding[]} */ const findings = [];
-  /** @type {{subject:string, reason:string}[]} */ const inconclusive = [];
+  /** @type {Inconclusive[]} */ const inconclusive = [];
   const trees = new Map();
   const tree = async (repo, branch, repoPath) => {
     const key = repo.toLowerCase();
@@ -212,8 +238,8 @@ export async function runChecks({ targets, http, nodeDist = true, log = () => {}
   for (const t of targets) {
     const res = await checkTarget(t, http, tree);
     findings.push(...res.findings);
-    if (res.inconclusive) inconclusive.push({ subject: t.subject, reason: res.inconclusive });
-    log(`[upstream-drift] ${t.kind} ${t.subject}: ${res.findings.length ? `${res.findings.length} finding(s)` : res.inconclusive ? `inconclusive (${res.inconclusive})` : 'ok'}`);
+    if (res.inconclusive) inconclusive.push({ subject: t.subject, reason: res.inconclusive.reason, kinds: res.inconclusive.kinds });
+    log(`[upstream-drift] ${t.kind} ${t.subject}: ${res.findings.length ? `${res.findings.length} finding(s)` : res.inconclusive ? `inconclusive (${res.inconclusive.reason})` : 'ok'}`);
   }
   if (nodeDist) {
     const r = await http.getJson(NODE_DIST_URL);
@@ -221,7 +247,7 @@ export async function runChecks({ targets, http, nodeDist = true, log = () => {}
       log('[upstream-drift] nodejs.org dist index: ok');
     } else if (r.status === 200 || r.status === 404) {
       findings.push({ kind: 'endpoint-broken', subject: NODE_DIST_URL, ids: ['node-runtime'], detail: 'Index has no LTS release with a parseable version' });
-    } else inconclusive.push({ subject: NODE_DIST_URL, reason: r.error || `HTTP ${r.status}` });
+    } else inconclusive.push({ subject: NODE_DIST_URL, reason: r.error || `HTTP ${r.status}`, kinds: ['endpoint-broken'] });
   }
   return { findings, inconclusive, checked: targets.length + (nodeDist ? 1 : 0) };
 }

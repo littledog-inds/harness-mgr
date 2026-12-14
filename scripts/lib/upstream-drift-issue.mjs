@@ -26,14 +26,26 @@ export function readState(body) {
 }
 
 /**
- * Merge this run with the previous issue state. A previous finding survives only while its
- * subject was not re-checked conclusively (rate limit, timeout), so a flaky API never closes the issue.
+ * Merge this run with the previous issue state. A previous finding survives only while the check
+ * that could confirm its recovery was inconclusive (rate limit, timeout), so a flaky API never closes the issue.
  * @returns {{ findings: any[], carried: string[] }}
  */
 export function mergeWithPrevious(findings, inconclusive, previousKeys) {
-  const unsure = new Set(inconclusive.map((i) => i.subject));
   const have = new Set(findings.map(findingKey));
-  const carried = previousKeys.filter((k) => !have.has(k) && unsure.has(k.slice(k.indexOf('|') + 1)));
+  const unsureKeys = new Set();
+  const unsureSubjects = new Set();
+  for (const i of inconclusive) {
+    if (Array.isArray(i.kinds)) {
+      for (const kind of i.kinds) unsureKeys.add(`${kind}|${i.subject}`);
+    } else {
+      unsureSubjects.add(i.subject);
+    }
+  }
+  const carried = [...new Set(previousKeys.filter((k) => {
+    if (have.has(k)) return false;
+    if (unsureKeys.has(k)) return true;
+    return unsureSubjects.has(k.slice(k.indexOf('|') + 1));
+  }))];
   return { findings, carried };
 }
 
@@ -41,7 +53,7 @@ export function mergeWithPrevious(findings, inconclusive, previousKeys) {
 export function formatIssueBody({ findings, carried, inconclusive, checked }) {
   const rows = findings.slice(0, MAX_ROWS).map((f) =>
     `| \`${cell(f.kind)}\` | ${cell(f.subject)} | ${cell(f.ids.join(', '))} | ${cell(f.detail)} |`);
-  const keys = [...findings.map(findingKey), ...carried];
+  const keys = [...new Set([...findings.map(findingKey), ...carried])];
   return [
     ISSUE_MARKER,
     `<!-- upstream-drift-state: ${JSON.stringify(keys)} -->`,
