@@ -35,6 +35,7 @@ import { buildDuplicateParagraphFinding } from './duplicate-paragraph.js';
 import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 import { collectNodeRuntimeItems } from './node-runtime.js';
 import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './arch.js';
+import { collectArtifactDoctorItems } from './artifacts.js';
 
 const SEVERITY_RANK = { error: 0, warn: 1, info: 2 };
 
@@ -155,6 +156,7 @@ export function runDoctorDiagnostics({
   configFiles,
   pinnedSkillOverrides,
   nodeRuntime = null,
+  keepLatestOldBackup = true,
 } = {}) {
   const items = [];
   const isDefaultHomeDir = homeDir === undefined;
@@ -242,22 +244,7 @@ export function runDoctorDiagnostics({
     items.push(...collectDesktopCliItems(desktopInfo));
   }
 
-  for (const a of artifacts || []) {
-    if (!a || typeof a !== 'object') continue;
-    items.push({
-      key: `art:${a.path}`,
-      kind: 'artifact',
-      severity: a.type === 'broken-dir' ? 'warn' : 'info',
-      title: a.name || path.basename(a.path || 'artifact'),
-      subtitle: formatBytes(a.sizeBytes || 0),
-      detail: a.path || '',
-      harness: null,
-      artifact: a,
-      path: a.path || null,
-      sizeBytes: Number(a.sizeBytes || 0),
-      actions: ['clean-artifact'],
-    });
-  }
+  items.push(...collectArtifactDoctorItems(artifacts, { keepLatestOldBackup }));
 
   // 1b. Zero-spawn npm 11.20+ allowScripts stale-pin / blocked-postinstall hygiene (#363)
   const npmAllowScripts = checkNpmAllowScriptsHygiene(harnesses);
@@ -624,6 +611,7 @@ export function runDoctorDiagnostics({
     toolchains: pathAndTools.toolchains,
     authPresence,
     nativeDoctorTargets,
+    keepLatestOldBackup: keepLatestOldBackup !== false,
     ...(nodeRuntime && typeof nodeRuntime === 'object' ? { nodeRuntime } : {}),
     ...(projectManifest ? { projectManifest } : {}),
   };

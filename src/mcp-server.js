@@ -1336,8 +1336,8 @@ export function createDefaultToolHandlers(deps = {}) {
       harnesses: hostRes?.harnesses || [],
       artifacts: scanArtifactsReadOnly(scannerMod, cfg),
       ecosystem,
-      desktopInfo,
-      detectDesktopApps: includeDesktop,
+      desktopInfo, detectDesktopApps: includeDesktop,
+      keepLatestOldBackup: cfg.keepLatestOldBackup !== false,
       cwd: targetCwd,
       signal,
     });

@@ -27,6 +27,7 @@ import { appendDoctorLspInspector } from './doctor-lsp.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
+import { collectArtifactDoctorItems } from '../doctor/artifacts.js';
 import {
   FIX_TIERS,
   TIER3_FILE_BACKED_PREVIEW_KINDS,
@@ -143,21 +144,7 @@ function getFallbackDoctorItems(state) {
       });
     }
   }
-  for (const a of state?.artifacts || []) {
-    if (!a) continue;
-    items.push({
-      key: `art:${a.path}`,
-      kind: 'artifact',
-      fixTier: getFixTierForKind('artifact'),
-      severity: a.type === 'broken-dir' ? 'warn' : 'info',
-      title: a.name || a.path,
-      subtitle: formatBytes(a.sizeBytes || 0),
-      detail: a.path || '',
-      artifact: a,
-      path: a.path || null,
-      sizeBytes: Number(a.sizeBytes || 0),
-    });
-  }
+  items.push(...collectArtifactDoctorItems(state?.artifacts, { keepLatestOldBackup: state?.config?.keepLatestOldBackup !== false, allowFsStat: false }));
   return items;
 }
 

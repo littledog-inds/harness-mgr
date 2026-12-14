@@ -2648,12 +2648,15 @@ export function scanLeftoverArtifacts(opts = {}) {
         const isBrokenDir = /\.broken-[0-9-]+$/i.test(name);
         if ((isOldBinary || isBrokenDir) && isHarnessOwnedArtifact(name, dir)) {
           const fullPath = path.join(dir, name);
+          let mtimeMs = 0;
+          try { mtimeMs = fs.lstatSync(fullPath).mtimeMs || 0; } catch { /* unreadable mtime falls back to planBackupCleanup */ }
           artifacts.push({
             path: fullPath,
             name,
             type: isBrokenDir ? 'broken-dir' : 'old-binary',
             isDirectory: entry.isDirectory(),
             sizeBytes: getSizeBytes(fullPath),
+            ...(mtimeMs > 0 ? { mtimeMs } : {}),
           });
         }
       }

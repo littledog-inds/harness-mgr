@@ -12,6 +12,7 @@ import { collectHookHealthItems } from './doctor/hook-health.js';
 import { collectDesktopCliItems } from './desktop-cli-companions.js';
 import { collectStatuslineDoctorItems } from './statusline/doctor.js';
 import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './doctor/arch.js';
+import { collectArtifactDoctorItems } from './doctor/artifacts.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -220,6 +221,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
  *   detectDesktopApps?: boolean,
  *   pinnedSkillOverrides?: Record<string, any>,
  *   platform?: string,
+ *   keepLatestOldBackup?: boolean,
  * }} [opts]
  */
 export function computeInMemoryDoctorDiagnostics({
@@ -230,6 +232,7 @@ export function computeInMemoryDoctorDiagnostics({
   detectDesktopApps = false,
   pinnedSkillOverrides,
   platform,
+  keepLatestOldBackup = true,
 } = {}) {
   let items = [];
 
@@ -311,22 +314,7 @@ export function computeInMemoryDoctorDiagnostics({
     items.push(...collectDesktopCliItems(desktopInfo));
   }
 
-  for (const a of artifacts || []) {
-    if (!a || typeof a !== 'object') continue;
-    items.push({
-      key: `art:${a.path}`,
-      kind: 'artifact',
-      severity: a.type === 'broken-dir' ? 'warn' : 'info',
-      title: a.name || path.basename(a.path || 'artifact'),
-      subtitle: formatBytes(a.sizeBytes || 0),
-      detail: a.path || '',
-      harness: null,
-      artifact: a,
-      path: a.path || null,
-      sizeBytes: Number(a.sizeBytes || 0),
-      actions: ['clean-artifact'],
-    });
-  }
+  items.push(...collectArtifactDoctorItems(artifacts, { keepLatestOldBackup, allowFsStat: false }));
 
   if (ecosystem && typeof ecosystem === 'object') {
     for (const s of ecosystem.mcpServers || []) {
@@ -480,6 +468,7 @@ export function computeInMemoryDoctorDiagnostics({
     toolchains: [],
     authPresence: createEmptyAuthPresence(),
     nativeDoctorTargets,
+    keepLatestOldBackup: keepLatestOldBackup !== false,
   };
 }
 
@@ -569,6 +558,11 @@ export function mergeDoctorDiagnostics(inMemoryDiag, fsDiag = null) {
     toolchains: Array.isArray(fsRes?.toolchains) ? fsRes.toolchains : [],
     authPresence: fsRes?.authPresence || createEmptyAuthPresence(),
     nativeDoctorTargets,
+    ...(typeof fsRes?.keepLatestOldBackup === 'boolean'
+      ? { keepLatestOldBackup: fsRes.keepLatestOldBackup }
+      : typeof mem.keepLatestOldBackup === 'boolean'
+        ? { keepLatestOldBackup: mem.keepLatestOldBackup }
+        : {}),
     ...((fsRes?.nodeRuntime ?? mem.nodeRuntime) ? { nodeRuntime: fsRes?.nodeRuntime ?? mem.nodeRuntime } : {}),
   };
 }

@@ -50,6 +50,13 @@ import {
 } from './doctor/fix-cache-bloat.js';
 import { isLinuxUserPrivateGroup } from './doctor/posix-path-profiles.js';
 import {
+  ARTIFACT_RETENTION,
+  isManualArtifactItem,
+  normalizeArtifactRecord,
+  planArtifactBatch,
+  resolveKeepLatestOldPolicy,
+} from './doctor/artifacts.js';
+import {
   applyNodeUpgradeFix,
   isNodeUpgradeAutoFixable,
   NODE_DOCTOR_KINDS,
@@ -315,6 +322,9 @@ export function getItemFixTier(item, opts) {
   if (tier === FIX_TIERS.SAFE_AUTO || tier === FIX_TIERS.CONFIRM_WITH_DIFF) return tier;
   if (NODE_DOCTOR_KINDS.has(item.kind)) {
     return isNodeUpgradeAutoFixable(item) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
+  }
+  if (item.kind === 'artifact' && isManualArtifactItem(item)) {
+    return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'path-hygiene') {
     const platform =
@@ -1722,17 +1732,6 @@ async function applyStaleLockFix(plan, opts = {}) {
   }
 }
 
-function normalizeArtifactRecord(item) {
-  const rawArt =
-    item?.artifact ||
-    (item?.path ? { path: item.path, name: item.title, sizeBytes: item.sizeBytes || 0, type: 'old-binary' } : null);
-  if (!rawArt || !rawArt.path) return null;
-  return {
-    ...rawArt,
-    isDirectory: typeof rawArt.isDirectory === 'boolean' ? rawArt.isDirectory : rawArt.type === 'broken-dir',
-  };
-}
-
 async function planArtifactFix(item, opts = {}) {
   const art = normalizeArtifactRecord(item);
   const base = {
@@ -1750,9 +1749,11 @@ async function planArtifactFix(item, opts = {}) {
   if (art.isDirectory && !opts.includeDirs) {
     return {
       ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
       ok: true,
       status: 'skipped',
       reason: 'Broken directory artifacts require explicit `hm clean --all` (never auto-purged under safe-auto)',
+      remediationSteps: buildTier3RemediationSteps({ ...item, artifactRetention: ARTIFACT_RETENTION.BROKEN_DIR }, opts),
     };
   }
   const { planBackupCleanup } = await loadLazyMod('updater', UPDATER_MOD_URL);
@@ -1761,14 +1762,21 @@ async function planArtifactFix(item, opts = {}) {
     : [art];
   const cleanPlan = planBackupCleanup(allArts, {
     includeDirs: Boolean(opts.includeDirs),
-    keepLatestOld: opts.purge === true ? false : opts.keepLatestOld !== false,
+    keepLatestOld: resolveKeepLatestOldPolicy(null, opts),
   });
   const targetNorm = normalizeFsPath(path.resolve(art.path));
   const targetRemovable = (cleanPlan.toRemove || []).filter(
     (r) => normalizeFsPath(path.resolve(r.path)) === targetNorm
   );
   if (targetRemovable.length === 0) {
-    return { ...base, ok: true, status: 'noop', reason: 'Newest .old rollback binary retained (run `hm clean --purge` to remove)' };
+    return {
+      ...base,
+      fixTier: FIX_TIERS.MANUAL_GUIDED,
+      ok: true,
+      status: 'noop',
+      reason: 'Newest .old rollback binary retained (run `hm clean --purge` to remove)',
+      remediationSteps: buildTier3RemediationSteps({ ...item, artifactRetention: ARTIFACT_RETENTION.RETAINED_LATEST_OLD }, opts),
+    };
   }
   return {
     ...base,
@@ -7737,6 +7745,11 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
       if (!matchesKind) continue;
     }
 
+    if (item.kind === 'artifact') {
+      artifactItems.push(item);
+      continue;
+    }
+
     if (effectiveTier === FIX_TIERS.MANUAL_GUIDED) {
       skipped.push({
         ok: true,
@@ -7761,11 +7774,6 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         fixTier: effectiveTier,
         reason: 'Skipped Tier 2 fix because --safe-only is active',
       });
-      continue;
-    }
-
-    if (item.kind === 'artifact') {
-      artifactItems.push(item);
       continue;
     }
 
@@ -7829,49 +7837,11 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
     }
   }
 
-  // Batch artifact retention planning together (retains newest .old rollback copy, never purges .broken-* dirs!)
+  // Batch artifact retention planning together (retains newest .old rollback copy when enabled, never purges .broken-* dirs!)
   if (artifactItems.length > 0) {
-    const normalizedArts = artifactItems.map(normalizeArtifactRecord).filter(Boolean);
-    const { planBackupCleanup } = await loadLazyMod('updater', UPDATER_MOD_URL);
-    const batchClean = planBackupCleanup(normalizedArts, { includeDirs: false, keepLatestOld: true });
-    if (batchClean.toRemove.length > 0) {
-      tier1.push({
-        ok: true,
-        status: 'planned',
-        kind: 'artifact',
-        key: `artifact:batch:${batchClean.toRemove.length}`,
-        title: `Clean ${batchClean.toRemove.length} older .old artifact(s)`,
-        fixTier: FIX_TIERS.SAFE_AUTO,
-        targetPath: batchClean.toRemove[0].path,
-        artifacts: batchClean.toRemove,
-        includeDirs: false,
-        estimatedBytes: Number(batchClean.bytesToFree || 0),
-        summary: `Delete ${batchClean.toRemove.length} older .old artifact(s) (${formatBytes(batchClean.bytesToFree || 0)}; keeping ${batchClean.kept.length} newest rollback copy(ies))`,
-        previewLines: batchClean.toRemove.slice(0, 6).map((a) => `Delete: ${a.path} (${formatBytes(a.sizeBytes || 0)})`),
-      });
-    }
-    for (const k of batchClean.kept) {
-      skipped.push({
-        ok: true,
-        status: 'skipped',
-        kind: 'artifact',
-        key: `art:${k.path}`,
-        title: k.name || path.basename(k.path),
-        fixTier: FIX_TIERS.SAFE_AUTO,
-        reason: 'Retained newest .old rollback binary (use `hm clean --purge` to remove)',
-      });
-    }
-    for (const d of batchClean.skippedDirs) {
-      skipped.push({
-        ok: true,
-        status: 'skipped',
-        kind: 'artifact',
-        key: `art:${d.path}`,
-        title: d.name || path.basename(d.path),
-        fixTier: FIX_TIERS.SAFE_AUTO,
-        reason: 'Broken directory artifact skipped under safe-auto (use `hm clean --all`)',
-      });
-    }
+    const artBatch = planArtifactBatch(artifactItems, diagnostics, opts, buildTier3RemediationSteps);
+    tier1.push(...artBatch.tier1);
+    skipped.push(...artBatch.skipped);
   }
 
   // One combined plan: several duplicate paragraphs usually edit the same instruction file

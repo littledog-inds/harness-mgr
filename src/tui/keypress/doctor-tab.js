@@ -117,7 +117,7 @@ export async function handleDoctorTabKeypress(ctx, str, _key) {
       return true;
     }
     if (item.kind === 'artifact') {
-      await confirmApplyDoctorItemFix(item, { allArtifacts: state.artifacts || [] });
+      await confirmApplyDoctorItemFix(item, { allArtifacts: state.artifacts || [], keepLatestOld: loadConfig().keepLatestOldBackup !== false });
       return true;
     }
     await confirmApplyDoctorItemFix(item);

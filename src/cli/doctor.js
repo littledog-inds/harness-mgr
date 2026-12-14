@@ -387,8 +387,8 @@ export async function cmdDoctor(rawCtx) {
         harnesses,
         artifacts,
         ecosystem,
-        desktopInfo,
-        detectDesktopApps,
+        desktopInfo, detectDesktopApps,
+        keepLatestOldBackup: cfg.keepLatestOldBackup !== false,
         cwd: targetCwd || process.cwd(),
         nodeRuntime: await nodeRuntimePromise,
       });
