@@ -12,7 +12,7 @@ const qa = 'littledog-inds/hm-qa';
 const winget = 'WINGET_GITHUB_TOKEN';
 
 test('#763: manual dispatch isolates each secret on a permissionless runner', () => {
-  assert.deepEqual(workflow.match(/^on:\n(?:[ \t]+.*\n)+/m)?.[0], 'on:\n  workflow_dispatch:\n');
+  assert.match(workflow.match(/^on:\n(?:[ \t]+.*\n)+/m)?.[0], /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}scope:\n(?: {8}.*\n)+$/);
   assert.match(workflow, /^permissions: \{\}$/m);
   const jobs = workflow.split(/^  [\w-]+:\n    name: Check /m).slice(1);
   assert.equal(jobs.length, 3);
@@ -24,6 +24,9 @@ test('#763: manual dispatch isolates each secret on a permissionless runner', ()
     assert.ok(job.includes(`TOKEN_NAME: ${name}\n`));
     assert.ok(job.includes(`TARGET_REPO: ${repo}\n`));
     assert.ok(job.includes(index === 0 ? 'run: &verify |' : 'run: *verify'));
+    const [environment, scope] = index === 1 ? ['qa-ledger', 'qa-ledger'] : ['release', 'release'];
+    assert.match(job, new RegExp(`^    environment: ${environment}$`, 'm'));
+    assert.match(job, new RegExp(`^    if: inputs\\.scope == '${scope}'$`, 'm'));
   }
   assert.match(workflow, /GIT_TERMINAL_PROMPT: '0'/);
   assert.match(workflow, /shell: node \{0\}/);

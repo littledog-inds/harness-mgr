@@ -51,7 +51,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`ci.yml`](../.github/workflows/ci.yml) | Pull request, merge group, push to `main`, manual | Changed-files classification, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate` | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
-| [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set | Run on GitHub with `gh workflow run verify-secrets.yml --ref main` |
+| [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
@@ -75,7 +75,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Every 3 hours (:41), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
 | [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
 
-Run **Verify release and QA secrets** in Actions to check the configured credentials. This workflow requires both `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN`. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
+Run **Verify release and QA secrets** in Actions to check the configured credentials. Set the `scope` input to pick one environment. `release` checks `HOMEBREW_TAP_TOKEN` and `WINGET_GITHUB_TOKEN`. `qa-ledger` checks `QA_HISTORY_TOKEN`. `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN` are required. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
 
 CodeQL has no workflow file. It runs through GitHub's code scanning default setup, with the `extended` query suite and the `remote` threat model, and reports the `Analyze (...)` and `CodeQL` checks.
 
@@ -290,6 +290,35 @@ After you change `renovate.json`, check it with `npx --yes --package renovate re
   1. In **Settings > Environments**, open `security-monitor` and limit its deployment branches to `main`.
   2. Create a fine-grained token with read access to **Secret scanning alerts**. Save it as `SECURITY_ALERTS_TOKEN` in that environment. Do not save it at repository level, where the workflows of every branch can read it.
 - A source that returns 403 or 404 is skipped. If it had open alerts at the last successful check, the issue stays open. Rate limits, other errors, and a run that can read no source fail the workflow without changing issues.
+
+## Environment-scoped secrets
+
+Publishing credentials live in two GitHub Environments, not in repository-level secrets. A repository-level secret is readable by the workflows of every branch. An environment secret is readable only by a job that names the environment and passes the deployment rule.
+
+| Environment | Deployment rule | Secrets | Bound jobs |
+|---|---|---|---|
+| `release` | Selected tags: `v*` | `HOMEBREW_TAP_TOKEN`, `WINGET_GITHUB_TOKEN`, `NPM_TOKEN` (if used) | `release`, `homebrew-bump`, and `winget-publish` in `release.yml`, and the `release` scope of `verify-secrets.yml` |
+| `qa-ledger` | Selected branches: `main` | `QA_HISTORY_TOKEN` | The job that pushes to `littledog-inds/hm-qa`, and the `qa-ledger` scope of `verify-secrets.yml` |
+
+A QA ledger push job must set `environment: qa-ledger`. A job that uses `QA_HISTORY_TOKEN` without it gets an empty value.
+
+A manual `release.yml` run from a branch cannot enter `release`, because the deployment rule allows only `v*` tags.
+
+### Set up
+
+1. In **Settings > Environments**, create `release`. Under **Deployment branches and tags**, select **Selected branches and tags** and add the tag rule `v*`.
+2. Create `qa-ledger`. Add the branch rule `main`.
+3. Save each secret in its environment. Type the value at the prompt, so it stays out of shell history:
+   - `gh secret set HOMEBREW_TAP_TOKEN --env release --repo littledog-inds/harness-mgr`
+   - `gh secret set WINGET_GITHUB_TOKEN --env release --repo littledog-inds/harness-mgr`
+   - `gh secret set QA_HISTORY_TOKEN --env qa-ledger --repo littledog-inds/harness-mgr`
+4. Check the `release` secrets with a tag ref: `gh workflow run verify-secrets.yml --ref <tag> -f scope=release`.
+5. Check the QA secret: `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger`.
+6. Delete the repository-level copies: `gh secret delete <NAME> --repo littledog-inds/harness-mgr`. An environment secret hides a repository secret of the same name, so a repository copy can hide a missing environment secret. Rerun both checks after the delete. An environment that lacks its secret then fails with `Required secret is missing.`
+
+### npm Trusted Publishing
+
+`NPM_TRUSTED_PUBLISHER=true` selects tokenless npm publishing. On npmjs.com, open the package settings, then **Trusted Publisher**. Enter the repository, the workflow file `release.yml`, and the environment name `release`. The `release` job sets `environment: release`, so the OIDC claim carries that name. An empty environment field on npmjs.com accepts any environment, but set it so that only the protected environment can publish.
 
 ## Branch protection
 
