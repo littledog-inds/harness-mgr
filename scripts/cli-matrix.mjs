@@ -1035,7 +1035,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments',
+'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
   ]);
 
   let command = null;
@@ -3122,6 +3122,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --all --prune', args: ['rules', 'sync', '--dry-run', '--all', '--prune', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'rules', option: 'lazy-load --all --globs --dry-run', args: ['rules', 'lazy-load', '--all', '--globs', '**/*.ts', '--dry-run', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'skills', option: 'lazy-load --disable-model-invocation --dry-run', args: ['skills', 'lazy-load', 'missing-skill', '--disable-model-invocation', '--dry-run', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'skills', option: 'lazy-load --paths --dry-run', args: ['skills', 'lazy-load', 'missing-skill', '--paths', 'src/**', '--dry-run', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'statusline', option: 'sync --dry-run --preset --targets --on-drift', args: ['statusline', 'sync', '--dry-run', '--preset', 'full', '--targets', 'claude,codex', '--on-drift', 'keep-local'], expectExit: [0, 1] },
     { command: 'statusline', option: 'sync --dry-run --segments --source', args: ['statusline', 'sync', '--dry-run', '--segments', 'model,cwd', '--source', 'statusline.json'], expectExit: [0, 1] },

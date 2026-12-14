@@ -298,6 +298,7 @@ export function lintSkillDisclosure({
         subtitle: `~${d.tier1.estimatedTokens} tok always loaded`,
         detail: `${shown} has a ${descChars}-character description${overSpec ? `, over the agentskills.io maximum of ${SPEC_MAX_DESCRIPTION_CHARS}` : ''}. Harnesses load every auto-invocable skill description at startup. Keep it to what the skill does and when to use it, and move detail into the SKILL.md body.`,
         harness: null,
+        harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
         path: copy.path,
         line: 1,
       });
@@ -313,6 +314,7 @@ export function lintSkillDisclosure({
         subtitle: `${bodyLines} body lines · ~${d.tier2.estimatedTokens} tok`,
         detail: `${shown} has a ${bodyLines}-line body (limit ${lim.maxBodyLines}) and no files under references/. The whole body loads every time the skill runs. Move deep material into references/*.md and link to it from the body.`,
         harness: null,
+        harnessIds: Array.isArray(copy.harnessIds) ? [...copy.harnessIds] : [],
         path: copy.path,
         line: 1,
       });
@@ -340,6 +342,7 @@ export function lintSkillDisclosure({
     for (const h of budget?.harnesses || []) {
       const t = h.alwaysLoaded.skillDescriptionTokens;
       if (t <= lim.maxDiscoveryTokens) continue;
+      const topSkill = (h.topOffenders?.alwaysLoaded || []).find((o) => o.kind === 'skill-description' && o.path);
       items.push({
         key: `skill-budget:discovery-tokens:${h.harnessId}`,
         kind: 'skill-budget',
@@ -350,6 +353,7 @@ export function lintSkillDisclosure({
         harness: h.harnessId,
         path: null,
         line: null,
+        ...(topSkill ? { candidateSkillPath: topSkill.path, candidateSkillName: topSkill.name } : {}),
       });
     }
   }

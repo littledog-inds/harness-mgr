@@ -653,6 +653,18 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `withDotfilesLock` | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
 | `writeFileExclusive` | Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write. |
 
+### [`src/ecosystem/lazy-load-toggles.js`](../src/ecosystem/lazy-load-toggles.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyFrontmatterToggle` | Applies a planned Cursor .mdc or Claude SKILL.md lazy-load frontmatter edit behind a verified #259 backup, TOCTOU check, and atomic 0600 write. |
+
+### [`src/ecosystem/skill-split.js`](../src/ecosystem/skill-split.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applySkillSplit` | Splits a monolithic local SKILL.md into references/<slug>.md files behind a verified #259 pre-mutation backup, TOCTOU hash check, and atomic 0600 writes. |
+
 ### [`src/error-journal.js`](../src/error-journal.js)
 
 | Symbol | Boundary |

@@ -41,6 +41,7 @@ import { planText, applyText, isTextPlan, combineTextPlans } from './doctor/fix-
 import { configFixTier, planConfigFinding } from './doctor/fix-config-findings.js';
 import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './doctor/fix-instruction-findings.js';
 import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
+import { skillDisclosureFixTier, planSkillDisclosureFinding, applySkillSplitDoctorFix } from './doctor/fix-skill-disclosure.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import { splitPathQuoteAware } from './doctor/path-split.js';
 import {
@@ -248,6 +249,9 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'instruction-hygiene': 'manual-guided',
   'instruction-shadowing': 'manual-guided',
   'instruction-size': 'manual-guided',
+  'skill-budget': 'manual-guided',
+  'skill-eager-load': 'manual-guided',
+  'skill-broken-reference': 'manual-guided',
   'project-manifest-invalid': 'manual-guided',
   'project-harness-missing': 'manual-guided',
   'project-harness-version': 'manual-guided',
@@ -277,7 +281,7 @@ export const FIXABLE_DOCTOR_KINDS = Object.freeze(
     ...Object.entries(FIX_TIER_BY_KIND).filter(([, tier]) => tier !== 'manual-guided').map(([kind]) => kind),
     'arch', 'arch-mismatch', 'config-syntax', 'gitignore-leak', 'hook-duplicate', 'hook-hygiene',
     'instruction-hygiene', 'instruction-shadowing', 'project-harness-missing', 'project-instruction-missing',
-    'project-mcp-missing',
+    'project-mcp-missing', 'skill-budget', 'skill-eager-load',
   ])]
 );
 
@@ -7432,7 +7436,7 @@ const DUP_PARAGRAPH_IO = {
 };
 
 export function promotedTier(item) {
-  return configFixTier(item) || instructionFixTier(item) || installFindingTier(item);
+  return configFixTier(item) || instructionFixTier(item) || installFindingTier(item) || skillDisclosureFixTier(item);
 }
 
 const FINDING_IO = {
@@ -7517,6 +7521,7 @@ export async function planDoctorFix(item, opts = {}) {
   if (configFixTier(item)) return planConfigFinding(item, opts, FINDING_IO);
   if (instructionFixTier(item)) return planInstructionFinding(item, opts, FINDING_IO);
   if (installFindingTier(item)) return planInstallFinding(item, opts, FINDING_IO);
+  if (skillDisclosureFixTier(item)) return planSkillDisclosureFinding(item, opts, FINDING_IO);
   if (isDuplicateParagraphItem(item)) {
     return planDuplicateParagraphFix(opts.dupItems || item, opts, DUP_PARAGRAPH_IO);
   }
@@ -7650,6 +7655,7 @@ export async function applyDoctorFix(plan, opts = {}) {
   }
   if (isTextPlan(plan)) return applyText(plan, opts, FINDING_IO);
   if (plan.operation === 'unlink-dangling-instruction') return applyDanglingFix(plan, opts, FINDING_IO);
+  if (plan.operation === 'skill-split') return applySkillSplitDoctorFix(plan, opts, FINDING_IO);
   if (plan.installFinding) return applyInstallFinding(plan, opts);
   switch (plan.kind) {
     case 'auth-perms':
