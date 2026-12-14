@@ -1200,16 +1200,15 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const errorsBeforeShared = inputErrors.length;
   const sharedFacadeSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
   const sharedSubDir = path.join(repoRoot, 'src', 'cli', 'shared');
-  const sharedParts = [sharedFacadeSrc];
-  if (rootIsDir && fs.existsSync(sharedSubDir)) {
-    const subEntries = fs
-      .readdirSync(sharedSubDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of subEntries) {
-      sharedParts.push(readOpt(`src/cli/shared/${entry.name}`) || '');
-    }
-  }
+  const sharedSubFiles =
+    rootIsDir && fs.existsSync(sharedSubDir)
+      ? fs
+          .readdirSync(sharedSubDir, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+          .map((entry) => entry.name)
+          .sort((a, b) => a.localeCompare(b))
+      : [];
+  const sharedParts = [sharedFacadeSrc, ...sharedSubFiles.map((name) => readOpt(`src/cli/shared/${name}`) || '')];
   const sharedSrc = sharedParts.join('\n');
   // Older checkouts keep both the parser and command specs in shared.js.
   const tokens = tokenizeJs(sharedFacadeSrc);
@@ -1263,13 +1262,10 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
       implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
     }
   }
-  if (fs.existsSync(sharedSubDir)) {
-    for (const entry of fs.readdirSync(sharedSubDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
-      const rel = `src/cli/shared/${entry.name}`;
-      const src = readOpt(rel) || '';
-      implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
-    }
+  for (const name of sharedSubFiles) {
+    const rel = `src/cli/shared/${name}`;
+    const src = readOpt(rel) || '';
+    implementedFlagsByFile.set(rel, extractFlagsHasCalls(src));
   }
 
   const man = extractManMetadata(manSrc);

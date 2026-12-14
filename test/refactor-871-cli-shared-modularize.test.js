@@ -374,6 +374,14 @@ test('#871: decomposed writePagedOutput handles bypass, fallback, success, and a
   assert.deepEqual(fallbackRes, { paged: false, fallback: true });
   assert.equal(fallbackWritten, longText);
 
+  // Pre-aborted signal rejects with AbortError without spawning pager
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(
+    () => shared.writePagedOutput(longText, { signal: aborted.signal }, { stdout: ttyFallback, env: {} }),
+    (err) => shared.isAbortError(err)
+  );
+
   // Cross-platform: win32 returns null default pager when PAGER is unset
   assert.equal(shared.resolvePagerCommand({}, { platform: 'win32' }), null);
 });
