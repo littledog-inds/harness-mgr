@@ -18,7 +18,8 @@ export const TRUSTED_WINDOWS_OWNER_SIDS = Object.freeze([
 
 const PIPE_ENDPOINT_RE = /^\\\\\.\\pipe\\(hm-remote-([1-9]\d{0,9})-[A-Za-z0-9]{1,16})$/;
 const SID_RE = /^S-1-\d+(?:-\d+)+$/;
-const PROBE_TIMEOUT_MS = 15_000;
+// Cold PowerShell 5.1 startup on a loaded Windows runner can exceed 15s; match the helper budget.
+const PROBE_TIMEOUT_MS = 30_000;
 // The first probe of a helper includes the PowerShell start, which can be slow on a loaded machine.
 const HELPER_TIMEOUT_MS = 30_000;
 
