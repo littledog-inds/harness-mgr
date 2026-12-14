@@ -1154,7 +1154,7 @@ jobs:
           package-manager-cache: false
           node-version: '26'
 
-      - name: Update and push Homebrew tap formula
+      - name: Update and open PR for Homebrew tap formula
         if: steps.guard.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -1199,10 +1199,12 @@ jobs:
           git -C "$TAP_DIR" config user.name "github-actions[bot]"
           git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           default_branch="$(git -C "$TAP_DIR" symbolic-ref --short HEAD)"
+          bump_branch="bump/harness-mgr-v${PKG_VERSION}"
 
           for attempt in 1 2 3; do
             if [ "$attempt" -gt 1 ]; then
               git -C "$TAP_DIR" fetch --depth 1 origin "$default_branch"
+              git -C "$TAP_DIR" checkout -B "$default_branch" "origin/${default_branch}"
               git -C "$TAP_DIR" reset --hard "origin/${default_branch}"
             fi
 
@@ -1261,10 +1263,31 @@ jobs:
               exit 0
             fi
 
+            git -C "$TAP_DIR" checkout -B "$bump_branch"
             git -C "$TAP_DIR" commit -m "harness-mgr ${PKG_VERSION}"
-            if git -C "$TAP_DIR" push origin "HEAD:refs/heads/${default_branch}"; then
-              echo "Updated ${TAP_REPO} Formula/harness-mgr.rb to v${PKG_VERSION} (${TARBALL_SHA256})."
-              exit 0
+
+            if git -C "$TAP_DIR" push origin "+HEAD:refs/heads/${bump_branch}"; then
+              existing_pr="$(gh pr list --repo "$TAP_REPO" --base "$default_branch" --head "$bump_branch" --state open --json url --jq '.[0].url // ""' 2>/dev/null || true)"
+              if [ -n "$existing_pr" ]; then
+                echo "Updated existing Homebrew tap PR (${existing_pr}) for v${PKG_VERSION} (${TARBALL_SHA256})."
+                gh pr merge --repo "$TAP_REPO" --auto --squash --delete-branch "$bump_branch" || true
+                exit 0
+              fi
+
+              pr_body="$(printf 'Automated Homebrew formula bump for %s v%s.\n\n- Tarball: %s\n- SHA-256: %s\n' "$GH_REPO" "$PKG_VERSION" "$TARBALL_NAME" "$TARBALL_SHA256")"
+              if pr_out="$(gh pr create --repo "$TAP_REPO" --base "$default_branch" --head "$bump_branch" --title "harness-mgr ${PKG_VERSION}" --body "$pr_body" 2>&1)"; then
+                echo "Opened Homebrew tap PR for v${PKG_VERSION}: ${pr_out}"
+                gh pr merge --repo "$TAP_REPO" --auto --squash --delete-branch "$bump_branch" || true
+                exit 0
+              fi
+
+              printf '%s\n' "$pr_out" >&2
+              echo "::warning::Failed to open PR on ${TAP_REPO} for ${bump_branch}; add 'Pull requests: Read and write' permission to HOMEBREW_TAP_TOKEN (or migrate to a scoped GitHub App token). Falling back to direct push to ${default_branch}."
+              if git -C "$TAP_DIR" push origin "HEAD:refs/heads/${default_branch}"; then
+                git -C "$TAP_DIR" push origin --delete "$bump_branch" >/dev/null 2>&1 || true
+                echo "Updated ${TAP_REPO} Formula/harness-mgr.rb to v${PKG_VERSION} (${TARBALL_SHA256}) via direct fallback push."
+                exit 0
+              fi
             fi
 
             if [ "$attempt" -lt 3 ]; then
@@ -1273,7 +1296,7 @@ jobs:
             fi
           done
 
-          echo "::error::Failed to push formula update for v${PKG_VERSION} to ${TAP_REPO} after 3 attempts."
+          echo "::error::Failed to submit formula update for v${PKG_VERSION} to ${TAP_REPO} after 3 attempts."
           exit 1
 
   homebrew-verify:
