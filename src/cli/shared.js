@@ -625,8 +625,7 @@ export const COMMAND_SPECS = [
     allowedFlags: ['--diff', '--all', '--strategy', '--source', '--budget', '--cwd', '--strict', '--dry-run', '-n', '--yes', '-y', '--plain', '--json'],
     subactions: ['sync', 'lint'],
     examples: [
-      'hm skills',
-      'hm skills --plain',
+      'hm skills', 'hm skills --plain',
       'hm skills --budget', 'hm skills --budget --json', 'hm skills lint --ci', 'hm skills lint --strict --cwd .',
       'hm skills --diff superpowers',
       'hm skills sync --all --dry-run',
