@@ -48,8 +48,8 @@ export const LOG_RULES = Object.freeze([
   { id: 'action-download', category: 'infra_runner', re: /Unable to (?:download|resolve) action|Failed to download action/i },
   { id: 'win-ebusy-cleanup', category: 'known_flake', issue: 475, re: /\bEBUSY\b[^\n]{0,200}\b(?:rmdir|rm|unlink|scandir)\b/i },
   { id: 'win-eperm-cleanup', category: 'known_flake', issue: 475, re: /\bEPERM\b: operation not permitted,\s*(?:rmdir|rm|unlink|scandir)\b/i },
-  { id: 'win-powershell-etimedout', category: 'known_flake', issue: 410, re: /spawnSync (?:powershell|pwsh)(?:\.exe)? ETIMEDOUT/i },
-  { id: 'win-npm-pack-timeout', category: 'known_flake', issue: 823, re: /spawnSync npm(?:\.cmd)? ETIMEDOUT|npm pack[^\n]{0,120}(?:ETIMEDOUT|timed out)/i },
+  { id: 'win-powershell-etimedout', category: 'known_flake', issue: 410, re: /spawnSync (?:[^\n]{0,200}[\\/])?(?:powershell|pwsh)(?:\.exe)? ETIMEDOUT/i },
+  { id: 'win-npm-pack-timeout', category: 'known_flake', issue: 823, re: /spawnSync (?:[^\n]{0,200}[\\/])?npm(?:\.cmd)? ETIMEDOUT|npm pack[^\n]{0,120}(?:ETIMEDOUT|timed out)/i },
   { id: 'v8-coverage-truncated', category: 'known_flake', issue: 431, re: /coverage[^\n]{0,200}Unexpected end of JSON input/i },
   { id: 'lint-report', category: 'lint_typecheck_ratchet', re: /^\[lint\] Failed with \d+ error|^\s*- size-ratchet: |\berror TS\d{4}:|^\[typecheck\] tsc: FAIL/m },
 ]);

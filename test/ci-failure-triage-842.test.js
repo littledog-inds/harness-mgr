@@ -172,12 +172,22 @@ test('#842: Rules++ log signatures match runner, Hostile env, Windows flakes, an
   assert.equal(winEperm?.category, 'known_flake');
   assert.equal(winEperm?.rule, 'win-eperm-cleanup');
   assert.equal(winEperm?.issue, 475);
+  const winPwshFullPath = classifyByRules({
+    ruleLines: buildExcerpt('Error: spawnSync C:\\Program Files\\PowerShell\\7\\pwsh.exe ETIMEDOUT\n##[error]Process completed with exit code 1.', IDENTITY).ruleLines,
+  });
+  assert.equal(winPwshFullPath?.category, 'known_flake');
+  assert.equal(winPwshFullPath?.rule, 'win-powershell-etimedout');
+  assert.equal(winPwshFullPath?.issue, 410);
   const winNpmPack = classifyByRules({
     ruleLines: buildExcerpt('Error: spawnSync npm.cmd ETIMEDOUT\n##[error]Process completed with exit code 1.', IDENTITY).ruleLines,
   });
   assert.equal(winNpmPack?.category, 'known_flake');
   assert.equal(winNpmPack?.rule, 'win-npm-pack-timeout');
   assert.equal(winNpmPack?.issue, 823);
+  const winNpmFullPath = classifyByRules({
+    ruleLines: buildExcerpt('Error: spawnSync C:\\Program Files\\nodejs\\npm.cmd ETIMEDOUT', IDENTITY).ruleLines,
+  });
+  assert.equal(winNpmFullPath?.rule, 'win-npm-pack-timeout');
   const jobTimeout = classifyByRules({
     ruleLines: buildExcerpt('##[error]The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 45 minutes.', IDENTITY).ruleLines,
   });
