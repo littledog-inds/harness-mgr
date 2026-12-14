@@ -301,13 +301,14 @@ test('#909: TUI Doctor inspector and action menu hide install action for unrequi
   assert.match(optLines, /optional runtime/i);
   assert.match(optLines, /\[manual\]/);
   assert.match(optLines, /Next Steps:/);
-  assert.doesNotMatch(optLines, /\[f\] install/);
-  assert.match(optLines, /\[i\] discover/);
+  assert.doesNotMatch(optLines, /(?:\[f\]|\bf)\s+install/);
+  assert.match(optLines, /(?:\[i\]|\bi)\s+discover/);
 
   const reqLines = buildDoctorInspectorPanel(makeState(requiredGo), requiredGo, 70, 26).map(stripAnsi).join('\n');
   assert.match(reqLines, /Needed by.*LSP: gopls/);
   assert.match(reqLines, /\[diff\]/);
-  assert.match(reqLines, /\[f\] install/);
+  assert.match(reqLines, /(?:\[f\]|\bf)\s+install/);
+  assert.match(reqLines, /(?:\[i\]|\bi)\s+discover/);
 
   // Action menu omits Install for optional unrequired toolchain, includes it for required toolchain
   const makeMenu = (item) => {
