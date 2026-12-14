@@ -373,14 +373,7 @@ export function treeDiff(a, b) {
  * reported as `known` (with the issue) instead of failing the seed; anything else still fails.
  * Remove an entry when its issue is fixed, so the runner guards the fix.
  */
-export const KNOWN_GAPS = Object.freeze([
-  {
-    id: 'install-false-success',
-    kinds: ['mcp', 'skill'],
-    issue: '#698',
-    note: 'hm install does not yet check that an MCP server command or a skill folder exists after the installer exits 0',
-  },
-]);
+export const KNOWN_GAPS = Object.freeze([]);
 
 /**
  * The known gap a violation matches, or null.

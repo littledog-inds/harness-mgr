@@ -1,19 +1,30 @@
 // Post-install verification for `hm install` (#628): find the installed executable, probe its version,
 // and report whether its directory is on PATH. Also backs the skip-when-already-installed check.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { IS_WIN } from '../platform.js';
-import { isPathInsideDir } from '../fs-safe.js';
+import { isPathInsideDir, lstatSafe, readRegularFileNoFollowSafe, realpathSafe } from '../fs-safe.js';
 import {
   findExecutableInDirs,
   getPathEnvValue,
   getStandardPrerequisiteBinDirs,
   parsePathDirs,
 } from '../discover.js';
+import { resolveCatalogSkillNames } from '../skill-install.js';
 
 const VERIFIABLE_KINDS = new Set(['cli', 'tui', 'harness', 'utility', 'lsp']);
+const POST_INSTALL_VERIFIABLE_KINDS = new Set([...VERIFIABLE_KINDS, 'mcp', 'skill']);
 const BARE_COMMAND_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
+// Package runners / shells / interpreters are not the MCP package's own executable.
+const MCP_NON_OWN_COMMANDS = new Set([
+  'npx', 'uvx', 'bunx', 'pnpx', 'pipx',
+  'node', 'deno', 'bun', 'python', 'python3', 'docker', 'podman',
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'cmd', 'powershell', 'pwsh',
+]);
+const NPM_CMD_TARGET_RE = /(?:%~dp0|%dp0%)[\\/]+(node_modules[\\/][^"'\r\n]{1,512})/i;
+const MAX_SHIM_BYTES = 8192;
 const VERSION_PROBE_TIMEOUT_MS = 5000;
 
 /** @param {any} target */
@@ -21,9 +32,32 @@ export function getInstallKind(target) {
   return String(target?.discoverKind || target?._kind || 'harness');
 }
 
-/** True for the install kinds that leave an executable behind: harnesses, utilities, and LSPs. */
+/** True for the install kinds that leave an executable behind and support already-installed skip: harnesses, utilities, and LSPs. */
 export function isVerifiableInstallKind(target) {
   return VERIFIABLE_KINDS.has(getInstallKind(target));
+}
+
+/** True for install kinds that are verified after an exit-0 install: harnesses, utilities, LSPs, MCP servers, and skills. */
+export function canVerifyPostInstall(target) {
+  return POST_INSTALL_VERIFIABLE_KINDS.has(getInstallKind(target));
+}
+
+/**
+ * The package's own stdio command from a catalog MCP `mcpConfig`, or null when the server is remote
+ * (`http`/`sse`), has no `mcpConfig`, or launches via a package runner (`npx`/`uvx`/etc.).
+ * @param {any} target
+ * @returns {string | null}
+ */
+export function getMcpOwnCommand(target) {
+  const cfg = target?.mcpConfig;
+  if (!cfg || typeof cfg !== 'object') return null;
+  const transport = cfg.transport === undefined ? 'stdio' : cfg.transport;
+  if (transport !== 'stdio') return null;
+  const cmd = typeof cfg.command === 'string' ? cfg.command.trim() : '';
+  if (!cmd || !BARE_COMMAND_RE.test(cmd)) return null;
+  const base = cmd.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  if (MCP_NON_OWN_COMMANDS.has(base)) return null;
+  return cmd;
 }
 
 /**
@@ -32,6 +66,10 @@ export function isVerifiableInstallKind(target) {
  * @returns {string[]}
  */
 export function getInstallCommandNames(target) {
+  if (getInstallKind(target) === 'mcp') {
+    const own = getMcpOwnCommand(target);
+    return own ? [own] : [];
+  }
   const raw = [
     target?.checkCmd,
     ...(Array.isArray(target?.commands) ? target.commands : []),
@@ -97,6 +135,44 @@ function normDir(dir, isWin) {
 }
 
 /**
+ * True when a Windows `.cmd`/`.bat` launcher is empty or is an npm shim whose `node_modules` target
+ * script is missing (e.g. a partial write).
+ * @param {string} binaryPath
+ * @param {{ fs?: any }} [opts]
+ */
+function isBrokenWinBatchShim(binaryPath, opts = {}) {
+  if (!/\.(?:cmd|bat)$/i.test(binaryPath)) return false;
+  const fsOps = opts.fs || fs;
+  let text = null;
+  if (fsOps === fs) {
+    const read = readRegularFileNoFollowSafe(binaryPath, { maxBytes: MAX_SHIM_BYTES, skipTruncated: true });
+    if (read.status === 'missing') return true;
+    if (read.status !== 'ok') return false;
+    if (read.st.size === 0) return true;
+    if (read.truncated) return false;
+    text = read.raw;
+  } else {
+    if (typeof fsOps.readFileSync !== 'function') return false;
+    try {
+      text = String(fsOps.readFileSync(binaryPath, 'utf8'));
+    } catch {
+      return false;
+    }
+    if (text.length === 0) return true;
+  }
+  const m = NPM_CMD_TARGET_RE.exec(text);
+  if (!m) return false;
+  const binDir = path.dirname(binaryPath);
+  const target = path.resolve(binDir, m[1].replace(/[\\/]+/g, path.sep));
+  if (!isPathInsideDir(target, binDir)) return false;
+  try {
+    return !fsOps.existsSync(target);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Find the executable that an install of `target` left behind.
  * PATH comes first; manager bin directories are searched only when PATH has no hit.
  * Under `HM_SANDBOX_ROOT`, every directory outside the sandbox root is dropped.
@@ -113,15 +189,17 @@ export function locateInstalledBinary(target, opts = {}) {
   const sandboxRoot = typeof env.HM_SANDBOX_ROOT === 'string' ? env.HM_SANDBOX_ROOT.trim() : '';
   const keep = (dir) =>
     typeof dir === 'string' &&
-    pathMod.isAbsolute(dir) &&
+    (pathMod.isAbsolute(dir) || path.isAbsolute(dir)) &&
     (!sandboxRoot || isPathInsideDir(dir, sandboxRoot, isWin ? 'win32' : 'posix'));
   const pathDirs = parsePathDirs(getPathEnvValue(env, isWin), isWin).filter(keep);
   const extraDirs = (Array.isArray(opts.searchDirs) ? opts.searchDirs : getManagerBinDirs({ ...opts, env, isWin })).filter(keep);
   const findOpts = { isWin, ...(opts.fs ? { fs: opts.fs } : {}) };
   for (const [dirs, onPath] of /** @type {[string[], boolean][]} */ ([[pathDirs, true], [extraDirs, false]])) {
     for (const command of names) {
-      const binaryPath = findExecutableInDirs(command, dirs, findOpts);
-      if (binaryPath) {
+      for (const dir of dirs) {
+        const binaryPath = findExecutableInDirs(command, [dir], findOpts);
+        if (!binaryPath) continue;
+        if (isWin && isBrokenWinBatchShim(binaryPath, { fs: opts.fs || fs })) continue;
         const binDir = pathMod.dirname(binaryPath);
         // A manager dir that is also on PATH counts as on PATH.
         const reallyOnPath = onPath || pathDirs.some((d) => normDir(d, isWin) === normDir(binDir, isWin));
@@ -187,25 +265,159 @@ export function formatPathRemediation(binDir, isWin = IS_WIN) {
 }
 
 /**
+ * Verify that every expected skill folder (with `SKILL.md`) exists under `~/.agents/skills`.
+ * @param {any} target
+ * @param {{ env?: Record<string, string|undefined>, homeDir?: string, isWin?: boolean }} [opts]
+ */
+export function verifyInstalledSkillTarget(target, opts = {}) {
+  const env = opts.env || process.env;
+  const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const home = path.resolve(opts.homeDir || env.HOME || env.USERPROFILE || os.homedir());
+  const expectedSkills = resolveCatalogSkillNames(target, { homeDir: home });
+  if (expectedSkills.length === 0) {
+    return {
+      verified: null,
+      kind: 'skill',
+      commands: [],
+      skills: [],
+      missingSkills: [],
+      binaryPath: null,
+      binDir: null,
+      onPath: null,
+      version: null,
+    };
+  }
+  const skillsRoot = path.join(home, '.agents', 'skills');
+  const sandboxRoot = typeof env.HM_SANDBOX_ROOT === 'string' ? env.HM_SANDBOX_ROOT.trim() : '';
+  const platformKey = isWin ? 'win32' : 'posix';
+  const rootReal = realpathSafe(skillsRoot);
+  if (sandboxRoot) {
+    const sandboxReal = realpathSafe(sandboxRoot) || sandboxRoot;
+    const rawInside =
+      isPathInsideDir(skillsRoot, sandboxRoot, platformKey) || isPathInsideDir(skillsRoot, sandboxReal, platformKey);
+    const realInside = !rootReal || isPathInsideDir(rootReal, sandboxReal, platformKey);
+    if (!rawInside || !realInside) {
+      return {
+        verified: false,
+        kind: 'skill',
+        commands: [],
+        skills: expectedSkills,
+        missingSkills: [...expectedSkills],
+        binaryPath: null,
+        binDir: null,
+        onPath: null,
+        version: null,
+      };
+    }
+  }
+  /** @type {string[]} */
+  const missingSkills = [];
+  for (const name of expectedSkills) {
+    const dir = path.join(skillsRoot, name);
+    const lst = lstatSafe(dir);
+    const dirReal = lst ? realpathSafe(dir) : null;
+    const insideRoot = Boolean(rootReal && dirReal && isPathInsideDir(dirReal, rootReal, platformKey));
+    const mdLst = insideRoot ? lstatSafe(path.join(dir, 'SKILL.md')) : null;
+    const present = Boolean(lst?.isDirectory() && !lst.isSymbolicLink() && insideRoot && mdLst?.isFile());
+    if (!present) missingSkills.push(name);
+  }
+  return {
+    verified: missingSkills.length === 0,
+    kind: 'skill',
+    commands: [],
+    skills: expectedSkills,
+    missingSkills,
+    binaryPath: null,
+    binDir: null,
+    onPath: null,
+    version: null,
+  };
+}
+
+/**
+ * Single-line JSON error text for a failed post-install verification.
+ * @param {any} v
+ * @param {(s: string) => string} [clean]
+ */
+export function formatInstallVerificationError(v, clean = (s) => String(s)) {
+  if (v?.kind === 'skill') {
+    const missing = (Array.isArray(v.missingSkills) ? v.missingSkills : []).map(clean).join(', ');
+    return `Installer exited 0, but expected skill folder(s) with SKILL.md were not found under ~/.agents/skills: ${missing}.`;
+  }
+  const cmds = (Array.isArray(v?.commands) ? v.commands : []).map(clean).join("' / '");
+  return `Installer exited 0, but no '${cmds}' executable was found on PATH or in known install directories.`;
+}
+
+/**
+ * Human-readable status lines for post-install verification.
+ * @param {any} target
+ * @param {any} v
+ * @param {{ clean?: (s: string) => string, quiet?: boolean }} [opts]
+ * @returns {{ stream: 'out' | 'err', color: 'green' | 'yellow' | 'red', text: string }[]}
+ */
+export function formatInstallVerificationLines(target, v, opts = {}) {
+  if (!v || v.verified === null) return [];
+  const clean = opts.clean || ((s) => String(s));
+  const name = clean(target?.name || target?.id || 'Item');
+  const id = clean(target?.id || '');
+  if (v.verified === false) {
+    const detail =
+      v.kind === 'skill'
+        ? `expected skill folder(s) with SKILL.md were not found under ~/.agents/skills: ${(Array.isArray(v.missingSkills) ? v.missingSkills : []).map(clean).join(', ')}.`
+        : `no '${(Array.isArray(v.commands) ? v.commands : []).map(clean).join("' / '")}' executable was found on PATH or in known install directories.`;
+    return [
+      { stream: 'err', color: 'red', text: `${name}: install reported success, but ${detail}` },
+      { stream: 'err', color: 'yellow', text: `Check the installer output above, then run 'hm install ${id} --force' to retry.` },
+    ];
+  }
+  if (v.kind === 'skill') {
+    if (opts.quiet) return [];
+    const skills = (Array.isArray(v.skills) ? v.skills : []).map(clean).join(', ');
+    return [{ stream: 'out', color: 'green', text: `Verified ${name}: ${skills} (~/.agents/skills)` }];
+  }
+  if (!v.onPath) {
+    return [
+      { stream: 'err', color: 'yellow', text: `${name} installed to ${clean(v.binDir)}, which is not on PATH.` },
+      { stream: 'err', color: 'yellow', text: clean(v.pathRemediation) },
+    ];
+  }
+  if (opts.quiet) return [];
+  const ver = v.version ? ` (v${clean(v.version)})` : '';
+  return [{ stream: 'out', color: 'green', text: `Verified ${name}: ${clean(v.binaryPath)}${ver}` }];
+}
+
+/**
  * Verify an install of `target`.
- * - `verified: null` when the target kind leaves no executable or names no command (nothing to check).
- * - `verified: false` when no executable exists on PATH or in any known manager bin directory.
+ * - `verified: null` when the target kind leaves no executable/skill or names nothing to check.
+ * - `verified: false` when no executable exists on PATH or in any known manager bin directory,
+ *   or when an expected skill folder (with `SKILL.md`) is missing under `~/.agents/skills`.
  * - `verified: true` otherwise; `onPath: false` carries `pathRemediation`.
  * @param {any} target
  * @param {{ env?: Record<string, string|undefined>, isWin?: boolean, fs?: any, searchDirs?: string[], homeDir?: string, platform?: string, signal?: AbortSignal|null, probeVersion?: ((target: any, binaryPath: string, opts: any) => Promise<string|null>) | false }} [opts]
  */
 export async function verifyInstalledTarget(target, opts = {}) {
   const isWin = typeof opts.isWin === 'boolean' ? opts.isWin : IS_WIN;
+  const kind = getInstallKind(target);
+  if (kind === 'skill') {
+    return verifyInstalledSkillTarget(target, { ...opts, isWin });
+  }
   const commands = getInstallCommandNames(target);
-  if (!isVerifiableInstallKind(target) || commands.length === 0) {
+  if (!canVerifyPostInstall(target) || commands.length === 0) {
     return { verified: null, commands, binaryPath: null, binDir: null, onPath: null, version: null };
   }
   const hit = locateInstalledBinary(target, { ...opts, isWin });
   if (!hit) {
     return { verified: false, commands, binaryPath: null, binDir: null, onPath: false, version: null };
   }
+  // Stdio MCP servers often block on stdin when invoked with `--version`; resolve only unless a probe is explicitly passed.
   const probe =
-    opts.probeVersion === false ? null : typeof opts.probeVersion === 'function' ? opts.probeVersion : probeInstalledVersion;
+    opts.probeVersion === false
+      ? null
+      : typeof opts.probeVersion === 'function'
+        ? opts.probeVersion
+        : kind === 'mcp'
+          ? null
+          : probeInstalledVersion;
   const version = probe ? await probe(target, hit.binaryPath, { env: opts.env, signal: opts.signal, isWin }) : null;
   return {
     verified: true,
