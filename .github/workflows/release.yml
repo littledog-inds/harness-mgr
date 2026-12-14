@@ -55,6 +55,7 @@ jobs:
   advisory-gate:
     name: Private security advisory sign-off gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -218,6 +219,7 @@ jobs:
     name: Release checks, lint, typecheck and coverage
     needs: [advisory-gate]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       security-events: read
@@ -285,6 +287,7 @@ jobs:
     if: success() && github.ref_type == 'tag' && !inputs.dry_run
     needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: write
@@ -775,6 +778,7 @@ jobs:
     name: Post-release installer & upgrade verify (${{ matrix.os }})
     needs: release
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
@@ -1098,6 +1102,8 @@ jobs:
           PKG_VERSION: ${{ needs.release.outputs.version }}
           WINGET_X64_ZIP_SHA256: ${{ needs.release.outputs.winget_x64_zip_sha256 }}
           WINGET_ARM64_ZIP_SHA256: ${{ needs.release.outputs.winget_arm64_zip_sha256 }}
+          WINGETCREATE_VERSION: '1.28.1.0'
+          WINGETCREATE_SHA256: '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413'
         run: |
           $ErrorActionPreference = 'Stop'
           if ([string]::IsNullOrWhiteSpace($env:WINGET_GITHUB_TOKEN)) {
@@ -1127,21 +1133,16 @@ jobs:
             & $wingetCmd.Source validate --manifest $manifestDir
             if ($LASTEXITCODE -ne 0) { throw "winget validate failed with exit $LASTEXITCODE" }
 
-            $wingetCreate = Get-Command wingetcreate -ErrorAction SilentlyContinue
-            if ($null -eq $wingetCreate) {
-              & $wingetCmd.Source install --id Microsoft.WingetCreate --exact --silent --accept-package-agreements --accept-source-agreements
-              if ($LASTEXITCODE -ne 0) { throw "Failed to install Microsoft.WingetCreate (exit $LASTEXITCODE)" }
-              $linksDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
-              if (Test-Path -LiteralPath $linksDir) {
-                $env:Path = "$linksDir;$env:Path"
-              }
-              $wingetCreate = Get-Command wingetcreate -ErrorAction SilentlyContinue
-            }
-            if ($null -eq $wingetCreate) {
-              throw 'wingetcreate executable not found on PATH after installation.'
+            # Download pinned Microsoft.WingetCreate (wingetcreate.exe) release binary and verify SHA-256 before execution.
+            $wingetCreatePath = Join-Path $workDir 'wingetcreate.exe'
+            $wingetCreateUrl = "https://github.com/microsoft/winget-create/releases/download/v$($env:WINGETCREATE_VERSION)/wingetcreate.exe"
+            Invoke-WebRequest -Uri $wingetCreateUrl -OutFile $wingetCreatePath -TimeoutSec 120 -UseBasicParsing
+            $actualWingetCreateSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $wingetCreatePath).Hash.ToLowerInvariant()
+            if ($actualWingetCreateSha -ne $env:WINGETCREATE_SHA256.ToLowerInvariant()) {
+              throw "wingetcreate.exe SHA-256 mismatch: expected $($env:WINGETCREATE_SHA256), got $actualWingetCreateSha"
             }
 
-            & $wingetCreate.Source submit `
+            & $wingetCreatePath submit `
               --token $env:WINGET_GITHUB_TOKEN `
               --prtitle "New version: LittleDogInds.HarnessManager version $($env:PKG_VERSION)" `
               $manifestDir
