@@ -11,7 +11,6 @@ import {
 } from './paths.js';
 
 export function extractScoopPkgFromText(text) {
-  if (typeof text !== 'string' || !text) return null;
   // Prefer explicit `path = ...` line in Scoop .shim files
   const pathLine = text.match(/^\s*path\s*=\s*(.+)$/im);
   if (pathLine) {

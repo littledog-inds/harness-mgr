@@ -862,12 +862,21 @@ test('WSL2 safety guard: routine startup and scans enforce listing-only wsl.exe 
   //    - src/scanner.js must never invoke wsl.exe or scanWslDistro
   //    - listWslDistros in src/wsl.js must make ONLY the single listing-only call
   //      execCapture(wslExe, ['--list', '--verbose'], ...) (default 'wsl.exe') and never pass -d / --distribution / bare wsl.exe
-  const scannerSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'scanner.js'), 'utf8');
-  assert.equal(
-    /wsl\.exe|scanWslDistro|--distribution|['"]-d['"]/.test(scannerSrc),
-    false,
-    'src/scanner.js must never invoke wsl.exe or wake WSL distros during host scans'
-  );
+  const scannerFiles = [
+    path.join(REPO_ROOT, 'src', 'scanner.js'),
+    ...fs
+      .readdirSync(path.join(REPO_ROOT, 'src', 'scanner'))
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => path.join(REPO_ROOT, 'src', 'scanner', f)),
+  ];
+  for (const scannerFile of scannerFiles) {
+    const scannerSrc = fs.readFileSync(scannerFile, 'utf8');
+    assert.equal(
+      /wsl\.exe|scanWslDistro|--distribution|['"]-d['"]/.test(scannerSrc),
+      false,
+      `${path.relative(REPO_ROOT, scannerFile)} must never invoke wsl.exe or wake WSL distros during host scans`
+    );
+  }
 
   const wslSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'wsl.js'), 'utf8');
   const listFnMatch = wslSrc.match(/export async function listWslDistros\([\s\S]*?\n\}/);
