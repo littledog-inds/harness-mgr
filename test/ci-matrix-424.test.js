@@ -19,9 +19,9 @@ function jobBlock(id, yml = ciYml) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-test('#774: only pull request updates and main pushes cancel in-progress CI for the same ref', () => {
+test('#774, #1004: only pull request updates cancel in-progress CI for the same ref', () => {
   assert.ok(ciYml.includes('\n  push:\n    branches: [main]\n'));
-  assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}\n"));
+  assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"));
 });
 
 test('#424, #774, #834: Ubuntu runs coverage on non-docs changes and shares its steps with macOS Node 22', () => {

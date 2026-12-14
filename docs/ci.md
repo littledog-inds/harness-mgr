@@ -42,7 +42,7 @@ flowchart TD
 
 On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
 
-A new push to `main` cancels the previous CI run on `main` if it is still running. A pull request update cancels the previous run for that pull request. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups do not cancel in-progress runs. They skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
+A pull request update cancels the previous CI run for that pull request. Pushes to `main`, merge groups, and manual runs do not cancel in-progress runs. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
 
 ## Workflows
 
@@ -60,7 +60,7 @@ A new push to `main` cancels the previous CI run on `main` if it is still runnin
 | [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
 | [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
-| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
+| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual (`main` only) | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Plans release milestone changes and checks the live issue state before it applies an approved proposal | `node --test test/milestone-rebalance.test.js` |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto PRs; never overwrites a manual milestone/type/priority, never copies issue lifecycle labels, and never checks out PR code | `node --test test/ci-docs-sync-467.test.js` |
 | [`pr-ac-gate.yml`](../.github/workflows/pr-ac-gate.yml) | Pull request (opened, edited, reopened, synchronize, labeled, unlabeled) | Calls the org-wide `pr-ac-gate-reusable.yml` workflow to enforce linked closing issue triage completeness and independently evaluate acceptance criteria (Jev primary via `TYPESAFE_API_KEY`, GitHub Models fallback) in shadow mode (`enforce_ac: false`) | `node scripts/ac-preflight-jev.mjs --issue <N>` |
@@ -145,7 +145,7 @@ When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow
 
 The job is shadow mode only:
 
-- Its token has `actions: read` and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
+- Its token has `actions: read` and `contents: read` (to sparse-checkout the triage scripts strictly from `refs/heads/main`), and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
 - It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days) with `episode_id`, rule verdict, Jev verdict, `latency_ms`, and token usage (`jev_input_tokens`, `jev_output_tokens`, `jev_est_usd`) for BEFORE/AFTER scoring.
 - The script exits `0` on every runtime failure. Only bad arguments exit `2`.
 
@@ -326,7 +326,7 @@ Auto-merge uses GitHub's own auto-merge, so each pull request passes the require
 
 Dependabot no longer opens version updates. Dependabot security alerts and security update pull requests stay on in the repository settings, and `vulnerabilityAlerts` is off in `renovate.json` so that each fix gets one pull request. Merge those by hand. GitHub does not create alerts for SHA-pinned actions, so an action security fix normally arrives as a weekly Renovate update. Dependency Review still runs on every pull request.
 
-Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `archlinux:latest` rolling image (`debian:bookworm-slim` receives digest updates via `renovate.json`), and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
+Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `archlinux:latest` rolling image (`debian:bookworm-slim` receives digest updates via `renovate.json`), and the Gitleaks, actionlint, WingetCreate, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
 
 After you change `renovate.json`, check it with `npx --yes --package renovate renovate-config-validator --strict`. This needs a Node.js version that the current Renovate release supports.
 
@@ -362,12 +362,13 @@ Contract tests and release checks keep user-facing docs, JSDoc references, and T
 
 ## Environment-scoped secrets
 
-Publishing credentials live in two GitHub Environments, not in repository-level secrets. A repository-level secret is readable by the workflows of every branch. An environment secret is readable only by a job that names the environment and passes the deployment rule.
+Publishing and scheduled automation credentials live in GitHub Environments, not in repository-level secrets. A repository-level secret is readable by the workflows of every branch. An environment secret is readable only by a job that names the environment and passes the deployment rule.
 
 | Environment | Deployment rule | Secrets | Bound jobs |
 |---|---|---|---|
 | `release` | Selected tags: `v*` | `HOMEBREW_TAP_TOKEN`, `WINGET_GITHUB_TOKEN`, `NPM_TOKEN` (if used) | `release`, `homebrew-bump`, and `winget-publish` in `release.yml`, and the `release` scope of `verify-secrets.yml` |
 | `qa-ledger` | Selected branches: `main` | `QA_HISTORY_TOKEN` | The job that pushes to `littledog-inds/hm-qa`, and the `qa-ledger` scope of `verify-secrets.yml` |
+| `refresh-registry` | Selected branches: `main` | `OPENAI_API_KEY`, `REFRESH_PR_TOKEN` | `refresh-registry` in `refresh-registry.yml` |
 
 A QA ledger push job must set `environment: qa-ledger`. A job that uses `QA_HISTORY_TOKEN` without it gets an empty value.
 

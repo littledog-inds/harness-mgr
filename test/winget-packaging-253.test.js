@@ -1080,6 +1080,10 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(wingetJobBlock.includes('node scripts/update-winget-manifests.mjs'));
   assert.ok(wingetJobBlock.includes('validate --manifest $manifestDir'));
   assert.ok(wingetJobBlock.includes('Microsoft.WingetCreate'));
+  assert.match(wingetJobBlock, /WINGETCREATE_VERSION:\s*'\d+\.\d+\.\d+\.\d+'/);
+  assert.match(wingetJobBlock, /WINGETCREATE_SHA256:\s*'[0-9a-f]{64}'/);
+  assert.ok(wingetJobBlock.includes('Get-FileHash -Algorithm SHA256 -LiteralPath $wingetCreatePath'));
+  assert.ok(!wingetJobBlock.includes('install --id Microsoft.WingetCreate'));
   assert.ok(wingetJobBlock.includes('submit `'));
 
   for (const step of [verifyStepBlock, wingetJobBlock]) {
