@@ -1,0 +1,25 @@
+name: PR Merge AC Checkoff
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] SHA-pinned reusable helper; never checks out PR code
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: pr-ac-checkoff-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr-ac-checkoff:
+    if: >-
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      actions: read
+      issues: write
+      pull-requests: read
+    uses: littledog-inds/.github/.github/workflows/pr-ac-checkoff-reusable.yml@64d2afb2fb9a85a8de408598c7516ced4b574be8 # main
+    with:
+      pr_number: ${{ format('{0}', github.event.pull_request.number) }}
+      helper_ref: '64d2afb2fb9a85a8de408598c7516ced4b574be8'
