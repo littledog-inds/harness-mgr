@@ -3144,7 +3144,7 @@ export async function runProjectDoctorAudit({
               : process.env.LOCALAPPDATA || path.join(effHome, 'AppData', 'Local');
           const hermesHome = IS_WIN ? path.join(localAppData, 'hermes') : path.join(effHome, '.hermes');
           const ecoRes = scanHarnessConfigsAndMcps({
-            home: effHome,
+            ...(typeof homeDir === 'string' && homeDir.trim() ? { home: effHome } : {}),
             appData,
             hermesHome,
             opts: { cwd: absCwd },

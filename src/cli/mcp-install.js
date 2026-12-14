@@ -97,7 +97,8 @@ export async function pickInstallHarnesses(ctx, cfg, deps = {}) {
  * @returns {Promise<{ ids: string[], detected: ReturnType<typeof detectMcpInstallHarnesses>, skipped: string | null }>}
  */
 export async function selectMcpHarnesses(ctx, target, deps = {}) {
-  const detected = detectMcpInstallHarnesses({ installedHarnessIds: deps.installedHarnessIds || [], ...(deps.homeDir ? { homeDir: deps.homeDir } : {}) });
+  const pathOpt = { ...(deps.homeDir ? { homeDir: deps.homeDir } : {}), ...(deps.env !== undefined ? { env: deps.env } : {}) };
+  const detected = detectMcpInstallHarnesses({ installedHarnessIds: deps.installedHarnessIds || [], ...pathOpt });
   return pickInstallHarnesses(
     ctx,
     {
@@ -167,8 +168,8 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     }
     return { ok: true, value: { configure: false, reason: selection.skipped, harnesses: [] } };
   }
-  const homeOpt = deps.homeDir ? { homeDir: deps.homeDir } : {};
   const planOpts = mcpPlanOpts(deps);
+  const pathOpt = { ...(deps.homeDir ? { homeDir: deps.homeDir } : {}), ...(deps.env !== undefined ? { env: deps.env } : {}) };
   let plan = planMcpInstall(target, { harnessIds: selection.ids, force: isForce(ctx), ...planOpts });
   if (!plan.ok) {
     if (!json) console.error(cErr.red(cleanSingleLine(plan.error)));
@@ -191,10 +192,13 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     if (forceIds.length > 0) plan = planMcpInstall(target, { harnessIds: selection.ids, forceIds, ...planOpts });
   }
   // `deps.guardPreMutation(ctx, action, paths)` lets tests stub the backup.
-  const snapshot = deps.guardPreMutation ? (paths) => deps.guardPreMutation(ctx, 'install', paths) : requiredMcpSnapshot(ctx.signal);
+  const extraAllowedRoots = [...new Set(plan.targets.map((t) => t.rootDir).filter(Boolean))];
+  const snapshot = deps.guardPreMutation
+    ? (paths) => deps.guardPreMutation(ctx, 'install', paths)
+    : requiredMcpSnapshot(ctx.signal, { ...(deps.homeDir ? { homeDir: deps.homeDir } : {}), extraAllowedRoots });
   let applied;
   try {
-    applied = await applyMcpInstallPlan(plan, { snapshot, signal: ctx.signal, ...homeOpt });
+    applied = await applyMcpInstallPlan(plan, { snapshot, signal: ctx.signal, ...pathOpt });
   } catch (err) {
     // The package is installed already: report the failure inside the normal result, never instead of it.
     if (ctx.signal?.aborted || err?.name === 'AbortError') throw err;
@@ -202,7 +206,7 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     if (!json) console.error(cErr.red(error));
     return { ok: false, value: { configure: true, serverName: plan.serverName, code: err?.code || 'MCP_CONFIGURE_FAILED', error, harnesses: [] } };
   }
-  const verified = await verifyMcpInstall(plan._resolved.names, selection.ids, homeOpt);
+  const verified = await verifyMcpInstall(plan._resolved.names, selection.ids, pathOpt);
   const harnesses = applied.targets.map((t) => ({ ...t, configured: verified.includes(t.id) }));
   log(c.bold(`MCP server "${plan.serverName}":`));
   for (const t of harnesses) log(`  ${t.label.padEnd(12)} ${statusText(t.status)} ${c.dim(`${t.path}: ${t.reason}`)}`);

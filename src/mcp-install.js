@@ -15,6 +15,7 @@ import {
 } from './sync/mcp-sync.js';
 import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 import { redactSecretsText } from './redaction.js';
+import { resolveMcpInstallTargetPath } from './ecosystem/mcp-paths.js';
 
 /**
  * Harness MCP configs that `hm install <mcp-id>` can write, relative to the home directory. The paths
@@ -40,9 +41,19 @@ for (const t of MCP_SYNC_TARGETS) {
 const homeOf = (opts) => path.resolve(opts?.homeDir || os.homedir());
 
 /** @returns {any} an mcp-sync target definition for a home-level config. */
-function targetDefFor(t) {
-  // `relPath` only labels errors; `~/` keeps usernames out of messages and JSON.
-  return { id: t.id, label: t.label, format: t.format, relPath: `~/${t.rel.join('/')}`, aliases: [] };
+function targetDefFor(t, displayPath = `~/${t.rel.join('/')}`) {
+  // `relPath` only labels errors; `~/` or `$ENV_VAR/...` keeps usernames out of messages and JSON.
+  return { id: t.id, label: t.label, format: t.format, relPath: displayPath, aliases: [] };
+}
+
+/** @param {Record<string, any>} [opts] */
+function pathOptsOf(opts) {
+  return {
+    ...(opts?.homeDir ? { homeDir: opts.homeDir } : {}),
+    ...(opts?.env ? { env: opts.env } : {}),
+    ...(opts?.codexHome ? { codexHome: opts.codexHome } : {}),
+    ...(opts?.xdgConfigHome ? { xdgConfigHome: opts.xdgConfigHome } : {}),
+  };
 }
 
 function isPresent(p) {
@@ -75,18 +86,17 @@ export function parseMcpHarnessList(raw) {
 
 /**
  * MCP-capable harnesses hm can configure, each marked `detected` when its CLI is installed or its
- * config file/directory exists. Paths are shown as `~/...`.
+ * config file/directory exists. Paths are shown as `~/...` (or `$CODEX_HOME/...`, `$XDG_CONFIG_HOME/...`).
  *
- * @param {{ homeDir?: string, installedHarnessIds?: Iterable<string> }} [opts]
+ * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, installedHarnessIds?: Iterable<string> }} [opts]
  */
 export function detectMcpInstallHarnesses(opts = {}) {
-  const home = homeOf(opts);
   const installed = new Set([...(opts.installedHarnessIds || [])].map((id) => String(id).toLowerCase()));
   return MCP_INSTALL_TARGETS.map((t) => {
-    const abs = path.join(home, ...t.rel);
+    const loc = resolveMcpInstallTargetPath(t, opts);
     const detected =
-      installed.has(t.id) || isPresent(abs) || (t.detect !== null && isPresent(path.join(home, ...t.detect)));
-    return { id: t.id, label: t.label, path: `~/${t.rel.join('/')}`, detected };
+      installed.has(t.id) || isPresent(loc.absPath) || (loc.detectPath !== null && isPresent(loc.detectPath));
+    return { id: t.id, label: t.label, path: loc.displayPath, detected };
   });
 }
 
@@ -154,10 +164,9 @@ export function resolveCatalogMcpServer(entry, opts = {}) {
  * `status`: `add` | `replace` | `unchanged` | `present` (configured under an alias) | `conflict` | `unsupported` | `error`.
  */
 function planTarget(t, resolved, opts) {
-  const home = homeOf(opts);
-  const abs = path.join(home, ...t.rel);
-  const def = targetDefFor(t);
-  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs };
+  const { home, absPath: abs, rootDir, displayPath } = resolveMcpInstallTargetPath(t, opts);
+  const def = targetDefFor(t, displayPath);
+  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs, rootDir };
   const read = readFileUtf8Safe(abs, { allowSymlink: false });
   if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
   const content = read.exists ? read.content : null;
@@ -224,7 +233,7 @@ export function planMcpInstall(entry, opts) {
     envVars: resolved.envVars,
     targets,
     _resolved: resolved,
-    _opts: { platform: opts.platform, env: opts.env },
+    _opts: { platform: opts.platform, ...pathOptsOf(opts) },
   };
 }
 
@@ -234,9 +243,9 @@ export function planMcpInstall(entry, opts) {
  * A target whose file changed since the plan is re-planned once with the same decision.
  *
  * @feature config-writes
- * @boundary Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references.
+ * @boundary Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references.
  * @param {ReturnType<typeof planMcpInstall>} plan
- * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, signal?: AbortSignal | null }} opts
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, signal?: AbortSignal | null }} opts
  */
 export async function applyMcpInstallPlan(plan, opts) {
   const results = plan.targets.map((t) => ({ ...t }));
@@ -246,15 +255,16 @@ export async function applyMcpInstallPlan(plan, opts) {
   }
   const backupId = await opts.snapshot(writes.filter((t) => t.expectedHash !== null).map((t) => t.absPath));
   const home = homeOf(opts);
+  const replanPathOpts = { ...plan._opts, ...pathOptsOf(opts) };
   for (const t of writes) {
     opts.signal?.throwIfAborted();
     let cur = t;
     /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
-    let res = writeTarget(home, cur, opts.signal);
+    let res = writeTarget(cur, opts.signal);
     if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
       // Another process changed the file after the plan: re-plan once with the same decision.
       const def = MCP_INSTALL_TARGETS.find((x) => x.id === t.id);
-      cur = planTarget(def, plan._resolved, { ...plan._opts, homeDir: home, force: t.status === 'replace' });
+      cur = planTarget(def, plan._resolved, { ...replanPathOpts, force: t.status === 'replace' });
       if (cur.status === 'replace' && cur.existing !== t.existing) {
         // The entry the user agreed to replace is not the one on disk any more.
         cur = { ...cur, status: 'conflict', reason: `"${plan.serverName}" changed while hm was writing; kept it` };
@@ -262,7 +272,7 @@ export async function applyMcpInstallPlan(plan, opts) {
         // The file did not exist when the backup ran: back it up before replacing it.
         await opts.snapshot([cur.absPath]);
       }
-      res = cur.status === 'add' || cur.status === 'replace' ? writeTarget(home, cur, opts.signal) : { ok: true, code: null };
+      res = cur.status === 'add' || cur.status === 'replace' ? writeTarget(cur, opts.signal) : { ok: true, code: null };
     }
     const wrote = cur.status === 'add' || cur.status === 'replace';
     Object.assign(t, cur, res.ok
@@ -286,8 +296,8 @@ function windowsLaunchProblem(server, opts) {
   return `${exe} is not on PATH; Windows harnesses cannot start an npm .cmd shim without a shell, so add this server by hand (see docs/mcp-server.md, "Windows .cmd shim")`;
 }
 
-function writeTarget(home, t, signal) {
-  return writeManagedFileAtomic(home, t.absPath, t.content, {
+function writeTarget(t, signal) {
+  return writeManagedFileAtomic(t.rootDir, t.absPath, t.content, {
     expectedHash: t.expectedHash,
     mode: 0o600,
     preserveMode: false,
@@ -298,7 +308,7 @@ function writeTarget(home, t, signal) {
 
 /** Drop rendered content, hashes and absolute paths (which name the user) before output. */
 function publicTarget(t) {
-  const { content: _c, expectedHash: _h, absPath: _a, ...rest } = t;
+  const { content: _c, expectedHash: _h, absPath: _a, rootDir: _r, ...rest } = t;
   return rest;
 }
 
@@ -316,11 +326,20 @@ export function publicPlan(plan) {
  *
  * @param {Set<string>} names Lower-cased server name and catalog aliases.
  * @param {string[]} harnessIds
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export async function verifyMcpInstall(names, harnessIds, opts = {}) {
   const { scanHarnessConfigsAndMcps } = await import('./ecosystem/mcp.js');
-  const { mcpServers } = scanHarnessConfigsAndMcps(opts.homeDir ? { homeDir: opts.homeDir } : {});
+  const scanParams = {};
+  if (opts.homeDir) scanParams.homeDir = opts.homeDir;
+  if (opts.env || opts.codexHome || opts.xdgConfigHome) {
+    scanParams.opts = {
+      ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.codexHome ? { codexHome: opts.codexHome } : {}),
+      ...(opts.xdgConfigHome ? { xdgConfigHome: opts.xdgConfigHome } : {}),
+    };
+  }
+  const { mcpServers } = scanHarnessConfigsAndMcps(scanParams);
   const found = new Set(
     mcpServers.filter((s) => names.has(String(s.name).toLowerCase())).map((s) => String(s.harnessId || '').toLowerCase())
   );
@@ -338,12 +357,18 @@ export async function verifyMcpInstall(names, harnessIds, opts = {}) {
  * config changes; unlike other commands, `--force` does not skip it (`--force` means "replace" here).
  *
  * @param {AbortSignal | null | undefined} signal
+ * @param {{ homeDir?: string, extraAllowedRoots?: string[] }} [opts]
  * @returns {(paths: string[]) => Promise<string | null>}
  */
-export function requiredMcpSnapshot(signal) {
+export function requiredMcpSnapshot(signal, opts = {}) {
   return async (paths) => {
     const { snapshotBeforeMutation } = await import('./auto-backup.js');
-    const res = await snapshotBeforeMutation('install', paths, signal ? { signal } : {});
+    const snapOpts = {
+      ...(signal ? { signal } : {}),
+      ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
+      ...(opts.extraAllowedRoots?.length ? { extraAllowedRoots: opts.extraAllowedRoots } : {}),
+    };
+    const res = await snapshotBeforeMutation('install', paths, snapOpts);
     signal?.throwIfAborted();
     if (!res.ok) {
       throw Object.assign(new Error(`Pre-mutation backup failed (${res.error || 'unknown error'}); no harness config was changed.`), {
@@ -362,27 +387,28 @@ export function requiredMcpSnapshot(signal) {
  * @boundary Registers a catalog MCP server into the selected user-level harness configs after one #259 pre-mutation snapshot; never replaces an existing same-name entry without force and never writes env values.
  * @param {any} entry
  * @param {string[]} harnessIds
- * @param {{ onLine?: (line: string, isErr?: boolean) => void, signal?: AbortSignal | null, force?: boolean, homeDir?: string, snapshot?: (paths: string[]) => Promise<string | null> }} [opts]
+ * @param {{ onLine?: (line: string, isErr?: boolean) => void, signal?: AbortSignal | null, force?: boolean, homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, snapshot?: (paths: string[]) => Promise<string | null> }} [opts]
  */
 export async function runMcpConfigure(entry, harnessIds, opts = {}) {
   const onLine = opts.onLine || (() => {});
-  const homeOpt = opts.homeDir ? { homeDir: opts.homeDir } : {};
-  const plan = planMcpInstall(entry, { harnessIds, force: Boolean(opts.force), ...homeOpt });
+  const pathOpt = pathOptsOf(opts);
+  const plan = planMcpInstall(entry, { harnessIds, force: Boolean(opts.force), ...pathOpt });
   if (!plan.ok) {
     onLine(plan.error || 'Invalid mcpConfig', true);
     return { ok: false, harnesses: [] };
   }
-  const snapshot = opts.snapshot || requiredMcpSnapshot(opts.signal);
+  const extraAllowedRoots = [...new Set(plan.targets.map((t) => t.rootDir).filter(Boolean))];
+  const snapshot = opts.snapshot || requiredMcpSnapshot(opts.signal, { ...(opts.homeDir ? { homeDir: opts.homeDir } : {}), extraAllowedRoots });
   onLine(`\n=== Registering MCP server "${plan.serverName}" ===`, false);
   let applied;
   try {
-    applied = await applyMcpInstallPlan(plan, { snapshot, signal: opts.signal || null, ...homeOpt });
+    applied = await applyMcpInstallPlan(plan, { snapshot, signal: opts.signal || null, ...pathOpt });
   } catch (err) {
     if (opts.signal?.aborted || err?.name === 'AbortError') throw err;
     onLine(String(err?.message || err), true);
     return { ok: false, harnesses: [] };
   }
-  const verified = await verifyMcpInstall(plan._resolved.names, harnessIds, homeOpt);
+  const verified = await verifyMcpInstall(plan._resolved.names, harnessIds, pathOpt);
   for (const t of applied.targets) {
     onLine(`${t.label}: ${t.status} (${t.path}: ${t.reason})`, t.status === 'error');
   }
@@ -416,10 +442,9 @@ export function catalogMcpNames(entry) {
  * render the content without them. `status`: `remove` | `absent` | `error`.
  */
 function planRemoveTarget(t, names, opts) {
-  const home = homeOf(opts);
-  const abs = path.join(home, ...t.rel);
-  const def = targetDefFor(t);
-  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs };
+  const { home, absPath: abs, rootDir, displayPath } = resolveMcpInstallTargetPath(t, opts);
+  const def = targetDefFor(t, displayPath);
+  const base = { id: t.id, label: t.label, path: def.relPath, absPath: abs, rootDir };
   const read = readFileUtf8Safe(abs, { allowSymlink: false });
   if (!read.ok) return { ...base, status: 'error', reason: tildify(String(read.error || 'unreadable').replace(abs, def.relPath), home) };
   if (!read.exists || !read.content.trim()) return { ...base, status: 'absent', reason: 'no config file', servers: [] };
@@ -446,7 +471,7 @@ function planRemoveTarget(t, names, opts) {
  * Plan removing a catalog MCP server from `harnessIds` (default: every supported harness). Reads only.
  *
  * @param {any} entry
- * @param {{ harnessIds?: string[], homeDir?: string }} [opts]
+ * @param {{ harnessIds?: string[], homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export function planMcpUninstall(entry, opts = {}) {
   const names = catalogMcpNames(entry);
@@ -454,7 +479,7 @@ export function planMcpUninstall(entry, opts = {}) {
   const targets = names.size === 0
     ? []
     : ids.map((id) => MCP_INSTALL_TARGETS.find((t) => t.id === id)).filter(Boolean).map((t) => planRemoveTarget(t, names, opts));
-  return { names, targets };
+  return { names, targets, _opts: pathOptsOf(opts) };
 }
 
 /**
@@ -462,9 +487,9 @@ export function planMcpUninstall(entry, opts = {}) {
  * the plan is re-planned once.
  *
  * @feature config-writes
- * @boundary Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept.
+ * @boundary Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept.
  * @param {ReturnType<typeof planMcpUninstall>} plan
- * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, signal?: AbortSignal | null }} opts
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string, signal?: AbortSignal | null }} opts
  */
 export async function applyMcpUninstallPlan(plan, opts) {
   const results = plan.targets.map((t) => ({ ...t }));
@@ -472,16 +497,17 @@ export async function applyMcpUninstallPlan(plan, opts) {
   if (writes.length === 0) return { ok: results.every((t) => t.status !== 'error'), backupId: null, targets: results.map(publicTarget) };
   const backupId = await opts.snapshot(writes.map((t) => t.absPath));
   const home = homeOf(opts);
+  const replanPathOpts = { ...plan._opts, ...pathOptsOf(opts) };
   for (const t of writes) {
     opts.signal?.throwIfAborted();
     let cur = t;
     /** @type {{ ok: boolean, code?: string | null, error?: string | null }} */
-    let res = writeTarget(home, cur, opts.signal);
+    let res = writeTarget(cur, opts.signal);
     if (!res.ok && res.code === 'CONCURRENT_MODIFICATION') {
-      cur = planRemoveTarget(MCP_INSTALL_TARGETS.find((x) => x.id === t.id), plan.names, { homeDir: home });
+      cur = planRemoveTarget(MCP_INSTALL_TARGETS.find((x) => x.id === t.id), plan.names, replanPathOpts);
       // The first backup holds the file before the other writer's change: back up the new content too.
       if (cur.status === 'remove') await opts.snapshot([cur.absPath]);
-      res = cur.status === 'remove' ? writeTarget(home, cur, opts.signal) : { ok: true, code: null };
+      res = cur.status === 'remove' ? writeTarget(cur, opts.signal) : { ok: true, code: null };
     }
     Object.assign(t, cur, res.ok
       ? { status: cur.status === 'remove' ? 'removed' : cur.status }
@@ -495,7 +521,7 @@ export async function applyMcpUninstallPlan(plan, opts) {
  * count as still registered, so a package is never removed from under a harness hm could not check.
  *
  * @param {Set<string>} names
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, env?: Record<string, string | undefined>, codexHome?: string, xdgConfigHome?: string }} [opts]
  */
 export function mcpHarnessesStillRegistered(names, opts = {}) {
   return MCP_INSTALL_TARGETS.map((t) => planRemoveTarget(t, names, opts))
