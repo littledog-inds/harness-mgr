@@ -36,7 +36,7 @@ flowchart TD
   EXE --> REL[Check tag, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing]
   REL --> VER[Install and upgrade verify<br/>ubuntu, macOS, Windows]
   VER --> WG[WinGet PR]
-  VER --> HB[Homebrew tap bump]
+  VER --> HB[Homebrew tap PR]
   HB --> HBV[brew install verify<br/>macOS]
 ```
 
@@ -392,6 +392,19 @@ A failure, cancellation, or missing result fails the gate. Add each new required
 
 Known gap: `refresh-registry.yml` still expects the six per-matrix check names before it enables auto-merge. The ruleset no longer requires them, so the registry refresh PR is merged by hand.
 
+### Tag protection
+
+The organization-level `Org: Restrict release tag creation` ruleset restricts creation of `refs/tags/v*` tags across `littledog-inds`, bypassed strictly by Organization Admin / maintainer release identities. It layers on top of immutable GitHub Releases and zero-bypass tag rulesets that prohibit deletion, updates, and force pushes on release tags.
+
+### Companion repository rulesets
+
+Companion repositories in `littledog-inds` enforce PR-gated `main` rulesets rather than direct pushes:
+
+- **`littledog-inds/.github`:** requires pull requests to `main` passing `actionlint`, `zizmor`, and repository script tests before merge.
+- **`littledog-inds/homebrew-tap`:** requires pull requests to `main` passing `Formula validation` (`ruby -c`, `brew audit --strict`, `brew install`, `brew test`), `actionlint`, and `zizmor` before merge.
+
+`release.yml` opens `bump/harness-mgr-v<version>` pull requests against `littledog-inds/homebrew-tap` and enables `--auto --squash --delete-branch` so formula validation runs before merge. Cross-repo automation tokens such as `HOMEBREW_TAP_TOKEN` need both `Contents: Read and write` and `Pull requests: Read and write`; migrating long-lived PATs to short-lived, scoped GitHub App installation tokens via `actions/create-github-app-token` is the recommended follow-on hardening path once an org-scoped GitHub App is configured.
+
 ## Node.js support
 
 `package.json` declares `engines.node >=20.0.0`.
@@ -418,8 +431,8 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
-5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap`. Each is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
-6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set).
+5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.
+6. **Homebrew verify.** After `homebrew-bump`, `homebrew-verify` on macOS runs `brew install --formula` for a formula generated from the released tarball, then for `littledog-inds/tap/harness-mgr`, with `brew test`, `hm --version`, `hm doctor --json`, and `brew uninstall`. The live tap step only warns when the tap still has an older version (for example, when `HOMEBREW_TAP_TOKEN` is not set or while the bump PR awaits merge checks).
 
 ## Distribution install checks
 
