@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getConfigPath, loadConfigReadOnly } from './config.js';
 import { writeFileAtomic } from './fs-safe.js';
+import { createdFileId } from './backup-created-file.js';
 import { acquireWriterLock, retryWinTransient } from './file-lock.js';
 import { IS_WIN } from './platform.js';
 import { redactSensitiveOutput } from './redaction.js';
@@ -410,8 +411,8 @@ export function selectActivityEntries(entries, { limit = null, action = null } =
  * Identity of activity.jsonl from `lstat` (never followed): kind, device, inode, size and times.
  * An append grows the size and a rotation replaces the inode, so a changed value means new records.
  * `hm log --clear` compares it before its backup and again under the writer locks (#644). Kind
- * `file` is only a log that `openActivityFd` would read (one link, owned by this user); a hard
- * link or a foreign file is `unsafe`, a symlink `link`, anything else `other`.
+ * `file` is only a log that `openActivityFd` would read (one link, owned by this user); a regular
+ * file owned by another user is `foreign`, a hard link `unsafe`, a symlink `link`, anything else `other`.
  *
  * @param {{ configDir?: string }} [opts]
  * @returns {string | null} null when the log does not exist
@@ -420,8 +421,32 @@ export function activityLogFingerprint(opts = {}) {
   const st = fs.lstatSync(getActivityLogPath(opts), { throwIfNoEntry: false });
   if (!st) return null;
   const foreign = !IS_WIN && typeof process.getuid === 'function' && st.uid !== process.getuid();
-  const kind = st.isSymbolicLink() ? 'link' : !st.isFile() ? 'other' : st.nlink > 1 || foreign ? 'unsafe' : 'file';
+  const kind = st.isSymbolicLink() ? 'link' : !st.isFile() ? 'other' : foreign ? 'foreign' : st.nlink > 1 ? 'unsafe' : 'file';
   return `${kind}:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
+/**
+ * The `createdFileId` of the log for a pinned backup, read from the descriptor `openActivityFd`
+ * validates (no link, one link, owned by this user). Null when the log is no longer the file that
+ * `fingerprint` describes, so the backup can never take some other file's bytes (#644).
+ *
+ * @param {string} fingerprint from `activityLogFingerprint`
+ * @param {{ configDir?: string }} [opts]
+ * @returns {string | null}
+ */
+export function pinActivityLog(fingerprint, opts = {}) {
+  let opened;
+  try {
+    opened = openActivityFd(getActivityLogPath(opts));
+  } catch {
+    return null;
+  }
+  try {
+    const st = fs.fstatSync(opened.fd);
+    return `file:${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}` === fingerprint ? createdFileId(st) : null;
+  } finally {
+    fs.closeSync(opened.fd);
+  }
 }
 
 /**

@@ -22,7 +22,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const MAX_QUARANTINE_NAME_CHARS = 120;
 
 /**
- * @typedef {{ file: string, path: string, error: string, transient?: boolean, quarantinedTo?: string, repairError?: string }} CorruptManifest
+ * @typedef {{ file: string, path: string, error: string, transient?: boolean, unsupported?: boolean, oversized?: boolean, quarantinedTo?: string, repairError?: string }} CorruptManifest
  * @typedef {{ sha256: string, snapshots: string[], error: string, transient?: boolean }} BadBlob
  * @typedef {{
  *   ok: true, healthy: boolean, repaired: boolean, storeDir: string, checkedSnapshots: number, checkedBlobs: number,
@@ -33,7 +33,7 @@ const MAX_QUARANTINE_NAME_CHARS = 120;
 /**
  * Check every snapshot manifest and every blob a manifest references. With `repair: true`, move
  * each malformed manifest into `<store>/quarantine/`, so prune and GC run again. A manifest that
- * fails only with a read error stays in place and keeps the store unhealthy. Blobs are never moved
+ * fails only with a read error, or that a newer hm wrote, stays in place and keeps the store unhealthy. Blobs are never moved
  * or deleted: a snapshot that needs a bad blob is reported for `hm backup delete`.
  *
  * @param {{ repair?: boolean, backupDir?: string, configDir?: string, homeDir?: string, lockTimeoutMs?: number, staleLockMs?: number }} [opts]
@@ -81,9 +81,14 @@ function verifyUnlocked(dirs, repair) {
       : { ok: false, error: `Invalid snapshot manifest filename "${name}"` };
     if (!res.ok && res.code === 'ENOENT') continue; // removed since the listing: nothing to check
     if (!res.ok) {
-      // A read error (EACCES, EIO) may pass: such a manifest stays active, or GC could drop its blobs.
-      const transient = /** @type {any} */ (res).reason === 'read-error';
-      report.corruptManifests.push({ file: name, path: file, error: String(res.error || 'unreadable manifest'), ...(transient ? { transient } : {}) });
+      // Only proven damage is quarantined. A read error (EACCES, EIO) may pass, a newer hm's manifest
+      // is valid there, and one over the size cap was never parsed: all three stay active, or GC
+      // could drop blobs only they need (#644).
+      const reason = /** @type {any} */ (res).reason;
+      const unsupported = reason === 'unsupported-schema';
+      const oversized = reason === 'exceeds-size-cap';
+      const transient = unsupported || oversized || reason === 'read-error';
+      report.corruptManifests.push({ file: name, path: file, error: String(res.error || 'unreadable manifest'), ...(transient ? { transient } : {}), ...(unsupported ? { unsupported } : {}), ...(oversized ? { oversized } : {}) });
       continue;
     }
     report.checkedSnapshots += 1;
@@ -106,23 +111,14 @@ function verifyUnlocked(dirs, repair) {
     // A fixed bound, never the manifest's own `sizeBytes`: a corrupt manifest must not set the read size.
     // It is the capture limit, so a blob that fails it could not be restored either.
     const blob = readAndVerifyBlob(dirs.storeDir, sha256, MAX_FILE_BYTES, { keepBuffer: false });
-    if (!blob.ok) report.corruptBlobs.push({ sha256, snapshots, error: String(blob.error || 'unreadable blob'), ...(isUnreadable(blobPath) ? { transient: true } : {}) });
+    // The bounded no-follow read classifies its own failure; reopening the path could block on a FIFO.
+    if (!blob.ok) report.corruptBlobs.push({ sha256, snapshots, error: String(blob.error || 'unreadable blob'), ...(/** @type {any} */ (blob).reason === 'read-error' ? { transient: true } : {}) });
   }
 
   if (repair && report.corruptManifests.length > 0) quarantineManifests(dirs.storeDir, report);
   const unresolved = report.corruptManifests.filter((m) => !m.quarantinedTo).length;
   report.healthy = unresolved + report.missingBlobs.length + report.corruptBlobs.length === 0;
   return report;
-}
-
-/** True when the file exists but cannot be opened (for example EACCES): its data may be intact. */
-function isUnreadable(p) {
-  try {
-    fs.closeSync(fs.openSync(p, 'r'));
-    return false;
-  } catch (err) {
-    return err?.code !== 'ENOENT';
-  }
 }
 
 /** True only when the path is definitely absent; any other lstat error leaves the read to report it. */

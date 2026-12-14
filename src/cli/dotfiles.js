@@ -136,18 +136,20 @@ async function confirmMutation(ctx, promptText, retryCmd) {
  * @param {any} ctx
  * @param {string} destDir
  * @param {boolean} dryRun
+ * @param {typeof exportDotfiles} [run] the exporter (a test seam)
  */
-async function exportWithBackup(ctx, destDir, dryRun) {
-  if (dryRun) return exportDotfiles(destDir, { dryRun });
+export async function exportWithBackup(ctx, destDir, dryRun, run = exportDotfiles) {
+  if (dryRun) return run(destDir, { dryRun });
   // The plan names each existing file the export would replace (never a whole directory) and its
   // manifest, with their hashes. A missing target needs no backup.
   const overwritePlan = new Map();
-  const plan = exportDotfiles(destDir, { dryRun: true, overwritePlan });
-  if (!plan.ok) return plan;
-  const targets = plan.exported.length > 0 ? [...overwritePlan.keys()] : [];
+  const plan = run(destDir, { dryRun: true, overwritePlan });
+  // Nothing to export: stop here, so no second scan can find (and write over) files nothing backed up.
+  if (!plan.ok || plan.exported.length === 0) return plan.ok ? { ...plan, dryRun: false } : plan;
+  const targets = [...overwritePlan.keys()];
   if (targets.length > 0) await guardPreMutation(ctx, 'dotfiles-export', targets, { extraAllowedRoots: [plan.destDir], filesOnly: true });
   // The real run replaces only what the plan, and so the backup, saw; any other change stops it.
-  return exportDotfiles(destDir, { dryRun, overwritePlan });
+  return run(destDir, { dryRun, overwritePlan });
 }
 
 /**

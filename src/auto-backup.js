@@ -26,6 +26,7 @@ import { isMissingPathError, writeFileAtomic } from './fs-safe.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { removeCheckedArtifacts, treeIdentity } from './checked-removal.js';
 import { createDestructiveGate } from './destructive-gate.js';
+import { missingPinned } from './backup-created-file.js';
 
 export { removeCheckedArtifacts, removeListedTree, treeIdentity } from './checked-removal.js';
 export { createDestructiveGate } from './destructive-gate.js';
@@ -36,7 +37,7 @@ const MAX_SCOPES = 8;
 /** Profiles past `MAX_SCOPES` keep only their cooldown metadata, which is tiny. */
 const MAX_COOLDOWNS = 256;
 /** Skips that mean content was missed, as opposed to files excluded by design. */
-const CAPTURE_FAILURES = new Set(['read-error', 'store-cap', 'walk-limit', 'max-depth', 'exceeds-dir-cap', 'exceeds-size-cap', 'not-found']);
+const CAPTURE_FAILURES = new Set(['changed-identity', 'read-error', 'store-cap', 'walk-limit', 'max-depth', 'exceeds-dir-cap', 'exceeds-size-cap', 'not-found']);
 const HOUR_MS = 3_600_000;
 /** Harness trees always hold some of these (`.DS_Store`, token files); they never block a change. */
 const DESIGNED_EXCLUSIONS = new Set(['binary', 'ephemeral-cache', 'protected-auth']);
@@ -577,12 +578,12 @@ const MAX_LINK_HOPS = 40; // every link on the way counts, including directory a
  * because the final name alone may look harmless. Null for non-links and directory or broken links.
  * Walks one component at a time, so a protected directory is rejected before anything follows it.
  */
-function resolveLinkTarget(p, visited = []) {
+export function resolveLinkTarget(p, visited = [], { includeAncestors = false } = {}) {
   const separator = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
   // Empty and `.` parts are kept: like `..`, they require what precedes them to be a directory.
   const split = (value) => value.split(separator);
   try {
-    if (!fs.lstatSync(p).isSymbolicLink()) return null;
+    if (!includeAncestors && !fs.lstatSync(p).isSymbolicLink()) return null;
     // Never `path.resolve`: it would collapse `alias/..` before `alias` is followed.
     const absolute = path.isAbsolute(p) ? p : `${process.cwd()}${path.sep}${p}`;
     let current = path.parse(absolute).root;
@@ -632,10 +633,11 @@ function resolveLinkTarget(p, visited = []) {
  * A symlink entry stores only the link, so also back up the regular file it points at. Never for
  * `clean`, which only unlinks. Returns the paths to capture and the links whose bytes are refused.
  */
-function withLinkTargets(action, paths) {
+function withLinkTargets(action, paths, expectedFileIds = null) {
   const refused = [];
   if (action === 'clean') return { paths, refused };
   const expanded = paths.flatMap((p) => {
+    if (expectedFileIds && Object.hasOwn(expectedFileIds, path.resolve(p))) return [p]; // pinned: never expand link
     const link = resolveLinkTarget(p);
     if (link?.refused) refused.push({ path: p, reason: 'protected-auth' });
     return link?.target ? [p, link.target] : [p];
@@ -669,11 +671,12 @@ function mutationBackupOptions(opts, paths = [], fileTargets = null) {
     }
   });
   return {
-    fileTargets,
+    fileTargets: opts.expectedFileIds ? [...new Set([...fileTargets, ...Object.keys(opts.expectedFileIds)])] : fileTargets,
     ...(opts.homeDir ? { homeDir: opts.homeDir } : {}),
     ...(opts.configDir ? { configDir: opts.configDir } : {}),
     ...(opts.backupDir ? { backupDir: opts.backupDir } : {}),
     ...(opts.extraAllowedRoots ? { extraAllowedRoots: opts.extraAllowedRoots } : {}),
+   ...(opts.expectedFileIds ? { expectedFileIds: opts.expectedFileIds } : {}),
     ...(opts.signal ? { signal: opts.signal } : {}),
     ...(opts.maxSnapshotCompressedBytes ? { maxSnapshotCompressedBytes: opts.maxSnapshotCompressedBytes } : {}),
     stopAtStoreCap: true,
@@ -698,10 +701,10 @@ async function existingPathsAsync(targets) {
 }
 
 /** `withLinkTargets` in chunks: each link chain is checked synchronously, so a long list yields. */
-async function withLinkTargetsAsync(action, paths) {
+async function withLinkTargetsAsync(action, paths, expectedFileIds = null) {
   const out = { paths: [], refused: [] };
   for (let i = 0; i < paths.length; i += YIELD_EVERY) {
-    const part = withLinkTargets(action, paths.slice(i, i + YIELD_EVERY));
+    const part = withLinkTargets(action, paths.slice(i, i + YIELD_EVERY), expectedFileIds);
     out.paths.push(...part.paths);
     out.refused.push(...part.refused);
     await yieldTick();
@@ -711,12 +714,10 @@ async function withLinkTargetsAsync(action, paths) {
 
 async function fileTargetsAsync(paths) {
   const files = [];
-  for (const p of paths) {
-    try {
-      if (!(await fs.promises.lstat(p)).isDirectory()) files.push(p);
-    } catch {
-      files.push(p);
-    }
+  for (let i = 0; i < paths.length; i += YIELD_EVERY) {
+    const chunk = paths.slice(i, i + YIELD_EVERY);
+    const isDir = await Promise.all(chunk.map((p) => fs.promises.lstat(p).then((st) => st.isDirectory(), () => false)));
+    files.push(...chunk.filter((_, j) => !isDir[j]));
   }
   return files;
 }
@@ -730,10 +731,7 @@ export async function settleMutationBackups() {
   await Promise.allSettled(inFlight);
 }
 
-/**
- * Snapshot whatever exists among `targets` before changing it. Nothing to back up is success.
- * @returns {Promise<{ ok: boolean, backupId: string | null, error?: string }>}
- */
+/** Snapshot whatever exists among `targets` before changing it; nothing to back up is success. */
 export function snapshotBeforeMutation(action, targets, opts = {}) {
   // Tracked from the first call, so an exit waits for one still checking its targets.
   const run = snapshotTargets(action, targets, opts);
@@ -747,8 +745,9 @@ export function snapshotBeforeMutation(action, targets, opts = {}) {
 async function snapshotTargets(action, targets, opts) {
   // Every check before the snapshot is async or chunked, so the TUI keeps handling input.
   const present = await existingPathsAsync(targets);
-  if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
-  const { paths, refused } = await withLinkTargetsAsync(action, present);
+  const gone = missingPinned(opts.expectedFileIds, present);
+  if (gone || present.length === 0) return gone ?? withDiscoveryFailures({ ok: true, backupId: null }, targets);
+  const { paths, refused } = await withLinkTargetsAsync(action, present, opts.expectedFileIds);
   const run = createPreMutationBackupAsync(action, paths, snapshotOptions(action, paths, opts, opts.fileTargets ?? (await fileTargetsAsync(paths))));
   return finishSnapshot(await run, targets, refused, opts);
 }
@@ -776,9 +775,10 @@ function withDiscoveryFailures(res, targets, refused = []) {
 /** Synchronous variant. It waits briefly for a store lock held by another process (#644). */
 export function snapshotBeforeMutationSync(action, targets, opts = {}) {
   const present = existingPaths(targets);
-  if (present.length === 0) return withDiscoveryFailures({ ok: true, backupId: null }, targets);
-  const { paths, refused } = withLinkTargets(action, present);
-  const res = createPreMutationBackup(action, paths, { lockTimeoutMs: SYNC_LOCK_WAIT_MS, ...snapshotOptions(action, paths, opts) });
+  const gone = missingPinned(opts.expectedFileIds, present);
+  if (gone || present.length === 0) return gone ?? withDiscoveryFailures({ ok: true, backupId: null }, targets);
+  const { paths, refused } = withLinkTargets(action, present, opts.expectedFileIds);
+  const res = createPreMutationBackup(action, paths, { lockTimeoutMs: SYNC_LOCK_WAIT_MS, ...snapshotOptions(action, paths, opts, opts.fileTargets ?? null) });
   return finishSnapshot(res, targets, refused, opts);
 }
 

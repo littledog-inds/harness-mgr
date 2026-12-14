@@ -15,7 +15,8 @@ export { isProtectedBackupAuthPath };
 export { hasExplicitBackupStoreOverride, isBackupTempFileName, readAndVerifyBlob, readSnapshotManifestFile, withBackupStoreLock };
 import { DANGLING_BACKUP_ACTION, createCheckedInstructionLink, instructionLinkRoot, safeDanglingTarget } from './doctor/dangling-links.js';
 import { IS_WIN, getCodexHome, getConfigDir, getLegacyConfigDir, migrateLegacyAppDirs } from './platform.js';
-import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation } from './backup-created-file.js';
+import { validCreationPath, creationReceipt, creationDiff, createdFileId, checkCreatedFile, undoCreation, expectedPinId, pinRejectsHardLink, pinnedRead } from './backup-created-file.js';
+import { realpathPhysical } from './physical-dir.js';
 import { sanitizeText } from './text.js';
 import { inspectRestorePath, storeUsesLink } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
@@ -190,7 +191,7 @@ function isPathInsideOrEqual(candidatePath, rootDir) {
 
 function realpathIfExists(p) {
   try {
-    return fs.realpathSync(p);
+    return realpathPhysical(p);
   } catch {
     return null;
   }
@@ -564,9 +565,17 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
     return { ok: true, exists: false, storeDir: absStore, blobsDir, snapshotsDir };
   }
 
+  const sameDir = (a, b) => {
+    if (exactFsKey(a) === exactFsKey(b)) return true;
+    try {
+      const sa = fs.lstatSync(a, { bigint: true });
+      const sb = fs.lstatSync(b, { bigint: true });
+      return sa.isDirectory() && sb.isDirectory() && sa.ino !== 0n && sa.dev === sb.dev && sa.ino === sb.ino;
+    } catch { return false; }
+  };
   const realParent = realpathIfExists(parentDir);
   const realStore = realpathIfExists(absStore);
-  if (!realParent || !realStore || exactFsKey(realStore) !== exactFsKey(path.join(realParent, path.basename(absStore)))) {
+  if (!realParent || !realStore || !sameDir(realStore, path.join(realParent, path.basename(absStore)))) {
     return { ok: false, code: 'EACCES', error: `Backup store resolved outside expected config directory: ${absStore}` };
   }
 
@@ -574,7 +583,7 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
   if (!bCheck.ok) return bCheck;
   if (bCheck.exists) {
     const realBlobs = realpathIfExists(blobsDir);
-    if (!realBlobs || exactFsKey(realBlobs) !== exactFsKey(path.join(realStore, 'blobs'))) {
+    if (!realBlobs || !sameDir(realBlobs, path.join(realStore, 'blobs'))) {
       return { ok: false, code: 'EACCES', error: `Backup blobs directory resolved outside store: ${blobsDir}` };
     }
   }
@@ -583,7 +592,7 @@ function validateBackupStoreDirs(storeDir, { create = false } = {}) {
   if (!snCheck.ok) return snCheck;
   if (snCheck.exists) {
     const realSnaps = realpathIfExists(snapshotsDir);
-    if (!realSnaps || exactFsKey(realSnaps) !== exactFsKey(path.join(realStore, 'snapshots'))) {
+    if (!realSnaps || !sameDir(realSnaps, path.join(realStore, 'snapshots'))) {
       return { ok: false, code: 'EACCES', error: `Backup snapshots directory resolved outside store: ${snapshotsDir}` };
     }
   }
@@ -769,8 +778,19 @@ function tryAcquireBackupStoreLock(lockPath, token, staleLockMs, deadline, backo
  * Never steals a live PID's lock regardless of age, serializes stale reclamation via `.lock.reclaim`,
  * and verifies own token before unlinking.
  */
-/** Store locks held by this process's async callers, by lock path (#644). */
+/** Store locks held by this process's async callers, by store identity (#644). */
 const asyncLockHolds = new Map();
+
+/** One key per store however its path is spelled (case, links): `dev:ino`, else the normalized path. */
+function storeHoldKey(storeDir) {
+  try {
+    const st = fs.statSync(storeDir, { bigint: true });
+    if (st.ino !== 0n) return `${st.dev}:${st.ino}`;
+  } catch {
+    // Missing or unreadable store falls back to its normalized physical path key.
+  }
+  return exactFsKey(resolveClosestPhysicalPath(storeDir));
+}
 
 function lockTimings(opts, heldHere = false) {
   const timeout = Number(opts.lockTimeoutMs);
@@ -798,7 +818,7 @@ function withBackupStoreLock(storeDir, fn, opts = {}) {
   }
 
   const lockPath = path.join(dirs.storeDir, '.store.lock');
-  const { lockTimeoutMs, staleLockMs } = lockTimings(opts, asyncLockHolds.get(lockPath) > 0);
+  const { lockTimeoutMs, staleLockMs } = lockTimings(opts, asyncLockHolds.get(storeHoldKey(dirs.storeDir)) > 0);
 
   const deadline = Date.now() + lockTimeoutMs;
   const token = createLockToken();
@@ -850,13 +870,14 @@ async function withBackupStoreLockAsync(storeDir, fn, opts = {}) {
     backoffMs = Math.min(60, Math.round(backoffMs * 1.4));
   }
 
-  asyncLockHolds.set(lockPath, (asyncLockHolds.get(lockPath) || 0) + 1);
+  const holdKey = storeHoldKey(dirs.storeDir);
+  asyncLockHolds.set(holdKey, (asyncLockHolds.get(holdKey) || 0) + 1);
   try {
     return await fn(dirs);
   } finally {
     releaseFileLock(lockPath, token);
-    if (asyncLockHolds.get(lockPath) > 1) asyncLockHolds.set(lockPath, asyncLockHolds.get(lockPath) - 1);
-    else asyncLockHolds.delete(lockPath);
+    if (asyncLockHolds.get(holdKey) > 1) asyncLockHolds.set(holdKey, asyncLockHolds.get(holdKey) - 1);
+    else asyncLockHolds.delete(holdKey);
   }
 }
 
@@ -960,7 +981,7 @@ async function writeFileAtomicSecureAsync(destPath, data, mode = 0o600) {
 /**
  * Single-FD TOCTOU-safe bounded file reader (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK` where available).
  */
-function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES) {
+function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -995,6 +1016,9 @@ function readFileSingleFdForBackup(filePath, maxBytes = MAX_FILE_BYTES) {
     if (!st.isFile()) {
       return { status: 'skip', reason: 'not-regular-file' };
     }
+    // A pinned capture checks the descriptor before any byte is read: another inode, or the pinned one
+    // with a second link, is skipped (#644).
+    if (expectId && (createdFileId(st) !== expectedPinId(expectId) || (pinRejectsHardLink(expectId) && st.nlink > 1))) return { status: 'skip', reason: 'changed-identity' };
     if (st.size > maxBytes) {
       return { status: 'skip', reason: 'exceeds-size-cap' };
     }
@@ -1077,11 +1101,9 @@ function readBlobGzBytes(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
     const gzBuf = offset === buf.length ? buf : buf.subarray(0, offset);
     return { ok: true, gzBuf, compressedBytes };
   } catch (err) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}`,
-    };
+    // A link or a missing file is damage. Any other open error (EACCES, EIO) may pass: `read-error` (#644).
+    const reason = ['ENOENT', 'ELOOP', 'EMLINK'].includes(err?.code) ? 'not-regular-file' : 'read-error';
+    return { ok: false, code: 'ECORRUPT', reason, error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}` };
   } finally {
     if (fd !== null) {
       try {
@@ -1101,28 +1123,14 @@ function readAndVerifyBlob(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES, 
   try {
     rawBuf = zlib.gunzipSync(gzRead.gzBuf, { maxOutputLength: maxBytes });
   } catch (err) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `Failed to decompress blob ${expectedSha256}: ${err?.message || 'gunzip error'}`,
-    };
+    return { ok: false, code: 'ECORRUPT', error: `Failed to decompress blob ${expectedSha256}: ${err?.message || 'gunzip error'}` };
   }
 
   const actualSha = crypto.createHash('sha256').update(rawBuf).digest('hex');
   if (actualSha !== expectedSha256) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `SHA-256 integrity mismatch for blob ${expectedSha256} (got ${actualSha})`,
-    };
+    return { ok: false, code: 'ECORRUPT', error: `SHA-256 integrity mismatch for blob ${expectedSha256} (got ${actualSha})` };
   }
-  return {
-    ok: true,
-    buffer: keepBuffer ? rawBuf : null,
-    sizeBytes: rawBuf.length,
-    compressedBytes: gzRead.compressedBytes,
-    sha256: actualSha,
-  };
+  return { ok: true, buffer: keepBuffer ? rawBuf : null, sizeBytes: rawBuf.length, compressedBytes: gzRead.compressedBytes, sha256: actualSha };
 }
 
 async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = MAX_FILE_BYTES) {
@@ -1156,11 +1164,9 @@ async function readBlobGzBytesAsync(storeDir, expectedSha256, maxBytes = MAX_FIL
     const gzBuf = offset === buf.length ? buf : buf.subarray(0, offset);
     return { ok: true, gzBuf, compressedBytes };
   } catch (err) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}`,
-    };
+    // A link or a missing file is damage. Any other open error (EACCES, EIO) may pass: `read-error` (#644).
+    const reason = ['ENOENT', 'ELOOP', 'EMLINK'].includes(err?.code) ? 'not-regular-file' : 'read-error';
+    return { ok: false, code: 'ECORRUPT', reason, error: `Missing or unreadable blob ${expectedSha256}: ${err?.code || err?.message || 'read error'}` };
   } finally {
     if (fh !== null) {
       try {
@@ -1180,28 +1186,14 @@ async function readAndVerifyBlobAsync(storeDir, expectedSha256, maxBytes = MAX_F
   try {
     rawBuf = await gunzipAsync(gzRead.gzBuf, { maxOutputLength: maxBytes });
   } catch (err) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `Failed to decompress blob ${expectedSha256}: ${err?.message || 'gunzip error'}`,
-    };
+    return { ok: false, code: 'ECORRUPT', error: `Failed to decompress blob ${expectedSha256}: ${err?.message || 'gunzip error'}` };
   }
 
   const actualSha = crypto.createHash('sha256').update(rawBuf).digest('hex');
   if (actualSha !== expectedSha256) {
-    return {
-      ok: false,
-      code: 'ECORRUPT',
-      error: `SHA-256 integrity mismatch for blob ${expectedSha256} (got ${actualSha})`,
-    };
+    return { ok: false, code: 'ECORRUPT', error: `SHA-256 integrity mismatch for blob ${expectedSha256} (got ${actualSha})` };
   }
-  return {
-    ok: true,
-    buffer: keepBuffer ? rawBuf : null,
-    sizeBytes: rawBuf.length,
-    compressedBytes: gzRead.compressedBytes,
-    sha256: actualSha,
-  };
+  return { ok: true, buffer: keepBuffer ? rawBuf : null, sizeBytes: rawBuf.length, compressedBytes: gzRead.compressedBytes, sha256: actualSha };
 }
 
 /**
@@ -2090,7 +2082,9 @@ function readSnapshotManifestFile(snapshotsDir, fileId) {
   try {
     const parsed = JSON.parse(read.buffer.toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || parsed.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.entries)) {
-      return { ok: false, code: 'ECORRUPT', error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
+      // A newer hm wrote it: unreadable here, but never damage to quarantine (#644).
+      const reason = Number.isSafeInteger(parsed?.schema) && parsed.schema > BACKUP_SCHEMA_VERSION ? 'unsupported-schema' : 'corrupt';
+      return { ok: false, code: 'ECORRUPT', reason, error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
     }
     if (parsed.id !== fileId) {
       return {
@@ -2220,7 +2214,7 @@ function loadAllSnapshotsDetailed(snapshotsDir) {
   return { ok: scanErrors.length === 0, records, scanErrors, dirMissing: false };
 }
 
-async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTES) {
+async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTES, expectId = null) {
   if (!fs.constants.O_NOFOLLOW) {
     let lst;
     try {
@@ -2255,6 +2249,9 @@ async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTE
     if (!st.isFile()) {
       return { status: 'skip', reason: 'not-regular-file' };
     }
+    // A pinned capture checks the descriptor before any byte is read: another inode, or the pinned one
+    // with a second link, is skipped (#644).
+    if (expectId && (createdFileId(st) !== expectedPinId(expectId) || (pinRejectsHardLink(expectId) && st.nlink > 1))) return { status: 'skip', reason: 'changed-identity' };
     if (st.size > maxBytes) {
       return { status: 'skip', reason: 'exceeds-size-cap' };
     }
@@ -2271,6 +2268,7 @@ async function readFileSingleFdForBackupAsync(filePath, maxBytes = MAX_FILE_BYTE
     }
     return {
       status: 'file',
+      fileId: createdFileId(st),
       buffer: offset === buf.length ? buf : buf.subarray(0, offset),
       sizeBytes: offset,
       mode: st.mode & 0o777,
@@ -2314,14 +2312,16 @@ async function readSnapshotManifestFileAsync(snapshotsDir, fileId) {
   if (read.status !== 'file') {
     return {
       ok: false,
-      code: read.reason === 'not-found' ? 'ENOENT' : 'EIO',
+      code: read.reason === 'not-found' ? 'ENOENT' : 'EIO', reason: read.reason,
       error: read.reason === 'not-found' ? `Snapshot "${fileId}" not found` : `Failed to read snapshot "${fileId}" (${read.reason})`,
     };
   }
   try {
     const parsed = JSON.parse(read.buffer.toString('utf8'));
     if (!parsed || typeof parsed !== 'object' || parsed.schema !== BACKUP_SCHEMA_VERSION || !Array.isArray(parsed.entries)) {
-      return { ok: false, code: 'ECORRUPT', error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
+      // A newer hm wrote it: unreadable here, but never damage to quarantine (#644).
+      const reason = Number.isSafeInteger(parsed?.schema) && parsed.schema > BACKUP_SCHEMA_VERSION ? 'unsupported-schema' : 'corrupt';
+      return { ok: false, code: 'ECORRUPT', reason, error: `Snapshot "${fileId}" has an unsupported or corrupt manifest` };
     }
     if (parsed.id !== fileId) {
       return {
@@ -3091,7 +3091,7 @@ function createBackupSnapshotUnlocked(dirs, opts = {}, recoveryLinks = []) {
         continue;
       }
 
-      const read = readFileSingleFdForBackup(absPath, maxFileBytes);
+      const read = pinnedRead(readFileSingleFdForBackup(absPath, maxFileBytes, opts.expectedFileIds?.[absPath]), opts.expectedFileIds?.[absPath]);
       // Same as the async path: a parent swapped for a link during the read must not be captured.
       const postReadExcl = classifyPathExclusion(absPath, { allowedRoots, storeDir });
       if (postReadExcl) {
@@ -3473,7 +3473,7 @@ async function createBackupSnapshotUnlockedAsync(dirs, opts = {}, recoveryLinks 
         continue;
       }
 
-      const read = await readFileSingleFdForBackupAsync(absPath, maxFileBytes);
+      const read = pinnedRead(await readFileSingleFdForBackupAsync(absPath, maxFileBytes, opts.expectedFileIds?.[absPath]), opts.expectedFileIds?.[absPath]);
       if (signal?.aborted) {
         cleanupStagedBlobs();
         return { ok: false, code: 'EABORTED', error: 'Backup operation cancelled' };

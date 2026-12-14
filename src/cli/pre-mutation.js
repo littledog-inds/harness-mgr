@@ -17,14 +17,15 @@ export function preBackupBlockedError(action, error, code = 'PRE_BACKUP_FAILED')
  * @param {any} ctx
  * @param {string} action
  * @param {string[]} targets
- * @param {{ destructive?: boolean, allowSkipped?: boolean, extraAllowedRoots?: string[], filesOnly?: boolean }} [opts]
+ * @param {{ destructive?: boolean, allowSkipped?: boolean, extraAllowedRoots?: string[], filesOnly?: boolean, expectedFileIds?: Record<string, string> }} [opts]
  *   `extraAllowedRoots` lets the backup read targets outside the home and config directories.
  *   `filesOnly` captures each target only as a regular file: one that became a directory is never walked.
+ *   `expectedFileIds` (absolute path to `createdFileId`) captures only that inode at the path, never a link target.
  * @returns {Promise<string | null>} the snapshot id, when one was written.
  */
-export async function guardPreMutation(ctx, action, targets, { destructive = false, allowSkipped = false, extraAllowedRoots, filesOnly = false } = {}) {
+export async function guardPreMutation(ctx, action, targets, { destructive = false, allowSkipped = false, extraAllowedRoots, filesOnly = false, expectedFileIds } = {}) {
   const { snapshotBeforeMutation } = await import('../auto-backup.js');
-  const scope = { ...(extraAllowedRoots ? { extraAllowedRoots } : {}), ...(filesOnly ? { fileTargets: targets } : {}) };
+  const scope = { ...(extraAllowedRoots ? { extraAllowedRoots } : {}), ...(filesOnly || expectedFileIds ? { fileTargets: targets } : {}), ...(expectedFileIds ? { expectedFileIds } : {}) };
   const res = await snapshotBeforeMutation(action, targets, { allowSkipped, signal: ctx.signal, ...scope });
   ctx.signal?.throwIfAborted(); // Ctrl+C during the backup must not reach the mutator.
   if (res.ok) return res.backupId;

@@ -1904,9 +1904,9 @@ export async function saveConfig(config, opts = {}) {
     if (!isPlainObject(config)) throw new ApiOperationError('INVALID_ARGUMENT', 'Argument "config" must be a plain object.');
     const cfgOpts = resolveConfigDirOption(o, 'saveConfig');
     const { saveConfigSafe, replaceConfigSafe } = await loadInternalModule('config');
-    // Pre-mutation backup of the config file (#644): a failed backup is reported, and the save goes on.
     const backup = await (await loadInternalModule('configBackup')).backupConfigBeforeSave(cfgOpts, signal);
-    const writeOpts = backup.expectedHash === undefined ? cfgOpts : { ...cfgOpts, expectedHash: backup.expectedHash };
+    if (backup.code === 'ECONFLICT') throwIfInternalFailure(backup, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
+    const writeOpts = { ...cfgOpts, expectedTarget: backup.expectedTarget, ...(backup.expectedHash === undefined ? {} : { expectedHash: backup.expectedHash }) };
     // Last cancellation point: the write is synchronous, so nothing can cancel it once it starts.
     assertNotAborted(signal);
     if (deadlineAt !== null && performance.now() >= deadlineAt) throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);

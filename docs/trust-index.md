@@ -748,6 +748,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | --- | --- |
 | `updateNodeTarball` | Downloads the exact official Node.js release archive and SHA-256 manifest over HTTPS without redirects. Extracts only after checksum verification.; Stages under the user's .local/share, preserves the old install, and replaces owned .local/bin symlinks by rename with rollback. |
 
+### [`src/physical-dir.js`](../src/physical-dir.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `ensurePhysicalDir` | Walks every existing path component from the filesystem root with lstat and refuses user-made symlinks and junctions before it creates the directory with mkdir (0700), then re-checks the full chain. |
+
 ### [`src/platform.js`](../src/platform.js)
 
 | Symbol | Boundary |
