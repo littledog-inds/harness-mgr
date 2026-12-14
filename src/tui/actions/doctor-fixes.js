@@ -99,6 +99,32 @@ export function doesDoctorPlanDeleteFiles(plan) {
  * Doctor remediation confirms: arch/PATH fixes, item fixes, batch native doctors, and the redacted report.
  * @param {{ state: any, runtime: any, services: any, core: any, actions: Record<string, any> }} ctx Shared TUI context; `actions` is the late-bound aggregate of every action controller.
  */
+/**
+ * Build the TUI text modal payload for a skipped/noop plan with `manualGuidance`,
+ * omitting duplicate text when `reason` and `manualGuidance` are identical.
+ *
+ * @param {any} item
+ * @param {any} plan
+ */
+export function buildManualGuidanceModal(item, plan) {
+  const reason = String(plan?.reason || '').trim();
+  const guidanceRaw = String(plan?.manualGuidance || '');
+  const guidanceLines = guidanceRaw.split('\n');
+  const rawLines = reason && reason !== guidanceRaw.trim() ? [reason, '', ...guidanceLines] : guidanceLines;
+  const subtitle =
+    item?.kind === 'hm-shadowed'
+      ? 'Manual cleanup instructions'
+      : item?.kind === 'auth-perms' || item?.kind === 'path-hygiene'
+        ? 'Non-destructive POSIX guidance'
+        : 'Manual review guidance';
+  return {
+    title: `Manual Guidance · ${item?.title || item?.kind || 'Doctor'}`,
+    subtitle,
+    lines: rawLines.filter((l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')),
+    scrollOffset: 0,
+  };
+}
+
 export function createDoctorFixActions(ctx) {
   const { state, runtime, services, core, actions } = ctx;
   const { runNativeDoctor, fixHarnessArch, addDirToUserPath } = services;
@@ -253,14 +279,7 @@ export function createDoctorFixActions(ctx) {
     });
     if (plan.status === 'skipped' || plan.status === 'noop') {
       if (plan.manualGuidance) {
-        state.textModal = {
-          title: `Manual Guidance · ${item.title || item.kind}`,
-          subtitle: item.kind === 'hm-shadowed' ? 'Manual cleanup instructions' : 'Non-destructive POSIX guidance',
-          lines: [plan.reason || '', '', ...String(plan.manualGuidance).split('\n')].filter(
-            (l, idx, arr) => l !== '' || (idx > 0 && arr[idx - 1] !== '')
-          ),
-          scrollOffset: 0,
-        };
+        state.textModal = buildManualGuidanceModal(item, plan);
       } else {
         setNotice('info', plan.reason || 'Nothing to fix for selected item');
       }

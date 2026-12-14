@@ -935,7 +935,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     content.push('');
     pushWrapped(content, item.detail || 'Instruction / rules hygiene issue detected.', innerW, theme.subtle);
-    if (dup) {
+    if (dup && isItemAutoFixable(item)) {
       actionRows.push(
         `${theme.keyCap('f')} ${theme.accent2('dedupe (diff)')}  ${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}`
       );

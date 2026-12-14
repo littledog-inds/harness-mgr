@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { auditRulesBudget } from '../src/ecosystem/rules.js';
 import { scanProseParagraphs } from '../src/ecosystem/rules-paragraphs.js';
+import { buildDuplicateParagraphFinding } from '../src/doctor/duplicate-paragraph.js';
 import { runDoctorDiagnostics } from '../src/doctor.js';
 import {
   applyDoctorFix,
@@ -308,34 +309,50 @@ test('no manual-review warning when the shim removes separated repeats', async (
 
 // ── Global + project ────────────────────────────────────────────────────────
 
-test('global + project: keeps the project copy by default', async (t) => {
+test('global + project: strips the project copy and preserves global by default (#736)', async (t) => {
   const sb = sandbox(t);
   sb.write('~/.codex/AGENTS.md', `${PARA}\n\nGlobal only.\n`);
-  sb.write('AGENTS.md', `${PARA}\n`);
+  sb.write('AGENTS.md', `${PARA}\n\nProject only.\n`);
   const { plan } = await sb.fix();
   assert.equal(plan.stripChoice, true);
-  assert.equal(sb.read('~/.codex/AGENTS.md'), 'Global only.\n');
-  assert.equal(sb.read('AGENTS.md'), `${PARA}\n`);
+  assert.equal(sb.read('~/.codex/AGENTS.md'), `${PARA}\n\nGlobal only.\n`);
+  assert.equal(sb.read('AGENTS.md'), 'Project only.\n');
   assert.deepEqual(sb.items(), []);
 });
 
-test('global + project: the project copy can be stripped explicitly', async (t) => {
+test('global + project: the global copy can be stripped explicitly', async (t) => {
   const sb = sandbox(t);
-  sb.write('~/.claude/CLAUDE.md', `${PARA}\n`);
-  sb.write('CLAUDE.md', `${PARA}\n\nProject only.\n`);
-  await sb.fix({ dupStrip: 'project' });
-  assert.equal(sb.read('~/.claude/CLAUDE.md'), `${PARA}\n`);
-  assert.equal(sb.read('CLAUDE.md'), 'Project only.\n');
+  sb.write('~/.claude/CLAUDE.md', `${PARA}\n\nGlobal only.\n`);
+  sb.write('CLAUDE.md', `${PARA}\n`);
+  const { plan } = await sb.fix({ dupStrip: 'global' });
+  assert.ok(plan.warnings.some((w) => /Other projects/.test(w)));
+  assert.equal(sb.read('~/.claude/CLAUDE.md'), 'Global only.\n');
+  assert.equal(sb.read('CLAUDE.md'), `${PARA}\n`);
 });
 
 // ── Global cross-harness ────────────────────────────────────────────────────
 
 const GLOBALS = ['~/.claude/CLAUDE.md', '~/.codex/AGENTS.md', '~/.gemini/GEMINI.md'];
 
-test('global cross-harness: default refuses with guidance and never inserts @import', async (t) => {
+function globalDupItem(sb) {
+  const [dup] = sb.dups();
+  assert.ok(dup, 'expected auditRulesBudget to record cross-harness duplicate');
+  return {
+    ...buildDuplicateParagraphFinding(dup),
+    key: `instruction-hygiene:duplicate-paragraph:${dup.hash}`,
+    kind: 'instruction-hygiene',
+    path: dup.files[0],
+  };
+}
+
+test('global cross-harness: Doctor does not emit false positive; direct fixer refuses with guidance', async (t) => {
   const sb = sandbox(t);
   for (const f of GLOBALS) sb.write(f, `${PARA}\n`);
-  const plan = await planDoctorFix(sb.items()[0], sb.opts);
+  assert.deepEqual(sb.items(), [], 'Doctor suppresses cross-harness global maintenance duplicates');
+  const item = globalDupItem(sb);
+  assert.equal(getItemFixTier(item), 'manual-guided');
+  assert.equal(isItemAutoFixable(item), false);
+  const plan = await planDoctorFix(item, sb.opts);
   assert.equal(plan.status, 'skipped');
   assert.match(plan.manualGuidance, /rejects external imports/);
   for (const f of GLOBALS) assert.equal(sb.read(f), `${PARA}\n`);
@@ -344,8 +361,11 @@ test('global cross-harness: default refuses with guidance and never inserts @imp
 test('global cross-harness: opt-in symlink consolidation with Cowork caveat', { skip: process.platform === 'win32' }, async (t) => {
   const sb = sandbox(t);
   for (const f of GLOBALS) sb.write(f, `${PARA}\n`);
-  const [item] = sb.items();
-  const { plan } = await sb.fix({ dupMode: 'symlink' });
+  const item = globalDupItem(sb);
+  const plan = await planDoctorFix(item, { ...sb.opts, dupMode: 'symlink' });
+  assert.equal(plan.status, 'planned', plan.reason || plan.error);
+  const res = await applyDoctorFix(plan, { ...sb.opts, dupMode: 'symlink' });
+  assert.equal(res.status, 'applied', res.error);
   assert.ok(plan.warnings.some((w) => /Cowork/.test(w)));
   for (const f of ['~/.claude/CLAUDE.md', '~/.gemini/GEMINI.md']) {
     assert.ok(fs.lstatSync(sb.at(f)).isSymbolicLink(), f);
@@ -358,12 +378,12 @@ test('global cross-harness: symlink refused on partial overlap or without symlin
   const sb = sandbox(t);
   sb.write('~/.claude/CLAUDE.md', `${PARA}\n\nClaude extra.\n`);
   sb.write('~/.codex/AGENTS.md', `${PARA}\n`);
-  const partial = await planDoctorFix(sb.items()[0], { ...sb.opts, dupMode: 'symlink' });
+  const partial = await planDoctorFix(globalDupItem(sb), { ...sb.opts, dupMode: 'symlink' });
   assert.equal(partial.status, 'skipped');
   assert.match(partial.reason, /Partial overlap/);
 
   sb.write('~/.claude/CLAUDE.md', `${PARA}\n`);
-  const denied = await planDoctorFix(sb.items()[0], {
+  const denied = await planDoctorFix(globalDupItem(sb), {
     ...sb.opts,
     dupMode: 'symlink',
     symlinkSync: () => {

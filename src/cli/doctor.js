@@ -2317,12 +2317,12 @@ export async function runDoctorFixCli(
       if (cancelled) break;
       throwIfAborted(signal);
 
-      // Global + project duplicates: the project copy is kept unless the user picks otherwise (#459)
+      // Global + project duplicates: the global copy is kept unless the user picks otherwise (#459, #736)
       if (plan.kind === 'instruction-hygiene' && plan.stripChoice && !assumeYes && !isJson && isInteractive) {
-        const choice = await askLine('Duplicated in global and project instructions. Strip which copy? [G]lobal (default) / [p]roject: ');
+        const choice = await askLine('Duplicated in global and project instructions. Strip which copy? [P]roject (default) / [g]lobal: ');
         throwIfAborted(signal);
-        if (/^p/i.test(String(choice || '').trim())) {
-          const replanned = await planDoctorFix(plan.item, { cwd: targetCwd, dupItems: plan.items, dupStrip: 'project' });
+        if (/^g/i.test(String(choice || '').trim())) {
+          const replanned = await planDoctorFix(plan.item, { cwd: targetCwd, dupItems: plan.items, dupStrip: 'global' });
           if (replanned.status !== 'planned') {
             skipped.push(projectPlanRecord(replanned));
             continue;

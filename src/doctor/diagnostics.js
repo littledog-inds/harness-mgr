@@ -31,7 +31,7 @@ import { checkCacheAndLocks } from './locks-cache.js';
 import { checkPathAndToolchains } from './toolchains.js';
 import { checkHmInstallHygiene } from './installs.js';
 import { checkAuthPresence } from './auth.js';
-import { buildDuplicateParagraphFinding } from './duplicate-paragraph.js';
+import { buildDuplicateParagraphFinding, shouldEmitDoctorDuplicateParagraph } from './duplicate-paragraph.js';
 import { collectDesktopCliItems } from '../desktop-cli-companions.js';
 import { collectNodeRuntimeItems } from './node-runtime.js';
 import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem } from './arch.js';
@@ -431,7 +431,7 @@ export function runDoctorDiagnostics({
       existingKeys.add(finding.key);
       items.push({ ...finding, actions: finding.path ? ['preview', 'open-config'] : [] });
     }
-    for (const dup of rulesBudget.duplicateParagraphs.slice(0, 5)) {
+    for (const dup of rulesBudget.duplicateParagraphs.filter(shouldEmitDoctorDuplicateParagraph).slice(0, 5)) {
       const k = `instruction-hygiene:duplicate-paragraph:${dup.hash}`;
       if (existingKeys.has(k)) continue;
       existingKeys.add(k);

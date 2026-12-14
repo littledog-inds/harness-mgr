@@ -33,7 +33,7 @@ import {
   buildRedactedDoctorHandoffPrompt,
 } from './doctor-tier3.js';
 import {
-  isDuplicateParagraphItem,
+  isDuplicateParagraphAutoFixable, isDuplicateParagraphItem,
   planDuplicateParagraphFix,
   applyDuplicateParagraphFix,
 } from './doctor-fix-dup-paragraph.js';
@@ -310,7 +310,7 @@ export function isFixableWinTomlBackslashItem(item) {
 export function getItemFixTier(item, opts) {
   if (!item || typeof item !== 'object') return FIX_TIERS.MANUAL_GUIDED;
   if (isFixableWinTomlBackslashItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
-  if (isDuplicateParagraphItem(item)) return FIX_TIERS.CONFIRM_WITH_DIFF;
+  if (isDuplicateParagraphItem(item)) return isDuplicateParagraphAutoFixable(item) ? FIX_TIERS.CONFIRM_WITH_DIFF : FIX_TIERS.MANUAL_GUIDED;
   const tier = promotedTier(item);
   if (tier === FIX_TIERS.SAFE_AUTO || tier === FIX_TIERS.CONFIRM_WITH_DIFF) return tier;
   if (NODE_DOCTOR_KINDS.has(item.kind)) {
@@ -428,7 +428,7 @@ export function isItemAutoFixable(item, opts) {
     case 'mcp-windows':
       return Boolean(item.path);
     case 'instruction-hygiene':
-      return isDuplicateParagraphItem(item);
+      return isDuplicateParagraphAutoFixable(item);
     case 'skill-duplicate':
       return Boolean(item.skill?.paths?.length >= 2);
     case 'skill-override':

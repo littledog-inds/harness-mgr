@@ -164,3 +164,95 @@ export function scanProseParagraphs(text) {
   flush();
   return out;
 }
+
+/**
+ * Group extracted prose paragraphs across unique startup instruction files into
+ * duplicate-paragraph findings, preserving import origin scopes and adjacency.
+ *
+ * @param {Map<string, { path: string, scope: string, originScope?: string, text: string }>} uniqueFilesMap
+ * @param {Map<string, Set<string>>} harnessesByFile
+ * @param {(text: string) => Array<{ hash: string, raw: string, start: number, end: number, section: number, charLength: number, estimatedTokens: number, preview: string, lineStart: number, lineEnd: number }>} extractParagraphs
+ */
+export function collectDuplicateParagraphs(uniqueFilesMap, harnessesByFile, extractParagraphs) {
+  /** @type {Map<string, { hash: string, charLength: number, estimatedTokens: number, preview: string, scopes: Set<string>, originScopes: Set<string>, files: string[], occurrences: any[], hasAdjacentRepeat: boolean }>} */
+  const paraIndex = new Map();
+  for (const [canonKey, fileInfo] of uniqueFilesMap) {
+    if (!fileInfo.text) continue;
+    const harnessIds = [...(harnessesByFile.get(canonKey) || [])];
+    const originScope = fileInfo.originScope || fileInfo.scope;
+    /** @type {Map<string, { raw: string, end: number, section: number }>} */
+    const lastByHash = new Map();
+    for (const p of extractParagraphs(fileInfo.text)) {
+      let bucket = paraIndex.get(p.hash);
+      if (!bucket) {
+        bucket = {
+          hash: p.hash,
+          charLength: p.charLength,
+          estimatedTokens: p.estimatedTokens,
+          preview: p.preview,
+          scopes: new Set(),
+          originScopes: new Set(),
+          files: [],
+          occurrences: [],
+          hasAdjacentRepeat: false,
+        };
+        paraIndex.set(p.hash, bucket);
+      }
+      const prev = lastByHash.get(p.hash);
+      if (prev && prev.raw === p.raw && prev.section === p.section && !fileInfo.text.slice(prev.end, p.start).trim()) {
+        bucket.hasAdjacentRepeat = true;
+      }
+      lastByHash.set(p.hash, { raw: p.raw, end: p.end, section: p.section });
+      bucket.scopes.add(fileInfo.scope);
+      bucket.originScopes.add(originScope);
+      if (!bucket.files.includes(fileInfo.path)) {
+        bucket.files.push(fileInfo.path);
+      }
+      bucket.occurrences.push({
+        path: fileInfo.path,
+        scope: fileInfo.scope,
+        originScope,
+        lineStart: p.lineStart,
+        lineEnd: p.lineEnd,
+        harnessIds,
+      });
+    }
+  }
+
+  return [...paraIndex.values()]
+    .filter((b) => b.occurrences.length > 1)
+    .map((b) => {
+      const scopes = [...b.scopes];
+      const originScopes = [...b.originScopes];
+      const hasGlobalOrAnc = originScopes.includes('global') || originScopes.includes('ancestor');
+      const hasProject = originScopes.includes('workspace') || originScopes.includes('import');
+      /** @type {Map<string, number>} copies each harness loads in one session */
+      const copies = new Map();
+      for (const occ of b.occurrences) {
+        for (const id of occ.harnessIds) copies.set(id, (copies.get(id) || 0) + 1);
+      }
+      return {
+        hash: b.hash,
+        charLength: b.charLength,
+        estimatedTokens: b.estimatedTokens,
+        preview: b.preview,
+        scopes,
+        files: b.files,
+        crossScope: hasGlobalOrAnc && hasProject,
+        globalOnly: originScopes.length > 0 && originScopes.every((s) => s === 'global'),
+        hasAdjacentRepeat: b.hasAdjacentRepeat,
+        classification: /** @type {'double-load' | 'maintenance-duplicate'} */ (
+          [...copies.values()].some((n) => n > 1) ? 'double-load' : 'maintenance-duplicate'
+        ),
+        consumers: [...copies.keys()],
+        sameFile: b.occurrences.length > b.files.length,
+        occurrences: b.occurrences,
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(b.classification === 'double-load') - Number(a.classification === 'double-load') ||
+        Number(b.crossScope) - Number(a.crossScope) ||
+        b.estimatedTokens - a.estimatedTokens
+    );
+}
