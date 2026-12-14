@@ -7267,7 +7267,7 @@ async function executeHmShadowedFixLocked(plan, opts = {}) {
 // Tier 2 Fixer 7: npm-allow-scripts (confirm-gated policy approval #363)
 // ═════════════════════════════════════════════════════════════════════════════
 
-async function planNpmAllowScriptsFix(item) {
+async function planNpmAllowScriptsFix(item, opts = {}) {
   const info = item?.npmAllowScripts || {};
   const prefixDir = typeof info.prefixDir === 'string' ? info.prefixDir.trim() : '';
   const pkgName = typeof info.pkgName === 'string' ? info.pkgName.trim() : '';
@@ -7333,23 +7333,35 @@ async function planNpmAllowScriptsFix(item) {
   }
   const remediation = buildNpmAllowScriptsRemediation(
     [{ pkgName, version: installedVersion || undefined, spec: reviewedSpec }],
-    prefixDir
+    prefixDir,
+    typeof opts?.platform === 'string' && opts.platform ? { platform: opts.platform } : {}
   );
   if (!remediation?.canRunInPrefix) {
     return {
       ...base,
       ok: true,
       status: 'skipped',
-      reason: 'Cannot construct safe local-prefix npm allowScripts remediation commands',
+      reason:
+        remediation?.withheldReason ||
+        'Cannot construct safe local-prefix npm allowScripts remediation commands',
     };
   }
 
+  const approveCmdLine =
+    Array.isArray(remediation.approveArgs) && remediation.approveArgs.length > 0
+      ? `npm ${remediation.approveArgs.join(' ')}`
+      : `npm install-scripts approve --allow-scripts-pin=true ${reviewedSpec}`;
   const previewLines = [
     `Prefix:  ${prefixDir}`,
     `Package: ${reviewedSpec}`,
-    ...(base.stalePins.length > 0 ? [`Stale:   ${base.stalePins.join(', ')}`] : []),
+    ...(base.stalePins.length > 0
+      ? [
+          `Stale:   ${base.stalePins.join(', ')}`,
+          `Policy:  replace ${base.stalePins.join(', ')} -> ${reviewedSpec} in package.json#allowScripts`,
+        ]
+      : []),
     ...(base.scriptsSummary ? [`Scripts: ${base.scriptsSummary}`] : []),
-    `Command: npm install-scripts approve --allow-scripts-pin=true ${reviewedSpec}`,
+    `Command: ${approveCmdLine}`,
     'Note:    Records version-pinned allowScripts policy only (shell: false); run `npm rebuild` separately if a native/postinstall artifact needs rebuilding',
   ];
 
@@ -7546,7 +7558,7 @@ export async function planDoctorFix(item, opts = {}) {
     case 'hm-shadowed':
       return planHmShadowedFix(item, opts);
     case 'npm-allow-scripts':
-      return planNpmAllowScriptsFix(item);
+      return planNpmAllowScriptsFix(item, opts);
     case 'node-eol':
     case 'node-outdated':
       return planNodeUpgradeFix(item);

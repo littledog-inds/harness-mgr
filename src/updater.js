@@ -15,6 +15,14 @@ import {
   resolveTrustedWindowsSystemExecutable,
   resolveWindowsTaskkillExe,
 } from './win-system-exe.js';
+import {
+  readPrefixLockfileWithHidden,
+  checkHiddenLockfileAgreement,
+  formatUnpinnedApprovalError,
+  isUnpinnableSpecStatus,
+  formatLockfileWithheldReason,
+  formatSpecVerifyError,
+} from './npm-lockfile-verify.js';
 
 export { resolveWindowsTaskkillExe };
 
@@ -949,22 +957,12 @@ export function buildNpmAllowScriptsRemediation(blockedInstallScripts, prefixDir
       const parsed = parseNpmPackageSpecParts(target);
       if (!parsed.version) continue;
       const reqCheck = inspectInstalledAndLockfileSpec(safePrefix, getLockfile(), parsed.pkgName, parsed.version);
-      if (
-        !reqCheck.ok &&
-        (reqCheck.status === 'unpinnable' ||
-          reqCheck.status === 'missing-lockfile-entry' ||
-          reqCheck.status === 'missing-lockfile')
-      ) {
+      if (!reqCheck.ok && isUnpinnableSpecStatus(reqCheck.status)) {
         unpinnable.push({ spec: parsed.spec, status: reqCheck.status });
       }
     }
     if (unpinnable.length > 0) {
-      const why = unpinnable.some((u) => u.status === 'unpinnable')
-        ? 'the lockfile entry lacks a pinnable registry `resolved` URL (e.g. omit-lockfile-registry-resolved or a local link)'
-        : unpinnable.some((u) => u.status === 'missing-lockfile-entry')
-          ? 'the lockfile has no matching entry for the installed package'
-          : 'no readable package-lock.json or npm-shrinkwrap.json exists in the prefix';
-      withheldReason = `No approve command is offered for ${unpinnable.map((u) => u.spec).join(', ')}: ${why}, so a version-pinned approval cannot be verified. Reinstall with a lockfile that records registry \`resolved\` URLs, then review again.`;
+      withheldReason = formatLockfileWithheldReason(unpinnable, safePrefix);
     }
   }
 
@@ -991,11 +989,7 @@ export function buildNpmAllowScriptsRemediation(blockedInstallScripts, prefixDir
           if (sibCheck.ok) {
             targetSet.add(siblingSpec);
             approveTargets.push(siblingSpec);
-          } else if (
-            sibCheck.status === 'unpinnable' ||
-            sibCheck.status === 'missing-lockfile-entry' ||
-            sibCheck.status === 'missing-lockfile'
-          ) {
+          } else if (isUnpinnableSpecStatus(sibCheck.status)) {
             hasUnpinnableLiveSibling = true;
           }
         }
@@ -1540,22 +1534,11 @@ export function isPinnableNpmTarballUrl(resolved, pkgName, expectedVersion) {
 }
 
 function readPrefixLockfileBounded(prefixDir) {
-  for (const fileName of ['npm-shrinkwrap.json', 'package-lock.json']) {
-    const lockPath = path.join(prefixDir, fileName);
-    const res = readJsonRegularBounded(lockPath, MAX_NPM_LOCKFILE_BYTES, prefixDir);
-    if (!res.ok) {
-      // npm prefers npm-shrinkwrap.json whenever it exists: only fall through when it is truly absent,
-      // never from an existing-but-unreadable/oversized/invalid shrinkwrap to package-lock.json.
-      if (res.reason === 'missing') continue;
-      return { ok: false, reason: `unreadable-lockfile (${res.reason})`, fileName };
-    }
-    const packages = res.json?.packages;
-    if (packages && typeof packages === 'object' && !Array.isArray(packages)) {
-      return { ok: true, fileName, lockPath, packages };
-    }
-    return { ok: false, reason: 'missing-packages-map', fileName };
-  }
-  return { ok: false, reason: 'missing-lockfile' };
+  return readPrefixLockfileWithHidden(
+    prefixDir,
+    (lockPath, maxBytes) => readJsonRegularBounded(lockPath, maxBytes, prefixDir),
+    MAX_NPM_LOCKFILE_BYTES
+  );
 }
 
 function findInstalledNpmSpecInPrefix(prefixDir, pkgName, expectedVersion) {
@@ -1615,6 +1598,7 @@ function findInstalledNpmSpecInPrefix(prefixDir, pkgName, expectedVersion) {
 function inspectInstalledAndLockfileSpec(prefixDir, lockfile, pkgName, expectedVersion) {
   const lockfileVersions = new Set();
   let foundUnpinnable = false;
+  let hiddenConflictReason = null;
   let matchedPinnableRelPath = null;
 
   if (lockfile?.ok && lockfile.packages) {
@@ -1644,6 +1628,19 @@ function inspectInstalledAndLockfileSpec(prefixDir, lockfile, pkgName, expectedV
       const installedVer = typeof manifestRes.json?.version === 'string' ? manifestRes.json.version.trim() : '';
       if (installedName !== pkgName || installedVer !== expectedVersion) continue;
 
+      const hiddenCheck = checkHiddenLockfileAgreement(
+        lockfile,
+        relKey,
+        pkgName,
+        expectedVersion,
+        isPinnableNpmTarballUrl,
+        deriveNpmPackageNameFromLockfilePath
+      );
+      if (!hiddenCheck.ok) {
+        hiddenConflictReason = hiddenCheck.reason;
+        continue;
+      }
+
       if (!matchedPinnableRelPath) {
         matchedPinnableRelPath = relKey;
       }
@@ -1652,6 +1649,9 @@ function inspectInstalledAndLockfileSpec(prefixDir, lockfile, pkgName, expectedV
 
   if (foundUnpinnable) {
     return { ok: false, status: 'unpinnable', seenVersions: [expectedVersion] };
+  }
+  if (hiddenConflictReason) {
+    return { ok: false, status: hiddenConflictReason, seenVersions: [expectedVersion] };
   }
   if (matchedPinnableRelPath) {
     return { ok: true, status: 'pinnable', relPath: matchedPinnableRelPath };
@@ -1864,20 +1864,7 @@ async function approveAndRebuildNpmScriptsUnlocked({
       const parsed = parseNpmPackageSpecParts(rawSpec);
       const check = inspectInstalledAndLockfileSpec(safePrefixDir, lockfile, parsed.pkgName, parsed.version);
       if (!check.ok) {
-        let error;
-        if (check.status === 'version-drift') {
-          const seenStr = check.seenVersions.length > 0 ? check.seenVersions.join(', ') : 'missing';
-          error = `Refused approval: installed version of ${parsed.pkgName} (${seenStr}) no longer matches reviewed version ${parsed.version}. Refresh and review again.`;
-        } else if (check.status === 'missing-lockfile') {
-          error = `Refused approval: cannot verify version-pinned identity for ${parsed.spec} because ${safePrefixDir} has no readable package-lock.json or npm-shrinkwrap.json. Review and approve manually with \`npm install-scripts\`.`;
-        } else if (check.status === 'unpinnable') {
-          error = `Refused approval: lockfile entry for ${parsed.spec} lacks a pinnable registry resolved URL (e.g. omit-lockfile-registry-resolved or local link); npm could record an unpinned approval. Review and approve manually.`;
-        } else if (check.status === 'missing-lockfile-entry') {
-          error = `Refused approval: installed ${parsed.spec} is missing a matching lockfile entry in ${lockfile?.fileName || 'package-lock.json'}; cannot guarantee a version-pinned approval. Review and approve manually.`;
-        } else {
-          error = `Refused approval: reviewed package ${parsed.spec} is no longer installed in ${safePrefixDir}.`;
-        }
-        return makeVerifyFailure(error, 'verify');
+        return makeVerifyFailure(formatSpecVerifyError(parsed, check, safePrefixDir, lockfile), 'verify');
       }
     }
   }
@@ -1895,11 +1882,7 @@ async function approveAndRebuildNpmScriptsUnlocked({
         if (siblingCheck.ok) {
           effectiveSeen.add(siblingSpec);
           effectiveApproveSpecs.push(siblingSpec);
-        } else if (
-          siblingCheck.status === 'unpinnable' ||
-          siblingCheck.status === 'missing-lockfile-entry' ||
-          siblingCheck.status === 'missing-lockfile'
-        ) {
+        } else if (isUnpinnableSpecStatus(siblingCheck.status)) {
           return makeVerifyFailure(
             `Refused approval: another installed version ${siblingSpec} is already approved in allowScripts but lacks a pinnable lockfile entry, so approving ${pkgName} could drop or unpin it. Review ${pkgJsonPath} manually.`,
             'verify'
@@ -2089,7 +2072,7 @@ async function approveAndRebuildNpmScriptsUnlocked({
           ? ' Restored prior package.json policy.'
           : ` Could not automatically restore ${pkgJsonPath} (${restoreRes.reason || 'unknown'}); inspect it manually.`;
         return makeVerifyFailure(
-          `Refused: npm wrote an unpinned allowScripts entry for ${parsed.pkgName} instead of pinning ${targetSpec}.${restoreNote}`,
+          formatUnpinnedApprovalError(parsed.pkgName, targetSpec, approveOutputLines, safePrefixDir, restoreNote),
           'approve',
           approveResult
         );
