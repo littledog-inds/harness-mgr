@@ -178,7 +178,7 @@ export function mergeSettingsEnv(layers) {
   return out;
 }
 
-const GEMINI_RESERVED_HOOK_KEYS = new Set(['enabled', 'disabled', 'notifications']);
+export const GEMINI_RESERVED_HOOK_KEYS = new Set(['enabled', 'disabled', 'notifications']);
 
 export function geminiHookEnablement(layers) {
   let enabledAll = true;

@@ -1,7 +1,7 @@
 // Doctor submodule: hooks.js
 
 import path from 'node:path';
-import { geminiHookEnablement, hookEditRef } from '../ecosystem/hooks-settings.js';
+import { GEMINI_RESERVED_HOOK_KEYS, geminiHookEnablement, hookEditRef } from '../ecosystem/hooks-settings.js';
 import { normalizeFsPath } from '../platform.js';
 import { lstatSafe } from '../fs-safe.js';
 import { isProtectedAuthFile } from '../ecosystem.js';
@@ -147,12 +147,28 @@ function tokenizeHookCommand(cmd) {
   return tokens;
 }
 
-function detectSlowUncachedRunner(rawCommand) {
+const NETWORK_HOOK_RUNNER_NAMES = new Set([
+  'curl',
+  'curl.exe',
+  'wget',
+  'wget.exe',
+  'ssh',
+  'ssh.exe',
+  'scp',
+  'scp.exe',
+  'sftp',
+  'sftp.exe',
+  'rsync',
+  'rsync.exe',
+]);
+const WARN_MISSING_TIMEOUT_COLLAPSE_THRESHOLD = 4;
+
+function unwrapHookCommandTokens(rawCommand) {
   const tokens = tokenizeHookCommand(rawCommand);
-  if (tokens.length === 0) return null;
+  if (tokens.length === 0) return [];
   let idx = 0;
   while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
-  if (idx >= tokens.length) return null;
+  if (idx >= tokens.length) return [];
 
   let curTokens = tokens.slice(idx);
   const firstBase = path.win32.basename(curTokens[0]).toLowerCase();
@@ -168,6 +184,19 @@ function detectSlowUncachedRunner(rawCommand) {
     while (innerIdx < curTokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(curTokens[innerIdx])) innerIdx++;
     curTokens = curTokens.slice(innerIdx);
   }
+  return curTokens;
+}
+
+function detectRemoteHookRunner(rawCommand) {
+  const curTokens = unwrapHookCommandTokens(rawCommand);
+  if (curTokens.length === 0) return null;
+  const execBase = path.win32.basename(curTokens[0]).toLowerCase();
+  if (!NETWORK_HOOK_RUNNER_NAMES.has(execBase)) return null;
+  return execBase.endsWith('.exe') ? execBase.slice(0, -4) : execBase;
+}
+
+function detectSlowUncachedRunner(rawCommand) {
+  const curTokens = unwrapHookCommandTokens(rawCommand);
   if (curTokens.length === 0) return null;
 
   const execBase = path.win32.basename(curTokens[0]).toLowerCase();
@@ -356,13 +385,17 @@ function hasExplicitHookTimeout(entry, parentEntry = null) {
   return false;
 }
 
-function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disableAllHooks, disabledNames = null }) {
+function extractSettingsHookRecords(
+  obj,
+  { harness, settingsPath, scope, disableAllHooks, disabledNames = null, reservedKeys = null }
+) {
   const records = [];
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return records;
   if (disableAllHooks || !obj.hooks || typeof obj.hooks !== 'object' || Array.isArray(obj.hooks)) return records;
 
   const normSettingsPath = normalizeFsPath(settingsPath || '');
   for (const [event, rawEntries] of Object.entries(obj.hooks)) {
+    if (reservedKeys && reservedKeys.has(event)) continue;
     const list = Array.isArray(rawEntries) ? rawEntries : [rawEntries];
     let idx = 0;
     for (const [entryIndex, entry] of list.entries()) {
@@ -431,6 +464,126 @@ function extractSettingsHookRecords(obj, { harness, settingsPath, scope, disable
   return records;
 }
 
+function defaultHookTimeoutHint(harness, event = '') {
+  if (harness === 'claude') {
+    return String(event).trim().toLowerCase() === 'sessionend'
+      ? '1.5s for SessionEnd'
+      : '600s default / 1.5s SessionEnd';
+  }
+  if (harness === 'gemini') return '60s default';
+  return 'harness built-in default';
+}
+
+function summarizeHookEvents(entries) {
+  const counts = new Map();
+  for (const e of entries) {
+    const ev = e.hook.event || 'unnamed';
+    counts.set(ev, (counts.get(ev) || 0) + 1);
+  }
+  return [...counts.entries()].map(([ev, n]) => (n > 1 ? `${ev} x${n}` : ev));
+}
+
+function appendMissingTimeoutFindings(buckets, items, issues) {
+  for (const bucket of buckets.values()) {
+    const { harness, scope, path: filePath, normPath, severity, entries } = bucket;
+    const shouldCollapse =
+      severity === 'info' ? entries.length >= 2 : entries.length >= WARN_MISSING_TIMEOUT_COLLAPSE_THRESHOLD;
+    if (!shouldCollapse) {
+      for (const { key, hook, safeHookMeta, runner } of entries) {
+        issues.push({
+          kind: 'hook-hygiene',
+          hygieneKind: 'missing-timeout',
+          harness: hook.harness,
+          event: hook.event,
+          ...(runner ? { runner } : {}),
+        });
+        const hint = defaultHookTimeoutHint(hook.harness, hook.event);
+        const detail = runner
+          ? `Synchronous ${hook.event} hook runs slow/network command "${runner}" without an explicit "timeout" and falls back to the harness's default command-hook timeout (${hint}), which can stall turns if the command hangs. Fix: set an explicit "timeout" suited to this command.`
+          : `Synchronous ${hook.event} hook omits an explicit "timeout" and uses the harness's built-in default command-hook timeout (${hint}). Explicit "timeout" is optional; set one only if you want a custom bound.`;
+        items.push({
+          key,
+          kind: 'hook-hygiene',
+          hygieneKind: 'missing-timeout',
+          ...(runner ? { runner } : {}),
+          severity,
+          title: runner
+            ? `Hook ${hook.name || hook.event || 'unnamed'} (${hook.harness}) — no timeout (${runner})`
+            : `Hook ${hook.name || hook.event || 'unnamed'} (${hook.harness}) — default timeout`,
+          subtitle: runner ? `no timeout (${runner})` : 'default timeout',
+          detail,
+          harness: hook.harness,
+          path: hook.path || null,
+          sizeBytes: 0,
+          hook: safeHookMeta,
+          actions: hook.path ? ['open-config', 'preview'] : [],
+        });
+      }
+      continue;
+    }
+
+    const eventList = summarizeHookEvents(entries);
+    const uniqueEvents = [...new Set(entries.map((e) => e.hook.event || 'unnamed'))];
+    const runners = [...new Set(entries.map((e) => e.runner).filter(Boolean))];
+    const hint = defaultHookTimeoutHint(harness);
+    const groupKey = `hook-timeout-group:${severity}:${harness}:${scope}:${normPath || 'inline'}`;
+    issues.push({
+      kind: 'hook-hygiene',
+      hygieneKind: 'missing-timeout',
+      harness,
+      event: uniqueEvents.join(', '),
+      count: entries.length,
+      collapsed: true,
+    });
+    const detail =
+      severity === 'warn'
+        ? `${entries.length} synchronous hooks (${eventList.join(', ')}) invoke slow/network runners (${runners.join(', ')}) without an explicit "timeout" and fall back to the harness's default command-hook timeout (${hint}). Fix: set explicit "timeout" values suited to these commands.`
+        : `${entries.length} synchronous hooks (${eventList.join(', ')}) omit an explicit "timeout" and use the harness's built-in default command-hook timeout (${hint}). Explicit "timeout" is optional; set one only where you want a custom bound.`;
+    items.push({
+      key: groupKey,
+      kind: 'hook-hygiene',
+      hygieneKind: 'missing-timeout',
+      severity,
+      collapsed: true,
+      hookCount: entries.length,
+      events: uniqueEvents,
+      title:
+        severity === 'warn'
+          ? `${entries.length} slow/network hooks (${harness}) — no timeout`
+          : `${entries.length} hooks (${harness}) — using default timeout`,
+      subtitle: severity === 'warn' ? `${entries.length} hooks · no timeout` : `${entries.length} hooks · default timeout`,
+      detail,
+      harness,
+      path: filePath || null,
+      sizeBytes: 0,
+      hook: {
+        harness,
+        scope,
+        path: filePath || null,
+        event: uniqueEvents.join(', '),
+        name: `${entries.length} hooks`,
+        hasTimeout: false,
+        isAsync: false,
+        enabled: true,
+      },
+      actions: filePath ? ['open-config', 'preview'] : [],
+    });
+  }
+}
+
+function recordMissingTimeoutCandidate(buckets, seenTimeoutKeys, h, safeHookMeta, timeoutRiskRunner) {
+  const timeoutKey = `hook-timeout:${h.id}`;
+  if (seenTimeoutKeys.has(timeoutKey)) return;
+  seenTimeoutKeys.add(timeoutKey);
+  const severity = timeoutRiskRunner ? 'warn' : 'info';
+  const normPath = h.path ? normalizeFsPath(h.path) : '';
+  const bucketKey = `${h.harness}:${h.scope}:${normPath}:${severity}`;
+  if (!buckets.has(bucketKey)) {
+    buckets.set(bucketKey, { harness: h.harness, scope: h.scope, path: h.path || null, normPath, severity, entries: [] });
+  }
+  buckets.get(bucketKey).entries.push({ key: timeoutKey, hook: h, safeHookMeta, runner: timeoutRiskRunner });
+}
+
 export function collectHookHygieneIssues(ecosystem, opts = {}) {
   const items = [];
   const issues = [];
@@ -496,6 +649,7 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
           scope: layer.scope,
           disableAllHooks: !enabledAll,
           disabledNames,
+          reservedKeys: GEMINI_RESERVED_HOOK_KEYS,
         })
       );
     }
@@ -534,6 +688,7 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
   const seenCrlfKeys = new Set();
   const seenTimeoutKeys = new Set();
   const seenRunnerKeys = new Set();
+  const missingTimeoutBuckets = new Map();
 
   for (const h of hookRecords) {
     const baseDir =
@@ -599,29 +754,12 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
     const isSyncLifecycle = !h.isAsync && SYNC_LIFECYCLE_HOOK_EVENTS.has(eventLower);
     if (!isSyncLifecycle) continue;
 
+    const slowRunner = detectSlowUncachedRunner(h.command);
+    const timeoutRiskRunner = slowRunner || detectRemoteHookRunner(h.command);
     if (h.timeoutKnown && !h.hasTimeout) {
-      const timeoutKey = `hook-timeout:${h.id}`;
-      if (!seenTimeoutKeys.has(timeoutKey)) {
-        seenTimeoutKeys.add(timeoutKey);
-        issues.push({ kind: 'hook-hygiene', hygieneKind: 'missing-timeout', harness: h.harness, event: h.event });
-        items.push({
-          key: timeoutKey,
-          kind: 'hook-hygiene',
-          hygieneKind: 'missing-timeout',
-          severity: 'warn',
-          title: `Hook ${h.name || h.event || 'unnamed'} (${h.harness}) — no timeout`,
-          subtitle: 'no timeout',
-          detail: `Synchronous ${h.event} hook omits an explicit "timeout" field and falls back to the harness's default command-hook timeout, which can stall turns if the command hangs. Fix: set a shorter explicit "timeout" value on this hook entry.`,
-          harness: h.harness,
-          path: h.path || null,
-          sizeBytes: 0,
-          hook: safeHookMeta,
-          actions: h.path ? ['open-config', 'preview'] : [],
-        });
-      }
+      recordMissingTimeoutCandidate(missingTimeoutBuckets, seenTimeoutKeys, h, safeHookMeta, timeoutRiskRunner);
     }
 
-    const slowRunner = detectSlowUncachedRunner(h.command);
     if (slowRunner) {
       const runnerKey = `hook-runner:${h.id}`;
       if (!seenRunnerKeys.has(runnerKey)) {
@@ -646,5 +784,6 @@ export function collectHookHygieneIssues(ecosystem, opts = {}) {
     }
   }
 
+  appendMissingTimeoutFindings(missingTimeoutBuckets, items, issues);
   return { items, issues };
 }

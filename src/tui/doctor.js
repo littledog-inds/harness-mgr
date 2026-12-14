@@ -328,7 +328,7 @@ function doctorKindBadge(item) {
       return theme.err(c.bold(`${icons.error} stat`));
     case 'hook-crlf':
     case 'hook-hygiene':
-      return theme.warn(`${icons.warn} hook`);
+      return sev === 'info' ? theme.info(`${icons.avail} hook`) : theme.warn(`${icons.warn} hook`);
     case 'hook-duplicate':
       return theme.warn(`${icons.dup} hook`);
     case 'instruction-shadowing':
