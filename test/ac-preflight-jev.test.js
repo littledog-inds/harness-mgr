@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { collectDiff, evaluate, preflight, uncheckedCriteria } from '../scripts/ac-preflight-jev.mjs';
+import { pathToFileURL } from 'node:url';
+import {
+  collectDiff,
+  compactDiff,
+  evaluate,
+  finalizeCompactedVerdict,
+  formatPrEvidence,
+  preflight,
+  rangeMatchesHead,
+  sameOutputTarget,
+  uncheckedCriteria,
+} from '../scripts/ac-preflight-jev.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const body = [
@@ -14,9 +25,28 @@ const body = [
   '- [ ] Handle an empty result.', '## Later', '- [ ] unrelated',
 ].join('\r\n');
 const diff = 'diff --git a/view.js b/view.js\n@@ -1 +1 @@\n-return null;\n+return [];';
+const allChecksPassed = [
+  'lint passed',
+  'typecheck passed',
+  'man:check passed',
+  'api:check (types) passed',
+  'api:check (docs) passed',
+  'trust:check passed',
+  'tests (includes docs-sync) passed',
+];
 const sample = { issue: '42', tests: ['unit tests passed'], key: 'fixture-only', diff, body };
 const reply = (a, b) => ({ answers: { ac1: { type: 'noul', noul: a }, ac2: { type: 'noul', noul: b } },
   usage: { input_tokens: 120, output_tokens: 8 } });
+
+function isolatedGitEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  for (const key of Object.keys(env)) {
+    if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|PREFIX|SUPER_PREFIX)$/i.test(key)) {
+      delete env[key];
+    }
+  }
+  return env;
+}
 
 test('extract unchecked criteria in order, including subheadings and wrapped lines', () => {
   assert.deepEqual(uncheckedCriteria(body), ['Show the result on two lines.', 'Handle an empty result.']);
@@ -44,7 +74,12 @@ for (const [score, expected] of [[1, 'pass'], [0.8, 'pass'], [0.5, 'pass'], [0.2
     assert.equal(result.verdict, expected);
     assert.equal(result.tokens, 128);
     assert.ok(result.elapsedMs >= 0);
-    assert.deepEqual(result.criteria[1], { ac: 'ac2', noul: score });
+    assert.deepEqual(result.criteria[1], {
+      ac: 'ac2',
+      text: 'Handle an empty result.',
+      noul: score,
+      method: 'jev',
+    });
   });
 }
 
@@ -92,10 +127,11 @@ test('the request deadline covers a stalled response body', async () => {
   }
 });
 
-test('staged and branch modes use only the requested Git changes', (t) => {
+test('staged, branch, range and fallback diff modes use the requested Git changes', (t) => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-'));
   t.after(() => rmTemp(cwd));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
   git('init', '-q');
   git('config', 'core.autocrlf', 'false');
   const write = (text) => fs.writeFileSync(path.join(cwd, 'file.txt'), text + '\n');
@@ -106,8 +142,20 @@ test('staged and branch modes use only the requested Git changes', (t) => {
   write('base'); git('add', 'file.txt'); commit();
   const base = git('rev-parse', 'HEAD').trim();
   write('committed'); git('add', 'file.txt'); commit();
+  const head = git('rev-parse', 'HEAD').trim();
+  // Empty staged diff falls back to fallbackBase when provided, or stays empty without fallbackBase.
+  assert.equal(collectDiff(undefined, git).trim(), '');
+  const fallback = collectDiff(undefined, git, { fallbackBase: ['nonexistent-ref', base] });
+  assert.match(fallback, /\+committed/);
+  assert.equal(collectDiff(undefined, git, { fallbackBase: ['nonexistent-ref'] }).trim(), '');
+
+  // Explicit two-ref range works and rejects malformed ranges or git options.
+  const range = collectDiff(`${base}...${head}`, git);
+  assert.match(range, /\+committed/);
+  assert.throws(() => collectDiff(`${base}...${head}...${head}`, git));
+
   write('staged'); git('add', 'file.txt'); write('unstaged');
-  const staged = collectDiff(undefined, git);
+  const staged = collectDiff(undefined, git, { fallbackBase: [base] });
   assert.match(staged, /\+staged/);
   assert.doesNotMatch(staged, /unstaged/);
   const branch = collectDiff(base, git);
@@ -116,18 +164,75 @@ test('staged and branch modes use only the requested Git changes', (t) => {
   assert.throws(() => collectDiff('--output=unexpected', git));
 });
 
+test('compactDiff prioritizes implementation files, summarizes all files, and stays within byte budget', () => {
+  const makeSection = (filePath, lines) =>
+    [
+      `diff --git a/${filePath} b/${filePath}`,
+      `--- a/${filePath}`,
+      `+++ b/${filePath}`,
+      '@@ -0,0 +1,200 @@',
+      ...lines.map((l) => `+${l}`),
+    ].join('\n');
+
+  const bigGenerated = makeSection('types/types.d.ts', Array.from({ length: 400 }, (_, i) => `export type Gen${i} = string; // ${'g'.repeat(40)}`));
+  const bigTest = makeSection('test/big-feature.test.js', Array.from({ length: 400 }, (_, i) => `test('case ${i}', () => { /* ${'t'.repeat(40)} */ });`));
+  const impl = makeSection('src/feature.js', ['export function runFeature() {', '  return "ok — ✓";', '}']);
+  const raw = [bigGenerated, bigTest, impl].join('\n');
+
+  assert.equal(compactDiff(impl, 4096), impl);
+  const budget = 4096;
+  const compacted = compactDiff(raw, budget);
+  assert.ok(Buffer.byteLength(compacted, 'utf8') <= budget, 'compacted diff must stay strictly within budget');
+  assert.match(compacted, /^\[compacted diff: 3 files,/);
+  assert.match(compacted, /- types\/types\.d\.ts \(\+400\/-0\)/);
+  assert.match(compacted, /- test\/big-feature\.test\.js \(\+400\/-0\)/);
+  assert.match(compacted, /- src\/feature\.js \(\+3\/-0\)/);
+  assert.match(compacted, /export function runFeature\(\)/, 'implementation file must be preserved ahead of huge generated/test diffs');
+
+  // Unused budget from a tiny test file must be redistributed to a larger implementation file.
+  const largeImpl = makeSection('src/core.js', Array.from({ length: 120 }, (_, i) => `export const line${i} = "${'a'.repeat(50)}";`));
+  const tinyTest = makeSection('test/core.test.js', ['// tiny']);
+  const redistributed = compactDiff([largeImpl, tinyTest].join('\n'), 5000);
+  assert.ok(Buffer.byteLength(redistributed, 'utf8') <= 5000);
+  assert.ok(Buffer.byteLength(redistributed, 'utf8') > 4200, 'should reuse unused budget from tiny file for large implementation file');
+
+  // Nondefault diff.noprefix headers preserve implementation priority over generated files.
+  const noPrefixGenerated = [
+    'diff --git types/types.d.ts types/types.d.ts',
+    '--- types/types.d.ts',
+    '+++ types/types.d.ts',
+    '@@ -0,0 +1,200 @@',
+    ...Array.from({ length: 200 }, (_, i) => `+export type Gen${i} = string; // ${'g'.repeat(40)}`),
+  ].join('\n');
+  const noPrefixImpl = [
+    'diff --git src/real.js src/real.js',
+    '--- src/real.js',
+    '+++ src/real.js',
+    '@@ -0,0 +1,2 @@',
+    '+export const realFeature = true;',
+  ].join('\n');
+  const compactedNoPrefix = compactDiff([noPrefixGenerated, noPrefixImpl].join('\n'), 2048);
+  assert.match(compactedNoPrefix, /- src\/real\.js \(\+1\/-0\)/);
+  assert.match(compactedNoPrefix, /export const realFeature = true;/);
+
+  // Non-git-diff blobs are left untouched so evaluate() rejects them safely.
+  const blob = 'x'.repeat(5000);
+  assert.equal(compactDiff(blob, 1024), blob);
+});
+
 test('deterministic failures and missing criteria stop before commit; uncertain and offline results reach the hook', async () => {
   for (const mode of ['error', 'missing', 'pass', 'skip']) {
     const events = [];
     const warnings = [];
     const status = await preflight({ issue: '42', commit: true }, {
       check(args) { events.push(args.join(' ')); return mode === 'error' ? 1 : 0; },
-      assessChange(issue, base, tests) {
+      assessChange(issue, base, tests, opts) {
         events.push('jev');
         assert.equal(issue, '42');
         assert.equal(base, undefined);
         assert.equal(tests.length, 7);
-        return { verdict: mode, criteria: [{ ac: 'ac1', noul: mode === 'missing' ? 0 : 0.5 }] };
+        assert.equal(opts.commit, true);
+        return { verdict: mode, criteria: [{ ac: 'ac1', text: 'First AC', noul: mode === 'missing' ? 0 : 0.5, method: 'jev' }] };
       },
       log: () => {}, warn: (message) => warnings.push(message),
       commitStaged() { events.push('commit'); return 0; },
@@ -145,17 +250,309 @@ test('deterministic failures and missing criteria stop before commit; uncertain 
   }
 });
 
-test('skip satisfied deterministic-only ACs and preserve original unchecked ordinals for mixed ACs', async () => {
-  const body = '## Acceptance Criteria\n- [ ] Run `npm run lint` and `npm test`.\n- [ ] Test the empty result and run npm test.';
+test('skip satisfied deterministic-only ACs from Jev calls only when matching checks passed', async () => {
+  const mixedBody = '## Acceptance Criteria\n- [ ] Run `npm run lint` and `npm test`.\n- [ ] Test the empty result and run npm test.';
   let ids;
-  const result = await evaluate({ ...sample, body, fetchImpl: async (_, init) => {
+  const result = await evaluate({ ...sample, tests: allChecksPassed, body: mixedBody, fetchImpl: async (_, init) => {
     ids = Object.keys(JSON.parse(init.body).questions);
-    const data = reply(0.1, 0.2);
+    const data = reply(0.1, 0.92);
     delete data.answers.ac1;
     return Response.json(data);
   } });
   assert.deepEqual(ids, ['ac2']);
   assert.equal(result.verdict, 'pass');
+  assert.deepEqual(result.criteria, [
+    { ac: 'ac1', text: 'Run `npm run lint` and `npm test`.', noul: null, method: 'checks' },
+    { ac: 'ac2', text: 'Test the empty result and run npm test.', noul: 0.92, method: 'jev' },
+  ]);
+
+  // If lint or full-suite tests did not pass, do NOT auto-certify them — keep them in Jev questions.
+  let unverifiedIds;
+  await evaluate({ ...sample, tests: ['unit tests passed'], body: mixedBody, fetchImpl: async (_, init) => {
+    unverifiedIds = Object.keys(JSON.parse(init.body).questions);
+    return Response.json(reply(0.8, 0.9));
+  } });
+  assert.deepEqual(unverifiedIds, ['ac1', 'ac2']);
+
+  let partialSuiteIds;
+  await evaluate({
+    ...sample,
+    tests: ['unit tests passed'],
+    body: '## Acceptance Criteria\n- [ ] Run `npm test`.',
+    fetchImpl: async (_, init) => {
+      partialSuiteIds = Object.keys(JSON.parse(init.body).questions);
+      const data = reply(0.9, 0.9);
+      delete data.answers.ac2;
+      return Response.json(data);
+    },
+  });
+  assert.deepEqual(partialSuiteIds, ['ac1']);
+
+  // All-check-only criteria pass deterministically without calling Jev when matching checks passed.
+  let calls = 0;
+  const checksOnly = await evaluate({
+    ...sample,
+    tests: allChecksPassed,
+    body: '## Acceptance Criteria\n- [ ] Run `npm run lint` and `npm test`.',
+    fetchImpl: () => { calls++; },
+  });
+  assert.equal(calls, 0);
+  assert.equal(checksOnly.verdict, 'pass');
+  assert.equal(checksOnly.tokens, 0);
+  assert.deepEqual(checksOnly.criteria, [
+    { ac: 'ac1', text: 'Run `npm run lint` and `npm test`.', noul: null, method: 'checks' },
+  ]);
+});
+
+test('formatPrEvidence emits verifiable Markdown checklist blocks and never checks skipped/low-score items', () => {
+  const md = formatPrEvidence({
+    issue: '981',
+    verdict: 'pass',
+    criteria: [
+      { ac: 'ac1', text: 'Compact large diffs cleanly', noul: 0.96, method: 'jev' },
+      { ac: 'ac2', text: 'Handle uncertain item\nwith newline', noul: 0.34, method: 'jev' },
+      { ac: 'ac3', text: 'Run `npm test`', noul: null, method: 'checks' },
+    ],
+  });
+  assert.equal(md, [
+    '<!-- hm-ac-evidence -->',
+    '### Acceptance Criteria Verification (#981)',
+    '- [x] Compact large diffs cleanly (jev: 0.96)',
+    '- [ ] Handle uncertain item with newline (jev: 0.34)',
+    '- [x] Run `npm test` (checks: pass)',
+    '<!-- /hm-ac-evidence -->',
+  ].join('\n'));
+
+  const skipped = formatPrEvidence({ issue: '981', verdict: 'skip', reason: 'no API key' });
+  assert.match(skipped, /<!-- hm-ac-evidence -->/);
+  assert.match(skipped, /Verification skipped: no API key/);
+  assert.doesNotMatch(skipped, /- \[x\]/i);
+});
+
+test('preflight writes clean JSONL to --json-out and PR evidence to stdout/--evidence-out', async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-out-'));
+  t.after(() => rmTemp(tempRoot));
+  const jsonOut = path.join(tempRoot, 'telemetry', 'jev.jsonl');
+  const evidenceOut = path.join(tempRoot, 'evidence.md');
+  const logged = [];
+
+  const status = await preflight({
+    issue: '981',
+    diffRef: 'origin/main',
+    jsonOut,
+    formatPrEvidence: true,
+    evidenceOut,
+  }, {
+    check: () => 0,
+    assessChange: async (issue, base) => {
+      assert.equal(issue, '981');
+      assert.equal(base, 'origin/main');
+      return {
+        verdict: 'pass',
+        criteria: [{ ac: 'ac1', text: 'Compact large diffs', noul: 0.95, method: 'jev' }],
+        elapsedMs: 120,
+        tokens: 4000,
+        diffBytes: 123340,
+        compacted: true,
+      };
+    },
+    log: (line) => logged.push(line),
+    warn: () => {},
+  });
+
+  assert.equal(status, 0);
+  const jsonLines = fs.readFileSync(jsonOut, 'utf8').trim().split('\n');
+  assert.equal(jsonLines.length, 1);
+  const parsed = JSON.parse(jsonLines[0]);
+  assert.equal(parsed.issue, '981');
+  assert.equal(parsed.verdict, 'pass');
+  assert.equal(parsed.compacted, true);
+  assert.equal(parsed.criteria[0].text, 'Compact large diffs');
+
+  const expectedEvidence = [
+    '<!-- hm-ac-evidence -->',
+    '### Acceptance Criteria Verification (#981)',
+    '- [x] Compact large diffs (jev: 0.95)',
+    '<!-- /hm-ac-evidence -->',
+  ].join('\n');
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0], expectedEvidence);
+  assert.equal(fs.readFileSync(evidenceOut, 'utf8').trim(), expectedEvidence);
+});
+
+test('runCheck routes child stdout to stderr so preflight stdout stays pure structured output', () => {
+  const modUrl = pathToFileURL(path.resolve('scripts/ac-preflight-jev.mjs')).href;
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { runCheck } from ${JSON.stringify(modUrl)}; const rc = runCheck(['-e', 'console.log("NOISY_TEST_LINE")']); console.log(JSON.stringify({ ok: rc === 0 }));`,
+    ],
+    { encoding: 'utf8', shell: false, windowsHide: true },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), '{"ok":true}');
+  assert.match(child.stderr, /NOISY_TEST_LINE/);
+});
+
+test('rangeMatchesHead rejects A...B ranges whose right endpoint does not match HEAD', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-head-'));
+  t.after(() => rmTemp(cwd));
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  git('config', 'core.autocrlf', 'false');
+  const emptyHooks = path.join(cwd, 'empty-hooks');
+  fs.mkdirSync(emptyHooks);
+  const commit = (text) => {
+    fs.writeFileSync(path.join(cwd, 'file.txt'), text + '\n');
+    git('add', 'file.txt');
+    git('-c', 'core.hooksPath=' + emptyHooks, '-c', 'commit.gpgsign=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', text);
+    return git('rev-parse', 'HEAD').trim();
+  };
+  const revA = commit('a');
+  const revB = commit('b');
+  const revC = commit('c');
+  assert.equal(rangeMatchesHead(`${revA}...${revC}`, git), true);
+  assert.equal(rangeMatchesHead(`${revA}...HEAD`, git), true);
+  assert.equal(rangeMatchesHead(revA, git), true);
+  assert.equal(rangeMatchesHead(`${revA}...${revB}`, git), false);
+});
+
+test('collectDiff propagates diff capture failures after resolving a fallback ref', () => {
+  const err = Object.assign(new Error('Output too large'), { code: 'ENOBUFS' });
+  const fakeGit = (...args) => {
+    if (args.includes('--cached')) return '';
+    if (args[0] === 'rev-parse') return 'a'.repeat(40);
+    if (args.includes('diff')) throw err;
+    throw new Error('unexpected git call');
+  };
+  assert.throws(
+    () => collectDiff(undefined, fakeGit, { fallbackBase: ['origin/main', 'main'] }),
+    (thrown) => thrown === err,
+  );
+});
+
+test('sameOutputTarget detects aliased non-existent files through directory symlinks/junctions', (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-alias-'));
+  t.after(() => rmTemp(tempRoot));
+  const realDir = path.join(tempRoot, 'reports');
+  const aliasDir = path.join(tempRoot, 'out');
+  fs.mkdirSync(realDir);
+  try {
+    fs.symlinkSync(realDir, aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+      t.skip('directory symlink/junction creation requires privileges on this host');
+      return;
+    }
+    throw err;
+  }
+  assert.equal(sameOutputTarget(path.join(aliasDir, 'result.out'), path.join(realDir, 'result.out')), true);
+  assert.equal(sameOutputTarget(path.join(aliasDir, 'a.jsonl'), path.join(realDir, 'b.md')), false);
+});
+
+test('compacted diffs downgrade missing verdict to incomplete so omitted hunks do not false-block commit', async () => {
+  const finalized = finalizeCompactedVerdict(
+    {
+      issue: '981',
+      verdict: 'missing',
+      criteria: [
+        { ac: 'ac1', text: 'First AC', noul: 0.95, method: 'jev' },
+        { ac: 'ac2', text: 'Omitted hunk AC', noul: 0.05, method: 'jev' },
+      ],
+    },
+    { diffBytes: 123_340, compacted: true },
+  );
+  assert.equal(finalized.verdict, 'incomplete');
+  assert.equal(finalized.compacted, true);
+  const md = formatPrEvidence(finalized);
+  assert.match(md, /- \[x\] First AC \(jev: 0\.95\)/);
+  assert.match(md, /- \[ \] Omitted hunk AC \(jev: 0\.05\)/);
+  assert.match(md, /diff was compacted/);
+
+  const warnings = [];
+  let committed = false;
+  const status = await preflight({ issue: '981', commit: true }, {
+    check: () => 0,
+    assessChange: async () => finalized,
+    log: () => {},
+    warn: (m) => warnings.push(m),
+    commitStaged: () => { committed = true; return 0; },
+  });
+  assert.equal(status, 0);
+  assert.equal(committed, true);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /compacted diff/);
+});
+
+test('runCommit routes git commit stdout to stderr so structured stdout stays clean', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-commit-'));
+  t.after(() => rmTemp(cwd));
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  const emptyHooks = path.join(cwd, 'empty-hooks');
+  fs.mkdirSync(emptyHooks);
+  git('config', 'core.hooksPath', emptyHooks);
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  fs.writeFileSync(path.join(cwd, 'file.txt'), 'hello\n');
+  git('add', 'file.txt');
+  const msgWriter = path.join(cwd, 'write-msg.mjs');
+  fs.writeFileSync(msgWriter, "import fs from 'node:fs'; fs.writeFileSync(process.argv[2], 'fixture commit\\n');\n");
+  const modUrl = pathToFileURL(path.resolve('scripts/ac-preflight-jev.mjs')).href;
+  const child = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { runCommit } from ${JSON.stringify(modUrl)}; const rc = runCommit(); console.log(JSON.stringify({ rc }));`,
+    ],
+    {
+      cwd,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+      env: isolatedGitEnv({
+        HM_TEST_NODE: process.execPath,
+        HM_TEST_MSG_SCRIPT: msgWriter,
+        GIT_EDITOR: '"$HM_TEST_NODE" "$HM_TEST_MSG_SCRIPT"',
+      }),
+    },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), '{"rc":0}');
+  assert.match(child.stderr, /fixture commit|1 file changed/);
+});
+
+test('preflight refuses to write --json-out through a symbolic link', async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-sym-'));
+  t.after(() => rmTemp(tempRoot));
+  const target = path.join(tempRoot, 'target.txt');
+  const link = path.join(tempRoot, 'link.jsonl');
+  fs.writeFileSync(target, 'keep\n', 'utf8');
+  try {
+    fs.symlinkSync(target, link);
+  } catch (err) {
+    if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+      t.skip('symlink creation requires elevated privileges on this host');
+      return;
+    }
+    throw err;
+  }
+  await assert.rejects(() =>
+    preflight({ issue: '981', jsonOut: link }, {
+      check: () => 0,
+      assessChange: async () => ({ verdict: 'skip', reason: 'no API key' }),
+      log: () => {},
+      warn: () => {},
+    }),
+  );
+  assert.equal(fs.readFileSync(target, 'utf8'), 'keep\n');
 });
 
 test('criteria heading variants, tab-separated tasks and empty tasks', () => {
@@ -167,7 +564,7 @@ test('criteria heading variants, tab-separated tasks and empty tasks', () => {
 
 test('long hostile issue text is processed in linear time', async () => {
   const filler = ' '.repeat(60_000);
-  const hostile = ['## Acceptance Criteria' + filler + 'x', '- [ ] ' + filler + ' ',
+  const hostile = ['## Acceptance Criteria' + filler + 'x', '- [ ] ' + filler + '\u2028',
     '- [ ] npm test' + '.'.repeat(30_000) + 'x', '- [ ] run' + filler + 'pas'].join('\n');
   const start = performance.now();
   uncheckedCriteria(hostile);
@@ -181,15 +578,26 @@ test('check-only detection accepts serial-comma lists and rejects empty or mixed
   const body = ['## Acceptance Criteria', '- [ ] `npm run lint`, and `npm test` pass.',
     '- [ ] Run npm run typecheck && npm run man:check;', '- [ ] ,', '- [ ] Run npm test on Windows.'].join('\n');
   let ids;
-  await evaluate({ ...sample, body, fetchImpl: async (_, init) => {
+  await evaluate({ ...sample, tests: allChecksPassed, body, fetchImpl: async (_, init) => {
     ids = Object.keys(JSON.parse(init.body).questions);
     return Response.json({});
   } });
   assert.deepEqual(ids, ['ac3', 'ac4']);
 });
 
-test('invalid arguments return usage status 2 before any check runs', async () => {
-  for (const args of [{ issue: '0' }, { issue: '42abc' }, { issue: '-1' }, { issue: '42', base: 'main', commit: true }, {}]) {
+test('invalid arguments and colliding output paths return usage status 2 before any check runs', async () => {
+  for (const args of [
+    { issue: '0' },
+    { issue: '42abc' },
+    { issue: '-1' },
+    { issue: '42', base: 'main', commit: true },
+    { issue: '42', diffRef: 'main', commit: true },
+    { issue: '42', fallbackBase: 'origin/main', commit: true },
+    { issue: '42', base: 'main', fallbackBase: 'origin/main' },
+    { issue: '42', base: 'main', diffRef: 'origin/main' },
+    { issue: '42', jsonOut: 'out/same.jsonl', evidenceOut: './out/same.jsonl' },
+    {},
+  ]) {
     const warnings = [];
     const status = await preflight(/** @type {any} */ (args), {
       check() { throw new Error('should not run'); }, assessChange() { throw new Error('should not run'); },
