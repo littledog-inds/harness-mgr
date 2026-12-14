@@ -586,7 +586,7 @@ export function inspectSkillFrontmatter(text, { truncatedRead = false, totalFile
 
 export function collectBoundedMarkdownAndDanglingSymlinks(
   rootDir,
-  { maxDepth = MAX_RULES_WALK_DEPTH, maxEntries = MAX_RULES_WALK_ENTRIES, fileMatcher = null } = {}
+  { maxDepth = MAX_RULES_WALK_DEPTH, maxEntries = MAX_RULES_WALK_ENTRIES, fileMatcher = null, skipDir = null } = {}
 ) {
   const files = [];
   const danglingSymlinks = [];
@@ -639,7 +639,7 @@ export function collectBoundedMarkdownAndDanglingSymlinks(
           continue;
         }
         if (lst.isDirectory()) {
-          if (depth < maxDepth && !SUBDIR_SKIP_NAMES.has(entry.name)) {
+          if (depth < maxDepth && !SUBDIR_SKIP_NAMES.has(entry.name) && (!skipDir || !skipDir(entry.name, full, depth))) {
             stack.push({ dir: full, depth: depth + 1 });
           }
           continue;
