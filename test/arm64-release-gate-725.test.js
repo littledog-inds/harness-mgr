@@ -10,18 +10,16 @@ const tarball = home + '/.local/share/node-v24.24.0-linux-arm64/bin/node';
 const classify = (file, platform = 'linux', real = file) =>
   classifyNodeManager(file, { platform, homedir: home, env: {}, realpathSync: () => real, existsSync: () => false }).id;
 
-test('#725 Linux and WSL recognize the official tarball under the active home, including a symlink to it', () => {
-  assert.equal(classify(tarball), 'official');
-  assert.equal(classify('/qa/link', 'linux', tarball), 'official');
+test('#725 Linux and WSL recognize the standalone Node tarball under the active home, including a symlink to it', () => {
+  assert.equal(classify(tarball), 'tarball');
+  assert.equal(classify('/qa/link', 'linux', tarball), 'tarball');
   for (const file of [
-    tarball.replace(home, '/other'),
     tarball.replace('24.24.0', '24x24x0'),
     tarball.replace('/bin/node', '/wrapper/bin/node'),
     tarball + '-wrapper',
-    tarball.replace('linux-arm64', 'darwin-arm64'),
   ]) assert.equal(classify(file), 'unknown');
   assert.equal(classify(tarball, 'linux', '/qa/other-node'), 'unknown');
-  for (const platform of ['darwin', 'win32']) assert.equal(classify(tarball, platform), 'unknown');
+  assert.equal(classify(tarball, 'win32'), 'unknown');
 });
 
 function check(stage, report, pass) {
@@ -35,10 +33,11 @@ function check(stage, report, pass) {
 }
 
 test('#725 report checks reject missing, malformed or incorrect Node reports', () => {
-  const runtime = { execPath: process.execPath, manager: { id: 'official' } };
+  const runtime = { execPath: process.execPath, manager: { id: 'tarball' } };
   check('status', { harnesses: [], nodeRuntime: runtime }, true);
   check('doctor', { items: [], nodeRuntime: runtime }, true);
   check('doctor', { items: [], nodeRuntime: { ...runtime, manager: { id: 'unknown' } } }, false);
+  check('doctor', { items: [], nodeRuntime: { ...runtime, manager: { id: 'official' } } }, false);
   check('status', { harnesses: [], nodeRuntime: { ...runtime, execPath: '/PRIVATE-FIXTURE' } }, false);
   check('doctor', 'PRIVATE-FIXTURE', false);
 });

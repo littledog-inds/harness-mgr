@@ -11,6 +11,7 @@ on:
       - 'scripts/arm64-release-gate.sh'
       - 'scripts/lib/arm64-release-checks.mjs'
       - 'src/node-runtime.js'
+      - 'src/node-tarball-layout.js'
 
 permissions:
   contents: read

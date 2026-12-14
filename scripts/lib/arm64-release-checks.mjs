@@ -26,7 +26,7 @@ if (stage === '--wsl' || stage === '--container') {
     case 'doctor':
       assert.ok(Array.isArray(stage === 'status' ? report.harnesses : report.items), 'unexpected CLI report');
       assert.ok(report.nodeRuntime?.execPath === process.execPath, 'wrong Node path');
-      assert.ok(report.nodeRuntime.manager?.id === 'official', 'standalone Node tarball not detected');
+      assert.ok(report.nodeRuntime.manager?.id === 'tarball', 'standalone Node tarball not detected');
       break;
     case 'install':
       assert.ok(report.ok === true && report.id === 'util-gh', 'gh install failed');
