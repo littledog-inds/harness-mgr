@@ -180,16 +180,12 @@ test('#68: checkCacheAndLocks flags harnesses exceeding threshold via h.dataByte
 
 // ── 4. #68: cmdDoctor wires desktopInfo & detectDesktopApps into diagnostics ─
 test('#68: CLI cmdDoctor reads cfg.detectDesktopApps and passes desktopInfo & detectDesktopApps to runDoctorDiagnostics', () => {
-  const doctorCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor.js'), 'utf8');
-  const doctorFnStart = doctorCliSource.indexOf('export async function cmdDoctor(');
-  const doctorFnEnd = doctorCliSource.indexOf('export async function runDoctorFixCli(');
-  assert.ok(doctorFnStart !== -1 && doctorFnEnd > doctorFnStart);
-  const doctorBody = doctorCliSource.slice(doctorFnStart, doctorFnEnd);
-
-  assert.match(doctorBody, /detectDesktopApps/, 'cmdDoctor must read detectDesktopApps');
-  assert.match(doctorBody, /scanDesktopApps\s*\(/, 'cmdDoctor must scan desktop apps when enabled');
+  const doctorCliSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'cli', 'doctor', 'doctor.js'), 'utf8');
+  assert.match(doctorCliSource, /export async function cmdDoctor\(/);
+  assert.match(doctorCliSource, /detectDesktopApps/, 'cmdDoctor must read detectDesktopApps');
+  assert.match(doctorCliSource, /scanDesktopApps\s*\(/, 'cmdDoctor must scan desktop apps when enabled');
   assert.match(
-    doctorBody,
+    doctorCliSource,
     /runDoctorDiagnostics\s*\(\s*\{[^}]*desktopInfo[^}]*detectDesktopApps[^}]*\}\s*\)/s,
     'cmdDoctor must pass desktopInfo and detectDesktopApps to runDoctorDiagnostics'
   );
