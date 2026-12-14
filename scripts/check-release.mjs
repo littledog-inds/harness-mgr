@@ -2240,6 +2240,98 @@ function extractParenCallArgs(source, openParenIdx) {
   return null;
 }
 
+function readSettingsSurfaceSources(absRoot) {
+  const facadePath = path.join(absRoot, 'src', 'tui', 'settings.js');
+  const sources = [];
+  try {
+    sources.push(fs.readFileSync(facadePath, 'utf8'));
+  } catch (err) {
+    return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings.js (${err.message})` };
+  }
+  const subDir = path.join(absRoot, 'src', 'tui', 'settings');
+  let entries = [];
+  try {
+    entries = fs.readdirSync(subDir, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code !== 'ENOENT') {
+      return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings/ (${err.message})` };
+    }
+  }
+  const jsFiles = entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+    .map((entry) => entry.name)
+    .sort();
+  for (const name of jsFiles) {
+    try {
+      sources.push(fs.readFileSync(path.join(subDir, name), 'utf8'));
+    } catch (err) {
+      return { ok: false, sources: [], error: `config-parity: failed to read src/tui/settings/${name} (${err.message})` };
+    }
+  }
+  return { ok: true, sources, error: null };
+}
+
+function collectRowKeysFromReturnArrays(cleanedBody, registeredCategories, prefKeys) {
+  const returnArrRe = /\breturn\s*\[/g;
+  const spreadCalls = [];
+  let rm;
+  while ((rm = returnArrRe.exec(cleanedBody)) !== null) {
+    let idx = rm.index + rm[0].length;
+    let arrDepth = 1;
+    const arrStart = idx;
+    while (idx < cleanedBody.length && arrDepth > 0) {
+      const tok = advanceStringOrComment(cleanedBody, idx);
+      if (tok) {
+        idx = tok.nextIdx;
+        continue;
+      }
+      const ch = cleanedBody[idx];
+      if (ch === '[') {
+        arrDepth++;
+      } else if (ch === ']') {
+        arrDepth--;
+      } else if (ch === '{' && arrDepth === 1) {
+        const rowObj = extractBraceBlock(cleanedBody, idx);
+        if (rowObj) {
+          const keyM = /\bkey\s*:\s*['"]([A-Za-z0-9_.-]+)['"]/.exec(rowObj.text);
+          const catM = /\bcategoryId\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(rowObj.text);
+          const hasKind = /\bkind\s*:\s*['"][A-Za-z0-9_-]+['"]/.test(rowObj.text);
+          const validCat = catM && (registeredCategories.size === 0 || registeredCategories.has(catM[1]));
+          if (keyM && validCat && hasKind) {
+            prefKeys.add(keyM[1]);
+          }
+          idx = rowObj.endIdx;
+          continue;
+        }
+      }
+      idx++;
+    }
+    const arrSlice = cleanedBody.slice(arrStart, idx);
+    const spreadRe = /\.\.\.\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g;
+    let sm;
+    while ((sm = spreadRe.exec(arrSlice)) !== null) {
+      spreadCalls.push(sm[1]);
+    }
+    returnArrRe.lastIndex = idx;
+  }
+  return spreadCalls;
+}
+
+function indexSettingsFunctions(sources) {
+  const fnBlocks = new Map();
+  const fnRe = /(?:export\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\([^)]*\)\s*\{/g;
+  for (const src of sources) {
+    let m;
+    while ((m = fnRe.exec(src)) !== null) {
+      const block = extractBraceBlock(src, m.index + m[0].length - 1);
+      if (block) {
+        fnBlocks.set(m[1], block.text);
+      }
+    }
+  }
+  return fnBlocks;
+}
+
 function extractSettingsCategoryIds(settingsSource) {
   const catMatch = /export\s+const\s+SETTINGS_CATEGORIES\s*=\s*\[/.exec(settingsSource);
   if (!catMatch) return new Set();
@@ -2365,57 +2457,42 @@ export function checkConfigSurfaceParity(repoRoot = REPO_ROOT, options = {}) {
     }
   }
 
-  // 1. TUI Preferences (src/tui/settings.js)
-  let settingsSource = null;
-  try {
-    settingsSource = fs.readFileSync(path.join(absRoot, 'src', 'tui', 'settings.js'), 'utf8');
-  } catch (err) {
-    errors.push(`config-parity: failed to read src/tui/settings.js (${err.message})`);
-  }
-  if (settingsSource !== null) {
-    const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(settingsSource);
-    const rowsBlock = rowsMatch ? extractBraceBlock(settingsSource, rowsMatch.index + rowsMatch[0].length - 1) : null;
+  // 1. TUI Preferences (src/tui/settings.js and src/tui/settings/*.js)
+  const settingsRead = readSettingsSurfaceSources(absRoot);
+  if (!settingsRead.ok) {
+    errors.push(settingsRead.error);
+  } else {
+    const settingsSources = settingsRead.sources;
+    let rowsBlock = null;
+    for (const src of settingsSources) {
+      const rowsMatch = /export\s+function\s+getSettingsRows\s*\([^)]*\)\s*\{/.exec(src);
+      if (rowsMatch) {
+        rowsBlock = extractBraceBlock(src, rowsMatch.index + rowsMatch[0].length - 1);
+        if (rowsBlock) break;
+      }
+    }
     if (!rowsBlock) {
       errors.push('config-parity: failed to locate getSettingsRows() in src/tui/settings.js');
     } else {
-      const registeredCategories = extractSettingsCategoryIds(settingsSource);
-      const cleanedRows = stripJsComments(rowsBlock.text);
-      const prefKeys = new Set();
-      // Scan every `return [...]` array inside getSettingsRows() and verify each row object
-      // declares key + kind + a registered categoryId from SETTINGS_CATEGORIES.
-      const returnArrRe = /\breturn\s*\[/g;
-      let rm;
-      while ((rm = returnArrRe.exec(cleanedRows)) !== null) {
-        let idx = rm.index + rm[0].length;
-        let arrDepth = 1;
-        while (idx < cleanedRows.length && arrDepth > 0) {
-          const tok = advanceStringOrComment(cleanedRows, idx);
-          if (tok) {
-            idx = tok.nextIdx;
-            continue;
-          }
-          const ch = cleanedRows[idx];
-          if (ch === '[') {
-            arrDepth++;
-          } else if (ch === ']') {
-            arrDepth--;
-          } else if (ch === '{' && arrDepth === 1) {
-            const rowObj = extractBraceBlock(cleanedRows, idx);
-            if (rowObj) {
-              const keyM = /\bkey\s*:\s*['"]([A-Za-z0-9_.-]+)['"]/.exec(rowObj.text);
-              const catM = /\bcategoryId\s*:\s*['"]([A-Za-z0-9_-]+)['"]/.exec(rowObj.text);
-              const hasKind = /\bkind\s*:\s*['"][A-Za-z0-9_-]+['"]/.test(rowObj.text);
-              const validCat = catM && (registeredCategories.size === 0 || registeredCategories.has(catM[1]));
-              if (keyM && validCat && hasKind) {
-                prefKeys.add(keyM[1]);
-              }
-              idx = rowObj.endIdx;
-              continue;
-            }
-          }
-          idx++;
+      const registeredCategories = new Set();
+      for (const src of settingsSources) {
+        for (const id of extractSettingsCategoryIds(src)) {
+          registeredCategories.add(id);
         }
-        returnArrRe.lastIndex = idx;
+      }
+      const fnBlocks = indexSettingsFunctions(settingsSources);
+      const prefKeys = new Set();
+      const visited = new Set(['getSettingsRows']);
+      const queue = [rowsBlock.text];
+      while (queue.length > 0) {
+        const cleaned = stripJsComments(queue.shift());
+        const delegated = collectRowKeysFromReturnArrays(cleaned, registeredCategories, prefKeys);
+        for (const fnName of delegated) {
+          if (visited.has(fnName)) continue;
+          visited.add(fnName);
+          const helperBody = fnBlocks.get(fnName);
+          if (helperBody) queue.push(helperBody);
+        }
       }
       const hasNestedUi = Array.from(prefKeys).some((pk) => pk.startsWith('ui.'));
       for (const configKey of defaultKeys) {
