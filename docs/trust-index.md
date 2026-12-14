@@ -352,6 +352,13 @@ Shell-free child process spawning, process-tree teardown, live streaming command
 | --- | --- |
 | `runWindowsFileOperation` | Runs a fixed file operation with system PowerShell in its install directory. File names travel as environment data. |
 
+### [`src/winget-owner.js`](../src/winget-owner.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `createWingetUtilityOwnerResolver` | Runs read-only `winget list --id <wingetId> -e --disable-interactivity` (no agreement acceptance) with shell: false and a bounded timeout to detect WinGet-managed MSI utility installs. |
+| `probeWingetUtilityPackageAsync` | Asynchronously runs read-only `winget list --id <wingetId> -e --disable-interactivity` (no agreement acceptance) with shell: false, AbortSignal, and a bounded timeout to detect WinGet-managed MSI utility installs. |
+
 ### [`src/wsl.js`](../src/wsl.js)
 
 | Symbol | Boundary |

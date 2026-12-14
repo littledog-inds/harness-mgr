@@ -4,6 +4,7 @@ import os from 'node:os';
 import { spawnSync, spawn } from 'node:child_process';
 import { IS_WIN, IS_WSL, isHomebrewCellarPath, normalizeFsPath } from './platform.js';
 import { isConfiguredWindowsNpmShim } from './windows-npm-owner.js';
+import { createWingetUtilityOwnerResolver, deriveWingetUpgradeAction, extractValidatedWingetId, isDirectWingetUtilityPath, pickValidatedWingetUpgrade, probeWingetUtilityPackageAsync, refineWingetUtilityOwnershipAsync, resolveScanWingetOwnerResolver } from './winget-owner.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import {
@@ -645,8 +646,9 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
-  if (norm.includes('/winget/links/') || norm.includes('/microsoft/winget/packages/')) return 'winget';
+  if (isDirectWingetUtilityPath(activePath)) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
+  if (isWin && opts.wingetId && opts.wingetOwnerResolver?.isOwned?.(opts.wingetId, activePath)) return 'winget';
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -1292,9 +1294,7 @@ function classifyExternalManagedPath(rawPath, isWin = IS_WIN) {
   const lower = norm.toLowerCase();
 
   if (lower.includes('/scoop/shims/')) return { kind: 'scoop', dir: null };
-  if (lower.includes('/winget/links/') || lower.includes('/microsoft/winget/packages/')) {
-    return { kind: 'winget', dir: null };
-  }
+  if (isDirectWingetUtilityPath(norm)) return { kind: 'winget', dir: null };
   if (lower.includes('/programdata/chocolatey/')) return { kind: 'chocolatey', dir: null };
   if (isDynamicVersionManagerShim(rawPath)) {
     return { kind: 'shim', dir: null };
@@ -2149,34 +2149,21 @@ export function buildUtilityUpdateAction(u, source = null, opts = {}) {
   const toUpdateAction = (rawAct) => {
     const validated = validateInstallAction(rawAct);
     if (!validated) return null;
-    if (validated.cmd === 'uv') {
-      return deriveUvUpgradeAction(validated);
-    }
+    if (validated.cmd === 'uv') return deriveUvUpgradeAction(validated);
+    if (validated.cmd === 'winget') return deriveWingetUpgradeAction(validated);
     return cloneInstallAction(validated);
   };
 
   // For installed utilities (source !== null), only offer an automatic update command when
   // the detected package manager owns the active binary (never overwrite distro /usr/bin, brew, etc.).
   if (source !== null && source !== undefined) {
-    if (typeof source === 'string' && source.startsWith('bundled (')) {
-      return null;
-    }
-    if (source === 'npm') {
-      return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
-    }
-    if (source === 'cargo') {
-      // Select cargo action directly even on Windows where installWin (WinGet) is preferred for fresh installs.
-      return pickValidatedActionByCmd(u, 'cargo');
-    }
-    if (source === 'go') {
-      return pickValidatedActionByCmd(u, 'go');
-    }
-    if (source === 'winget') {
-      return isWin ? pickValidatedActionByCmd(u, 'winget', true) : null;
-    }
-    if (source === 'uv') {
-      return pickValidatedUvUpgrade(u);
-    }
+    if (typeof source === 'string' && source.startsWith('bundled (')) return null;
+    if (source === 'npm') return makeValidatedNpm() || pickValidatedActionByCmd(u, 'npm');
+    // Select cargo action directly even on Windows where installWin (WinGet) is preferred for fresh installs.
+    if (source === 'cargo') return pickValidatedActionByCmd(u, 'cargo');
+    if (source === 'go') return pickValidatedActionByCmd(u, 'go');
+    if (source === 'winget') return isWin ? pickValidatedWingetUpgrade(u) : null;
+    if (source === 'uv') return pickValidatedUvUpgrade(u);
     if (source === 'brew' && !isWin && opts.activePath) {
       // `brew upgrade <formula>` needs no sudo and only touches the keg that owns the active binary.
       // Run the brew that owns the keg (an Intel and an ARM Homebrew can coexist); a custom prefix is
@@ -2513,6 +2500,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
   const probeCache = new Map();
   const results = [];
   // One resolver per scan: each owned path is queried at most once, and never during a cache-only scan.
+  const wingetOwnerResolver = resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand);
   const osPkgResolver =
     opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
       ? opts.osPkgResolver
@@ -2558,7 +2546,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
 
     const activePath = hit ? hit.path : null;
     const activeDir = hit ? hit.dir : null;
-    const classifyOpts = { homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, env: scanCtx.envObj, npmPkg: u.npmPkg };
+    const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
+    const classifyOpts = { ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver, wingetId: extractValidatedWingetId(u), env: scanCtx.envObj, npmPkg: u.npmPkg };
     const source = installed ? classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, classifyOpts) : null;
     const pkgOwner = installed
       ? describeUtilityPackageOwner(u, source, activePath, { osPkgResolver })
@@ -2611,13 +2600,7 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const installMac = cloneInstallAction(validateInstallAction(u.installMac)) || null;
     const updateAction = inExcludedCheckout
       ? null
-      : buildUtilityUpdateAction(u, source, {
-          activePath,
-          homeDir,
-          appDataDir: scanCtx.rawAppData,
-          localAppDataDir: rawLocalAppData,
-          env: scanCtx.envObj,
-        });
+      : buildUtilityUpdateAction(u, source, { ...platformOpt, activePath, homeDir, appDataDir: scanCtx.rawAppData, localAppDataDir: rawLocalAppData, env: scanCtx.envObj });
     const updateWithheldReason =
       installed && !updateAction
         ? buildUtilityUpdateWithheldReason({
@@ -2792,8 +2775,23 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   const allowUntrustedProbes = Boolean(opts.allowUntrustedProbes);
   const trustedCmds = allowUntrustedProbes ? null : getTrustedBundledUtilityCmds();
   const scanCtx = buildUtilityScanContext(opts);
-  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false }, scanCtx);
-  if (!probeVersions || signal?.aborted) return list;
+  const syncWingetProbes = Boolean(opts.wingetOwnerResolver);
+  const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false, wingetProbes: syncWingetProbes }, scanCtx);
+  const registryForWinget = opts.registry || getActiveRegistry();
+  const wingetRefinePromise =
+    syncWingetProbes || signal?.aborted
+      ? Promise.resolve()
+      : refineWingetUtilityOwnershipAsync(list, registryForWinget?.utilities, {
+          ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+          env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
+          signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
+          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand,
+          isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),
+        }).catch(() => {});
+  if (!probeVersions || signal?.aborted) {
+    if (!signal?.aborted) await wingetRefinePromise;
+    return list;
+  }
 
   const { excludedRoots, safeProbeEnv } = scanCtx;
   const versionTimeoutMs =
@@ -2869,6 +2867,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline })
   ) {
     // Cached and npm-shim versions are set above: attach the Node.js runtime facts before this early return.
+    await wingetRefinePromise;
     for (const row of list) attachNodeUtilityRuntime(row, null, opts.env || process.env);
     return list;
   }
@@ -2902,7 +2901,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
     }
   };
 
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  await Promise.all([wingetRefinePromise, ...Array.from({ length: workerCount }, () => runWorker())]);
   for (const row of list) attachNodeUtilityRuntime(row, null, opts.env || process.env);
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
     withCacheWipeLock(versionCacheDir, () => {
@@ -2917,6 +2916,8 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   }
   return list;
 }
+
+export { createWingetUtilityOwnerResolver, probeWingetUtilityPackageAsync };
 
 export async function getInstalledUtilitiesAsync(opts = {}) {
   return scanInstalledUtilitiesAsync({ ...opts, onlyInstalled: true });

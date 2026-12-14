@@ -308,13 +308,13 @@ test('#213: buildUtilityUpdateAction enables `uv self update` ONLY for standalon
     { cmd: '/home/dev/bin/uv', args: ['self', 'update'], label: 'uv self update' }
   );
 
-  // WinGet-owned uv on Windows uses winget (NOT uv self update)
+  // WinGet-owned uv on Windows uses winget upgrade (NOT uv self update or winget install)
   assert.deepEqual(
     buildUtilityUpdateAction(uvSpec, 'winget', {
       platform: 'win32',
       activePath: 'C:\\Users\\Dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\uv.exe',
     }),
-    { cmd: 'winget', args: ['install', '--id', 'astral-sh.uv', '-e'], label: 'winget install --id astral-sh.uv -e' }
+    { cmd: 'winget', args: ['upgrade', '--id', 'astral-sh.uv', '-e'], label: 'winget upgrade --id astral-sh.uv -e' }
   );
 
   // Disallowed / non-standalone cases MUST return null (never uv self update)
