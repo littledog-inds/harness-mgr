@@ -49,7 +49,100 @@ const AGENTS_HARNESS_IDS = new Set([
 const GEMINI_HARNESS_IDS = new Set(['gemini', 'agy']);
 
 /** The first-line marker `hm rules sync` writes into managed copies (after an optional BOM). */
-const HM_MANAGED_HEADER_RE = /^\uFEFF?[ \t]*<!--\s*hm-managed:[^>\n]*-->[ \t]*(?:\n|$)/i;
+const HM_MANAGED_HEADER_RE = /^\uFEFF?[ \t]*<!--\s*hm-managed:[^>\r\n]*-->[ \t]*(?:\r?\n|$)/i;
+
+/**
+ * Normalize a sibling instruction file's text (or truncated read prefix): strip optional BOM,
+ * trim truncation-boundary artifacts, normalize CRLF/CR to LF, and strip a leading managed header.
+ *
+ * @param {string} rawText
+ * @param {boolean} truncatedRead
+ * @returns {{ hasManagedHeader: boolean, body: string }}
+ */
+function normalizeSiblingBody(rawText, truncatedRead) {
+  let text = String(rawText || '').replace(/^\uFEFF/, '');
+  if (truncatedRead) {
+    // A byte cap can split a CRLF pair or multi-byte UTF-8 sequence at the end of the chunk.
+    text = text.replace(/\r$/, '').replace(/\uFFFD+$/, '');
+  }
+  text = text.replace(/\r\n?/g, '\n');
+  const hasManagedHeader = HM_MANAGED_HEADER_RE.test(text);
+  if (hasManagedHeader) {
+    text = text.replace(HM_MANAGED_HEADER_RE, '');
+  }
+  return { hasManagedHeader, body: text.trim() };
+}
+
+/**
+ * Compare visible normalized body prefixes when at least one sibling is a truncated managed copy (#747).
+ * Returns `'match'` when visible prefixes agree, `'differ'` when they already disagree, or `'unknown'`.
+ *
+ * @param {{ truncatedRead: boolean, bodyPrefix: string | null }} a
+ * @param {{ truncatedRead: boolean, bodyPrefix: string | null }} b
+ * @returns {'match' | 'differ' | 'unknown'}
+ */
+function compareTruncatedManagedPair(a, b) {
+  if (a.bodyPrefix === null || b.bodyPrefix === null) return 'unknown';
+  if ((a.truncatedRead && !a.bodyPrefix) || (b.truncatedRead && !b.bodyPrefix)) return 'unknown';
+  if (!a.truncatedRead && b.bodyPrefix.length > a.bodyPrefix.length) return 'differ';
+  if (!b.truncatedRead && a.bodyPrefix.length > b.bodyPrefix.length) return 'differ';
+  const minLen = Math.min(a.bodyPrefix.length, b.bodyPrefix.length);
+  if (minLen === 0) return a.bodyPrefix === b.bodyPrefix ? 'match' : 'differ';
+  return a.bodyPrefix.slice(0, minLen) === b.bodyPrefix.slice(0, minLen) ? 'match' : 'differ';
+}
+
+/**
+ * True when any sibling in `compA` and any sibling in `compB` match via truncated managed prefix
+ * comparison, so an import-linked sibling (e.g. `CLAUDE.md` -> `@AGENTS.md`) is not flagged against
+ * a matching truncated managed copy without falsely merging unrelated non-managed components (#747).
+ */
+function componentsMatchTruncatedManaged(activeSiblings, findComp, compA, compB) {
+  for (let i = 0; i < activeSiblings.length; i++) {
+    if (findComp(i) !== compA) continue;
+    for (let j = 0; j < activeSiblings.length; j++) {
+      if (findComp(j) !== compB) continue;
+      const a = activeSiblings[i];
+      const b = activeSiblings[j];
+      if ((a.truncatedManaged || b.truncatedManaged) && compareTruncatedManagedPair(a, b) === 'match') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function inspectWorkspaceSibling(s, readFileCached, allowedRoots) {
+  const lst = lstatSafe(s.filePath);
+  if (!lst) return null;
+  let readTargetPath = s.filePath;
+  if (lst.isSymbolicLink()) {
+    const lr = resolveLocalPathSafe(s.filePath, { rejectProtectedAuth: true });
+    if (!lr.ok || !lr.isFile) return null;
+    readTargetPath = isWithinAnyRoot(lr.path, allowedRoots) ? lr.path : null;
+  } else if (!lst.isFile()) {
+    return null;
+  }
+  const readRes = readTargetPath ? readFileCached(readTargetPath, CLAUDE_MD_MAX_BYTES, { computeHash: true }) : null;
+  const isOk = Boolean(readRes && readRes.status === 'ok' && !readRes.hasNul);
+  const truncatedRead = Boolean(readRes?.truncatedRead);
+  // A leading `hm rules sync` managed header is not content: a synced GEMINI.md matches AGENTS.md (#634).
+  const norm = isOk ? normalizeSiblingBody(readRes.text, truncatedRead) : null;
+  const normText = isOk && !truncatedRead && norm ? norm.body : null;
+  const bodyPrefix = isOk && norm ? norm.body : null;
+  const truncatedManaged = Boolean(isOk && truncatedRead && norm?.hasManagedHeader);
+  const comparable = isOk && !truncatedManaged && (!truncatedRead || readRes.contentHash !== null);
+  return {
+    ...s,
+    isSymlink: lst.isSymbolicLink(),
+    comparable,
+    truncatedManaged,
+    normText,
+    bodyPrefix,
+    truncatedRead,
+    sizeBytes: readRes?.sizeBytes ?? 0,
+    contentHash: readRes?.contentHash || null,
+  };
+}
 
 export function checkWorkspaceInstructionFiles(c) {
   const {
@@ -139,35 +232,8 @@ export function checkWorkspaceInstructionFiles(c) {
     const activeSiblings = [];
     for (const s of siblingSpecs) {
       if (!s.installed) continue;
-      const lst = lstatSafe(s.filePath);
-      if (!lst) continue;
-      let readTargetPath = s.filePath;
-      if (lst.isSymbolicLink()) {
-        const lr = resolveLocalPathSafe(s.filePath, { rejectProtectedAuth: true });
-        if (!lr.ok || !lr.isFile) continue;
-        readTargetPath = isWithinAnyRoot(lr.path, allowedRoots) ? lr.path : null;
-      } else if (!lst.isFile()) {
-        continue;
-      }
-      const readRes = readTargetPath
-        ? readFileCached(readTargetPath, CLAUDE_MD_MAX_BYTES, { computeHash: true })
-        : null;
-      const isOk = Boolean(readRes && readRes.status === 'ok' && !readRes.hasNul);
-      // A leading `hm rules sync` managed header is not content: a synced GEMINI.md matches AGENTS.md (#634).
-      const normText =
-        isOk && !readRes.truncatedRead ? readRes.text.replace(/\r\n/g, '\n').replace(HM_MANAGED_HEADER_RE, '').trim() : null;
-      // A truncated managed copy cannot have its header stripped, so its hash is no evidence of divergence.
-      const truncatedManaged = Boolean(isOk && readRes.truncatedRead && HM_MANAGED_HEADER_RE.test(String(readRes.text || '')));
-      const comparable = isOk && !truncatedManaged && (!readRes.truncatedRead || readRes.contentHash !== null);
-      activeSiblings.push({
-        ...s,
-        isSymlink: lst.isSymbolicLink(),
-        comparable,
-        normText,
-        truncatedRead: Boolean(readRes?.truncatedRead),
-        sizeBytes: readRes?.sizeBytes ?? 0,
-        contentHash: readRes?.contentHash || null,
-      });
+      const inspected = inspectWorkspaceSibling(s, readFileCached, allowedRoots);
+      if (inspected) activeSiblings.push(inspected);
     }
 
     if (activeSiblings.length >= 2) {
@@ -223,9 +289,21 @@ export function checkWorkspaceInstructionFiles(c) {
       const divergedNames = new Set();
       for (let i = 0; i < activeSiblings.length; i++) {
         for (let j = i + 1; j < activeSiblings.length; j++) {
-          if (findComp(i) === findComp(j)) continue;
+          const compI = findComp(i);
+          const compJ = findComp(j);
+          if (compI === compJ) continue;
           const a = activeSiblings[i];
           const b = activeSiblings[j];
+          if (a.truncatedManaged || b.truncatedManaged) {
+            if (
+              compareTruncatedManagedPair(a, b) === 'differ' &&
+              !componentsMatchTruncatedManaged(activeSiblings, findComp, compI, compJ)
+            ) {
+              divergedNames.add(a.name);
+              divergedNames.add(b.name);
+            }
+            continue;
+          }
           // Require comparable evidence before declaring sibling files diverged
           if (!a.comparable || !b.comparable) continue;
           if (!a.truncatedRead && !b.truncatedRead && a.normText !== null && b.normText !== null && a.normText === b.normText) {

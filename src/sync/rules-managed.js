@@ -57,15 +57,31 @@ export function detectInstalledRulesTargetState(opts = {}) {
   const hasHome = typeof opts.homeDir === 'string' && opts.homeDir.trim();
   const home = hasHome ? path.resolve(/** @type {string} */ (opts.homeDir)) : os.homedir();
   const exists = typeof opts.exists === 'function' ? opts.exists : existsFollow;
-  // Codex and OpenCode can keep their config outside the home dir. An explicit homeDir isolates
-  // the check from the ambient environment unless `env` is passed too.
+  // Claude, Codex, and OpenCode can keep their config outside the home dir. An explicit homeDir
+  // isolates the check from the ambient environment unless `env` is passed too.
   const env = opts.env || (hasHome ? {} : process.env);
   /** @type {Record<string, string[]>} */
   const envMarkers = {};
-  const envDir = (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v.trim()) ? v.trim() : null);
+  const addEnvMarker = (targetId, dirPath) => {
+    if (!dirPath) return;
+    if (!envMarkers[targetId]) envMarkers[targetId] = [];
+    envMarkers[targetId].push(dirPath);
+  };
+  const envAbsDir = (v) => (typeof v === 'string' && v.trim() && path.isAbsolute(v.trim()) ? v.trim() : null);
+  const envOverrideDir = (v) => {
+    if (typeof v !== 'string') return null;
+    const trimmed = v.trim();
+    if (!trimmed) return null;
+    if (home && /^~[\\/]/.test(trimmed)) return path.join(home, trimmed.slice(2));
+    return path.isAbsolute(trimmed) ? trimmed : null;
+  };
   // Same resolution as Codex itself (`~/` expands against the home dir).
-  if (typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim()) envMarkers.codex = [getCodexHome(home, env)];
-  if (envDir(env.XDG_CONFIG_HOME)) envMarkers.opencode = [path.join(/** @type {string} */ (envDir(env.XDG_CONFIG_HOME)), 'opencode')];
+  if (typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim()) addEnvMarker('codex', getCodexHome(home, env));
+  addEnvMarker('claude', envOverrideDir(env.CLAUDE_CONFIG_DIR));
+  if (envAbsDir(env.XDG_CONFIG_HOME)) {
+    addEnvMarker('opencode', path.join(/** @type {string} */ (envAbsDir(env.XDG_CONFIG_HOME)), 'opencode'));
+  }
+  addEnvMarker('opencode', envOverrideDir(env.OPENCODE_CONFIG_DIR));
   const targetIds = [];
   let uncertain = false;
   for (const [targetId, spec] of Object.entries(RULES_TARGET_HARNESS_MAP)) {
@@ -86,7 +102,7 @@ export function detectInstalledRulesTargetState(opts = {}) {
 /**
  * Rules sync target ids whose harness is installed (see `detectInstalledRulesTargetState`).
  *
- * @param {{ installedHarnessIds?: Iterable<string>, homeDir?: string | null, exists?: (p: string) => boolean | null }} [opts]
+ * @param {{ installedHarnessIds?: Iterable<string>, homeDir?: string | null, env?: Record<string, string | undefined>, exists?: (p: string) => boolean | null }} [opts]
  * @returns {string[]}
  */
 export function detectInstalledRulesTargetIds(opts = {}) {
@@ -186,19 +202,11 @@ export function findOrphanedRulesTargets({ store, projectRoot, knownTargets, act
       orphans.push({ ...base, error: read.error || 'Unreadable file' });
       continue;
     }
+    const parentBinding = captureOrphanParentBinding(safe.absPath, projectRoot, safe.realProjectRoot);
     if (!read.exists) {
-      orphans.push({ ...base, reason: 'missing', pruneAction: 'drop-baseline' });
+      orphans.push({ ...base, reason: 'missing', pruneAction: 'drop-baseline', ...parentBinding });
       continue;
     }
-    // Bind a later delete to this exact parent directory (identity + containment), so a parent
-    // swapped for a symlink after planning can never redirect the unlink outside the project.
-    const parentReal = realpathSafe(path.dirname(safe.absPath));
-    const parentStat = parentReal ? statSafe(parentReal) : null;
-    const parentBinding = {
-      parentReal,
-      parentId: parentStat ? { dev: parentStat.dev, ino: parentStat.ino } : null,
-      projectRealRoot: safe.realProjectRoot,
-    };
     const unmodified = read.sha256 === entry.sha256;
     let pruneAction = 'delete';
     if (!unmodified) {
@@ -214,6 +222,160 @@ export function findOrphanedRulesTargets({ store, projectRoot, knownTargets, act
     });
   }
   return orphans;
+}
+
+/**
+ * Bind an orphan to its plan-time parent directory (or deepest existing ancestor when the parent
+ * itself was already deleted) so commit-time checks confirm local containment and directory
+ * identity before any stat/open of the orphan path.
+ *
+ * @param {string} absPath
+ * @param {string} projectRoot
+ * @param {string | null} realProjectRoot
+ */
+function captureOrphanParentBinding(absPath, projectRoot, realProjectRoot) {
+  const parentDir = path.dirname(absPath);
+  const parentReal = realpathSafe(parentDir);
+  const parentStat = parentReal ? statSafe(parentReal) : null;
+  if (parentReal && parentStat) {
+    return {
+      parentReal,
+      parentId: { dev: parentStat.dev, ino: parentStat.ino },
+      projectRealRoot: realProjectRoot,
+      parentMissing: false,
+      ancestorPath: null,
+      ancestorReal: null,
+      ancestorId: null,
+    };
+  }
+  const absRoot = path.resolve(projectRoot);
+  let anc = path.dirname(parentDir);
+  while (anc && anc !== path.dirname(anc)) {
+    const ancReal = realpathSafe(anc);
+    const ancStat = ancReal ? statSafe(ancReal) : null;
+    if (ancReal && ancStat) {
+      return {
+        parentReal: null,
+        parentId: null,
+        projectRealRoot: realProjectRoot,
+        parentMissing: true,
+        ancestorPath: anc,
+        ancestorReal: ancReal,
+        ancestorId: { dev: ancStat.dev, ino: ancStat.ino },
+      };
+    }
+    if (normalizeBaselineKey(anc) === normalizeBaselineKey(absRoot)) break;
+    anc = path.dirname(anc);
+  }
+  return {
+    parentReal: null,
+    parentId: null,
+    projectRealRoot: realProjectRoot,
+    parentMissing: true,
+    ancestorPath: null,
+    ancestorReal: null,
+    ancestorId: null,
+  };
+}
+
+/**
+ * Verify an orphan's parent directory is still local, inside the real project root, and matches
+ * its plan-time identity before any commit-time stat/open (including for missing orphans).
+ *
+ * @param {{
+ *   absPath: string,
+ *   relPath?: string | null,
+ *   pruneAction?: string | null,
+ *   parentReal?: string | null,
+ *   parentId?: { dev: number, ino: number } | null,
+ *   projectRealRoot?: string | null,
+ *   parentMissing?: boolean,
+ *   ancestorPath?: string | null,
+ *   ancestorReal?: string | null,
+ *   ancestorId?: { dev: number, ino: number } | null,
+ * }} orphan
+ * @returns {{ ok: boolean, code: string | null, error: string | null }}
+ */
+export function verifyOrphanParent(orphan) {
+  const label = orphan.relPath || orphan.absPath;
+  const unsafe = (why) => ({ ok: false, code: 'UNSAFE_PATH', error: `Refusing to prune ${label}: ${why}` });
+  if (!orphan.projectRealRoot) return unsafe('its project root was not recorded');
+  const parentDir = path.dirname(orphan.absPath);
+  const localParent = resolveLocalPathSafe(parentDir, { rejectProtectedAuth: false });
+  if (localParent.reason === 'remote-unc') return unsafe('its parent directory is no longer a local directory');
+
+  if (!orphan.parentMissing) {
+    if (!orphan.parentReal || !orphan.parentId) return unsafe('its parent directory was not recorded');
+    if (!localParent.ok || !localParent.isDirectory || !localParent.path) {
+      // For a baseline-only drop whose folder was removed mid-run, confirm no remote/escaping link
+      // sits along the remaining path instead of aborting the whole sync.
+      if (orphan.pruneAction === 'drop-baseline' && (localParent.reason === 'not-found' || localParent.reason === 'broken-symlink')) {
+        const canonicalParent = orphan.relPath ? path.dirname(path.join(orphan.projectRealRoot, orphan.relPath)) : null;
+        const canonicalRes = canonicalParent ? resolveLocalPathSafe(canonicalParent, { rejectProtectedAuth: false }) : null;
+        const safeStill = orphan.relPath
+          ? assertSafeProjectPath(orphan.projectRealRoot, orphan.relPath, { allowLeafSymlinkInsideRoot: false }).ok
+          : true;
+        if (safeStill && (localParent.reason === 'not-found' || canonicalRes?.reason === 'not-found')) {
+          return { ok: true, code: null, error: null };
+        }
+      }
+      return unsafe('its parent directory is no longer a local directory');
+    }
+    const real = realpathSafe(localParent.path);
+    if (!real || normalizeBaselineKey(real) !== normalizeBaselineKey(orphan.parentReal)) {
+      return unsafe('its parent directory changed after the sync plan was computed');
+    }
+    if (!isPathInsideDir(real, orphan.projectRealRoot)) {
+      return unsafe('its parent directory is outside the project');
+    }
+    const st = statSafe(real);
+    if (!st || st.dev !== orphan.parentId.dev || st.ino !== orphan.parentId.ino) {
+      return unsafe('its parent directory changed after the sync plan was computed');
+    }
+    return { ok: true, code: null, error: null };
+  }
+
+  if (!orphan.ancestorPath || !orphan.ancestorReal || !orphan.ancestorId) {
+    return unsafe('its parent directory was not recorded');
+  }
+  const localAnc = resolveLocalPathSafe(orphan.ancestorPath, { rejectProtectedAuth: false });
+  if (!localAnc.ok || !localAnc.isDirectory || !localAnc.path) {
+    return unsafe('its parent directory is no longer a local directory');
+  }
+  const ancReal = realpathSafe(localAnc.path);
+  if (!ancReal || normalizeBaselineKey(ancReal) !== normalizeBaselineKey(orphan.ancestorReal)) {
+    return unsafe('its parent directory changed after the sync plan was computed');
+  }
+  if (!isPathInsideDir(ancReal, orphan.projectRealRoot)) {
+    return unsafe('its parent directory is outside the project');
+  }
+  const ancSt = statSafe(ancReal);
+  if (!ancSt || ancSt.dev !== orphan.ancestorId.dev || ancSt.ino !== orphan.ancestorId.ino) {
+    return unsafe('its parent directory changed after the sync plan was computed');
+  }
+  if (orphan.relPath) {
+    const safeCheck = assertSafeProjectPath(orphan.projectRealRoot, orphan.relPath, { allowLeafSymlinkInsideRoot: false });
+    if (!safeCheck.ok) {
+      return unsafe(safeCheck.error || 'its parent directory changed after the sync plan was computed');
+    }
+  }
+  if (localParent.ok) {
+    const real = localParent.path ? realpathSafe(localParent.path) : null;
+    if (!localParent.isDirectory || !real || !isPathInsideDir(real, orphan.projectRealRoot)) {
+      return unsafe('its parent directory changed after the sync plan was computed');
+    }
+  } else if (localParent.reason !== 'not-found' && localParent.reason !== 'broken-symlink') {
+    return unsafe('its parent directory is no longer a local directory');
+  } else if (localParent.reason === 'broken-symlink') {
+    // A symlinked root prefix (e.g. /tmp -> /private/tmp) yields broken-symlink for a missing subdir;
+    // recheck from the real project root so genuine broken symlinks inside the project are still refused.
+    const canonicalParent = orphan.relPath ? path.dirname(path.join(orphan.projectRealRoot, orphan.relPath)) : null;
+    const canonicalRes = canonicalParent ? resolveLocalPathSafe(canonicalParent, { rejectProtectedAuth: false }) : null;
+    if (!canonicalRes || canonicalRes.reason !== 'not-found') {
+      return unsafe('its parent directory changed after the sync plan was computed');
+    }
+  }
+  return { ok: true, code: null, error: null };
 }
 
 /**
@@ -455,7 +617,7 @@ export const RULES_TARGET_SCAN_IDS = Object.freeze([
  * A failed scan falls back to the home markers alone and sets `scanFailed`: the result can then miss
  * an installed CLI, so callers must not prune on it.
  *
- * @param {{ signal?: AbortSignal | null, homeDir?: string, scan?: (o: any) => Promise<any>, config?: any, exists?: (p: string) => boolean | null }} [opts]
+ * @param {{ signal?: AbortSignal | null, homeDir?: string, env?: Record<string, string | undefined>, scan?: (o: any) => Promise<any>, config?: any, exists?: (p: string) => boolean | null }} [opts]
  * @returns {Promise<{ targetIds: string[], scanFailed: boolean }>}
  */
 export async function scanInstalledRulesTargetIds(opts = {}) {
@@ -477,6 +639,11 @@ export async function scanInstalledRulesTargetIds(opts = {}) {
     if (opts.signal?.aborted) throw err;
     scanFailed = true;
   }
-  const state = detectInstalledRulesTargetState({ installedHarnessIds: ids, homeDir: opts.homeDir, exists: opts.exists });
+  const state = detectInstalledRulesTargetState({
+    installedHarnessIds: ids,
+    homeDir: opts.homeDir,
+    env: opts.env,
+    exists: opts.exists,
+  });
   return { targetIds: state.targetIds, scanFailed: scanFailed || state.uncertain };
 }

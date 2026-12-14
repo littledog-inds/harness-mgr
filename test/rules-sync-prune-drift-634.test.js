@@ -503,6 +503,7 @@ test('#634: updateSyncBaselines removes pruned entries and adds updates in one a
 function doctorItems(sb, extra = {}) {
   return checkInstructionAndRulesHygiene({
     cwd: sb.projectDir,
+    processCwd: sb.projectDir,
     homeDir: sb.homeDir,
     harnesses: [],
     syncBaselinesPath: path.join(sb.configDir, 'sync-baselines.json'),
