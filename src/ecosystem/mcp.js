@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { IS_WIN, getCodexHome } from '../platform.js';
 import { resolveHermesHome } from './hooks-hermes.js';
+import { getCursorAuthEntries } from './cursor-auth.js';
 import {
   APPDATA,
   HOME,
@@ -726,27 +727,19 @@ export function groupMcpServers(mcps = [], installedHarnesses = []) {
 }
 
 /**
- * @param {{ home?: string, homeDir?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, hermesHome?: string, opts?: Record<string, any> }} [params]
+ * @param {{ home?: string, homeDir?: string, appData?: string, appDataDir?: string, localAppData?: string, localAppDataDir?: string, xdgConfigHome?: string, hermesHome?: string, env?: Record<string, string | undefined>, platform?: string, isDefaultHomeDir?: boolean, opts?: Record<string, any> }} [params]
  * @returns {{ configs: import('../types.js').HarnessConfigSummary[], mcpServers: import('../types.js').McpServerRecord[], mcpGroups: import('../types.js').McpGroup[] }}
  */
 export function scanHarnessConfigsAndMcps(params = {}) {
   const opts = params.opts || {};
   const explicitHome = params.home || params.homeDir || opts.homeDir;
+  const isDefaultHomeDir = params.isDefaultHomeDir !== undefined ? Boolean(params.isDefaultHomeDir) : !explicitHome;
   const home = explicitHome || HOME;
-  const codexHome = getCodexHome(home, explicitHome ? opts.env || {} : opts.env || process.env);
-  const appData =
-    params.appData ||
-    params.appDataDir ||
-    opts.appDataDir ||
-    (params.home || params.homeDir || opts.homeDir ? path.join(home, 'AppData', 'Roaming') : APPDATA);
-  const localAppData =
-    params.localAppData ||
-    params.localAppDataDir ||
-    opts.localAppDataDir ||
-    (params.home || params.homeDir || opts.homeDir ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
-  const hermesHome = params.hermesHome || resolveHermesHome({
-    home, localAppData, env: opts.env || (explicitHome ? null : process.env),
-  });
+  const callerEnv = params.env || opts.env;
+  const codexHome = getCodexHome(home, !isDefaultHomeDir ? callerEnv || {} : callerEnv || process.env);
+  const appData = params.appData || params.appDataDir || opts.appDataDir || (explicitHome ? path.join(home, 'AppData', 'Roaming') : APPDATA);
+  const localAppData = params.localAppData || params.localAppDataDir || opts.localAppDataDir || (explicitHome ? path.join(home, 'AppData', 'Local') : LOCAL_APPDATA);
+  const hermesHome = params.hermesHome || resolveHermesHome({ home, localAppData, env: callerEnv || (!isDefaultHomeDir ? null : process.env) });
   const pathResolver = createPathCommandResolver(opts);
   const winExts = IS_WIN ? getWinPathExts(opts.pathExt) : null;
 
@@ -818,7 +811,7 @@ export function scanHarnessConfigsAndMcps(params = {}) {
       entries: [
         { path: path.join(home, '.cursor', 'mcp.json'), label: 'MCP Config (mcp.json)', isAuth: false },
         { path: path.join(home, '.cursor', 'cli-config.json'), label: 'CLI Config (cli-config.json)', isAuth: false },
-        { path: path.join(home, '.cursor', 'auth.json'), label: 'Auth (auth.json)', isAuth: true },
+        ...getCursorAuthEntries({ home, appData: params.appDataDir || opts.appDataDir || (params.isDefaultHomeDir === undefined ? params.appData : undefined), xdgConfigHome: params.xdgConfigHome || opts.xdgConfigHome, env: callerEnv, platform: params.platform || opts.platform, isDefaultHomeDir }),
       ],
     },
     {
@@ -838,8 +831,9 @@ export function scanHarnessConfigsAndMcps(params = {}) {
 
   const configs = configSpecs.map((spec) => {
     const rawFiles = spec.entries.map((entry) => {
-      const st = statSafe(entry.path);
-      const exists = Boolean(st);
+      const localOk = !entry.isAuth || resolveLocalPathSafe(entry.path, { rejectProtectedAuth: false }).isFile;
+      const st = localOk ? statSafe(entry.path) : null;
+      const exists = entry.isAuth ? Boolean(localOk && st && st.isFile()) : Boolean(st);
       return {
         path: entry.path,
         label: entry.label,

@@ -25,6 +25,7 @@ export const STANDARD_AUTH_ENV_VARS = [
   { name: 'OPENAI_API_KEY', harnessId: 'codex', label: 'OpenAI / Codex' },
   { name: 'GEMINI_API_KEY', harnessId: 'gemini', label: 'Google / Gemini' },
   { name: 'XAI_API_KEY', harnessId: 'grok', label: 'xAI / Grok' },
+  { name: 'CURSOR_API_KEY', harnessId: 'cursor', label: 'Cursor' },
 ];
 
 export const PROVIDER_OVERRIDE_ENV_VARS = [

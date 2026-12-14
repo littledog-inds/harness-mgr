@@ -62,7 +62,7 @@ export function scanEcosystem(opts = {}) {
   });
 
   // 1 & 2. Harness Config & Auth readiness + MCP Server Inventory across harnesses & desktop apps
-  const { configs, mcpServers, mcpGroups } = scanHarnessConfigsAndMcps({ home, appData, hermesHome, opts });
+  const { configs, mcpServers, mcpGroups } = scanHarnessConfigsAndMcps({ home, appData, hermesHome, isDefaultHomeDir: !opts.homeDir, opts });
 
   // 3. Skills Inventory across global & workspace roots (with hash/duplicate & version provenance)
   const skills = scanSkills({ home, hermesHome, cwd: opts.cwd });

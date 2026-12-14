@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 import { agyKeyringPresence, hasAgyTokenFile } from './agy-auth.js';
+import { getCursorStateDbPaths } from '../ecosystem/cursor-auth.js';
 import { resolveLocalPathSafe } from '../ecosystem/shared.js';
 import { readJsonFileBoundedSafe } from './helpers.js';
 import { STANDARD_AUTH_ENV_VARS, PROVIDER_OVERRIDE_ENV_VARS } from './constants.js';
@@ -11,6 +12,7 @@ const FALSY_ENV_FLAGS = new Set(['0', 'false', 'no', 'off']);
 const HARNESS_ENV_VAR_MAP = new Map([
   ['claude', ['ANTHROPIC_API_KEY']],
   ['codex', ['OPENAI_API_KEY']],
+  ['cursor', ['CURSOR_API_KEY']],
   ['gemini', ['GEMINI_API_KEY', 'GOOGLE_API_KEY']],
   ['agy', ['GEMINI_API_KEY']],
   ['grok', ['XAI_API_KEY']],
@@ -85,7 +87,7 @@ function readGeminiSelectedAuthType(homeDir) {
   return KNOWN_GEMINI_AUTH_TYPES.has(norm) ? norm : null;
 }
 
-function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
+function hasHarnessOAuthStateOnDisk(harnessId, homeDir, opts = {}) {
   if (!homeDir) return false;
   if (harnessId === 'agy') return hasAgyTokenFile(homeDir);
   if (harnessId === 'claude') {
@@ -96,6 +98,21 @@ function hasHarnessOAuthStateOnDisk(harnessId, homeDir) {
     // Presence-only local path checks — never read token/credential files
     if (hasLocalRegularFileSafe(path.join(homeDir, '.gemini', 'tokens.json'))) return true;
     if (hasLocalRegularFileSafe(path.join(homeDir, '.gemini', 'oauth_creds.json'))) return true;
+  }
+  if (harnessId === 'cursor') {
+    // Presence-only local path checks — never read auth.json or desktop state.vscdb
+    if (hasLocalRegularFileSafe(path.join(homeDir, '.cursor', 'auth.json'))) return true;
+    const dbPaths = getCursorStateDbPaths({
+      homeDir,
+      appDataDir: opts.appDataDir,
+      xdgConfigHome: opts.xdgConfigHome,
+      env: opts.env,
+      platform: opts.platform,
+      isDefaultHomeDir: Boolean(opts._isDefaultHomeDir),
+    });
+    for (const dbPath of dbPaths) {
+      if (hasLocalRegularFileSafe(dbPath)) return true;
+    }
   }
   return false;
 }
@@ -170,7 +187,7 @@ export function checkAuthPresence(harnesses = [], ecosystem = null, opts = {}) {
       : Boolean(cfg?.hasAuth || cfg?.primaryIsAuth);
     const expectsAuth = declaresAuthFile || expectedEnvNames.length > 0;
     const hasEcosystemAuth = Boolean(cfg?.hasAuth || h.authPresent);
-    const hasDiskOAuth = homeDir ? hasHarnessOAuthStateOnDisk(h.id, homeDir) : false;
+    const hasDiskOAuth = homeDir ? hasHarnessOAuthStateOnDisk(h.id, homeDir, opts) : false;
     const hasAuthFile = hasEcosystemAuth || hasDiskOAuth;
     const presentEnvNames = expectedEnvNames.filter((name) => hasNonEmptyEnvVar(env, name));
     const hasEnvKey = presentEnvNames.length > 0;
