@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createSettingsModalState, formatNetworkTimeout, redactRegistryUrl } from '../settings.js';
 import { loadBundledWhatsNew, createWelcomeModalState } from '../welcome.js';
+import { maybeAttachAdvisorUpgradeNotice } from '../advisor.js';
 import { CHANGELOG_URL } from '../changelog.js';
 import { setIconMode, setTheme, getTheme, listThemes } from '../../ansi.js';
 import { reloadCustomThemes } from '../../themes.js';
@@ -334,23 +335,16 @@ export function createSettingsActions(ctx) {
 
   function getWelcomeCallbacks() {
     return {
-      onPreviewTheme: (themeId) => {
-        setTheme(themeId);
-      },
-      onPreviewIcons: (iconSetting) => {
-        applyIconSetting(iconSetting, { ignoreOverrides: true });
-      },
+      onPreviewTheme: (themeId) => setTheme(themeId),
+      onPreviewIcons: (iconSetting) => applyIconSetting(iconSetting, { ignoreOverrides: true }),
       onComplete: (patch = {}) => {
         const wm = state.welcomeModal;
         const isManual = wm?.mode === 'manual';
+        const isWhatsNew = wm?.mode === 'whats-new';
         const hasChanges = Object.keys(patch).length > 0;
         state.welcomeModal = null;
-        if (isManual && !hasChanges) {
-          render();
-          return;
-        }
+        if (isManual && !hasChanges) { render(); return; }
         const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
-        // The wizard writes directly, so take its pre-change snapshot here (keys wait for the helper).
         const preSave = hasChanges ? services.snapshotSettingsSession?.(wm || state) : null;
         const res = saveConfigSafe(fullPatch);
         if (res?.ok) {
@@ -361,29 +355,29 @@ export function createSettingsActions(ctx) {
             clearSessionThemeOverride: Boolean(patch.theme),
             clearSessionIconOverride: Boolean(patch.icons),
           });
-          if (hasChanges) {
-            setNotice('ok', 'Welcome preferences saved');
-          }
+          if (hasChanges) setNotice('ok', 'Welcome preferences saved');
+          else if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, res.config || state.config, state.appVersion, env, true);
           warnIfSessionBackupFailed(preSave);
         } else {
-          if (wm && wm.mode !== 'whats-new') {
+          if (wm && !isWhatsNew) {
             if (wm.originalTheme) setTheme(wm.originalTheme);
             if (wm.originalIcons) applyIconSetting(wm.originalIcons);
           }
-          const codePart = res?.code ? ` (${res.code})` : '';
-          setNotice('warn', `Could not save preferences${codePart}: ${res?.error || 'write error'}`);
+          setNotice('warn', `Could not save preferences${res?.code ? ` (${res.code})` : ''}: ${res?.error || 'write error'}`);
         }
         render();
       },
       onSkip: () => {
         const wm = state.welcomeModal;
         const isManual = wm?.mode === 'manual';
-        if (wm && wm.mode !== 'whats-new') {
+        const isWhatsNew = wm?.mode === 'whats-new';
+        if (wm && !isWhatsNew) {
           if (wm.originalTheme) setTheme(wm.originalTheme);
           if (wm.originalIcons) applyIconSetting(wm.originalIcons);
         }
         state.welcomeModal = null;
         if (!isManual) markVersionSeen();
+        if (isWhatsNew) maybeAttachAdvisorUpgradeNotice(state, state.config, state.appVersion, env, true);
         render();
       },
       onOpenPrefs: () => {
@@ -396,6 +390,18 @@ export function createSettingsActions(ctx) {
         state.welcomeModal = null;
         if (!isManual) markVersionSeen();
         openSettingsModal();
+      },
+      onOpenAdvisor: (patch = {}) => {
+        const wm = state.welcomeModal;
+        const isManual = wm?.mode === 'manual';
+        const hasChanges = Object.keys(patch).length > 0;
+        state.welcomeModal = null;
+        if (!isManual || hasChanges) {
+          const fullPatch = isManual ? { ...patch } : { ...patch, lastSeenVersion: state.appVersion };
+          const res = saveConfigSafe(fullPatch);
+          if (res?.ok) applyConfigState(res.config || loadConfig(), { clearSessionViewOverride: Boolean(patch.viewMode), clearSessionThemeOverride: Boolean(patch.theme), clearSessionIconOverride: Boolean(patch.icons) });
+        }
+        actions.openAdvisorModal?.({ onlyNew: wm?.mode === 'whats-new' });
       },
       onOpenChangelog: () => {
         let ok = false;
@@ -711,12 +717,9 @@ export function createSettingsActions(ctx) {
         }
         applyResetAfterBackup(resetBackupId, { emitNotice: false });
       },
-      onOpenThemeSelector: () => {
-        openThemeSelector();
-      },
-      onOpenWelcome: () => {
-        openWelcomeModal('manual');
-      },
+      onOpenThemeSelector: () => openThemeSelector(),
+      onOpenWelcome: () => openWelcomeModal('manual'),
+      onOpenAdvisor: () => actions.openAdvisorModal?.(),
       onClearLocalData: () => {
         const res = clearLocalCachesAndActivityLog();
         if (res.ok || res.removed.length > 0) {
@@ -735,18 +738,14 @@ export function createSettingsActions(ctx) {
         const notice = formatClearLocalDataNotice(res);
         setNotice(notice.level, notice.text);
       },
-      onOpenAbout: () => {
-        actions.openAboutModal();
-      },
+      onOpenAbout: () => actions.openAboutModal(),
       onOpenConfigFile: () => {
         const cfgPath = getConfigPath();
         const exists = fs.existsSync(cfgPath);
         openExternalTarget(exists ? cfgPath : path.dirname(cfgPath), exists);
         setNotice('info', exists ? `Revealed ${cfgPath}` : `Opened ${path.dirname(cfgPath)}`);
       },
-      onClose: () => {
-        state.settingsModal = null;
-      },
+      onClose: () => { state.settingsModal = null; },
       onNotice: (level, text) => {
         if (lastSaveFailed) return;
         if (backupWarning) {

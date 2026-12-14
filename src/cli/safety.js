@@ -106,6 +106,20 @@ export function validateInvocation(spec, flags, positional) {
   if (spec.name === 'update') return validateUpdateRoute(spec, flags, positional);
   validateFlagsForSpec(spec, flags, positional);
   if (spec.name === 'self-update') assertNoPreviewWithApply(flags);
+  if (spec.name === 'setup') {
+    if (flags.has('--new') && flags.has('--all')) {
+      throw conflict(
+        'Conflicting options `--new` and `--all` cannot be used together for `hm setup`.',
+        "Use 'hm setup --new' for unreviewed recommendations since your last review, or 'hm setup --all' to include previously decided settings."
+      );
+    }
+    if (flags.has('--reset') && (flags.has('--new') || flags.has('--all') || flags.has('--apply-recommended'))) {
+      throw conflict(
+        'Option `--reset` cannot be combined with `--new`, `--all`, or `--apply-recommended`.',
+        "Run 'hm setup --reset' first, then run 'hm setup'."
+      );
+    }
+  }
   if (spec.name === 'repair') assertNoIdWithAll(spec, flags, positional);
   if (spec.name !== 'wsl' || !flags.has('--shutdown')) return null;
   if (flags.has('--stop')) {

@@ -29,6 +29,7 @@ import {
 } from '../ansi.js';
 import { terminateChildProcess } from '../subprocess.js';
 import { getConfigSubactions } from '../config.js';
+import { damerauLevenshtein } from '../edit-distance.js';
 import {
   setConfigNetworkTimeoutMs,
   setCliOfflineMode,
@@ -275,7 +276,7 @@ export const FLAG_DESCRIPTIONS = {
   '--fresh': 'Bypass local caches and fetch live data',
   '--desktop': 'Include companion AI desktop app detection',
   '--no-desktop': 'Skip companion AI desktop app detection',
-  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches; on `hm errors`, include dismissed errors)',
+  '--all': 'Apply to all eligible items (including .broken-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches; on `hm errors`, include dismissed errors; on `hm setup`, include previously decided recommendations)',
   '--local': 'Refresh the local host inventory only on `hm refresh` (no network, safe offline)',
   '--versions': 'Refresh upstream latest versions and the Discover registry only on `hm refresh` (no host scan)',
   '--fix': 'Run automated Doctor fixes (Tier 1 safe-auto + confirmed Tier 2; optional <kind>, --safe-only, --dry-run, --yes)',
@@ -302,7 +303,9 @@ export const FLAG_DESCRIPTIONS = {
   '--yes': 'Confirm non-interactively without prompting',
   '-y': 'Confirm non-interactively without prompting',
   '--purge': 'Remove all .old backups without retaining the newest copy',
-  '--new': 'Show only recently added and trending Discover entries',
+  '--new': 'Show only recently added and trending Discover entries, or (on `hm setup`) only unreviewed recommendations introduced since your last review',
+  '--apply-recommended': 'Apply all applicable recommended settings in `hm setup` without prompting (prints exact diff; combine with --dry-run to preview)',
+  '--reset': 'Clear saved settings-advisor decisions and review markers in `hm setup` so all applicable recommendations appear again',
   '--trending': 'Sort Discover entries by star momentum / velocity',
   '--limit': 'Cap Discover results per category, or `hm log` entries shown (<N|all>)',
   '--action': 'Filter `hm log` entries by action type (<install|uninstall|update|self-update|repair|clean|dedupe|backup|restore|config|wsl|remote|skills-sync|notice>)',
@@ -715,6 +718,23 @@ export const COMMAND_SPECS = [
     allowedFlags: ['--fresh', '--json'],
     maxPositionals: 1,
     examples: ['hm changelog claude', 'hm changelog codex --fresh'],
+  },
+  {
+    name: 'setup',
+    aliases: ['advisor'],
+    group: 'Config & Tools',
+    summary: 'Review and apply recommended harness-mgr settings',
+    usage: 'hm setup [--new] [--all] [--apply-recommended] [--reset] [--dry-run|-n] [--json]',
+    allowedFlags: ['--new', '--all', '--apply-recommended', '--reset', '--dry-run', '-n', '--json'],
+    maxPositionals: 0,
+    examples: [
+      'hm setup',
+      'hm setup --new',
+      'hm setup --all',
+      'hm setup --apply-recommended --dry-run',
+      'hm setup --apply-recommended',
+      'hm setup --json',
+    ],
   },
   {
     name: 'config',
@@ -3588,36 +3608,7 @@ export async function writePagedOutput(text, ctx = null, opts = {}) {
  * @param {string} b
  * @returns {number}
  */
-export function damerauLevenshtein(a, b) {
-  const s = String(a ?? '');
-  const t = String(b ?? '');
-  const m = s.length;
-  const n = t.length;
-  if (m === 0) return n;
-  if (n === 0) return m;
-  if (s === t) return 0;
-
-  /** @type {number[][]} */
-  const dp = Array.from({ length: m + 1 }, () => Array.from({ length: n + 1 }, () => 0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
-      let best = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost
-      );
-      if (i > 1 && j > 1 && s[i - 1] === t[j - 2] && s[i - 2] === t[j - 1]) {
-        best = Math.min(best, dp[i - 2][j - 2] + 1);
-      }
-      dp[i][j] = best;
-    }
-  }
-  return dp[m][n];
-}
+export { damerauLevenshtein };
 
 /**
  * Suggest the closest known CLI command (preferring canonical names over aliases) for a typo,

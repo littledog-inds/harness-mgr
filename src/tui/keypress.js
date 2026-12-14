@@ -12,6 +12,7 @@ import {
 } from './keypress/global.js';
 import {
   handleAboutModalKeypress,
+  handleAdvisorModalKeypress,
   handleHelpModalKeypress,
   handlePaletteModalKeypress,
   handleSettingsModalKeypress,
@@ -44,6 +45,7 @@ const MODAL_KEY_HANDLERS = new Map([
   ['about', handleAboutModalKeypress],
   ['theme', handleThemeModalKeypress],
   ['settings', handleSettingsModalKeypress],
+  ['advisor', handleAdvisorModalKeypress],
   ['welcome', handleWelcomeModalKeypress],
   ['palette', handlePaletteModalKeypress],
   ['processes', handleProcessesModalKeypress],

@@ -149,7 +149,7 @@ Filter `hm log` entries by action type (<install|uninstall|update|self\-update|r
 Number of keystrokes and resizes for `hm remote soak` (<n>, 5..10000, default 500)
 .TP
 .B \-\-all
-Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches; on `hm errors`, include dismissed errors)
+Apply to all eligible items (including .broken\-* dirs for clean; every drifted skill for `hm skills sync`; every target, installed or not, for `hm rules sync`; on `hm refresh`, bypass all caches; on `hm errors`, include dismissed errors; on `hm setup`, include previously decided recommendations)
 .TP
 .B \-\-all\-harnesses
 Register an MCP server, link a skill, or wire a language server in every detected harness that supports it (default with \-\-yes or without a TTY)
@@ -171,6 +171,9 @@ Preserve ANSI escape codes in `hm remote screen` output
 .TP
 .B \-\-apply
 Apply an available self\-update via git, release installer, or global npm (required alongside \-\-json)
+.TP
+.B \-\-apply\-recommended
+Apply all applicable recommended settings in `hm setup` without prompting (prints exact diff; combine with \-\-dry\-run to preview)
 .TP
 .B \-\-budget
 Audit startup context budget and token estimates: duplicate paragraphs for `hm rules`; Always\-Loaded vs. On\-Demand skill and rule totals per harness for `hm skills`
@@ -281,7 +284,7 @@ Refresh the local host inventory only on `hm refresh` (no network, safe offline)
 Wait until the remote TUI shows <modal> (or `none`)
 .TP
 .B \-\-new
-Show only recently added and trending Discover entries
+Show only recently added and trending Discover entries, or (on `hm setup`) only unreviewed recommendations introduced since your last review
 .TP
 .B \-\-new\-session
 Launch agent in a new multiplexer session (unambiguous alias for \-\-session on hm launch)
@@ -339,6 +342,9 @@ Alias for \-\-source in hm dotfiles: path to the portable agent dotfiles reposit
 .TP
 .B \-\-report
 Output a strictly redacted Markdown diagnostic report
+.TP
+.B \-\-reset
+Clear saved settings\-advisor decisions and review markers in `hm setup` so all applicable recommendations appear again
 .TP
 .B \-\-rows
 Virtual terminal height in rows for `hm remote spawn` (18..200)
@@ -1050,6 +1056,27 @@ List recent local sessions across harnesses with resume commands
 \ \ hm sessions \-\-usage
 .br
 \ \ hm sessions \-\-usage \-\-days 14 \-\-json
+.TP
+.B hm setup [\-\-new] [\-\-all] [\-\-apply\-recommended] [\-\-reset] [\-\-dry\-run|\-n] [\-\-json]
+Review and apply recommended harness\-mgr settings
+.br
+\fBAliases:\fR advisor
+.br
+\fBOptions:\fR \-\-new, \-\-all, \-\-apply\-recommended, \-\-reset, \-\-dry\-run, \-n, \-\-json
+.br
+\fBExamples:\fR
+.br
+\ \ hm setup
+.br
+\ \ hm setup \-\-new
+.br
+\ \ hm setup \-\-all
+.br
+\ \ hm setup \-\-apply\-recommended \-\-dry\-run
+.br
+\ \ hm setup \-\-apply\-recommended
+.br
+\ \ hm setup \-\-json
 .TP
 .B hm shell [\-\-show <name|path>] [\-\-diff [name|path]] [\-\-plain|\-\-json]
 List shell startup profiles with PATH and AI env summaries, backup drift, and redacted contents or diffs

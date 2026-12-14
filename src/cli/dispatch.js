@@ -38,6 +38,7 @@ import {
   loadWorkspace,
   loadEcosystem,
   loadConfig,
+  loadSetup,
   loadBackup,
   loadDotfiles,
   loadShell,
@@ -151,6 +152,13 @@ export function analyzeStartup(parsed) {
   const isIsolatedRemote =
     resolvedCmdName === 'remote' &&
     (String(positional[0] || '').toLowerCase() === 'soak' || flags.has('--sandbox') || flags.has('--scenario'));
+  // `hm setup --json` (read-only status) never mutates or migrates legacy directories.
+  const isSetupReadOnly =
+    resolvedCmdName === 'setup' &&
+    !isMetaHelpOrVersion &&
+    flags.has('--json') &&
+    !flags.has('--apply-recommended') &&
+    !flags.has('--reset');
   // Previews, update checks, and usage errors must never migrate legacy directories, even from deep inside a handler.
   const isUpdateCheck = (resolvedCmdName === 'update' || resolvedCmdName === 'self-update') && flags.has('--check');
   const isReadOnlyInvocation =
@@ -162,7 +170,8 @@ export function analyzeStartup(parsed) {
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
     isDotfilesReadOnly ||
-    isIsolatedRemote;
+    isIsolatedRemote ||
+    isSetupReadOnly;
   const isPureVersionFastPath = isVersionRequest && !isHelpRequest && startupError === null;
 
   const willLaunchTui =
@@ -430,6 +439,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'usage': await (await loadEcosystem()).cmdUsage(ctx); break;
     case 'changelog': await (await loadStatus()).cmdChangelog(ctx); break;
     case 'config': await (await loadConfig()).cmdConfig(ctx); break;
+    case 'setup': await (await loadSetup()).cmdSetup(ctx); break;
     case 'backup': await (await loadBackup()).cmdBackup(ctx); break;
     case 'dotfiles': await (await loadDotfiles()).cmdDotfiles(ctx); break;
     case 'shell': await (await loadShell()).cmdShell(ctx); break;

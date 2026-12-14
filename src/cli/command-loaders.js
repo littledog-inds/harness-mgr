@@ -8,6 +8,7 @@ export const loadLaunch = () => import(/** @type {string} */ ('./launch.js'));
 export const loadWorkspace = () => import(/** @type {string} */ ('./workspace.js'));
 export const loadEcosystem = () => import(/** @type {string} */ ('./ecosystem.js'));
 export const loadConfig = () => import(/** @type {string} */ ('./config.js'));
+export const loadSetup = () => import(/** @type {string} */ ('./setup.js'));
 export const loadBackup = () => import(/** @type {string} */ ('./backup.js'));
 export const loadDotfiles = () => import(/** @type {string} */ ('./dotfiles.js'));
 export const loadLog = () => import(/** @type {string} */ ('./log.js'));

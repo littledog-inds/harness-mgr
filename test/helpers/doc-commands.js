@@ -373,7 +373,7 @@ const READ_ONLY_SUBACTIONS = new Map([
 /** Commands that support `--dry-run` as a true preview; with it they run live in the sandbox. */
 const DRY_RUN_COMMANDS = new Set([
   'doctor', 'repair', 'dedupe', 'clean', 'install', 'mcp', 'rules', 'skills', 'dotfiles', 'workspace', 'launch', 'backup',
-  'errors', 'statusline',
+  'errors', 'statusline', 'setup',
 ]);
 
 /**
@@ -386,6 +386,8 @@ export const STATIC_ONLY_FLAG_REASONS = Object.freeze({
   '--yes': 'confirms a mutation non-interactively',
   '-y': 'confirms a mutation non-interactively',
   '--apply': 'applies a self-update',
+  '--apply-recommended': 'applies recommended settings to config.json',
+  '--reset': 'clears saved settings-advisor decisions',
   '--open': 'opens a browser',
   '--gh': 'submits a GitHub issue via gh',
   '--live': 'spawns MCP servers and auth probes',
@@ -442,11 +444,17 @@ export function classifyHmCommand({ spec, parsed }) {
   const dryRun = flags.has('--dry-run') || flags.has('-n');
   for (const flag of flags) {
     const reason = STATIC_ONLY_FLAG_REASONS[flag];
-    if (reason && !(dryRun && (flag === '--fix' || flag === '--fix-path'))) return { live: false, reason: `${flag}: ${reason}` };
+    if (
+      reason &&
+      !(dryRun && (flag === '--fix' || flag === '--fix-path' || flag === '--apply-recommended' || flag === '--reset'))
+    ) {
+      return { live: false, reason: `${flag}: ${reason}` };
+    }
   }
   const hostPath = parsed.rawArgs.find((a) => path.isAbsolute(a) || /^[A-Za-z]:[\\/]/.test(a) || a.split(/[\\/]/).includes('..'));
   if (hostPath) return { live: false, reason: `${hostPath}: names a path outside the sandbox` };
   if (dryRun && DRY_RUN_COMMANDS.has(name)) return { live: true, reason: null };
+  if (name === 'setup' && !flags.has('--apply-recommended') && !flags.has('--reset')) return { live: true, reason: null };
   if (name === 'refresh' && flags.has('--local') && positional.length === 0) return { live: true, reason: null };
   if (READ_ONLY_COMMANDS.has(name)) {
     const sub = positional[0];

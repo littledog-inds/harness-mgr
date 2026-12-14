@@ -514,6 +514,14 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `openActivityFd` | Opens activity.jsonl with O_NOFOLLOW on a single descriptor and fstat-validates it (regular file, single link, owned by the current user, mode 0600) so symlinks, FIFOs, and hard links are refused without a check-then-use race. |
 | `readActivityLog` | Reads activity.jsonl through a single O_NOFOLLOW descriptor, refuses symlinks and non-regular files, and re-sanitizes every record before it is returned. |
 
+### [`src/advisor.js`](../src/advisor.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyHmRecommendations` | Applies guided settings advisor recommendations and persists versioned decision metadata atomically via saveConfig(). |
+| `dismissAdvisorUpgradeNotice` | Persists versioned dismissal of the settings advisor upgrade notice atomically via saveConfig(). |
+| `resetAdvisorDecisions` | Clears persisted advisor decision state atomically via saveConfig(). |
+
 ### [`src/atomic-stage.js`](../src/atomic-stage.js)
 
 | Symbol | Boundary |

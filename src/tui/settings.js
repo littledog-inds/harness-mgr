@@ -1,13 +1,12 @@
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
+import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
+import { getGlyphs, clipText, padCell } from './settings-glyphs.js';
 import {
   c,
   theme,
   BOX,
   icons,
-  getIconMode,
-  padRight,
-  truncateVisible,
   visibleLength,
   segmentGraphemes,
   paintSelectedRow,
@@ -67,49 +66,6 @@ export const SETTINGS_CATEGORIES = [
 const CATEGORY_MAP = new Map(SETTINGS_CATEGORIES.map((cat) => [cat.id, cat]));
 const MAX_URL_INPUT_LEN = 512;
 const MAX_SEARCH_QUERY_LEN = 128;
-
-function getGlyphs() {
-  if (getIconMode() === 'ascii') {
-    return {
-      isAscii: true,
-      left: '<',
-      right: '>',
-      arrowR: '>',
-      dot: '*',
-      sep: '|',
-      cursor: '_',
-      ellipsis: '...',
-      arrowsUD: '^v',
-      arrowsLR: '<>',
-    };
-  }
-  return {
-    isAscii: false,
-    left: '◂',
-    right: '▸',
-    arrowR: '▸',
-    dot: '•',
-    sep: '·',
-    cursor: '▌',
-    ellipsis: '…',
-    arrowsUD: '↑↓',
-    arrowsLR: '←→',
-  };
-}
-
-function clipText(str, maxWidth) {
-  if (maxWidth <= 0) return '';
-  const raw = String(str ?? '');
-  const isAscii = getIconMode() === 'ascii';
-  const normalized = isAscii ? raw.replaceAll('·', '|').replaceAll('…', '.') : raw;
-  if (visibleLength(normalized) <= maxWidth) return normalized;
-  const clipped = truncateVisible(normalized, maxWidth);
-  return isAscii ? clipped.replaceAll('…', '.') : clipped;
-}
-
-function padCell(str, width) {
-  return padRight(clipText(str, width), width);
-}
 
 function makeModalResult(payload) {
   Object.defineProperty(payload, Symbol.iterator, {
@@ -1097,6 +1053,13 @@ export function getSettingsRows(sm, currentThemeName) {
       modified: Boolean(cfg.environmentId),
       keywords: ['guid', 'uuid', 'environment', 'id', 'regenerate', 'reset', 'system', 'remote'],
       hint: 'Random UUIDv4 for this hm environment (not hardware-derived). Press Enter to regenerate or Backspace/r to clear.',
+    },
+    {
+      key: 'openAdvisor', categoryId: 'advanced', section: 'Catalog & Advanced', kind: 'action',
+      label: 'Settings Advisor (Guided Setup)', value: null, defaultValue: null, resetPatch: null, modified: false,
+      displayValue: (() => { const n = getPendingRecommendations(cfg).length; return n > 0 ? `${n} pending` : 'Up to date'; })(),
+      keywords: ['advisor', 'setup', 'recommended', 'guided', 'walkthrough', 'wizard'],
+      hint: 'Walk through recommended hm settings one at a time with rationale and trade-offs (or run `hm setup`).',
     },
     {
       key: 'openWelcome',
@@ -2942,6 +2905,22 @@ function handleSearchModeKey(sm, str, key, opts = {}) {
   return true;
 }
 
+function handleActionRowKey(sm, row, str, key, callbacks) {
+  if (row.key === 'environmentId' && str === 'r') return resetSingleSetting(sm, row, callbacks);
+  if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
+    if (row.key === 'openAdvisor') callbacks?.onOpenAdvisor?.();
+    else if (row.key === 'openWelcome') callbacks?.onOpenWelcome?.();
+    else if (row.key === 'openAbout') callbacks?.onOpenAbout?.();
+    else if (row.key === 'environmentId') {
+      const nextId = generateEnvironmentId();
+      sm.configSnapshot = { ...sm.configSnapshot, environmentId: nextId };
+      callbacks?.onSavePatch?.({ environmentId: nextId });
+      callbacks?.onNotice?.('ok', 'Regenerated Environment GUID');
+    }
+  }
+  return true;
+}
+
 function handleMainKey(sm, str, key, callbacks, opts = {}) {
   if (sm.searchMode) {
     return handleSearchModeKey(sm, str, key, opts);
@@ -3214,24 +3193,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
     return true;
   }
 
-  if (row.kind === 'action') {
-    if (row.key === 'environmentId' && str === 'r') {
-      return resetSingleSetting(sm, row, callbacks);
-    }
-    if (isEnterKey(key, str) || isSpaceKey(key, str) || isRightKey(key)) {
-      if (row.key === 'openWelcome') {
-        callbacks?.onOpenWelcome?.();
-      } else if (row.key === 'openAbout') {
-        callbacks?.onOpenAbout?.();
-      } else if (row.key === 'environmentId') {
-        const nextId = generateEnvironmentId();
-        sm.configSnapshot = { ...sm.configSnapshot, environmentId: nextId };
-        callbacks?.onSavePatch?.({ environmentId: nextId });
-        callbacks?.onNotice?.('ok', 'Regenerated Environment GUID');
-      }
-    }
-    return true;
-  }
+  if (row.kind === 'action') return handleActionRowKey(sm, row, str, key, callbacks);
 
   if (row.kind === 'clear-local-data') {
     if (isEnterKey(key, str) || isSpaceKey(key, str)) {
@@ -3270,6 +3232,7 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
  *   onOpenThemeSelector?: () => void,
  *   onOpenConfigFile?: () => void,
  *   onOpenWelcome?: () => void,
+ *   onOpenAdvisor?: () => void,
  *   onClearLocalData?: () => void,
  *   onOpenAbout?: () => void,
  *   onResetAll?: () => void,

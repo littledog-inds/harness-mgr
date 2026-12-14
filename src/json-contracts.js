@@ -174,6 +174,15 @@ export const CLI_JSON_CONTRACTS = Object.freeze({
     summary: 'Current config (`show`), theme list (`theme list`), key update result, `reset`, or `purge` outcome.',
     variants: Object.freeze(['show', 'theme-list', 'set', 'reset', 'purge']),
   }),
+  setup: Object.freeze({
+    command: 'setup',
+    aliases: Object.freeze(['advisor']),
+    schemaVersion: JSON_SCHEMA_VERSION,
+    rootType: 'object',
+    versionedField: true,
+    summary: 'Guided settings advisor status (`--json`), non-interactive apply (`--apply-recommended --json`), or decision reset (`--reset --json`).',
+    variants: Object.freeze(['pending', 'new', 'all', 'apply-recommended', 'reset']),
+  }),
   error: Object.freeze({
     command: 'error',
     aliases: Object.freeze([]),
@@ -836,6 +845,28 @@ function validateErrorsPayload(payload, errors) {
   if (!Array.isArray(obj.entries)) errors.push('errors: "entries" must be an array');
 }
 
+/** @param {unknown} payload @param {string[]} errors */
+function validateSetupPayload(payload, errors) {
+  const obj = checkVersionedObject(payload, errors, 'setup');
+  if (!obj) return;
+  if (obj.command !== 'setup') errors.push('setup: "command" must be "setup"');
+  if (!isNonEmptyString(obj.mode)) errors.push('setup: "mode" must be a non-empty string');
+  if (typeof obj.dryRun !== 'boolean') errors.push('setup: "dryRun" must be a boolean');
+  if (typeof obj.ok !== 'boolean') errors.push('setup: "ok" must be a boolean');
+  if (obj.mode === 'apply-recommended') {
+    if (!Array.isArray(obj.applied)) errors.push('setup(apply-recommended): "applied" must be an array');
+    if (!Array.isArray(obj.changes)) errors.push('setup(apply-recommended): "changes" must be an array');
+  } else if (obj.mode === 'reset') {
+    if (!Number.isInteger(obj.clearedCount) || obj.clearedCount < 0) {
+      errors.push('setup(reset): "clearedCount" must be a non-negative integer');
+    }
+  } else {
+    if (!isPlainObject(obj.summary)) errors.push('setup: "summary" must be an object');
+    if (!Array.isArray(obj.recommendations)) errors.push('setup: "recommendations" must be an array');
+    if (!isPlainObject(obj.decisions)) errors.push('setup: "decisions" must be an object');
+  }
+}
+
 /** @type {Record<string, (payload: unknown, errors: string[]) => void>} */
 const VALIDATORS = {
   status: validateStatusPayload,
@@ -855,6 +886,7 @@ const VALIDATORS = {
   wsl: validateWslPayload,
   sessions: validateSessionsPayload,
   config: validateConfigPayload,
+  setup: validateSetupPayload,
   error: validateErrorPayload,
 };
 

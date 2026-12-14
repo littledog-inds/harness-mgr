@@ -287,6 +287,9 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
       }
       return;
     }
+    if (topModal === 'advisor') {
+      return;
+    }
     if (topModal === 'welcome') {
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.welcomeMaxScroll) || 0));
       if (isWheelUp) {

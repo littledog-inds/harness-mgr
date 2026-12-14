@@ -593,6 +593,14 @@ export const CORE_TYPE_NAMES = Object.freeze([
  */
 
 /**
+ * Persisted settings-advisor decision record for one recommendation id (`#894`).
+ * @typedef {Object} AdvisorDecisionRecord
+ * @property {'accepted' | 'kept' | 'dismissed'} decision
+ * @property {string} decidedAt
+ * @property {string} version
+ */
+
+/**
  * Normalized Harness Manager configuration object (`config.json`).
  * @typedef {Object} HmConfig
  * @property {boolean} detectDesktopApps
@@ -629,6 +637,9 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {boolean} shareEnvironmentId
  * @property {boolean} shareSystemInfo
  * @property {string | null} lastSeenVersion
+ * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
+ * @property {string | null} advisorLastReviewedVersion
+ * @property {string | null} advisorNoticeDismissedVersion
  * @property {HmUiConfig} ui
  */
 
@@ -671,6 +682,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {string | null} tempRevealedTab
  * @property {Record<string, any> | null} detailPopup
  * @property {Record<string, any> | null} welcomeModal
+ * @property {Record<string, any> | null} advisorModal
  * @property {Record<string, any> | null} whatsNew
  * @property {boolean} loading
  * @property {boolean} busy

@@ -2,6 +2,7 @@
 
 import { isEnterKey, isUpKey, isDownKey, isLeftKey, isRightKey } from '../input.js';
 import { handleSettingsModalKey } from '../settings.js';
+import { handleAdvisorModalKey } from '../advisor.js';
 import { handleWelcomeModalKey, buildWelcomeModal } from '../welcome.js';
 import { buildCommandPaletteItems, filterPaletteItems, handleCommandPaletteKey } from '../palette.js';
 import { getFocusableAboutLinkIds } from '../about.js';
@@ -201,6 +202,22 @@ export async function handleSettingsModalKeypress(ctx, str, key) {
     totalW: runtime.lastCols,
     totalH: Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3),
   });
+  render();
+  return true;
+}
+
+// Settings Advisor guided walkthrough modal
+/**
+ * Settings Advisor modal keys.
+ * @param {Record<string, any>} ctx Keypress context ({ state, runtime, services, core, actions, actionMenu }).
+ * @param {string} str
+ * @param {any} key
+ * @returns {Promise<boolean>} true when the key was consumed.
+ */
+export async function handleAdvisorModalKeypress(ctx, str, key) {
+  const { state, core, actions } = ctx;
+  const { render } = core;
+  handleAdvisorModalKey(state.advisorModal, str, key, actions.getAdvisorCallbacks?.());
   render();
   return true;
 }

@@ -223,6 +223,7 @@ export function createModalActions(ctx) {
       openSettings: () => actions.openSettingsModal(),
       openDetailPopup: () => openDetailPopup(),
       openWelcome: () => actions.openWelcomeModal('manual'),
+      openAdvisor: () => actions.openAdvisorModal?.(),
       openTheme: () => actions.openThemeSelector(),
       openAbout: () => actions.openAboutModal(),
       openProcesses: () => {
@@ -237,11 +238,7 @@ export function createModalActions(ctx) {
       openNotices: () => openNoticesModal(),
       openBackups: () => actions.openBackupsModal(),
       createManualBackup: () => actions.createManualBackupAction('TUI checkpoint'),
-      openHelp: () => {
-        state.showHelp = true;
-        state.helpScroll = 0;
-        render();
-      },
+      openHelp: () => { state.showHelp = true; state.helpScroll = 0; render(); },
       refreshAll: () => refreshAll(true),
       refreshSelected: () => (core.refreshSelected ? core.refreshSelected() : refreshAll(true)),
       refreshLocal: () => refreshAll(false, { scope: 'local' }),

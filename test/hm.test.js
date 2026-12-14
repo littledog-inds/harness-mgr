@@ -3536,7 +3536,15 @@ test('wave4 #4: settings modal covers all 11 config keys, protects edit-url text
 
   // All user-editable keys of DEFAULT_CONFIG (including nested ui.* and ui.tabs.*) must be represented in Preferences rows
   for (const cfgKey of Object.keys(DEFAULT_CONFIG)) {
-    if (cfgKey === 'ui' || cfgKey === 'lastSeenVersion') continue;
+    if (
+      cfgKey === 'ui' ||
+      cfgKey === 'lastSeenVersion' ||
+      cfgKey === 'advisorDecisions' ||
+      cfgKey === 'advisorLastReviewedVersion' ||
+      cfgKey === 'advisorNoticeDismissedVersion'
+    ) {
+      continue;
+    }
     assert.ok(rowKeys.has(cfgKey), `Missing settings row for DEFAULT_CONFIG key "${cfgKey}"`);
   }
   for (const uiKey of Object.keys(DEFAULT_CONFIG.ui)) {

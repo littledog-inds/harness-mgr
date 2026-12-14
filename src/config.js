@@ -6,8 +6,8 @@ import { readFileHash, writeFileAtomic } from './fs-safe.js';
 import { acquireWriterLock } from './file-lock.js';
 import { jsonDeepEqual } from './json-equal.js';
 
-import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout } from './config-values.js';
-export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS } from './config-values.js';
+import { ASK_AGENT_IDS, normalizeAskAgent, normalizeNetworkTimeout, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
+export { ASK_AGENT_IDS, resolveAskAgentArg, MIN_CONFIG_NETWORK_TIMEOUT_MS, MAX_CONFIG_NETWORK_TIMEOUT_MS, ADVISOR_DECISION_VALUES, MAX_ADVISOR_DECISIONS, normalizeAdvisorDecisions, normalizeAdvisorVersion } from './config-values.js';
 
 // Windows refuses to rename over a file that a reader or scanner holds open. Config readers take no
 // lock, so wait longer than the default (785 ms in total, inside the 2 s writer-lock wait) (#611).
@@ -50,6 +50,9 @@ export const DEFAULT_CONFIG = {
   shareEnvironmentId: true, // include environmentId in bug reports, diagnostics, and remote control info
   shareSystemInfo: true, // include extended OS/Node/runtime/terminal metadata in bug reports & diagnostics
   lastSeenVersion: null,
+  advisorDecisions: {},
+  advisorLastReviewedVersion: null,
+  advisorNoticeDismissedVersion: null,
   ui: {
     showRamChip: null,
     showDoctorChip: null,
@@ -252,14 +255,8 @@ function normalizeEnvironmentId(val) {
   const trimmed = val.trim().toLowerCase();
   return UUID_RE.test(trimmed) ? trimmed : null;
 }
-
-export function isValidEnvironmentId(val) {
-  return typeof val === 'string' && UUID_RE.test(val.trim());
-}
-
-export function generateEnvironmentId() {
-  return crypto.randomUUID();
-}
+export function isValidEnvironmentId(val) { return typeof val === 'string' && UUID_RE.test(val.trim()); }
+export function generateEnvironmentId() { return crypto.randomUUID(); }
 
 /**
  * Return this hm environment's persistent random UUIDv4 (`environmentId`).
@@ -531,6 +528,7 @@ function createDefaultConfig() {
     pinnedSkillOverrides: {},
     updateOverrides: {},
     customHarnesses: [],
+    advisorDecisions: {},
     ui: normalizeUi(null),
   };
 }
@@ -613,6 +611,9 @@ export function normalizeConfig(raw) {
     shareSystemInfo:
       typeof cleaned.shareSystemInfo === 'boolean' ? cleaned.shareSystemInfo : defaults.shareSystemInfo,
     lastSeenVersion: normalizeLastSeenVersion(cleaned.lastSeenVersion),
+    advisorDecisions: normalizeAdvisorDecisions(cleaned.advisorDecisions),
+    advisorLastReviewedVersion: normalizeAdvisorVersion(cleaned.advisorLastReviewedVersion),
+    advisorNoticeDismissedVersion: normalizeAdvisorVersion(cleaned.advisorNoticeDismissedVersion),
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),
     ignoredHarnesses: normalizeIgnoredHarnesses(cleaned.ignoredHarnesses),

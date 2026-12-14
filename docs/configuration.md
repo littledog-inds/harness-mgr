@@ -79,6 +79,9 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `updateOverrides` | `{}` | Custom update command overrides per harness |
 | `customHarnesses` | `[]` | User-defined custom harness entries |
 | `lastSeenVersion` | `null` | Last `hm` version seen by the Welcome / What's New card |
+| `advisorDecisions` | `{}` | Map of Settings Advisor (`hm setup`) recommendation IDs to `{ decision, decidedAt, version }` (`accepted`, `kept`, or `dismissed`) |
+| `advisorLastReviewedVersion` | `null` | Last `hm` version at which the Settings Advisor review completed (`hm setup --new` surfaces recommendations introduced after this version) |
+| `advisorNoticeDismissedVersion` | `null` | Last `hm` version for which the TUI new-release Settings Advisor footer notice was dismissed |
 | `ui` | `{ ... }` | Granular header chip, inspector mode, and tab visibility overrides (`hm config ui.inspectorMode <auto\|split\|popup>`, `hm config ui.<chip> <auto\|on\|off>`, `hm config ui.tabs.<tab> <auto\|on\|off>`) |
 
 ### Pinned skill overrides
