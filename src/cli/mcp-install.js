@@ -118,13 +118,19 @@ function envHints(envVars) {
     .map((e) => `${e.required ? 'Set' : 'Optional:'} ${e.name}${e.description ? ` (${e.description})` : ''}`);
 }
 
+const mcpPlanOpts = (deps) => ({
+  ...(deps.homeDir ? { homeDir: deps.homeDir } : {}),
+  ...(deps.env !== undefined ? { env: deps.env } : {}),
+  ...(deps.platform ? { platform: deps.platform } : {}),
+});
+
 /** `--dry-run` preview of the harness changes. Prints the human form; returns the JSON form. */
 export function previewMcpInstall(ctx, target, selection, deps = {}) {
   if (selection.skipped) {
     if (!isJsonMode(ctx) && !isQuietMode(ctx)) console.log(`  Harnesses: ${c.dim(skipText(selection.skipped))}`);
     return { configure: false, reason: selection.skipped, detected: selection.detected };
   }
-  const plan = planMcpInstall(target, { harnessIds: selection.ids, force: isForce(ctx), ...(deps.homeDir ? { homeDir: deps.homeDir } : {}) });
+  const plan = planMcpInstall(target, { harnessIds: selection.ids, force: isForce(ctx), ...mcpPlanOpts(deps) });
   if (!plan.ok) throw new CliError(plan.error || 'Invalid mcpConfig.', { exitCode: 1, code: plan.code || 'NO_MCP_CONFIG' });
   if (!isJsonMode(ctx) && !isQuietMode(ctx)) {
     for (const t of plan.targets) console.log(`  ${t.label.padEnd(12)} ${statusText(t.status)} ${c.dim(`${t.path}: ${t.reason}`)}`);
@@ -162,7 +168,8 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
     return { ok: true, value: { configure: false, reason: selection.skipped, harnesses: [] } };
   }
   const homeOpt = deps.homeDir ? { homeDir: deps.homeDir } : {};
-  let plan = planMcpInstall(target, { harnessIds: selection.ids, force: isForce(ctx), ...homeOpt });
+  const planOpts = mcpPlanOpts(deps);
+  let plan = planMcpInstall(target, { harnessIds: selection.ids, force: isForce(ctx), ...planOpts });
   if (!plan.ok) {
     if (!json) console.error(cErr.red(cleanSingleLine(plan.error)));
     return { ok: false, value: { configure: true, error: plan.error, harnesses: [] } };
@@ -181,7 +188,7 @@ export async function configureMcpAfterInstall(ctx, target, selection, deps = {}
       console.log(`  ${c.green('+')} ${cleanSingleLine(t.proposed)}`);
       if (await confirm(`Replace it? [y/N] `)) forceIds.push(t.id);
     }
-    if (forceIds.length > 0) plan = planMcpInstall(target, { harnessIds: selection.ids, forceIds, ...homeOpt });
+    if (forceIds.length > 0) plan = planMcpInstall(target, { harnessIds: selection.ids, forceIds, ...planOpts });
   }
   // `deps.guardPreMutation(ctx, action, paths)` lets tests stub the backup.
   const snapshot = deps.guardPreMutation ? (paths) => deps.guardPreMutation(ctx, 'install', paths) : requiredMcpSnapshot(ctx.signal);

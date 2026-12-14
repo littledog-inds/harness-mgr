@@ -1711,7 +1711,7 @@ async function runInstallCommand(ctx, deps = null) {
   const quiet = isQuietMode(ctx);
   const mcpCli = deps?.mcpInstallCli || (await import('./mcp-install.js'));
   mcpCli.checkMcpInstallFlags(ctx, target);
-  const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...deps?.mcpInstall };
+  const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...(deps?.env !== undefined ? { env: deps.env } : {}), ...deps?.mcpInstall };
   const mcpSelection = mcpCli.isMcpInstallTarget(target) ? await mcpCli.selectMcpHarnesses(ctx, target, mcpDeps) : null;
   // #617: a skill item links the installed skills into the selected harness skill roots.
   const skillCli = deps?.skillInstallCli || (await import('./skill-install.js'));

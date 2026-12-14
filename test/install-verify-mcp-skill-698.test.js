@@ -101,7 +101,7 @@ function skillItem(over = {}) {
   };
 }
 
-function runInstall(argv, { item, home, env, searchDirs = [], install = async () => ({ ok: true, code: 0 }), mcpGuard } = {}) {
+function runInstall(argv, { item, home, env, isWin, platform, searchDirs = [], install = async () => ({ ok: true, code: 0 }), mcpGuard } = {}) {
   const calls = [];
   const guardCalls = [];
   const deps = {
@@ -123,10 +123,12 @@ function runInstall(argv, { item, home, env, searchDirs = [], install = async ()
     },
     resolveStandaloneInstallerCommand: (cmd) => ({ ok: true, path: cmd }),
     env,
+    ...(typeof isWin === 'boolean' ? { isWin } : {}),
     verifySearchDirs: searchDirs,
     homeDir: home,
     mcpInstall: {
       homeDir: home,
+      ...(platform ? { platform } : {}),
       guardPreMutation: mcpGuard || (async (_ctx, action, paths) => (guardCalls.push([action, paths]), 'snap-1')),
     },
     skillInstall: {
@@ -372,6 +374,34 @@ test('#698: hm install mcp-<id> fails with INSTALL_VERIFICATION_FAILED and write
   assert.equal(okPayload.mcp.configure, true);
   assert.equal(JSON.parse(fs.readFileSync(claudeCfg, 'utf8')).mcpServers.demo.command, 'mcp-server-demo');
   assert.match(fs.readFileSync(codexCfg, 'utf8'), /\[mcp_servers\.demo\]/);
+});
+
+test('#698: hm install mcp-<id> forwards deps.env to MCP planning on win32 so planted .exe is configured', async (t) => {
+  const home = tempDir(t, 'hm-698-cli-mcp-win-');
+  const pathDir = path.join(home, 'bin');
+  fs.mkdirSync(pathDir, { recursive: true });
+  const claudeCfg = path.join(home, '.claude.json');
+  fs.writeFileSync(claudeCfg, '{}\n');
+  let planted = null;
+  const ok = await runInstall(['mcp-demo', '--yes', '--json'], {
+    item: mcpItem(),
+    home,
+    env: { PATH: pathDir },
+    isWin: true,
+    platform: 'win32',
+    install: async () => {
+      planted = path.join(pathDir, 'mcp-server-demo.exe');
+      fs.writeFileSync(planted, 'MZ');
+      return { ok: true, code: 0 };
+    },
+  });
+  assert.equal(ok.exitCode, 0, ok.stderr);
+  const payload = JSON.parse(ok.stdout);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.verified, true);
+  assert.equal(payload.binaryPath, planted);
+  assert.equal(payload.mcp.harnesses[0].status, 'added');
+  assert.equal(JSON.parse(fs.readFileSync(claudeCfg, 'utf8')).mcpServers.demo.command, 'mcp-server-demo');
 });
 
 test('#698: hm install skill-<id> fails with INSTALL_VERIFICATION_FAILED when expected skill folders are missing, and succeeds when written', async (t) => {
