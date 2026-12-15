@@ -12,6 +12,48 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const README_MAX_LINES = 130;
 // CHANGELOG.md is release history: its links describe the past and are not rewritten.
 const LINK_CHECK_EXCLUDED = new Set(['CHANGELOG.md']);
+const ASCII_PROSE_DOCS = ['README.md', 'CONTRIBUTING.md', 'docs/ci.md', 'SECURITY.md'];
+// Stray prose typography outside fenced/inline code: en/em dashes, curly quotes/apostrophes, and Unicode arrows.
+const STRAY_PROSE_TYPOGRAPHY_RE =
+  /[\u2013\u2014\u2018\u2019\u201c\u201d\u2190-\u21ff\u2794\u2798-\u27af\u27b1-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2b11]/gu;
+
+function isEscaped(text, index) {
+  let slashes = 0;
+  for (let j = index - 1; j >= 0 && text[j] === '\\'; j--) slashes++;
+  return (slashes & 1) === 1;
+}
+
+/** Blank CommonMark inline code spans across a paragraph while preserving line breaks. */
+function stripInlineCode(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] !== '`' || isEscaped(text, i)) {
+      out += text[i++];
+      continue;
+    }
+    let ticks = 0;
+    while (i + ticks < text.length && text[i + ticks] === '`') ticks++;
+    const delimiter = '`'.repeat(ticks);
+    let end = text.indexOf(delimiter, i + ticks);
+    while (end !== -1) {
+      const beforeOk = end === i + ticks || text[end - 1] !== '`';
+      const afterOk = end + ticks >= text.length || text[end + ticks] !== '`';
+      if (beforeOk && afterOk) break;
+      end = text.indexOf(delimiter, end + 1);
+    }
+    if (end !== -1) {
+      for (let k = i + ticks; k < end; k++) {
+        if (text[k] === '\n') out += '\n';
+      }
+      i = end + ticks;
+    } else {
+      out += delimiter;
+      i += ticks;
+    }
+  }
+  return out;
+}
 
 function trackedMarkdown() {
   const res = spawnSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: REPO_ROOT, encoding: 'utf8', shell: false, windowsHide: true });
@@ -25,20 +67,58 @@ function trackedMarkdown() {
 
 const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 
-/** Lines outside fenced code blocks, with inline code spans blanked. */
+/** Lines outside fenced code blocks, with inline code spans (including multi-line spans) blanked. */
 function proseLines(text) {
   const out = [];
   let fence = null;
+  let para = [];
+  const flushPara = () => {
+    if (para.length === 0) return;
+    const stripped = stripInlineCode(para.map((p) => p.raw).join('\n')).split('\n');
+    for (let j = 0; j < para.length; j++) {
+      out.push({ line: para[j].line, text: stripped[j] });
+    }
+    para = [];
+  };
   for (const [i, line] of text.split(/\r?\n/).entries()) {
     const m = line.match(/^\s*(`{3,}|~{3,})/);
     if (m) {
-      if (!fence) fence = m[1][0];
-      else if (m[1][0] === fence) fence = null;
+      const ch = m[1][0];
+      const len = m[1].length;
+      if (!fence && (ch === '~' || !line.slice(m[0].length).includes('`'))) {
+        flushPara();
+        fence = { ch, len };
+        continue;
+      }
+      if (fence && ch === fence.ch && len >= fence.len && /^\s*$/.test(line.slice(m[0].length))) {
+        fence = null;
+        continue;
+      }
+    }
+    if (fence) continue;
+    if (/^\s*$/.test(line)) {
+      flushPara();
+      out.push({ line: i + 1, text: '' });
       continue;
     }
-    if (!fence) out.push({ line: i + 1, text: line.replace(/(`+)[^`]*?\1/g, '') });
+    para.push({ line: i + 1, raw: line });
   }
+  flushPara();
   return out;
+}
+
+function findStrayProseTypography(text) {
+  const hits = [];
+  for (const { line, text: prose } of proseLines(text)) {
+    const chars = [...prose.matchAll(STRAY_PROSE_TYPOGRAPHY_RE)].map((m) => m[0]);
+    if (chars.length > 0) {
+      const formatted = [...new Set(chars)]
+        .map((c) => `${JSON.stringify(c)} (U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')})`)
+        .join(', ');
+      hits.push({ line, chars, formatted });
+    }
+  }
+  return hits;
 }
 
 /** Local Markdown link and image targets: `[text](target)` minus URLs and pure schemes. */
@@ -162,4 +242,48 @@ test('#626 anchor and link helpers follow GitHub rules', () => {
   assert.ok(!a.has('not-a-heading'));
   const links = localLinks('[a](./x.md#y) `[b](./z.md)` [c](https://e.test) ![i](./img.png "t")\n```\n[d](./q.md)\n```\n');
   assert.deepEqual(links.map((l) => l.target), ['./x.md#y', './img.png']);
+});
+
+test('#1065: README.md, CONTRIBUTING.md, docs/ci.md, and SECURITY.md have no stray prose em/en dashes, arrows, or curly quotes', () => {
+  const violations = [];
+  for (const file of ASCII_PROSE_DOCS) {
+    for (const hit of findStrayProseTypography(read(file))) {
+      violations.push(`${file}:${hit.line}: ${hit.formatted}`);
+    }
+  }
+  assert.deepEqual(violations, [], `stray non-ASCII prose punctuation:\n${violations.join('\n')}`);
+});
+
+test('#1065: findStrayProseTypography ignores fenced/inline code and flags stray prose typography across LF/CRLF', () => {
+  const clean = [
+    'Plain ASCII: Actions > Nightly QA > Run workflow, package\'s, "quoted", a - b, and non-arrow symbol \u2795.',
+    'Inline code allows literal CLI output like `Skipped \u2014 invalid` and ``nested `a \u2192 b` span``.',
+    'Multi-line inline code `starts here',
+    'with \u2014 em dash and \u2192 arrow` and ends cleanly.',
+    '```sh',
+    '# Fenced backtick block: \u2014 \u2013 \u2192 \u2019 \u201c \u201d',
+    '```',
+    '~~~~md',
+    '```',
+    'Still inside 4-tilde fence: \u2014 \u2192 \u2019',
+    '~~~~',
+  ].join('\r\n');
+  assert.deepEqual(findStrayProseTypography(clean), []);
+
+  const dirty = [
+    'Line 1 clean',
+    'Line 2 arrows: Actions \u2192 Run \u2b05 Back',
+    'Line 3 curly apostrophe: package\u2019s',
+    'Line 4 dashes and quotes: \u201cquoted\u201d \u2014 range 1\u20132',
+    'Line 5 unclosed backtick is still prose: `release\u2019s',
+    '',
+    'Line 7 escaped backticks are prose: \\`em \u2014 dash\\`',
+  ].join('\r\n');
+  const hits = findStrayProseTypography(dirty);
+  assert.deepEqual(hits.map((h) => h.line), [2, 3, 4, 5, 7]);
+  assert.deepEqual(hits[0].chars, ['\u2192', '\u2b05']);
+  assert.deepEqual(hits[1].chars, ['\u2019']);
+  assert.deepEqual(hits[2].chars, ['\u201c', '\u201d', '\u2014', '\u2013']);
+  assert.deepEqual(hits[3].chars, ['\u2019']);
+  assert.deepEqual(hits[4].chars, ['\u2014']);
 });
