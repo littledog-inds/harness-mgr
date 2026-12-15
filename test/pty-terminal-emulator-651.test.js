@@ -1,0 +1,670 @@
+// #651: Real OS PTY (Linux/macOS) and Windows ConPTY terminal-emulator test suite
+// Covers tmux/screen env, SIGWINCH burst storms, split multi-byte UTF-8, bracketed paste,
+// SGR 1006 mouse, and Windows ConPTY raw-mode / Ctrl-C / VT-mode / resize lifecycle for hm and hm.exe.
+
+import test, { describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { spawnSync } from 'node:child_process';
+
+import { createInputDemuxer } from '../src/tui/input.js';
+import { handleFilterInputKeypress } from '../src/tui/keypress/global.js';
+import { rmTemp } from './helpers/rm-temp.js';
+import {
+  CONPTY_DRIVER_SOURCE_PATH,
+  DEFAULT_CONPTY_RESIZE_STORM_SIZES,
+  DEFAULT_MULTIPLEXER_ENVS,
+  DEFAULT_SIGWINCH_STORM_SIZES,
+  HM_BIN,
+  POSIX_PTY_DRIVER_PATH,
+  WIN_CONSOLE_MODES,
+  buildBracketedPasteSequence,
+  buildSgrMouseSequence,
+  buildStagedWindowsLauncher,
+  compileConPtyDriver,
+  createPtySandbox,
+  createVtScreen,
+  evaluateConPtyConsoleRestore,
+  evaluatePosixPtyRestore,
+  resolveConPtyCompiler,
+  resolvePython3,
+  runPosixPtyScenario,
+  runWindowsConPtyScenario,
+  serializeConPtyPlan,
+  splitUtf8ByteChunks,
+} from '../scripts/lib/pty-harness.mjs';
+import { formatUsage, parseCliArgs } from '../scripts/pty-suite.mjs';
+
+// ---------------------------------------------------------------------------
+// 1. Cross-platform unit & contract tests (Linux / macOS / Windows / WSL)
+// ---------------------------------------------------------------------------
+
+test('#651: handleFilterInputKeypress accepts 2-, 3-, and 4-byte UTF-8 code points and backspaces whole code points', async () => {
+  let renders = 0;
+  const state = { filter: '', filtering: true, statusMessage: '' };
+  const ctx = { state, core: { render: () => { renders += 1; } } };
+
+  for (const ch of ['c', 'a', 'f', 'é', '-', '日', '🚀']) {
+    await handleFilterInputKeypress(ctx, ch, { ctrl: false, meta: false });
+  }
+  assert.equal(state.filter, 'café-日🚀');
+  assert.equal(renders, 7);
+
+  // Backspace must remove the entire 4-byte emoji surrogate pair, not leave a lone high surrogate
+  await handleFilterInputKeypress(ctx, '', { name: 'backspace' });
+  assert.equal(state.filter, 'café-日');
+  assert.equal(state.filter.includes('\uFFFD'), false);
+
+  // Control characters must still be rejected
+  await handleFilterInputKeypress(ctx, '\x07', { ctrl: false, meta: false });
+  assert.equal(state.filter, 'café-日');
+});
+
+test('#651: createInputDemuxer reassembles byte-split UTF-8, split bracketed paste, and split SGR mouse packets', async () => {
+  const raw = new PassThrough();
+  /** @type {Array<Record<string, any>>} */
+  const mouseEvents = [];
+  /** @type {string[]} */
+  const pastes = [];
+  const demux = createInputDemuxer(
+    raw,
+    (ev) => mouseEvents.push(ev),
+    (text) => pastes.push(text)
+  );
+  const routed = new PassThrough();
+  demux.on('data', (chunk) => routed.write(chunk));
+  readline.emitKeypressEvents(routed);
+
+  /** @type {string[]} */
+  const keyChars = [];
+  routed.on('keypress', (str) => {
+    if (str) keyChars.push(str);
+  });
+
+  // 1. Byte-by-byte split 2-, 3-, and 4-byte UTF-8
+  for (const b of Buffer.from('café-日🚀', 'utf8')) {
+    raw.write(Buffer.from([b]));
+  }
+  // 2. Byte-by-byte split bracketed paste containing dangerous hotkeys + UTF-8
+  for (const b of Buffer.from(buildBracketedPasteSequence('qPN\r\ncafé'), 'utf8')) {
+    raw.write(Buffer.from([b]));
+  }
+  // 3. Byte-by-byte split SGR 1006 mouse press, wheel, and release
+  const mouseStream =
+    buildSgrMouseSequence({ btn: 0, col: 42, row: 2, release: false }) +
+    buildSgrMouseSequence({ btn: 65, col: 42, row: 10, release: false }) +
+    buildSgrMouseSequence({ btn: 0, col: 42, row: 2, release: true });
+  for (const b of Buffer.from(mouseStream, 'ascii')) {
+    raw.write(Buffer.from([b]));
+  }
+
+  await new Promise((r) => setTimeout(r, 40));
+  demux.cleanup();
+
+  assert.equal(keyChars.join(''), 'café-日🚀', 'Only non-paste, non-mouse UTF-8 characters should reach keypresses');
+  assert.deepEqual(pastes, ['qPN\r\ncafé']);
+  assert.deepEqual(mouseEvents, [
+    { btn: 0, col: 42, row: 2, release: false },
+    { btn: 65, col: 42, row: 10, release: false },
+    { btn: 0, col: 42, row: 2, release: true },
+  ]);
+});
+
+test('#651: createVtScreen tracks CUP, CUF, ED, EL, OSC, and resize dimensions', () => {
+  const screen = createVtScreen(40, 10);
+  screen.feed('\x1b]0;hm title\x07\x1b[2J\x1b[1;1Hhm v2.15.0\x1b[5CInstalled');
+  assert.equal(screen.hasText('hm v2.15.0'), true);
+  assert.equal(screen.hasText('Installed'), true);
+  assert.equal(screen.rowText(1).trimEnd(), 'hm v2.15.0     Installed');
+
+  screen.feed('\x1b[2;3HPreferences\x1b[K');
+  assert.equal(screen.hasText('Preferences'), true);
+
+  screen.feed('\x1b[2;1H\x1b[2K');
+  assert.equal(screen.hasText('Preferences'), false);
+
+  screen.resize(120, 34);
+  screen.feed('\x1b[2J\x1b[1;1H' + 'x'.repeat(118));
+  assert.equal(screen.cols, 120);
+  assert.equal(screen.rows, 34);
+  assert.equal(screen.maxVisibleRowWidth(), 118);
+});
+
+test('#651: createPtySandbox strips host multiplexer/token/CI env vars and isolates config/cache', () => {
+  const prevTmux = process.env.TMUX;
+  const prevSty = process.env.STY;
+  const prevGhToken = process.env.GH_TOKEN;
+  process.env.TMUX = '/tmp/host-tmux/default,99,0';
+  process.env.STY = '99.pts-0.host';
+  process.env.GH_TOKEN = 'ghp_unit_test_dummy_token_0000000000000000';
+
+  const sandbox = createPtySandbox({
+    term: DEFAULT_MULTIPLEXER_ENVS.tmux.TERM,
+    extraEnv: DEFAULT_MULTIPLEXER_ENVS.tmux,
+    seedCaches: false,
+  });
+  try {
+    assert.equal(sandbox.env.TERM, 'tmux-256color');
+    assert.equal(sandbox.env.TMUX, DEFAULT_MULTIPLEXER_ENVS.tmux.TMUX);
+    assert.equal(sandbox.env.STY, undefined);
+    assert.equal(sandbox.env.GH_TOKEN, undefined);
+    assert.equal(sandbox.env.HM_OFFLINE, '1');
+    assert.equal(sandbox.env.HM_NO_WELCOME, '1');
+    assert.equal(sandbox.env.HM_NO_PATH_CHECK, '1');
+    assert.equal(sandbox.env.HOME, sandbox.home);
+  } finally {
+    if (prevTmux === undefined) delete process.env.TMUX;
+    else process.env.TMUX = prevTmux;
+    if (prevSty === undefined) delete process.env.STY;
+    else process.env.STY = prevSty;
+    if (prevGhToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = prevGhToken;
+    rmTemp(sandbox.tmp);
+  }
+});
+
+test('#651: evaluatePosixPtyRestore and evaluateConPtyConsoleRestore enforce strict raw/VT cleanup contracts', () => {
+  const goodPosix = {
+    initialEcho: true,
+    initialCanon: true,
+    rawModeEntered: true,
+    restoredEcho: true,
+    restoredCanon: true,
+    sawAltEnter: true,
+    sawAltExit: true,
+    sawCursorRestore: true,
+    sawMouseOn: true,
+    sawMouseOff: true,
+    sawBracketedPasteOff: true,
+    sawOscProgressClear: true,
+  };
+  assert.deepEqual(evaluatePosixPtyRestore(goodPosix, 'clean', { requireOscProgressClear: true }), {
+    ok: true,
+    failures: [],
+  });
+
+  const badPosix = evaluatePosixPtyRestore({ ...goodPosix, restoredEcho: false, sawMouseOff: false }, 'TypeError: boom');
+  assert.equal(badPosix.ok, false);
+  assert.ok(badPosix.failures.some((f) => f.includes('ECHO')));
+  assert.ok(badPosix.failures.some((f) => f.includes('mouse tracking')));
+  assert.ok(badPosix.failures.some((f) => f.includes('TypeError')));
+
+  const {
+    ENABLE_PROCESSED_INPUT,
+    ENABLE_LINE_INPUT,
+    ENABLE_ECHO_INPUT,
+    ENABLE_VIRTUAL_TERMINAL_INPUT,
+    ENABLE_PROCESSED_OUTPUT,
+    ENABLE_WRAP_AT_EOL_OUTPUT,
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+  } = WIN_CONSOLE_MODES;
+  const cookedIn = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+  const vtOut = ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+
+  const goodProbe = {
+    ok: true,
+    hasInitialInputMode: true,
+    hasInitialOutputMode: true,
+    hasAfterInputMode: true,
+    hasAfterOutputMode: true,
+    initialInputMode: cookedIn,
+    initialOutputMode: vtOut,
+    afterInputMode: cookedIn,
+    afterOutputMode: vtOut,
+    sawRawMode: true,
+    afterCursorVisible: true,
+  };
+  assert.deepEqual(evaluateConPtyConsoleRestore(goodProbe, 'clean'), { ok: true, failures: [] });
+
+  // Leaked VT input + missing ECHO + hidden cursor must fail loudly
+  const leakedProbe = {
+    ...goodProbe,
+    afterInputMode: ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT,
+    afterCursorVisible: false,
+  };
+  const badConPty = evaluateConPtyConsoleRestore(leakedProbe, 'UnhandledPromiseRejection');
+  assert.equal(badConPty.ok, false);
+  assert.ok(badConPty.failures.some((f) => f.includes('ENABLE_ECHO_INPUT')));
+  assert.ok(badConPty.failures.some((f) => f.includes('ENABLE_VIRTUAL_TERMINAL_INPUT')));
+  assert.ok(badConPty.failures.some((f) => f.includes('cursor')));
+  assert.ok(badConPty.failures.some((f) => f.includes('UnhandledPromiseRejection')));
+});
+
+test('#651: serializeConPtyPlan, splitUtf8ByteChunks, and pty-suite CLI parser work deterministically', () => {
+  const chunks = splitUtf8ByteChunks('é日🚀', 1);
+  assert.equal(chunks.length, 2 + 3 + 4);
+  const reassembled = Buffer.concat(chunks.map((b) => Buffer.from(b, 'base64'))).toString('utf8');
+  assert.equal(reassembled, 'é日🚀');
+
+  const plan = serializeConPtyPlan({
+    targetExe: 'C:\\hm\\hm.exe',
+    targetArgs: ['--version'],
+    cwd: 'C:\\work',
+    initialCols: 100,
+    initialRows: 30,
+    probeOutPath: 'C:\\tmp\\probe.json',
+    steps: [
+      { type: 'wait_initial' },
+      { type: 'resize_storm', sizes: [[52, 15], [84, 24]], delayMs: 25, finalCols: 120, finalRows: 34, minLineLen: 112 },
+      { type: 'write', text: '\x03' },
+    ],
+  });
+  assert.match(plan, /^TARGET_EXE=C:\\hm\\hm\.exe$/m);
+  assert.match(plan, /^USE_PROBE=1$/m);
+  assert.match(plan, /^STEP=resize_storm\|52x15,84x24\|25\|120\|34\|112$/m);
+  assert.match(plan, /^STEP=write_b64\|Aw==\|80$/m);
+
+  assert.equal(parseCliArgs(['--help']).help, true);
+  assert.equal(parseCliArgs(['--json']).json, true);
+  assert.ok(parseCliArgs(['--bogus']).error);
+  assert.match(formatUsage(), /scripts\/pty-suite\.mjs/);
+});
+
+test('#651: POSIX PTY Python driver and Windows ConPTY C# driver satisfy static source contracts', () => {
+  assert.equal(fs.existsSync(POSIX_PTY_DRIVER_PATH), true);
+  assert.equal(fs.existsSync(CONPTY_DRIVER_SOURCE_PATH), true);
+
+  const csSource = fs.readFileSync(CONPTY_DRIVER_SOURCE_PATH, 'utf8');
+  for (const sym of [
+    'CreatePseudoConsole',
+    'ResizePseudoConsole',
+    'ClosePseudoConsole',
+    'PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE',
+    'InitializeProcThreadAttributeList',
+    'UpdateProcThreadAttribute',
+    'EXTENDED_STARTUPINFO_PRESENT',
+    'GetConsoleMode',
+    'GetConsoleCursorInfo',
+    'GetConsoleScreenBufferInfo',
+    'ENABLE_VIRTUAL_TERMINAL_INPUT',
+    'ENABLE_VIRTUAL_TERMINAL_PROCESSING',
+    '--child-probe',
+  ]) {
+    assert.ok(csSource.includes(sym), `conpty-driver.cs must include ${sym}`);
+  }
+  // Must compile with only mscorlib.dll + System.dll (no System.Core HashSet dependency)
+  assert.equal(csSource.includes('HashSet<'), false, 'conpty-driver.cs must not depend on System.Core HashSet');
+
+  // Verify Python syntax on POSIX without writing __pycache__ into the repository
+  const py = resolvePython3();
+  if (py.ok) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-pycompile-'));
+    try {
+      const pycPath = path.join(tmpDir, 'driver.pyc');
+      const res = spawnSync(
+        py.bin,
+        ['-c', 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)', POSIX_PTY_DRIVER_PATH, pycPath],
+        { encoding: 'utf8', shell: false, timeout: 10_000 }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+    } finally {
+      rmTemp(tmpDir);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 2. Real OS PTY suite on Linux / macOS (AC 1)
+// ---------------------------------------------------------------------------
+
+describe('#651: Real OS POSIX PTY terminal-emulator suite (Linux/macOS)', () => {
+  const py = resolvePython3();
+  /** @type {ReturnType<typeof createPtySandbox> | null} */
+  let sandbox = null;
+
+  before(() => {
+    if (process.platform !== 'win32' && py.ok) {
+      sandbox = createPtySandbox({ prefix: 'hm-pty-651-' });
+    }
+  });
+
+  after(() => {
+    if (sandbox) rmTemp(sandbox.tmp);
+  });
+
+  test('tmux (TERM=tmux-256color) and screen (TERM=screen-256color) env lifecycle & termios/VT restore', (t) => {
+    if (process.platform === 'win32' || !py.ok) {
+      t.skip(py.reason || 'POSIX PTY requires Linux/macOS with python3');
+      return;
+    }
+
+    for (const [muxName, muxEnv] of Object.entries(DEFAULT_MULTIPLEXER_ENVS)) {
+      const { payload, cleanRestore } = runPosixPtyScenario({
+        pyBin: py.bin,
+        sandbox,
+        extraEnv: muxEnv,
+        steps: [
+          { type: 'wait_initial' },
+          { type: 'write', text: 'P' },
+          { type: 'wait_screen', contains: 'Preferences' },
+          { type: 'write', text: '\x1b' },
+          { type: 'wait_main_restored', modalTitle: 'Preferences' },
+          { type: 'write', text: 'q' },
+        ],
+      });
+
+      assert.equal(payload.timedOut, false, `${muxName}: TUI timed out waiting to exit`);
+      assert.equal(payload.renderedInitial, true, `${muxName}: initial frame did not render`);
+      assert.equal(payload.exitCode, 0, `${muxName}: expected exit 0, got ${payload.exitCode}`);
+      assert.deepEqual(
+        payload.stepResults.filter((s) => !s.ok),
+        [],
+        `${muxName}: failing PTY steps`
+      );
+      // Without HM_OSC_PROGRESS=1, tmux/screen must not emit spurious OSC 9;4 sequences
+      assert.equal(
+        payload.sawOscProgressAny,
+        false,
+        `${muxName}: should not emit OSC 9;4 progress by default under ${muxEnv.TERM}`
+      );
+      assert.deepEqual(cleanRestore.failures, [], `${muxName}: clean restore failures`);
+    }
+  });
+
+  test('SIGWINCH burst storms (including <60x18 small-terminal dips) recover cleanly to final geometry', (t) => {
+    if (process.platform === 'win32' || !py.ok) {
+      t.skip(py.reason || 'POSIX PTY requires Linux/macOS with python3');
+      return;
+    }
+
+    const { payload, cleanRestore } = runPosixPtyScenario({
+      pyBin: py.bin,
+      sandbox,
+      initialCols: 100,
+      initialRows: 30,
+      steps: [
+        { type: 'wait_initial' },
+        {
+          type: 'sigwinch_storm',
+          sizes: DEFAULT_SIGWINCH_STORM_SIZES,
+          delayMs: 10,
+          finalCols: 118,
+          finalRows: 34,
+          minLineLen: 112,
+        },
+        { type: 'write', text: 'P' },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_main_restored', modalTitle: 'Preferences' },
+        { type: 'write', text: 'q' },
+      ],
+    });
+
+    assert.equal(payload.timedOut, false, 'SIGWINCH storm session timed out');
+    assert.equal(payload.exitCode, 0, `expected exit 0, got ${payload.exitCode}`);
+    const storm = payload.stepResults.find((s) => s.type === 'sigwinch_storm');
+    assert.ok(storm, 'missing sigwinch_storm step result');
+    assert.equal(storm.ok, true, `SIGWINCH storm failed: ${JSON.stringify(storm)}`);
+    assert.equal(storm.appliedCount, DEFAULT_SIGWINCH_STORM_SIZES.length);
+    assert.equal(storm.stuckTooSmall, false, 'TUI stayed stuck on Too small screen after storm recovery');
+    assert.equal(payload.finalCols, 118);
+    assert.equal(payload.finalRows, 34);
+    assert.ok(storm.maxVisibleWidth >= 112 && storm.maxVisibleWidth <= 118, `unexpected width ${storm.maxVisibleWidth}`);
+    assert.deepEqual(
+      payload.stepResults.filter((s) => !s.ok),
+      [],
+      'all post-storm interactive steps must succeed'
+    );
+    assert.deepEqual(cleanRestore.failures, [], 'termios and VT teardown must be clean after SIGWINCH storm');
+  });
+
+  test('split multi-byte UTF-8 chunks, split bracketed paste, and split SGR 1006 mouse over real PTY', (t) => {
+    if (process.platform === 'win32' || !py.ok) {
+      t.skip(py.reason || 'POSIX PTY requires Linux/macOS with python3');
+      return;
+    }
+
+    const { payload, cleanRestore } = runPosixPtyScenario({
+      pyBin: py.bin,
+      sandbox,
+      initialCols: 104,
+      initialRows: 30,
+      extraEnv: { HM_OSC_PROGRESS: '1' },
+      requireOscProgressClear: true,
+      steps: [
+        { type: 'wait_initial' },
+        // 1. Bracketed paste on main screen containing quit/modal hotkeys must be safely ignored
+        { type: 'bracketed_paste', payload: 'qPN\r\n', chunkSize: 2, delayMs: 10 },
+        { type: 'assert_alive', waitMs: 120, forbidTexts: ['Preferences', 'Activity & Notices'] },
+        // 2. Byte-split 2-, 3-, and 4-byte UTF-8 typed into live filter
+        { type: 'write', text: '/' },
+        { type: 'write_chunks', chunksB64: splitUtf8ByteChunks('café-日🚀', 1), delayMs: 12 },
+        { type: 'wait_screen', contains: 'café-日🚀' },
+        // 3. Split bracketed paste into live filter (markers + embedded CR/LF + q + UTF-8)
+        { type: 'bracketed_paste', payload: ' +q\r\né', chunkSize: 3, delayMs: 10 },
+        { type: 'wait_screen', contains: 'café-日🚀 +q é' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_screen', contains: 'Filter:', absent: true },
+        // 4. Split UTF-8 + split bracketed paste inside Command Palette (`:`)
+        { type: 'write', text: ':' },
+        { type: 'wait_screen', contains: 'Command Palette' },
+        { type: 'write_chunks', chunksB64: splitUtf8ByteChunks('thé', 1), delayMs: 12 },
+        { type: 'bracketed_paste', payload: '\nq', chunkSize: 2, delayMs: 10 },
+        { type: 'wait_screen', contains: 'thé q' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_main_restored', modalTitle: 'Command Palette' },
+        // 5. Split SGR 1006 mouse click on `prefs`, wheel scroll, close, and click `Discover` tab
+        { type: 'sgr_mouse_click_text', row: 2, text: 'prefs', split: true, delayMs: 10 },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'sgr_mouse', btn: 65, col: 50, row: 15, split: true, delayMs: 10 },
+        { type: 'sgr_mouse', btn: 64, col: 50, row: 15, split: true, delayMs: 10 },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_main_restored', modalTitle: 'Preferences' },
+        { type: 'sgr_mouse_click_text', row: 2, text: 'Discover', split: true, delayMs: 10 },
+        { type: 'assert_alive', waitMs: 120, forbidTexts: ['Filter:', 'Preferences'] },
+        { type: 'write', text: 'q' },
+      ],
+    });
+
+    assert.equal(payload.timedOut, false, 'UTF-8/paste/mouse PTY session timed out');
+    assert.equal(payload.exitCode, 0, `expected exit 0, got ${payload.exitCode}`);
+    assert.equal(payload.sawBracketedPasteOn, true, 'TUI must enable bracketed paste (\\x1b[?2004h)');
+    assert.equal(payload.sawMouseOn, true, 'TUI must enable SGR 1006 mouse tracking (\\x1b[?1000h\\x1b[?1006h)');
+    assert.deepEqual(
+      payload.stepResults.filter((s) => !s.ok),
+      [],
+      'all UTF-8, bracketed paste, and SGR mouse PTY steps must pass'
+    );
+    assert.equal(
+      payload.screenRows.some((r) => r.includes('\uFFFD')),
+      false,
+      'screen must not contain UTF-8 replacement characters'
+    );
+    assert.deepEqual(cleanRestore.failures, [], 'termios and VT teardown must be clean');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Real Windows ConPTY suite for `hm` and `hm.exe` PE launcher (AC 2)
+// ---------------------------------------------------------------------------
+
+describe('#651: Real Windows ConPTY harness for hm and hm.exe PE launcher', () => {
+  const compiler = resolveConPtyCompiler();
+  let buildTmp = null;
+  let driverExe = null;
+  let stagedLauncher = null;
+  /** @type {ReturnType<typeof createPtySandbox> | null} */
+  let sandbox = null;
+
+  before(() => {
+    if (process.platform !== 'win32' || !compiler.ok) return;
+    buildTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-conpty-651-'));
+    sandbox = createPtySandbox({ prefix: 'hm-conpty-sbx-651-' });
+    ({ exePath: driverExe } = compileConPtyDriver(path.join(buildTmp, 'driver')));
+    stagedLauncher = buildStagedWindowsLauncher(path.join(buildTmp, 'launcher'));
+  });
+
+  after(() => {
+    if (sandbox) rmTemp(sandbox.tmp);
+    if (buildTmp) rmTemp(buildTmp);
+  });
+
+  test('hm (node bin/hm.js): raw-mode lifecycle, ConPTY resize storm, and VT-mode cleanup', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) {
+      t.skip(compiler.error || 'Windows ConPTY test runs on Windows with C# compiler');
+      return;
+    }
+
+    const { payload, consoleRestore } = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: process.execPath,
+      targetArgs: [HM_BIN],
+      initialCols: 100,
+      initialRows: 30,
+      steps: [
+        { type: 'wait_initial' },
+        {
+          type: 'resize_storm',
+          sizes: DEFAULT_CONPTY_RESIZE_STORM_SIZES,
+          delayMs: 30,
+          finalCols: 120,
+          finalRows: 34,
+          minLineLen: 112,
+        },
+        { type: 'write', text: 'P' },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        { type: 'write', text: 'q' },
+      ],
+    });
+
+    assert.equal(payload.timedOut, false, 'hm ConPTY interactive session timed out');
+    assert.equal(payload.renderedInitial, true, 'hm did not render initial frame in ConPTY');
+    assert.equal(payload.exitCode, 0, `hm exited ${payload.exitCode} instead of 0`);
+    assert.deepEqual(
+      payload.stepResults.filter((s) => !s.ok),
+      [],
+      'all hm ConPTY interactive/resize steps must succeed'
+    );
+    assert.equal(payload.probe?.afterWidth, 120);
+    assert.equal(payload.probe?.afterHeight, 34);
+    assert.ok(
+      Array.isArray(payload.probe?.observedSizes) && payload.probe.observedSizes.includes('120x34'),
+      `expected ConPTY probe to observe 120x34 resize, got ${JSON.stringify(payload.probe?.observedSizes)}`
+    );
+    assert.deepEqual(consoleRestore.failures, [], 'hm ConPTY raw-mode and VT-mode cleanup must be clean');
+  });
+
+  test('hm (node bin/hm.js): Ctrl-C (\\x03) raw-mode and VT-mode cleanup in ConPTY', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) {
+      t.skip(compiler.error || 'Windows ConPTY test runs on Windows with C# compiler');
+      return;
+    }
+
+    const { payload, consoleRestore } = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: process.execPath,
+      targetArgs: [HM_BIN],
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'write', text: '\x03' },
+      ],
+    });
+
+    assert.equal(payload.timedOut, false, 'hm ConPTY Ctrl-C session timed out');
+    assert.equal(payload.renderedInitial, true, 'hm did not render initial frame before Ctrl-C');
+    assert.equal(payload.exitCode, 0, `hm Ctrl-C exited ${payload.exitCode} instead of 0`);
+    assert.deepEqual(consoleRestore.failures, [], 'hm Ctrl-C must restore raw mode, VT mode, and cursor');
+  });
+
+  test('hm.exe PE launcher: interactive TTY forwarding, raw-mode lifecycle, ConPTY resize storm, and VT-mode cleanup', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) {
+      t.skip(compiler.error || 'Windows ConPTY test runs on Windows with C# compiler');
+      return;
+    }
+
+    const { payload, consoleRestore } = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: stagedLauncher.exePath,
+      targetArgs: [],
+      initialCols: 100,
+      initialRows: 30,
+      steps: [
+        { type: 'wait_initial' },
+        {
+          type: 'resize_storm',
+          sizes: DEFAULT_CONPTY_RESIZE_STORM_SIZES,
+          delayMs: 30,
+          finalCols: 120,
+          finalRows: 34,
+          minLineLen: 112,
+        },
+        { type: 'write', text: 'P' },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        { type: 'write', text: 'q' },
+      ],
+    });
+
+    assert.equal(payload.timedOut, false, 'hm.exe ConPTY interactive session timed out');
+    assert.equal(payload.renderedInitial, true, 'hm.exe did not forward ConPTY TTY to render initial frame');
+    assert.equal(payload.exitCode, 0, `hm.exe exited ${payload.exitCode} instead of 0`);
+    assert.deepEqual(
+      payload.stepResults.filter((s) => !s.ok),
+      [],
+      'all hm.exe ConPTY interactive/resize steps must succeed'
+    );
+    assert.equal(payload.probe?.afterWidth, 120);
+    assert.equal(payload.probe?.afterHeight, 34);
+    assert.deepEqual(consoleRestore.failures, [], 'hm.exe ConPTY raw-mode and VT-mode cleanup must be clean');
+  });
+
+  test('hm.exe PE launcher: Ctrl-C (\\x03) raw-mode/VT-mode cleanup and direct root ConPTY launch', (t) => {
+    if (process.platform !== 'win32' || !compiler.ok) {
+      t.skip(compiler.error || 'Windows ConPTY test runs on Windows with C# compiler');
+      return;
+    }
+
+    // 1. Probed Ctrl-C cleanup through hm.exe -> node.exe
+    const ctrlC = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: stagedLauncher.exePath,
+      targetArgs: [],
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'write', text: '\x03' },
+      ],
+    });
+    assert.equal(ctrlC.payload.timedOut, false, 'hm.exe ConPTY Ctrl-C session timed out');
+    assert.equal(ctrlC.payload.renderedInitial, true, 'hm.exe did not render initial frame before Ctrl-C');
+    assert.equal(ctrlC.payload.exitCode, 0, `hm.exe Ctrl-C exited ${ctrlC.payload.exitCode} instead of 0`);
+    assert.deepEqual(ctrlC.consoleRestore.failures, [], 'hm.exe Ctrl-C must restore raw mode, VT mode, and cursor');
+
+    // 2. Direct root ConPTY launch (hm.exe directly attached to PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE)
+    const direct = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: stagedLauncher.exePath,
+      targetArgs: [],
+      useProbe: false,
+      initialCols: 100,
+      initialRows: 30,
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'resize', cols: 116, rows: 32, minLineLen: 108 },
+        { type: 'write', text: 'q' },
+      ],
+    });
+    assert.equal(direct.payload.timedOut, false, 'hm.exe direct ConPTY session timed out');
+    assert.equal(direct.payload.renderedInitial, true, 'hm.exe direct ConPTY did not render initial frame');
+    assert.equal(direct.payload.exitCode, 0, `hm.exe direct ConPTY exited ${direct.payload.exitCode}`);
+    assert.deepEqual(
+      direct.payload.stepResults.filter((s) => !s.ok),
+      [],
+      'hm.exe direct ConPTY resize & quit steps must succeed'
+    );
+    assert.equal(direct.ptyOutput.includes('UnhandledPromiseRejection'), false);
+    assert.equal(direct.ptyOutput.includes('TypeError'), false);
+    assert.equal(direct.ptyOutput.includes('ReferenceError'), false);
+  });
+});

@@ -83,11 +83,23 @@ export async function handleFilterInputKeypress(ctx, str, key) {
     return true;
   }
   if (key?.name === 'backspace') {
-    state.filter = state.filter.slice(0, -1);
+    const cur = typeof state.filter === 'string' ? state.filter : '';
+    if (cur.length > 0) {
+      const cps = Array.from(cur);
+      cps.pop();
+      state.filter = cps.join('');
+    }
     render();
     return true;
   }
-  if (str && str.length === 1 && str >= ' ' && str !== '\x7f' && !key?.ctrl && !key?.meta) {
+  if (
+    typeof str === 'string' &&
+    str.length > 0 &&
+    Array.from(str).length === 1 &&
+    !/[\x00-\x1f\x7f-\x9f]/.test(str) &&
+    !key?.ctrl &&
+    !key?.meta
+  ) {
     state.filter += str;
     render();
   }

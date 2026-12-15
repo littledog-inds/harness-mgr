@@ -13,6 +13,12 @@ import {
   writeCachedRemoteRegistry,
 } from '../src/registry.js';
 import { writeVersionCache } from '../src/versions.js';
+import {
+  buildStagedWindowsLauncher,
+  compileConPtyDriver,
+  resolveConPtyCompiler,
+  runWindowsConPtyScenario,
+} from '../scripts/lib/pty-harness.mjs';
 import { rmTemp } from './helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -750,5 +756,74 @@ test('smoke: POSIX PTY interactive TUI startup, SIGWINCH resize, modals, termios
     assertPtyCleanRestore(sigterm.payload, sigterm.ptyOutput, 'PTY SIGTERM exit');
   } finally {
     rmTemp(sandbox.tmp);
+  }
+});
+
+test('smoke: Windows ConPTY interactive TUI startup, resize, Ctrl+C & hm.exe PE launcher raw/VT restore', (t) => {
+  if (process.platform !== 'win32') {
+    t.skip('Windows ConPTY smoke test runs on Windows');
+    return;
+  }
+
+  const compiler = resolveConPtyCompiler();
+  if (!compiler.ok) {
+    t.skip(compiler.error || 'C# compiler unavailable for Windows ConPTY smoke test');
+    return;
+  }
+
+  const buildTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-smoke-conpty-'));
+  const sandbox = createIsolatedSandbox({ interactive: true, seedCaches: true });
+  sandbox.env.HM_NO_PATH_CHECK = '1';
+  sandbox.env.HM_OFFLINE = '1';
+
+  try {
+    const { exePath: driverExe } = compileConPtyDriver(path.join(buildTmp, 'driver'));
+    const launcher = buildStagedWindowsLauncher(path.join(buildTmp, 'launcher'));
+
+    // 1. hm.exe PE launcher interactive resize + q exit
+    const interactive = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: launcher.exePath,
+      targetArgs: [],
+      initialCols: 100,
+      initialRows: 30,
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'resize', cols: 120, rows: 34, minLineLen: 112 },
+        { type: 'write', text: 'P' },
+        { type: 'wait_screen', contains: 'Preferences' },
+        { type: 'write', text: '\x1b' },
+        { type: 'wait_screen', contains: 'Preferences', absent: true },
+        { type: 'write', text: 'q' },
+      ],
+    });
+    assert.equal(interactive.payload.timedOut, false, 'Windows ConPTY hm.exe session timed out');
+    assert.equal(interactive.payload.renderedInitial, true, 'Windows ConPTY hm.exe did not render initial frame');
+    assert.equal(interactive.payload.exitCode, 0, `Windows ConPTY hm.exe exited ${interactive.payload.exitCode}`);
+    assert.deepEqual(
+      interactive.payload.stepResults.filter((s) => !s.ok),
+      [],
+      'Windows ConPTY interactive steps failed'
+    );
+    assert.deepEqual(interactive.consoleRestore.failures, [], 'Windows ConPTY raw-mode/VT cleanup failed');
+
+    // 2. hm Ctrl+C (\x03) raw-mode & VT-mode cleanup
+    const ctrlC = runWindowsConPtyScenario({
+      driverExe,
+      sandbox,
+      targetExe: process.execPath,
+      targetArgs: [HM_BIN],
+      steps: [
+        { type: 'wait_initial' },
+        { type: 'write', text: '\x03' },
+      ],
+    });
+    assert.equal(ctrlC.payload.timedOut, false, 'Windows ConPTY Ctrl+C session timed out');
+    assert.equal(ctrlC.payload.exitCode, 0, `Windows ConPTY Ctrl+C exited ${ctrlC.payload.exitCode}`);
+    assert.deepEqual(ctrlC.consoleRestore.failures, [], 'Windows ConPTY Ctrl+C raw-mode/VT cleanup failed');
+  } finally {
+    rmTemp(sandbox.tmp);
+    rmTemp(buildTmp);
   }
 });
