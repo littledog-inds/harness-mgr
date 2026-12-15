@@ -660,17 +660,36 @@ test('#654 slowloris: 1-byte trickle body, header trickle, gzip trickle, and CON
 
   for (const sc of scenarios) {
     const start = Date.now();
-    await assert.rejects(
-      async () => {
-        const res = await fetchWithNetPolicy(sc.url, {}, { env: sc.env, timeoutMs: BUDGET_MS, tlsCa: sc.tlsCa });
-        await res.text();
-      },
-      (err) => {
-        assert.ok(err instanceof Error, `${sc.name}: expected Error`);
-        return true;
-      },
-      `${sc.name}: slowloris must abort within timeout budget`
-    );
+    let watchdogFired = false;
+    const watchdog = setTimeout(() => {
+      watchdogFired = true;
+    }, MAX_ELAPSED_MS);
+    try {
+      await assert.rejects(
+        async () => {
+          const reqPromise = (async () => {
+            const res = await fetchWithNetPolicy(sc.url, {}, { env: sc.env, timeoutMs: BUDGET_MS, tlsCa: sc.tlsCa });
+            return await res.text();
+          })();
+          await Promise.race([
+            reqPromise,
+            new Promise((_, reject) => {
+              const tId = setTimeout(() => reject(new Error('TEST_WATCHDOG_EXPIRED')), MAX_ELAPSED_MS);
+              tId.unref?.();
+            }),
+          ]);
+        },
+        (err) => {
+          assert.ok(err instanceof Error, `${sc.name}: expected Error`);
+          assert.notEqual(err.message, 'TEST_WATCHDOG_EXPIRED', `${sc.name}: slowloris hung past independent watchdog`);
+          return true;
+        },
+        `${sc.name}: slowloris must abort within timeout budget`
+      );
+    } finally {
+      clearTimeout(watchdog);
+    }
+    assert.equal(watchdogFired, false, `${sc.name}: independent watchdog expired`);
     const elapsed = Date.now() - start;
     assert.ok(elapsed >= BUDGET_MS - 50, `${sc.name}: aborted too early (${elapsed}ms < ${BUDGET_MS}ms)`);
     assert.ok(elapsed < MAX_ELAPSED_MS, `${sc.name}: exceeded timeout budget (${elapsed}ms >= ${MAX_ELAPSED_MS}ms)`);
@@ -772,6 +791,12 @@ test('#654 truncated compression and mid-stream TCP RST: rejects cleanly across 
       setTimeout(() => resetSocket(req.socket), 20);
       return;
     }
+    if (req.url === '/tls-hold-open') {
+      res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': String(fullGzip.length), Connection: 'close' });
+      res.write(truncGzip);
+      // Intentionally hold the origin socket open so only the proxy can issue the mid-stream RST.
+      return;
+    }
     res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': String(fullGzip.length), Connection: 'close' });
     res.write(truncGzip);
     setTimeout(() => res.end(fullGzip.subarray(truncGzip.length)), 10);
@@ -792,21 +817,15 @@ test('#654 truncated compression and mid-stream TCP RST: rejects cleanly across 
     makeConnectProxyHandler(t, new Set([tlsFaultPort]))
   );
 
+  let proxyIssuedReset = false;
+  let proxyTunnelSockets = null;
   const { port: rstProxyPort } = await startHttpServer(
     t,
     (_req, res) => { res.writeHead(502); res.end(); },
     makeConnectProxyHandler(t, new Set([tlsFaultPort]), {
       onTunnel: (clientSock, upstreamSock) => {
-        let forwarded = 0;
-        upstreamSock.on('data', (chunk) => {
-          forwarded += chunk.length;
-          clientSock.write(chunk);
-          // Drop tunnel after TLS handshake + headers + partial body have crossed
-          if (forwarded > 3500) {
-            resetSocket(clientSock);
-            resetSocket(upstreamSock);
-          }
-        });
+        proxyTunnelSockets = { clientSock, upstreamSock };
+        upstreamSock.pipe(clientSock);
         clientSock.pipe(upstreamSock);
       },
     })
@@ -832,8 +851,15 @@ test('#654 truncated compression and mid-stream TCP RST: rejects cleanly across 
     ['http-proxy gzip-rst-midstream', `http://127.0.0.1:${rawFaultPort}/gzip-rst-midstream`, httpProxyEnv, undefined, 0],
     ['https-connect trunc-gzip-fin', `https://127.0.0.1:${tlsFaultPort}/trunc-gzip-fin`, connectProxyEnv, ca.cert, 0],
     ['https-connect origin-tls-rst', `https://127.0.0.1:${tlsFaultPort}/tls-gzip-rst`, connectProxyEnv, ca.cert, 0],
-    ['https-connect proxy-tunnel-rst', `https://127.0.0.1:${tlsFaultPort}/tls-gzip-rst`, { HTTPS_PROXY: `http://127.0.0.1:${rstProxyPort}` }, ca.cert, 0],
   ];
+
+  const assertNotTimeoutError = (err, label) => {
+    assert.ok(err instanceof Error, `${label}: expected Error`);
+    assert.notEqual(err.name, 'TimeoutError', `${label}: failed by timeout instead of transport/decoder fault`);
+    assert.notEqual(err.code, 'ETIMEDOUT', `${label}: failed by ETIMEDOUT instead of transport/decoder fault`);
+    assert.doesNotMatch(err.message, /timed out/i, `${label}: failed by timeout instead of transport/decoder fault`);
+    return true;
+  };
 
   for (const [label, url, env, tlsCa, delayBeforeReadMs] of mustRejectCases) {
     await assert.rejects(
@@ -842,13 +868,33 @@ test('#654 truncated compression and mid-stream TCP RST: rejects cleanly across 
         if (delayBeforeReadMs > 0) await new Promise((r) => setTimeout(r, delayBeforeReadMs));
         await res.text();
       },
-      (err) => {
-        assert.ok(err instanceof Error, `${label}: expected Error`);
-        return true;
-      },
+      (err) => assertNotTimeoutError(err, label),
       `${label}: expected truncated/reset stream to reject cleanly`
     );
   }
+
+  // Proxy-only CONNECT tunnel RST: origin holds body open; proxy resets tunnel right after client receives headers
+  await assert.rejects(
+    async () => {
+      const res = await fetchWithNetPolicy(
+        `https://127.0.0.1:${tlsFaultPort}/tls-hold-open`,
+        {},
+        { env: { HTTPS_PROXY: `http://127.0.0.1:${rstProxyPort}` }, timeoutMs: 3000, tlsCa: ca.cert }
+      );
+      assert.equal(res.status, 200);
+      assert.ok(proxyTunnelSockets, 'expected proxy CONNECT tunnel to be active');
+      const textPromise = res.text();
+      setTimeout(() => {
+        proxyIssuedReset = true;
+        resetSocket(proxyTunnelSockets.clientSock);
+        resetSocket(proxyTunnelSockets.upstreamSock);
+      }, 25);
+      await textPromise;
+    },
+    (err) => assertNotTimeoutError(err, 'https-connect proxy-tunnel-rst'),
+    'https-connect proxy-tunnel-rst: expected proxy tunnel reset to reject cleanly'
+  );
+  assert.equal(proxyIssuedReset, true, 'proxy must be the sole issuer of the tunnel reset');
 
   // High-level caller: fetchJson against truncated gzip / RST returns null cleanly without crashing
   assert.equal(await fetchJson(`http://127.0.0.1:${rawFaultPort}/trunc-gzip-fin`, 3000, { env: nodeDirectEnv }), null);
