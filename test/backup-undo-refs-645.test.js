@@ -1370,11 +1370,14 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   fs.unlinkSync(missingOnlyFile);
   const { PassThrough } = await import('node:stream');
   const savedHomeEnv = process.env.HOME;
+  const savedUserProfileEnv = process.env.USERPROFILE;
   const savedHmBackupDir = process.env.HM_BACKUP_DIR;
   const savedHmConfigDir = process.env.HM_CONFIG_DIR;
   let promptBuf = '';
+  const reportedErrors = [];
   try {
     process.env.HOME = sb.homeDir;
+    process.env.USERPROFILE = sb.homeDir;
     process.env.HM_BACKUP_DIR = sb.backupDir;
     process.env.HM_CONFIG_DIR = sb.configDir;
     const fakeIn = Object.assign(new PassThrough(), { isTTY: true });
@@ -1383,13 +1386,15 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
     fakeIn.end('n\n');
     await runBackupRollback(
       { flags: new Set(), positional: [], stdin: fakeIn, stdout: fakeOut, stderr: fakeOut, env: {}, noInput: false, activity: { set() {} } },
-      { aliasCommand: 'hm undo', hasExplicitRef: true, ref: createOnlySnap.snapshot.id, reportError: () => {} }
+      { aliasCommand: 'hm undo', hasExplicitRef: true, ref: createOnlySnap.snapshot.id, reportError: (_ctx, res) => { reportedErrors.push(res); } }
     );
   } finally {
     if (savedHomeEnv === undefined) delete process.env.HOME; else process.env.HOME = savedHomeEnv;
+    if (savedUserProfileEnv === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = savedUserProfileEnv;
     if (savedHmBackupDir === undefined) delete process.env.HM_BACKUP_DIR; else process.env.HM_BACKUP_DIR = savedHmBackupDir;
     if (savedHmConfigDir === undefined) delete process.env.HM_CONFIG_DIR; else process.env.HM_CONFIG_DIR = savedHmConfigDir;
   }
+  assert.deepEqual(reportedErrors, []);
   assert.match(promptBuf, /No pre-restore snapshot will be created/i);
   assert.doesNotMatch(promptBuf, /A pre-restore safety snapshot will be created first/i);
 });
