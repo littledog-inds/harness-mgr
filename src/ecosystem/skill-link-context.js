@@ -436,38 +436,76 @@ export function isMarkdownLinkTarget(line, start) {
 }
 
 /**
- * True when `[idx, end)` lies inside the label `[...]` of a Markdown link whose target is an external URL.
+ * Find label interior ranges `[...]` of Markdown links targeting external URLs in O(n) time,
+ * ignoring brackets that appear inside inline code spans.
  *
  * @param {string} line
+ * @param {CodeSpan[]} [codeSpans]
+ * @returns {Array<{ start: number, end: number }>}
+ */
+export function findExternalMarkdownLinkLabels(line, codeSpans = []) {
+  /** @type {Array<{ start: number, end: number }>} */
+  const out = [];
+  let from = 0;
+  let floor = 0;
+  while (from < line.length) {
+    const closeBracket = line.indexOf('](', from);
+    if (closeBracket === -1) break;
+    if (codeSpans.length > 0) {
+      const closeSpan = codeSpanAt(codeSpans, closeBracket);
+      if (closeSpan) {
+        from = closeSpan.end;
+        continue;
+      }
+    }
+    from = closeBracket + 2;
+    let targetStart = closeBracket + 2;
+    while (targetStart < line.length && (line[targetStart] === ' ' || line[targetStart] === '<')) targetStart++;
+    if (!URL_SCHEME_RE.test(line.slice(targetStart, targetStart + 12))) {
+      floor = closeBracket + 1;
+      continue;
+    }
+    let openBracket = -1;
+    for (let i = closeBracket - 1; i >= floor; i--) {
+      if (codeSpans.length > 0) {
+        const span = codeSpanAt(codeSpans, i);
+        if (span) {
+          i = span.start;
+          continue;
+        }
+      }
+      const ch = line[i];
+      if (ch === ']') break;
+      if (ch === '[') {
+        openBracket = i;
+        break;
+      }
+    }
+    floor = closeBracket + 1;
+    if (openBracket !== -1) out.push({ start: openBracket + 1, end: closeBracket });
+  }
+  return out;
+}
+
+/**
+ * True if `[idx, end)` is contained within any sorted disjoint `{ start, end }` range (O(log n)).
+ *
+ * @param {Array<{ start: number, end: number }>} ranges
  * @param {number} idx
  * @param {number} end
  * @returns {boolean}
  */
-export function isInsideExternalMarkdownLinkLabel(line, idx, end) {
-  // Walk back to find the enclosing `[` within a bounded window, stopping at `]`.
-  const minScan = Math.max(0, idx - 256);
-  let openBracket = -1;
-  for (let i = idx - 1; i >= minScan; i--) {
-    if (line[i] === ']') return false;
-    if (line[i] === '[') {
-      openBracket = i;
-      break;
-    }
+export function isInsideRange(ranges, idx, end) {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const r = ranges[mid];
+    if (idx < r.start) hi = mid - 1;
+    else if (idx >= r.end) lo = mid + 1;
+    else return end <= r.end;
   }
-  if (openBracket === -1) return false;
-  const maxScan = Math.min(line.length, end + 256);
-  let closeBracket = -1;
-  for (let i = end; i < maxScan; i++) {
-    if (line[i] === '[') return false;
-    if (line[i] === ']') {
-      closeBracket = i;
-      break;
-    }
-  }
-  if (closeBracket === -1 || line[closeBracket + 1] !== '(') return false;
-  let targetStart = closeBracket + 2;
-  while (targetStart < line.length && (line[targetStart] === ' ' || line[targetStart] === '<')) targetStart++;
-  return URL_SCHEME_RE.test(line.slice(targetStart, targetStart + 12));
+  return false;
 }
 
 /**
@@ -499,6 +537,7 @@ export function hasTemplateOrGlobSuffix(line, end) {
  * @returns {boolean}
  */
 export function hasTraversalSegment(link) {
+  if (!link.includes('..') && !link.includes('%')) return false;
   let decoded = link;
   try {
     decoded = decodeURIComponent(link);
@@ -596,14 +635,14 @@ function startsWithExternalRepoTarget(rest) {
  * @param {CodeSpan[]} codeSpans
  * @returns {{ text: string, offset: number }}
  */
-function extractSentence(line, anchor, codeSpans) {
+export function extractSentence(line, anchor, codeSpans) {
   /** @param {number} i */
   const isSentenceBreak = (i) => {
     const ch = line[i];
     if (ch !== '.' && ch !== '!' && ch !== '?' && ch !== ';') return false;
-    if (codeSpanAt(codeSpans, i)) return false;
     const next = line[i + 1];
     if (next !== ' ' && next !== '\t') return false;
+    if (codeSpans.length > 0 && codeSpanAt(codeSpans, i)) return false;
     if (ch === '.') {
       const prev = line.slice(Math.max(0, i - 5), i + 1).toLowerCase();
       if (/(?:^|[\s(])(?:e\.g\.|i\.e\.|etc\.|vs\.)$/.test(prev)) return false;
@@ -680,22 +719,32 @@ function skipSiblingPathList(after) {
 }
 
 /**
- * True when a non-Markdown-link path mention on `line` is attributed to an external repository.
+ * True when `start` is directly preceded by an external `owner/repo:` prefix (O(1) local scan).
  *
- * @param {{ line: string, start: number, end: number, codeSpan: CodeSpan | null, codeSpans: CodeSpan[] }} ctx
+ * @param {string} line
+ * @param {number} start
  * @returns {boolean}
  */
-export function isExternalRepoReference({ line, start, end, codeSpan, codeSpans }) {
+export function isColonExternalRepoPrefix(line, start) {
+  if (start <= 0 || line[start - 1] !== ':') return false;
+  let tokStart = start - 1;
+  while (tokStart > 0 && !/[\s()[\]{}<>"'`]/.test(line[tokStart - 1])) tokStart--;
+  return isExternalRepoSlug(line.slice(tokStart, start - 1));
+}
+
+/**
+ * True when a non-Markdown-link path mention on `line` is attributed to an external repository.
+ *
+ * @param {{ line: string, start: number, end: number, codeSpan: CodeSpan | null, codeSpans: CodeSpan[], sentence?: { text: string, offset: number } }} ctx
+ * @returns {boolean}
+ */
+export function isExternalRepoReference({ line, start, end, codeSpan, codeSpans, sentence }) {
   // 1. Colon-prefixed repo spec: `owner/repo:scripts/foo.sh`
-  if (start > 0 && line[start - 1] === ':') {
-    let tokStart = start - 1;
-    while (tokStart > 0 && !/[\s()[\]{}<>"'`]/.test(line[tokStart - 1])) tokStart--;
-    if (isExternalRepoSlug(line.slice(tokStart, start - 1))) return true;
-  }
+  if (isColonExternalRepoPrefix(line, start)) return true;
 
   const refStart = codeSpan ? codeSpan.start : start;
   const refEnd = codeSpan ? codeSpan.end : end;
-  const sent = extractSentence(line, refStart, codeSpans);
+  const sent = sentence || extractSentence(line, refStart, codeSpans);
   const relStart = refStart - sent.offset;
   const relEnd = Math.min(sent.text.length, refEnd - sent.offset);
 
@@ -755,12 +804,12 @@ function stripClosedParens(text) {
 }
 
 /**
- * True when a non-Markdown-link path mention is an illustrative / generic placeholder example.
+ * True when `link` itself is an ellipsis or generic placeholder filename (O(1), no line scan).
  *
- * @param {{ line: string, link: string, start: number, codeSpan: CodeSpan | null, codeSpans: CodeSpan[] }} ctx
+ * @param {string} link
  * @returns {boolean}
  */
-export function isIllustrativeReference({ line, link, start, codeSpan, codeSpans }) {
+export function isPlaceholderLink(link) {
   // 0. Ellipsis placeholder inside a prose path (e.g. `scripts/....sh`).
   if (link.includes('...') || link.includes('\u2026')) return true;
 
@@ -769,11 +818,21 @@ export function isIllustrativeReference({ line, link, start, codeSpan, codeSpans
   const dot = base.lastIndexOf('.');
   const stem = (dot > 0 ? base.slice(0, dot) : base).toLowerCase();
   if (PLACEHOLDER_STEMS.has(stem)) return true;
-  if (link.startsWith('scripts/') && SCRIPT_PLACEHOLDER_STEMS.has(stem)) return true;
+  return link.startsWith('scripts/') && SCRIPT_PLACEHOLDER_STEMS.has(stem);
+}
+
+/**
+ * True when a non-Markdown-link path mention is an illustrative / generic placeholder example.
+ *
+ * @param {{ line: string, link: string, start: number, codeSpan: CodeSpan | null, codeSpans: CodeSpan[], sentence?: { text: string, offset: number } }} ctx
+ * @returns {boolean}
+ */
+export function isIllustrativeReference({ line, link, start, codeSpan, codeSpans, sentence }) {
+  if (isPlaceholderLink(link)) return true;
 
   // 2. Explicit example / illustrative cue in the enclosing parenthetical or same sentence before the link.
   const refStart = codeSpan ? codeSpan.start : start;
-  const sent = extractSentence(line, refStart, codeSpans);
+  const sent = sentence || extractSentence(line, refStart, codeSpans);
   const relStart = refStart - sent.offset;
   const before = sent.text.slice(0, relStart);
 

@@ -13,16 +13,20 @@ import { MAX_ECO_READ_BYTES, resolveLocalPathSafe, stripYamlScalar } from './sha
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
 import {
   codeSpanAt,
+  extractSentence,
+  findExternalMarkdownLinkLabels,
   findHtmlComments,
   findInlineCodeSpans,
   hasTemplateOrGlobSuffix,
   hasTraversalSegment,
   inspectLineDirectives,
+  isColonExternalRepoPrefix,
   isExternalRepoReference,
   isIllustrativeReference,
   isInsideComment,
-  isInsideExternalMarkdownLinkLabel,
+  isInsideRange,
   isMarkdownLinkTarget,
+  isPlaceholderLink,
 } from './skill-link-context.js';
 
 export const TIER3_DIRS = Object.freeze(['references', 'scripts']);
@@ -216,6 +220,7 @@ export function extractTier3Links(body, firstLine = 1) {
     }
     const codeSpans = line.includes('`') ? findInlineCodeSpans(line) : [];
     const comments = line.includes('<!--') ? findHtmlComments(line, codeSpans) : [];
+    const externalLinkLabels = line.includes('](') ? findExternalMarkdownLinkLabels(line, codeSpans) : [];
     const dirState = comments.length > 0 ? inspectLineDirectives(line, comments) : null;
     if (dirState?.startRegion) inExternalRegion = true;
     const lineSuppressed = inExternalRegion || Boolean(dirState?.lineSuppress) || suppressNextLine;
@@ -257,17 +262,19 @@ export function extractTier3Links(body, firstLine = 1) {
         ) {
           continue;
         }
-        if (isInsideExternalMarkdownLinkLabel(line, idx, end)) continue;
+        if (seen.has(link)) continue;
+        if (externalLinkLabels.length > 0 && isInsideRange(externalLinkLabels, idx, end)) continue;
         if (!hasTraversalSegment(link)) {
           if (hasTemplateOrGlobSuffix(line, end)) continue;
           if (lineSuppressed) continue;
           if (!isMarkdownLinkTarget(line, start)) {
+            if (isPlaceholderLink(link) || isColonExternalRepoPrefix(line, start)) continue;
             const codeSpan = codeSpans.length > 0 ? codeSpanAt(codeSpans, idx) : null;
-            if (isExternalRepoReference({ line, start, end, codeSpan, codeSpans })) continue;
-            if (isIllustrativeReference({ line, link, start, codeSpan, codeSpans })) continue;
+            const sentence = extractSentence(line, codeSpan ? codeSpan.start : start, codeSpans);
+            if (isExternalRepoReference({ line, start, end, codeSpan, codeSpans, sentence })) continue;
+            if (isIllustrativeReference({ line, link, start, codeSpan, codeSpans, sentence })) continue;
           }
         }
-        if (seen.has(link)) continue;
         seen.add(link);
         out.push({ link, line: firstLine + li });
         if (out.length >= MAX_REFERENCE_LINKS) break;

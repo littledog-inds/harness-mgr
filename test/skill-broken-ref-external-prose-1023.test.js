@@ -76,6 +76,7 @@ test('#1023 skips prose paths attributed to an external repository', () => {
     'Run `scripts/url.sh` from https://github.com/acme/tooling.',
     'Run `scripts/mdrepo.sh` from [acme/tooling](https://github.com/acme/tooling).',
     'See [`scripts/linked-label.sh`](https://github.com/acme/tooling/blob/main/scripts/linked-label.sh) for details.',
+    'See [`scripts/build[ci.sh`](https://github.com/acme/tooling/blob/main/scripts/build.sh) for details.',
     'Run `scripts/other.sh` from another repo or `scripts/target.sh` in the target repository.',
     'Run `scripts/explicit.sh` from the repo `acme/tool.js`.',
   ].join('\n');
@@ -203,6 +204,8 @@ test('#1023 extractTier3Links stays linear on hostile lines with many skipped pr
     'scripts/run-<name '.repeat(5_000),
     `${'('.repeat(20_000)} scripts/tool.sh`,
     `${'<!-- '.repeat(10_000)} scripts/missing.sh`,
+    `${'](https://example.com) '.repeat(5_000)}${'scripts/tool.sh '.repeat(1_000)}`,
+    'acme/tooling:scripts/build.sh '.repeat(5_000),
   ].join('\n');
   const started = process.hrtime.bigint();
   const links = extractTier3Links(hostileLines);
