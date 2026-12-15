@@ -177,31 +177,31 @@ function collectSystemDetails(opts = {}) {
 
   try {
     osType = typeof opts.osType === 'string' ? opts.osType : os.type();
-  } catch {}
+  } catch { /* OS metadata unavailable in restricted env */ }
   try {
     osRelease = typeof opts.osRelease === 'string' ? opts.osRelease : os.release();
-  } catch {}
+  } catch { /* OS metadata unavailable in restricted env */ }
   try {
     osVersion = typeof opts.osVersion === 'string' ? opts.osVersion : typeof os.version === 'function' ? os.version() : null;
-  } catch {}
+  } catch { /* OS metadata unavailable in restricted env */ }
   try {
     cpuCount = Number.isFinite(opts.cpuCount)
       ? Math.floor(opts.cpuCount)
       : typeof os.availableParallelism === 'function'
         ? os.availableParallelism()
         : os.cpus().length;
-  } catch {}
+  } catch { /* CPU count unavailable in restricted env */ }
   try {
     totalMemMB = Number.isFinite(opts.totalMemMB)
       ? Math.floor(opts.totalMemMB)
       : Math.round(os.totalmem() / (1024 * 1024));
-  } catch {}
+  } catch { /* memory info unavailable in restricted env */ }
   try {
     locale =
       typeof opts.locale === 'string'
         ? opts.locale
         : Intl.DateTimeFormat().resolvedOptions().locale || env?.LANG || null;
-  } catch {}
+  } catch { /* locale probe unavailable */ }
 
   const shellName = (() => {
     const rawShell = platform === 'win32' ? env?.ComSpec || env?.PSModulePath ? 'pwsh/cmd' : '' : env?.SHELL || '';
@@ -579,7 +579,7 @@ export async function collectDiagnosticBundle(opts = {}) {
     if (typeof versionsMod.hydrateHarnessesFromVersionCache === 'function') {
       try {
         versionsMod.hydrateHarnessesFromVersionCache(harnesses);
-      } catch {}
+      } catch { /* best-effort version-cache hydration for diagnostics */ }
     }
   }
 

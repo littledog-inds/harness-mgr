@@ -166,7 +166,7 @@ export async function resolveLaunchExecutable(candidatePath, opts = {}) {
     resolvedScript = typeof fsOps.realpathSync?.native === 'function'
       ? fsOps.realpathSync.native(shimScript)
       : fsOps.realpathSync(shimScript);
-  } catch {}
+  } catch { /* fall back to unresolved shimScript path when realpath fails */ }
 
   const nodeExec = typeof opts.nodeExecPath === 'string' && opts.nodeExecPath.trim()
     ? opts.nodeExecPath.trim()
@@ -309,7 +309,7 @@ export async function preflightHarnessBinary(entry, opts = {}) {
           batchRejectionReason = batchRejectionReason || execInfo.error;
         }
       }
-    } catch {}
+    } catch { /* batch shim probe failed; fall through to direct/default resolution */ }
   }
 
   return {
@@ -436,7 +436,7 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
         captureTermiosFn = captureTermiosFn || (() => handoff.capturePosixTermios(ttyOpts));
         restoreTermiosFn = restoreTermiosFn || ((saved) => handoff.restorePosixTermios(saved, ttyOpts));
       }
-    } catch {}
+    } catch { /* optional termios helpers unavailable; proceed without termios save/restore */ }
     if (abortSignal?.aborted) {
       return abortedResult;
     }
@@ -456,7 +456,7 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
     termiosRestored = true;
     try {
       restoreTermiosFn(savedTermios);
-    } catch {}
+    } catch { /* best-effort TTY restore on exit */ }
   };
   const registerHook =
     typeof opts.registerForceExitHook === 'function' ? opts.registerForceExitHook : registerForceExitHook;
@@ -480,7 +480,7 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
         try {
           signalTarget.on(name, fn);
           added.push([name, fn]);
-        } catch {}
+        } catch { /* unsupported signal on this platform */ }
       };
       try {
         savedSigint = [...signalTarget.rawListeners('SIGINT')];
@@ -495,12 +495,12 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
         for (const [name, fn] of added) {
           try {
             signalTarget.removeListener(name, fn);
-          } catch {}
+          } catch { /* best-effort listener cleanup */ }
         }
         for (const fn of savedSigint) {
           try {
             signalTarget.on('SIGINT', fn);
-          } catch {}
+          } catch { /* best-effort SIGINT listener restore */ }
         }
       };
     };
@@ -527,7 +527,7 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
       try {
         const table = readTableFn ? readTableFn() : null;
         if (table?.procs instanceof Map) return table.procs;
-      } catch {}
+      } catch { /* process table probe failed; treat as empty */ }
       return new Map();
     };
 
@@ -570,11 +570,11 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
       for (const [pid] of [...descendants].reverse()) {
         try {
           killFn(pid, 'SIGTERM');
-        } catch {}
+        } catch { /* descendant already exited */ }
       }
       try {
         killFn(rootPid, 'SIGTERM');
-      } catch {}
+      } catch { /* child already exited */ }
 
       // SIGKILL only the PIDs whose start identity still matches a fresh process table
       const killVerifiedSurvivors = () => {
@@ -583,13 +583,13 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
           if (procs.get(pid)?.startToken !== token) continue;
           try {
             killFn(pid, 'SIGKILL');
-          } catch {}
+          } catch { /* descendant already exited */ }
         }
         const rootNow = procs.get(rootPid)?.startToken || null;
         if (rootRunning() && (!rootToken || !rootNow || rootNow === rootToken)) {
           try {
             killFn(rootPid, 'SIGKILL');
-          } catch {}
+          } catch { /* child already exited */ }
         }
         // The killed processes had no chance to reset raw mode, echo, or the line discipline
         restoreTerminalOnce();
@@ -626,13 +626,13 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
       if (unregisterForceExit) {
         try {
           unregisterForceExit();
-        } catch {}
+        } catch { /* best-effort hook cleanup */ }
         unregisterForceExit = null;
       }
       if (abortSignal) {
         try {
           abortSignal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
       if (restoreSignals) {
         restoreSignals();
@@ -661,7 +661,7 @@ export async function runDirectInteractiveSpawn(cmd, args, opts) {
         } else {
           try {
             child.kill?.('SIGTERM');
-          } catch {}
+          } catch { /* child already exited */ }
         }
       }
       finish(abortedResult);

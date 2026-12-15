@@ -245,7 +245,7 @@ function createHostAllowList(listenHost, cert) {
   if (cert) {
     try {
       x509 = new crypto.X509Certificate(cert);
-    } catch {}
+    } catch { /* unparseable cert skips SAN/host checks */ }
   }
   return (header) => {
     const name = hostHeaderName(header);
@@ -514,19 +514,19 @@ export async function startRemoteControlServer(bridge, opts = {}) {
       waiter.resolve({ matched: false, closed: true });
     }
     for (const client of Array.from(eventClients.keys())) {
-      try { client.end?.(); } catch {}
+      try { client.end?.(); } catch { /* best-effort event client close */ }
     }
     eventClients.clear();
     for (const sock of Array.from(activeSockets)) {
-      try { sock.destroy?.(); } catch {}
+      try { sock.destroy?.(); } catch { /* best-effort socket teardown */ }
     }
     activeSockets.clear();
     if (ipcServer) {
-      try { ipcServer.close(); } catch {}
+      try { ipcServer.close(); } catch { /* server already closed */ }
       ipcServer = null;
     }
     if (httpServer) {
-      try { httpServer.close(); } catch {}
+      try { httpServer.close(); } catch { /* server already closed */ }
       httpServer = null;
     }
     if (ipcEndpoint && !ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
@@ -764,7 +764,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
           entry.pending.push(line);
         } else {
           eventClients.delete(client);
-          try { client.destroy?.(); } catch {}
+          try { client.destroy?.(); } catch { /* best-effort slow-client disconnect */ }
         }
         continue;
       }
@@ -1177,7 +1177,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
               buf = '';
               try {
                 socket.end(JSON.stringify({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload too large' }) + '\n');
-              } catch {}
+              } catch { /* socket closing; destroy below tears it down */ }
               socket.destroy();
             }
             break;
@@ -1188,7 +1188,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
             buf = '';
             try {
               socket.end(JSON.stringify({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Payload too large' }) + '\n');
-            } catch {}
+            } catch { /* socket closing; destroy below tears it down */ }
             socket.destroy();
             return;
           }
@@ -1259,7 +1259,7 @@ export async function startRemoteControlServer(bridge, opts = {}) {
         if (!ipcEndpoint.startsWith('\\\\.\\pipe\\')) {
           try {
             fs.chmodSync(ipcEndpoint, 0o600);
-          } catch {}
+          } catch { /* defense-in-depth: parent socket dir is already 0700; some filesystems reject socket chmod */ }
         }
         resolve();
       });

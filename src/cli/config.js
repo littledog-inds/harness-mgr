@@ -1588,7 +1588,7 @@ export async function cmdConfig(ctx) {
         if (!st.isSymbolicLink() && st.isDirectory()) {
           addPurgeOwner(rawDir, files, dirs);
         }
-      } catch {}
+      } catch { /* optional legacy dir absent or inaccessible; nothing to schedule for purge */ }
     };
     addPurgeOwner(getConfigDir(), CONFIG_OWNED_FILES, CONFIG_OWNED_DIRS);
     if (process.env.HM_CONFIG_DIR && process.env.HM_CONFIG_DIR.trim()) {

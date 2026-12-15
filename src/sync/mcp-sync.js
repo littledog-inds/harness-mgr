@@ -259,8 +259,8 @@ function inspectUrlForSecrets(rawUrl) {
       const rv = eq !== -1 ? part.slice(eq + 1) : '';
       let decKey = rk;
       let decVal = rv;
-      try { decKey = decodeURIComponent(rk); } catch {}
-      try { decVal = decodeURIComponent(rv); } catch {}
+      try { decKey = decodeURIComponent(rk); } catch { /* keep raw key on invalid percent-encoding */ }
+      try { decVal = decodeURIComponent(rv); } catch { /* keep raw value on invalid percent-encoding */ }
       if (isSafeEnvVarRef(rv) || isSafeEnvVarRef(decVal)) {
         continue;
       }
@@ -355,7 +355,7 @@ function rawUrlStripValidatedQueryParams(rawUrl) {
     const eq = part.indexOf('=');
     const rv = eq !== -1 ? part.slice(eq + 1) : '';
     let decVal = rv;
-    try { decVal = decodeURIComponent(rv); } catch {}
+    try { decVal = decodeURIComponent(rv); } catch { /* keep raw value on invalid percent-encoding */ }
     if (isSafeEnvVarRef(rv) || isSafeEnvVarRef(decVal)) continue;
     kept.push(part);
   }

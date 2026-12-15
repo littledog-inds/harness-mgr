@@ -261,7 +261,7 @@ async function runInsideSandbox(opts) {
     try {
       // Windows cannot remove the current directory of a process.
       process.chdir(os.tmpdir());
-    } catch {}
+    } catch { /* best-effort chdir before sandbox rmSync */ }
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
   };
   process.once('exit', removeRoot);

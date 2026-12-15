@@ -686,7 +686,7 @@ export function loadCustomThemes(opts = {}) {
       if (fd !== null) {
         try {
           fs.closeSync(fd);
-        } catch {}
+        } catch { /* best-effort fd close */ }
       }
     }
 

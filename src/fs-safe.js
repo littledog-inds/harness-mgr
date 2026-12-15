@@ -249,7 +249,7 @@ export function writeFileAtomic(destPath, data, opts = {}) {
     if (fd !== null) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
     if (createdTmp && !renamed) {
       for (let attempt = 0; ; attempt++) {
@@ -529,7 +529,7 @@ export function readRegularFileNoFollowSafe(filePath, { maxBytes = 8192, noFollo
     }
     return fail('error');
   } finally {
-    try { close(); } catch {}
+    try { close(); } catch { /* best-effort fd close */ }
   }
 }
 
@@ -582,10 +582,10 @@ export function tryCreateLockFile(lockPath, token) {
     if (opened) {
       try {
         fs.closeSync(/** @type {number} */ (fd));
-      } catch {}
+      } catch { /* best-effort fd close */ }
       try {
         fs.unlinkSync(lockPath);
-      } catch {}
+      } catch { /* best-effort rollback of partial lock file */ }
     }
     return { ok: false, error, opened };
   }
@@ -604,7 +604,7 @@ export function releaseFileLock(lockPath, token) {
   if (owner?.pid !== process.pid || owner.token !== token) return;
   try {
     fs.unlinkSync(lockPath);
-  } catch {}
+  } catch { /* best-effort lock release; stale recovery reclaims leftovers */ }
 }
 
 /**
@@ -890,7 +890,7 @@ function acquireRecoveryGuard(recoverPath) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
     return null;
   }
@@ -924,7 +924,7 @@ function trySerializedStaleLockRecovery(lockPath, recoverPath) {
       if (readSmallRecord(recoverPath)?.raw === recoverPayload) {
         retryWinTransient(() => fs.unlinkSync(recoverPath), IS_WIN);
       }
-    } catch {}
+    } catch { /* best-effort recovery-guard release */ }
   }
 }
 
@@ -1024,7 +1024,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
             recoveries++;
             continue;
           }
-        } catch {}
+        } catch { /* lock released or transiently unreadable; retry until deadline */ }
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         sleepSyncMs(Math.min(CACHE_WIPE_LOCK_RETRY_MS, remaining));
@@ -1053,7 +1053,7 @@ export function withCacheWipeLock(dir, fn, opts = {}) {
         if (readSmallRecord(lockPath)?.raw === lockPayload) {
           retryWinTransient(() => fs.unlinkSync(lockPath), IS_WIN);
         }
-      } catch {}
+      } catch { /* best-effort lock release; stale recovery reclaims leftovers */ }
     }
   }
 }

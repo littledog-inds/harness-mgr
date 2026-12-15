@@ -186,7 +186,7 @@ export function createCliProgress(options = {}) {
   const safeWrite = (chunk) => {
     try {
       stderr.write(chunk);
-    } catch {}
+    } catch { /* best-effort progress output; broken stderr pipe must not crash command */ }
   };
 
   const getColumns = () => {
@@ -202,7 +202,7 @@ export function createCliProgress(options = {}) {
     if (signal && abortListener) {
       try {
         signal.removeEventListener('abort', abortListener);
-      } catch {}
+      } catch { /* best-effort listener cleanup */ }
       abortListener = null;
     }
     if (signalTarget && preSignalListeners.length > 0) {
@@ -213,7 +213,7 @@ export function createCliProgress(options = {}) {
           } else if (typeof signalTarget.removeListener === 'function') {
             signalTarget.removeListener(event, fn);
           }
-        } catch {}
+        } catch { /* best-effort signal listener cleanup */ }
       }
       preSignalListeners = [];
     }

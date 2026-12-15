@@ -60,7 +60,7 @@ function getTrustedBundledUtilityCmds() {
         }
       }
     }
-  } catch {}
+  } catch { /* bundled registry unreadable; return empty trusted-command set */ }
   cachedTrustedBundledCmds = set;
   return set;
 }
@@ -121,7 +121,7 @@ function findCheckoutRoot(startDir) {
   for (let i = 0; i < 32; i++) {
     try {
       if (fs.existsSync(path.join(cur, '.git'))) return cur;
-    } catch {}
+    } catch { /* .git probe failed at this ancestor; keep walking up */ }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -145,7 +145,7 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
     try {
       const realCwd = fs.realpathSync(absCwd);
       if (normalizeFsPath(realCwd) !== normalizeFsPath(absCwd)) excludedRoots.push(realCwd);
-    } catch {}
+    } catch { /* cwd realpath unavailable; absCwd is already excluded */ }
   }
   const gitRoot = findCheckoutRoot(absCwd);
   const normGitRoot = gitRoot ? normalizeFsPath(gitRoot) : null;
@@ -159,7 +159,7 @@ function computeExcludedCheckoutRoots({ cwd = process.cwd(), homeDir = HOME, all
     try {
       const realRoot = fs.realpathSync(gitRoot);
       if (normalizeFsPath(realRoot) !== normalizeFsPath(gitRoot)) excludedRoots.push(realRoot);
-    } catch {}
+    } catch { /* gitRoot realpath unavailable; gitRoot is already excluded */ }
   }
   return excludedRoots;
 }
@@ -273,7 +273,7 @@ function isWindowsAppExecutionAlias(candidate, fsOps = fs, isWin = IS_WIN) {
     if (typeof fsOps.existsSync === 'function' && fsOps.existsSync(candidate)) {
       return true;
     }
-  } catch {}
+  } catch { /* candidate probe failed; treat as absent */ }
   return false;
 }
 
@@ -341,7 +341,7 @@ function isUvManagedExecutable(activePath) {
   try {
     const real = fs.realpathSync(activePath).replace(/\\/g, '/').toLowerCase();
     if (real.includes('/uv/tools/')) return true;
-  } catch {}
+  } catch { /* realpath unavailable; continue to shebang check below */ }
   // Check POSIX wrapper shebang (e.g. `#!/home/user/.local/share/uv/tools/<pkg>/bin/python`)
   // or small launcher scripts referencing `/uv/tools/` without reading large binaries.
   try {
@@ -356,9 +356,9 @@ function isUvManagedExecutable(activePath) {
         }
       }
     } finally {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
-  } catch {}
+  } catch { /* launcher script unreadable; return false */ }
   return false;
 }
 
@@ -520,7 +520,7 @@ export function detectBundledUtilityHarness(activePath, opts = {}) {
       if (typeof real === 'string' && real && real !== activePath) {
         candidates.push(real);
       }
-    } catch {}
+    } catch { /* activePath realpath unavailable; original path is still checked */ }
   }
 
   for (const cand of candidates) {
@@ -607,7 +607,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
         realSlash = realRaw.replace(/\\/g, '/');
         real = realSlash.toLowerCase();
       }
-    } catch {}
+    } catch { /* activePath realpath unavailable; keep normalized path */ }
   }
 
   const bundled = detectBundledUtilityHarness(activePath, opts);
@@ -730,7 +730,7 @@ function resolveOsPackageTarget(rawPath, { realpathSync, readlinkSync }) {
   try {
     const real = toPosixAbsPath(realpathSync(rawPath));
     if (real && detectOsPackagePrefix(real)) return real;
-  } catch {}
+  } catch { /* realpath unavailable; return null */ }
   return null;
 }
 
@@ -904,7 +904,7 @@ export function createOsPackageOwnerResolver(opts = {}) {
     };
     try {
       add(toPosixAbsPath(realpathSyncFn(posixPath)));
-    } catch {}
+    } catch { /* realpath unavailable; posixPath is already queued */ }
     // Merged-/usr distros record a file under only one of /bin/x and /usr/bin/x.
     for (const p of out.slice()) {
       add(p.startsWith('/usr/') ? p.slice(4) : `/usr${p}`);
@@ -943,7 +943,7 @@ export function createOsPackageOwnerResolver(opts = {}) {
         const target = String(readlinkSyncFn(posixPath));
         const own = path.posix.basename(posixPath);
         name = (target.includes('/') ? (path.posix.basename(target) === 'snap' ? own : '') : target).split('.')[0];
-      } catch {}
+      } catch { /* snap symlink unreadable; return null packageName */ }
       return { manager: 'snap', packageName: isSafeOsPkgName(name) ? name : null };
     }
     if (kind === 'port') {
@@ -958,7 +958,7 @@ export function createOsPackageOwnerResolver(opts = {}) {
         try {
           const real = toPosixAbsPath(realpathSyncFn(posixPath));
           if (real && real.startsWith('/nix/store/')) nixPath = real;
-        } catch {}
+        } catch { /* nix store realpath unavailable; parse original path */ }
       }
       return { manager: 'nix', packageName: parseNixStorePackage(nixPath) };
     }
@@ -1039,7 +1039,7 @@ function resolveBrewKeg(activePath, opts = {}) {
   const paths = [activePath];
   try {
     paths.push(realpathSyncFn(activePath));
-  } catch {}
+  } catch { /* realpath unavailable; activePath is still checked */ }
   for (const p of paths) {
     if (typeof p !== 'string') continue;
     const slash = p.replace(/\\/g, '/');
@@ -1327,9 +1327,9 @@ function isPythonScriptShebang(activePath) {
         return /(?:python|pipx|venv|conda|\/uv\/tools\/)/.test(firstLine);
       }
     } finally {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
-  } catch {}
+  } catch { /* launcher script unreadable; return false */ }
   return false;
 }
 
@@ -1532,7 +1532,7 @@ function isStandaloneUvExecutable(u, source, opts = {}) {
           }
         }
       }
-    } catch {}
+    } catch { /* Windows package dir probe failed; fall through */ }
   }
 
   if (typeof opts.platform !== 'string' || opts.platform === process.platform) {
@@ -1691,7 +1691,7 @@ function chooseTrustedNonCheckoutCwd(homeDir, excludedRoots, { tmpDir = os.tmpdi
       const abs = path.resolve(cand);
       if (!fsOps.statSync(abs).isDirectory()) continue;
       if (isDirSafeForProbe(abs, excludedRoots)) return abs;
-    } catch {}
+    } catch { /* candidate probe cwd absent or unreadable; try next */ }
   }
   return null;
 }
@@ -1890,7 +1890,7 @@ export function resolveInstallItemOutsideCheckout(item, opts = {}) {
     let realConfigured = null;
     try {
       realConfigured = fs.realpathSync(path.resolve(configuredCwd));
-    } catch {}
+    } catch { /* configuredCwd missing or unreadable; treated as unsafe below */ }
     const unsafe =
       !realConfigured ||
       !isDirSafeForProbe(configuredCwd, excludedRoots) ||
@@ -2067,7 +2067,7 @@ export function checkBundledPathPrecedence(activeDir, installAction, opts = {}) 
       try {
         const real = realpathFn(dir);
         if (typeof real === 'string' && real) resolved = real;
-      } catch {}
+      } catch { /* dir realpath unavailable; keep original path */ }
     }
     return normalizeCrossPlatformPath(resolved, isWin);
   };
@@ -2275,7 +2275,7 @@ function formatWorksWithSafe(item, installedHarnesses) {
         worksWithLabel: typeof info?.label === 'string' ? info.label : '',
       };
     }
-  } catch {}
+  } catch { /* bundled worksWith lookup failed; fall back to item metadata */ }
   const raw = Array.isArray(item?.worksWith) ? item.worksWith.filter((t) => typeof t === 'string' && t.trim()) : [];
   return {
     worksWith: raw.length > 0 ? raw : null,
@@ -2312,7 +2312,7 @@ function resolveProbeDedupKey(activePath) {
   let resolved = path.resolve(activePath);
   try {
     resolved = fs.realpathSync(activePath);
-  } catch {}
+  } catch { /* fall back to resolved path when realpath fails */ }
   const normReal = normalizeFsPath(resolved) || normalizeFsPath(activePath);
   // Include invoked command basename so multicall shims (e.g. mise/asdf/busybox) that share one
   // realpath across different tool names are never collapsed onto the first tool's version.
@@ -2662,7 +2662,7 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
             cur = parent;
           }
         }
-      } catch {}
+      } catch { /* realpath walk failed; continue with collected candidates */ }
     }
     for (const pkgPath of candidates) {
       const readRes = readFileBoundedSingleFd(pkgPath, 64 * 1024);
@@ -2673,9 +2673,9 @@ function readNpmShimPackageVersion(activePath, npmPkg = null) {
         if (typeof parsed?.version === 'string' && extractSemver(parsed.version)) {
           return extractSemver(parsed.version);
         }
-      } catch {}
+      } catch { /* candidate package.json absent or malformed; try next */ }
     }
-  } catch {}
+  } catch { /* package version lookup failed; return null */ }
   return null;
 }
 

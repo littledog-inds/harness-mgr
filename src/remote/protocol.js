@@ -137,7 +137,7 @@ export function removeShortSocketDir(dirPath) {
   if (IS_WIN || !isOwnShortSocketDir(dirPath)) return;
   try {
     fs.rmdirSync(dirPath);
-  } catch {}
+  } catch { /* best-effort empty socket dir cleanup */ }
 }
 
 export function buildIpcEndpoint(sessionDir, pid = process.pid, nonce = crypto.randomBytes(4).toString('hex'), isWin = IS_WIN) {
@@ -183,7 +183,7 @@ export function removeSessionFileQuietly(filePath, fsOps = fs) {
   if (!filePath || typeof filePath !== 'string') return;
   try {
     fsOps.unlinkSync(filePath);
-  } catch {}
+  } catch { /* best-effort session file cleanup */ }
 }
 
 function parseSessionDescriptor(text, filePath) {
@@ -213,7 +213,7 @@ export function readSessionDescriptor(filePath, fsOps = fs) {
     if (fd !== null) {
       try {
         fsOps.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
   }
 }

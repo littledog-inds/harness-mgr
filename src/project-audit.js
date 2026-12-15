@@ -303,7 +303,7 @@ function isBroadProcessRoot(dir) {
   let home = '';
   try {
     home = os.homedir();
-  } catch {}
+  } catch { /* homedir unavailable in restricted env; treat as non-home */ }
   if (!home) return false;
   const candidates = [resolved, realpathSafe(resolved)].filter(Boolean);
   const homes = [path.resolve(home), realpathSafe(home)].filter(Boolean);
@@ -330,7 +330,7 @@ function resolveGitExecutableOutsideRepo(gitRoot, targetDir, requestedBin = 'git
   let processCwd = null;
   try {
     processCwd = process.cwd();
-  } catch {}
+  } catch { /* deleted working directory; nothing to exclude */ }
   const processGitRoot =
     !processCwd || isRemoteOrWslUncPath(processCwd) ? null : findGitRepoRoot(processCwd).gitRoot;
   // A server started in `/`, `$HOME`, or a parent of `$HOME` is not "inside a checkout": excluding

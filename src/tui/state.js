@@ -273,7 +273,7 @@ export function createLatestSerialRunner(runJob) {
         activeController = null;
         try {
           controller.abort();
-        } catch {}
+        } catch { /* controller already aborted */ }
       }
     },
     isBusy() {

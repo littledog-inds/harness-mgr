@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isReadOnlyPluginCacheSkill, skillScopeId } from './skill-roots.js';
 import { normalizeFsPath } from './platform.js';
-import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-safe.js';
+import { isMissingPathError, isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-safe.js';
 import { compareSemver } from './versions.js';
 import { loadConfigReadOnly } from './config.js';
 import { isShellSafeSkillName, redactDoctorHomePath, redactDoctorText } from './doctor-tier3.js';
@@ -907,12 +907,13 @@ export function placeSkillLink(canonicalDir, targetDir, opts, io) {
     }
     const linked = realpathSafe(target);
     if (!linked || normalizeFsPath(linked) !== normalizeFsPath(canon.realDir)) {
+      let unlinkNote = '';
       try {
         fs.unlinkSync(target);
-      } catch {
-        // Best-effort cleanup of mismatched link before returning LINK_MISMATCH.
+      } catch (err) {
+        if (!isMissingPathError(err)) unlinkNote = ` (cleanup failed: ${err?.code || err?.message || err})`;
       }
-      return fail('LINK_MISMATCH', `The new link at ${target} does not resolve to the canonical skill directory`);
+      return fail('LINK_MISMATCH', `The new link at ${target} does not resolve to the canonical skill directory${unlinkNote}`);
     }
     return { ok: true, linkType: isWin ? 'junction' : 'symlink' };
   }

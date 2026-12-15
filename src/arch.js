@@ -49,7 +49,7 @@ export function getHostArch(opts = {}) {
         if (!res?.error && res?.status === 0 && String(res.stdout || '').trim() === '1') {
           detected = 'arm64';
         }
-      } catch {}
+      } catch { /* sysctl probe unavailable; keep process.arch */ }
     }
     if (!hasOverrides) {
       cachedMacHostArch = detected;
@@ -106,7 +106,7 @@ export function readPeArch(filePath) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -143,7 +143,7 @@ export function readElfArch(filePath) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -223,7 +223,7 @@ export function readMachOArch(filePath) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch {}
+      try { fs.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -266,7 +266,7 @@ function readSmallFileSingleFd(filePath, maxBytes = MAX_BINFMT_FILE_BYTES, fsOps
     return null;
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -568,7 +568,7 @@ function inspectRuntimeBinaryAtPath(targetPath, platform, opts = {}) {
     return { found: false, exists: !absent, arch: null };
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -792,7 +792,7 @@ export function inspectShebangRuntime(filePath, opts = {}) {
     return null;
   } finally {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
   }
 
@@ -924,7 +924,7 @@ function readDeclaredOptionalDeps(packageDir) {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {}
+      } catch { /* best-effort fd close */ }
     }
   }
 }
@@ -989,7 +989,7 @@ export function inspectNpmPackageArch(packageDir, npmPackage, opts = {}) {
             matchedDeclared.add(arch);
             break;
           }
-        } catch {}
+        } catch { /* candidate package dir unreadable; try next */ }
       }
     }
     const chosenDeclared = selectNpmArchMatch(matchedDeclared, runtimeArchResolver);
@@ -1012,7 +1012,7 @@ export function inspectNpmPackageArch(packageDir, npmPackage, opts = {}) {
         const arch = matchNpmArchName(lower, patterns);
         if (arch) matchedScanned.add(arch);
       }
-    } catch {}
+    } catch { /* optional dependency dir missing or unreadable */ }
   }
 
   const chosenScanned = selectNpmArchMatch(matchedScanned, runtimeArchResolver);
@@ -1029,7 +1029,7 @@ export function inspectNpmPackageArch(packageDir, npmPackage, opts = {}) {
         if (binArch) return binArch;
       }
     }
-  } catch {}
+  } catch { /* binary dir missing or unreadable; return null */ }
 
   return null;
 }
@@ -1105,7 +1105,7 @@ export function detectHarnessArch(hit, meta, opts = {}) {
           const pe = readBin(siblingExe);
           if (pe) return pe;
         }
-      } catch {}
+      } catch { /* sibling executable missing or unreadable; fall back to runtime probe */ }
     }
     const resolvedNode = getNodeRuntime();
     if (resolvedNode.inspected && resolvedNode.runtimeArch) {

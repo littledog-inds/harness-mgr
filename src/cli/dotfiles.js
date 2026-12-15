@@ -522,9 +522,8 @@ export async function cmdDotfiles(ctx) {
         console.log(c.cyan(`Dry run — would sync ${wslRes.synced.length} dotfile(s) to WSL.`));
       } else {
         console.log(c.green(`Synced ${wslRes.synced.length} dotfile(s) to WSL.`));
-        for (const bk of wslRes.wslBackups || []) {
-          console.log(`  WSL backup of original (${cleanSingleLine(bk.distro)}): ${c.cyan(cleanSingleLine(bk.backupPath))}`);
-        }
+        for (const bk of wslRes.wslBackups || []) console.log(`  WSL backup of original (${cleanSingleLine(bk.distro)}): ${c.cyan(cleanSingleLine(bk.backupPath))}`);
+        for (const item of wslRes.synced || []) if (item.warning) console.error(cErr.yellow(`  Warning (${cleanSingleLine(item.distro)}): ${cleanSingleLine(item.warning)}`));
       }
       for (const sk of wslRes.skipped || []) {
         console.log(`  ${c.yellow('skipped')} ${cleanSingleLine(sk.distro)}:~/${cleanSingleLine(sk.wslRel)} (${cleanSingleLine(sk.reason)})`);
