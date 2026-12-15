@@ -1392,10 +1392,10 @@ function decompressSingleLayer(inputBuf, encoding, maxBytes, useRawDeflate = fal
       chunks.push(buf);
     });
     stream.once('end', () => finish(resolve, Buffer.concat(chunks, total)));
-    stream.once('error', (err) => finish(reject, err));
+    stream.on('error', (err) => finish(reject, err));
     stream.once('close', () => {
-      if (!settled && cancelCtx?.isCancelled?.()) {
-        finish(reject, cancelCtx.getError?.() || makeAbortError());
+      if (!settled) {
+        finish(reject, cancelCtx?.isCancelled?.() ? (cancelCtx.getError?.() || makeAbortError()) : new Error('Decompression stream closed prematurely'));
       }
     });
 
@@ -1578,9 +1578,9 @@ function buildStreamingNodeResponse(
       signal.addEventListener('abort', onAbort, { once: true });
     }
   }
-
-  nodeRes.once('error', (err) => failStream(err));
+  nodeRes.on('error', (err) => failStream(err));
   nodeRes.once('aborted', () => failStream(new Error('Response stream aborted')));
+  nodeRes.once('close', () => { if (!done && !nodeRes.complete) failStream(new Error('Response connection closed prematurely')); });
   nodeRes.once('end', () => {
     if (done) return;
     if (!started) {
@@ -1802,7 +1802,7 @@ function sendDirectViaNodeHttp({
       return;
     }
 
-    req.once('error', (err) => {
+    req.on('error', (err) => {
       finishHeaders(reject, sanitizeNetworkError(err, null), true);
     });
 
@@ -1922,7 +1922,7 @@ function sendHttpViaProxy({
       return;
     }
 
-    req.once('error', (err) => {
+    req.on('error', (err) => {
       finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
     });
 
@@ -2050,12 +2050,12 @@ function sendHttpsViaConnectProxy({
       return;
     }
 
-    connectReq.once('error', (err) => {
+    connectReq.on('error', (err) => {
       finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
     });
 
     connectReq.once('connect', (connectRes, socket, head) => {
-      rawSocket = socket;
+      rawSocket = socket; socket.on('error', (err) => finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true));
 
       if (signal?.aborted) {
         finishHeaders(reject, sanitizeNetworkError(makeAbortError(signal.reason), proxyHref), true);
@@ -2092,7 +2092,7 @@ function sendHttpsViaConnectProxy({
         return;
       }
 
-      tlsSocket.once('error', (err) => {
+      tlsSocket.on('error', (err) => {
         finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
       });
 
@@ -2135,7 +2135,7 @@ function sendHttpsViaConnectProxy({
         return;
       }
 
-      originReq.once('error', (err) => {
+      originReq.on('error', (err) => {
         finishHeaders(reject, sanitizeNetworkError(err, proxyHref), true);
       });
 

@@ -357,7 +357,7 @@ export async function fetchBrewOutdatedForUtilities(utilities, opts = {}, deps =
       !opts.force &&
       typeof cachedEntry?.version === 'string' &&
       typeof cachedEntry?.ts === 'number' &&
-      now - cachedEntry.ts < BREW_CACHE_TTL_MS
+      now >= cachedEntry.ts && now - cachedEntry.ts < BREW_CACHE_TTL_MS
     ) {
       cachedByFormula.set(target.formula, cachedEntry.version);
       continue;
@@ -485,7 +485,7 @@ export function applyBrewUtilityLatestResults(brewState, opts, deps) {
         const cached = getCached();
         const entry = Object.hasOwn(cached, cacheKey) ? cached[cacheKey] : null;
         const cachedVer =
-          typeof entry?.version === 'string' && typeof entry?.ts === 'number' && now - entry.ts < BREW_CACHE_TTL_MS * 48
+          typeof entry?.version === 'string' && typeof entry?.ts === 'number' && now >= entry.ts && now - entry.ts < BREW_CACHE_TTL_MS * 48
             ? entry.version
             : null;
         if (cachedVer) {

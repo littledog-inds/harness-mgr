@@ -196,7 +196,8 @@ export function createWingetUtilityOwnerResolver(opts = {}) {
     }
     if (useSharedCache && !probeOpts.bypassSharedCache) {
       const hit = sharedWingetOwnerCache.get(key);
-      if (hit && now() - hit.at < WINGET_CACHE_TTL_MS) {
+      const hitAge = hit ? now() - hit.at : -1;
+      if (hit && hitAge >= 0 && hitAge < WINGET_CACHE_TTL_MS) {
         const status = hit.owned ? 'owned' : 'absent';
         scanLocal.set(key, status);
         return status;
@@ -382,7 +383,8 @@ async function probeWingetUtilityPackageStatusAsync(wingetId, opts = {}) {
   }
   if (useSharedCache && !opts.bypassSharedCache) {
     const hit = sharedWingetOwnerCache.get(key);
-    if (hit && now() - hit.at < WINGET_CACHE_TTL_MS) return hit.owned ? 'owned' : 'absent';
+    const hitAge = hit ? now() - hit.at : -1;
+    if (hit && hitAge >= 0 && hitAge < WINGET_CACHE_TTL_MS) return hit.owned ? 'owned' : 'absent';
   }
   if (useSharedCache) {
     const inflight = inFlightWingetProbes.get(key);

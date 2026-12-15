@@ -1210,7 +1210,7 @@ async function fetchLatestFromSource(source, cache, force, fetchJsonFn, opts = {
   const cachedVersion = sanitizeVersionValue(cachedEntry?.version);
   const cachedTs = sanitizeNonNegInt(cachedEntry?.ts);
 
-  if (!force && key && cachedVersion && cachedTs !== null && now - cachedTs < CACHE_TTL_MS) {
+  if (!force && key && cachedVersion && cachedTs !== null && now >= cachedTs && now - cachedTs < CACHE_TTL_MS) {
     return { version: cachedVersion, checkedAt: cachedTs, cacheKey: key, mutated: false, status: 'cached', liveFailed: false };
   }
 
@@ -1335,7 +1335,7 @@ async function fetchGithubStars(repo, cache, force, fetchJsonFn, opts = {}) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
   // Cache GitHub star counts for 6 hours to stay well below unauthenticated rate limits
-  if (!force && key && cachedStars !== null && cachedTs !== null && now - cachedTs < STARS_TTL_MS) {
+  if (!force && key && cachedStars !== null && cachedTs !== null && now >= cachedTs && now - cachedTs < STARS_TTL_MS) {
     return { stars: cachedStars, cacheKey: key, ts: cachedTs, mutated: false };
   }
   const starsTimeoutMs = resolveNetworkTimeoutMs({
@@ -1649,7 +1649,7 @@ async function fetchTextBounded(url, timeoutMs, opts = {}, maxBytes = 64 * 1024)
         purpose: opts?.purpose,
       }
     );
-    if (!res?.ok) {
+    if (!res?.ok || /^\s*(?:text\/html|application\/xhtml\+xml)\b/i.test(getResponseHeader(res.headers, 'content-type') || '')) {
       await res?.body?.cancel?.().catch(() => {});
       return null;
     }
@@ -1752,7 +1752,7 @@ export async function fetchReleaseNotes(harness, opts = {}) {
     Object.hasOwn(cache, key) &&
     cache[key]?.data &&
     !isTransientNotesFallback(cache[key].data) &&
-    now - cache[key].ts < NOTES_TTL_MS
+    typeof cache[key].ts === 'number' && now >= cache[key].ts && now - cache[key].ts < NOTES_TTL_MS
   ) {
     return formatNotesForAscii(cache[key].data, ascii);
   }

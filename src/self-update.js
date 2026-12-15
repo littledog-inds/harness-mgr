@@ -502,12 +502,8 @@ export async function checkSelfUpdate({
 
   if (!force) {
     const cached = readCache(cacheFile);
-    if (
-      cached &&
-      cached.checkedAt &&
-      cached.source === expectedSource &&
-      Date.now() - cached.checkedAt < CACHE_TTL_MS
-    ) {
+    const cacheAgeMs = cached && typeof cached.checkedAt === 'number' ? Date.now() - cached.checkedAt : -1;
+    if (cached && cached.checkedAt && cached.source === expectedSource && cacheAgeMs >= 0 && cacheAgeMs < CACHE_TTL_MS) {
       const cmp = cached.latestVersion ? compareSemver(currentVersion, cached.latestVersion) : null;
       return {
         currentVersion,

@@ -1272,7 +1272,7 @@ function persistCachedRemoteRegistry(data, url, fetchedAtOrOpts, cacheDirArg, re
     if (expectedHash === undefined) return read.status === 'error' || refreshHash === undefined ? false : null;
     if (refreshHash !== undefined && refreshHash !== expectedHash) return null;
     const prev = readPerUrlCacheFile(canonical, cacheDir, read);
-    if (prev && prev.fetchedAt > fetchedAt) return null;
+    if (refreshHash === undefined && prev && prev.fetchedAt > fetchedAt) return null;
 
     const cleanRecord = buildCleanRegistryCacheRecord(canonical, fetchedAt, validated);
     const payload = JSON.stringify(cleanRecord, null, 2);
@@ -1307,6 +1307,10 @@ function getScopedRemoteCache(effectiveUrl, cacheDir, { readOnly = false } = {})
     readOnly ? { cacheDir, readOnly: true } : cacheDir
   );
   if (mem && scopedDisk) {
+    const now = Date.now();
+    const memFuture = mem.fetchedAt > now;
+    const diskFuture = scopedDisk.fetchedAt > now;
+    if (memFuture !== diskFuture) return diskFuture ? mem : scopedDisk;
     return mem.fetchedAt >= scopedDisk.fetchedAt ? mem : scopedDisk;
   }
   return mem || scopedDisk;
@@ -1536,14 +1540,9 @@ export async function refreshRemoteRegistry({
 
   if (!force) {
     const cached = getScopedRemoteCache(targetUrl, cacheDir);
-    if (cached && cached.url === targetUrl && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      return {
-        ok: true,
-        cached: true,
-        registry: beforeRegistry,
-        diff: diffRegistries(beforeRegistry, beforeRegistry),
-        status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }),
-      };
+    const cacheAgeMs = cached ? Date.now() - cached.fetchedAt : -1;
+    if (cached && cached.url === targetUrl && cacheAgeMs >= 0 && cacheAgeMs < CACHE_TTL_MS) {
+      return { ok: true, cached: true, registry: beforeRegistry, diff: diffRegistries(beforeRegistry, beforeRegistry), status: getRegistryStatus({ registryUrl: targetUrl, cacheDir }) };
     }
   }
 
