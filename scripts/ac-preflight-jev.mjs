@@ -16,6 +16,7 @@ const MAX_BODY = 64 * 1024;
 const MAX_REQUEST = 96 * 1024;
 const VERIFIED_THRESHOLD = 0.8;
 const REPO = 'littledog-inds/harness-mgr';
+export const DEFAULT_FALLBACK_BASE = Object.freeze(['origin/main', 'main']);
 
 const GENERATED_FILES = new Set([
   'types/types.d.ts',
@@ -435,6 +436,26 @@ function resolveValidatedRange(ref, git = (...args) => capture('git', args, MAX_
   return `${resolveCommitOid(ref, git)}...${headOid}`;
 }
 
+export function resolveValidatedFallback(fallbackBase, git = (...args) => capture('git', args, MAX_BODY)) {
+  if (!fallbackBase) return { status: 'none', range: null };
+  if (!Array.isArray(fallbackBase)) {
+    const range = resolveValidatedRange(fallbackBase, git);
+    return range ? { status: 'ok', range } : { status: 'mismatch', range: null };
+  }
+  for (const ref of fallbackBase) {
+    let range;
+    try {
+      range = resolveValidatedRange(ref, git);
+    } catch {
+      // Candidate ref does not exist; try the next fallback candidate.
+      continue;
+    }
+    if (!range) return { status: 'mismatch', range: null };
+    return { status: 'ok', range };
+  }
+  return { status: 'none', range: null };
+}
+
 export function rangeMatchesHead(ref, git = (...args) => capture('git', args, MAX_BODY)) {
   if (!ref || !ref.includes('...')) return true;
   return resolveValidatedRange(ref, git) !== null;
@@ -544,33 +565,52 @@ export function finalizeCompactedVerdict(result, { diffBytes, compacted }) {
   };
 }
 
-async function assess(issue, base, tests, { commit = false, fallbackBase = null } = {}) {
-  const key = process.env.TYPESAFE_API_KEY;
-  if (!key) return skip('no API key');
+export function collectValidatedDiff(
+  base,
+  {
+    commit = false,
+    fallbackBase = undefined,
+    git = (...args) => capture('git', args, MAX_CAPTURE_DIFF),
+    isWorktreeClean = (diffBase) =>
+      runTool('git', ['diff', '--no-ext-diff', '--no-textconv', '--quiet', ...(diffBase ? ['HEAD'] : []), '--']).status === 0,
+  } = {},
+) {
+  const effectiveFallback = commit || base
+    ? null
+    : (fallbackBase === undefined ? DEFAULT_FALLBACK_BASE : fallbackBase);
   let validatedBase = base;
   let validatedFallback = null;
   try {
     // The test summary describes the working tree. Discard it if tracked files or the requested
     // range's right endpoint differ from HEAD, and pin the validated OID range once.
-    const clean = runTool('git', ['diff', '--no-ext-diff', '--no-textconv', '--quiet', ...(base ? ['HEAD'] : []), '--']);
-    if (clean.status !== 0) return skip('test worktree differs from review scope');
+    if (!isWorktreeClean(base)) return { ok: false, reason: 'test worktree differs from review scope' };
     if (base) {
-      validatedBase = resolveValidatedRange(base);
-      if (!validatedBase) return skip('test worktree differs from review scope');
-    } else if (!commit && fallbackBase) {
-      validatedFallback = resolveValidatedRange(fallbackBase);
-      if (!validatedFallback) return skip('test worktree differs from review scope');
+      validatedBase = resolveValidatedRange(base, git);
+      if (!validatedBase) return { ok: false, reason: 'test worktree differs from review scope' };
+    } else if (effectiveFallback) {
+      const resolved = resolveValidatedFallback(effectiveFallback, git);
+      if (resolved.status === 'mismatch') return { ok: false, reason: 'test worktree differs from review scope' };
+      validatedFallback = resolved.range;
     }
   } catch {
-    return skip('git diff failed');
+    return { ok: false, reason: 'git diff failed' };
   }
   let rawDiff;
   try {
-    rawDiff = collectDiff(validatedBase, undefined, { fallbackBase: validatedFallback });
+    rawDiff = collectDiff(validatedBase, git, { fallbackBase: validatedFallback });
   } catch (err) {
-    return skip(err?.code === 'ENOBUFS' ? 'diff too large' : 'git diff failed');
+    return { ok: false, reason: err?.code === 'ENOBUFS' ? 'diff too large' : 'git diff failed' };
   }
-  if (!rawDiff.trim()) return skip('empty diff');
+  if (!rawDiff.trim()) return { ok: false, reason: 'empty diff' };
+  return { ok: true, diff: rawDiff };
+}
+
+async function assess(issue, base, tests, { commit = false, fallbackBase = undefined } = {}) {
+  const key = process.env.TYPESAFE_API_KEY;
+  if (!key) return skip('no API key');
+  const diffResult = collectValidatedDiff(base, { commit, fallbackBase });
+  if (!diffResult.ok) return skip(diffResult.reason);
+  const rawDiff = diffResult.diff;
 
   let body;
   try {
@@ -634,7 +674,13 @@ export async function preflight({ issue, base, diffRef, fallbackBase, commit, js
     }
     tests.push(name + ' passed');
   }
-  const result = await assessChange(issue, effectiveBase, tests, { commit: Boolean(commit), fallbackBase: fallbackBase ?? null });
+  const effectiveFallbackBase = commit || effectiveBase
+    ? null
+    : (fallbackBase || DEFAULT_FALLBACK_BASE);
+  const result = await assessChange(issue, effectiveBase, tests, {
+    commit: Boolean(commit),
+    fallbackBase: effectiveFallbackBase,
+  });
   const record = { issue, ...result };
   const jsonLine = JSON.stringify(record);
   if (jsonOut) {

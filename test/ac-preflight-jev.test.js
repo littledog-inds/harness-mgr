@@ -7,12 +7,15 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import {
   collectDiff,
+  collectValidatedDiff,
   compactDiff,
+  DEFAULT_FALLBACK_BASE,
   evaluate,
   finalizeCompactedVerdict,
   formatPrEvidence,
   preflight,
   rangeMatchesHead,
+  resolveValidatedFallback,
   sameOutputTarget,
   uncheckedCriteria,
 } from '../scripts/ac-preflight-jev.mjs';
@@ -232,6 +235,7 @@ test('deterministic failures and missing criteria stop before commit; uncertain 
         assert.equal(base, undefined);
         assert.equal(tests.length, 7);
         assert.equal(opts.commit, true);
+        assert.equal(opts.fallbackBase, null);
         return { verdict: mode, criteria: [{ ac: 'ac1', text: 'First AC', noul: mode === 'missing' ? 0 : 0.5, method: 'jev' }] };
       },
       log: () => {}, warn: (message) => warnings.push(message),
@@ -606,4 +610,158 @@ test('invalid arguments and colliding output paths return usage status 2 before 
     assert.equal(status, 2);
     assert.match(warnings[0], /^Usage:/);
   }
+});
+
+test('preflight defaults bare --issue runs to origin/main then main fallback while keeping --commit staged-only', async () => {
+  const seen = [];
+  const runCase = (args) => preflight(args, {
+    check: () => 0,
+    assessChange: async (issue, base, _tests, opts) => {
+      seen.push({ issue, base, ...opts });
+      return { verdict: 'pass', criteria: [] };
+    },
+    log: () => {},
+    warn: () => {},
+    commitStaged: () => 0,
+  });
+
+  assert.equal(await runCase({ issue: '1064' }), 0);
+  assert.equal(await runCase({ issue: '1064', commit: true }), 0);
+  assert.equal(await runCase({ issue: '1064', base: 'main' }), 0);
+  assert.equal(await runCase({ issue: '1064', diffRef: 'origin/main...HEAD' }), 0);
+  assert.equal(await runCase({ issue: '1064', fallbackBase: 'release/v2' }), 0);
+
+  assert.deepEqual(seen, [
+    { issue: '1064', base: undefined, commit: false, fallbackBase: DEFAULT_FALLBACK_BASE },
+    { issue: '1064', base: undefined, commit: true, fallbackBase: null },
+    { issue: '1064', base: 'main', commit: false, fallbackBase: null },
+    { issue: '1064', base: 'origin/main...HEAD', commit: false, fallbackBase: null },
+    { issue: '1064', base: undefined, commit: false, fallbackBase: 'release/v2' },
+  ]);
+  assert.deepEqual(DEFAULT_FALLBACK_BASE, ['origin/main', 'main']);
+});
+
+test('collectValidatedDiff automatically falls back to origin/main...HEAD or main...HEAD with TOCTOU HEAD validation while --commit stays staged-only', (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-ac-fallback-'));
+  t.after(() => rmTemp(cwd));
+  const env = isolatedGitEnv();
+  const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  const isWorktreeClean = (diffBase) => spawnSync(
+    'git',
+    ['diff', '--no-ext-diff', '--no-textconv', '--quiet', ...(diffBase ? ['HEAD'] : []), '--'],
+    { cwd, env, encoding: 'utf8', shell: false, windowsHide: true },
+  ).status === 0;
+
+  git('init', '-q');
+  git('symbolic-ref', 'HEAD', 'refs/heads/main');
+  git('config', 'core.autocrlf', 'false');
+  const emptyHooks = path.join(cwd, 'empty-hooks');
+  fs.mkdirSync(emptyHooks);
+  const commitFile = (name, content, message) => {
+    fs.writeFileSync(path.join(cwd, name), content + '\n');
+    git('add', name);
+    git('-c', 'core.hooksPath=' + emptyHooks, '-c', 'commit.gpgsign=false',
+      '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+    return git('rev-parse', 'HEAD').trim();
+  };
+
+  const mainOid = commitFile('base.txt', 'main-base', 'main base');
+  git('checkout', '-qb', 'feature');
+  const originMainOid = commitFile('origin.txt', 'origin-advance', 'origin main advance');
+  git('update-ref', 'refs/remotes/origin/main', originMainOid);
+  const featureOid = commitFile('feature.txt', 'feature-change', 'feature change');
+
+  // 1. Bare mode with empty staged diff falls back to pinned origin/main...HEAD (preferring origin/main over main).
+  const resolvedOrigin = resolveValidatedFallback(DEFAULT_FALLBACK_BASE, git);
+  assert.deepEqual(resolvedOrigin, { status: 'ok', range: `${originMainOid}...${featureOid}` });
+
+  const originFallback = collectValidatedDiff(undefined, { git, isWorktreeClean });
+  assert.equal(originFallback.ok, true);
+  assert.match(originFallback.diff, /\+feature-change/);
+  assert.doesNotMatch(originFallback.diff, /\+origin-advance/);
+
+  // 2. --commit remains strictly staged-only and never falls back to branch history (even if fallbackBase is passed).
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { commit: true, git, isWorktreeClean }),
+    { ok: false, reason: 'empty diff' },
+  );
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { commit: true, fallbackBase: 'origin/main', git, isWorktreeClean }),
+    { ok: false, reason: 'empty diff' },
+  );
+
+  // 3. TOCTOU protection: once resolveValidatedFallback pins left...headOid, collectDiff uses the pinned OIDs even if HEAD moves.
+  const diffArgsSeen = [];
+  let headCalls = 0;
+  const racingGit = (...args) => {
+    if (args.includes('diff')) diffArgsSeen.push(args);
+    if (args[0] === 'rev-parse' && args.at(-1) === 'HEAD^{commit}') {
+      headCalls++;
+      return (headCalls === 1 ? featureOid : mainOid) + '\n';
+    }
+    return git(...args);
+  };
+  const pinnedResult = collectValidatedDiff(undefined, { git: racingGit, isWorktreeClean });
+  assert.equal(pinnedResult.ok, true);
+  assert.match(pinnedResult.diff, /\+feature-change/);
+  assert.ok(diffArgsSeen.some((args) => args.includes(`${originMainOid}...${featureOid}`)));
+
+  // 4. Range right-endpoint mismatch against HEAD is rejected via TOCTOU check.
+  assert.deepEqual(
+    resolveValidatedFallback([`${mainOid}...${originMainOid}`, 'main'], git),
+    { status: 'mismatch', range: null },
+  );
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { fallbackBase: `${mainOid}...${originMainOid}`, git, isWorktreeClean }),
+    { ok: false, reason: 'test worktree differs from review scope' },
+  );
+
+  // 5. Dirty working tree is rejected before falling back.
+  fs.writeFileSync(path.join(cwd, 'feature.txt'), 'unstaged-dirty\n');
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { git, isWorktreeClean }),
+    { ok: false, reason: 'test worktree differs from review scope' },
+  );
+  fs.writeFileSync(path.join(cwd, 'feature.txt'), 'feature-change\n');
+
+  // 6. When origin/main is absent, bare mode automatically falls back to main...HEAD.
+  git('update-ref', '-d', 'refs/remotes/origin/main');
+  const resolvedMain = resolveValidatedFallback(DEFAULT_FALLBACK_BASE, git);
+  assert.deepEqual(resolvedMain, { status: 'ok', range: `${mainOid}...${featureOid}` });
+
+  const mainFallback = collectValidatedDiff(undefined, { git, isWorktreeClean });
+  assert.equal(mainFallback.ok, true);
+  assert.match(mainFallback.diff, /\+origin-advance/);
+  assert.match(mainFallback.diff, /\+feature-change/);
+
+  // 7. Non-empty staged changes take precedence over fallback; --commit still uses staged changes.
+  fs.writeFileSync(path.join(cwd, 'staged.txt'), 'staged-only\n');
+  git('add', 'staged.txt');
+  const stagedDefault = collectValidatedDiff(undefined, { git, isWorktreeClean });
+  assert.equal(stagedDefault.ok, true);
+  assert.match(stagedDefault.diff, /\+staged-only/);
+  assert.doesNotMatch(stagedDefault.diff, /\+feature-change/);
+
+  const stagedCommit = collectValidatedDiff(undefined, { commit: true, git, isWorktreeClean });
+  assert.equal(stagedCommit.ok, true);
+  assert.match(stagedCommit.diff, /\+staged-only/);
+
+  // 8. When neither origin/main nor main exists, default fallback degrades to staged-only (empty -> empty diff; staged -> staged diff).
+  git('branch', '-D', 'main');
+  const stagedNoMain = collectValidatedDiff(undefined, { git, isWorktreeClean });
+  assert.equal(stagedNoMain.ok, true);
+  assert.match(stagedNoMain.diff, /\+staged-only/);
+
+  git('reset', '-q', '--', 'staged.txt');
+  fs.unlinkSync(path.join(cwd, 'staged.txt'));
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { git, isWorktreeClean }),
+    { ok: false, reason: 'empty diff' },
+  );
+
+  // 9. Explicit missing single --fallback-base reports git diff failed.
+  assert.deepEqual(
+    collectValidatedDiff(undefined, { fallbackBase: 'nonexistent-ref', git, isWorktreeClean }),
+    { ok: false, reason: 'git diff failed' },
+  );
 });
