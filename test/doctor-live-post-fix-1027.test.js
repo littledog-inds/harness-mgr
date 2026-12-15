@@ -2055,9 +2055,17 @@ test('#1027 R4: invoking-workspace MCP guard, missing MCP skip, sandbox PATH con
     putFile(sbOpencode, `#!/bin/sh\nprintf '%s' "$PATH" > "${seenHarnessPathFile}"\nprintf '{"lsp":{}}\\n'\n`);
     fs.chmodSync(sbOpencode, 0o755);
 
+    const sbTmp = path.join(sbRoot, 'tmp');
+    fs.mkdirSync(sbTmp, { recursive: true });
     const sbEnv = {
       ...process.env,
       HOME: sbRoot,
+      XDG_CONFIG_HOME: path.join(sbRoot, '.config'),
+      OPENCODE_CONFIG: '',
+      CODEX_HOME: '',
+      TMPDIR: sbTmp,
+      TEMP: sbTmp,
+      TMP: sbTmp,
       HM_OFFLINE: '',
       HM_SANDBOX_ROOT: sbRoot,
       HM_SANDBOX_PROBES: '1',
@@ -2077,7 +2085,7 @@ test('#1027 R4: invoking-workspace MCP guard, missing MCP skip, sandbox PATH con
       { kinds: ['lsp-unwired'] },
       { homeDir: sbRoot, cwd: sbRoot, env: sbEnv, harnesses: [{ id: 'opencode', installed: true, activePath: sbOpencode }] }
     );
-    assert.equal(sbHarnessRes.ok, true, sbHarnessRes.error || '');
+    assert.equal(sbHarnessRes.status, 'ok', sbHarnessRes.error || sbHarnessRes.skippedReason || '');
     const harnessChildPath = fs.readFileSync(seenHarnessPathFile, 'utf8');
     assert.equal(harnessChildPath.includes(hostBin), false, 'host PATH dir must be stripped from sandboxed harness child');
     assert.equal(harnessChildPath.includes(sbBin), true, 'sandbox PATH dir kept in sandboxed harness child');
@@ -4595,6 +4603,8 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
     assert.equal(realAddRes.afterMode, 0o644, 'addDirToUserPath must return afterMode from open profile fd');
 
     // Reset profile and verify applyDoctorFix + rollback guard end-to-end
+    // Use `/usr/bin` (not a `/tmp`-backed temp dir) so `validateSafeUserPathDirTrust` passes on Linux CI.
+    const safeAddDir = '/usr/bin';
     putFile(profilePath, '# existing zshrc\n');
     fs.chmodSync(profilePath, 0o644);
     const beforeSha = crypto.createHash('sha256').update('# existing zshrc\n', 'utf8').digest('hex');
@@ -4602,7 +4612,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
     assert.equal(snap.ok, true);
 
     const pathRes = await applyDoctorFix(
-      { kind: 'path', key: `path:${binDir}`, title: 'Add binDir to PATH', addPathDir: binDir, targetPath: binDir, status: 'planned' },
+      { kind: 'path', key: `path:${safeAddDir}`, title: 'Add safeAddDir to PATH', addPathDir: safeAddDir, targetPath: safeAddDir, status: 'planned' },
       {
         homeDir: home,
         cwd: home,
@@ -4614,7 +4624,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
           const fd = fs.openSync(profilePath, 'a+');
           try {
             const beforeMode = fs.fstatSync(fd).mode & 0o777;
-            const appended = `\n# Added by harness-mgr (hm)\nexport PATH="${binDir}:$PATH"\n`;
+            const appended = `\n# Added by harness-mgr (hm)\nexport PATH="${safeAddDir}:$PATH"\n`;
             fs.writeSync(fd, appended, null, 'utf8');
             const afterMode = fs.fstatSync(fd).mode & 0o777;
             const afterSha = crypto.createHash('sha256').update(`# existing zshrc\n${appended}`, 'utf8').digest('hex');
@@ -4625,7 +4635,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
         },
       }
     );
-    assert.equal(pathRes.ok, true);
+    assert.equal(pathRes.ok, true, pathRes.error || '');
     assert.equal(pathRes.afterModeByPath?.[path.resolve(profilePath)], 0o644, 'PATH fix must record afterModeByPath from open profile fd');
 
     // User tightens ~/.zshrc from 0644 to 0600 after fix
@@ -4633,7 +4643,7 @@ test('#1027 R15: profile mode rollback guard, non-recursive probe dir cleanup, p
     const rb = await rollbackDoctorFixBatch(
       {
         items: [{
-          kind: 'path', key: `path:${binDir}`, title: 'Add binDir to PATH', backupId: snap.snapshot.id,
+          kind: 'path', key: `path:${safeAddDir}`, title: 'Add safeAddDir to PATH', backupId: snap.snapshot.id,
           targetPath: profilePath, targetPaths: [profilePath],
           afterSha256ByPath: pathRes.afterSha256ByPath,
           afterModeByPath: pathRes.afterModeByPath,
@@ -5344,8 +5354,8 @@ test('#1027 R19: batch keepSnapshotIds protection, POSIX profile beforeMode guar
     fs.chmodSync(profFile, 0o644);
     const snap = createBackupSnapshot({ trigger: 'auto:path', storeDir, homeDir: home, targets: [profFile], fileTargets: [profFile] });
     assert.equal(snap.ok, true);
-    const binDir = path.join(home, '.local', 'bin');
-    fs.mkdirSync(binDir, { recursive: true });
+    // Use `/usr/bin` (not a `/tmp`-backed temp dir) so `validateSafeUserPathDirTrust` passes on Linux CI.
+    const binDir = '/usr/bin';
     const beforeSha = crypto.createHash('sha256').update('# orig\n').digest('hex');
     const afterSha = crypto.createHash('sha256').update('# orig\nexport PATH="$PATH:/x"\n').digest('hex');
 
@@ -5357,7 +5367,7 @@ test('#1027 R19: batch keepSnapshotIds protection, POSIX profile beforeMode guar
         addDirToUserPath: async () => ({ ok: true, code: 0, profilePath: profFile, backupId: snap.snapshot.id, beforeSha256: beforeSha, afterSha256: afterSha, beforeMode: 0o600, afterMode: 0o600 }),
       }
     );
-    assert.equal(preChmodRes.ok, true);
+    assert.equal(preChmodRes.ok, true, preChmodRes.error || '');
     assert.equal(preChmodRes.afterSha256ByPath, undefined, 'concurrent chmod before open must withhold afterSha256ByPath');
     assert.equal(preChmodRes.afterModeByPath, undefined, 'concurrent chmod before open must withhold afterModeByPath');
 
@@ -5744,4 +5754,64 @@ test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MC
   assert.equal(relNoCwd.ok, false);
   assert.equal(relNoCwd.workspaceBlocked, true);
   assert.match(relNoCwd.error || '', /working directory/i);
+
+  // 8. POSIX `#!/usr/bin/env node` harness launcher runs under `process.execPath` inside confined sandbox (no host Node on child PATH)
+  if (!IS_WIN) {
+    const sbNodeRoot = path.join(tmp, 'sb-env-node');
+    const sbNodeBin = path.join(sbNodeRoot, 'bin');
+    const sbNodeTmp = path.join(sbNodeRoot, 'tmp');
+    const sbCodexHome = path.join(sbNodeRoot, '.codex');
+    fs.mkdirSync(sbNodeBin, { recursive: true });
+    fs.mkdirSync(sbNodeTmp, { recursive: true });
+    fs.mkdirSync(sbCodexHome, { recursive: true });
+    const fakeCodex = path.join(sbNodeBin, 'codex');
+    putFile(fakeCodex, '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify([{ name: "hm-acc-winpath" }]) + "\\n");\n');
+    fs.chmodSync(fakeCodex, 0o755);
+
+    const sbNodeGuard = getSandboxProbeGuard({ HM_SANDBOX_ROOT: sbNodeRoot, HM_SANDBOX_PROBES: '1' });
+    const nonExecCodex = path.join(sbNodeBin, 'codex-noexec');
+    putFile(nonExecCodex, '#!/usr/bin/env node\nprocess.exit(0);\n');
+    fs.chmodSync(nonExecCodex, 0o644);
+    const nonExecResolved = resolveHarnessExecutableForAcceptance('codex', {
+      homeDir: sbNodeRoot,
+      cwd: sbNodeRoot,
+      sandboxGuard: sbNodeGuard,
+      harnesses: [{ id: 'codex', installed: true, activePath: nonExecCodex }],
+    });
+    assert.equal(nonExecResolved.ok, true);
+    assert.equal(nonExecResolved.cmd, path.resolve(nonExecCodex), 'non-executable shebang file must not be unwrapped to process.execPath');
+    assert.deepEqual(nonExecResolved.prefixArgs, []);
+
+    const codexResolved = resolveHarnessExecutableForAcceptance('codex', {
+      homeDir: sbNodeRoot,
+      cwd: sbNodeRoot,
+      sandboxGuard: sbNodeGuard,
+      harnesses: [{ id: 'codex', installed: true, activePath: fakeCodex }],
+    });
+    assert.equal(codexResolved.ok, true);
+    assert.equal(codexResolved.cmd, process.execPath);
+    assert.deepEqual(codexResolved.prefixArgs, [fs.realpathSync.native(fakeCodex)]);
+
+    const codexSbRes = await probeHarnessAcceptance(
+      'codex',
+      { kinds: ['mcp-windows'], expectedServers: ['hm-acc-winpath'], targetPaths: [path.join(sbCodexHome, 'config.toml')] },
+      {
+        homeDir: sbNodeRoot,
+        cwd: sbNodeRoot,
+        env: {
+          HOME: sbNodeRoot,
+          CODEX_HOME: sbCodexHome,
+          TMPDIR: sbNodeTmp,
+          HM_OFFLINE: '',
+          HM_SANDBOX_ROOT: sbNodeRoot,
+          HM_SANDBOX_PROBES: '1',
+          // Host Node dir is deliberately outside sandbox so stripUnsandboxedPathDirs removes it.
+          PATH: `${sbNodeBin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        },
+        harnesses: [{ id: 'codex', installed: true, activePath: fakeCodex }],
+      }
+    );
+    assert.equal(codexSbRes.status, 'ok', codexSbRes.error || codexSbRes.skippedReason || '');
+    assert.deepEqual(codexSbRes.recognizedServers, ['hm-acc-winpath']);
+  }
 });

@@ -3,6 +3,7 @@
 // modified LSP/MCP/settings configs without schema or parse errors, gracefully falling
 // back to `verified-static` when unsupported, unavailable, or `--offline`.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { IS_WIN, normalizeFsPath } from '../platform.js';
@@ -143,6 +144,66 @@ export function inferHarnessesForFix(plan, result = null) {
   return out;
 }
 
+const POSIX_ENV_NODE_SHEBANG_RE = /^#![ \t]*\/usr\/bin\/env(?:[ \t]+-S)?[ \t]+node[ \t]*$/;
+
+/**
+ * Check POSIX execute permission against the open-fd `fstatSync` metadata without TOCTOU.
+ *
+ * @param {{ mode: number, uid: number, gid: number }} st
+ * @returns {boolean}
+ */
+function isExecutableByCurrentPosixUser(st) {
+  const euid = typeof process.geteuid === 'function' ? process.geteuid() : typeof process.getuid === 'function' ? process.getuid() : null;
+  if (euid === null) return (st.mode & 0o111) !== 0;
+  if (euid === 0) return (st.mode & 0o111) !== 0;
+  if (st.uid === euid) return (st.mode & 0o100) !== 0;
+  const egid = typeof process.getegid === 'function' ? process.getegid() : typeof process.getgid === 'function' ? process.getgid() : null;
+  const groups = typeof process.getgroups === 'function' ? process.getgroups() : [];
+  if ((egid !== null && st.gid === egid) || groups.includes(st.gid)) return (st.mode & 0o010) !== 0;
+  return (st.mode & 0o001) !== 0;
+}
+
+/**
+ * Return true when `filePath` is an executable regular file on POSIX whose first line
+ * is a plain `#!/usr/bin/env node` shebang (e.g. npm-installed harness CLIs like `codex`),
+ * so acceptance probes can invoke it via `process.execPath` without requiring host Node
+ * directories on a sandbox-confined `PATH`.
+ *
+ * @param {string} filePath
+ * @returns {boolean}
+ */
+function isPosixEnvNodeShebangScript(filePath) {
+  let fd = null;
+  try {
+    const flags =
+      fs.constants.O_RDONLY |
+      (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0) |
+      (typeof fs.constants.O_NONBLOCK === 'number' ? fs.constants.O_NONBLOCK : 0);
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || !isExecutableByCurrentPosixUser(st)) return false;
+    const buf = Buffer.alloc(128);
+    const n = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (n < 4 || buf[0] !== 0x23 || buf[1] !== 0x21) return false;
+    const slice = buf.subarray(0, n);
+    const nl = slice.indexOf(0x0a);
+    if (nl < 0 && n === buf.length) return false;
+    const firstLine = (nl >= 0 ? slice.subarray(0, nl) : slice).toString('utf8').replace(/\r$/, '');
+    return POSIX_ENV_NODE_SHEBANG_RE.test(firstLine);
+  } catch {
+    // Non-readable or symlinked path cannot be unwrapped safely.
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only shebang inspection fd.
+      }
+    }
+  }
+}
+
 function clampTimeoutMs(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_HARNESS_ACCEPTANCE_TIMEOUT_MS;
@@ -239,6 +300,10 @@ export function resolveHarnessExecutableForAcceptance(harnessId, opts = {}) {
       }
     }
     return { ok: false, cmd: '', prefixArgs: [], reason: 'unsupported-windows-shim' };
+  }
+
+  if (!isWin && isRealCapture && isPosixEnvNodeShebangScript(realCandidate)) {
+    return { ok: true, cmd: process.execPath, prefixArgs: [realCandidate] };
   }
 
   return { ok: true, cmd: path.resolve(candidate), prefixArgs: [] };
