@@ -524,6 +524,7 @@ export function buildRexCompanionArchGuidance(archEval, info) {
 function collectPosixRexCandidates(platform, entry, home, opts) {
   const posixCandidates = [];
   const seenPosix = new Set();
+  const homePosix = String(home || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const guiInstallPath =
     entry?.installed === true && typeof entry?.installPath === 'string' && entry.installPath.trim()
       ? entry.installPath.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -539,12 +540,11 @@ function collectPosixRexCandidates(platform, entry, home, opts) {
     entry?.installed === true &&
     typeof entry?.installPath === 'string' &&
     /\.app$/i.test(entry.installPath)
-      ? entry.installPath
+      ? entry.installPath.replace(/\\/g, '/').replace(/\/+$/, '')
       : null;
 
   // Prefer trusted PATH directories in PATH order first so the active `rex` command wins.
   if (typeof opts.pathEnv === 'string' && opts.pathEnv.trim()) {
-    const homePosix = home.replace(/\\/g, '/').replace(/\/+$/, '');
     const trustedDirs = new Set([...TRUSTED_POSIX_SYSTEM_REX_DIRS, `${homePosix}/.local/bin`]);
     const rawAbsDirs = opts.pathEnv
       .split(':')
@@ -558,17 +558,18 @@ function collectPosixRexCandidates(platform, entry, home, opts) {
   }
 
   // Fallback to verified macOS bundle helper and standard installation locations.
+  const homeLocalRex = home ? path.posix.join(homePosix || '/', '.local', 'bin', 'rex') : null;
   if (platform === 'darwin') {
     if (verifiedMacAppPath) {
       addPosix(path.posix.join(verifiedMacAppPath, 'Contents', 'Helpers', 'rex'), true);
     }
     addPosix('/opt/homebrew/bin/rex', false);
     addPosix('/usr/local/bin/rex', false);
-    addPosix(path.join(home, '.local', 'bin', 'rex'), false);
+    if (homeLocalRex) addPosix(homeLocalRex, false);
   } else {
     addPosix('/usr/bin/rex', false);
     addPosix('/usr/local/bin/rex', false);
-    addPosix(path.join(home, '.local', 'bin', 'rex'), false);
+    if (homeLocalRex) addPosix(homeLocalRex, false);
     addPosix('/opt/Superlogical/Rex/bin/rex', false);
     addPosix('/opt/superlogical/rex/bin/rex', false);
   }
@@ -731,7 +732,9 @@ function detectLegacyRexServerCompanion(companion, entry, ctx) {
       typeof entry?.installPath === 'string' &&
       /\.app$/i.test(entry.installPath)
     ) {
-      legacyCandidates.push(path.posix.join(entry.installPath, 'Contents', 'Helpers', 'rex-server'));
+      legacyCandidates.push(
+        path.posix.join(entry.installPath.replace(/\\/g, '/').replace(/\/+$/, ''), 'Contents', 'Helpers', 'rex-server')
+      );
     }
     for (const rel of Array.isArray(companion?.homeRelPaths) ? companion.homeRelPaths : []) {
       if (typeof rel === 'string' && rel) legacyCandidates.push(path.join(home, rel));
