@@ -13,6 +13,7 @@ import { stripAnsi, visibleLength } from '../src/ansi.js';
 import {
   createBackupSnapshot,
   createPreMutationBackup,
+  deleteBackupSnapshot,
   deleteBackupSnapshotAsync,
   diffBackupSnapshot,
   diffBackupSnapshotAsync,
@@ -20,23 +21,33 @@ import {
   exportBackupSnapshotAsync,
   findUndoBackupSnapshot,
   getBackupSnapshot,
+  pruneBackupStore,
   pruneBackupStoreAsync,
   resolveBackupSnapshotRef,
   restoreBackupSnapshot,
   restoreBackupSnapshotAsync,
+  setBackupSnapshotPinned,
   setBackupSnapshotPinnedAsync,
   tryWithBackupStoreLock,
 } from '../src/backup.js';
 import { verifyBackupStore } from '../src/backup-verify.js';
 import { deleteSnapshotUnlockedAsync, verifyPreRestoreAgainstPreview } from '../src/backup-ops.js';
-import { buildAddedDiffEntriesFromTargets, buildAddedDiffEntriesFromTargetsAsync, buildLiveDiscoveryErrorEntries } from '../src/backup-diff-added.js';
+import { buildAddedDiffEntriesFromTargets, buildAddedDiffEntriesFromTargetsAsync, buildDiffDiscoveryOpts, buildLiveDiscoveryErrorEntries } from '../src/backup-diff-added.js';
+import { validCreationPath } from '../src/backup-created-file.js';
 import { ensureCleanExportDestinationAsync } from '../src/backup-export-helpers.js';
+import { scanSkillSyncManifestSizes, scanSkillSyncManifestSizesAsync } from '../src/backup-sidecars.js';
 import { runBackupRollback } from '../src/cli/backup-undo.js';
+import { findPendingDotfilesOwnershipSync, syncDotfilesStateAfterUndo, verifyPendingOwnershipUnderLock } from '../src/backup-undo-dotfiles.js';
 import { formatLocalBackupTime, formatLocalTimezoneLabel, parseBeforeLocalTime } from '../src/backup-time.js';
-import { filterUndoEntriesDetailed, matchesHarnessEntryPath, matchesUndoPathFilter, normalizeUndoHarnessId, parseSnapshotRef, resolveSnapshotRefFromList } from '../src/backup-refs.js';
+import { filterUndoEntriesDetailed, isPreOpTrigger, matchesHarnessEntryPath, matchesUndoPathFilter, normalizeUndoHarnessId, parseSnapshotRef, resolveSnapshotRefFromList } from '../src/backup-refs.js';
+import { linkDotfiles, loadDotfilesState } from '../src/dotfiles.js';
+import { createMouseHandler } from '../src/tui/mouse.js';
+import { ConfigController } from '../src/tui/config-controller.js';
+import { RunModalController } from '../src/tui/run-modal-controller.js';
 import { JSON_SCHEMA_VERSION, validateCliJsonPayload } from '../src/json-contracts.js';
 import { parseCliArgs } from '../src/cli/shared.js';
 import { readActivityLog, sanitizeActivityEntry } from '../src/activity-log.js';
+import { ERROR_JOURNAL_FILENAME } from '../src/error-journal.js';
 import { createBackupModalState, renderBackupModal } from '../src/tui/backup.js';
 import { createTuiActions } from '../src/tui/actions.js';
 import { handleBackupModalKeypress, handleBackupModalPaste } from '../src/tui/keypress/backup-modal.js';
@@ -1267,13 +1278,24 @@ test('#645 round-3 review fixes: blank selectors, harness isolation, undo scope,
   assert.equal(hashDrift.code, 'ECONFLICT');
   const modeDrift = verifyPreRestoreAgainstPreview(
     planStub,
-    [{ kind: 'file', path: driftPath, sha256: 'a'.repeat(64), mode: 0o600 }],
+    [{ kind: 'file', path: driftPath, sha256: 'a'.repeat(64), mode: 0o444 }],
     { expectedPreviewState: previewStub },
     (p) => p,
     '20261214T160500Z-abcdef12'
   );
   assert.equal(modeDrift.ok, false);
   assert.equal(modeDrift.code, 'ECONFLICT');
+  if (process.platform !== 'win32') {
+    const posixModeDrift = verifyPreRestoreAgainstPreview(
+      planStub,
+      [{ kind: 'file', path: driftPath, sha256: 'a'.repeat(64), mode: 0o600 }],
+      { expectedPreviewState: previewStub },
+      (p) => p,
+      '20261214T160500Z-abcdef12'
+    );
+    assert.equal(posixModeDrift.ok, false);
+    assert.equal(posixModeDrift.code, 'ECONFLICT');
+  }
   const cleanPre = verifyPreRestoreAgainstPreview(
     planStub,
     [{ kind: 'file', path: driftPath, sha256: 'a'.repeat(64), mode: 0o644 }],
@@ -1618,4 +1640,758 @@ test('#645 round-3 high-effort review fixes: volume casing, diff scope/errors/ba
   cjkBm.promptBuffer = '/Users/测试目录/日本語パス/한글경로/很长的目录名/END';
   const rendered60 = stripAnsi(renderBackupModal(cjkBm, 60, 20, { nowMs: Date.now() }).lines.join('\n'));
   assert.match(rendered60, /\/END_/, '60-column CJK export prompt must keep /END and cursor _ visible');
+});
+
+test('#645 Copilot review fixes: mcp-backup exclusion, lexical skill scope, diff policy/roots/path/errors, dotfiles creation & repo-switch undo, sidecar GC, CLI/TUI parity', async (t) => {
+  const sb = createSandbox(t);
+
+  // 1) `auto:mcp-backup` is excluded from default undo candidates
+  assert.equal(isPreOpTrigger('auto:mcp-backup'), false);
+  assert.equal(isPreOpTrigger('auto:periodic'), false);
+  assert.equal(isPreOpTrigger('auto:dotfiles-link'), true);
+  const cfgFile = writeFile(path.join(sb.homeDir, '.claude', 'settings.json'), '{"v":1}\n');
+  const opSnap = createPreMutationBackup('config', [cfgFile], { ...sb.opts, nowMs: new Date(2026, 11, 14, 10, 0, 0).getTime() });
+  assert.equal(opSnap.ok, true);
+  const mcpSnap = createBackupSnapshot({ ...sb.opts, trigger: 'auto:mcp-backup', targets: [cfgFile], nowMs: new Date(2026, 11, 14, 11, 0, 0).getTime() });
+  assert.equal(mcpSnap.ok, true);
+  const defaultFound = findUndoBackupSnapshot(sb.opts);
+  assert.equal(defaultFound.ok, true);
+  assert.equal(defaultFound.snapshot.id, opSnap.snapshot.id, 'default undo must skip auto:mcp-backup');
+
+  // 2) Shared canonical skill dir: lexical --path for Claude selects ONLY Claude and keeps Codex outside detach scope
+  const canonicalSkill = path.join(sb.homeDir, '.agents', 'skills', 'shared-sk');
+  writeFile(path.join(canonicalSkill, 'SKILL.md'), '# canonical\n');
+  const claudeSkillLink = path.join(sb.homeDir, '.claude', 'skills', 'shared-sk');
+  const codexSkillLink = path.join(sb.homeDir, '.codex', 'skills', 'shared-sk');
+  fs.mkdirSync(path.dirname(claudeSkillLink), { recursive: true });
+  fs.mkdirSync(path.dirname(codexSkillLink), { recursive: true });
+  fs.symlinkSync(canonicalSkill, claudeSkillLink, DIR_LINK_TYPE);
+  fs.symlinkSync(canonicalSkill, codexSkillLink, DIR_LINK_TYPE);
+  const skillEntries = [
+    { path: path.join(claudeSkillLink, 'SKILL.md'), kind: 'file' },
+    { path: path.join(codexSkillLink, 'SKILL.md'), kind: 'file' },
+  ];
+  const claudeFiltered = filterUndoEntriesDetailed(skillEntries, { targetPath: claudeSkillLink });
+  assert.equal(claudeFiltered.ok, true);
+  assert.deepEqual(claudeFiltered.entries.map((e) => e.path), [path.join(claudeSkillLink, 'SKILL.md')]);
+  const claudeChildFiltered = filterUndoEntriesDetailed(skillEntries, { targetPath: path.join(claudeSkillLink, 'SKILL.md') });
+  assert.equal(claudeChildFiltered.ok, true);
+  assert.deepEqual(claudeChildFiltered.entries.map((e) => e.path), [path.join(claudeSkillLink, 'SKILL.md')]);
+  assert.equal(matchesUndoPathFilter(claudeSkillLink, claudeSkillLink, { followTargetLink: false }), true);
+  assert.equal(matchesUndoPathFilter(codexSkillLink, claudeSkillLink, { followTargetLink: false }), false);
+
+  // 3) Diff: skipSkills policy persisted & reapplied; targeted dir captureRoots; [path] added-file diff; legacy unknown scope; outside-root error; lstat error
+  const preSkillFile = writeFile(path.join(sb.homeDir, '.claude', 'skills', 'existing-sk', 'SKILL.md'), '# pre-existing skill\n');
+  const noSkillsSnap = createBackupSnapshot({ ...sb.opts, skipSkills: true, nowMs: new Date(2026, 11, 14, 12, 0, 0).getTime() });
+  assert.equal(noSkillsSnap.ok, true);
+  const noSkillsDiff = diffBackupSnapshot(noSkillsSnap.snapshot.id, undefined, sb.opts);
+  assert.equal(noSkillsDiff.ok, true);
+  assert.equal(noSkillsDiff.files.some((f) => f.path === preSkillFile), false, 'skipSkills snapshot diff must not label pre-existing skills as added');
+  const noSkillsDiffAsync = await diffBackupSnapshotAsync(noSkillsSnap.snapshot.id, undefined, sb.opts);
+  assert.equal(noSkillsDiffAsync.ok, true);
+  assert.equal(noSkillsDiffAsync.files.some((f) => f.path === preSkillFile), false);
+
+  // Targeted directory snapshot persists captureRoots & detects post-capture additions (sync + async)
+  const hooksDir = path.join(sb.homeDir, '.claude', 'hooks');
+  writeFile(path.join(hooksDir, 'h1.sh'), '#!/bin/sh\necho 1\n');
+  const dirSnap = createBackupSnapshot({ ...sb.opts, targets: [hooksDir], nowMs: new Date(2026, 11, 14, 12, 5, 0).getTime() });
+  assert.equal(dirSnap.ok, true);
+  assert.ok(Array.isArray(dirSnap.snapshot.captureRoots) && dirSnap.snapshot.captureRoots.includes(hooksDir));
+  const newHook = writeFile(path.join(hooksDir, 'h2.sh'), '#!/bin/sh\necho 2\n');
+  const dirDiffSync = diffBackupSnapshot(dirSnap.snapshot.id, undefined, sb.opts);
+  assert.equal(dirDiffSync.ok, true);
+  assert.ok(dirDiffSync.files.some((f) => f.path === newHook && f.status === 'added'));
+  const dirDiffScoped = diffBackupSnapshot(dirSnap.snapshot.id, hooksDir, sb.opts);
+  assert.equal(dirDiffScoped.ok, true);
+  assert.ok(dirDiffScoped.files.some((f) => f.path === newHook && f.status === 'added'), 'directory-scoped diff [path] must include new children');
+  const dirDiffNewFile = diffBackupSnapshot(dirSnap.snapshot.id, newHook, sb.opts);
+  assert.equal(dirDiffNewFile.ok, true);
+  assert.ok(dirDiffNewFile.files.some((f) => f.path === newHook && f.status === 'added'), 'naming a newly added file in diff [path] must report it as added');
+  const dirDiffNewFileAsync = await diffBackupSnapshotAsync(dirSnap.snapshot.id, newHook, sb.opts);
+  assert.equal(dirDiffNewFileAsync.ok, true);
+  assert.ok(dirDiffNewFileAsync.files.some((f) => f.path === newHook && f.status === 'added'));
+
+  // Capture root outside current allowlist is refused at root level without exposing descendant names
+  const extraRoot = path.join(sb.base, 'extra-captured-root');
+  writeFile(path.join(extraRoot, 'a.json'), '{"a":1}\n');
+  const extraSnap = createBackupSnapshot({ ...sb.opts, targets: [extraRoot], extraAllowedRoots: [extraRoot], nowMs: new Date(2026, 11, 14, 12, 8, 0).getTime() });
+  assert.equal(extraSnap.ok, true);
+  writeFile(path.join(extraRoot, 'secret-descendant-name.json'), '{"b":2}\n');
+  const extraDiffNoOverride = diffBackupSnapshot(extraSnap.snapshot.id, undefined, sb.opts);
+  assert.equal(extraDiffNoOverride.ok, true);
+  assert.ok(extraDiffNoOverride.files.some((f) => f.path === extraRoot && f.status === 'error' && /outside-root/.test(f.error || '')));
+  assert.equal(extraDiffNoOverride.files.some((f) => String(f.path || '').includes('secret-descendant-name')), false, 'outside-root captureRoot must not be traversed');
+
+  // Legacy snapshot (no discovered/targeted fields) explicitly reports unknown scope
+  const legacyId = '20261214T121000Z-11223344';
+  const legacySnap = { ...dirSnap.snapshot, id: legacyId };
+  delete legacySnap.targeted;
+  delete legacySnap.captureRoots;
+  delete legacySnap.discovered;
+  fs.writeFileSync(path.join(sb.backupDir, 'snapshots', `${legacyId}.json`), JSON.stringify(legacySnap, null, 2));
+  const legacyDiff = diffBackupSnapshot(legacyId, undefined, sb.opts);
+  assert.equal(legacyDiff.ok, true);
+  assert.equal(legacyDiff.addedFilesScope, 'unknown');
+  assert.match(legacyDiff.scopeWarning || '', /discovery-scope/i);
+
+  // Outside-root saved scope mismatch surfaces status:'error' instead of silently dropping
+  const outsideRefusalEntries = buildAddedDiffEntriesFromTargets(
+    [{ path: newHook }],
+    new Set(),
+    (p) => p,
+    {
+      id: dirSnap.snapshot.id,
+      opts: sb.opts,
+      refusedDiffEntry: (p, kind) => ({ path: p, kind, status: 'error', identical: false, error: 'Refused live diff for excluded target (outside-root)', unifiedLines: [], stats: { added: 0, removed: 0, modified: 0, unchanged: 0 } }),
+      readFileSingleFd: () => ({ status: 'file', buffer: Buffer.from('x') }),
+      maxFileBytes: 1024,
+      isBinaryBuffer: () => false,
+      redactForBackupDiff: (s) => s,
+    }
+  );
+  assert.equal(outsideRefusalEntries.length, 1);
+  assert.equal(outsideRefusalEntries[0].status, 'error');
+  assert.match(outsideRefusalEntries[0].error, /outside-root/);
+
+  // Non-ENOENT lstat failure (e.g. NUL byte triggers EINVAL) surfaces status:'error' in sync + async
+  const badStatSync = buildAddedDiffEntriesFromTargets(
+    [{ path: `${newHook}\0bad` }],
+    new Set(),
+    (p) => p,
+    { id: dirSnap.snapshot.id, opts: sb.opts, refusedDiffEntry: () => null, readFileSingleFd: () => ({ status: 'skip', reason: 'not-found' }), maxFileBytes: 1024, isBinaryBuffer: () => false, redactForBackupDiff: (s) => s }
+  );
+  assert.equal(badStatSync.length, 1);
+  assert.equal(badStatSync[0].status, 'error');
+  const badStatAsync = await buildAddedDiffEntriesFromTargetsAsync(
+    [{ path: `${newHook}\0bad` }],
+    new Set(),
+    (p) => p,
+    { id: dirSnap.snapshot.id, opts: sb.opts, refusedDiffEntry: () => null, readFileSingleFdAsync: async () => ({ status: 'skip', reason: 'not-found' }), maxFileBytes: 1024, isBinaryBuffer: () => false, redactForBackupDiff: (s) => s }
+  );
+  assert.equal(badStatAsync.entries.length, 1);
+  assert.equal(badStatAsync.entries[0].status, 'error');
+
+  // 4) Dotfiles link creation receipts (all targets previously absent) + repo A -> repo B switch undo
+  const repoA = path.join(sb.base, 'dotfiles-repo-a');
+  writeFile(path.join(repoA, 'rules', 'gemini', 'GEMINI.md'), '# Repo A rules\n');
+  const hostGeminiRule = path.join(sb.homeDir, '.gemini', 'GEMINI.md');
+  // 4a) Fresh link where every target was previously absent -> creates snapshot with creation receipt -> hm undo removes it
+  const linkFresh = linkDotfiles(repoA, { ...sb.opts, preferCopy: false });
+  assert.equal(linkFresh.ok, true);
+  assert.ok(linkFresh.backupSnapshotId, 'linking previously absent targets must still create a dotfiles-link snapshot with creation receipts');
+  assert.equal(fs.existsSync(hostGeminiRule), true);
+  const undoFresh = runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb);
+  assert.equal(undoFresh.status, 0, `undo initial creation failed: ${undoFresh.stderr}`);
+  assert.equal(fs.lstatSync(hostGeminiRule, { throwIfNoEntry: false }), undefined, 'initial creation undo must remove created dotfile');
+
+  // 4b) Link repo A, then switch to repo B -> hm undo restores prior repo A managed link
+  const switchRepoA = path.join(sb.base, 'dotfiles-switch-a');
+  const switchRepoB = path.join(sb.base, 'dotfiles-switch-b');
+  const switchRuleA = writeFile(path.join(switchRepoA, 'rules', 'codex', 'AGENTS.md'), '# Repo A agents\n');
+  writeFile(path.join(switchRepoB, 'rules', 'codex', 'AGENTS.md'), '# Repo B agents\n');
+  const hostCodexRule = path.join(sb.homeDir, '.codex', 'AGENTS.md');
+  const linkA = linkDotfiles(switchRepoA, { ...sb.opts, preferCopy: false });
+  assert.equal(linkA.ok, true);
+  assert.ok(linkA.backupSnapshotId);
+  const linkB = linkDotfiles(switchRepoB, { ...sb.opts, preferCopy: false });
+  assert.equal(linkB.ok, true);
+  assert.ok(linkB.backupSnapshotId);
+  assert.equal(fs.readFileSync(hostCodexRule, 'utf8'), '# Repo B agents\n');
+  const undoB = runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
+  assert.equal(undoB.status, 0, `undo repo B failed: ${undoB.stderr}`);
+  assert.equal(fs.readFileSync(hostCodexRule, 'utf8'), '# Repo A agents\n');
+  if (linkA.linked[0]?.method === 'symlink') {
+    assert.equal(fs.lstatSync(hostCodexRule).isSymbolicLink(), true);
+    assert.equal(fs.realpathSync(hostCodexRule), fs.realpathSync(switchRuleA));
+    const syncedState = loadDotfilesState(sb.opts);
+    const codexStateEntry = Object.values(syncedState.entries || {}).find((e) => e?.targetPath === hostCodexRule);
+    assert.ok(codexStateEntry && fs.realpathSync(codexStateEntry.sourcePath) === fs.realpathSync(switchRuleA), 'undo must restore dotfiles-state ownership back to repo A');
+  }
+
+  // 5) Expected undo ENOENT does NOT journal a defect in the real error journal (`errors.jsonl`)
+  const journalPath = path.join(sb.configDir, ERROR_JOURNAL_FILENAME);
+  const beforeJournal = fs.existsSync(journalPath) ? fs.readFileSync(journalPath, 'utf8') : '';
+  const noMatchUndo = runHm(['undo', '--action', 'nonexistent-action', '--yes'], sb);
+  assert.equal(noMatchUndo.status, 1);
+  const afterJournal = fs.existsSync(journalPath) ? fs.readFileSync(journalPath, 'utf8') : '';
+  assert.equal(afterJournal, beforeJournal, 'expected undo ENOENT must not write to defect error journal');
+
+  // 6) Skill-sync sidecar GC removes orphaned sidecars on delete/prune while preserving retained ones
+  const sidecarKeepSnap = createPreMutationBackup('skills-sync', [cfgFile], { ...sb.opts, nowMs: new Date(2026, 11, 14, 13, 0, 0).getTime() });
+  const sidecarDelSnap = createPreMutationBackup('skills-sync', [cfgFile], { ...sb.opts, nowMs: new Date(2026, 11, 14, 13, 5, 0).getTime() });
+  const keepSidecar = writeFile(path.join(sb.backupDir, 'skill-sync-manifest-keep.json'), JSON.stringify({ backupId: sidecarKeepSnap.snapshot.id, skills: [] }));
+  const delSidecar = writeFile(path.join(sb.backupDir, 'skill-sync-manifest-del.json'), JSON.stringify({ backupId: sidecarDelSnap.snapshot.id, skills: [] }));
+  const delRes = deleteBackupSnapshot(sidecarDelSnap.snapshot.id, sb.opts);
+  assert.equal(delRes.ok, true);
+  assert.equal(fs.existsSync(delSidecar), false, 'deleted snapshot sidecar must be garbage-collected');
+  assert.equal(fs.existsSync(keepSidecar), true, 'retained snapshot sidecar must be preserved');
+  const pruneCheck = pruneBackupStore(sb.opts);
+  assert.equal(pruneCheck.ok, true);
+  assert.equal(fs.existsSync(keepSidecar), true);
+
+  // 7) CLI `hm backup list` preserves [pinned] outside trigger column even for long trigger `[auto:dotfiles-link]`
+  assert.equal(setBackupSnapshotPinned(linkA.backupSnapshotId, true, sb.opts).ok, true);
+  const listOut = runHm(['backup', 'list'], sb);
+  assert.equal(listOut.status, 0);
+  const pinnedLine = listOut.stdout.split(/\r?\n/).find((l) => l.includes(linkA.backupSnapshotId));
+  assert.ok(pinnedLine && pinnedLine.includes('[auto:dotfiles-link]') && pinnedLine.includes('[pinned]'), `expected full trigger + [pinned] on list line, got: ${pinnedLine}`);
+
+  // 8) `hm dotfiles export` records CLI activity with recovery backupId
+  const exportDest = path.join(sb.base, 'dotfiles-export-dest');
+  writeFile(path.join(exportDest, 'rules', 'claude', 'CLAUDE.md'), '# old exported rule\n');
+  writeFile(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), '# live host rule\n');
+  const expRun = runHm(['dotfiles', 'export', '--source', exportDest, '--yes'], sb);
+  assert.equal(expRun.status, 0, `dotfiles export failed: ${expRun.stderr}`);
+  const actEntries = readActivityLog({ configDir: sb.configDir }).entries || [];
+  const exportAct = actEntries.find((e) => e.action === 'dotfiles' && /hm dotfiles export/i.test(e.summary || ''));
+  assert.ok(exportAct && exportAct.backupId, `dotfiles export must record activity with backupId, got: ${JSON.stringify(exportAct)}`);
+
+  // 9) TUI fixes: 80-col & 60-col rows keep distinguishing ID suffix + local time; long note prompt shows suffix + cursor;
+  // mouse handler ignores navigation during promptMode; redacted export notice reports skipped; Config/RunModal forward backupId
+  const sameDaySnaps = [
+    { id: '20261214T153000Z-aaaa1111', createdAt: new Date(2026, 11, 14, 15, 30, 0).toISOString(), trigger: 'manual', pinned: true, entryCount: 2, totalSizeBytes: 512, note: 'first' },
+    { id: '20261214T153100Z-bbbb2222', createdAt: new Date(2026, 11, 14, 15, 31, 0).toISOString(), trigger: 'pre-restore', pinned: false, entryCount: 1, totalSizeBytes: 256, note: 'second' },
+  ];
+  const modalBm = createBackupModalState({ snapshots: sameDaySnaps });
+  for (const w of [60, 80, 110]) {
+    const plain = stripAnsi(renderBackupModal(modalBm, w, 24).lines.join('\n'));
+    assert.ok(plain.includes('aaaa1111') && plain.includes('bbbb2222'), `width ${w} must retain distinguishing ID suffixes`);
+    assert.ok(plain.includes('2026-12-14 15:30'), `width ${w} must retain local time label`);
+  }
+  modalBm.promptMode = 'note';
+  modalBm.promptBuffer = 'prefix-'.repeat(20) + 'TAIL_VISIBLE';
+  const noteRendered = stripAnsi(renderBackupModal(modalBm, 70, 24).lines.join('\n'));
+  assert.ok(noteRendered.includes('TAIL_VISIBLE_'), 'long note prompt must keep typed suffix and cursor visible');
+
+  // Mouse handler ignores real wheel (`btn: 65`) and left-click (`btn: 0`) events while promptMode is active,
+  // and navigates normally once promptMode is cleared.
+  let openedFiles = false;
+  const mouseState = { backupModal: modalBm, mouseEnabled: true };
+  const mouseHandler = createMouseHandler({
+    state: mouseState,
+    runtime: { lastHitMap: { backupMaxScroll: 5, modalItems: [{ idx: 1, rowStart: 1, rowEnd: 5, startCol: 1, endCol: 40 }], backupBounds: { startCol: 1, endCol: 70, startRow: 1, endRow: 24 } } },
+    services: {},
+    io: {},
+    actionMenu: {},
+    core: { render: () => {}, isSmallTerminal: () => false },
+    actions: { openBackupSnapshotFiles: () => { openedFiles = true; } },
+  });
+  await mouseHandler({ btn: 65, col: 10, row: 3, release: false });
+  await mouseHandler({ btn: 0, col: 10, row: 3, release: false });
+  assert.equal(modalBm.selectedSnap, 0, 'mouse must not change selectedSnap while promptMode is active');
+  assert.equal(openedFiles, false, 'mouse must not open files while promptMode is active');
+  modalBm.promptMode = null;
+  await mouseHandler({ btn: 0, col: 10, row: 3, release: false });
+  assert.equal(modalBm.selectedSnap, 1, 'mouse click must select row once promptMode is closed');
+  await mouseHandler({ btn: 0, col: 10, row: 3, release: false });
+  assert.equal(openedFiles, true, 'second click on selected row must open files once promptMode is closed');
+
+  // Redacted TUI export warns when files are skipped, and ConfigController/RunModalController persist backupId in activity.jsonl
+  const tuiNotices = [];
+  const prevHmConfigDir = process.env.HM_CONFIG_DIR;
+  process.env.HM_CONFIG_DIR = sb.configDir;
+  try {
+    const actState = { config: { activityLogEnabled: true }, backupModal: modalBm, confirm: null };
+    const tuiActs = createTuiActions({
+      state: actState,
+      runtime: { exited: false },
+      services: {
+        exportBackupSnapshot: async () => ({ ok: true, redacted: true, destDir: '/tmp/out', exported: [], skipped: [{ path: '/a', reason: 'redaction-failed' }] }),
+        restoreBackupSnapshot: async () => ({ ok: false, error: 'disk error', preRestoreSnapshotId: '20261214T160000Z-feedface', restored: [{ path: '/a' }] }),
+      },
+      core: { render: () => {}, setNotice: (lvl, msg) => tuiNotices.push({ lvl, msg }), invalidateInventory: () => {} },
+    });
+    modalBm.promptMode = 'export';
+    modalBm.promptSnapshotId = sameDaySnaps[0].id;
+    await tuiActs.submitBackupExportAction(modalBm, '/tmp/out', true);
+    assert.ok(tuiNotices.some((n) => n.lvl === 'warn' && /1 skipped.*redaction-failed/i.test(n.msg)), `expected skipped export warning, got ${JSON.stringify(tuiNotices)}`);
+
+    // Failed restore records preRestoreSnapshotId in activity.jsonl
+    modalBm.activeSnapshot = { id: sameDaySnaps[0].id, entries: [{ path: cfgFile, kind: 'file' }] };
+    tuiActs.confirmRestoreBackup(modalBm, cfgFile);
+    await actState.confirm.onConfirm();
+
+    // ConfigController & RunModalController persist backupId in activity.jsonl
+    const cfgCtrl = new ConfigController({
+      state: { config: { activityLogEnabled: true } },
+      remoteRequested: false,
+      remote: { stopRemoteControl: () => {} },
+      notices: { setNotice: () => {} },
+      screen: { render: () => {} },
+      refresh: { refreshAfterMutation: () => {} },
+      services: { replaceConfigSafe: () => ({ ok: true, config: { activityLogEnabled: true } }), loadConfig: () => ({}) },
+    });
+    assert.equal(cfgCtrl.replacePersistedConfig({}, undefined, '20261214T161000Z-deadbeef').ok, true);
+    const runCtrl = new RunModalController({
+      state: { config: { activityLogEnabled: true }, modal: null },
+      inventory: { invalidateInventory: () => {} },
+      screen: { render: () => {}, streamRepaint: { request: () => {}, cancel: () => {} }, updateSpinnerLifecycle: () => {} },
+      lifecycle: { exited: false },
+      services: {},
+    });
+    await runCtrl.runInModal('Update claude', async () => ({ ok: true, backupId: '20261214T161500Z-cafebabe' }), {
+      activity: { action: 'update', targets: ['claude'] },
+    });
+
+    const tuiActsLogged = readActivityLog({ configDir: sb.configDir }).entries || [];
+    assert.ok(tuiActsLogged.some((e) => e.action === 'restore' && e.outcome === 'failed' && e.backupId === '20261214T160000Z-feedface'), 'failed restore must persist preRestoreSnapshotId');
+    assert.ok(tuiActsLogged.some((e) => e.action === 'config' && e.backupId === '20261214T161000Z-deadbeef'), 'config reset must persist resetBackupId');
+    assert.ok(tuiActsLogged.some((e) => e.action === 'update' && e.backupId === '20261214T161500Z-cafebabe'), 'command modal update must persist backupId');
+  } finally {
+    if (prevHmConfigDir === undefined) delete process.env.HM_CONFIG_DIR;
+    else process.env.HM_CONFIG_DIR = prevHmConfigDir;
+  }
+});
+
+test('#645 pre-commit review fixes: symlink-to-copy undo, unchanged-copy ownership undo, unmanaged ownership clear, bounded sidecar read, compact footer', async (t) => {
+  const sb = createSandbox(t);
+  const dotEnv = { homeDir: sb.homeDir, configDir: sb.configDir, backupDir: sb.backupDir };
+
+  // 1) Repo A symlink -> Repo B preferCopy -> undo restores Repo A symlink & captures pre-restore copy (and refuses if B's copy drifted)
+  if (process.platform !== 'win32') {
+    const isSym = (p) => fs.lstatSync(p).isSymbolicLink();
+    const repoA = path.join(sb.base, 'repo-sym-a');
+    const repoB = path.join(sb.base, 'repo-copy-b');
+    const srcA = writeFile(path.join(repoA, '.claude', 'CLAUDE.md'), '# from repo A symlink\n');
+    writeFile(path.join(repoB, '.claude', 'CLAUDE.md'), '# from repo B copy\n');
+    const liveClaude = path.join(sb.homeDir, '.claude', 'CLAUDE.md');
+
+    const linkA = linkDotfiles(repoA, { ...dotEnv, preferCopy: false });
+    assert.equal(linkA.ok, true, `linkA failed: ${linkA.error}`);
+    assert.equal(isSym(liveClaude), true);
+    const origSymRec = Object.values(loadDotfilesState(dotEnv).entries || {}).find((e) => e?.targetPath === liveClaude);
+    assert.ok(origSymRec?.sourceHash && origSymRec?.targetHash, 'symlink record must capture initial hashes');
+
+    const linkB = linkDotfiles(repoB, { ...dotEnv, preferCopy: true });
+    assert.equal(linkB.ok, true, `linkB failed: ${linkB.error}`);
+    assert.equal(isSym(liveClaude), false);
+    assert.equal(fs.readFileSync(liveClaude, 'utf8'), '# from repo B copy\n');
+
+    // If user modifies B's managed copy, undo must refuse replacement rather than clobbering user edits
+    fs.writeFileSync(liveClaude, '# user local edit\n', 'utf8');
+    const driftedUndo = runHm(['undo', linkB.backupSnapshotId, '--yes'], sb);
+    assert.equal(driftedUndo.status, 1, 'undo must refuse replacing modified managed copy with prior symlink');
+    assert.equal(fs.readFileSync(liveClaude, 'utf8'), '# user local edit\n');
+
+    // Restore exact managed copy bytes -> undo succeeds, recreates Repo A symlink, and saves B's copy in pre-restore snapshot
+    fs.writeFileSync(liveClaude, '# from repo B copy\n', 'utf8');
+    const okUndo = runHm(['undo', linkB.backupSnapshotId, '--yes', '--json'], sb);
+    assert.equal(okUndo.status, 0, `symlink-to-copy undo failed: ${okUndo.stderr}`);
+    const okPayload = JSON.parse(okUndo.stdout);
+    assert.ok(okPayload.preRestoreSnapshotId, 'must capture replaced managed copy in pre-restore snapshot');
+    assert.equal(isSym(liveClaude), true, 'must recreate Repo A symlink');
+    assert.equal(fs.realpathSync(liveClaude), fs.realpathSync(srcA));
+    const stAfterSym = loadDotfilesState(dotEnv);
+    const symRec = Object.values(stAfterSym.entries || {}).find((e) => e?.targetPath === liveClaude);
+    assert.equal(symRec?.method, 'symlink');
+    assert.equal(symRec?.sourceHash, origSymRec.sourceHash, 'symlink record must preserve original sourceHash');
+    assert.equal(symRec?.targetHash, origSymRec.targetHash, 'symlink record must preserve original targetHash, not Repo B copy hash');
+    assert.equal(stAfterSym.sourceDir, repoA);
+  }
+
+  // 2) Repo switch with 1 identical copy + 1 changed copy: full undo restores BOTH ownership records AND sourceDir
+  const sb2 = createSandbox(t);
+  const dotEnv2 = { homeDir: sb2.homeDir, configDir: sb2.configDir, backupDir: sb2.backupDir };
+  const copyRepoA = path.join(sb2.base, 'copy-repo-a');
+  const copyRepoB = path.join(sb2.base, 'copy-repo-b');
+  writeFile(path.join(copyRepoA, '.claude', 'CLAUDE.md'), '# same across repos\n');
+  writeFile(path.join(copyRepoA, '.codex', 'AGENTS.md'), '# codex from A\n');
+  writeFile(path.join(copyRepoB, '.claude', 'CLAUDE.md'), '# same across repos\n');
+  writeFile(path.join(copyRepoB, '.codex', 'AGENTS.md'), '# codex from B\n');
+
+  assert.equal(linkDotfiles(copyRepoA, { ...dotEnv2, preferCopy: true }).ok, true);
+  const switchB = linkDotfiles(copyRepoB, { ...dotEnv2, preferCopy: true });
+  assert.equal(switchB.ok, true);
+  assert.equal(loadDotfilesState(dotEnv2).sourceDir, copyRepoB);
+
+  const undoSwitch = runHm(['undo', switchB.backupSnapshotId, '--yes'], sb2);
+  assert.equal(undoSwitch.status, 0, `switch undo failed: ${undoSwitch.stderr}`);
+  const stAfterSwitch = loadDotfilesState(dotEnv2);
+  const claudeRec = Object.values(stAfterSwitch.entries || {}).find((e) => e?.targetPath === path.join(sb2.homeDir, '.claude', 'CLAUDE.md'));
+  const codexRec = Object.values(stAfterSwitch.entries || {}).find((e) => e?.targetPath === path.join(sb2.homeDir, '.codex', 'AGENTS.md'));
+  assert.equal(stAfterSwitch.sourceDir, copyRepoA, 'sourceDir must revert to Repo A when identical copy ownership is also restored');
+  assert.equal(claudeRec?.sourcePath, path.join(copyRepoA, '.claude', 'CLAUDE.md'));
+  assert.equal(codexRec?.sourcePath, path.join(copyRepoA, '.codex', 'AGENTS.md'));
+
+  // 3) Unmanaged regular file replaced by dotfiles link (copy mode): undo restores bytes AND removes ownership record
+  const sb3 = createSandbox(t);
+  const dotEnv3 = { homeDir: sb3.homeDir, configDir: sb3.configDir, backupDir: sb3.backupDir };
+  const personalFile = writeFile(path.join(sb3.homeDir, '.claude', 'CLAUDE.md'), '# my personal unmanaged rules\n');
+  const repoC = path.join(sb3.base, 'repo-c');
+  writeFile(path.join(repoC, '.claude', 'CLAUDE.md'), '# repo C rules\n');
+  const linkC = linkDotfiles(repoC, { ...dotEnv3, preferCopy: true });
+  assert.equal(linkC.ok, true);
+  assert.ok(Object.values(loadDotfilesState(dotEnv3).entries || {}).some((e) => e?.targetPath === personalFile), 'repo C should own target after link');
+
+  const undoUnmanaged = runHm(['undo', linkC.backupSnapshotId, '--yes'], sb3);
+  assert.equal(undoUnmanaged.status, 0, `unmanaged undo failed: ${undoUnmanaged.stderr}`);
+  assert.equal(fs.readFileSync(personalFile, 'utf8'), '# my personal unmanaged rules\n');
+  const stAfterUnmanaged = loadDotfilesState(dotEnv3);
+  assert.equal(
+    Object.values(stAfterUnmanaged.entries || {}).some((e) => e?.targetPath === personalFile),
+    false,
+    'restored unmanaged file must not keep dotfiles ownership'
+  );
+
+  // 4) Bounded sidecar manifest reader rejects oversized sidecar (> 2 MiB) in both sync and async scanners
+  const oversizedSidecar = path.join(sb3.backupDir, 'skill-sync-manifest-oversized.json');
+  fs.writeFileSync(oversizedSidecar, 'x'.repeat(2 * 1024 * 1024 + 64), 'utf8');
+  const syncScan = scanSkillSyncManifestSizes(sb3.backupDir);
+  assert.ok(syncScan.errors.some((e) => e.error === 'sidecar-exceeds-size-cap'), 'sync sidecar scan must reject oversized manifest');
+  const asyncScan = await scanSkillSyncManifestSizesAsync(sb3.backupDir);
+  assert.ok(asyncScan.errors.some((e) => e.error === 'sidecar-exceeds-size-cap'), 'async sidecar scan must reject oversized manifest');
+
+  // 5) Compact backup modal footer at narrow width does not label `e` as `del`
+  const narrowModal = renderBackupModal({ view: 'snapshots', snapshots: [], selectedSnap: 0 }, 56, 18);
+  const narrowFooter = stripAnsi(narrowModal.lines.join('\n'));
+  assert.doesNotMatch(narrowFooter, /d\/e\s+del\b/, 'compact footer must not label e as del');
+});
+
+test('#645 round-2 pre-commit review fixes: dir copy ownership, partial dir undo, adopted symlink, already-absent cleanup, sourceHash, XDG diff with refused home', async (t) => {
+  // 1) Copied skill directory switched from Repo A -> Repo B: full undo restores dir ownership, sourceHash, and sourceDir
+  const sb1 = createSandbox(t);
+  const dotEnv1 = { homeDir: sb1.homeDir, configDir: sb1.configDir, backupDir: sb1.backupDir };
+  const dirRepoA = path.join(sb1.base, 'dir-repo-a');
+  const dirRepoB = path.join(sb1.base, 'dir-repo-b');
+  writeFile(path.join(dirRepoA, '.claude', 'skills', 'alpha', 'SKILL.md'), '# alpha from A\n');
+  writeFile(path.join(dirRepoA, '.claude', 'CLAUDE.md'), '# rule from A\n');
+  writeFile(path.join(dirRepoB, '.claude', 'skills', 'alpha', 'SKILL.md'), '# alpha from B\n');
+  writeFile(path.join(dirRepoB, '.claude', 'CLAUDE.md'), '# rule from B\n');
+
+  assert.equal(linkDotfiles(dirRepoA, { ...dotEnv1, preferCopy: true }).ok, true);
+  const stBeforeSwitch = loadDotfilesState(dotEnv1);
+  const origFileSourceHash = Object.values(stBeforeSwitch.entries || {}).find((e) => e?.kind === 'file')?.sourceHash;
+  const origDirSourceHash = Object.values(stBeforeSwitch.entries || {}).find((e) => e?.kind === 'dir')?.sourceHash;
+  assert.ok(origFileSourceHash, 'expected sourceHash for copied file');
+
+  const dirSwitchB = linkDotfiles(dirRepoB, { ...dotEnv1, preferCopy: true });
+  assert.equal(dirSwitchB.ok, true);
+  const undoDirSwitch = runHm(['undo', dirSwitchB.backupSnapshotId, '--yes'], sb1);
+  assert.equal(undoDirSwitch.status, 0, `dir copy switch undo failed: ${undoDirSwitch.stderr}`);
+  const stAfterDirUndo = loadDotfilesState(dotEnv1);
+  const dirRec = Object.values(stAfterDirUndo.entries || {}).find((e) => e?.kind === 'dir');
+  const fileRec = Object.values(stAfterDirUndo.entries || {}).find((e) => e?.kind === 'file');
+  assert.equal(dirRec?.sourcePath, path.join(dirRepoA, '.claude', 'skills', 'alpha'), 'dir copy ownership must revert to Repo A');
+  assert.equal(dirRec?.targetPath, path.join(sb1.homeDir, '.claude', 'skills', 'alpha'));
+  assert.equal(dirRec?.sourceHash, origDirSourceHash);
+  assert.equal(fileRec?.sourceHash, origFileSourceHash, 'managed copy sourceHash must be restored');
+  assert.equal(stAfterDirUndo.sourceDir, dirRepoA);
+
+  // 2) Partial child undo on replaced unmanaged skill dir keeps parent dir ownership intact
+  const sb2 = createSandbox(t);
+  const dotEnv2 = { homeDir: sb2.homeDir, configDir: sb2.configDir, backupDir: sb2.backupDir };
+  const liveSkillA = writeFile(path.join(sb2.homeDir, '.claude', 'skills', 'beta', 'SKILL.md'), '# personal beta\n');
+  writeFile(path.join(sb2.homeDir, '.claude', 'skills', 'beta', 'extra.txt'), 'personal extra\n');
+  const betaRepo = path.join(sb2.base, 'beta-repo');
+  writeFile(path.join(betaRepo, '.claude', 'skills', 'beta', 'SKILL.md'), '# repo beta\n');
+  writeFile(path.join(betaRepo, '.claude', 'skills', 'beta', 'extra.txt'), 'repo extra\n');
+  const linkBeta = linkDotfiles(betaRepo, { ...dotEnv2, preferCopy: true });
+  assert.equal(linkBeta.ok, true);
+  const partialUndo = runHm(['undo', linkBeta.backupSnapshotId, '--path', liveSkillA, '--yes'], sb2);
+  assert.equal(partialUndo.status, 0, `partial child undo failed: ${partialUndo.stderr}`);
+  assert.equal(fs.readFileSync(liveSkillA, 'utf8'), '# personal beta\n');
+  assert.ok(
+    Object.values(loadDotfilesState(dotEnv2).entries || {}).some((e) => e?.kind === 'dir'),
+    'partial child undo must preserve parent dir ownership record'
+  );
+
+  // 3) Adopted unmanaged symlink: undo removes ownership while leaving user symlink intact
+  if (process.platform !== 'win32') {
+    const sb3 = createSandbox(t);
+    const dotEnv3 = { homeDir: sb3.homeDir, configDir: sb3.configDir, backupDir: sb3.backupDir };
+    const adoptRepo = path.join(sb3.base, 'adopt-repo');
+    const adoptSrc = writeFile(path.join(adoptRepo, '.claude', 'CLAUDE.md'), '# user already linked\n');
+    const liveAdopted = path.join(sb3.homeDir, '.claude', 'CLAUDE.md');
+    fs.mkdirSync(path.dirname(liveAdopted), { recursive: true });
+    fs.symlinkSync(adoptSrc, liveAdopted);
+    const linkAdopt = linkDotfiles(adoptRepo, { ...dotEnv3, preferCopy: false });
+    assert.equal(linkAdopt.ok, true);
+    assert.ok(linkAdopt.backupSnapshotId, 'adoption must create an undoable snapshot');
+    assert.ok(Object.values(loadDotfilesState(dotEnv3).entries || {}).some((e) => e?.targetPath === liveAdopted));
+    const undoAdopt = runHm(['undo', linkAdopt.backupSnapshotId, '--yes'], sb3);
+    assert.equal(undoAdopt.status, 0, `adopted symlink undo failed: ${undoAdopt.stderr}`);
+    assert.equal(fs.lstatSync(liveAdopted).isSymbolicLink(), true, 'user symlink must stay intact');
+    assert.equal(
+      Object.values(loadDotfilesState(dotEnv3).entries || {}).some((e) => e?.targetPath === liveAdopted),
+      false,
+      'undo must clear adopted ownership record'
+    );
+  }
+
+  // 4) Already-absent created target: undo clears stale ownership record
+  const sb4 = createSandbox(t);
+  const dotEnv4 = { homeDir: sb4.homeDir, configDir: sb4.configDir, backupDir: sb4.backupDir };
+  const newRepo = path.join(sb4.base, 'new-only-repo');
+  writeFile(path.join(newRepo, '.claude', 'CLAUDE.md'), '# fresh link\n');
+  const liveFresh = path.join(sb4.homeDir, '.claude', 'CLAUDE.md');
+  const linkFresh = linkDotfiles(newRepo, { ...dotEnv4, preferCopy: true });
+  assert.equal(linkFresh.ok, true);
+  assert.ok(Object.values(loadDotfilesState(dotEnv4).entries || {}).some((e) => e?.targetPath === liveFresh));
+  fs.unlinkSync(liveFresh);
+  const undoAbsent = runHm(['undo', linkFresh.backupSnapshotId, '--yes'], sb4);
+  assert.equal(undoAbsent.status, 0, `already-absent undo failed: ${undoAbsent.stderr}`);
+  assert.equal(
+    Object.values(loadDotfilesState(dotEnv4).entries || {}).some((e) => e?.targetPath === liveFresh),
+    false,
+    'undo must clear stale ownership when created target was already deleted'
+  );
+
+  // 5) Diff with refused old homeDir still scans allowed xdgConfigHome for post-snapshot additions
+  const sb5 = createSandbox(t);
+  const sharedXdg = path.join(sb5.base, 'shared-xdg');
+  const oldHome = path.join(sb5.base, 'old-home');
+  const newHome = path.join(sb5.base, 'new-home');
+  fs.mkdirSync(oldHome, { recursive: true });
+  fs.mkdirSync(newHome, { recursive: true });
+  writeFile(path.join(sharedXdg, 'opencode', 'opencode.json'), '{"a":1}\n');
+  const snapXdg = createBackupSnapshot({
+    backupDir: sb5.backupDir,
+    homeDir: oldHome,
+    configDir: sb5.configDir,
+    xdgConfigHome: sharedXdg,
+  });
+  assert.equal(snapXdg.ok, true);
+  const addedInXdg = writeFile(path.join(sharedXdg, 'opencode', 'tui.json'), '{"theme":"dark"}\n');
+  const diffXdg = diffBackupSnapshot(snapXdg.snapshot.id, undefined, {
+    backupDir: sb5.backupDir,
+    homeDir: newHome,
+    configDir: sb5.configDir,
+    xdgConfigHome: sharedXdg,
+  });
+  assert.equal(diffXdg.ok, true);
+  assert.ok(
+    diffXdg.files.some((e) => e.path === addedInXdg && e.status === 'added'),
+    `expected added file under allowed XDG root despite refused old home, got ${JSON.stringify(diffXdg.files.map((e) => ({ p: e.path, s: e.status })))}`
+  );
+});
+
+test('#645 round-3 pre-commit review fixes: allowlist ownership target, locked changed-file hash check, extra dir file conflict, configDir receipt, homeDir null, legacy skipSkills, JSON ownershipSyncPaths, hash drift, guarded session backupId, blob-only totalBlobBytes', async (t) => {
+  const sb = createSandbox(t);
+  const dotEnv = { homeDir: sb.homeDir, configDir: sb.configDir, backupDir: sb.backupDir };
+
+  // 1) Malformed manifest managedOwner.targetPath pointing to an unrelated file is rejected
+  const prevCfg = process.env.HM_CONFIG_DIR;
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  process.env.HM_CONFIG_DIR = sb.configDir;
+  process.env.HOME = sb.homeDir;
+  process.env.USERPROFILE = sb.homeDir;
+  try {
+    const fakeSnap = {
+      id: '20261215T100000Z-11112222',
+      trigger: 'auto:dotfiles-link',
+      entries: [
+        {
+          path: path.join(sb.homeDir, '.claude', 'CLAUDE.md'),
+          kind: 'file',
+          sha256: 'a'.repeat(64),
+          managedOwner: {
+            repoKey: 'rules/claude/CLAUDE.md',
+            sourcePath: path.join(sb.base, 'repo', 'CLAUDE.md'),
+            targetPath: path.join(sb.homeDir, '.ssh', 'authorized_keys'),
+            kind: 'file',
+            method: 'copy',
+          },
+        },
+      ],
+    };
+    const warn = syncDotfilesStateAfterUndo(fakeSnap, [{ path: path.join(sb.homeDir, '.claude', 'CLAUDE.md') }]);
+    assert.match(String(warn || ''), /unverified ownership metadata/i);
+    assert.equal(Object.keys(loadDotfilesState(dotEnv).entries || {}).length, 0, 'malformed targetPath must never be written to dotfiles-state');
+
+    // 2) verifyPendingOwnershipUnderLock rejects state hash drift even when pending paths is empty
+    const pendingCheck = findPendingDotfilesOwnershipSync(
+      { trigger: 'auto:dotfiles-link', entries: [] },
+      { restored: [], skipped: [] },
+      null
+    );
+    assert.equal(pendingCheck.checkStateHash, true);
+    const mismatch = verifyPendingOwnershipUnderLock({ ...pendingCheck, expectedStateHash: 'f'.repeat(64) });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.code, 'ECONFLICT');
+  } finally {
+    if (prevCfg === undefined) delete process.env.HM_CONFIG_DIR;
+    else process.env.HM_CONFIG_DIR = prevCfg;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+  }
+
+  // 3) Copied skill dir with an extra file added by Repo B: undo warns and does not stamp A's hash on mixed directory
+  const sbDir = createSandbox(t);
+  const dotEnvDir = { homeDir: sbDir.homeDir, configDir: sbDir.configDir, backupDir: sbDir.backupDir };
+  const dA = path.join(sbDir.base, 'extra-a');
+  const dB = path.join(sbDir.base, 'extra-b');
+  writeFile(path.join(dA, '.claude', 'skills', 'gamma', 'SKILL.md'), '# gamma A\n');
+  writeFile(path.join(dB, '.claude', 'skills', 'gamma', 'SKILL.md'), '# gamma B\n');
+  writeFile(path.join(dB, '.claude', 'skills', 'gamma', 'b-only.txt'), 'extra from B\n');
+  assert.equal(linkDotfiles(dA, { ...dotEnvDir, preferCopy: true }).ok, true);
+  const swB = linkDotfiles(dB, { ...dotEnvDir, preferCopy: true });
+  assert.equal(swB.ok, true);
+  const undoMixedDir = runHm(['undo', swB.backupSnapshotId, '--yes', '--json'], sbDir);
+  assert.equal(undoMixedDir.status, 0);
+  const mixedPayload = JSON.parse(undoMixedDir.stdout);
+  assert.match(String(mixedPayload.warning || ''), /extra file/i, 'mixed directory with leftover B file must report warning');
+  const mixedDirRec = Object.values(loadDotfilesState(dotEnvDir).entries || {}).find((e) => e?.kind === 'dir');
+  assert.equal(mixedDirRec?.sourcePath, path.join(dB, '.claude', 'skills', 'gamma'), 'must not overwrite dir ownership when extra files remain');
+
+  // 4) validCreationPath accepts HM_CONFIG_DIR/config.json even when HM_BACKUP_DIR ends in /backups outside HM_CONFIG_DIR
+  const separateCfg = path.join(sb.base, 'custom-cfg');
+  const separateBackup = path.join(sb.base, 'other-dir', 'backups');
+  assert.equal(
+    validCreationPath(
+      'auto:dotfiles-link',
+      path.join(separateCfg, 'config.json'),
+      { receiptKind: 'dotfiles-link' },
+      { configDir: separateCfg, storeDir: separateBackup, homeDir: sb.homeDir }
+    ),
+    true
+  );
+
+  // 5) buildDiffDiscoveryOpts preserves homeDir: null AND caller skipSkills: true on legacy discoveryScope without skipSkills
+  const optsNullHome = buildDiffDiscoveryOpts(
+    { discoveryScope: { homeDir: null, configDir: separateCfg } },
+    { homeDir: sb.homeDir, skipSkills: true }
+  );
+  assert.equal(optsNullHome.homeDir, null, 'homeDir: null must be preserved');
+  assert.equal(optsNullHome.skipSkills, true, 'legacy scope without skipSkills must not clobber caller skipSkills: true');
+
+  // 6) --dry-run --json includes ownershipSyncPaths for ownership-only undo, and hash drift is detected
+  const sbOwn = createSandbox(t);
+  const dotEnvOwn = { homeDir: sbOwn.homeDir, configDir: sbOwn.configDir, backupDir: sbOwn.backupDir };
+  const ownA = path.join(sbOwn.base, 'own-a');
+  const ownB = path.join(sbOwn.base, 'own-b');
+  writeFile(path.join(ownA, '.claude', 'CLAUDE.md'), '# identical copy\n');
+  writeFile(path.join(ownB, '.claude', 'CLAUDE.md'), '# identical copy\n');
+  assert.equal(linkDotfiles(ownA, { ...dotEnvOwn, preferCopy: true }).ok, true);
+  const swOwn = linkDotfiles(ownB, { ...dotEnvOwn, preferCopy: true });
+  assert.equal(swOwn.ok, true);
+  const dryOwn = runHm(['undo', swOwn.backupSnapshotId, '--dry-run', '--json'], sbOwn);
+  assert.equal(dryOwn.status, 0);
+  const dryOwnPayload = JSON.parse(dryOwn.stdout);
+  assert.deepEqual(dryOwnPayload.ownershipSyncPaths, [path.join(sbOwn.homeDir, '.claude', 'CLAUDE.md')]);
+
+  // 7) ConfigController reads getSettingsSessionBackupId even when snapshotSettingsSession is wrapped
+  const savedActs = [];
+  const wrappedSnap = () => null;
+  const cfgCtrl2 = new ConfigController({
+    state: { config: { activityLogEnabled: false } },
+    remoteRequested: false,
+    remote: { stopRemoteControl: () => {} },
+    notices: { setNotice: () => {} },
+    screen: { render: () => {} },
+    refresh: { refreshAfterMutation: () => {} },
+    services: {
+      snapshotSettingsSession: wrappedSnap,
+      getSettingsSessionBackupId: () => '20261215T101500Z-abcdef01',
+      saveConfig: () => ({ ok: true, config: { activityLogEnabled: false } }),
+      loadConfig: () => ({ activityLogEnabled: false }),
+    },
+  });
+  cfgCtrl2.recordConfigActivity = (_keys, _res, _summary, bid) => savedActs.push(bid);
+  cfgCtrl2.persistConfig({ density: 'compact' });
+  assert.equal(savedActs[0], '20261215T101500Z-abcdef01', 'must retrieve session backup ID via getSettingsSessionBackupId');
+
+  // 8) pruneBackupStore keeps totalBlobBytes blob-only and reports sidecarBytes separately
+  const sbStore = createSandbox(t);
+  writeFile(path.join(sbStore.homeDir, '.claude', 'CLAUDE.md'), '# keep me\n');
+  const keepSnap = createBackupSnapshot({ ...sbStore.opts, targets: [path.join(sbStore.homeDir, '.claude', 'CLAUDE.md')] });
+  assert.equal(keepSnap.ok, true);
+  writeFile(
+    path.join(sbStore.backupDir, 'skill-sync-manifest-kept.json'),
+    JSON.stringify({ backupId: keepSnap.snapshot.id, skills: [] })
+  );
+  const pruned = pruneBackupStore({ ...sbStore.opts, maxSnapshots: 10, maxStoreBytes: 10 * 1024 * 1024 });
+  assert.equal(pruned.ok, true);
+  assert.ok(pruned.sidecarBytes > 0, 'retained sidecar bytes must be reported in sidecarBytes');
+  assert.equal(pruned.totalStoreBytes, pruned.totalBlobBytes + pruned.sidecarBytes, 'totalBlobBytes must stay blob-only');
+
+  // 9) Unreadable dotfiles-state.json fails undo instead of silently reporting no-op
+  const sbCorruptState = createSandbox(t);
+  const dotEnvCorrupt = { homeDir: sbCorruptState.homeDir, configDir: sbCorruptState.configDir, backupDir: sbCorruptState.backupDir };
+  const cRepoA = path.join(sbCorruptState.base, 'corrupt-a');
+  const cRepoB = path.join(sbCorruptState.base, 'corrupt-b');
+  writeFile(path.join(cRepoA, '.claude', 'CLAUDE.md'), '# same bytes\n');
+  writeFile(path.join(cRepoB, '.claude', 'CLAUDE.md'), '# same bytes\n');
+  assert.equal(linkDotfiles(cRepoA, { ...dotEnvCorrupt, preferCopy: true }).ok, true);
+  const swCorrupt = linkDotfiles(cRepoB, { ...dotEnvCorrupt, preferCopy: true });
+  assert.equal(swCorrupt.ok, true);
+  fs.writeFileSync(path.join(sbCorruptState.configDir, 'dotfiles-state.json'), '{not-valid-json', 'utf8');
+  const undoCorrupt = runHm(['undo', swCorrupt.backupSnapshotId, '--yes'], sbCorruptState);
+  assert.equal(undoCorrupt.status, 1, 'corrupt dotfiles-state.json must fail undo instead of reporting no-op');
+  assert.match(undoCorrupt.stderr, /dotfiles ownership state/i);
+
+  // 10) Protected symlink target on absent destination is refused by restoreBackupSnapshot
+  const sbProt = createSandbox(t);
+  const protTarget = path.join(sbProt.homeDir, '.claude', 'CLAUDE.md');
+  const protSnapId = '20261215T110000Z-dead0001';
+  fs.mkdirSync(path.join(sbProt.backupDir, 'snapshots'), { recursive: true });
+  fs.writeFileSync(
+    path.join(sbProt.backupDir, 'snapshots', `${protSnapId}.json`),
+    JSON.stringify({
+      schema: 1,
+      id: protSnapId,
+      createdAt: '2026-12-15T11:00:00.000Z',
+      trigger: 'auto:dotfiles-link',
+      note: 'test',
+      exactPaths: true,
+      entries: [
+        {
+          path: protTarget,
+          kind: 'symlink',
+          sha256: null,
+          sizeBytes: 0,
+          mode: 0o777,
+          mtimeMs: Date.now(),
+          symlinkTarget: path.join(sbProt.homeDir, '.ssh', 'id_rsa'),
+          managedLink: true,
+          recoveryType: 'file',
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const protRes = restoreBackupSnapshot(protSnapId, { ...sbProt.opts, dryRun: true });
+  assert.equal(protRes.ok, false);
+  assert.equal(protRes.code, 'EACCES');
+  assert.match(String(protRes.error || ''), /protected-auth/i);
+
+  // 11) Chained symlink from repo file -> protected credential is also refused before link publication
+  if (process.platform !== 'win32') {
+    const chainSrc = path.join(sbProt.base, 'repo-chain', 'CLAUDE.md');
+    const fakeCred = writeFile(path.join(sbProt.homeDir, '.ssh', 'id_ed25519'), 'secret\n');
+    fs.mkdirSync(path.dirname(chainSrc), { recursive: true });
+    fs.symlinkSync(fakeCred, chainSrc);
+    const chainSnapId = '20261215T110500Z-dead0002';
+    fs.writeFileSync(
+      path.join(sbProt.backupDir, 'snapshots', `${chainSnapId}.json`),
+      JSON.stringify({
+        schema: 1,
+        id: chainSnapId,
+        createdAt: '2026-12-15T11:05:00.000Z',
+        trigger: 'auto:dotfiles-link',
+        note: 'test',
+        exactPaths: true,
+        entries: [
+          {
+            path: protTarget,
+            kind: 'symlink',
+            sha256: null,
+            sizeBytes: 0,
+            mode: 0o777,
+            mtimeMs: Date.now(),
+            symlinkTarget: chainSrc,
+            managedLink: true,
+            recoveryType: 'file',
+          },
+        ],
+      }),
+      'utf8'
+    );
+    const chainRes = restoreBackupSnapshot(chainSnapId, { ...sbProt.opts, dryRun: true });
+    assert.equal(chainRes.ok, false);
+    assert.equal(chainRes.code, 'EACCES');
+    assert.match(String(chainRes.error || ''), /protected-auth/i);
+  }
 });

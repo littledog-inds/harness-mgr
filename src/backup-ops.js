@@ -138,7 +138,8 @@ function restoreModeMatches(liveMode, snapMode) {
  */
 export function classifyDryRunRestoreAction(item, readFileSingleFd, maxFileBytes) {
   if (item.kind === 'absent') return 'remove';
-  if (item.recovery) return 'create';
+  if (item.alreadyMatchesRecovery) return 'unchanged';
+  if (item.recovery) return item.link || item.replaceManagedCopy ? 'overwrite' : 'create';
   if (item.link) return item.action;
   if (!item.liveExists) return 'create';
   if (typeof item.sha256 === 'string' && item.sha256.length === 64) {
@@ -161,7 +162,8 @@ export function classifyDryRunRestoreAction(item, readFileSingleFd, maxFileBytes
  */
 export async function classifyDryRunRestoreActionAsync(item, readFileSingleFdAsync, maxFileBytes) {
   if (item.kind === 'absent') return 'remove';
-  if (item.recovery) return 'create';
+  if (item.alreadyMatchesRecovery) return 'unchanged';
+  if (item.recovery) return item.link || item.replaceManagedCopy ? 'overwrite' : 'create';
   if (item.link) return item.action;
   if (!item.liveExists) return 'create';
   if (typeof item.sha256 === 'string' && item.sha256.length === 64) {
@@ -188,7 +190,19 @@ export function buildDryRunRestoreItem(p, readFileSingleFd, maxFileBytes) {
   let liveMode = null;
   let liveReadError = null;
   if (p.kind === 'absent') action = 'remove';
-  else if (p.recovery) action = 'create';
+  else if (p.alreadyMatchesRecovery) action = 'unchanged';
+  else if (p.recovery) {
+    action = p.link || p.replaceManagedCopy ? 'overwrite' : 'create';
+    if (p.replaceManagedCopy && p.liveExists) {
+      const liveRead = readFileSingleFd(p.path, maxFileBytes);
+      if (liveRead?.status === 'file' && Buffer.isBuffer(liveRead.buffer)) {
+        liveSha256 = crypto.createHash('sha256').update(liveRead.buffer).digest('hex');
+        liveMode = normalizeLiveMode(liveRead.mode);
+      } else {
+        liveReadError = liveRead?.reason || 'unreadable-live-file';
+      }
+    }
+  }
   else if (p.link) action = p.action;
   else if (!p.liveExists) action = 'create';
   else if (typeof p.sha256 === 'string' && p.sha256.length === 64) {
@@ -239,7 +253,20 @@ export async function buildAsyncDryRunRestoreItems(verifiedPlan, readFileSingleF
     let liveMode = null;
     let liveReadError = null;
     if (p.kind === 'absent') action = 'remove';
-    else if (p.recovery) action = 'create';
+    else if (p.alreadyMatchesRecovery) action = 'unchanged';
+    else if (p.recovery) {
+      action = p.link || p.replaceManagedCopy ? 'overwrite' : 'create';
+      if (p.replaceManagedCopy && p.liveExists) {
+        const liveRead = await readFileSingleFdAsync(p.path, maxFileBytes);
+        if (signal?.aborted) return { ok: false, code: 'EABORTED', error: 'Backup restore cancelled' };
+        if (liveRead?.status === 'file' && Buffer.isBuffer(liveRead.buffer)) {
+          liveSha256 = crypto.createHash('sha256').update(liveRead.buffer).digest('hex');
+          liveMode = normalizeLiveMode(liveRead.mode);
+        } else {
+          liveReadError = liveRead?.reason || 'unreadable-live-file';
+        }
+      }
+    }
     else if (p.link) action = p.action;
     else if (!p.liveExists) action = 'create';
     else if (typeof p.sha256 === 'string' && p.sha256.length === 64) {
@@ -329,7 +356,7 @@ export function checkApprovedRestorePlan(verifiedPlan, opts, readFileSingleFd, m
         error: `Restore aborted: symlink state for "${item.path}" changed since preview (re-run preview before restoring).`,
       };
     }
-    const needsLiveHash = Boolean(item.liveExists && !item.link && !item.recovery && item.kind !== 'absent');
+    const needsLiveHash = Boolean(item.liveExists && !item.link && (!item.recovery || item.replaceManagedCopy) && item.kind !== 'absent');
     if (needsLiveHash && (exp.liveReadError || !exp.liveSha256)) {
       return {
         ok: false,
@@ -389,7 +416,7 @@ export async function checkApprovedRestorePlanAsync(verifiedPlan, opts, readFile
         error: `Restore aborted: "${item.path}" changed since preview (re-run preview before restoring).`,
       };
     }
-    const needsLiveHash = Boolean(item.liveExists && !item.link && !item.recovery && item.kind !== 'absent');
+    const needsLiveHash = Boolean(item.liveExists && !item.link && (!item.recovery || item.replaceManagedCopy) && item.kind !== 'absent');
     if (needsLiveHash && (exp.liveReadError || !exp.liveSha256)) {
       return {
         ok: false,
@@ -453,6 +480,23 @@ export function verifyPreRestoreAgainstPreview(verifiedPlan, preSnapshotEntries,
       const k = exactFsKey(e.path);
       capturedByPath.set(k, e);
       expectedHashes.set(k, e.sha256);
+    }
+  }
+  for (const item of verifiedPlan) {
+    if (item?.replaceManagedCopy && item.managedCopyExpectedSha256) {
+      const key = exactFsKey(item.path);
+      const captured = capturedByPath.get(key);
+      if (!captured || captured.sha256 !== item.managedCopyExpectedSha256) {
+        return {
+          ok: false,
+          code: 'ECONFLICT',
+          error: `Restore aborted: managed copy "${item.path}" changed before pre-restore capture.`,
+          failedPath: item.path,
+          restored: [],
+          preRestoreSnapshotId,
+          preRestoreBackupId: preRestoreSnapshotId,
+        };
+      }
     }
   }
   if (!Array.isArray(opts?.expectedPreviewState)) {
@@ -759,16 +803,21 @@ export function deleteSnapshotUnlocked(dirs, rawRef, opts, helpers) {
     };
   }
   const gc = helpers.gcUnreferencedBlobs(dirs.blobsDir, loaded.records);
-  const warning = helpers.joinGcWarning('', gc.errors);
+  const sidecarGc = typeof helpers.gcOrphanedSkillSyncManifests === 'function'
+    ? helpers.gcOrphanedSkillSyncManifests(dirs.storeDir, loaded.records)
+    : { removedSidecars: 0, freedBytes: 0, remainingBytes: 0, errors: [] };
+  const allGcErrors = [...gc.errors, ...(sidecarGc.errors || [])];
+  const warning = helpers.joinGcWarning('', allGcErrors);
   return {
     ok: true,
     id,
     ...(warning ? { warning } : {}),
-    gcErrors: gc.errors,
+    gcErrors: allGcErrors,
     removedBlobs: gc.removedBlobs,
-    freedBytes: gc.freedBytes,
+    freedBytes: gc.freedBytes + (sidecarGc.freedBytes || 0),
     remainingSnapshots: loaded.records.length,
     totalBlobBytes: gc.remainingBytes,
+    ...(sidecarGc.remainingBytes > 0 ? { sidecarBytes: sidecarGc.remainingBytes, totalStoreBytes: gc.remainingBytes + sidecarGc.remainingBytes } : {}),
     gcSkipped: false,
     scanErrors: [],
   };
@@ -832,16 +881,21 @@ export async function deleteSnapshotUnlockedAsync(dirs, rawRef, opts, helpers) {
     };
   }
   const gc = await helpers.gcUnreferencedBlobsAsync(dirs.blobsDir, loaded.records);
-  const warning = helpers.joinGcWarning('', gc.errors);
+  const sidecarGc = typeof helpers.gcOrphanedSkillSyncManifestsAsync === 'function'
+    ? await helpers.gcOrphanedSkillSyncManifestsAsync(dirs.storeDir, loaded.records)
+    : { removedSidecars: 0, freedBytes: 0, remainingBytes: 0, errors: [] };
+  const allGcErrors = [...gc.errors, ...(sidecarGc.errors || [])];
+  const warning = helpers.joinGcWarning('', allGcErrors);
   return {
     ok: true,
     id,
     ...(warning ? { warning } : {}),
-    gcErrors: gc.errors,
+    gcErrors: allGcErrors,
     removedBlobs: gc.removedBlobs,
-    freedBytes: gc.freedBytes,
+    freedBytes: gc.freedBytes + (sidecarGc.freedBytes || 0),
     remainingSnapshots: loaded.records.length,
     totalBlobBytes: gc.remainingBytes,
+    ...(sidecarGc.remainingBytes > 0 ? { sidecarBytes: sidecarGc.remainingBytes, totalStoreBytes: gc.remainingBytes + sidecarGc.remainingBytes } : {}),
     gcSkipped: false,
     scanErrors: [],
   };

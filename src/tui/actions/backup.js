@@ -405,6 +405,7 @@ export function createBackupActions(ctx) {
         } finally {
           if (typeof endBusy === 'function') endBusy(true);
         }
+        const activityBackupId = res?.preRestoreSnapshotId || (res?.ok ? snap.id : null);
         recordTuiActivity(
           {
             action: 'restore',
@@ -412,7 +413,8 @@ export function createBackupActions(ctx) {
             outcome: res?.ok ? 'ok' : res?.cancelled || restoreCtrl.signal.aborted ? 'cancelled' : 'failed',
             durationMs: Date.now() - restoreStartedAt,
             summary: isSingle ? 'Restore backup file' : 'Restore backup snapshot',
-            ...(res?.ok ? { backupId: res.preRestoreSnapshotId || snap.id } : { error: res?.error || 'unknown error' }),
+            ...(activityBackupId ? { backupId: activityBackupId } : {}),
+            ...(res?.ok ? {} : { error: res?.error || 'unknown error' }),
           },
           { config: state.config }
         );

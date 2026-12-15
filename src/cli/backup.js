@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { asciiVerbatim, c, cErr, padRight } from '../ansi.js';
+import { asciiVerbatim, c, cErr, padRight, visibleLength } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import {
   createBackupSnapshot,
@@ -84,7 +84,7 @@ function throwMissingBackupArg(usage, examples, message) {
   throwMissingArgumentError({ name: 'backup', usage, examples }, message);
 }
 
-function reportError(_ctx, result, fallbackCode = 1) {
+function reportError(_ctx, result, fallbackCode = 1, { journal = true } = {}) {
   const msg = cleanSingleLine(result?.error || 'Backup operation failed');
   const exitCode = result?.code === 'EINVAL' || result?.code === 'EAMBIGUOUS' ? 2 : fallbackCode;
   const hintParts = [];
@@ -100,6 +100,7 @@ function reportError(_ctx, result, fallbackCode = 1) {
     exitCode,
     code: result?.code || null,
     hint: hintParts.length > 0 ? hintParts.join(' ') : null,
+    journal,
     details: {
       code: result?.code || null,
       ...(result?.failedPath ? { failedPath: result.failedPath } : {}),
@@ -109,6 +110,7 @@ function reportError(_ctx, result, fallbackCode = 1) {
         : {}),
       ...(Array.isArray(result?.matches) ? { matches: result.matches } : {}),
       ...(Array.isArray(result?.scanErrors) && result.scanErrors.length > 0 ? { scanErrors: result.scanErrors } : {}),
+      ...(result?.warning ? { warning: cleanSingleLine(result.warning) } : {}),
     },
   });
 }
@@ -319,11 +321,18 @@ async function runBackupCommand(ctx) {
       `\n${c.bold(c.cyan(`Backup Snapshots (${res.snapshots.length})`))}  ` +
         `${c.gray(`Store: ${formatBytes(res.totalBlobBytes)} compressed (${res.blobCount} blobs)`)}\n`
     );
-    for (const s of res.snapshots) {
-      const timeStr = cleanSingleLine(formatLocalBackupTime(s.createdAt));
+    const listRows = res.snapshots.map((s) => ({
+      s,
+      timeStr: cleanSingleLine(formatLocalBackupTime(s.createdAt)),
+      trigBadge: formatCliTriggerBadge(s.trigger, false),
+    }));
+    const timeColW = Math.max(24, ...listRows.map((r) => visibleLength(r.timeStr)));
+    const trigColW = Math.max(20, ...listRows.map((r) => visibleLength(r.trigBadge)));
+    for (const { s, timeStr, trigBadge } of listRows) {
+      const pinnedStr = s.pinned === true ? ` ${c.green('[pinned]')}` : '';
       const noteStr = s.note ? `  ${c.gray(cleanSingleLine(s.note))}` : '';
       console.log(
-        `  ${padRight(c.cyan(s.id), 28)} ${padRight(c.gray(timeStr), 27)} ${padRight(formatCliTriggerBadge(s.trigger, s.pinned === true), 26)} ` +
+        `  ${padRight(c.cyan(s.id), 28)} ${padRight(c.gray(timeStr), timeColW)} ${padRight(trigBadge, trigColW)}${pinnedStr} ` +
           `${padRight(`${s.entryCount} file(s)`, 12)} ${padRight(formatBytes(s.totalSizeBytes), 10)}${noteStr}`
       );
     }
@@ -435,7 +444,13 @@ async function runBackupCommand(ctx) {
       console.log('');
     }
     if (hasErrors || changedCount > 0) {
+      if (res.scopeWarning) console.error(cErr.yellow(`Note: ${cleanSingleLine(res.scopeWarning)}`));
       process.exitCode = 1;
+      return;
+    }
+    if (res.scopeWarning) {
+      console.log(c.green(`No differences in backed-up entries for snapshot ${res.snapshotId}.`));
+      console.error(cErr.yellow(`Note: ${cleanSingleLine(res.scopeWarning)}`));
       return;
     }
     console.log(c.green(`No differences between snapshot ${res.snapshotId} and live disk.`));
@@ -492,6 +507,12 @@ async function runBackupCommand(ctx) {
       ...(projectCwd ? { extraAllowedRoots: [projectCwd] } : {}),
       dryRun,
     });
+    if (!dryRun && res.preRestoreSnapshotId) {
+      ctx.activity?.set?.({
+        targets: [res.snapshotId || resolvedId],
+        backupId: res.preRestoreSnapshotId,
+      });
+    }
     if (!res.ok) {
       reportError(ctx, res, 1);
       return;

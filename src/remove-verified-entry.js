@@ -4,6 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runWindowsFileOperation } from './windows-file-operation.js';
 
+function unlinkMovedEntry(held) {
+  try {
+    fs.unlinkSync(held);
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EISDIR' || err?.code === 'EACCES')) {
+      const st = fs.lstatSync(held);
+      if (st.isSymbolicLink() || st.isDirectory()) {
+        fs.rmdirSync(held);
+        return;
+      }
+    }
+    throw err;
+  }
+}
+
 /**
  * @param {string} file
  * @param {(heldPath: string) => boolean} verifyMoved
@@ -38,7 +53,7 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
     captured = true;
     sentinel = undefined;
     if (!verifyMoved(held)) throw Object.assign(new Error('Entry changed during removal.'), { code: 'ECONFLICT' });
-    fs.unlinkSync(held);
+    unlinkMovedEntry(held);
     captured = false;
     return { ok: true };
   } catch (err) {
@@ -59,7 +74,7 @@ export function removeVerifiedEntry(file, verifyMoved, recoverLink) {
           else if (!type.isSymbolicLink() || !recoverLink?.(held, source)) {
             throw new Error('Keep the entry in the private directory.');
           }
-          fs.unlinkSync(held);
+          unlinkMovedEntry(held);
         }
         captured = false;
         error = 'Removal stopped. The original path retains the captured entry.';

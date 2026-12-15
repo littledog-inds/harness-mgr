@@ -478,6 +478,10 @@ export function createMouseHandler({ state, runtime, services, core, actions, ac
     }
     if (topModal === 'backup') {
       const bm = state.backupModal;
+      // Keep an active inline note/export prompt bound to its snapshot: ignore mouse navigation while editing.
+      if (bm?.promptMode === 'note' || bm?.promptMode === 'export') {
+        return;
+      }
       const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.backupMaxScroll) || 0));
       if (isWheelUp) {
         const delta = bm.view === 'diff' ? -3 : -1;

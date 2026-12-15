@@ -199,9 +199,12 @@ export async function exportWithBackup(ctx, destDir, dryRun, run = exportDotfile
   // Nothing to export: stop here, so no second scan can find (and write over) files nothing backed up.
   if (!plan.ok || plan.exported.length === 0) return plan.ok ? { ...plan, dryRun: false } : plan;
   const targets = [...overwritePlan.keys()];
-  if (targets.length > 0) await guardPreMutation(ctx, 'dotfiles-export', targets, { extraAllowedRoots: [plan.destDir], filesOnly: true });
+  const backupSnapshotId = targets.length > 0
+    ? await guardPreMutation(ctx, 'dotfiles-export', targets, { extraAllowedRoots: [plan.destDir], filesOnly: true })
+    : null;
   // The real run replaces only what the plan, and so the backup, saw; any other change stops it.
-  return run(destDir, { dryRun, overwritePlan });
+  const res = run(destDir, { dryRun, overwritePlan });
+  return backupSnapshotId && res && typeof res === 'object' ? { ...res, backupSnapshotId } : res;
 }
 
 /**
@@ -372,9 +375,11 @@ export async function cmdDotfiles(ctx) {
     }
     const res = await exportWithBackup(ctx, sourceDir, dryRun);
     if (!res.ok) {
+      if (!dryRun) recordDotfilesActivity('export', 'failed', res.backupSnapshotId || null, [sourceDir]);
       reportDotfilesError(res, 1);
       return;
     }
+    if (!dryRun) recordDotfilesActivity('export', 'ok', res.backupSnapshotId || null, [sourceDir]);
     if (jsonMode) {
       console.log(JSON.stringify(res, null, 2));
       return;

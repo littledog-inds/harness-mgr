@@ -933,6 +933,7 @@ const NON_DEFECT_ERROR_CODES = new Set([
  */
 export function recordCliFailure(err, subcommand, ctx = null, kind = null) {
   try {
+    if (err && typeof err === 'object' && /** @type {any} */ (err).journal === false) return;
     const code = /** @type {any} */ (err)?.code;
     if (typeof code === 'string' && NON_DEFECT_ERROR_CODES.has(code)) return;
     recordError(err, {
@@ -1660,11 +1661,12 @@ export class CliError extends Error {
    *   details?: Record<string, unknown> | null,
    *   usage?: string | null,
    *   examples?: string[] | null,
+   *   journal?: boolean,
    * }} [options]
    */
   constructor(
     message,
-    { exitCode = 1, hint = null, code = null, details = null, usage = null, examples = null } = {}
+    { exitCode = 1, hint = null, code = null, details = null, usage = null, examples = null, journal = true } = {}
   ) {
     super(String(message ?? 'Command failed'));
     this.name = 'CliError';
@@ -1676,6 +1678,7 @@ export class CliError extends Error {
     this.examples = Array.isArray(examples)
       ? examples.map((e) => String(e ?? '').trim()).filter(Boolean)
       : null;
+    this.journal = journal !== false;
   }
 }
 

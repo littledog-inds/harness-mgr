@@ -512,7 +512,7 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 
 | Symbol | Boundary |
 | --- | --- |
-| `undoCreation` | Checks the generated file against its creation receipt before removing it during backup restore. |
+| `undoCreation` | Checks the generated file or dotfile link against its creation receipt before removing it during backup restore. |
 
 ### [`src/backup-export-helpers.js`](../src/backup-export-helpers.js)
 
@@ -540,6 +540,14 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | Symbol | Boundary |
 | --- | --- |
 | `runRestoreWorker` | Starts the packaged restore worker with shell disabled and a restricted environment. Snapshot contents travel through stdin. |
+
+### [`src/backup-sidecars.js`](../src/backup-sidecars.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `gcOrphanedSkillSyncManifests` | Scans backup store skill-sync sidecars with O_NOFOLLOW\|O_NONBLOCK and unlinks only regular non-symlink sidecars whose backupId is no longer retained. |
+| `gcOrphanedSkillSyncManifestsAsync` | Asynchronously scans backup store skill-sync sidecars with O_NOFOLLOW\|O_NONBLOCK and unlinks only regular non-symlink sidecars whose backupId is no longer retained. |
+| `publishDotfilesCreationsUnlocked` | Finalizes pending dotfiles-link creation receipts under the backup store lock and atomically rewrites the snapshot manifest with 0600 permissions. |
 
 ### [`src/backup-verify.js`](../src/backup-verify.js)
 

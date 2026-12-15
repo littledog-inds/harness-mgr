@@ -4,6 +4,27 @@ import { inferTuiActivity, recordTuiActivity } from './actions.js';
 import { loadUpdaterModule } from './default-services.js';
 import { stripAnsi } from '../ansi.js';
 
+function buildModalActivityPayload(activity, actionLabel, startedAt, outcome, err, lastErrLine, backupId) {
+  const resolvedBackupId =
+    typeof backupId === 'string' && backupId.trim()
+      ? backupId.trim()
+      : typeof activity.backupId === 'string' && activity.backupId.trim()
+        ? activity.backupId.trim()
+        : null;
+  return {
+    ...activity,
+    outcome,
+    durationMs: Date.now() - startedAt,
+    summary: actionLabel,
+    ...(resolvedBackupId ? { backupId: resolvedBackupId } : {}),
+    ...(err
+      ? { error: err?.message || String(err) }
+      : outcome === 'failed' && lastErrLine
+        ? { error: lastErrLine }
+        : {}),
+  };
+}
+
 export class RunModalController {
   /** @param {import('./session.js').TuiSession} session */
   constructor(session) {
@@ -114,20 +135,10 @@ export class RunModalController {
     const activity = modalOpts.activity === null ? null : modalOpts.activity || inferTuiActivity(actionLabel);
     // The last stderr line explains a failure that returns no error object (#675).
     let lastErrLine = '';
-    const logModalActivity = (outcome, err = null) => {
+    const logModalActivity = (outcome, err = null, backupId = null) => {
       if (!activity) return;
       recordTuiActivity(
-        {
-          ...activity,
-          outcome,
-          durationMs: Date.now() - now,
-          summary: actionLabel,
-          ...(err
-            ? { error: err?.message || String(err) }
-            : outcome === 'failed' && lastErrLine
-              ? { error: lastErrLine }
-              : {}),
-        },
+        buildModalActivityPayload(activity, actionLabel, now, outcome, err, lastErrLine, backupId),
         { config: state.config }
       );
     };
@@ -145,7 +156,12 @@ export class RunModalController {
       // updater.js loads lazily (#269): fetch it alongside the command so the npm blocked-script parsers are ready.
       const [res, updaterMod] = await Promise.all([fn(onLine, controller.signal), loadUpdaterModule()]);
       // Success wins: pressing cancel after the command already finished must not relabel a completed run.
-      logModalActivity(res?.ok ? 'ok' : res?.cancelled || controller.signal.aborted ? 'cancelled' : 'failed');
+      const modalBackupId = res?.backupId || res?.backupSnapshotId || res?.preRestoreSnapshotId || null;
+      logModalActivity(
+        res?.ok ? 'ok' : res?.cancelled || controller.signal.aborted ? 'cancelled' : 'failed',
+        null,
+        modalBackupId
+      );
       if (state.modal !== modal) return;
       const elapsedMs = Math.max(0, Date.now() - modal.startedAt);
       modal.running = false;

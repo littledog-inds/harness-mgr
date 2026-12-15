@@ -127,13 +127,39 @@ function sliceVisibleSuffix(str, maxCols) {
   return `${ell}${kept.join('')}`;
 }
 
+function formatIdForWidth(id, maxCols) {
+  const safe = sanitizeText(id || '');
+  if (!safe || maxCols <= 0 || visibleLength(safe) <= maxCols) return safe;
+  const ell = getUiGlyphs().ellipsis;
+  const ellW = visibleLength(ell);
+  const dashIdx = safe.lastIndexOf('-');
+  const tail = dashIdx >= 0 && safe.length - dashIdx <= Math.max(8, maxCols - ellW)
+    ? safe.slice(dashIdx + 1)
+    : safe.slice(-Math.min(8, Math.max(4, maxCols - ellW)));
+  const tailW = visibleLength(tail);
+  if (tailW + ellW >= maxCols) return sliceVisibleSuffix(safe, maxCols);
+  const headBudget = maxCols - tailW - ellW;
+  if (headBudget >= 4) {
+    const head = truncateVisible(safe, headBudget);
+    const trimmedHead = head.endsWith(ell) ? head.slice(0, -ell.length) : head;
+    if (trimmedHead && visibleLength(trimmedHead) + ellW + tailW <= maxCols) {
+      return `${trimmedHead}${ell}${tail}`;
+    }
+  }
+  return `${ell}${tail}`;
+}
+
 function renderBackupPromptLine(bm, innerW) {
   if (bm?.promptMode === 'note') {
     const val = sanitizeText(bm.promptBuffer || '');
-    return truncateVisible(
-      ` ${theme.accent('Note:')} ${theme.text(val)}${theme.accent('_')}  ${theme.muted('(Enter save, Esc cancel)')}`,
-      innerW
-    );
+    const prefix = ` ${theme.accent('Note:')} `;
+    const hint = `  ${theme.muted('(Enter save, Esc cancel)')}`;
+    const fixedW = visibleLength(prefix) + 1;
+    const availWithHint = innerW - fixedW - visibleLength(hint);
+    const showHint = availWithHint >= 12;
+    const noteBudget = Math.max(4, showHint ? availWithHint : innerW - fixedW);
+    const shownVal = sliceVisibleSuffix(val, noteBudget);
+    return truncateVisible(`${prefix}${theme.text(shownVal)}${theme.accent('_')}${showHint ? hint : ''}`, innerW);
   }
   if (bm?.promptMode === 'export') {
     const val = sanitizeText(bm.promptBuffer || '');
@@ -150,28 +176,52 @@ function renderBackupPromptLine(bm, innerW) {
   return null;
 }
 
-function buildSnapshotsFooter(innerW, arrowKey) {
+function buildSnapshotsFooter(innerW) {
   const candidates = [
-    ` ${theme.keyCap(arrowKey)} ${theme.subtle('move')}  ` +
-      `${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
-      `${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ` +
-      `${theme.keyCap('N')} ${theme.subtle('note')}  ` +
+    ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
+      `${theme.keyCap('n')}/${theme.keyCap('N')} ${theme.accent('New Checkpoint/note')}  ` +
       `${theme.keyCap('p')} ${theme.subtle('pin')}  ` +
-      `${theme.keyCap('d')} ${theme.subtle('del')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('prune')}  ` +
-      `${theme.keyCap('e')} ${theme.subtle('export')}  ` +
+      `${theme.keyCap('d')}/${theme.keyCap('P')}/${theme.keyCap('e')} ${theme.subtle('del/prune/export')}  ` +
       `${theme.keyCap('Esc')}`,
     ` ${theme.keyCap('Enter')} ${c.bold(theme.ok('Files'))}  ` +
-      `${theme.keyCap('n')} ${theme.accent('New Checkpoint')}  ` +
+      `${theme.keyCap('n')}/${theme.keyCap('N')} ${theme.accent('New Checkpoint')}  ` +
       `${theme.keyCap('p')} ${theme.subtle('pin')}  ` +
-      `${theme.keyCap('d')} ${theme.subtle('del')}  ` +
-      `${theme.keyCap('P')} ${theme.subtle('prune')}  ` +
-      `${theme.keyCap('e')} ${theme.subtle('exp')}  ` +
+      `${theme.keyCap('d')}/${theme.keyCap('e')} ${theme.subtle('del/exp')}  ` +
       `${theme.keyCap('Esc')}`,
-    ` ${theme.keyCap('Enter')} files ${theme.keyCap('n')}/${theme.keyCap('N')} new ${theme.keyCap('p')} pin ${theme.keyCap('d')} del ${theme.keyCap('P')} prune ${theme.keyCap('e')} exp ${theme.keyCap('Esc')}`,
-    ` ${theme.keyCap('Enter')} files ${theme.keyCap('n')} new ${theme.keyCap('p')} pin ${theme.keyCap('d')} del ${theme.keyCap('Esc')}`,
+    ` ${theme.keyCap('Enter')} files  ${theme.keyCap('n')}/${theme.keyCap('N')} new  ${theme.keyCap('p')} pin  ${theme.keyCap('d')} del  ${theme.keyCap('Esc')}`,
   ];
   return truncateVisible(candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1], innerW);
+}
+
+function renderSnapshotRows(visible, visibleStart, sel, innerW) {
+  const showWideStats = innerW >= 92;
+  const rowMeta = visible.map((s) => {
+    const rawTime = formatShortTimestamp(s.createdAt);
+    const trigStr = formatTriggerBadges(s);
+    return { s, rawTime, timeStr: theme.muted(rawTime), trigStr };
+  });
+  const timeColW = Math.max(16, ...rowMeta.map((r) => visibleLength(r.rawTime)));
+  const trigColW = Math.max(8, ...rowMeta.map((r) => visibleLength(r.trigStr)));
+  const rows = [];
+  for (let i = 0; i < rowMeta.length; i++) {
+    const idx = visibleStart + i;
+    const { s, timeStr, trigStr } = rowMeta[i];
+    const isSel = idx === sel;
+    const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
+    const countStr = theme.subtle(`${s.entryCount ?? (s.entries?.length || 0)}f`);
+    const sizeStr = theme.muted(formatBytes(s.totalSizeBytes || 0));
+    const noteStr = s.note ? `  ${theme.subtle(sanitizeText(s.note))}` : '';
+    const prefixW = showWideStats
+      ? 3 + timeColW + 1 + trigColW + 1 + 5 + 1 + 9 + 1
+      : 3 + timeColW + 1 + trigColW + 1;
+    const idShown = formatIdForWidth(s.id || '', Math.max(6, innerW - prefixW));
+    const idStyled = isSel ? c.bold(theme.text(idShown)) : theme.text(idShown);
+    const row = showWideStats
+      ? `${ptr}${padRight(timeStr, timeColW)} ${padRight(trigStr, trigColW)} ${padRight(countStr, 5)} ${padRight(sizeStr, 9)} ${idStyled}${noteStr}`
+      : `${ptr}${padRight(timeStr, timeColW)} ${padRight(trigStr, trigColW)} ${idStyled}`;
+    rows.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
+  }
+  return rows;
 }
 
 /**
@@ -268,29 +318,12 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
         scrollbar = { offset: visibleStart, visible: bodyRows, total: snaps.length };
       }
 
-      const compact = innerW < 74;
-      for (let i = 0; i < visible.length; i++) {
-        const idx = visibleStart + i;
-        const s = visible[i];
-        const isSel = idx === sel;
-        const ptr = isSel ? theme.accent(` ${icons.pointer} `) : '   ';
-        const timeStr = theme.muted(formatShortTimestamp(s.createdAt));
-        const trigStr = formatTriggerBadges(s);
-        const countStr = theme.subtle(`${s.entryCount ?? (s.entries?.length || 0)}f`);
-        const sizeStr = theme.muted(formatBytes(s.totalSizeBytes || 0));
-        const noteStr = s.note ? `  ${theme.subtle(sanitizeText(s.note))}` : '';
-        const idShort = sanitizeText(s.id || '');
-
-        const row = compact
-          ? `${ptr}${padRight(trigStr, s.pinned ? 21 : 14)} ${padRight(countStr, 5)} ${padRight(sizeStr, 8)} ${theme.text(idShort)}`
-          : `${ptr}${padRight(timeStr, 22)} ${padRight(trigStr, 22)} ${padRight(countStr, 5)} ${padRight(sizeStr, 9)} ${isSel ? c.bold(theme.text(idShort)) : theme.text(idShort)}${noteStr}`;
-        content.push(isSel ? paintSelectedRow(row, innerW) : truncateVisible(row, innerW));
-      }
+      content.push(...renderSnapshotRows(visible, visibleStart, sel, innerW));
       while (content.length < 2 + bodyRows) content.push('');
     }
 
     content.push(ruleLine);
-    content.push(renderBackupPromptLine(bm, innerW) || buildSnapshotsFooter(innerW, arrowKey));
+    content.push(renderBackupPromptLine(bm, innerW) || buildSnapshotsFooter(innerW));
   } else if (view === 'files') {
     const snap = bm?.activeSnapshot || {};
     const entries = Array.isArray(snap.entries) ? snap.entries : [];

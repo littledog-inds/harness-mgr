@@ -26,6 +26,24 @@ async function runBackupOpWithBusy(core, busyLabel, fn) {
   }
 }
 
+function formatBackupExportNotice(res, snapId, destDir) {
+  const kind = res.redacted ? 'redacted' : 'unredacted plaintext';
+  const count = Array.isArray(res.exported) ? res.exported.length : 0;
+  const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+  const skippedReasons = [...new Set(skipped.map((s) => sanitizeText(String(s?.reason || 'skipped'))).filter(Boolean))];
+  const skippedSuffix =
+    skipped.length > 0
+      ? ` (${skipped.length} skipped${skippedReasons.length > 0 ? `: ${skippedReasons.join(', ')}` : ''})`
+      : '';
+  const dest = sanitizeText(res.destDir || destDir);
+  return {
+    level: res.warning || skipped.length > 0 ? 'warn' : 'ok',
+    text: res.warning
+      ? `Exported ${count} ${kind} file(s) to ${dest}${skippedSuffix} (may contain secrets)`
+      : `Exported ${count} ${kind} file(s) from ${snapId} to ${dest}${skippedSuffix}`,
+  };
+}
+
 /**
  * Create TUI actions for deleting, pruning, exporting, and creating custom-note backup checkpoints.
  *
@@ -106,13 +124,8 @@ export function createExtraBackupActions(ctx) {
       render();
       return;
     }
-    const kind = res.redacted ? 'redacted' : 'unredacted plaintext';
-    const count = Array.isArray(res.exported) ? res.exported.length : 0;
-    const dest = sanitizeText(res.destDir || destDir);
-    setNotice(
-      res.warning ? 'warn' : 'ok',
-      res.warning ? `Exported ${count} ${kind} file(s) to ${dest} (may contain secrets)` : `Exported ${count} ${kind} file(s) from ${snapId} to ${dest}`
-    );
+    const notice = formatBackupExportNotice(res, snapId, destDir);
+    setNotice(notice.level, notice.text);
     render();
   }
 

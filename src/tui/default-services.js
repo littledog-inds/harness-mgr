@@ -75,6 +75,10 @@ function snapshotSettingsSession(session) {
   sessionSnapshot ||= cachedAutoBackupModule.createSessionSnapshot();
   return sessionSnapshot(session);
 }
+function getSettingsSessionBackupId(session) {
+  return sessionSnapshot?.getBackupId?.(session) || null;
+}
+snapshotSettingsSession.getBackupId = getSettingsSessionBackupId;
 function injectsConfigIo(services) {
   return ['loadConfig', 'saveConfig', 'saveConfigSafe', 'replaceConfigSafe'].some(
     (n) => typeof services[n] === 'function'
@@ -232,6 +236,7 @@ const DEFAULT_TUI_SERVICES = Object.freeze({
   preloadAutoBackup: () => loadAutoBackupModule().catch(() => {}),
   currentBackupScope: () => cachedAutoBackupModule?.stateScope() ?? null,
   snapshotSettingsSession,
+  getSettingsSessionBackupId,
   diffBackupSnapshot: (...args) => loadBackupModule().then((m) => m.diffBackupSnapshotAsync(...args)),
   restoreBackupSnapshot: (...args) => loadBackupModule().then((m) => m.restoreBackupSnapshotAsync(...args)),
   shouldEmitTerminalOsc,

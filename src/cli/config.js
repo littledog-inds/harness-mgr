@@ -95,9 +95,7 @@ function throwMissingConfigArg(usage, examples, message) {
 }
 
 /**
- * Record one `hm config` mutation in the activity log (#255). Only config KEY names are recorded —
- * never values — and an append failure never affects the command.
- *
+ * Record one `hm config` mutation in the activity log (#255) — key names only, never values.
  * @param {'ok' | 'failed' | 'cancelled'} outcome
  * @param {string[]} keys
  * @param {string | null} [error]
@@ -107,11 +105,7 @@ function throwMissingConfigArg(usage, examples, message) {
 function recordConfigActivity(outcome, keys, error = null, verb = 'set', backupId = null) {
   const targets = Array.isArray(keys) ? keys.filter((k) => typeof k === 'string' && k) : [];
   appendActivity({
-    source: 'cli',
-    action: 'config',
-    targets,
-    outcome,
-    summary: `hm config ${verb}`,
+    source: 'cli', action: 'config', targets, outcome, summary: `hm config ${verb}`,
     ...(backupId ? { backupId } : {}),
     ...(error ? { error } : {}),
   });

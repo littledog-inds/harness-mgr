@@ -110,14 +110,17 @@ export function normalizeUndoHarnessId(raw) {
   return '';
 }
 
+const NON_PRE_OP_AUTO_TRIGGERS = Object.freeze(new Set(['auto:periodic', 'auto:mcp-backup']));
+
 /**
- * True when `trigger` is a pre-mutation (`auto:<action>`) snapshot, excluding periodic auto-backups.
+ * True when `trigger` is a pre-mutation (`auto:<action>`) snapshot, excluding periodic auto-backups
+ * and on-demand MCP checkpoints (`auto:mcp-backup`).
  *
  * @param {unknown} trigger
  * @returns {boolean}
  */
 export function isPreOpTrigger(trigger) {
-  return typeof trigger === 'string' && trigger.startsWith('auto:') && trigger !== 'auto:periodic';
+  return typeof trigger === 'string' && trigger.startsWith('auto:') && !NON_PRE_OP_AUTO_TRIGGERS.has(trigger);
 }
 
 /**
@@ -421,16 +424,41 @@ function normUndoPathForVolume(p, caseInsensitive) {
   return (caseInsensitive ? slashed.toLowerCase() : slashed).replace(/\/+$/, '');
 }
 
-function resolveUndoQueryMatches(entryPath, resolvedQuery, physQuery, caseInsensitive) {
+function resolveParentPhysicalLeaf(p) {
+  const abs = path.resolve(String(p || ''));
+  return path.join(resolveClosestPhysicalPath(path.dirname(abs)), path.basename(abs));
+}
+
+function matchesRawLexicalDestination(entryPath, resolvedQuery, caseInsensitive) {
   const cmpEntry = normUndoPathForVolume(entryPath, caseInsensitive);
   const cmpResolved = normUndoPathForVolume(resolvedQuery, caseInsensitive);
-  if (cmpEntry === cmpResolved || cmpEntry.startsWith(`${cmpResolved}/`)) return true;
-  if (physQuery) {
-    const physEntry = normUndoPathForVolume(resolveClosestPhysicalPath(entryPath), caseInsensitive);
-    const cmpPhysQuery = normUndoPathForVolume(physQuery, caseInsensitive);
-    if (physEntry === cmpPhysQuery || physEntry.startsWith(`${cmpPhysQuery}/`)) return true;
-  }
-  return false;
+  return cmpEntry === cmpResolved || cmpEntry.startsWith(`${cmpResolved}/`);
+}
+
+function matchesParentPhysicalDestination(entryPath, resolvedQuery, caseInsensitive) {
+  const leafEntry = normUndoPathForVolume(resolveParentPhysicalLeaf(entryPath), caseInsensitive);
+  const leafQuery = normUndoPathForVolume(resolveParentPhysicalLeaf(resolvedQuery), caseInsensitive);
+  return leafEntry === leafQuery || leafEntry.startsWith(`${leafQuery}/`);
+}
+
+function matchesLexicalDestination(entryPath, resolvedQuery, caseInsensitive) {
+  return (
+    matchesRawLexicalDestination(entryPath, resolvedQuery, caseInsensitive) ||
+    matchesParentPhysicalDestination(entryPath, resolvedQuery, caseInsensitive)
+  );
+}
+
+function matchesPhysicalDestination(entryPath, physQuery, caseInsensitive) {
+  if (!physQuery) return false;
+  const physEntry = normUndoPathForVolume(resolveClosestPhysicalPath(entryPath), caseInsensitive);
+  const cmpPhysQuery = normUndoPathForVolume(physQuery, caseInsensitive);
+  return physEntry === cmpPhysQuery || physEntry.startsWith(`${cmpPhysQuery}/`);
+}
+
+function resolveUndoQueryMatches(entryPath, resolvedQuery, physQuery, caseInsensitive, followTargetLink = true) {
+  if (matchesLexicalDestination(entryPath, resolvedQuery, caseInsensitive)) return true;
+  if (!followTargetLink) return false;
+  return matchesPhysicalDestination(entryPath, physQuery, caseInsensitive);
 }
 
 /**
@@ -440,18 +468,19 @@ function resolveUndoQueryMatches(entryPath, resolvedQuery, physQuery, caseInsens
  *
  * @param {string} entryPath
  * @param {string} rawQuery
- * @param {{ cwd?: string | null }} [opts]
+ * @param {{ cwd?: string | null, followTargetLink?: boolean }} [opts]
  * @returns {boolean}
  */
 export function matchesUndoPathFilter(entryPath, rawQuery, opts = {}) {
   if (typeof entryPath !== 'string' || !entryPath || typeof rawQuery !== 'string' || !rawQuery.trim()) return false;
   const q = rawQuery;
   const baseCwd = opts.cwd || process.cwd();
+  const followTargetLink = opts.followTargetLink !== false;
   const isAbs = path.isAbsolute(q) || (IS_WIN && /^[A-Za-z]:[\\/]/.test(q));
   const resolvedQuery = isAbs ? path.resolve(q) : path.resolve(baseCwd, q);
-  const physQuery = resolveClosestPhysicalPath(resolvedQuery);
+  const physQuery = followTargetLink ? resolveClosestPhysicalPath(resolvedQuery) : null;
   const caseInsensitive = IS_WIN || isCaseInsensitiveDir(path.dirname(resolvedQuery));
-  if (resolveUndoQueryMatches(entryPath, resolvedQuery, physQuery, caseInsensitive)) return true;
+  if (resolveUndoQueryMatches(entryPath, resolvedQuery, physQuery, caseInsensitive, followTargetLink)) return true;
   if (isAbs) return false;
   const norm = (p) => normUndoPathForVolume(p, IS_WIN);
   const cmpEntry = norm(entryPath);
@@ -499,10 +528,29 @@ export function filterUndoEntriesDetailed(entries, opts = {}) {
   const physQuery = resolveClosestPhysicalPath(resolvedQuery);
   const caseInsensitive = IS_WIN || isCaseInsensitiveDir(path.dirname(resolvedQuery));
 
-  // Stage 1: exact or descendant match against resolved path (using physical path & volume casing).
+  // Stage 1a: exact raw lexical match first so files beneath shared symlinked parent dirs
+  // (e.g. ~/.claude/skills/foo/SKILL.md vs ~/.codex/skills/foo/SKILL.md) never leak across scope.
+  const rawLexicalHits = matched.filter((e) => {
+    if (typeof e?.path !== 'string' || !e.path) return false;
+    return matchesRawLexicalDestination(e.path, resolvedQuery, caseInsensitive);
+  });
+  if (rawLexicalHits.length > 0) {
+    return { ok: true, entries: rawLexicalHits, matchKind: 'resolved' };
+  }
+
+  // Stage 1b: parent-alias fallback (e.g. macOS /var -> /private/var) without following leaf links.
+  const parentLexicalHits = matched.filter((e) => {
+    if (typeof e?.path !== 'string' || !e.path) return false;
+    return matchesParentPhysicalDestination(e.path, resolvedQuery, caseInsensitive);
+  });
+  if (parentLexicalHits.length > 0) {
+    return { ok: true, entries: parentLexicalHits, matchKind: 'resolved' };
+  }
+
+  // Stage 1c: full physical-alias fallback only when no lexical destination matched.
   const resolvedHits = matched.filter((e) => {
     if (typeof e?.path !== 'string' || !e.path) return false;
-    return resolveUndoQueryMatches(e.path, resolvedQuery, physQuery, caseInsensitive);
+    return matchesPhysicalDestination(e.path, physQuery, caseInsensitive);
   });
   if (resolvedHits.length > 0 || isAbs || opts.resolvedOnly) {
     return { ok: true, entries: resolvedHits, matchKind: 'resolved' };
