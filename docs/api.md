@@ -347,6 +347,9 @@ ApiCallOptions & {
   config?: HmConfig,
   platform?: string,
   isWsl?: boolean,
+  cwd?: string,
+  repoFiles?: readonly string[],
+  hostProbes?: boolean,
 }
 ```
 

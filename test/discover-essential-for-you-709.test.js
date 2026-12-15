@@ -454,6 +454,25 @@ test('#709 api: programmatic discover() supports essential and for-you lenses of
   assert.equal(byId.get('mcp-playwright')?.whyBadge, '[repo: playwright]');
   assert.equal(byId.get('lsp-rust-analyzer')?.whyBadge, '[repo: rust]');
   assert.equal(byId.get('util-ccstatusline')?.whyBadge, '[pairs: claude]');
+
+  // hostProbes: false must not read cwd even when cwd is provided
+  const noProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-709-noprobe-'));
+  try {
+    fs.writeFileSync(path.join(noProbeDir, 'playwright.config.ts'), 'export default {};\n', 'utf8');
+    const noProbeRes = await apiDiscover({
+      kind: 'for-you',
+      registry: reg,
+      harnesses: [],
+      cwd: noProbeDir,
+      platform: 'linux',
+      isWsl: false,
+      hostProbes: false,
+    });
+    assert.equal(noProbeRes.ok, true);
+    assert.equal(noProbeRes.data.items.some((it) => it.id === 'mcp-playwright'), false, 'hostProbes: false must skip disk reads for cwd');
+  } finally {
+    rmTemp(noProbeDir);
+  }
 });
 
 test('#709 cli: hm discover essential and for-you work offline with --cwd, --json, and badges', () => {

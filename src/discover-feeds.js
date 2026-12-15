@@ -229,9 +229,9 @@ export function validateRepoSignals(raw) {
   return out.length > 0 ? out : null;
 }
 
-function isPathInsideDir(targetPath, rootDir, caseInsensitive = IS_WIN) {
-  const normTarget = caseInsensitive ? targetPath.toLowerCase() : targetPath;
-  const normRoot = caseInsensitive ? rootDir.toLowerCase() : rootDir;
+function isPathInsideDir(targetPath, rootDir) {
+  const normTarget = IS_WIN ? targetPath.toLowerCase() : targetPath;
+  const normRoot = IS_WIN ? rootDir.toLowerCase() : rootDir;
   if (normTarget === normRoot) return true;
   const sep = normRoot.endsWith(path.sep) ? '' : path.sep;
   return normTarget.startsWith(normRoot + sep);
@@ -308,33 +308,41 @@ export function buildSyntheticRepoSnapshot(repoFiles, opts = {}) {
   return snap;
 }
 
-function readBoundedDirEntries(realRoot, targetDir, maxEntries, caseInsensitive) {
+function readBoundedDirEntries(realRoot, targetDir, maxEntries) {
   const files = new Set();
   const dirs = new Set();
-  let dirents;
+  let dirHandle = null;
   try {
-    dirents = fs.readdirSync(targetDir, { withFileTypes: true });
+    dirHandle = fs.opendirSync(targetDir);
+    for (let count = 0; count < maxEntries; count++) {
+      const ent = dirHandle.readSync();
+      if (!ent) break;
+      if (typeof ent.name !== 'string' || !ent.name) continue;
+      if (ent.isDirectory()) {
+        dirs.add(ent.name);
+      } else if (ent.isFile()) {
+        files.add(ent.name);
+      } else if (ent.isSymbolicLink()) {
+        try {
+          const full = path.join(targetDir, ent.name);
+          const realTarget = fs.realpathSync.native(full);
+          if (!isPathInsideDir(realTarget, realRoot)) continue;
+          const st = fs.statSync(realTarget);
+          if (st.isDirectory()) dirs.add(ent.name);
+          else if (st.isFile()) files.add(ent.name);
+        } catch {
+          // Broken or unreadable symlink — fail closed
+        }
+      }
+    }
   } catch {
     return { files, dirs };
-  }
-  const limit = Math.min(dirents.length, maxEntries);
-  for (let i = 0; i < limit; i++) {
-    const ent = dirents[i];
-    if (!ent || typeof ent.name !== 'string' || !ent.name) continue;
-    if (ent.isDirectory()) {
-      dirs.add(ent.name);
-    } else if (ent.isFile()) {
-      files.add(ent.name);
-    } else if (ent.isSymbolicLink()) {
+  } finally {
+    if (dirHandle) {
       try {
-        const full = path.join(targetDir, ent.name);
-        const realTarget = fs.realpathSync.native(full);
-        if (!isPathInsideDir(realTarget, realRoot, caseInsensitive)) continue;
-        const st = fs.statSync(realTarget);
-        if (st.isDirectory()) dirs.add(ent.name);
-        else if (st.isFile()) files.add(ent.name);
+        dirHandle.closeSync();
       } catch {
-        // Broken or unreadable symlink — fail closed
+        // Ignore close error
       }
     }
   }
@@ -363,7 +371,7 @@ export function detectWorkspaceRepoSignals(cwd, opts = {}) {
   } catch {
     return createEmptyRepoSnapshot(null, caseInsensitive);
   }
-  const { files, dirs } = readBoundedDirEntries(realCwd, realCwd, MAX_ROOT_ENTRIES, caseInsensitive);
+  const { files, dirs } = readBoundedDirEntries(realCwd, realCwd, MAX_ROOT_ENTRIES);
   return {
     cwd: realCwd,
     files,
@@ -402,11 +410,11 @@ function getNestedDirEntries(snapshot, dirSegments) {
       const targetDir = path.join(snapshot.cwd, ...actualParts);
       try {
         const realTarget = fs.realpathSync.native(targetDir);
-        if (!isPathInsideDir(realTarget, snapshot.cwd, snapshot.caseInsensitive)) {
+        if (!isPathInsideDir(realTarget, snapshot.cwd)) {
           snapshot.nested.set(curRel, { files: new Set(), dirs: new Set() });
           return null;
         }
-        snapshot.nested.set(curRel, readBoundedDirEntries(snapshot.cwd, realTarget, MAX_SUBDIR_ENTRIES, snapshot.caseInsensitive));
+        snapshot.nested.set(curRel, readBoundedDirEntries(snapshot.cwd, realTarget, MAX_SUBDIR_ENTRIES));
       } catch {
         snapshot.nested.set(curRel, { files: new Set(), dirs: new Set() });
         return null;

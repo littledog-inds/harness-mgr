@@ -1305,6 +1305,9 @@ export async function runDoctor(opts = {}) {
  *   config?: import('./types.js').HmConfig,
  *   platform?: string,
  *   isWsl?: boolean,
+ *   cwd?: string,
+ *   repoFiles?: readonly string[],
+ *   hostProbes?: boolean,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<{
  *   items: Array<Record<string, any>>,
@@ -1404,7 +1407,7 @@ export async function listDiscoverCatalog(opts = {}) {
     if (isFeedLens) {
       const repoSnapshot = detectWorkspaceRepoSignals(typeof o.cwd === 'string' ? o.cwd : null, {
         ...(Array.isArray(o.repoFiles) ? { repoFiles: o.repoFiles } : {}),
-        hostProbes: typeof o.cwd === 'string' || Array.isArray(o.repoFiles),
+        hostProbes: typeof o.hostProbes === 'boolean' ? o.hostProbes : typeof o.cwd === 'string' || Array.isArray(o.repoFiles),
       });
       filtered = applyDiscoverLens(fullItems, effectiveKind, { harnesses, desktopInfo, allItems: builtItems, repoSnapshot });
     } else {

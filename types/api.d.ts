@@ -192,6 +192,9 @@ export declare function runDoctor(opts?: import('./types.js').ApiCallOptions & {
  *   config?: import('./types.js').HmConfig,
  *   platform?: string,
  *   isWsl?: boolean,
+ *   cwd?: string,
+ *   repoFiles?: readonly string[],
+ *   hostProbes?: boolean,
  * }} [opts]
  * @returns {Promise<import('./types.js').ApiResult<{
  *   items: Array<Record<string, any>>,
@@ -217,6 +220,9 @@ export declare function listDiscoverCatalog(opts?: import('./types.js').ApiCallO
     config?: import('./types.js').HmConfig;
     platform?: string;
     isWsl?: boolean;
+    cwd?: string;
+    repoFiles?: readonly string[];
+    hostProbes?: boolean;
 }): Promise<import('./types.js').ApiResult<{
     items: Array<Record<string, any>>;
     total: number;
