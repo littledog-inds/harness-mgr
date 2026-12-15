@@ -166,7 +166,7 @@ function inspectOpenCodeInheritedShare({ homeDir, env, configPath }) {
         reason: 'Lower-precedence OpenCode config traverses a symlinked directory; verify effective share setting manually',
       };
     }
-    if (pathExistsNoFollow(cand, containingRoot)) layersBelow.push({ path: cand, containingRoot });
+    if (pathExistsNoFollow(cand)) layersBelow.push({ path: cand, containingRoot });
   }
   if (layersBelow.length === 0) return { status: 'none' };
 

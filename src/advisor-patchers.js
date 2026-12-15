@@ -260,7 +260,7 @@ export function readHarnessConfigSafe(filePath, opts = {}) {
   const rawBytes = read.bytes || Buffer.from(read.raw, 'utf8');
   let decodedText = read.raw;
   try {
-    decodedText = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+    decodedText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(rawBytes);
   } catch {
     return {
       status: 'unreadable',
@@ -669,7 +669,12 @@ function splitYamlFlowKeyValue(entry) {
     else if (ch === '{' || ch === '[') depth++;
     else if (ch === '}' || ch === ']') depth--;
     else if (ch === ':' && depth === 0) {
-      return { key: unquoteYamlScalar(entry.slice(0, i), { lower: false }), value: entry.slice(i + 1) };
+      const rawKey = entry.slice(0, i).trim();
+      const isQuotedKey =
+        (rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"));
+      const next = entry[i + 1];
+      if (!isQuotedKey && next !== undefined && !/\s/.test(next)) continue;
+      return { key: unquoteYamlScalar(rawKey, { lower: false }), value: entry.slice(i + 1) };
     }
   }
   return null;
@@ -712,7 +717,7 @@ export function detectHermesApprovalsMode(yamlText) {
     if (!inApprovals) continue;
     if (approvalsChildIndent === null) approvalsChildIndent = indent;
     if (indent === approvalsChildIndent) {
-      const m = /^mode\s*:\s*(.+?)\s*$/.exec(trimmed);
+      const m = /^mode\s*:\s+(.+?)\s*$/.exec(trimmed);
       if (m) matches.push(unquoteYamlScalar(m[1]) || '');
     }
   }

@@ -2710,6 +2710,32 @@ test('#895 post-round-3 guards: Codex never policy, Windows home parity, read-on
     assert.ok(evLatin1);
     assert.equal(evLatin1.applyMode, 'advise-only');
     assert.match(evLatin1.fallbackReason || '', /UTF-8/i);
+
+    // 45. YAML mapping separator required (`{mode:manual}` is not `mode: manual`), deep nested OPENCODE_CONFIG_CONTENT does not overflow, and UTF-8 BOM survives read-to-patch.
+    assert.equal(detectHermesApprovalsMode('approvals: {mode:manual}\n'), null);
+    assert.equal(detectHermesApprovalsMode('approvals:\n  mode:manual\n'), null);
+    let deepJson = '{"a":1}';
+    for (let d = 0; d < 200; d++) deepJson = `{"n":${deepJson}}`;
+    const evDeepInline = evaluateHarnessRecommendation(ocRec, {
+      homeDir: sb.home,
+      env: { ...sb.env, OPENCODE_CONFIG_CONTENT: `{"share":${deepJson}}` },
+    });
+    assert.ok(evDeepInline && evDeepInline.applyMode === 'advise-only');
+    const bomCodexDir = path.join(sb.home, '.codex-bom-e2e');
+    const bomCodexPath = sb.writeFile(path.join(bomCodexDir, 'config.toml'), '\uFEFFsandbox_mode = "danger-full-access"\n');
+    const evBomE2e = evaluateHarnessRecommendation(codexSandboxRec, {
+      homeDir: sb.home,
+      env: { ...sb.env, CODEX_HOME: bomCodexDir },
+    });
+    assert.ok(evBomE2e && evBomE2e.applyMode === 'auto-apply');
+    const resBomE2e = await applyHarnessRecommendations([{ id: codexSandboxRec.id, decision: 'accepted' }], [evBomE2e], {
+      homeDir: sb.home,
+      configDir: sb.configDir,
+      env: { ...sb.env, CODEX_HOME: bomCodexDir },
+      confirmExternalWrites: true,
+    });
+    assert.equal(resBomE2e.ok, true, resBomE2e.error);
+    assert.equal(fs.readFileSync(bomCodexPath, 'utf8').startsWith('\uFEFFsandbox_mode = "workspace-write"\n'), true);
   } finally {
     sb.cleanup();
   }

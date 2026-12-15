@@ -131,20 +131,21 @@ function sanitizeDetectedValue(value) {
   return '[redacted-object]';
 }
 
-function stableSerializeValue(value, seen = new Set()) {
+function stableSerializeValue(value, seen = new Set(), depth = 0) {
   if (value === undefined) return 'undefined';
   if (value === null) return 'null';
   if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
     return JSON.stringify(value);
   }
   if (typeof value === 'object') {
+    if (depth >= 32) return '"[max-depth]"';
     if (seen.has(value)) return '"[circular]"';
     seen.add(value);
     const out = Array.isArray(value)
-      ? `[${value.map((item) => stableSerializeValue(item, seen)).join(',')}]`
+      ? `[${value.map((item) => stableSerializeValue(item, seen, depth + 1)).join(',')}]`
       : `{${Object.keys(value)
           .sort()
-          .map((k) => `${JSON.stringify(k)}:${stableSerializeValue(/** @type {Record<string, unknown>} */ (value)[k], seen)}`)
+          .map((k) => `${JSON.stringify(k)}:${stableSerializeValue(/** @type {Record<string, unknown>} */ (value)[k], seen, depth + 1)}`)
           .join(',')}}`;
     seen.delete(value);
     return out;

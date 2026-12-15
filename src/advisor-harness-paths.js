@@ -169,30 +169,19 @@ export function resolveAdvisorHermesHome(homeDir, env = process.env, platform = 
  * @param {string | null} [stopRoot]
  * @returns {'ok' | 'missing' | 'symlink' | 'inaccessible'}
  */
-function checkParentChainNoFollow(candidate, stopRoot = null) {
-  const absCand = path.resolve(candidate);
-  const parentDir = path.dirname(absCand);
-  const absStop = stopRoot ? path.resolve(stopRoot) : null;
-  const dirsToCheck = [];
-  if (absStop) {
-    const rel = path.relative(normalizeFsPath(absStop), normalizeFsPath(parentDir));
-    if (rel === '') {
-      dirsToCheck.push(absStop);
-    } else if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`)) {
-      let cur = absStop;
-      for (const seg of rel.split(path.sep).filter(Boolean)) {
-        cur = path.join(cur, seg);
-        dirsToCheck.push(cur);
-      }
-    } else {
-      dirsToCheck.push(parentDir);
-    }
-  } else {
-    dirsToCheck.push(parentDir);
-  }
-  for (const dir of dirsToCheck) {
+const DARWIN_SYSTEM_ROOT_LINKS = new Set(['/var', '/tmp', '/etc']);
+
+function checkParentChainNoFollow(candidate) {
+  const parentDir = path.dirname(path.resolve(candidate));
+  const root = path.parse(parentDir).root;
+  const rel = path.relative(root, parentDir);
+  if (!rel) return 'ok';
+  let cur = root;
+  for (const seg of rel.split(path.sep).filter(Boolean)) {
+    cur = path.join(cur, seg);
+    if (process.platform === 'darwin' && DARWIN_SYSTEM_ROOT_LINKS.has(cur)) continue;
     try {
-      const st = fs.lstatSync(dir);
+      const st = fs.lstatSync(cur);
       if (st.isSymbolicLink()) return 'symlink';
       if (!st.isDirectory()) return 'missing';
     } catch (err) {
@@ -204,11 +193,11 @@ function checkParentChainNoFollow(candidate, stopRoot = null) {
   return 'ok';
 }
 
-export function pathExistsNoFollow(candidate, stopRoot = null) {
+export function pathExistsNoFollow(candidate) {
   if (typeof candidate !== 'string' || !candidate.trim()) return false;
   if (isRemoteOrWslUncPath(candidate)) return false;
   if (isProtectedBackupAuthPath(candidate)) return false;
-  const parentStatus = checkParentChainNoFollow(candidate, stopRoot);
+  const parentStatus = checkParentChainNoFollow(candidate);
   if (parentStatus === 'missing') return false;
   if (parentStatus === 'symlink' || parentStatus === 'inaccessible') return true;
   try {
@@ -225,7 +214,7 @@ export function resolveHermesConfigPath({ homeDir, env, platform }) {
   if (isRemoteOrWslUncPath(hermesHome)) return joinRemoteOrLocalPath(hermesHome, 'config.yaml');
   for (const name of ['config.yaml', 'config.yml']) {
     const candidate = path.join(hermesHome, name);
-    if (pathExistsNoFollow(candidate, homeDir)) return candidate;
+    if (pathExistsNoFollow(candidate)) return candidate;
   }
   return path.join(hermesHome, 'config.yaml');
 }
@@ -240,7 +229,7 @@ export function resolveOpenCodeConfigPath({ homeDir, env, platform }) {
       path.join(dirPath, 'opencode.json'),
       path.join(dirPath, 'config.json'),
     ]) {
-      if (pathExistsNoFollow(candidate, homeDir)) return candidate;
+      if (pathExistsNoFollow(candidate)) return candidate;
     }
   }
   const fromEnv = typeof env?.OPENCODE_CONFIG === 'string' ? env.OPENCODE_CONFIG.trim() : '';
@@ -258,7 +247,7 @@ export function resolveOpenCodeConfigPath({ homeDir, env, platform }) {
     path.join(activeDir, 'config.json'),
   ];
   for (const candidate of candidates) {
-    if (pathExistsNoFollow(candidate, homeDir)) return candidate;
+    if (pathExistsNoFollow(candidate)) return candidate;
   }
   return path.join(activeDir, 'opencode.json');
 }
