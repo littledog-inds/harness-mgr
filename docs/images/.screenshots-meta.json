@@ -1,36 +1,36 @@
 {
   "version": "2.15.0",
-  "ansiSha256": "1cb556f2c22005eea507161615cb09be9f40f83efb86d8af9d0ee9e37f400b7e",
+  "ansiSha256": "fa6c24b4bbd20e7fc072928a834705f063ba26402baeac666764d1711864d5ea",
   "screenshots": {
     "screenshot-discover.png": {
       "version": "2.15.0",
       "ansiSha256": "f157f4d683d86ce4624c3a7a2077f9d9232e314ed445890c2ff6dfb83a627b05",
-      "pngSha256": "8ccff71636f4d2fafd0003c230fe58bdb1c3c0771d4f1dfc2ed025a5da56520c"
+      "pngSha256": "5d4ea4fe1e35e6d35f03cbe3ed90b77e317027d4d5324e943451f45d6404d326"
     },
     "screenshot-doctor.png": {
       "version": "2.15.0",
       "ansiSha256": "cc35fedf7754cdc39746eff1b88cf7207154fd3f4b6358acb9f2ceb5997d1b96",
-      "pngSha256": "65dfc469699fb1e736fa42d0af7aec1c2c064a549098da13229b4dfa53e9f29a"
+      "pngSha256": "b4d4e1c6886b2ec3756a382adb1e75daddd749734680dd8cc691d81ea611bd79"
     },
     "screenshot-ecosystem.png": {
       "version": "2.15.0",
       "ansiSha256": "bf5082242f8659b6224cbd82ff191a3e562c419b6d80cef2bc8c387344964797",
-      "pngSha256": "cbd28eeeb426d20f22dd3e8fc83f26c78c58da74d65172bfbb59718dd55b0726"
+      "pngSha256": "ce5bbc547a9cc0acd397b57c5a3dd88ec9ce29ee339fbf18332422a52ae7d9fd"
     },
     "screenshot-installed.png": {
       "version": "2.15.0",
-      "ansiSha256": "3d0b83a3455741a07d5a9f7ee826bf865e9b35f00b2f0f889c831105071eb292",
-      "pngSha256": "1ed59012738ed8390be043ceb035de6f71aa33abf3602b4e6996f1fe8140d8fb"
+      "ansiSha256": "d44ef03bc4b5565a8f8e74fae4415a8917019f6d775771090acd2d81aa2f69f2",
+      "pngSha256": "cca3372f768cd53a553ddc82c8d1b93225596dc0f86ccc1c2e1ac8ea2eb421a3"
     },
     "screenshot-simple-popup.png": {
       "version": "2.15.0",
       "ansiSha256": "09603ee85ab48741d851e7e4cc741b36c068cbdecf4a8754957d2747ee3bfedb",
-      "pngSha256": "d88a3c2c9f38bf21cbcca2e36ab3e34c92c0246c911181b1e6629b63d0e082cc"
+      "pngSha256": "76f3b391f495fb1a138923940305f5d10f4ac85681f74aa77f1140d726313037"
     },
     "screenshot-themes.png": {
       "version": "2.15.0",
-      "ansiSha256": "c41c439a35462c3892bf4ce9bc0e6fa3359cb5387a4057896f0b59bcfdf7c1ba",
-      "pngSha256": "566baf8be45f9b3235102782656796aaac9c227a1af17c7f0b4ec6be26c22ab4"
+      "ansiSha256": "11bd45dce7c5927ad18c07e42a88b24462cd6d40ea25de2760ee9cf42d1cf04f",
+      "pngSha256": "5856b6fdd2c113379ae33a020f1482a055f6f34084698e2d564b2991ed7b34d4"
     }
   }
 }
