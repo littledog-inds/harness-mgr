@@ -1361,6 +1361,10 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         }
       }
     }
+    if (item.pairsWithLabel) {
+      const safePw = sanitizeText(item.pairsWithLabel);
+      if (safePw) content.push(kvRow('Pairs with', truncateVisible(theme.muted(safePw), Math.max(4, innerW - 13)), innerW));
+    }
     if (item.stars) content.push(kvRow('Stars', theme.accent(`${icons.star} ${formatStars(item.stars)}`), innerW));
     const velLabel = sanitizeText(item.velocityLabel || '').trim();
     if (velLabel) {

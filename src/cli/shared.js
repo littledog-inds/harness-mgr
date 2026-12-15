@@ -361,7 +361,7 @@ export function parseCliArgs(argv) {
       const next = rawArgs[i + 1];
       if (!next || next.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = 'Option `--category` requires a Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
+          cliArgError = 'Option `--category` requires a Discover sub-category slug or alias (e.g. orchestrators, sandboxes, ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }
@@ -371,7 +371,7 @@ export function parseCliArgs(argv) {
       const val = a.slice('--category='.length).trim();
       if (!val || val.startsWith('-')) {
         if (!cliArgError) {
-          cliArgError = 'Option `--category` requires a non-empty Discover sub-category slug (e.g. ai-ide, docs-search, writing, python, cli-agent).';
+          cliArgError = 'Option `--category` requires a non-empty Discover sub-category slug or alias (e.g. orchestrators, sandboxes, ai-ide, docs-search, writing, python, cli-agent).';
         }
         continue;
       }

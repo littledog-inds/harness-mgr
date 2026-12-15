@@ -6,7 +6,15 @@ import { IS_WIN, IS_WSL, resolveAuthoritativeWindowsSystemRoot } from './platfor
 import { isWslInteropDir } from './inventory-cache.js';
 import { getConfiguredCargoBinDir, getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { classifyInstallActionPlatform, resolveHarnessInstallSpec } from './install-spec.js';
-import { HARNESS_CATALOG, SUB_CATEGORIES_BY_KIND, ALL_SUB_CATEGORIES } from './catalog.js';
+import {
+  HARNESS_CATALOG,
+  SUB_CATEGORIES_BY_KIND,
+  ALL_SUB_CATEGORIES,
+  SKILL_CATEGORY_ALIASES,
+  UTILITY_SUB_CATEGORY_ALIASES,
+  formatPairsWith,
+  buildPairsWithFields,
+} from './catalog.js';
 import { registryAppDesktopId } from './desktop-registry.js';
 import { isDiscoverDesktopAppInstalled } from './registry-app-meta.js';
 import { REX_SERVER_UTILITY_ID, isDiscoverRexServerUtilityInstalled } from './utility-rex.js';
@@ -27,7 +35,7 @@ export {
   VALID_PLATFORMS, VALID_SKILL_CATEGORIES, VALID_SUB_CATEGORIES, VALID_DISCOVER_TIERS,
   validateDiscoverTier, validatePairsWith, validateRepoSignals, getEntryDiscoverTier,
   detectWorkspaceRepoSignals, matchEntryRepoSignals, evaluateDiscoverFeedItem,
-  buildEssentialFeed, buildForYouFeed, applyDiscoverLens,
+  buildEssentialFeed, buildForYouFeed, applyDiscoverLens, formatPairsWith,
 };
 
 /** @type {Map<string, Map<string, { slug: string, label: string, shortLabel: string }>>} */
@@ -88,39 +96,7 @@ for (const c of SKILL_CATEGORIES) {
   SKILL_CATEGORY_ALIAS_MAP.set(c.label.toLowerCase(), c.slug);
   SKILL_CATEGORY_ALIAS_MAP.set(c.shortLabel.toLowerCase(), c.slug);
 }
-for (const [alias, slug] of [
-  ['planning', 'workflow'],
-  ['git', 'workflow'],
-  ['refactoring', 'workflow'],
-  ['docs', 'writing'],
-  ['documentation', 'writing'],
-  ['prose', 'writing'],
-  ['ui', 'frontend'],
-  ['ux', 'frontend'],
-  ['ui/ux', 'frontend'],
-  ['design', 'frontend'],
-  ['web', 'frontend'],
-  ['api', 'backend'],
-  ['apis', 'backend'],
-  ['database', 'backend'],
-  ['db', 'backend'],
-  ['devops', 'cloud'],
-  ['infra', 'cloud'],
-  ['infrastructure', 'cloud'],
-  ['ops', 'cloud'],
-  ['review', 'security'],
-  ['appsec', 'security'],
-  ['sec', 'security'],
-  ['qa', 'testing'],
-  ['test', 'testing'],
-  ['tests', 'testing'],
-  ['tdd', 'testing'],
-  ['e2e', 'testing'],
-  ['agents', 'ai'],
-  ['agent', 'ai'],
-  ['ml', 'ai'],
-  ['llm', 'ai'],
-]) {
+for (const [alias, slug] of SKILL_CATEGORY_ALIASES) {
   SKILL_CATEGORY_ALIAS_MAP.set(alias, slug);
 }
 
@@ -136,6 +112,11 @@ for (const [kind, list] of Object.entries(SUB_CATEGORIES_BY_KIND)) {
       map.set(c.label.toLowerCase(), c.slug);
       map.set(c.shortLabel.toLowerCase(), c.slug);
     }
+    if (kind === 'utility') {
+      for (const [alias, slug] of UTILITY_SUB_CATEGORY_ALIASES) {
+        if (!map.has(alias)) map.set(alias, slug);
+      }
+    }
   }
   SUB_CATEGORY_ALIAS_BY_KIND.set(kind, map);
 }
@@ -145,8 +126,13 @@ for (const entry of ALL_SUB_CATEGORIES) {
   GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(entry.slug, entry.slug);
   GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(entry.label.toLowerCase(), entry.slug);
 }
-// Skill aliases that predate #277 (e.g. `design` -> `frontend`) win over the new short labels in unscoped lookups
+// Skill aliases that predate #277 (e.g. `design` -> `frontend`, `qa` -> `testing`) win over newer aliases/short labels in unscoped lookups
 for (const [alias, slug] of SKILL_CATEGORY_ALIAS_MAP.entries()) {
+  if (!GLOBAL_SUB_CATEGORY_ALIAS_MAP.has(alias)) {
+    GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(alias, slug);
+  }
+}
+for (const [alias, slug] of UTILITY_SUB_CATEGORY_ALIASES) {
   if (!GLOBAL_SUB_CATEGORY_ALIAS_MAP.has(alias)) {
     GLOBAL_SUB_CATEGORY_ALIAS_MAP.set(alias, slug);
   }
@@ -389,6 +375,7 @@ function buildWorksWithFields(primary, fallback, installedHarnesses) {
     worksWith: info.tokens.length > 0 ? info.tokens : null,
     worksWithLabel: info.label,
     worksWithInfo: info,
+    ...buildPairsWithFields(primary, fallback, WORKS_WITH_LABEL_MAP),
   };
 }
 

@@ -67,11 +67,9 @@ export function resolveDiscoverWorksWith(item) {
     Boolean(item?.worksWithInfo?.isUniversal) ||
     worksWith.some((v) => v === '*' || v.toLowerCase() === 'all' || v.toLowerCase() === 'any') ||
     /^(?:all|any|universal)(?:\s+harnesses)?$/i.test(rawLabel);
-  return {
-    worksWith,
-    worksWithLabel: rawLabel,
-    isUniversal,
-  };
+  const pairsWith = Array.isArray(item?.pairsWith) ? item.pairsWith.map((v) => cleanSingleLine(String(v || ''))).filter(Boolean) : [];
+  const pairsWithLabel = typeof item?.pairsWithLabel === 'string' && item.pairsWithLabel.trim() ? cleanSingleLine(item.pairsWithLabel) : pairsWith.length > 0 ? pairsWith.join(', ') : null;
+  return { worksWith, worksWithLabel: rawLabel, isUniversal, pairsWith, pairsWithLabel };
 }
 
 export async function runRegistryUpdate(ctx, { json = false } = {}) {

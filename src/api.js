@@ -1320,7 +1320,7 @@ export async function listDiscoverCatalog(opts = {}) {
     const [
       {
         buildDiscoverCatalog, applyDiscoverCategoryLimit, applyDiscoverLens,
-        detectWorkspaceRepoSignals, normalizeSkillCategory, filterDiscoverBySkillCategory,
+        detectWorkspaceRepoSignals, normalizeSubCategory, resolveSubCategoryKind, filterDiscoverBySubCategory,
       },
       { getActiveRegistry, loadBundledRegistry, DEFAULT_REGISTRY_URL },
       { loadConfigReadOnly },
@@ -1347,13 +1347,14 @@ export async function listDiscoverCatalog(opts = {}) {
     }
 
     /** @type {string | null} */
-    let skillCategory = null;
+    let subCategory = null;
     if (o.category !== undefined && o.category !== null && String(o.category).trim() !== '') {
-      const normalized = normalizeSkillCategory(String(o.category));
+      const scopedKind = normKind !== 'all' && normKind !== 'new' ? normKind : null;
+      const normalized = normalizeSubCategory(String(o.category), scopedKind);
       if (!normalized) {
-        throw new ApiOperationError('INVALID_ARGUMENT', `Unknown discover skill category "${String(o.category)}".`);
+        throw new ApiOperationError('INVALID_ARGUMENT', `Unknown discover category "${String(o.category)}".`);
       }
-      skillCategory = normalized;
+      subCategory = normalized;
     }
 
     let limit = 0;
@@ -1364,7 +1365,7 @@ export async function listDiscoverCatalog(opts = {}) {
       limit = o.limit;
     }
 
-    const effectiveKind = skillCategory && normKind === 'all' ? 'skill' : normKind;
+    const effectiveKind = subCategory && subCategory !== 'all' && normKind === 'all' ? resolveSubCategoryKind(subCategory) || normKind : normKind;
     let registry = o.registry;
     if (!registry && o.useBundledOnly) {
       registry = loadBundledRegistry();
@@ -1421,8 +1422,9 @@ export async function listDiscoverCatalog(opts = {}) {
               : fullItems.filter((it) => it.discoverKind === effectiveKind);
     }
 
-    if (skillCategory && skillCategory !== 'all') {
-      filtered = filterDiscoverBySkillCategory(filtered, skillCategory);
+    if (subCategory && subCategory !== 'all') {
+      const filterKind = effectiveKind !== 'all' && effectiveKind !== 'new' ? effectiveKind : null;
+      filtered = filterDiscoverBySubCategory(filtered, subCategory, filterKind);
     }
 
     const onlyNew = Boolean(o.onlyNew);
@@ -1452,7 +1454,7 @@ export async function listDiscoverCatalog(opts = {}) {
       total: items.length,
       filter: {
         kind: effectiveKind,
-        category: skillCategory,
+        category: subCategory,
         limit,
         onlyNew,
         trending,

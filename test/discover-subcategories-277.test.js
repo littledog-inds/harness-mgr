@@ -46,7 +46,22 @@ const BIN_PATH = path.join(REPO_ROOT, 'bin', 'hm.js');
 
 const EXPECTED_ALLOWLIST = {
   apps: ['ai-ide', 'desktop', 'local-llm', 'terminal-editor'],
-  utilities: ['ai-context', 'search-files', 'git-diff', 'data-format', 'dev-security'],
+  utilities: [
+    'ai-context',
+    'search-files',
+    'git-diff',
+    'data-format',
+    'dev-security',
+    'orchestrators',
+    'sandboxes',
+    'observability',
+    'routers',
+    'code-intel',
+    'guardrails',
+    'memory',
+    'browser-qa',
+    'mux-shell',
+  ],
   mcps: ['docs-search', 'browser-web', 'git-code', 'db-memory', 'cloud-ops', 'design-team'],
   skills: ['workflow', 'writing', 'frontend', 'backend', 'cloud', 'security', 'testing', 'ai'],
   lsps: ['web-js', 'python', 'systems', 'config-shell', 'other'],
@@ -171,12 +186,12 @@ test('#277 registry: validateSubCategory and validateRegistryPayload reject inva
 });
 
 test('#277 discover: normalizeSubCategory, resolveSubCategoryKind, filterDiscoverBySubCategory, and buildDiscoverCatalog cover all 6 types', () => {
-  assert.equal(ALL_SUB_CATEGORIES.length, 31);
+  assert.equal(ALL_SUB_CATEGORIES.length, 40);
   assert.equal(getSubCategoriesForKind('all').length, 0);
   assert.equal(getSubCategoriesForKind('hot').length, 0);
   assert.equal(getSubCategoriesForKind('new').length, 0);
   assert.equal(getSubCategoriesForKind('app').length, 4);
-  assert.equal(getSubCategoriesForKind('utility').length, 5);
+  assert.equal(getSubCategoriesForKind('utility').length, 14);
   assert.equal(getSubCategoriesForKind('mcp').length, 6);
   assert.equal(getSubCategoriesForKind('skill').length, 8);
   assert.equal(getSubCategoriesForKind('lsp').length, 5);

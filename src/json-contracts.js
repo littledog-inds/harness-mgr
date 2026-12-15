@@ -438,6 +438,7 @@ function validateDiscoverPayload(payload, errors) {
         errors.push(`discover: item[${i}].worksWith must be an array`);
         break;
       }
+      if (it.pairsWith !== undefined && it.pairsWith !== null && !Array.isArray(it.pairsWith)) { errors.push(`discover: item[${i}].pairsWith must be an array or null`); break; }
       if (it.platforms !== null && !Array.isArray(it.platforms)) {
         errors.push(`discover: item[${i}].platforms must be an array or null`);
         break;

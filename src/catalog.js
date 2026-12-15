@@ -35,6 +35,15 @@ export const REGISTRY_SUB_CATEGORIES = Object.freeze({
     Object.freeze({ slug: 'git-diff', label: 'Git & Diffs', shortLabel: 'Git/Diff' }),
     Object.freeze({ slug: 'data-format', label: 'Data & Formats', shortLabel: 'Data' }),
     Object.freeze({ slug: 'dev-security', label: 'Dev & Security', shortLabel: 'Dev/Sec' }),
+    Object.freeze({ slug: 'orchestrators', label: 'Orchestrators & Worktrees', shortLabel: 'Orch/WT' }),
+    Object.freeze({ slug: 'sandboxes', label: 'Sandboxes & Isolation', shortLabel: 'Sandboxes' }),
+    Object.freeze({ slug: 'observability', label: 'Observability & Cost', shortLabel: 'Observe' }),
+    Object.freeze({ slug: 'routers', label: 'Local Models & Routers', shortLabel: 'Routers' }),
+    Object.freeze({ slug: 'code-intel', label: 'Code Intelligence', shortLabel: 'CodeIntel' }),
+    Object.freeze({ slug: 'guardrails', label: 'Guardrails & Security', shortLabel: 'Guardrail' }),
+    Object.freeze({ slug: 'memory', label: 'Memory & Spec Workflows', shortLabel: 'Memory' }),
+    Object.freeze({ slug: 'browser-qa', label: 'Browser & QA Drivers', shortLabel: 'BrowserQA' }),
+    Object.freeze({ slug: 'mux-shell', label: 'Mux & Shell Runtimes', shortLabel: 'Mux/Shell' }),
   ]),
   mcps: Object.freeze([
     Object.freeze({ slug: 'docs-search', label: 'Docs & Search', shortLabel: 'Docs/Srch' }),
@@ -82,6 +91,83 @@ export const ALL_SUB_CATEGORIES = Object.freeze(
     list.map((entry) => Object.freeze({ ...entry, discoverKind }))
   )
 );
+
+/** @type {readonly (readonly [string, string])[]} */
+export const SKILL_CATEGORY_ALIASES = Object.freeze([
+  ['planning', 'workflow'], ['git', 'workflow'], ['refactoring', 'workflow'],
+  ['docs', 'writing'], ['documentation', 'writing'], ['prose', 'writing'],
+  ['ui', 'frontend'], ['ux', 'frontend'], ['ui/ux', 'frontend'], ['design', 'frontend'], ['web', 'frontend'],
+  ['api', 'backend'], ['apis', 'backend'], ['database', 'backend'], ['db', 'backend'],
+  ['devops', 'cloud'], ['infra', 'cloud'], ['infrastructure', 'cloud'], ['ops', 'cloud'],
+  ['review', 'security'], ['appsec', 'security'], ['sec', 'security'],
+  ['qa', 'testing'], ['test', 'testing'], ['tests', 'testing'], ['tdd', 'testing'], ['e2e', 'testing'],
+  ['agents', 'ai'], ['agent', 'ai'], ['ml', 'ai'], ['llm', 'ai'],
+]);
+
+/** @type {readonly (readonly [string, string])[]} */
+export const UTILITY_SUB_CATEGORY_ALIASES = Object.freeze([
+  ['orchestrator', 'orchestrators'], ['worktree', 'orchestrators'], ['worktrees', 'orchestrators'],
+  ['worktree-managers', 'orchestrators'], ['multi-agent', 'orchestrators'], ['parallel', 'orchestrators'],
+  ['sandbox', 'sandboxes'], ['isolation', 'sandboxes'], ['containers', 'sandboxes'], ['vm', 'sandboxes'], ['vms', 'sandboxes'],
+  ['cost', 'observability'], ['telemetry', 'observability'], ['tracing', 'observability'], ['traces', 'observability'],
+  ['statusline', 'observability'], ['statuslines', 'observability'], ['usage', 'observability'], ['sessions', 'observability'],
+  ['router', 'routers'], ['proxy', 'routers'], ['proxies', 'routers'], ['gateway', 'routers'], ['gateways', 'routers'],
+  ['inference', 'routers'], ['local-models', 'routers'], ['models', 'routers'],
+  ['code-intelligence', 'code-intel'], ['repo-map', 'code-intel'], ['repomap', 'code-intel'], ['ast', 'code-intel'], ['symbols', 'code-intel'],
+  ['guardrail', 'guardrails'], ['hooks', 'guardrails'], ['linters', 'guardrails'], ['scanners', 'guardrails'],
+  ['rule-packs', 'guardrails'], ['rules', 'guardrails'],
+  ['spec', 'memory'], ['specs', 'memory'], ['spec-workflows', 'memory'], ['workflow-engines', 'memory'],
+  ['knowledge', 'memory'], ['context-memory', 'memory'],
+  ['qa', 'browser-qa'], ['qa-drivers', 'browser-qa'], ['browser-drivers', 'browser-qa'],
+  ['computer-use', 'browser-qa'], ['headless', 'browser-qa'], ['browser-automation', 'browser-qa'],
+  ['mux', 'mux-shell'], ['multiplexer', 'mux-shell'], ['multiplexers', 'mux-shell'],
+  ['shell', 'mux-shell'], ['shell-runtimes', 'mux-shell'], ['terminal-mux', 'mux-shell'],
+]);
+
+/**
+ * Format an item's `pairsWith` companion tokens (catalog IDs or tool slugs) into a display label.
+ * @param {any} item
+ * @param {Map<string, string>} [labelMap]
+ * @returns {{ tokens: string[], label: string }}
+ */
+export function formatPairsWith(item, labelMap = undefined) {
+  const raw = Array.isArray(item) ? item : item?.pairsWith;
+  if (!Array.isArray(raw) || raw.length === 0) return { tokens: [], label: '' };
+  const tokens = [];
+  const seen = new Set();
+  for (const r of raw) {
+    if (typeof r !== 'string') continue;
+    const tok = r.trim().toLowerCase();
+    if (!tok || seen.has(tok)) continue;
+    seen.add(tok);
+    tokens.push(tok);
+  }
+  if (tokens.length === 0) return { tokens: [], label: '' };
+  const pretty = (tok) =>
+    labelMap?.get(tok) || tok.replace(/^(?:util|app|mcp|skill|lsp)-/, '');
+  return { tokens, label: tokens.map(pretty).join(' · ') };
+}
+
+/**
+ * Build normalized `pairsWith` and `pairsWithLabel` fields for a Discover catalog item.
+ * @param {any} primary
+ * @param {any} [fallback]
+ * @param {Map<string, string>} [labelMap]
+ * @returns {{ pairsWith: string[] | null, pairsWithLabel: string }}
+ */
+export function buildPairsWithFields(primary, fallback = null, labelMap = undefined) {
+  const raw =
+    Array.isArray(primary?.pairsWith) && primary.pairsWith.length > 0
+      ? primary.pairsWith
+      : Array.isArray(fallback?.pairsWith) && fallback.pairsWith.length > 0
+        ? fallback.pairsWith
+        : null;
+  const info = formatPairsWith(raw, labelMap);
+  return {
+    pairsWith: info.tokens.length > 0 ? info.tokens : null,
+    pairsWithLabel: info.label,
+  };
+}
 
 /**
  * Normalize a harness support tier value strictly to `1 | 2`.

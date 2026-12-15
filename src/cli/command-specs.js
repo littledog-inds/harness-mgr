@@ -201,7 +201,7 @@ export const FLAG_DESCRIPTIONS = {
   '--refresh': 'Fetch live GitHub issue status for `hm errors` now, ignoring the 15-minute cache',
   '--select': 'Ask before filing each error on `hm errors upload` (interactive only)',
   '--dismiss-offline': 'Dismiss network and offline-mode errors on `hm errors upload` instead of filing them',
-  '--category': 'Filter Discover items by normalized sub-category slug across any type (e.g. ai-ide, ai-context, docs-search, writing, python, cli-agent)',
+  '--category': 'Filter Discover items by normalized sub-category slug or alias across any type (e.g. orchestrators, sandboxes, observability, routers, code-intel, guardrails, memory, browser-qa, mux-shell, ai-ide, docs-search, writing, python, cli-agent)',
   '--feed': 'Filter `hm discover` items by subscribed discovery feed id (e.g. essential, for-you, github-breakouts, hackernews)',
   '--update': 'Refresh the remote Discover registry and show a change summary',
   '-U': 'Root shorthand for hm update (updates hm itself)',
@@ -455,7 +455,7 @@ export const COMMAND_SPECS = [
     usage: 'hm discover [all|essential|for-you|new|cli|apps|utils|mcp|skills|lsp] [--category <slug>] [--feed <id>] [--new] [--trending] [--cwd <dir>] [--limit <N|all>] [--fresh] [--update] [--desktop|--no-desktop] [--plain|--json] | hm discover feeds <list|enable|disable|add|remove|refresh> [args...] [--title <text>] [--fresh] [--plain|--json]',
     allowedFlags: ['--category', '--feed', '--title', '--new', '--trending', '--cwd', '--limit', '--fresh', '--update', '--desktop', '--no-desktop', '--plain', '--json'],
     subactions: ['all', 'essential', 'for-you', 'new', 'cli', 'apps', 'utils', 'mcp', 'skills', 'lsp', 'feeds'],
-    examples: ['hm discover', 'hm discover essential', 'hm discover for-you', 'hm discover for-you --cwd ./my-repo', 'hm discover --feed github-breakouts', 'hm discover feeds list', 'hm discover feeds enable hackernews', 'hm discover feeds refresh', 'hm discover --new --trending', 'hm discover apps --category ai-ide', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --plain', 'hm discover mcp --json'],
+    examples: ['hm discover', 'hm discover essential', 'hm discover for-you', 'hm discover for-you --cwd ./my-repo', 'hm discover --feed github-breakouts', 'hm discover feeds list', 'hm discover feeds enable hackernews', 'hm discover feeds refresh', 'hm discover --new --trending', 'hm discover utils --category orchestrators', 'hm discover --category sandboxes', 'hm discover apps --category ai-ide', 'hm discover skills --category writing', 'hm discover lsp --limit 5', 'hm discover --update', 'hm discover mcp --plain', 'hm discover mcp --json'],
   },
   {
     name: 'install',
