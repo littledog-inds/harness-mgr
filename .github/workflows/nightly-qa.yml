@@ -1,8 +1,9 @@
 name: Nightly QA
 
-# Runs the QA scripts that no other workflow covers (#658), so they cannot bitrot unnoticed:
-# the UX gallery, the fleet contact sheet, the remote soak, Windows coverage with the per-module
-# floors, and a 5x repeat-run flake detector. Any failing job turns the run red.
+# Runs the QA scripts, cross-OS Node 20/22/24 compatibility matrix, and full E2E suites (#658, #777),
+# so they cannot bitrot unnoticed: the UX gallery, the fleet contact sheet, the remote soak,
+# Windows coverage with per-module floors, a 5x repeat-run flake detector, cross-OS Node compat,
+# and full live E2E. Any failing job turns the run red.
 on:
   schedule:
     - cron: '17 5 * * *'
@@ -118,10 +119,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Run test suite with coverage thresholds and module floors
         run: npm run test:coverage -- --cobertura "$env:RUNNER_TEMP\cobertura-windows.xml"
@@ -146,10 +147,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 26
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Run the suite 5 times and report flaky tests
         run: npm run test:flake -- --runs 5 --out "${RUNNER_TEMP}/flake-report.md"
@@ -160,5 +161,109 @@ jobs:
         with:
           name: flake-report
           path: ${{ runner.temp }}/flake-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Cross-OS Node 20/22/24 compatibility matrix moved off everyday PR / push:main runs (#777).
+  node-compat:
+    name: Node compat (${{ matrix.os }} / Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node-version: ['20', '22', '24']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Syntax-check all JS/MJS files
+        run: |
+          node --input-type=module -e '
+          import fs from "node:fs";
+          import path from "node:path";
+          import { execFileSync } from "node:child_process";
+          const skip = new Set(["node_modules", ".git"]);
+          const files = [];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (skip.has(entry.name)) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) files.push(full);
+            }
+          }
+          walk(".");
+          files.sort();
+          if (files.length === 0) throw new Error("No JS/MJS files found");
+          for (const file of files) {
+            execFileSync(process.execPath, ["--check", file], { stdio: "inherit" });
+          }
+          console.log("Syntax OK (" + files.length + " files)");
+          '
+
+      - name: Run lint checks
+        run: npm run lint
+
+      - name: Run test suite with coverage
+        run: npm run test:coverage
+
+  # Live CLI, headless TUI, and sandboxed mutating suites across all 3 OSes (#777).
+  full-e2e:
+    name: Full E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Run CLI command and flag matrix
+        run: npm run test:cli:matrix
+
+      - name: Run live stdio MCP E2E (sandbox)
+        run: npm run test:e2e:mcp
+
+      - name: Run install/uninstall lifecycle E2E (sandbox)
+        run: npm run test:e2e:lifecycle
+
+      - name: Run headless TUI remote smoke (sandbox)
+        shell: bash
+        run: npm run test:smoke:remote -- --out "${RUNNER_TEMP}/smoke-remote"
+
+      - name: Run seeded TUI chaos fuzzer (sandbox)
+        shell: bash
+        run: npm run test:fuzz:remote -- --out "${RUNNER_TEMP}/smoke-remote/fuzz"
+
+      - name: Run live mutating E2E (sandbox)
+        shell: bash
+        run: npm run test:e2e:live -- --sandbox --live-mutate
+
+      - name: Upload TUI smoke report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-remote-${{ matrix.os }}
+          path: ${{ runner.temp }}/smoke-remote
           if-no-files-found: ignore
           retention-days: 14

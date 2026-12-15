@@ -32,9 +32,12 @@ test('#467: README.md and CONTRIBUTING.md link docs/ci.md', () => {
   }
 });
 
-test('#502: docs/ci.md describes the Node 24 and 26 LTS job that CI Gate needs', () => {
-  assert.ok(doc.includes('`test-node-lts`'));
-  assert.match(doc, /`main` adds [^\n]*Node 24 and 26/);
+test('#502, #777: docs/ci.md names every CI Gate dependency and documents the Node 26 + nightly/release compat matrix', () => {
+  assert.ok(doc.includes('`security-lint`'));
+  assert.ok(doc.includes('`node-compat`'));
+  assert.ok(doc.includes('`full-e2e`'));
+  assert.match(doc, /Node 26 Active LTS/);
+  assert.match(doc, /20, 22, 24 \(`node-compat`\)/);
   const yml = read('.github', 'workflows', 'ci.yml');
   const gateBlock = yml.slice(yml.indexOf('\n  ci-gate:\n'));
   const needs = gateBlock.match(/needs: \[([^\]]+)\]/)[1].split(', ');
