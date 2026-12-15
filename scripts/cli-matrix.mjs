@@ -1034,7 +1034,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
   // Extract flags and first non-flag subcommand token (skipping values of known value flags)
   const VALUE_FLAGS = new Set([
     '--theme', '--limit', '--timeout', '--diff', '--category', '--feed', '--note', '--action', '--cwd', '--format', '--scope',
-    '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
+    '--title', '--description', '--save', '--output', '-o', '--url', '--token-env', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
 '--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
   ]);
@@ -2537,7 +2537,7 @@ const SETUP_BACKUP_ARGS = ['backup', 'create', '--note', 'matrix-seed', '--json'
 const REMOTE_TOKEN_FILE_NAME = 'remote-token.txt';
 const SEED_BACKUP_PLACEHOLDER = '<seed-backup-id>';
 // Subaction to put before a value flag so the command line is otherwise well formed.
-const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], mcp: ['sync'], rules: ['sync'] };
+const VALUE_FLAG_HOST_SUBACTION = { backup: ['create'], remote: ['info'], fleet: ['add'], mcp: ['sync'], rules: ['sync'] };
 // Commands that accept the flag as a boolean, so they cannot host its missing-value case:
 // `hm launch --session` is a mode switch, only `hm remote --session <file>` takes a value.
 const VALUE_FLAG_BOOLEAN_HOSTS = { '--session': ['launch'] };
@@ -2660,6 +2660,7 @@ export const FLAG_COVERAGE_SKIPS = Object.freeze({
   '--http': SKIP_REMOTE_SPAWN,
   '--lan': SKIP_REMOTE_SPAWN,
   '--readonly': SKIP_REMOTE_SPAWN,
+  '--stdio': '`hm remote serve --stdio` runs an interactive JSON-RPC stdio server',
   '--allow-insecure-lan': SKIP_REMOTE_SPAWN,
   '--foreground': SKIP_REMOTE_SPAWN,
   '--skip-refresh': SKIP_REMOTE_SPAWN,
@@ -2965,6 +2966,7 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'sessions --json', args: ['remote', 'sessions', '--json'], expectExit: [0] },
     { command: 'sbom', option: '--cached --no-desktop --no-mcp --no-skills --json', args: ['sbom', '--cached', '--no-desktop', '--no-mcp', '--no-skills', '--json'], expectExit: [0, 1] },
     { command: 'repro', option: 'capture --single-file --no-configs --no-doctor --failed-only --json', args: ['repro', 'capture', '--single-file', '--no-configs', '--no-doctor', '--failed-only', '--out', path.join(sandbox.work, 'matrix.hm-repro.json'), '--json'], expectExit: [0] },
+    { command: 'fleet', option: 'list --json', args: ['fleet', 'list', '--json'], expectExit: [0] },
   ];
   if (seedBackupId) {
     jsonCases.push(
@@ -3305,6 +3307,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'remote', option: 'resize 100 30 --pid', args: ['remote', 'resize', '100', '30', '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'screenshot --out --pid', args: ['remote', 'screenshot', '--out', path.join(sandbox.outDir, 'matrix.svg'), '--pid', '999999'], expectExit: [1] },
     { command: 'remote', option: 'record --out --pid', args: ['remote', 'record', '--out', path.join(sandbox.outDir, 'matrix-tape.json'), '--pid', '999999'], expectExit: [1] },
+    { command: 'fleet', option: 'add url --token-env --json', args: ['fleet', 'add', 'url:https://127.0.0.1:45821', '--token-env', 'HM_REMOTE_MATRIX_TOKEN', '--force', '--json'], expectExit: [0], expectJson: true },
+    { command: 'fleet', option: 'list --plain', args: ['fleet', 'list', '--plain'], expectExit: [0] },
+    { command: 'fleet', option: 'remove missing --json', args: ['fleet', 'remove', 'no-such-matrix-host', '--json'], expectExit: [1], expectJson: true },
     { command: 'wsl', option: '--scan --json', args: ['wsl', '--scan', '--json'], expectExit: [0], expectJson: true },
     { command: 'wsl', option: '--stop --dry-run --json', args: ['wsl', '--stop', '--dry-run', '--json'], expectExit: wslDryRunExit, expectJson: true },
   ];

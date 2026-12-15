@@ -48,6 +48,7 @@ import {
   loadTroubleshootReport,
   loadErrors,
   loadRemote,
+  loadFleet,
   loadCompletion,
   loadStatusline,
   loadSbom,
@@ -120,7 +121,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry', 'backup',
-  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
+  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'fleet', 'mcp-server', 'dotfiles', 'errors', 'sbom', 'repro',
 ]);
 
 /**
@@ -156,6 +157,10 @@ export function analyzeStartup(parsed) {
     (['bug-report', 'troubleshoot-report', 'workspace', 'shell', 'repro'].includes(resolvedCmdName) || isStatuslineReadOnly) &&
     !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion && !['install', 'uninstall'].includes(positional[0]);
+  const isRemoteServeStdio =
+    resolvedCmdName === 'remote' && !isMetaHelpOrVersion && String(positional[0] || '').toLowerCase() === 'serve';
+  const isFleetListReadOnly =
+    resolvedCmdName === 'fleet' && !isMetaHelpOrVersion && ['list', 'ls'].includes(String(positional[0] || '').toLowerCase());
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
     resolvedCmdName === 'dotfiles' &&
@@ -191,6 +196,7 @@ export function analyzeStartup(parsed) {
     flags.has('-n') ||
     isUpdateCheck ||
     isReproReadOnly ||
+    isFleetListReadOnly ||
     startupError !== null ||
     isUsageErrorInvocation(parsed) ||
     isTelemetryReadOnly;
@@ -201,6 +207,8 @@ export function analyzeStartup(parsed) {
     isDoctorBundleReadOnly ||
     isReadOnlyCommand ||
     isMcpServerReadOnly ||
+    isRemoteServeStdio ||
+    isFleetListReadOnly ||
     isDotfilesReadOnly ||
     isIsolatedRemote ||
     isSetupReadOnly ||
@@ -246,6 +254,7 @@ export function analyzeStartup(parsed) {
     resolvedCmdName,
     isProjectDoctorFastPath,
     isMcpServerReadOnly,
+    isRemoteServeStdio,
     shouldSkipConfigLoad,
     isPureVersionFastPath,
     willLaunchTui,
@@ -452,8 +461,8 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
   if (!spec) {
     throw createUnknownCommandError(cmd);
   }
-  // Only `hm remote` needs these; every other command spawns installers or agents that must not see them.
-  if (spec.name !== 'remote') deleteRemoteEnv(process.env);
+  // Only `hm remote` and `hm fleet` need these; every other command spawns installers or agents that must not see them.
+  if (spec.name !== 'remote' && spec.name !== 'fleet') deleteRemoteEnv(process.env);
 
   const updateRoute = validateInvocation(spec, flags, positional, ctx.cliScope);
   if (String(cmd).toLowerCase() === 'fix') {
@@ -518,6 +527,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
     case 'troubleshoot-report': await (await loadTroubleshootReport()).cmdTroubleshootReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
+    case 'fleet': await (await loadFleet()).cmdFleet(ctx); break;
     case 'self-update':
       warnDeprecated(flags, SELF_UPDATE_DEPRECATION_NOTICE);
       await (await loadPackages()).cmdSelfUpdate(ctx);

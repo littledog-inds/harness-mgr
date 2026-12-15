@@ -15,6 +15,7 @@ import { DEFAULT_SOAK_ACTIONS, DEFAULT_SOAK_THRESHOLDS, formatSoakMarkdown, pars
 import { startIsolatedSession, watchSoakParent } from '../remote/soak-session.js';
 import { SANDBOX_SCENARIOS, runSandboxForeground, spawnSandboxProcess } from '../remote/sandbox.js';
 import { resolveHeadlessReadyTimeoutMs, runHeadlessRemoteTui, spawnHeadlessRemoteProcess } from '../remote/headless.js';
+import { runStdioRpcServer } from '../remote/stdio-server.js';
 import { deleteRemoteEnv, getRemoteDisableReason, parseRemoteTtl } from '../remote/policy.js';
 import { formatDiagnosticBundleMarkdown } from '../diagnostics.js';
 import { runBugReportCli, resolveSafeSavePath } from './bug-report.js';
@@ -30,6 +31,7 @@ export function escapeTerminalJsonControls(serialized) {
 const REMOTE_SUBCOMMANDS = Object.freeze([
   'sessions',
   'spawn',
+  'serve',
   'info',
   'ping',
   'screen',
@@ -319,6 +321,41 @@ function formatGeometrySummary(g) {
   return lines.join('\n');
 }
 
+async function cmdRemoteServe(rest, ctx, deps = {}) {
+  for (const [present, flagName] of [
+    [Boolean(ctx.cliRemoteUrl), '--url'],
+    [Boolean(ctx.cliPid), '--pid'],
+    [ctx.flags.has('--session'), '--session'],
+    [ctx.flags.has('--session-file'), '--session-file'],
+    [Boolean(ctx.cliTokenFile), '--token-file'],
+    [Boolean(ctx.cliCaFile), '--ca'],
+    [ctx.flags.has('--allow-insecure-http'), '--allow-insecure-http'],
+  ]) {
+    if (present) {
+      throw usageError(
+        `Client option \`${flagName}\` cannot be used with \`hm remote serve\` (serves this local host over stdio).`,
+        'INVALID_OPTION'
+      );
+    }
+  }
+  if (rest.length > 0) {
+    throw usageError(`Unexpected argument "${cleanSingleLine(rest[0])}" for \`hm remote serve\`.`, 'UNEXPECTED_ARG');
+  }
+  if (!ctx.flags.has('--stdio')) {
+    throw usageError('`hm remote serve` requires `--stdio` (e.g. `hm remote serve --stdio`).', 'MISSING_OPTION');
+  }
+  const serveFn = deps.runStdioRpcServer || runStdioRpcServer;
+  await serveFn({
+    input: deps.input || process.stdin,
+    output: deps.output || process.stdout,
+    stderr: deps.stderr || process.stderr,
+    signal: ctx.signal,
+    appVersion: ctx.appVersion,
+    readonly: true,
+    guardConsole: deps.guardConsole !== false,
+  });
+}
+
 /**
  * @feature remote-control
  * @boundary Dispatches hm remote client subcommands (refused under the kill-switch), sanitizes all server-returned text, withholds spawn tokens unless --show-token, and replays only confirmed navigation steps against headless sessions.
@@ -362,6 +399,9 @@ export async function cmdRemote(ctx, deps = {}) {
   const scenario = ctx.cliScenario ?? null;
   if (sub !== 'spawn' && (sandbox || scenario !== null)) {
     throw usageError('`--sandbox` and `--scenario` are only valid with `hm remote spawn`.', 'INVALID_OPTION');
+  }
+  if (sub !== 'serve' && flags.has('--stdio')) {
+    throw usageError('`--stdio` is only valid with `hm remote serve`.', 'INVALID_OPTION');
   }
 
   if (sub === 'sessions' || sub === 'ls' || sub === 'list') {
@@ -530,6 +570,14 @@ export async function cmdRemote(ctx, deps = {}) {
       console.log(c.gray(`  Stop session:     hm remote --pid ${desc.pid} quit`));
     }
     return;
+  }
+
+  if (sub === 'serve') {
+    try {
+      return await cmdRemoteServe(rest, ctx, deps);
+    } catch (err) {
+      throw wrapRemoteError(err);
+    }
   }
 
   if (sub === 'animate' || sub === 'soak') {
