@@ -451,6 +451,6 @@ export async function renderAnsiToPng(ansi, outPath, opts = {}) {
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {}
+    } catch { /* best-effort temp render dir cleanup */ }
   }
 }

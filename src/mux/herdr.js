@@ -513,7 +513,7 @@ export function buildHerdrCleanupArgs(mode, createStdout, newPaneId) {
       if (typeof raw !== 'string' && typeof raw !== 'number') continue;
       try {
         return validatePaneId(String(raw));
-      } catch {}
+      } catch { /* invalid pane id candidate; try next */ }
     }
     return null;
   };

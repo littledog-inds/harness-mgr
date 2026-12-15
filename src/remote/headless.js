@@ -236,19 +236,19 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
   const killChildQuietly = () => {
     try {
       child.kill('SIGTERM');
-    } catch {}
+    } catch { /* child already exited */ }
     if (child.exitCode === null && child.signalCode === null) {
       const escalate = setTimeout(() => {
         try {
           child.kill('SIGKILL');
-        } catch {}
+        } catch { /* child already exited */ }
       }, opts.killGraceMs || 3000);
       child.once('exit', () => clearTimeout(escalate));
     }
     try {
       child.stderr?.removeAllListeners('data');
       child.stderr?.destroy();
-    } catch {}
+    } catch { /* best-effort stderr teardown */ }
   };
   const onAbort = () => {
     killChildQuietly();

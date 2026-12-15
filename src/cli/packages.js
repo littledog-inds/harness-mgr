@@ -1890,7 +1890,7 @@ async function runSelfUpdateCommand(ctx) {
         import('../utilities.js'),
         import('../updater.js'),
       ]);
-    } catch {}
+    } catch { /* best-effort module preload; real imports retry on demand */ }
   }
 
   const logs = [];

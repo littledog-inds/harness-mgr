@@ -1462,7 +1462,7 @@ export async function readResponseBytesLimited(res, maxBytes = MAX_REGISTRY_BYTE
   if (lenHdr !== null && lenHdr !== undefined) {
     const declared = Number(lenHdr);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      try { await res.body?.cancel?.(); } catch {}
+      try { await res.body?.cancel?.(); } catch { /* best-effort body cancel */ }
       return { ok: false, error: 'Registry response exceeded 512 KB limit' };
     }
   }
@@ -1478,13 +1478,13 @@ export async function readResponseBytesLimited(res, maxBytes = MAX_REGISTRY_BYTE
         const buf = value instanceof Uint8Array ? value : Buffer.from(value);
         totalBytes += buf.byteLength;
         if (totalBytes > maxBytes) {
-          try { await reader.cancel(); } catch {}
+          try { await reader.cancel(); } catch { /* best-effort reader cancel */ }
           return { ok: false, error: 'Registry response exceeded 512 KB limit' };
         }
         chunks.push(buf);
       }
     } finally {
-      try { reader.releaseLock(); } catch {}
+      try { reader.releaseLock(); } catch { /* best-effort lock release */ }
     }
     const merged = Buffer.concat(chunks, totalBytes);
     return { ok: true, bytes: merged };
@@ -1582,7 +1582,7 @@ export async function refreshRemoteRegistry({
       );
 
       if (res.status >= 300 && res.status < 400) {
-        try { await res.body?.cancel?.(); } catch {}
+        try { await res.body?.cancel?.(); } catch { /* best-effort body cancel */ }
         if (hop >= MAX_REDIRECTS) {
           return {
             ok: false,
@@ -1619,7 +1619,7 @@ export async function refreshRemoteRegistry({
     }
 
     if (!res || !res.ok) {
-      try { await res?.body?.cancel?.(); } catch {}
+      try { await res?.body?.cancel?.(); } catch { /* best-effort body cancel */ }
       return {
         ok: false,
         error: `HTTP ${res ? res.status : 'error'}`,

@@ -72,7 +72,7 @@ function windowsSystemShell(systemRootFs) {
   let found = false;
   try {
     found = Boolean(shell && fsOps.statSync(shell).isFile());
-  } catch {}
+  } catch { /* missing or unreadable cmd.exe is reported as CliError below */ }
   if (!found) {
     throw new CliError('Cannot verify the Windows system shell, so the `shell` pane cannot start.', {
       exitCode: 1,

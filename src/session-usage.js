@@ -215,7 +215,7 @@ export function openRegularFileNoFollow(filePath, fsOps = fs) {
     return { fd, size: st.size };
   } catch {
     if (fd !== null) {
-      try { fsOps.closeSync(fd); } catch {}
+      try { fsOps.closeSync(fd); } catch { /* best-effort fd close */ }
     }
     return null;
   }
@@ -241,7 +241,7 @@ function walkFiles(dir, maxDepth, accept, stats, budget, out = [], newestDirsFir
       if (!entry.isDirectory()) continue;
       try {
         mtimeOf.set(entry.name, fs.lstatSync(path.join(dir, entry.name)).mtimeMs);
-      } catch {}
+      } catch { /* dir vanished or unreadable; sort with mtime 0 */ }
     }
     entries.sort((a, b) => (mtimeOf.get(b.name) || 0) - (mtimeOf.get(a.name) || 0));
   }
@@ -259,7 +259,7 @@ function walkFiles(dir, maxDepth, accept, stats, budget, out = [], newestDirsFir
       try {
         const st = fs.lstatSync(full);
         if (st.isFile()) out.push({ path: full, name: entry.name, mtimeMs: st.mtimeMs, sizeBytes: st.size });
-      } catch {}
+      } catch { /* file vanished or unreadable during walk; skip */ }
     }
   }
   return out;
@@ -757,7 +757,7 @@ export function collectSessionUsage(opts = {}) {
       } catch {
         stats.filesSkipped++;
       } finally {
-        try { fs.closeSync(opened.fd); } catch {}
+        try { fs.closeSync(opened.fd); } catch { /* best-effort fd close */ }
       }
     }
     for (const ev of ctx.dedupe.values()) emit(ev);

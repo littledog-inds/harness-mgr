@@ -1240,7 +1240,7 @@ export function launchBrowserUrlAsync(url, opts = {}) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
     };
 
@@ -1254,7 +1254,7 @@ export function launchBrowserUrlAsync(url, opts = {}) {
     const onAbort = () => {
       try {
         child.kill?.();
-      } catch {}
+      } catch { /* child already exited */ }
       finish({ ok: false, aborted: true, error: 'Cancelled' });
     };
 
@@ -1289,7 +1289,7 @@ export function launchBrowserUrlAsync(url, opts = {}) {
     timer = setTimeout(() => {
       try {
         child.unref?.();
-      } catch {}
+      } catch { /* child already exited or unref unsupported */ }
       finish({ ok: true });
     }, graceMs);
   });
@@ -1354,13 +1354,13 @@ export function runCommandAsync(cmd, args, opts = {}) {
     const killChild = () => {
       try {
         child.stdin?.destroy?.();
-      } catch {}
+      } catch { /* best-effort stdin teardown */ }
       try {
         child.kill?.('SIGKILL');
       } catch {
         try {
           child.kill?.();
-        } catch {}
+        } catch { /* child already exited */ }
       }
     };
 
@@ -1380,7 +1380,7 @@ export function runCommandAsync(cmd, args, opts = {}) {
       if (signal) {
         try {
           signal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
       resolve(result);
     };
@@ -1436,7 +1436,7 @@ export function runCommandAsync(cmd, args, opts = {}) {
       child.stdin.on?.('error', () => {});
       try {
         child.stdin.end?.(stdinText);
-      } catch {}
+      } catch { /* child closed stdin early; exit handler reports failure */ }
     }
   });
 }
@@ -1514,7 +1514,7 @@ function parseValidatedGitHubUrl(raw) {
       if (u.protocol === 'https:' && u.hostname === GITHUB_HOST) {
         return u.toString();
       }
-    } catch {}
+    } catch { /* token is not a valid URL; try next */ }
   }
   return null;
 }

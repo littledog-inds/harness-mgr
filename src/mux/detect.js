@@ -159,7 +159,7 @@ function tryRealpath(targetPath, fsOps) {
     if (typeof fsOps.realpathSync === 'function') {
       return fsOps.realpathSync(targetPath);
     }
-  } catch {}
+  } catch { /* path absent or unreadable; return null */ }
   return null;
 }
 
@@ -224,7 +224,7 @@ function findCheckoutRoots(startDir, fsOps, isWin, homeDirs) {
       if (st && (st.isDirectory() || st.isFile() || st.isSymbolicLink?.())) {
         roots.push(cur);
       }
-    } catch {}
+    } catch { /* .git marker absent or inaccessible at this ancestor */ }
     const parent = pathMod.dirname(cur);
     if (!parent || parent === cur) break;
     cur = parent;
@@ -255,7 +255,7 @@ export function collectExcludedCheckoutDirs(opts, fsOps, isWin) {
   if (rawSeeds.length === 0) {
     try {
       rawSeeds.push(process.cwd());
-    } catch {}
+    } catch { /* deleted working directory; no cwd seed available */ }
   }
 
   const dirs = new Set();
@@ -570,7 +570,7 @@ export function resolveMuxBinary(name, opts = {}) {
           }
         }
         return pathMod.resolve(full);
-      } catch {}
+      } catch { /* candidate binary absent or not executable; try next */ }
     }
   }
   return null;
@@ -826,7 +826,7 @@ export function runMuxCommandTail(cmd, args = [], opts = {}) {
       if (abortSignal) {
         try {
           abortSignal.removeEventListener?.('abort', onAbort);
-        } catch {}
+        } catch { /* best-effort listener cleanup */ }
       }
     };
 

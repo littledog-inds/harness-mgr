@@ -541,6 +541,7 @@ export async function syncWslDotfiles(opts = {}) {
     }
     const isUpdate = item.action === 'update-in-wsl';
     let backupPath = null;
+    let warning = null;
 
     if (adapter) {
       if (isUpdate) {
@@ -568,16 +569,11 @@ export async function syncWslDotfiles(opts = {}) {
         errors.push({ distro: item.distro, repoKey: item.repoKey, error: cleanWslError(wr?.error || 'WSL write failed') });
         continue;
       }
+      if (typeof wr.warning === 'string' && wr.warning.trim()) warning = cleanWslError(wr.warning);
     } else {
       const wr = await writeWslDotfile(
         item.distro,
-        {
-          rel: item.wslRel,
-          action: isUpdate ? 'update' : 'create',
-          content: item.content,
-          expectSha: item.expectSha,
-          stamp,
-        },
+        { rel: item.wslRel, action: isUpdate ? 'update' : 'create', content: item.content, expectSha: item.expectSha, stamp },
         opts
       );
       if (!wr.ok) {
@@ -589,16 +585,11 @@ export async function syncWslDotfiles(opts = {}) {
         continue;
       }
       backupPath = wr.backupPath;
+      if (wr.warning) warning = wr.warning;
     }
 
     if (backupPath) wslBackups.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, backupPath });
-    synced.push({
-      distro: item.distro,
-      repoKey: item.repoKey,
-      wslRel: item.wslRel,
-      action: item.action,
-      wslBackupPath: backupPath,
-    });
+    synced.push({ distro: item.distro, repoKey: item.repoKey, wslRel: item.wslRel, action: item.action, wslBackupPath: backupPath, ...(warning ? { warning } : {}) });
   }
 
   return {
