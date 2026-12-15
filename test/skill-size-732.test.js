@@ -512,13 +512,29 @@ test('external checkout link, workspace lockfiles outside HOME, custom HERMES_HO
   link(wslTarget, wslLink);
   const nonWslPreview = await sb.args('remove', null, { cwd: wslLink, isWsl: false, dryRun: true });
   assert.ok(nonWslPreview.removeLinks.includes('workspace-agents/wsl-alias'));
-  const wslPreview = await sb.args('remove', null, {
-    cwd: wslLink,
+  if (process.platform !== 'win32') {
+    const wslPreview = await sb.args('remove', null, {
+      cwd: wslLink,
+      isWsl: true,
+      realpathSync: (p) => (path.resolve(p) === path.resolve(wslLink) ? '/mnt/c/Users/testuser' : fs.realpathSync(p)),
+      dryRun: true,
+    });
+    assert.equal(wslPreview.removeLinks.includes('workspace-agents/wsl-alias'), false);
+  }
+  // Cross-platform POSIX WSL path guard check (native win32 drive-letter paths are not POSIX WSL paths)
+  let wslRealpathCalls = 0;
+  const wslPosixPreview = await sb.args('remove', null, {
+    cwd: '/home/testuser/winhome',
     isWsl: true,
-    realpathSync: (p) => (path.resolve(p) === path.resolve(wslLink) ? '/mnt/c/Users/testuser' : fs.realpathSync(p)),
+    lstatSync: () => ({ isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false }),
+    realpathSync: () => {
+      wslRealpathCalls += 1;
+      return '/mnt/c/Users/testuser';
+    },
     dryRun: true,
   });
-  assert.equal(wslPreview.removeLinks.includes('workspace-agents/wsl-alias'), false);
+  assert.ok(wslRealpathCalls >= 2);
+  assert.equal(wslPosixPreview.removeLinks.includes('workspace-agents/wsl-alias'), false);
 });
 
 test('primary selector mismatch, keep TOCTOU, in-place lockfile failure, and external HERMES_HOME uninstall', async (t) => {
