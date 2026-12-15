@@ -194,6 +194,28 @@ export async function applyInstallFix(plan, opts = {}) {
 
 /** Tier 2 Fixer 4c: manager-aware Node.js upgrade (#595, logic in doctor-fix-node.js). */
 export async function applyNodeUpgradeDoctorFix(plan, opts = {}) {
+  const { detectWindowsNodeSelfLock } = await import('../../node-win-handoff.js');
+  const selfLock = detectWindowsNodeSelfLock(
+    {
+      managerId: plan?.managerId,
+      activePath: plan?.item?.nodeRuntime?.execPath,
+      upgradeSteps: plan?.upgradeSteps,
+      wingetPackageId: plan?.item?.nodeRuntime?.manager?.packageName,
+    },
+    { platform: opts.platform, execPath: opts.execPath, realpathSync: opts.realpathSync, env: opts.env }
+  );
+  if (selfLock.selfLocked) {
+    return {
+      ...plan,
+      ok: false,
+      status: 'failed',
+      selfLocked: true,
+      handoffRequired: selfLock.canHandoff,
+      error:
+        'Cannot run Windows in-place Node.js MSI/WinGet upgrade inline while hm runs from the same install directory. ' +
+        'Run `hm update-node` for a detached PowerShell handoff, or switch to fnm, Volta, or mise.',
+    };
+  }
   const { isOfflineMode } = await loadLazyMod('net', NET_MOD_URL);
   return applyNodeUpgradeFix(plan, {
     offline: isOfflineMode({ env: opts.env || process.env, offline: opts.offline }),

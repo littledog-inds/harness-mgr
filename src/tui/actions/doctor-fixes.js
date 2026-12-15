@@ -15,6 +15,7 @@ import { FIX_TIERS, planDoctorFix, applyDoctorFix, planDoctorFixes, createDoctor
 import { isLinuxUserPrivateGroup } from '../../doctor/posix-path-profiles.js';
 import { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from '../state.js';
 import { openDoctorFixAuditModalImpl } from '../doctor-audit.js';
+import { maybeOpenWindowsNodeDoctorHandoff } from '../node-handoff-modal.js';
 
 function isTrustedPosixOwner(uid, myUid) {
   return uid === 0 || (myUid !== null && uid === myUid);
@@ -296,6 +297,7 @@ export function createDoctorFixActions(ctx) {
       return;
     }
 
+    if (await maybeOpenWindowsNodeDoctorHandoff(plan, item, { state, core, services })) return;
     const isTier2 = plan.fixTier === FIX_TIERS.CONFIRM_WITH_DIFF;
     const deletesFiles = doesDoctorPlanDeleteFiles(plan);
     const isDestructive = isTier2 || deletesFiles;

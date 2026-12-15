@@ -826,7 +826,7 @@ async function runUpdateCommand(ctx, deps = null) {
   if (isNodeUtilityTarget(positional[0])) {
     if (!isDry) requireOnlinePackageCommand('update');
     const { updateNodeFromCli } = await import('./update-node.js');
-    return updateNodeFromCli(ctx);
+    return updateNodeFromCli(ctx, { fromUpdateTarget: true });
   }
   // #935: non-Node update previews query upstream versions, so offline mode exits 1 (cli-update-dry-run-check-935.test.js).
   requireOnlinePackageCommand('update');

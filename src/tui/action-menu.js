@@ -30,6 +30,7 @@ import { getTabId, resolveRefreshTarget } from './state.js';
 import { appendDoctorLspActions } from './doctor-lsp.js';
 import { resolveInstalledOwnedUpdate, runOwnedTargetUpdate } from './owned-update.js';
 import { buildHostUpdateMenuAction, buildWslUpdateMenuAction } from './update-gating.js';
+import { maybeOpenWindowsNodeHandoff } from './node-handoff-modal.js';
 import { assembleActionMenu } from './action-menu-model.js';
 import { canOfferUninstall } from './actions/uninstall.js';
 import { formatSafeAgentName } from './actions/pickers.js';
@@ -589,7 +590,14 @@ export function createActionMenuController({ state, services, core, actions }) {
       }
       const utilUpdAct =
         item.itemKind === 'utility'
-          ? buildHostUpdateMenuAction({ item, state, runInModal, updateHostHarness, repairHostHarness })
+          ? buildHostUpdateMenuAction({
+              item,
+              state,
+              runInModal,
+              updateHostHarness,
+              repairHostHarness,
+              onBeforeHostUpdate: (target) => maybeOpenWindowsNodeHandoff({ item: target, state, core, services }),
+            })
           : null;
       if (utilUpdAct) {
         actions.push(utilUpdAct);
@@ -828,7 +836,14 @@ export function createActionMenuController({ state, services, core, actions }) {
     } else if (tabId === 'installed') {
       title = item.name;
       subtitle = `${item.source || 'installed'} · v${item.installedVersion || '?'}`;
-      const hostUpdAct = buildHostUpdateMenuAction({ item, state, runInModal, updateHostHarness, repairHostHarness });
+      const hostUpdAct = buildHostUpdateMenuAction({
+        item,
+        state,
+        runInModal,
+        updateHostHarness,
+        repairHostHarness,
+        onBeforeHostUpdate: (target) => maybeOpenWindowsNodeHandoff({ item: target, state, core, services }),
+      });
       if (hostUpdAct) actions.push(hostUpdAct);
       if (item.duplicates?.length) {
         actions.push({

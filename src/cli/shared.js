@@ -2872,6 +2872,7 @@ const HELP_COMMAND_SIGNATURES = {
   check: 'hm check [--plain|--json]',
   refresh: 'hm refresh [id] [--local|--versions|--all] [-q] [--json]',
   update: 'hm update [id|--all] [-n|--check] [-q]',
+  'update-node': 'hm update-node [-n|--check] [--relaunch] [-y] [--json]',
   install: 'hm install <id> [-n] [-q]',
   uninstall: 'hm uninstall <id> [-n] [-y]',
   launch: 'hm launch <agent> [--split|--window|--new-session]',

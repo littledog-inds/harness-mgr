@@ -195,9 +195,10 @@ export function buildWslUpdateMenuAction({ item, state = null, runInModal, updat
  *   runInModal: (...args: any[]) => any,
  *   updateHostHarness: (...args: any[]) => any,
  *   repairHostHarness: (...args: any[]) => any,
+ *   onBeforeHostUpdate?: ((item: Record<string, any>) => Promise<boolean> | boolean) | null,
  * }} opts
  */
-export function buildHostUpdateMenuAction({ item, state = null, runInModal, updateHostHarness, repairHostHarness }) {
+export function buildHostUpdateMenuAction({ item, state = null, runInModal, updateHostHarness, repairHostHarness, onBeforeHostUpdate = null }) {
   if (!item) return null;
   const isUtility = item.itemKind === 'utility';
   const beforeVersion = isUtility ? item.version || item.installedVersion || null : item.installedVersion || null;
@@ -227,14 +228,16 @@ export function buildHostUpdateMenuAction({ item, state = null, runInModal, upda
     state,
     primaryLabel: isUtility ? 'Update utility' : 'Update harness',
     hint: item.updateAction.label,
-    run: () =>
-      runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
+    run: async () => {
+      if (typeof onBeforeHostUpdate === 'function' && (await onBeforeHostUpdate(item))) return;
+      return runInModal(`Updating ${item.name}`, (onLine, signal) => updateHostHarness(item, onLine, { signal }), {
         actionLabel: `Updating ${item.name}`,
         commandLabel: item.updateAction.label,
         beforeVersion,
         allowScriptsPrefix: item.updateAction?.cwd || item.packageDir || null,
         versionTarget,
         ...extraOpts,
-      }),
+      });
+    },
   });
 }
