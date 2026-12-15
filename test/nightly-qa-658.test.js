@@ -44,7 +44,7 @@ test('#658: every nightly job drops checkout credentials and pins actions to a S
     assert.match(ref, /@[0-9a-f]{40}$/, `${ref} must be pinned`);
   }
   assert.match(flat(hostile), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/);
-  for (const id of ['qa-scripts', 'windows-coverage', 'flake-detector']) {
+  for (const id of ['qa-scripts', 'upgrade-rollback', 'windows-coverage', 'flake-detector', 'node-compat', 'full-e2e']) {
     assert.match(job(id), /actions\/checkout@\S+ # v\S+ with: persist-credentials: false/, id);
   }
   assert.doesNotMatch(nightly, /\$\{\{\s*(?:github\.(?:event|head_ref)|inputs)/, 'no untrusted expression interpolation');
@@ -65,6 +65,17 @@ test('#658: orphaned QA scripts run nightly on all 3 OSes and fail the job on er
   assert.doesNotMatch(block, /--out "\$\{RUNNER_TEMP\}\/qa/);
 });
 
+test('#726: nightly upgrade and rollback uses the npm release on all three runners', () => {
+  const block = job('upgrade-rollback');
+  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(block.includes('npm install --prefix "$MATRIX_PREFIX"'));
+  assert.ok(block.includes('harness-mgr@latest'));
+  const prefix = '${{ runner.temp }}/hm-matrix-prev';
+  assert.ok(block.includes(`MATRIX_PREFIX: ${prefix}`));
+  assert.ok(block.includes(`HM_UPGRADE_MATRIX_PREV_BIN: ${prefix}/node_modules/harness-mgr/bin/hm.js`));
+  assert.ok(block.includes('run: node --test test/upgrade-rollback-matrix-655.test.js'));
+});
+
 test('#658: Windows coverage runs the full thresholds and module floors nightly', () => {
   const block = job('windows-coverage');
   assert.ok(block.includes('runs-on: windows-latest'));
@@ -79,6 +90,28 @@ test('#658: flake detector job repeats the suite 5 times', () => {
   const block = job('flake-detector');
   assert.ok(block.includes('run: npm run test:flake -- --runs 5 '));
   assert.equal(pkg.scripts['test:flake'], 'node ./scripts/flake-detector.mjs');
+});
+
+test('#777: nightly runs cross-OS Node 20/22/24 compatibility and 3-OS full-e2e', () => {
+  const compat = job('node-compat');
+  assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(compat.includes("node-version: ['20', '22', '24']"));
+  assert.ok(compat.includes('run: npm run lint'));
+  assert.ok(compat.includes('run: npm run test:coverage'));
+
+  const e2e = job('full-e2e');
+  assert.ok(e2e.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(e2e.includes("node-version: '26'"));
+  for (const cmd of [
+    'npm run test:cli:matrix',
+    'npm run test:e2e:mcp',
+    'npm run test:e2e:lifecycle',
+    'npm run test:smoke:remote',
+    'npm run test:fuzz:remote',
+    'npm run test:e2e:live -- --sandbox --live-mutate',
+  ]) {
+    assert.ok(e2e.includes(cmd), `nightly full-e2e must run ${cmd}`);
+  }
 });
 
 test('#658: package.json keeps zero runtime dependencies', () => {

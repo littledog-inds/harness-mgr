@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { tokenizeJs } from './lib/js-tokenize.mjs';
 import { getEffectiveCatalog } from '../src/catalog.js';
 import { HM_GITHUB_REPO } from '../src/cli/shared.js';
 import { resolveAuthoritativeWindowsSystemRoot } from '../src/platform.js';
@@ -669,11 +670,11 @@ function extractFlagDescriptionKeys(sharedSrc) {
   return keys;
 }
 
-function extractValueFlagsFromParser(sharedSrc) {
+function extractValueFlagsFromParser(sharedSrc, specSrc) {
   const valueFlags = new Set();
   const parsedFlags = new Set();
 
-  const valueFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+VALUE_FLAGS\s*=\s*Object\.freeze\(\[/, '[', ']');
+  const valueFlagsBlock = extractExportedBlock(specSrc, /export\s+const\s+VALUE_FLAGS\s*=\s*Object\.freeze\(\[/, '[', ']');
   if (valueFlagsBlock) {
     for (const m of valueFlagsBlock.matchAll(/\bflag\s*:\s*['"](--?[A-Za-z0-9-]+)['"]/g)) {
       valueFlags.add(m[1]);
@@ -1035,7 +1036,7 @@ function parseHmInvocationTokens(tokens, { sourceFile, line, raw }) {
     '--theme', '--limit', '--timeout', '--diff', '--category', '--note', '--action', '--cwd', '--format', '--scope',
     '--title', '--description', '--save', '--output', '-o', '--url', '--token-file', '--ca', '--pid', '--session', '--session-file',
     '--cols', '--rows', '--out', '--actions', '--thresholds', '--scenario', '--remote-listen', '--remote-tls-cert', '--remote-tls-key', '--remote-ttl', '--tab', '--modal', '--text',
-'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments',
+'--source', '--targets', '--on-drift', '--strategy', '--days', '--repo', '--show', '--preset', '--segments', '--globs', '--paths',
   ]);
 
   let command = null;
@@ -1198,13 +1199,21 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
 
   const errorsBeforeShared = inputErrors.length;
   const sharedSrc = rootIsDir ? readRequired('src/cli/shared.js') : '';
+  // Older checkouts keep both the parser and command specs in shared.js.
+  const tokens = tokenizeJs(sharedSrc);
+  const hasSeparateSpecs = tokens.some((token, index) =>
+    token.type === 'string' && token.value === './command-specs.js' &&
+    tokens[index - 1]?.type === 'ident' && tokens[index - 1].value === 'from'
+  );
+  const specFile = hasSeparateSpecs ? 'src/cli/command-specs.js' : 'src/cli/shared.js';
+  const specSrc = specFile === 'src/cli/shared.js' ? sharedSrc : readRequired(specFile);
   const sharedReadOk = rootIsDir && inputErrors.length === errorsBeforeShared;
   const binSrc = rootIsDir ? readRequired('bin/hm.js') : '';
   const manSrc = readOpt('man/hm.1') || '';
   const readmeSrc = readOpt('README.md') || '';
   const cliRefSrc = readOpt('docs/cli-reference.md');
 
-  const globalFlagsBlock = extractExportedBlock(sharedSrc, /export\s+const\s+GLOBAL_FLAGS\s*=\s*\[/, '[', ']');
+  const globalFlagsBlock = extractExportedBlock(specSrc, /export\s+const\s+GLOBAL_FLAGS\s*=\s*\[/, '[', ']');
   const globalFlags = globalFlagsBlock ? extractStringLiterals(globalFlagsBlock) : [];
 
   const rootAllowedBlock = extractExportedBlock(
@@ -1216,16 +1225,16 @@ export function extractCliMetadataFromSource(repoRoot = DEFAULT_REPO_ROOT) {
   const rootExtraFlags = rootAllowedBlock ? extractStringLiterals(rootAllowedBlock) : [];
   const rootAllowedFlags = [...new Set([...globalFlags, ...rootExtraFlags])];
 
-  const commandSpecs = extractCommandSpecsFromSource(sharedSrc);
+  const commandSpecs = extractCommandSpecsFromSource(specSrc);
   // Checked after every successful read: an empty (0-byte) file is a successful read with zero specs.
   if (sharedReadOk && commandSpecs.length === 0) {
     inputErrors.push({
-      input: 'src/cli/shared.js',
-      reason: 'No command specs found in "src/cli/shared.js" (COMMAND_SPECS / COMMAND_HELP yielded zero entries)',
+      input: specFile,
+      reason: `No command specs found in "${specFile}" (COMMAND_SPECS / COMMAND_HELP yielded zero entries)`,
     });
   }
-  const flagDescriptions = extractFlagDescriptionKeys(sharedSrc);
-  const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc);
+  const flagDescriptions = extractFlagDescriptionKeys(specSrc);
+  const { valueFlags, parsedFlags } = extractValueFlagsFromParser(sharedSrc, specSrc);
   const dispatchedCommands = extractDispatchedCommands(`${binSrc}\n${readOpt('src/cli/dispatch.js') ?? ''}`);
 
   /** @type {Map<string, Set<string>>} */
@@ -2770,8 +2779,15 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     if (!c.skipReason && realWslBlocked && queriesRealWsl && c.category !== 'help' && c.category !== 'invalid') {
       c.skipReason = REAL_WSL_SKIP_REASON;
     }
-    // #569: `refresh` writes the version, registry and self-update caches (see `runMatrixCase`).
-    if (c.command === 'refresh' && c.category !== 'help' && c.category !== 'invalid') c.isolatedCache = true;
+    // #569: commands that write the version, registry, or self-update caches need isolated cache dirs
+    // so concurrent matrix cases cannot supersede each other's registry-cache writes (see `runMatrixCase`).
+    const writesRegistryCache =
+      (c.command === 'registry' && args.includes('update')) ||
+      (c.command === 'discover' && (args.includes('--update') || args.includes('--fresh'))) ||
+      (c.command === 'install' && !args.includes('--dry-run') && !args.includes('-n'));
+    if ((c.command === 'refresh' || writesRegistryCache) && c.category !== 'help' && c.category !== 'invalid') {
+      c.isolatedCache = true;
+    }
     cases.push(c);
   };
 
@@ -2902,6 +2918,8 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'backup', option: 'list --json', args: ['backup', 'list', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --json', args: ['backup', 'prune', '--json'], expectExit: [0] },
     { command: 'backup', option: 'prune --include-manual', args: ['backup', 'prune', '--include-manual', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'verify --json', args: ['backup', 'verify', '--json'], expectExit: [0] },
+    { command: 'backup', option: 'verify --repair', args: ['backup', 'verify', '--repair', '--json'], expectExit: [0] },
     { command: 'registry', option: 'status --json', args: ['registry', 'status', '--json'], expectExit: [0] },
     { command: 'registry', option: 'update --json', args: ['registry', 'update', '--json'], expectExit: [0] },
     { command: 'self-update', option: '--check --json', args: ['self-update', '--check', '--json'], expectExit: [0, 1] },
@@ -3122,6 +3140,9 @@ export function buildExecutionMatrix(meta, sandbox, opts = {}) {
     { command: 'rules', option: '--effective --cwd', args: ['rules', '--effective', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --source --targets --on-drift', args: ['rules', 'sync', '--dry-run', '--source', 'AGENTS.md', '--targets', 'claude,gemini', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0] },
     { command: 'rules', option: 'sync --dry-run --all --prune', args: ['rules', 'sync', '--dry-run', '--all', '--prune', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'rules', option: 'lazy-load --all --globs --dry-run', args: ['rules', 'lazy-load', '--all', '--globs', '**/*.ts', '--dry-run', '--cwd', sandbox.work], expectExit: [0] },
+    { command: 'skills', option: 'lazy-load --disable-model-invocation --dry-run', args: ['skills', 'lazy-load', 'missing-skill', '--disable-model-invocation', '--dry-run', '--cwd', sandbox.work], expectExit: [0, 1] },
+    { command: 'skills', option: 'lazy-load --paths --dry-run', args: ['skills', 'lazy-load', 'missing-skill', '--paths', 'src/**', '--dry-run', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'mcp', option: 'sync --dry-run --targets --on-drift', args: ['mcp', 'sync', '--dry-run', '--targets', 'gemini,codex', '--on-drift', 'keep-local', '--cwd', sandbox.work], expectExit: [0, 1] },
     { command: 'statusline', option: 'sync --dry-run --preset --targets --on-drift', args: ['statusline', 'sync', '--dry-run', '--preset', 'full', '--targets', 'claude,codex', '--on-drift', 'keep-local'], expectExit: [0, 1] },
     { command: 'statusline', option: 'sync --dry-run --segments --source', args: ['statusline', 'sync', '--dry-run', '--segments', 'model,cwd', '--source', 'statusline.json'], expectExit: [0, 1] },
@@ -3401,6 +3422,23 @@ export function validateMatrixFilters(meta, filters = {}) {
 }
 
 /**
+ * Cases that mutate or pin shared sandbox stores (`backups/`, `activity.jsonl`, error journal)
+ * run serially after parallel cases finish so concurrent `withCliActivity` writers cannot race
+ * with `log --clear`'s pre-mutation backup fingerprint check (#644).
+ *
+ * @param {{ command?: string, category?: string, args?: string[] }} tc
+ * @returns {boolean}
+ */
+export function isSerialMatrixCase(tc) {
+  if (!tc || tc.category === 'help' || tc.category === 'invalid') return false;
+  const args = Array.isArray(tc.args) ? tc.args : [];
+  if (tc.command === 'backup') return true;
+  if (tc.command === 'log' && args.includes('--clear')) return true;
+  if (tc.command === 'errors' && args.includes('clear')) return true;
+  return false;
+}
+
+/**
  * Execute the sandbox-isolated CLI matrix and evaluate every contract.
  *
  * @param {{
@@ -3661,8 +3699,8 @@ export async function runExecutionMatrix(options = {}) {
       platform: options.platform,
     });
 
-    const serialCases = cases.filter((tc) => tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid');
-    const parallelCases = cases.filter((tc) => !(tc.command === 'backup' && tc.category !== 'help' && tc.category !== 'invalid'));
+    const serialCases = cases.filter(isSerialMatrixCase);
+    const parallelCases = cases.filter((tc) => !isSerialMatrixCase(tc));
     const parallelResults = await runBatch(parallelCases, concurrency, evaluateCase);
     const serialResults = [];
     for (const tc of serialCases) {

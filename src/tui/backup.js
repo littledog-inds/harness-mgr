@@ -1,3 +1,4 @@
+import { computeScrollWindow } from './primitives.js';
 // Pure TUI renderer & state helpers for the Backups & Restore modal (Issue #199).
 // Zero filesystem or network I/O; strictly respects NO_COLOR, --ascii, and grapheme-safe width clamping.
 
@@ -101,14 +102,6 @@ function formatShortTimestamp(isoStr) {
   return safe || getUiGlyphs().dash;
 }
 
-function computeScrollWindow(selected, prevScroll, total, maxVisible) {
-  if (total <= 0) return 0;
-  let start = Math.max(0, Math.min(prevScroll || 0, Math.max(0, total - maxVisible)));
-  if (selected < start) start = selected;
-  if (selected >= start + maxVisible) start = selected - maxVisible + 1;
-  return start;
-}
-
 /**
  * Pure renderer for the Backups & Restore modal overlay.
  * Returns `{ lines, visibleStart, visibleCount, listStartOffset, maxScroll, view }`.
@@ -195,7 +188,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
       }
       while (content.length < 2 + bodyRows) content.push('');
     } else {
-      visibleStart = computeScrollWindow(sel, bm?.snapScroll || 0, snaps.length, bodyRows);
+      visibleStart = computeScrollWindow(sel, snaps.length, bodyRows, bm?.snapScroll || 0).scrollStart;
       const visible = snaps.slice(visibleStart, visibleStart + bodyRows);
       visibleCount = visible.length;
       if (snaps.length > bodyRows) {
@@ -250,7 +243,7 @@ export function renderBackupModal(bm, totalW, totalH, meta = null) {
       content.push(truncateVisible(`   ${theme.muted('This snapshot contains no backed-up files.')}`, innerW));
       while (content.length < 2 + bodyRows) content.push('');
     } else {
-      visibleStart = computeScrollWindow(sel, bm?.fileScroll || 0, entries.length, bodyRows);
+      visibleStart = computeScrollWindow(sel, entries.length, bodyRows, bm?.fileScroll || 0).scrollStart;
       const visible = entries.slice(visibleStart, visibleStart + bodyRows);
       visibleCount = visible.length;
       if (entries.length > bodyRows) {

@@ -120,7 +120,7 @@ More isolation and cancellation rules:
 - `checkVersions` writes fresh results to `version-cache.json` in `cacheDir` by default. `checkVersions({ skipCacheWrite: true })` never writes that file.
 - Every function reads its options once, before the first async step. A change to the options object after the call does not change the operation. An option accessor that throws returns `INVALID_OPTIONS`.
 - A caller abort that comes before the timeout always returns `ABORTED`. The first cancellation reason wins.
-- `saveConfig` checks `signal` and the `timeoutMs` deadline before the write starts. A config save that reached disk returns `ok: true`, never `TIMEOUT` or `ABORTED`.
+- `saveConfig` backs up the existing config file into the backup store of `configDir` (or `HM_BACKUP_DIR`) before it writes. It checks `signal` and the `timeoutMs` deadline after the backup and before the write starts. A config save that reached disk returns `ok: true`, never `TIMEOUT` or `ABORTED`.
 - `runDoctor` in an application worker thread sends no message to the application's `parentPort`.
 - `restoreBackup({ dryRun: true })` commits nothing, so a cancel or timeout returns `ABORTED`/`TIMEOUT` like a read.
 - `listDiscoverCatalog` without `harnesses` builds the harness entries from the built-in catalog. An explicit list, also an empty one, is used as it is.
@@ -145,7 +145,7 @@ Known limits of the isolation options:
 | `diffBackup` | `diffBackup(backupId, opts?)` | `{ snapshotId, files, hasErrors }` |
 | `restoreBackup` | `restoreBackup(backupId, opts?)` | `{ dryRun, snapshotId, preRestoreSnapshotId, restored, skipped, retentionWarning? }`; a partial failure returns `error.details: { restored, failedPath, preRestoreSnapshotId }` |
 | `loadConfig` | `loadConfig(opts?)` | `{ path, config }` (defaults to read-only loading; pass `readOnly: false` to allow legacy migration; `configDir` selects the directory) |
-| `saveConfig` | `saveConfig(config, opts?)` | `{ path, config }` (merges patch by default; pass `replace: true` to replace; `configDir` selects the directory) |
+| `saveConfig` | `saveConfig(config, opts?)` | `{ path, config, backupId, backupWarning? }` (merges patch by default; pass `replace: true` to replace; `configDir` selects the directory; the existing config file is backed up first, and a failed backup sets `backupWarning` without stopping the save) |
 
 Re-exported contract helpers from `harness-mgr`: `JSON_SCHEMA_VERSION`, `CLI_JSON_CONTRACTS`, `CLI_JSON_COMMAND_NAMES`, `resolveCliJsonContractName`, `validateCliJsonPayload`, `validateApiEnvelope`.
 
@@ -163,7 +163,7 @@ These object-root outputs carry no `schemaVersion` and are outside the versioned
 | Command | Root type | `schemaVersion` | Top-level contract |
 |---|---|---|---|
 | `hm status --json` (`check`) | object | `1` | `{ schemaVersion, harnesses[], artifacts[], desktopApps[], utilities[], skills[], ecosystemSummary: { mcps, skills, lsps, hooks } }` (`skills[]`: `{ name, installedVersion, source, commit?, sourceType?, updatedAt? }`) |
-| `hm doctor --json` | object | `1` | Host: `{ schemaVersion, summary, items[], configSyntax[], pathHygiene, hmInstall, toolchains[], authPresence, nativeDoctorTargets[], liveProbes? }`. Project (`--project`): `{ schemaVersion, mode: "project", cwd, gitRoot, ok, exitCode, failOn, summary, items[], budget, skillBudget, gitignore }`. Fix (`--fix`): `{ schemaVersion, ok, dryRun, safeOnly, kindFilter, summary, planned?, applied[], skipped[], failed[] }`. Bug report (`--bug-report`, read-only draft): `{ schemaVersion, title, body, bodyTruncated, githubUrl, issueUrl, urlTruncated, contextKind, includeDiagnostics, bugReportEnabled, savedPath?, diagnostics }` (`diagnostics` is an object or `null`). |
+| `hm doctor --json` | object | `1` | Host: `{ schemaVersion, summary, items[], configSyntax[], pathHygiene, hmInstall, toolchains[], authPresence, nativeDoctorTargets[], liveProbes? }` (each item includes `guidance: { basis, source, url?, verifiedAt }`). Project (`--project`): `{ schemaVersion, mode: "project", cwd, gitRoot, ok, exitCode, failOn, summary, items[], budget, skillBudget, gitignore }` (each item includes `guidance`). Fix (`--fix`): `{ schemaVersion, ok, dryRun, safeOnly, kindFilter, summary, planned?, applied[], skipped[], failed[] }`. Bug report (`--bug-report`, read-only draft): `{ schemaVersion, title, body, bodyTruncated, githubUrl, issueUrl, urlTruncated, contextKind, includeDiagnostics, bugReportEnabled, savedPath?, diagnostics }` (`diagnostics` is an object or `null`). |
 | `hm discover [kind] --json` | array / object | `1` on `--update` | Default: `DiscoverItem[]` (each with `id`, `name`, `discoverKind`, `worksWith[]`, `platforms`). `--update`: `{ schemaVersion, ok, cached, status, diff }`. |
 | `hm ecosystem --json` (`eco`) | object | `1` | `{ schemaVersion, configs[], mcpServers[], mcpGroups[], skills[], lsps[], rules[], hooks[], statuslines[] }` |
 | `hm mcp [--grouped] --json` | array | — | Flat: `McpServerRecord[]`. Grouped (`--grouped`): `McpGroup[]`. |
@@ -605,6 +605,8 @@ Returns
 Promise<ApiResult<{
   path: string,
   config: HmConfig,
+  backupId: string | null,
+  backupWarning?: string,
 }>>
 ```
 

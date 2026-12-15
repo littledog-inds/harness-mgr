@@ -372,7 +372,10 @@ test('#278: fixPathHygiene cleans Windows User PATH preserving %VARS%, REG_EXPAN
     assert.equal(applied.status, 'applied');
     assert.equal(writtenPayload?.kind, 'ExpandString');
     assert.equal(writtenPayload?.value, cleaned.cleanedPath);
-    assert.ok(applied.backupPath && fs.existsSync(applied.backupPath), 'must write PATH backup file');
+    // #644: the old value is recorded in a file that is snapshotted into the CAS store.
+    assert.ok(applied.backupId, 'must take a CAS backup of the PATH record');
+    const { getBackupSnapshot } = await import('../src/backup.js');
+    assert.equal(getBackupSnapshot(applied.backupId, { configDir: tmp }).snapshot.trigger, 'auto:doctor-fix-path-hygiene');
   } finally {
     rmTemp(tmp);
   }

@@ -291,20 +291,20 @@ test('#269 AC1: extracted app-version/runtime-lifecycle modules and lazy TUI bac
     );
   }
 
-  const tuiSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'tui.js'), 'utf8');
+  const tuiSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'tui', 'default-services.js'), 'utf8');
   for (const lazyMod of [
-    './backup.js',
-    './doctor-worker.js',
-    './tui/handoff.js',
-    './tui/bug-report.js',
-    './tui/settings.js',
-    './sessions.js',
-    './updater.js',
-    './self-update.js',
+    '../backup.js',
+    '../doctor-worker.js',
+    './handoff.js',
+    './bug-report.js',
+    './settings.js',
+    '../sessions.js',
+    '../updater.js',
+    '../self-update.js',
   ]) {
     const escaped = lazyMod.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
     const staticRe = new RegExp(`^import\\s+[\\s\\S]*?from\\s+['"]${escaped}['"]`, 'm');
-    assert.equal(staticRe.test(tuiSrc), false, `src/tui.js must dynamically import ${lazyMod}`);
+    assert.equal(staticRe.test(tuiSrc), false, `default-services.js must dynamically import ${lazyMod}`);
   }
 
   if (typeof Module.register === 'function') {

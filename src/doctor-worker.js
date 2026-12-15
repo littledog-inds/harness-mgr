@@ -6,6 +6,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { getItemFixTier, summarizeFixTiers } from './doctor-fixers.js';
 import { getDoctorKindRank } from './doctor-kinds.js';
+import { attachDoctorGuidance } from './doctor-guidance.js';
 import { applySkillOverridePins, loadSkillOverridePins } from './skill-drift.js';
 import { isShellSafeSkillName, recordDoctorScanPath } from './doctor-tier3.js';
 import { collectHookHealthItems } from './doctor/hook-health.js';
@@ -175,6 +176,7 @@ function summarizeDoctorItems(items, nativeDoctorTargets, baseSummary = null) {
     if (!it.fixTier) {
       it.fixTier = getItemFixTier(it);
     }
+    attachDoctorGuidance(it);
     recordDoctorScanPath(it);
     if (it.severity === 'error') errors++;
     else if (it.severity === 'warn') warnings++;
@@ -475,11 +477,9 @@ export function computeInMemoryDoctorDiagnostics({
 function isReplacedByInMemoryPass(item) {
   if (!item || typeof item !== 'object') return false;
   if (!IN_MEMORY_DOCTOR_KINDS.has(item.kind)) return false;
-  // `collectWindowsMcpIssues` emits filesystem/arg-derived `mcp-broken` items under `mcp-win-mangled:*`.
-  // Only replace pure in-memory `mcp-broken:*` items so Windows MCP findings survive TUI merges.
-  if (item.kind === 'mcp-broken') {
-    return typeof item.key === 'string' && item.key.startsWith('mcp-broken:');
-  }
+  // Keep FS-derived `mcp-win-mangled:*` and off-PATH `toolchain:*` items across TUI merges.
+  if (item.kind === 'mcp-broken') return typeof item.key === 'string' && item.key.startsWith('mcp-broken:');
+  if (item.kind === 'path') return typeof item.key === 'string' && item.key.startsWith('path:');
   return true;
 }
 
@@ -502,7 +502,7 @@ export function mergeDoctorDiagnostics(inMemoryDiag, fsDiag = null) {
   // Keep the filesystem verdict only while the same binary directory is still off PATH.
   const pending = new Map();
   for (const item of Array.isArray(fsRes?.items) ? fsRes.items : []) {
-    if (item?.kind === 'path-pending-restart' && item.addPathDir) pending.set(item.key, item);
+    if (item?.kind === 'path-pending-restart' && item.addPathDir && typeof item.key === 'string' && (item.key.startsWith('path:') || item.key.startsWith('lsp-off-path:'))) pending.set(item.key, item);
   }
   for (const it of mem.items || []) {
     if (!it || typeof it !== 'object') continue;

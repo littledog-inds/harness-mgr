@@ -478,6 +478,12 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | --- | --- |
 | `runRestoreWorker` | Starts the packaged restore worker with shell disabled and a restricted environment. Snapshot contents travel through stdin. |
 
+### [`src/backup-verify.js`](../src/backup-verify.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `verifyBackupStore` | Reads the backup store under its lock. Repair only renames unreadable snapshot manifests into a 0700 quarantine directory inside the store; it never follows links and never deletes data. |
+
 ### [`src/backup.js`](../src/backup.js)
 
 | Symbol | Boundary |
@@ -488,11 +494,24 @@ Content-addressable config snapshots, auth-file exclusions, atomic restores, del
 | `importBackupSnapshot` | Reads a local export directory without following symlinks, verifies every file hash, and writes blobs and one manifest into the backup store under its lock. |
 | `restoreBackupSnapshot` | Restores files atomically after a safety snapshot. Replaces destination links and junctions before writing and excludes protected auth paths. |
 
+### [`src/checked-removal.js`](../src/checked-removal.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `removeCheckedArtifacts` | Deletes leftover artifacts only when each still matches the identity recorded before its backup. |
+| `removeListedTree` | Deletes only the listed, identity-checked entries with unlink and non-recursive rmdir; never follows a link. |
+
 ### [`src/cli/backup.js`](../src/cli/backup.js)
 
 | Symbol | Boundary |
 | --- | --- |
 | `cmdBackup` | Dispatches CLI backup create, list, diff, restore, delete, prune, export, and import operations with confirmation and dry-run guards. |
+
+### [`src/config-backup.js`](../src/config-backup.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `backupConfigBeforeSave` | Reads hm's config file to hash it and snapshots it into the local backup store; never writes the config. |
 
 ### [`src/doctor/dangling-links.js`](../src/doctor/dangling-links.js)
 
@@ -563,7 +582,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Boundary |
 | --- | --- |
-| `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes. |
+| `cmdLog` | Implements hm log: prints the re-sanitized activity log (text or JSON) and deletes activity.jsonl only for --clear after an interactive confirmation or an explicit --yes, and after a pre-mutation backup (or --force). |
 
 ### [`src/cli/shared.js`](../src/cli/shared.js)
 
@@ -600,7 +619,7 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `applyHookCrlfFix` | Atomically rewrites a hook script with LF line endings. |
 | `applyLspUnwiredFix` | Adds a catalog language server to the OpenCode and Claude Code LSP configs after a strict pre-mutation backup; never replaces a different existing entry. |
 | `applyMcpWindowsFix` | Atomically rewrites an MCP config file with the planned Windows command wrapper. |
-| `applyPathHygieneFix` | Writes a 0600 backup of the user PATH before replacing it. |
+| `applyPathHygieneFix` | Writes a 0600 record of the user PATH and snapshots it into the backup store before replacing it. |
 | `applySkillDriftResolutions` | Replaces stale skill copies with a link to, or a copy of, the canonical skill after a verified backup. |
 | `applySkillDuplicateFix` | Replaces a duplicate skill directory with a link to the canonical copy, or deletes it, with rollback. |
 | `applyStaleLockFix` | Deletes a lockfile after re-checking that it is stale. |
@@ -653,6 +672,18 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | `withDotfilesLock` | Creates and removes the exclusive <configDir>/dotfiles.lock file that serializes dotfiles mutations. |
 | `writeFileExclusive` | Creates a file with the wx flag so it never replaces an existing file, removing it again on a failed write. |
 
+### [`src/ecosystem/lazy-load-toggles.js`](../src/ecosystem/lazy-load-toggles.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applyFrontmatterToggle` | Applies a planned Cursor .mdc or Claude SKILL.md lazy-load frontmatter edit behind a verified #259 backup, TOCTOU check, and atomic 0600 write. |
+
+### [`src/ecosystem/skill-split.js`](../src/ecosystem/skill-split.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `applySkillSplit` | Splits a monolithic local SKILL.md into references/<slug>.md files behind a verified #259 pre-mutation backup, TOCTOU hash check, and atomic 0600 writes. |
+
 ### [`src/error-journal.js`](../src/error-journal.js)
 
 | Symbol | Boundary |
@@ -701,8 +732,8 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 
 | Symbol | Boundary |
 | --- | --- |
-| `applyMcpInstallPlan` | Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references. |
-| `applyMcpUninstallPlan` | Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept. |
+| `applyMcpInstallPlan` | Writes MCP server entries into user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; env values are written only as ${VAR} references. |
+| `applyMcpUninstallPlan` | Removes catalog MCP server entries from user-level harness configs (~/.claude.json, ~/.codex/config.toml or $CODEX_HOME/config.toml, ~/.gemini/settings.json, ~/.cursor/mcp.json, ~/.config/opencode/opencode.json or $XDG_CONFIG_HOME/opencode/opencode.json) with hash-guarded atomic 0600 writes after one pre-mutation backup; unrelated entries and settings are kept. |
 | `runMcpConfigure` | Registers a catalog MCP server into the selected user-level harness configs after one #259 pre-mutation snapshot; never replaces an existing same-name entry without force and never writes env values. |
 
 ### [`src/node-runtime.js`](../src/node-runtime.js)
@@ -716,6 +747,12 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `updateNodeTarball` | Downloads the exact official Node.js release archive and SHA-256 manifest over HTTPS without redirects. Extracts only after checksum verification.; Stages under the user's .local/share, preserves the old install, and replaces owned .local/bin symlinks by rename with rollback. |
+
+### [`src/physical-dir.js`](../src/physical-dir.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `ensurePhysicalDir` | Walks every existing path component from the filesystem root with lstat and refuses user-made symlinks and junctions before it creates the directory with mkdir (0700), then re-checks the full chain. |
 
 ### [`src/platform.js`](../src/platform.js)
 

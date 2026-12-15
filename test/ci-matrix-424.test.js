@@ -19,39 +19,38 @@ function jobBlock(id, yml = ciYml) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-test('#774: only pull request updates and main pushes cancel in-progress CI for the same ref', () => {
+test('#774, #1004: only pull request updates cancel in-progress CI for the same ref', () => {
   assert.ok(ciYml.includes('\n  push:\n    branches: [main]\n'));
-  assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}\n"));
+  assert.ok(ciYml.includes("concurrency:\n  group: ${{ github.workflow }}-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"));
 });
 
-test('#424, #774, #834: Ubuntu runs coverage on non-docs changes and shares its steps with macOS Node 22', () => {
+test('#424, #774, #777, #834: Ubuntu runs Node 26 coverage on non-docs changes and shares its steps with macOS Node 26', () => {
   const block = jobBlock('test');
+  assert.ok(block.includes('    name: ubuntu-latest / Node 26\n'));
   assert.ok(block.includes('    needs: changes\n'));
   assert.ok(block.includes("    if: needs.changes.outputs.docs_only != 'true'\n"));
-  const legs = flat(block);
-  for (const leg of ["os: ubuntu-latest node-version: '20'", "os: ubuntu-latest node-version: '22'"]) {
-    assert.ok(legs.includes(leg), `test matrix must keep ${leg}`);
-  }
+  assert.ok(block.includes('    runs-on: ubuntu-latest\n'));
   assert.doesNotMatch(block, /macos-latest/);
-  assert.ok(block.includes('NODE_VERSION: ${{ matrix.node-version }}'));
+  assert.ok(block.includes("      NODE_VERSION: '26'"));
   assert.ok(block.includes('steps: &coverage-steps'));
   assert.ok(block.includes('node-version: ${{ env.NODE_VERSION }}'));
   assert.ok(block.includes('run: npm run test:coverage'));
   const macos = jobBlock('test-macos');
   for (const line of [
-    '    name: macos-latest / Node 22',
+    '    name: macos-latest / Node 26',
     '    needs: changes',
     "    if: github.event_name != 'merge_group' && needs.changes.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)",
     '    runs-on: macos-latest',
-    "      NODE_VERSION: '22'",
+    "      NODE_VERSION: '26'",
     '    steps: *coverage-steps',
   ]) assert.ok(macos.split('\n').includes(line), line);
   assert.ok(jobBlock('static-analysis').includes('runs-on: ubuntu-slim'));
 });
 
-test('#424: Windows Node 22 runs in 2 shards with WinGet validation on shard 1', () => {
+test('#424, #777: Windows Node 26 runs in 2 shards with WinGet validation on shard 1', () => {
   const block = jobBlock('test-windows');
   assert.ok(block.includes('runs-on: windows-latest'));
+  assert.ok(block.includes("node-version: ['26']"));
   assert.ok(block.includes('shard: [1, 2]'));
   assert.ok(block.includes('run: node --test --test-shard=${{ matrix.shard }}/2'));
   assert.ok(flat(block).includes('- name: Validate WinGet manifests (Windows) if: matrix.shard == 1 '));
@@ -68,42 +67,37 @@ test('#758: only Windows PR shard 2 runs the sandbox install/uninstall suite', (
   ]);
 });
 
-test('#424: main keeps Node 20 on macOS and Windows', () => {
-  const block = jobBlock('test-node20-compat');
-  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
-  assert.ok(block.includes('os: [macos-latest, windows-latest]'));
-  assert.ok(block.includes("node-version: ['20']"));
-  assert.ok(block.includes('run: npm run test:coverage'));
+test('#777: ci.yml stays on Node 26 only while nightly-qa.yml and release.yml run Node 20/22/24 cross-OS compat', () => {
+  for (const removed of ['test-node20-compat', 'test-node-lts', 'full-e2e']) {
+    assert.equal(ciYml.includes(`\n  ${removed}:\n`), false, `ci.yml must not define ${removed}`);
+  }
+  for (const name of ['nightly-qa.yml', 'release.yml']) {
+    const block = jobBlock('node-compat', readWorkflow(name));
+    assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'), `${name} node-compat OS matrix`);
+    assert.ok(block.includes("node-version: ['20', '22', '24']"), `${name} node-compat Node versions`);
+    assert.ok(block.includes('run: npm run test:coverage'), `${name} node-compat coverage`);
+  }
 });
 
-test('#468, #502: main runs Node 24 and 26 LTS on Ubuntu, macOS and Windows', () => {
-  const block = jobBlock('test-node-lts');
-  assert.ok(block.includes("if: github.event_name != 'pull_request'"));
-  assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(block.includes("node-version: ['24', '26']"));
-  assert.ok(block.includes('run: npm run test:coverage'));
-});
-
-test('#424, #834: CI Gate checks all required jobs and their skip policies', () => {
+test('#424, #777, #834: CI Gate checks all required jobs and their skip policies', () => {
   const block = jobBlock('ci-gate');
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env, prepublish-e2e]'));
-  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'hostile-env', 'prepublish-e2e']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, security-lint, test, test-macos, test-windows, fuzz-monkey-lifecycle, ux-invariants, hostile-env, prepublish-e2e]'));
+  for (const id of ['changes', 'static-analysis', 'security-lint', 'test', 'test-macos', 'test-windows', 'fuzz-monkey-lifecycle', 'ux-invariants', 'hostile-env', 'prepublish-e2e']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
   assert.ok(block.includes('check static-analysis "${RESULT_STATIC_ANALYSIS}" 0'));
+  assert.ok(block.includes('check security-lint "${RESULT_SECURITY_LINT}" 0'));
   assert.ok(block.includes('check test "${RESULT_TEST}" "${docs_skip}"'));
   assert.ok(block.includes('EVENT_NAME: ${{ github.event_name }}'));
   assert.ok(block.includes('RESULT_TEST_MACOS: ${{ needs.test-macos.result }}'));
   assert.ok(block.includes('check test-macos "${RESULT_TEST_MACOS}" "${macos_skip}"'));
   assert.ok(block.includes('check test-windows "${RESULT_TEST_WINDOWS}" "${docs_skip}"'));
-  assert.ok(block.includes('check test-node20-compat "${RESULT_TEST_NODE20_COMPAT}" "${is_pr_or_mq}"'));
-  assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"'));
-  assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"'));
   assert.ok(block.includes('check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"'));
+  assert.ok(block.includes('check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"'));
   assert.ok(block.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi'));
   // No expression is interpolated into the gate script itself.
@@ -148,29 +142,38 @@ const LIVE_SUITES = [
   'npm run test:e2e:live -- --sandbox --live-mutate',
 ];
 
-test('#469: full-e2e runs the live suites on all 3 OSes on main pushes and manual runs', () => {
+test('#469, #777: full-e2e runs the live suites on all 3 OSes in nightly-qa.yml', () => {
   assert.match(ciYml, /\n {2}workflow_dispatch:\n/);
-  const block = jobBlock('full-e2e');
-  assert.ok(block.includes("    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'\n"));
+  const nightlyYml = readWorkflow('nightly-qa.yml');
+  assert.match(nightlyYml, /\n {2}workflow_dispatch:\n/);
+  const block = jobBlock('full-e2e', nightlyYml);
   assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.match(block, /node-version: '(?:22|24|26)'/);
+  assert.match(block, /node-version: '26'/);
   assert.match(block, CHECKOUT_WITHOUT_CREDENTIALS);
   const smokeOut = ' -- --out "${RUNNER_TEMP}/smoke-remote"';
   for (const cmd of LIVE_SUITES) {
     const line = cmd === 'npm run test:smoke:remote' ? cmd + smokeOut : cmd;
     assert.ok(block.includes(`run: ${line}\n`), `full-e2e must run ${line}`);
   }
+  assert.ok(block.includes('run: npm run test:fuzz:remote -- --out "${RUNNER_TEMP}/smoke-remote/fuzz"\n'));
 });
 
-test('#469: release depends on a credential-free job that runs the live suites', () => {
+test('#469, #777: release depends on credential-free 3-OS live-e2e and cross-OS node-compat gates', () => {
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/g, '\n');
   const gate = jobBlock('live-e2e', releaseYml);
+  assert.ok(gate.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
   for (const cmd of LIVE_SUITES) assert.ok(gate.includes(`run: ${cmd}\n`), `live-e2e must run ${cmd}`);
+  assert.ok(gate.includes('run: npm run test:fuzz:remote\n'));
   assert.ok(flat(gate).includes('permissions: contents: read steps:'));
   assert.match(gate, CHECKOUT_WITHOUT_CREDENTIALS);
   assert.doesNotMatch(gate, /: write|secrets\.|continue-on-error|\n\s+if:/);
+  const compat = jobBlock('node-compat', releaseYml);
+  assert.ok(compat.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
+  assert.ok(compat.includes("node-version: ['20', '22', '24']"));
+  assert.doesNotMatch(compat, /: write|secrets\.|continue-on-error|\n\s+if:/);
   const release = jobBlock('release', releaseYml);
   assert.match(flat(release), /needs: \[[^\]]*\blive-e2e\b[^\]]*\]/);
+  assert.match(flat(release), /needs: \[[^\]]*\bnode-compat\b[^\]]*\]/);
   assert.ok(release.includes("    if: success() && github.ref_type == 'tag' && !inputs.dry_run\n"));
 });
 

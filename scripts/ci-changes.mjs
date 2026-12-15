@@ -42,9 +42,11 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/generate-man.mjs',
   'scripts/generate-trust-index.mjs',
   'scripts/lint.mjs',
+  'scripts/qa-ux-review.mjs',
   'scripts/security-alerts-monitor.mjs',
   'scripts/size-ratchet.mjs',
   'scripts/typecheck.mjs',
+  'scripts/ux-check.mjs',
   'scripts/ux-gallery.mjs',
   'scripts/lib/ascii-tui-audit.mjs',
   'scripts/lib/bug-filer.mjs',
@@ -58,7 +60,11 @@ export const NON_HOSTILE_SCRIPTS = new Set([
   'scripts/lib/sample-state.mjs',
   'scripts/lib/secret-scanning-types.mjs',
   'scripts/lib/size-ratchet.mjs',
+  'scripts/lib/ux-budget-baseline.json',
+  'scripts/lib/ux-fixtures.mjs',
   'scripts/lib/ux-gallery-child.mjs',
+  'scripts/lib/ux-invariants.mjs',
+  'scripts/lib/ux-surfaces.mjs',
   'scripts/lib/v8-coverage-env.mjs',
   'scripts/lib/workflow-lint.mjs',
 ]);
@@ -174,6 +180,16 @@ export function isWorkflowPath(relPath) {
 }
 
 /**
+ * Matches workflow-lint configuration files that require workflow lint (`actionlint`/`zizmor`)
+ * without requiring the 4-runner `hostile-env` suite.
+ * @param {string} relPath
+ * @returns {boolean}
+ */
+export function isWorkflowLintConfigPath(relPath) {
+  return relPath === '.github/actionlint.yaml';
+}
+
+/**
  * Matches files explicitly known to need runtime/static tests (`code_or_scripts: true`)
  * without needing the 4-runner `hostile-env` suite.
  * @param {string} relPath
@@ -265,6 +281,11 @@ export function classifyChangedFiles(files) {
       continue;
     }
 
+    if (isWorkflowLintConfigPath(relPath)) {
+      hasWorkflows = true;
+      continue;
+    }
+
     if (isNonHostileConfigOrScript(relPath)) {
       continue;
     }
@@ -284,8 +305,10 @@ export function classifyChangedFiles(files) {
   let reason = 'docs-only changes';
   if (failClosed) {
     reason = `unrecognized files (${unrecognized.slice(0, 3).join(', ')}); failing closed`;
-  } else if (hasWorkflows) {
+  } else if (hasWorkflows && hasHostileRelevant) {
     reason = 'workflow changes require full runtime and hostile-env checks';
+  } else if (hasWorkflows) {
+    reason = 'workflow-lint config changes require workflow lint and runtime tests without hostile-env';
   } else if (hasHostileRelevant) {
     reason = 'runtime, test, installer, or launcher changes require full checks';
   } else if (hasCodeOrScripts) {

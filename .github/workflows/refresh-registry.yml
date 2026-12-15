@@ -15,8 +15,12 @@ concurrency:
 jobs:
   refresh-registry:
     name: Refresh catalog star counts & radar
+    # Always run from main: this job writes catalog PRs and reads optional scoped secrets.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Holds OPENAI_API_KEY and REFRESH_PR_TOKEN. Restrict this environment to main in repository settings.
+    environment: refresh-registry
     permissions:
       contents: write
       pull-requests: write

@@ -113,10 +113,12 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'backup.js',
     'bug-report.js',
     'command-loaders.js',
+    'command-specs.js',
     'completion.js',
     'config-theme-list.js',
     'config.js',
     'dispatch.js',
+    'doctor-json.js',
     'doctor.js',
     'dotfiles.js',
     'ecosystem.js',
@@ -136,6 +138,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'progress.js',
     'refresh.js',
     'remote.js',
+    'repair.js',
     'safety.js',
     'setup.js',
     'shared.js',
@@ -144,6 +147,7 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     'skill-update-hints.js',
     'skills-args.js',
     'skills-budget.js',
+    'skills-split.js',
     'status.js',
     'statusline.js',
     'uninstall.js',
@@ -162,8 +166,9 @@ test('#148: src/cli/* has zero circular imports and shared.js stays free of heav
     edges.set(file, deps);
   }
 
-  // shared.js must have no imports from sibling src/cli/* files
-  assert.deepEqual(edges.get('shared.js'), [], 'src/cli/shared.js must not depend on sibling src/cli/* modules');
+  // Only the declarative specs belong in the shared CLI startup path.
+  assert.deepEqual(new Set(edges.get('shared.js')), new Set(['command-specs.js']));
+  assert.deepEqual(edges.get('command-specs.js'), []);
 
   // Verify acyclic graph via DFS
   const visiting = new Set();

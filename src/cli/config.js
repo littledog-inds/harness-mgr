@@ -2060,7 +2060,7 @@ export async function cmdConfig(ctx) {
 
   reportConfigError(
     ctx,
-    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
+    `Unknown config key: ${cleanSingleLine(key)}. Supported: view, density, theme, no-color, color, osc-progress, desktop, icons, mouse, reduced-motion, whats-new, bug-report, auto-backup, activity-log, error-journal, auto-sync-skills, env-id, share-env-id, system-info, keep-backup, discover-limit, discover-categories, timeout, offline, github-token, registry, pin, ignore, ask-agent, pinned-skill-overrides, ui.<key>, ui.tabs.<tab>, reset, purge`,
     2
   );
 }

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { acquireWriterLock } from './file-lock.js';
+import { removePinnedFile, stageInPhysicalDir, verifyStagedFile } from './physical-dir.js';
 import {
   writeFileAtomic,
   lstatSafe,
@@ -41,14 +42,18 @@ import { planText, applyText, isTextPlan, combineTextPlans } from './doctor/fix-
 import { configFixTier, planConfigFinding } from './doctor/fix-config-findings.js';
 import { instructionFixTier, planInstructionFinding, applyDanglingFix } from './doctor/fix-instruction-findings.js';
 import { installFindingTier, planInstallFinding, applyInstallFinding } from './doctor/fix-install-findings.js';
+import { skillDisclosureFixTier, planSkillDisclosureFinding, applySkillSplitDoctorFix } from './doctor/fix-skill-disclosure.js';
 import { createWinMcpNativeRunnerCheck } from './doctor/mcp.js';
 import { splitPathQuoteAware } from './doctor/path-split.js';
+import { isDefaultOptionalToolPath } from './doctor/toolchains.js';
 import {
   getCacheBloatFixTier,
   planCacheBloatFix as planCacheBloatFixImpl,
   applyCacheBloatFix as applyCacheBloatFixImpl,
 } from './doctor/fix-cache-bloat.js';
 import { isLinuxUserPrivateGroup } from './doctor/posix-path-profiles.js';
+import { isLspUnwiredManualOnly } from './doctor/lsp-unwired.js';
+import { planLspUnwiredFixImpl } from './doctor/fix-lsp-unwired.js';
 import {
   ARTIFACT_RETENTION,
   isManualArtifactItem,
@@ -63,6 +68,14 @@ import {
   planNodeUpgradeFix,
 } from './doctor-fix-node.js';
 import { planSkillDrift, applySkillDriftPlans, collectSkillBackupFiles, placeSkillLink } from './skill-drift.js';
+import {
+  MAX_SKILL_TREE_FILES,
+  MAX_SKILL_TREE_BYTES,
+  fingerprintSkillTree,
+  getAllowedSkillRootSpecs,
+  validateSkillDirInsideAllowedRoots,
+  evaluateSkillDuplicateCopies,
+} from './doctor/skill-tree.js';
 
 export {
   TIER3_STANDARDIZED_KINDS,
@@ -151,8 +164,6 @@ const MAX_FIX_TEXT_BYTES = 1024 * 1024; // 1 MiB
 const MAX_LOCK_BYTES = 2 * 1024 * 1024;
 const MAX_STATE_PRUNE_ENTRIES = 10000;
 const MAX_STATE_PRUNE_DEPTH = 6;
-const MAX_SKILL_TREE_FILES = 2000;
-const MAX_SKILL_TREE_BYTES = 25 * 1024 * 1024;
 const DEFAULT_STATE_RETENTION_DAYS = 30;
 const DEFAULT_DEBUG_RETENTION_DAYS = 14;
 const DEFAULT_STATE_MIN_KEEP = 5;
@@ -248,6 +259,9 @@ export const FIX_TIER_BY_KIND = Object.freeze({
   'instruction-hygiene': 'manual-guided',
   'instruction-shadowing': 'manual-guided',
   'instruction-size': 'manual-guided',
+  'skill-budget': 'manual-guided',
+  'skill-eager-load': 'manual-guided',
+  'skill-broken-reference': 'manual-guided',
   'project-manifest-invalid': 'manual-guided',
   'project-harness-missing': 'manual-guided',
   'project-harness-version': 'manual-guided',
@@ -277,7 +291,7 @@ export const FIXABLE_DOCTOR_KINDS = Object.freeze(
     ...Object.entries(FIX_TIER_BY_KIND).filter(([, tier]) => tier !== 'manual-guided').map(([kind]) => kind),
     'arch', 'arch-mismatch', 'config-syntax', 'gitignore-leak', 'hook-duplicate', 'hook-hygiene',
     'instruction-hygiene', 'instruction-shadowing', 'project-harness-missing', 'project-instruction-missing',
-    'project-mcp-missing',
+    'project-mcp-missing', 'skill-budget', 'skill-eager-load',
   ])]
 );
 
@@ -337,8 +351,17 @@ export function getItemFixTier(item, opts) {
       return FIX_TIERS.MANUAL_GUIDED;
     }
   }
+  if (item.kind === 'lsp-unwired' && isLspUnwiredManualOnly(item)) {
+    return FIX_TIERS.MANUAL_GUIDED;
+  }
+  if (item.kind === 'path' && item.autoAddPath === false) {
+    return FIX_TIERS.MANUAL_GUIDED;
+  }
   if (item.kind === 'cache-bloat') {
     return getCacheBloatFixTier(item, FIX_TIERS);
+  }
+  if (item.kind === 'skill-duplicate' && item.fixTier === FIX_TIERS.MANUAL_GUIDED) {
+    return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'state-bloat') {
     const sb = item.stateBloat || {};
@@ -700,6 +723,7 @@ async function invokeBackupStrict(actionName, targetPaths, opts = {}) {
     ...(stopAtStoreCap ? { stopAtStoreCap: true } : {}),
     ...(opts.fileTargets ? { fileTargets: opts.fileTargets, requireComplete: opts.requireComplete === true } : {}),
     ...(opts.expectedCreation ? { expectedCreation: opts.expectedCreation } : {}),
+    ...(opts.expectedFileIds ? { expectedFileIds: opts.expectedFileIds } : {}),
   };
   try {
     const res = await Promise.resolve(fn(actionName, targetPaths, backupCallOpts));
@@ -1171,14 +1195,22 @@ function expandWindowsEnvVars(entry, envObj) {
   return { expanded, hasUnresolved };
 }
 
+function isOptionalMissingUserPathEntry(expanded, rawUnquoted, opts) {
+  return (
+    isDefaultOptionalToolPath(expanded, opts) ||
+    (rawUnquoted !== expanded && isDefaultOptionalToolPath(rawUnquoted, opts))
+  );
+}
+
 /**
  * Pure deterministic cleaner for Windows User PATH strings.
  * Preserves unexpanded `%VAR%` tokens, WSL/remote UNC entries, relative paths,
- * unresolved `%VAR%` entries, offline/unmounted drive entries (where the drive root cannot be stat'd),
+ * unresolved `%VAR%` entries, default optional SDK tool directories (e.g. `%USERPROFILE%\.dotnet\tools`),
+ * offline/unmounted drive entries (where the drive root cannot be stat'd),
  * and inaccessible/indeterminate directories (only prunes provably missing ENOENT/ENOTDIR local absolute dirs on online drives).
  *
  * @param {string} rawUserPath
- * @param {{ platform?: string, env?: Record<string, string | undefined>, statFn?: (p: string) => any, fsOps?: { statSync?: (p: string) => any }, fs?: { statSync?: (p: string) => any } }} [opts]
+ * @param {{ platform?: string, env?: Record<string, string | undefined>, homeDir?: string | null, statFn?: (p: string) => any, fsOps?: { statSync?: (p: string) => any }, fs?: { statSync?: (p: string) => any } }} [opts]
  */
 export function computeCleanedUserPath(rawUserPath, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
@@ -1271,6 +1303,7 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
       continue;
     }
 
+    const optionalCheckOpts = { isWin, env: opts.env, homeDir: opts.homeDir };
     if (customStatFn) {
       try {
         const st = customStatFn(expanded);
@@ -1278,6 +1311,8 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
           keptEntries.push(rawEntry);
         } else if (st && typeof st.isDirectory === 'function' && !st.isDirectory()) {
           removedDead.push(rawEntry);
+        } else if (isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+          keptEntries.push(rawEntry);
         } else if (!isWin || isWinDriveRootAccessible(expanded)) {
           removedDead.push(rawEntry);
         } else {
@@ -1285,7 +1320,9 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
           keptIndeterminate.push(rawEntry);
         }
       } catch (err) {
-        if ((err?.code === 'ENOENT' || err?.code === 'ENOTDIR') && (!isWin || isWinDriveRootAccessible(expanded))) {
+        if (err?.code === 'ENOENT' && isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+          keptEntries.push(rawEntry);
+        } else if ((err?.code === 'ENOENT' || err?.code === 'ENOTDIR') && (!isWin || isWinDriveRootAccessible(expanded))) {
           removedDead.push(rawEntry);
         } else {
           keptEntries.push(rawEntry);
@@ -1305,7 +1342,9 @@ export function computeCleanedUserPath(rawUserPath, opts = {}) {
         removedDead.push(rawEntry);
       }
     } catch (err) {
-      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      if (err?.code === 'ENOENT' && isOptionalMissingUserPathEntry(expanded, entry, optionalCheckOpts)) {
+        keptEntries.push(rawEntry);
+      } else if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
         if (!isWin || isWinDriveRootAccessible(expanded)) {
           removedDead.push(rawEntry);
         } else {
@@ -1368,7 +1407,7 @@ function createDefaultWinUserPathAdapter() {
       const psExe = resolveWindowsPowerShellExe();
       execFileSync(psExe, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_USER_PATH_PS], {
         encoding: 'utf8',
-        timeout: 10000,
+        timeout: 15000,
         windowsHide: true,
         shell: false,
         env: {
@@ -1425,6 +1464,7 @@ async function planPathHygieneFix(item, opts = {}) {
     const cleaned = computeCleanedUserPath(cur.value, {
       platform: 'win32',
       env: opts.env || process.env,
+      homeDir: opts.homeDir,
       statFn: opts.statFn,
       fsOps: opts.fsOps || opts.fs,
     });
@@ -1492,24 +1532,18 @@ async function resolveValidatedBackupStoreDir(opts = {}) {
 
 /**
  * @feature config-writes
- * @boundary Writes a 0600 backup of the user PATH before replacing it.
+ * @boundary Writes a 0600 record of the user PATH and snapshots it into the backup store before replacing it.
  */
 async function applyPathHygieneFix(plan, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  if (platform !== 'win32') {
-    return {
-      ...plan,
-      ok: true,
-      status: 'skipped',
-      message: plan.reason || 'POSIX PATH profiles are not auto-rewritten',
-    };
-  }
+  if (platform !== 'win32') return { ...plan, ok: true, status: 'skipped', message: plan.reason || 'POSIX PATH profiles are not auto-rewritten' };
   const adapter = opts.winUserPathAdapter || createDefaultWinUserPathAdapter();
   try {
     const cur = await adapter.readUserPath();
     const cleaned = computeCleanedUserPath(cur.value, {
       platform: 'win32',
       env: opts.env || process.env,
+      homeDir: opts.homeDir,
       statFn: opts.statFn,
       fsOps: opts.fsOps || opts.fs,
     });
@@ -1517,43 +1551,55 @@ async function applyPathHygieneFix(plan, opts = {}) {
       return { ...plan, ok: true, status: 'noop', message: 'Windows User PATH is already clean' };
     }
 
-    const storeRes = await resolveValidatedBackupStoreDir(opts);
-    if (!storeRes.ok) {
-      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${storeRes.error}` };
+    // The registry value is not a file: record it in one, then snapshot that file into the CAS store,
+    // so `hm backup list/restore/prune` see it like every other pre-mutation backup (#644).
+    const { resolveBackupConfigDir } = await loadLazyMod('backup', BACKUP_MOD_URL);
+    const configDir = resolveBackupConfigDir(opts);
+    const storeRes = await resolveValidatedBackupStoreDir(opts); // never a remote or linked store
+    if (!storeRes.ok || isRemoteOrWslUncPathLocal(configDir) || isWslUncPathLocal(configDir)) {
+      return { ...plan, ok: false, status: 'failed', error: `Aborted: ${storeRes.ok ? `refusing remote config directory (${configDir})` : storeRes.error}` };
     }
-    const backupDir = storeRes.backupDir;
-    const ts = new Date().toISOString().replace(/[:.]/g, '-');
-    const tok = crypto.randomBytes(4).toString('hex');
-    const backupPath = path.join(backupDir, `path-hygiene-${ts}-${tok}.json`);
-    const backupPayload = JSON.stringify(
-      {
-        action: 'doctor-fix-path-hygiene',
-        timestamp: new Date().toISOString(),
-        registryKey: 'HKCU\\Environment\\Path',
-        valueKind: cur.kind,
-        previousValue: cur.value,
-        nextValue: cleaned.cleanedPath,
-        removedDead: cleaned.removedDead,
-        removedDuplicates: cleaned.removedDuplicates,
-      },
-      null,
-      2
-    ) + '\n';
-    writeFileAtomic(backupPath, backupPayload, { mode: 0o600, platform, tmpPrefix: '.hm-path-bak', expectedHash: null });
-
+    const backupPayload = `${JSON.stringify({
+      action: 'doctor-fix-path-hygiene', timestamp: new Date().toISOString(), registryKey: 'HKCU\\Environment\\Path', valueKind: cur.kind,
+      previousValue: cur.value, nextValue: cleaned.cleanedPath, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+    }, null, 2)}\n`;
+    // Stage directly via O_CREAT|O_EXCL in a verified physical directory, pinning dev/ino on the open fd (#644).
+    const staged = stageInPhysicalDir(configDir, `path-hygiene-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.json`, backupPayload);
+    if (!staged.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${staged.error}` };
+    let backup, stagedCheck, cleanup;
+    try {
+      backup = await invokeBackupStrict('doctor-fix-path-hygiene', [staged.filePath], {
+        ...opts, note: 'Before cleaning the Windows User PATH', fileTargets: [staged.filePath], expectedFileIds: staged.expectedFileIds, requireComplete: true,
+      });
+      if (backup.ok) {
+        // Re-verify the staged PATH record content (fd/stat/SHA-256 + physical dir chain) and captured snapshot hash before registry write (#837).
+        stagedCheck = verifyStagedFile(configDir, staged);
+        if (stagedCheck.ok && Array.isArray(backup.snapshot?.entries)) {
+          const targetNorm = normalizeFsPath(path.resolve(staged.filePath));
+          const matchedEntry = backup.snapshot.entries.some(
+            (e) => e?.kind === 'file' && typeof e.path === 'string' && normalizeFsPath(path.resolve(e.path)) === targetNorm && e.sha256 === staged.sha256
+          );
+          if (!matchedEntry && (typeof opts.createBackup !== 'function' || backup.snapshot.entries.length > 0)) {
+            stagedCheck = { ok: false, error: 'backup snapshot did not capture the verified PATH record hash' };
+          }
+        }
+      }
+    } finally {
+      cleanup = removePinnedFile(staged.filePath, staged.stat, staged.sha256, staged.fd); // keeps POSIX fd open until cleanup finishes
+    }
+    if (!backup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${backup.error}${cleanup.ok ? '' : ` (staged PATH record retained at ${staged.filePath}: ${cleanup.error})`}` };
+    if (stagedCheck && !stagedCheck.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: ${stagedCheck.error}${cleanup.ok ? '' : ` (staged PATH record retained at ${staged.filePath}: ${cleanup.error})`}` };
+    if (!cleanup.ok) return { ...plan, ok: false, status: 'failed', error: `Aborted: backup ${backup.backupId} succeeded, but could not remove staged PATH record at ${staged.filePath}: ${cleanup.error}` };
+    if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
+    // The backup can wait on the store lock: never write over a PATH that changed in the meantime.
+    const now = await adapter.readUserPath();
+    if (opts.signal?.aborted) return { ...plan, ok: false, status: 'cancelled', cancelled: true, error: 'Cancelled before the User PATH was written' };
+    if (now.value !== cur.value || now.kind !== cur.kind) return { ...plan, ok: false, status: 'failed', error: 'Aborted: the User PATH changed during the backup; run the fix again' };
     const writeRes = await adapter.writeUserPath(cleaned.cleanedPath, cur.kind);
-    if (writeRes && writeRes.ok === false) {
-      return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
-    }
+    if (writeRes && writeRes.ok === false) return { ...plan, ok: false, status: 'failed', error: writeRes.error || 'Failed to write User PATH' };
     return {
-      ...plan,
-      ok: true,
-      status: 'applied',
-      backupPath,
-      valueKind: cur.kind,
-      removedDead: cleaned.removedDead,
-      removedDuplicates: cleaned.removedDuplicates,
-      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${path.basename(backupPath)})`,
+      ...plan, ok: true, status: 'applied', backupId: backup.backupId, valueKind: cur.kind, removedDead: cleaned.removedDead, removedDuplicates: cleaned.removedDuplicates,
+      message: `Cleaned User PATH: removed ${cleaned.removedDead.length} dead, ${cleaned.removedDuplicates.length} duplicate entry(ies) (preserved ${cur.kind}; backup: ${backup.backupId})`,
     };
   } catch (err) {
     return { ...plan, ok: false, status: 'failed', error: err?.message || String(err) };
@@ -1798,11 +1844,9 @@ async function applyArtifactFix(plan, opts) {
     clean = createGuardedMutators(updater, null).cleanLeftoverArtifacts;
   }
   const list = Array.isArray(plan.artifacts) ? plan.artifacts : plan.artifact ? [plan.artifact] : [];
-  const res = await clean(list, {
-    includeDirs: Boolean(plan.includeDirs),
-    keepLatestOld: false,
-    signal: opts.signal,
-  });
+  // A failed backup blocks the deletion unless `--force` (#644); MCP and the TUI fix list never force.
+  const res = await clean(list, { includeDirs: Boolean(plan.includeDirs), keepLatestOld: false, signal: opts.signal, force: opts.force === true });
+  if (res.backupBlocked) return { ...plan, ok: false, status: 'failed', error: `${res.backupWarning} Pass --force to remove it without a backup.` };
   const errors = Array.isArray(res.errors) ? res.errors : [];
   // A failed backup or a skipped item is worth knowing even when other items were removed.
   const warnings = res.backupWarning ? [res.backupWarning] : [];
@@ -1839,7 +1883,7 @@ async function applyArtifactFix(plan, opts) {
     ...counts,
     ok: true,
     status: 'applied',
-    warnings,
+    warnings, ...(res.backupId ? { backupId: res.backupId } : {}),
     message: `Removed ${counts.removedCount} leftover artifact(s), freed ${formatBytes(counts.freedBytes)}`,
   };
 }
@@ -2014,7 +2058,7 @@ async function applyAddToPathFix(plan, opts = {}) {
       if (typeof opts.onLine === 'function') opts.onLine(line, false);
     },
     // A fix-all run appends every PATH line to the same profile: one snapshot covers them all.
-    { signal: opts.signal, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
+    { signal: opts.signal, requireBackup: opts.requireBackup === true, ...(opts.batches?.path ? { mutationBatch: opts.batches.path } : {}) }
   );
   if (!res?.ok) {
     return { ...plan, ok: false, status: 'failed', error: res?.error || lines.join(' ') || 'Failed to add directory to PATH' };
@@ -2022,7 +2066,7 @@ async function applyAddToPathFix(plan, opts = {}) {
   return {
     ...plan,
     ok: true,
-    status: 'applied',
+    status: 'applied', ...(res.backupId ? { backupId: res.backupId } : {}),
     message: lines[lines.length - 1] || `Added ${trust.dir} to User PATH`,
   };
 }
@@ -3035,142 +3079,6 @@ async function applyMcpWindowsFix(plan, opts = {}) {
 // Tier 2 Fixer 2: skill-duplicate (symlink/junction conversion or safe removal)
 // ═════════════════════════════════════════════════════════════════════════════
 
-function getAllowedSkillRootSpecs(opts = {}) {
-  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const isWin = platform === 'win32';
-  const home = path.resolve(opts.homeDir || os.homedir());
-  const specs = [
-    { rootPath: path.join(home, '.agents', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.claude', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.codex', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.cursor', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.gemini', 'antigravity', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.hermes', 'skills'), anchor: home },
-    { rootPath: path.join(home, '.config', 'opencode', 'skills'), anchor: home },
-  ];
-  if (isWin) {
-    const localAppData = path.resolve(opts.localAppDataDir || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'));
-    const anchor = isPathInsideDir(localAppData, home, platform) ? home : localAppData;
-    specs.push({ rootPath: path.join(localAppData, 'hermes', 'skills'), anchor });
-  }
-  if (Array.isArray(opts.allowedSkillRoots)) {
-    for (const r of opts.allowedSkillRoots) {
-      if (typeof r === 'string' && r.trim()) {
-        const abs = path.resolve(r.trim());
-        specs.push({ rootPath: abs, anchor: path.dirname(abs) });
-      }
-    }
-  }
-  return specs;
-}
-
-/**
- * Compute a deterministic content fingerprint across the ENTIRE skill directory tree
- * (every relative file path + SHA-256 of contents). Refuses internal symlinks and excessive trees.
- *
- * @param {string} dirPath
- */
-function fingerprintSkillTree(dirPath) {
-  const relEntries = [];
-  let totalBytes = 0;
-  let totalFiles = 0;
-  const stack = [dirPath];
-
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(cur, { withFileTypes: true });
-    } catch (err) {
-      return { ok: false, error: `Unable to read skill directory ${cur}: ${err?.message || err}` };
-    }
-    for (const ent of entries) {
-      const full = path.join(cur, ent.name);
-      const lst = lstatSafe(full);
-      if (!lst) return { ok: false, error: `Unable to stat ${full}` };
-      if (lst.isSymbolicLink()) {
-        return { ok: false, error: `Skill directory contains internal symlink (${full}); skipping automatic deduplication` };
-      }
-      const rel = path.relative(dirPath, full).replace(/\\/g, '/');
-      if (lst.isDirectory()) {
-        relEntries.push(`D:${rel}`);
-        stack.push(full);
-      } else if (lst.isFile()) {
-        totalFiles++;
-        totalBytes += lst.size;
-        if (totalFiles > MAX_SKILL_TREE_FILES || totalBytes > MAX_SKILL_TREE_BYTES) {
-          return { ok: false, error: 'Skill directory exceeds safety cap for tree comparison' };
-        }
-        const read = readFileSingleFd(full, MAX_BACKUP_FILE_BYTES);
-        if (!read.ok) {
-          return { ok: false, error: `Cannot compare companion file ${rel}: ${read.error}` };
-        }
-        const execBit = process.platform === 'win32' ? '0' : (lst.mode & 0o111) !== 0 ? '1' : '0';
-        relEntries.push(`F:${rel}:${execBit}:${read.sha256}`);
-      } else {
-        return { ok: false, error: `Unsupported file type in skill directory (${rel})` };
-      }
-    }
-  }
-
-  relEntries.sort();
-  const treeHash = crypto.createHash('sha256').update(relEntries.join('\n')).digest('hex');
-  return { ok: true, treeHash, bytes: totalBytes, files: totalFiles };
-}
-
-function validateSkillDirInsideAllowedRoots(skillDir, rootSpecs, platform) {
-  const absDir = path.resolve(skillDir);
-  let matched = null;
-  for (const spec of rootSpecs) {
-    const rootAbs = path.resolve(spec.rootPath);
-    if (isPathInsideDir(absDir, rootAbs, platform) && normalizeFsPath(absDir) !== normalizeFsPath(rootAbs)) {
-      matched = spec;
-      break;
-    }
-  }
-  if (!matched) {
-    return { ok: false, error: `Refusing skill directory outside known skill roots (${absDir})` };
-  }
-  const anc = verifyNoSymlinkedAncestors(matched.anchor, absDir, 'skill directory', platform);
-  if (!anc.ok) return anc;
-  const skillMd = path.join(absDir, 'SKILL.md');
-  const mdStat = lstatSafe(skillMd);
-  if (!mdStat || mdStat.isSymbolicLink() || !mdStat.isFile()) {
-    return { ok: false, error: `Missing regular SKILL.md inside ${absDir}` };
-  }
-  return { ok: true, dir: absDir, realDir: anc.realDir, skillMd };
-}
-
-function collectSymlinkReferencedSkillRealDirs(sk) {
-  const protectedRealDirs = new Set();
-  const addProtectedDir = (p) => {
-    if (typeof p !== 'string' || !p.trim()) return;
-    const abs = path.resolve(p.trim());
-    const dir = path.basename(abs).toLowerCase() === 'skill.md' ? path.dirname(abs) : abs;
-    const real = realpathSafe(dir) || dir;
-    protectedRealDirs.add(normalizeFsPath(real));
-  };
-  for (const rec of Array.isArray(sk?.copyHashes) ? sk.copyHashes : []) {
-    if (!rec || typeof rec !== 'object') continue;
-    if (rec.referencedBySymlink) {
-      addProtectedDir(rec.realPath || rec.path);
-    }
-    if (rec.isSymlink && !rec.isDanglingSymlink && rec.realPath) {
-      addProtectedDir(rec.realPath);
-    }
-  }
-  for (const loc of Array.isArray(sk?.locations) ? sk.locations : []) {
-    if (!loc || typeof loc !== 'object') continue;
-    if (loc.referencedBySymlink) {
-      addProtectedDir(loc.realPath || loc.path);
-    }
-    if (loc.isSymlink && !loc.isDanglingSymlink && loc.realPath) {
-      addProtectedDir(loc.realPath);
-    }
-  }
-  return protectedRealDirs;
-}
-
 function planSkillDuplicateFix(item, opts = {}) {
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
   const isWin = platform === 'win32';
@@ -3191,116 +3099,40 @@ function planSkillDuplicateFix(item, opts = {}) {
     return { ...base, ok: true, status: 'noop', reason: 'Fewer than 2 skill locations found' };
   }
 
-  const rootSpecs = getAllowedSkillRootSpecs(opts);
-  const home = path.resolve(opts.homeDir || os.homedir());
-  const sharedAgentsRoot = normalizeFsPath(path.join(home, '.agents', 'skills'));
-  const symlinkReferencedRealDirs = collectSymlinkReferencedSkillRealDirs(sk);
+  const evalRes = evaluateSkillDuplicateCopies(sk, {
+    fallbackPath: item?.path || null,
+    platform,
+    homeDir: opts.homeDir,
+    localAppDataDir: opts.localAppDataDir,
+    allowedSkillRoots: opts.allowedSkillRoots,
+    canonicalDir: opts.canonicalDir,
+    requireTrustedRoots: true,
+    readFile: readFileSingleFd,
+    verifyAncestors: verifyNoSymlinkedAncestors,
+  });
 
-  // Collect distinct physical non-symlink skill directories (also detect on-disk symlinks referencing any copy)
-  const physicalByReal = new Map();
-  for (const rawFile of rawPaths) {
-    if (typeof rawFile !== 'string' || !rawFile.trim()) continue;
-    const absFile = path.resolve(rawFile.trim());
-    const skillDir = path.basename(absFile).toLowerCase() === 'skill.md' ? path.dirname(absFile) : absFile;
-    const lst = lstatSafe(skillDir);
-    if (!lst) continue;
-    if (lst.isSymbolicLink()) {
-      const targetReal = realpathSafe(skillDir);
-      if (targetReal) symlinkReferencedRealDirs.add(normalizeFsPath(targetReal));
-      continue;
-    }
-    if (!lst.isDirectory()) continue;
-    const realDir = realpathSafe(skillDir);
-    if (!realDir) continue;
-    const normReal = normalizeFsPath(realDir);
-    if (!physicalByReal.has(normReal)) {
-      physicalByReal.set(normReal, { dir: skillDir, realDir, normReal, skillFile: absFile });
-    }
-  }
-
-  const physicalList = [...physicalByReal.values()];
-  if (physicalList.length < 2) {
+  if (evalRes.verdict === 'noop' || evalRes.verdict === 'unverified-synthetic') {
     return {
       ...base,
       ok: true,
       status: 'noop',
-      reason: 'Skill locations already share a single physical directory (symlinked)',
+      reason: evalRes.reason || 'Skill locations already share a single physical directory (symlinked)',
     };
   }
-
-  // Pick canonical directory strictly from TRUSTED global skill roots (never link a global skill into a repo checkout!)
-  const trustedPhysical = physicalList.filter((p) => validateSkillDirInsideAllowedRoots(p.dir, rootSpecs, platform).ok);
-  if (trustedPhysical.length === 0) {
+  if (evalRes.verdict === 'failed') {
+    return { ...base, ok: false, status: 'failed', error: evalRes.reason || 'Canonical skill directory validation failed' };
+  }
+  if (evalRes.verdict !== 'identical' || !evalRes.canonical || !evalRes.canonFp || evalRes.duplicateDirs.length === 0) {
     return {
       ...base,
       ok: true,
       status: 'skipped',
-      reason: 'No skill copy resides in a trusted global skill root; skipping automatic deduplication',
+      ...(evalRes.skippedReasons.length > 0 ? { skippedReasons: evalRes.skippedReasons } : {}),
+      reason: evalRes.reason || 'No identical removable physical duplicate skill directories found',
     };
   }
 
-  let canonical = null;
-  if (typeof opts.canonicalDir === 'string' && opts.canonicalDir.trim()) {
-    const normCanon = normalizeFsPath(path.resolve(opts.canonicalDir.trim()));
-    canonical = trustedPhysical.find((p) => normalizeFsPath(p.dir) === normCanon) || null;
-  }
-  if (!canonical) {
-    canonical =
-      trustedPhysical.find((p) => symlinkReferencedRealDirs.has(p.normReal)) ||
-      trustedPhysical.find((p) => normalizeFsPath(p.dir).startsWith(sharedAgentsRoot + path.sep)) ||
-      trustedPhysical[0];
-  }
-
-  const canonRootCheck = validateSkillDirInsideAllowedRoots(canonical.dir, rootSpecs, platform);
-  if (!canonRootCheck.ok) {
-    return { ...base, ok: false, status: 'failed', error: canonRootCheck.error };
-  }
-
-  // Fingerprint complete canonical tree (SKILL.md + all companion files!)
-  const canonFp = fingerprintSkillTree(canonical.dir);
-  if (!canonFp.ok) {
-    return { ...base, ok: true, status: 'skipped', reason: canonFp.error };
-  }
-
-  const duplicateDirs = [];
-  const skippedReasons = [];
-  let totalBytes = 0;
-
-  for (const cand of physicalList) {
-    if (cand.normReal === canonical.normReal) continue;
-    // NEVER remove or replace a physical copy that another symlink points to!
-    if (symlinkReferencedRealDirs.has(cand.normReal)) {
-      skippedReasons.push(`Preserved ${cand.dir} (referenced by existing symlink)`);
-      continue;
-    }
-    const check = validateSkillDirInsideAllowedRoots(cand.dir, rootSpecs, platform);
-    if (!check.ok) {
-      skippedReasons.push(check.error);
-      continue;
-    }
-    const dupFp = fingerprintSkillTree(check.dir);
-    if (!dupFp.ok) {
-      skippedReasons.push(`${check.dir}: ${dupFp.error}`);
-      continue;
-    }
-    if (dupFp.treeHash !== canonFp.treeHash) {
-      skippedReasons.push(`Companion files differ between ${canonical.dir} and ${check.dir}; review manually`);
-      continue;
-    }
-    totalBytes += dupFp.bytes;
-    duplicateDirs.push(check.dir);
-  }
-
-  if (duplicateDirs.length === 0) {
-    return {
-      ...base,
-      ok: true,
-      status: 'skipped',
-      ...(skippedReasons.length > 0 ? { skippedReasons } : {}),
-      reason: skippedReasons[0] || 'No identical removable physical duplicate skill directories found',
-    };
-  }
-
+  const { canonical, canonFp, duplicateDirs, skippedReasons, totalBytes } = evalRes;
   const linkKind = isWin ? 'junction' : 'symlink';
   const summary =
     mode === 'symlink'
@@ -3314,6 +3146,7 @@ function planSkillDuplicateFix(item, opts = {}) {
     skillName: sk.name || path.basename(canonical.dir),
     canonicalDir: canonical.dir,
     canonicalTreeHash: canonFp.treeHash,
+    canonicalRawTreeHash: canonFp.rawTreeHash,
     duplicateDirs,
     estimatedBytes: totalBytes,
     summary,
@@ -3327,6 +3160,13 @@ function planSkillDuplicateFix(item, opts = {}) {
       `Reclaim:   ~${formatBytes(totalBytes)} (verified pre-mutation backup required)`,
     ],
   };
+}
+
+function canonicalTreeMatchesPlan(fp, plan) {
+  if (!fp.ok) return false;
+  if (plan.canonicalTreeHash && fp.treeHash !== plan.canonicalTreeHash) return false;
+  if (plan.canonicalRawTreeHash && fp.rawTreeHash !== plan.canonicalRawTreeHash) return false;
+  return true;
 }
 
 /**
@@ -3346,20 +3186,20 @@ async function applySkillDuplicateFix(plan, opts = {}) {
   if (!canonReal) {
     return { ...plan, ok: false, status: 'failed', error: 'Unable to resolve canonical skill directory realpath' };
   }
-  const canonFp = fingerprintSkillTree(plan.canonicalDir);
-  if (!canonFp.ok || (plan.canonicalTreeHash && canonFp.treeHash !== plan.canonicalTreeHash)) {
+  const canonFp = fingerprintSkillTree(plan.canonicalDir, { platform, readFile: readFileSingleFd });
+  if (!canonicalTreeMatchesPlan(canonFp, plan)) {
     return { ...plan, ok: false, status: 'failed', error: 'Aborted: canonical skill directory changed since preview' };
   }
 
   for (const dupDir of plan.duplicateDirs) {
-    const check = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform);
+    const check = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!check.ok) {
       return { ...plan, ok: false, status: 'failed', error: check.error };
     }
     if (normalizeFsPath(check.realDir) === normalizeFsPath(canonReal)) {
       return { ...plan, ok: false, status: 'failed', error: 'Duplicate path resolves to canonical physical directory' };
     }
-    const dupFp = fingerprintSkillTree(dupDir);
+    const dupFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
     if (!dupFp.ok || dupFp.treeHash !== canonFp.treeHash) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted: duplicate copy ${dupDir} diverged from canonical tree` };
     }
@@ -3445,19 +3285,19 @@ async function applySkillDuplicateFix(plan, opts = {}) {
   let freedBytes = 0;
   for (const dupDir of plan.duplicateDirs) {
     // Recheck canonical skill directory identity & fingerprint AFTER backup before EVERY destructive op!
-    const postCanonCheck = validateSkillDirInsideAllowedRoots(plan.canonicalDir, rootSpecs, platform);
+    const postCanonCheck = validateSkillDirInsideAllowedRoots(plan.canonicalDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!postCanonCheck.ok || normalizeFsPath(postCanonCheck.realDir) !== normalizeFsPath(canonReal)) {
       return { ...plan, ok: false, status: 'failed', error: 'Aborted after backup: canonical skill directory changed or moved' };
     }
-    const postCanonFp = fingerprintSkillTree(plan.canonicalDir);
-    if (!postCanonFp.ok || postCanonFp.treeHash !== canonFp.treeHash) {
+    const postCanonFp = fingerprintSkillTree(plan.canonicalDir, { platform, readFile: readFileSingleFd });
+    if (!postCanonFp.ok || postCanonFp.treeHash !== canonFp.treeHash || postCanonFp.rawTreeHash !== canonFp.rawTreeHash) {
       return { ...plan, ok: false, status: 'failed', error: 'Aborted after backup: canonical skill tree was modified while backup ran' };
     }
-    const recheck = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform);
+    const recheck = validateSkillDirInsideAllowedRoots(dupDir, rootSpecs, platform, verifyNoSymlinkedAncestors);
     if (!recheck.ok) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${recheck.error}` };
     }
-    const postFp = fingerprintSkillTree(dupDir);
+    const postFp = fingerprintSkillTree(dupDir, { platform, readFile: readFileSingleFd });
     if (!postFp.ok || postFp.treeHash !== canonFp.treeHash) {
       return { ...plan, ok: false, status: 'failed', error: `Aborted after backup: ${dupDir} changed while backup ran` };
     }
@@ -4625,29 +4465,12 @@ function lspUnwiredHarnessIds(item, lspInstall) {
 
 async function planLspUnwiredFix(item, opts = {}) {
   const lspInstall = await loadLazyMod('lspInstall', LSP_INSTALL_MOD_URL);
-  const lsp = item?.lsp || {};
-  const base = {
-    kind: 'lsp-unwired',
-    key: item?.key || `lsp-unwired:${lsp.id}`,
-    title: item?.title || 'Wire LSP into harnesses',
-    fixTier: FIX_TIERS.CONFIRM_WITH_DIFF,
-    targetPath: null,
-    item,
-  };
-  const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
-  if (harnessIds.length === 0) return { ...base, ok: true, status: 'skipped', reason: 'No LSP-capable harness to wire' };
-  const plan = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
-  if (!plan.ok) return { ...base, ok: true, status: 'skipped', reason: plan.error };
-  const writes = plan.targets.filter((t) => t.status === 'add' || t.status === 'replace');
-  const lines = plan.targets.map((t) => `${t.label}: ${t.status} ${t.path} (${t.reason})`);
-  if (writes.length === 0) return { ...base, ok: true, status: 'skipped', reason: lines.join('; ') };
-  return {
-    ...base,
-    ok: true,
-    status: 'planned',
-    summary: `Wire ${lsp.name || plan.serverName} into ${writes.map((t) => t.label).join(', ')}`,
-    previewLines: [`Command: ${plan.command}`, ...lines, 'Note:    A backup of each changed file runs first'],
-  };
+  return planLspUnwiredFixImpl(item, opts, {
+    lspInstall,
+    buildRedactedUnifiedDiff,
+    FIX_TIERS,
+    harnessIds: lspUnwiredHarnessIds(item, lspInstall),
+  });
 }
 
 /**
@@ -4661,7 +4484,7 @@ async function applyLspUnwiredFix(plan, opts = {}) {
   const lsp = item.lsp || {};
   const harnessIds = lspUnwiredHarnessIds(item, lspInstall);
   // Plan again: the files may have changed since the preview.
-  const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform });
+  const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform, cwd: opts.cwd });
   if (!fresh.ok) return { ...plan, ok: false, status: 'failed', error: fresh.error };
   let applied;
   try {
@@ -4674,7 +4497,7 @@ async function applyLspUnwiredFix(plan, opts = {}) {
   if (failed.length > 0) {
     return { ...plan, ok: false, status: 'failed', backupId: applied.backupId, error: failed.map((t) => `${t.label}: ${t.reason}`).join('; ') };
   }
-  const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env });
+  const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env, cwd: opts.cwd });
   const labels = verified.map((id) => lspInstall.LSP_HARNESS_LABELS[id]).join(', ') || 'no harness';
   return {
     ...plan,
@@ -7432,7 +7255,7 @@ const DUP_PARAGRAPH_IO = {
 };
 
 export function promotedTier(item) {
-  return configFixTier(item) || instructionFixTier(item) || installFindingTier(item);
+  return configFixTier(item) || instructionFixTier(item) || installFindingTier(item) || skillDisclosureFixTier(item);
 }
 
 const FINDING_IO = {
@@ -7517,6 +7340,7 @@ export async function planDoctorFix(item, opts = {}) {
   if (configFixTier(item)) return planConfigFinding(item, opts, FINDING_IO);
   if (instructionFixTier(item)) return planInstructionFinding(item, opts, FINDING_IO);
   if (installFindingTier(item)) return planInstallFinding(item, opts, FINDING_IO);
+  if (skillDisclosureFixTier(item)) return planSkillDisclosureFinding(item, opts, FINDING_IO);
   if (isDuplicateParagraphItem(item)) {
     return planDuplicateParagraphFix(opts.dupItems || item, opts, DUP_PARAGRAPH_IO);
   }
@@ -7560,8 +7384,10 @@ export async function planDoctorFix(item, opts = {}) {
     case 'npm-allow-scripts':
       return planNpmAllowScriptsFix(item, opts);
     case 'node-eol':
-    case 'node-outdated':
-      return planNodeUpgradeFix(item);
+    case 'node-outdated': {
+      const plan = planNodeUpgradeFix(item);
+      return plan.status === 'skipped' ? { ...plan, remediationSteps: buildTier3RemediationSteps(item, opts) } : plan;
+    }
     default:
       return {
         ok: true,
@@ -7650,6 +7476,7 @@ export async function applyDoctorFix(plan, opts = {}) {
   }
   if (isTextPlan(plan)) return applyText(plan, opts, FINDING_IO);
   if (plan.operation === 'unlink-dangling-instruction') return applyDanglingFix(plan, opts, FINDING_IO);
+  if (plan.operation === 'skill-split') return applySkillSplitDoctorFix(plan, opts, FINDING_IO);
   if (plan.installFinding) return applyInstallFinding(plan, opts);
   switch (plan.kind) {
     case 'auth-perms':
@@ -7758,8 +7585,8 @@ export async function planDoctorFixes(diagnostics, opts = {}) {
         key: item.key,
         title: item.title,
         fixTier: effectiveTier,
-        reason: item.kind === 'path-pending-restart' ? item.detail : 'Manual-guided diagnostic',
-        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: buildTier3RemediationSteps(item, opts) }),
+        reason: item.kind === 'path-pending-restart' || item.manualOnly ? item.detail : 'Manual-guided diagnostic',
+        ...(item.kind === 'path-pending-restart' ? {} : { remediationSteps: item.remediationSteps?.length ? item.remediationSteps : buildTier3RemediationSteps(item, opts) }),
       });
       continue;
     }

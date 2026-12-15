@@ -35,12 +35,14 @@ export {
  * `jsconfig.typecheck.json` scoped to typed modules without pulling unchecked files.
  */
 const INTERNAL_MODULE_URLS = Object.freeze({
+  configBackup: new URL('./config-backup.js', import.meta.url),
   backup: new URL('./backup.js', import.meta.url),
   catalog: new URL('./catalog.js', import.meta.url),
   config: new URL('./config.js', import.meta.url),
   desktop: new URL('./desktop.js', import.meta.url),
   discover: new URL('./discover.js', import.meta.url),
   doctor: new URL('./doctor.js', import.meta.url),
+  doctorGuidance: new URL('./doctor-guidance.js', import.meta.url),
   doctorFixers: new URL('./doctor-fixers.js', import.meta.url),
   doctorWorker: new URL('./doctor-worker.js', import.meta.url),
   ecosystem: new URL('./ecosystem.js', import.meta.url),
@@ -668,10 +670,11 @@ function assertBackupScope(o, fnName, rules = {}) {
  * @param {any} diagnostics
  * @param {(item: any) => string} getItemFixTier
  */
-function projectDoctorDiagnostics(diagnostics, getItemFixTier) {
+function projectDoctorDiagnostics(diagnostics, getItemFixTier, resolveGuidance = null) {
   const items = (diagnostics.items || []).map((item) => {
     const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
     const harnessStr = typeof item.harness === 'string' ? item.harness : null;
+    const guidance = resolveGuidance ? resolveGuidance(item) : (item.guidance ?? null);
     return {
       key: item.key ?? null,
       kind: item.kind ?? null,
@@ -680,20 +683,13 @@ function projectDoctorDiagnostics(diagnostics, getItemFixTier) {
       title: item.title ?? null,
       subtitle: item.subtitle ?? null,
       detail: item.detail ?? null,
+      guidance,
       harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
       harnessName: harnessObj?.name || null,
       path: item.path || null,
       sizeBytes: item.sizeBytes ?? null,
       ...(Array.isArray(item.cleanupCommands)
-        ? {
-            cleanupCommands: item.cleanupCommands.map((cmd) => ({
-              role: cmd.role ?? null,
-              installType: cmd.installType ?? null,
-              path: cmd.path ?? null,
-              command: cmd.command ?? null,
-              note: cmd.note ?? null,
-            })),
-          }
+        ? { cleanupCommands: item.cleanupCommands.map((cmd) => ({ role: cmd.role ?? null, installType: cmd.installType ?? null, path: cmd.path ?? null, command: cmd.command ?? null, note: cmd.note ?? null })) }
         : {}),
       ...(item.cloudProvider ? { cloudProvider: item.cloudProvider } : {}),
     };
@@ -1147,6 +1143,7 @@ export async function runDoctor(opts = {}) {
       { attachDiskFootprintsAsync, buildDataDirMap },
       { scanEcosystemAsync },
       { attachLiveProbeResults },
+      { resolveDoctorItemGuidance },
       { getItemFixTier },
       { runDoctorDiagnosticsAsync },
       netMod,
@@ -1157,6 +1154,7 @@ export async function runDoctor(opts = {}) {
       loadInternalModule('sessions'),
       loadInternalModule('ecosystem'),
       loadInternalModule('doctor'),
+      loadInternalModule('doctorGuidance'),
       loadInternalModule('doctorFixers'),
       loadInternalModule('doctorWorker'),
       loadInternalModule('net'),
@@ -1282,7 +1280,7 @@ export async function runDoctor(opts = {}) {
       attachLiveProbeResults(diagnostics, liveProbes);
     }
 
-    return projectDoctorDiagnostics(diagnostics, getItemFixTier);
+    return projectDoctorDiagnostics(diagnostics, getItemFixTier, (it) => { const g = resolveDoctorItemGuidance(it); return g ? { ...g } : null; });
   });
 }
 
@@ -1894,26 +1892,24 @@ export async function loadConfig(opts = {}) {
  * @returns {Promise<import('./types.js').ApiResult<{
  *   path: string,
  *   config: import('./types.js').HmConfig,
+ *   backupId: string | null,
+ *   backupWarning?: string,
  * }>>}
  */
 export async function saveConfig(config, opts = {}) {
   return withApiOperation(opts, async ({ signal, timeoutMs, deadlineAt, opts: o }) => {
-    if (!isPlainObject(config)) {
-      throw new ApiOperationError('INVALID_ARGUMENT', 'Argument "config" must be a plain object.');
-    }
+    if (!isPlainObject(config)) throw new ApiOperationError('INVALID_ARGUMENT', 'Argument "config" must be a plain object.');
     const cfgOpts = resolveConfigDirOption(o, 'saveConfig');
     const { saveConfigSafe, replaceConfigSafe } = await loadInternalModule('config');
+    const backup = await (await loadInternalModule('configBackup')).backupConfigBeforeSave(cfgOpts, signal);
+    if (backup.code === 'ECONFLICT') throwIfInternalFailure(backup, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
+    const writeOpts = { ...cfgOpts, expectedTarget: backup.expectedTarget, ...(backup.expectedAncestor ? { expectedAncestor: backup.expectedAncestor } : {}), ...(backup.expectedHash === undefined ? {} : { expectedHash: backup.expectedHash }) };
     // Last cancellation point: the write is synchronous, so nothing can cancel it once it starts.
     assertNotAborted(signal);
-    if (deadlineAt !== null && performance.now() >= deadlineAt) {
-      throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);
-    }
-    const res = o.replace === true ? replaceConfigSafe(config, cfgOpts) : saveConfigSafe(config, cfgOpts);
+    if (deadlineAt !== null && performance.now() >= deadlineAt) throw new ApiOperationError('TIMEOUT', `Operation timed out after ${timeoutMs}ms.`);
+    const res = o.replace === true ? replaceConfigSafe(config, writeOpts) : saveConfigSafe(config, writeOpts);
     // No abort check here: an `ok` result means the config is written and must be reported.
     throwIfInternalFailure(res, 'CONFIG_WRITE_FAILED', 'Failed to save configuration.');
-    return {
-      path: res.path,
-      config: res.config,
-    };
+    return { path: res.path, config: res.config, backupId: backup.backupId ?? null, ...(backup.ok ? {} : { backupWarning: `Pre-save backup failed: ${backup.error}` }) };
   }, { awaitRunnerOnCancel: true });
 }

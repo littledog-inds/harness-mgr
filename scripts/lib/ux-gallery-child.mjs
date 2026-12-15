@@ -1,11 +1,13 @@
-// Headless TUI over fixed sample data for the UX gallery (#448). Started in place of
-// `hm remote spawn --foreground`, with the same arguments. Every service that would scan the host,
-// probe WSL, or reach the network is replaced, so no real account data can appear in a frame.
+// Headless TUI over fixed deterministic fixtures for the UX gallery and PR UX checks (#448, #755).
+// Started in place of `hm remote spawn --foreground`, with the same arguments. Every service that
+// would scan the host, probe WSL, or reach the network is replaced, so no real account data can
+// appear in a frame.
 
 import { parseArgs } from 'node:util';
 import { runHeadlessRemoteTui } from '../../src/remote/headless.js';
 import { watchSoakParent } from '../../src/remote/soak-session.js';
-import { SAMPLE_DISCOVER_OPTIONS, buildSampleState } from './sample-state.mjs';
+import { SAMPLE_DISCOVER_OPTIONS } from './sample-state.mjs';
+import { buildUxFixtureState } from './ux-fixtures.mjs';
 
 const { values } = parseArgs({
   strict: false,
@@ -13,9 +15,9 @@ const { values } = parseArgs({
 });
 const icons = values.ascii ? 'ascii' : values.nerd ? 'nerd' : 'unicode';
 const themeId = String(values.theme || 'copper-slate');
-const sample = buildSampleState({ viewMode: 'full', themeId });
-// Keeps this machine's OS and Node versions out of the bug-report preview.
-sample.config = { ...sample.config, shareSystemInfo: false };
+const fixture = process.env.HM_UX_FIXTURE || 'default';
+const seedModal = process.env.HM_UX_SEED_MODAL || null;
+const sample = buildUxFixtureState(fixture, { viewMode: 'full', themeId, seedModal });
 
 const nothing = async () => null;
 const none = async () => [];
@@ -36,11 +38,11 @@ const ctl = await runHeadlessRemoteTui({
     listWslDistros: none,
     scanWslDistro: nothing,
     scanDesktopApps: nothing,
-    scanRunningProcesses: none,
+    scanRunningProcesses: async () => sample.processInfo?.activeProcesses || [],
     scanRecentSessions: none,
     scanHostHarnessesFast: () => sample.harnesses,
     scanHostHarnesses: async () => sample.harnesses,
-    scanInstalledUtilitiesAsync: async () => sample.utilities,
+    scanInstalledUtilitiesAsync: async () => sample.utilities || [],
     scanEcosystem: async () => sample.ecosystem,
     checkLatestVersions: nothing,
     checkUtilityLatestVersions: nothing,

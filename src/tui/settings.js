@@ -1,3 +1,4 @@
+import { computeScrollWindow, isEscapeKey, isSpaceKey, ruleLine } from './primitives.js';
 import { ASK_AGENT_IDS, DEFAULT_CONFIG, getConfigPath, normalizeConfig, resolveEffectiveUi, generateEnvironmentId } from '../config.js';
 import { getPendingRecommendations } from '../advisor.js';
 import { DEFAULT_REGISTRY_URL } from '../registry.js';
@@ -797,11 +798,11 @@ export function getSettingsRows(sm, currentThemeName) {
       kind: 'enum',
       options: ASK_AGENT_OPTIONS,
       label: 'Ask Agent Default',
-      value: cfg.askAgent || 'prompt',
-      displayValue: cfg.askAgent || 'prompt',
+      value: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
+      displayValue: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
       defaultValue: 'prompt',
       resetPatch: { askAgent: null },
-      modified: Boolean(cfg.askAgent),
+      modified: Boolean(cfg.askAgent && cfg.askAgent !== 'prompt'),
       keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
       hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
     },
@@ -1330,19 +1331,6 @@ function getIgnorePickerItems(sm) {
   });
 }
 
-function computeScrollWindow(selected, totalItems, maxVisible, prevScrollStart = 0) {
-  if (totalItems <= 0 || maxVisible <= 0) {
-    return { selected: 0, scrollStart: 0, visibleCount: 0 };
-  }
-  const sel = Math.max(0, Math.min(selected || 0, totalItems - 1));
-  const cap = Math.max(1, Math.min(totalItems, maxVisible));
-  let start = Math.max(0, Math.min(prevScrollStart || 0, Math.max(0, totalItems - cap)));
-  if (sel < start) start = sel;
-  if (sel >= start + cap) start = sel - cap + 1;
-  start = Math.max(0, Math.min(start, Math.max(0, totalItems - cap)));
-  return { selected: sel, scrollStart: start, visibleCount: Math.min(cap, totalItems - start) };
-}
-
 function getBoxDimensions(totalW, totalH, isMain = false) {
   const safeW = Math.max(6, Number.isFinite(totalW) ? Math.floor(totalW) : 80);
   const safeH = Math.max(5, Number.isFinite(totalH) ? Math.floor(totalH) : 24);
@@ -1406,10 +1394,6 @@ function syncSubScroll(sm, count, opts = {}) {
   const win = computeScrollWindow(sm.subSelected, count, cap, sm.subScrollStart);
   sm.subSelected = win.selected;
   sm.subScrollStart = win.scrollStart;
-}
-
-function ruleLine(innerW) {
-  return ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 }
 
 function formatMainValue(row, valMaxW, g) {
@@ -2382,14 +2366,6 @@ export function handleSettingsModalPaste(sm, text) {
   return false;
 }
 
-function isEscapeKey(key, str) {
-  return key?.name === 'escape' || str === '\x1b';
-}
-
-function isSpaceKey(key, str) {
-  return key?.name === 'space' || str === ' ';
-}
-
 function isBackspaceKey(key, str) {
   return key?.name === 'backspace' || str === '\x7f' || str === '\b';
 }
@@ -2471,7 +2447,7 @@ function resetSingleSetting(sm, row, callbacks) {
     return true;
   }
 
-  sm.configSnapshot[row.key] = row.defaultValue;
+  sm.configSnapshot[row.key] = Object.hasOwn(row.resetPatch, row.key) ? row.resetPatch[row.key] : row.defaultValue;
   if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
     sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
   }
@@ -3131,14 +3107,14 @@ function handleMainKey(sm, str, key, callbacks, opts = {}) {
       );
       const currentVal = useEffective ? row.effectiveValue : row.value;
       const nextVal = cycleEnumValue(row.options, currentVal, forward ? 1 : -1);
-      sm.configSnapshot[row.key] = nextVal;
+      sm.configSnapshot[row.key] = row.key === 'askAgent' && nextVal === 'prompt' ? null : nextVal;
       if (row.key === 'viewMode' && sm.sessionOverrides?.viewMode) {
         sm.sessionOverrides = { ...sm.sessionOverrides, viewMode: null, viewModeSource: null };
       }
       if (row.key === 'icons' && (sm.sessionOverrides?.icons || sm.sessionOverrides?.iconOverride)) {
         sm.sessionOverrides = { ...sm.sessionOverrides, icons: null, iconOverride: null, iconsSource: null, iconsCleared: true };
       }
-      callbacks?.onSavePatch?.({ [row.key]: nextVal });
+      callbacks?.onSavePatch?.({ [row.key]: sm.configSnapshot[row.key] });
       const labelVal =
         row.key === 'discoverLimitPerCategory'
           ? formatDiscoverLimit(nextVal)

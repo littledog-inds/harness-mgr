@@ -57,11 +57,12 @@ export function appendDoctorLspInspector(kind, item, content, actionRows, innerW
   if (kind === 'lsp-unwired') {
     const lsp = item.lsp || {};
     const missingSummary = formatMissingLspHarnesses(item.missingHarnesses);
-    content.push(` ${c.bold(theme.warn(sanitizeText(lsp.name || item.title)))} ${theme.muted('· unwired LSP')}`);
+    const manualOnly = Boolean(item.manualOnly || item.scriptShim || item.fixTier === 'manual-guided');
+    content.push(` ${c.bold((manualOnly ? theme.accent2 : theme.warn)(sanitizeText(lsp.name || item.title)))} ${theme.muted(manualOnly ? '· manual LSP wiring' : '· unwired LSP')}`);
     content.push(sep);
     if (lsp.language) content.push(kvRow('Language', theme.accent2(sanitizeText(lsp.language)), innerW));
     if (lsp.command) content.push(kvRow('Command', theme.subtle(sanitizeText(lsp.command)), innerW));
-    if (missingSummary) content.push(kvRow('Missing', theme.warn(sanitizeText(missingSummary)), innerW));
+    if (missingSummary) content.push(kvRow('Missing', (manualOnly ? theme.accent2 : theme.warn)(sanitizeText(missingSummary)), innerW));
     if (item.path) content.push(kvRow('Binary', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(
@@ -70,7 +71,11 @@ export function appendDoctorLspInspector(kind, item, content, actionRows, innerW
       innerW,
       theme.subtle
     );
-    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('wire')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`);
+    actionRows.push(
+      manualOnly
+        ? `${theme.keyCap('i')} ${theme.accent2('discover')}`
+        : `${theme.keyCap('f')} ${theme.accent2('wire')}  ${theme.keyCap('i')} ${theme.accent2('discover')}`
+    );
     return true;
   }
   return false;
@@ -142,11 +147,14 @@ export function appendDoctorLspActions(actions, item, helpers) {
     return;
   }
   if (item.kind === 'lsp-unwired') {
-    actions.push({
-      label: 'Wire LSP into detected harnesses (diff preview)',
-      hint: '[f] confirm',
-      run: () => confirmApplyDoctorItemFix(item),
-    });
+    const manualOnly = Boolean(item.manualOnly || item.scriptShim || item.fixTier === 'manual-guided');
+    if (!manualOnly) {
+      actions.push({
+        label: 'Wire LSP into detected harnesses (diff preview)',
+        hint: '[f] confirm',
+        run: () => confirmApplyDoctorItemFix(item),
+      });
+    }
     actions.push({
       label: 'View in Discover (LSP)',
       hint: '[i]',

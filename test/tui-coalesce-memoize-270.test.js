@@ -329,7 +329,7 @@ function makeHarness(i) {
   };
 }
 
-async function startTui(updateHostHarness) {
+async function startTui(updateHostHarness, overrides = {}) {
   const stdin = new PassThrough();
   stdin.isTTY = true;
   stdin.setRawMode = () => {};
@@ -382,6 +382,7 @@ async function startTui(updateHostHarness) {
       checkSelfUpdate: async () => ({ updateAvailable: false, currentVersion: '2.8.1' }),
       refreshRemoteRegistry: async () => ({ ok: true, cached: true, registry: null }),
       updateHostHarness,
+      ...overrides,
     },
   });
   await ctl.waitForBackgroundHydration?.();
@@ -590,4 +591,44 @@ test('#270: runTui spinner-tick repaints and keypress navigation do zero derived
   } finally {
     tui.stop();
   }
+});
+
+test('#486 closing one TUI during a scan leaves the next session and its input handlers independent', async (t) => {
+  let releaseScan;
+  let scanStarted;
+  const started = new Promise((resolve) => { scanStarted = resolve; });
+  const pending = new Promise((resolve) => { releaseScan = resolve; });
+  let holdScan = false;
+  const first = await startTui(undefined, {
+    scanHostHarnesses: async () => {
+      if (!holdScan) return { harnesses: [makeHarness(0)], artifacts: [] };
+      scanStarted();
+      return pending;
+    },
+  });
+  t.after(() => { releaseScan({ harnesses: [], artifacts: [] }); first.stop(); });
+  holdScan = true;
+  const refreshing = first.ctl.refreshAll();
+  await started;
+  first.ctl.exit(0);
+  assert.equal(await first.ctl.waitForExit(), 0);
+  const writesAtExit = first.writes.length;
+
+  const second = await startTui();
+  t.after(second.stop);
+  releaseScan({ harnesses: [makeHarness(99)], artifacts: [] });
+  await refreshing;
+  assert.equal(first.writes.length, writesAtExit);
+  assert.deepEqual(first.ctl.state.harnesses.map((row) => row.id), [makeHarness(0).id]);
+  assert.equal(second.ctl.state.harnesses.length, 12);
+  const writesBeforeResize = second.writes.length;
+  first.stdout.columns = 78;
+  first.stdout.emit('resize');
+  assert.equal(first.stdout.listenerCount('resize'), 0);
+  assert.equal(first.writes.length, writesAtExit);
+  assert.equal(second.writes.length, writesBeforeResize);
+  second.stdout.columns = 78;
+  second.stdout.emit('resize');
+  assert.ok(second.writes.length > writesBeforeResize);
+  assert.equal(first.writes.length, writesAtExit);
 });

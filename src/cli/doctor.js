@@ -24,10 +24,7 @@ import {
   throwIfAborted,
   streamLineVerbatim,
   withCliActivity,
-  throwMissingArgumentError,
-  findCommandSpec,
 } from './shared.js';
-import { canConfirmBareRepair } from './safety.js';
 import { createCliProgress } from './progress.js';
 import { isQuietMode } from './plain.js';
 import { runDedupeRemovalPlan } from '../updater.js';
@@ -50,6 +47,14 @@ import {
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
 import { isX64OnlyUpstreamArch } from '../doctor/arch.js';
+import {
+  buildDoctorJsonPayload,
+  formatDoctorGuidanceCliLine,
+  projectNpmAllowScriptsForJson,
+} from './doctor-json.js';
+export { projectNpmAllowScriptsForJson };
+
+export { cmdRepair } from './repair.js';
 
 const VALID_DOCTOR_FORMATS = new Set(['text', 'json', 'github']);
 
@@ -179,12 +184,9 @@ export async function cmdDoctor(rawCtx) {
       hint: "Run 'hm doctor --bug-report [--open|--gh|--save <path>|--json]'.",
     });
   }
-  if (isSafeOnly && !isFixMode) {
-    throw new CliError('Option `--safe-only` requires `--fix`.', {
-      exitCode: 2,
-      code: 'INVALID_OPTION',
-      hint: "Run 'hm doctor --fix --safe-only' to apply only Tier 1 safe-auto fixes.",
-    });
+  if ((isSafeOnly || flags.has('--globs') || flags.has('--paths') || flags.has('--disable-model-invocation')) && !isFixMode) {
+    const f = isSafeOnly ? '--safe-only' : flags.has('--globs') ? '--globs' : flags.has('--paths') ? '--paths' : '--disable-model-invocation';
+    throw new CliError(`Option \`${f}\` requires \`--fix\`.`, { exitCode: 2, code: 'INVALID_OPTION', hint: "Run 'hm doctor --fix --dry-run' to preview automated fixes." });
   }
   if (hasDryRunFlag && !isFixMode) {
     throw new CliError('Option `--dry-run`/`-n` on `hm doctor` requires `--fix`.', {
@@ -315,7 +317,7 @@ export async function cmdDoctor(rawCtx) {
   const nodeRuntimePromise = isNativeDoctorMode
     ? Promise.resolve(null)
     : import('../node-runtime.js')
-        .then((m) => m.resolveNodeRuntime({ signal, skipCacheWrite: Boolean(isFixMode && hasDryRunFlag) }))
+        .then((m) => m.resolveNodeRuntime({ signal, cwd: targetCwd || process.cwd(), skipCacheWrite: Boolean(isFixMode && hasDryRunFlag) }))
         .catch(() => null);
 
   progress.start('Scanning harnesses for doctor...');
@@ -551,208 +553,7 @@ export async function cmdDoctor(rawCtx) {
 
   // `hm doctor --json` (or `--format json`) -> output explicit projected diagnostic fields ONLY (never raw harness objects)
   if (effectiveFormat === 'json') {
-    const items = (diagnostics.items || []).map((item) => {
-      const harnessObj = item.harness && typeof item.harness === 'object' ? item.harness : null;
-      const harnessStr = typeof item.harness === 'string' ? item.harness : null;
-      return {
-        key: item.key ?? null,
-        kind: item.kind ?? null,
-        fixTier: item.fixTier || getItemFixTier(item),
-        fixTierBadge: item.kind === 'path-pending-restart' ? '[info]' : getFixTierBadge(item.fixTier || getItemFixTier(item)),
-        severity: item.severity ?? null,
-        title: item.title ?? null,
-        subtitle: item.subtitle ?? null,
-        detail: item.detail ?? null,
-        harnessId: harnessObj?.id || item.harnessId || harnessStr || null,
-        harnessName: harnessObj?.name || null,
-        path: item.path || null,
-        sizeBytes: item.sizeBytes ?? null,
-        ...(Array.isArray(item.cleanupCommands)
-          ? {
-              cleanupCommands: item.cleanupCommands.map((cmd) => ({
-                role: cmd.role ?? null,
-                installType: cmd.installType ?? null,
-                path: cmd.path ?? null,
-                command: cmd.command ?? null,
-                note: cmd.note ?? null,
-              })),
-            }
-          : {}),
-        ...(item.cloudProvider ? { cloudProvider: item.cloudProvider } : {}),
-        // JSON output is captured into diagnostics: it names lifecycle events only. Command bodies can
-        // carry secrets, so they stay in the local approval preview.
-        ...(item.npmAllowScripts ? { npmAllowScripts: projectNpmAllowScriptsForJson(item.npmAllowScripts) } : {}),
-        ...(item.nodeRuntime
-          ? {
-              nodeUpgrade: {
-                managerId: item.nodeRuntime.manager?.id ?? null,
-                auto: Boolean(item.nodeRuntime.upgrade?.auto),
-                commands: [...(item.nodeRuntime.upgrade?.commands || [])],
-                reinstallCommand: item.nodeRuntime.reinstall?.command || null,
-              },
-            }
-          : {}),
-      };
-    });
-    const projectHmInstallEntry = (entry) =>
-      entry
-        ? {
-            execPath: entry.execPath ?? null,
-            binDir: entry.binDir ?? null,
-            entryPath: entry.entryPath ?? null,
-            installDir: entry.installDir ?? null,
-            installType: entry.installType ?? 'manual',
-            shimKind: entry.shimKind ?? null,
-            version: entry.version ?? null,
-            stale: Boolean(entry.stale),
-            commands: Array.isArray(entry.commands) ? [...entry.commands] : [],
-            shims: Array.isArray(entry.shims) ? [...entry.shims] : [],
-          }
-        : null;
-    const hmInstall = {
-      active: projectHmInstallEntry(diagnostics.hmInstall?.active),
-      shadowed: (diagnostics.hmInstall?.shadowed || []).map(projectHmInstallEntry),
-      isShadowed: Boolean(diagnostics.hmInstall?.isShadowed),
-      cleanupCommands: (diagnostics.hmInstall?.cleanupCommands || []).map((cmd) => ({
-        role: cmd.role ?? null,
-        installType: cmd.installType ?? null,
-        path: cmd.path ?? null,
-        command: cmd.command ?? null,
-        note: cmd.note ?? null,
-      })),
-      cloudSync: diagnostics.hmInstall?.cloudSync
-        ? {
-            provider: diagnostics.hmInstall.cloudSync.provider ?? null,
-            matchedSegment: diagnostics.hmInstall.cloudSync.matchedSegment ?? null,
-            path: diagnostics.hmInstall.cloudSync.path ?? null,
-          }
-        : null,
-    };
-    const authPresence = {
-      harnesses: (diagnostics.authPresence?.harnesses || []).map((ah) => ({
-        id: ah.id ?? null,
-        name: ah.name ?? null,
-        present: Boolean(ah.present),
-        status: ah.status || (ah.present ? 'present' : 'missing'),
-        hasAuthFile: Boolean(ah.hasAuthFile),
-        hasEnvKey: Boolean(ah.hasEnvKey),
-        expectedEnvVars: Array.isArray(ah.expectedEnvVars) ? [...ah.expectedEnvVars] : [],
-        sources: Array.isArray(ah.sources) ? [...ah.sources] : [],
-      })),
-      envVars: (diagnostics.authPresence?.envVars || []).map((ev) => ({
-        name: ev.name ?? null,
-        harnessId: ev.harnessId ?? null,
-        label: ev.label ?? null,
-        present: Boolean(ev.present),
-        status: ev.status || (ev.present ? 'present' : 'missing'),
-      })),
-      conflicts: (diagnostics.authPresence?.conflicts || []).map((cf) => ({
-        harnessId: cf.harnessId ?? null,
-        envVar: cf.envVar ?? null,
-      })),
-      overrides: (diagnostics.authPresence?.overrides || []).map((ov) => ({
-        name: ov.name ?? null,
-        kind: ov.kind ?? null,
-        harnessId: ov.harnessId ?? null,
-        label: ov.label ?? null,
-        active: Boolean(ov.active),
-        target: ov.target ?? null,
-      })),
-      items: (diagnostics.authPresence?.items || []).map((it) => ({
-        harnessId: it.auth?.id || it.harness?.id || it.harnessId || null,
-        harnessName: it.auth?.name || it.harness?.name || it.harnessName || null,
-        hasAuthFile: Boolean(it.auth?.hasAuthFile ?? it.hasAuthFile),
-        envVarsPresent: Array.isArray(it.auth?.sources)
-          ? it.auth.sources.filter((s) => s !== 'auth file')
-          : Array.isArray(it.envVarsPresent)
-            ? [...it.envVarsPresent]
-            : [],
-        authenticated: Boolean(it.auth?.present ?? it.authenticated),
-      })),
-    };
-    const nativeDoctorTargets = (diagnostics.nativeDoctorTargets || []).map((t) => ({
-      id: t.id ?? null,
-      name: t.name ?? null,
-      command: t.doctorAction?.label || null,
-    }));
-    const liveProbes = diagnostics.liveProbes?.enabled
-      ? {
-          enabled: true,
-          allowWorkspaceMcp: Boolean(diagnostics.liveProbes.allowWorkspaceMcp),
-          mcpServers: (diagnostics.liveProbes.mcpServers || []).map((s) => ({
-            name: s.name ?? null,
-            source: s.source ?? null,
-            harnessId: s.harnessId ?? null,
-            transport: s.transport ?? null,
-            scope: s.scope ?? 'global',
-            workspaceScoped: Boolean(s.workspaceScoped),
-            configPath: s.configPath ?? null,
-            ...(s.url ? { url: s.url } : {}),
-            status: s.status ?? null,
-            severity: s.severity ?? null,
-            toolCount: s.toolCount ?? null,
-            contextTokens: s.contextTokens ?? null,
-            contextCostLevel: s.contextCostLevel ?? 'none',
-            latencyMs: Number(s.latencyMs || 0),
-            ...(s.httpStatus ? { httpStatus: s.httpStatus } : {}),
-            ...(s.serverInfo ? { serverInfo: s.serverInfo } : {}),
-            ...(s.protocolVersion ? { protocolVersion: s.protocolVersion } : {}),
-            ...(s.error ? { error: s.error } : {}),
-            ...(s.note ? { note: s.note } : {}),
-            ...(s.skippedReason ? { skippedReason: s.skippedReason } : {}),
-          })),
-          auth: (diagnostics.liveProbes.auth || []).map((a) => ({
-            harnessId: a.harnessId ?? null,
-            name: a.name ?? null,
-            installed: Boolean(a.installed),
-            authPath: a.authPath ?? null,
-            tokenStatus: a.tokenStatus ?? 'missing',
-            expiresAt: a.expiresAt ?? null,
-            expiryAge: a.expiryAge ?? null,
-            hasOAuth: Boolean(a.hasOAuth),
-            conflicts: Array.isArray(a.conflicts)
-              ? a.conflicts.map((cf) => ({ envVar: cf.envVar ?? null, message: cf.message ?? null }))
-              : [],
-            cliStatus: a.cliStatus ?? 'not-run',
-            cliDetail: a.cliDetail ?? null,
-            severity: a.severity ?? 'info',
-          })),
-          summary: diagnostics.liveProbes.summary || null,
-        }
-      : undefined;
-    console.log(
-      JSON.stringify(
-        {
-          schemaVersion: JSON_SCHEMA_VERSION,
-          summary: diagnostics.summary,
-          items,
-          configSyntax: diagnostics.configSyntax,
-          pathHygiene: diagnostics.pathHygiene,
-          hmInstall,
-          toolchains: diagnostics.toolchains,
-          authPresence,
-          nativeDoctorTargets,
-          nodeRuntime: diagnostics.nodeRuntime ?? null,
-          ...(diagnostics.projectManifest
-            ? {
-                projectManifest: {
-                  found: Boolean(diagnostics.projectManifest.found),
-                  valid: Boolean(diagnostics.projectManifest.valid),
-                  status: diagnostics.projectManifest.status ?? null,
-                  file: diagnostics.projectManifest.relPath ?? null,
-                  checks: diagnostics.projectManifest.checks ?? null,
-                  errors: Array.isArray(diagnostics.projectManifest.errors)
-                    ? [...diagnostics.projectManifest.errors]
-                    : [],
-                },
-              }
-            : {}),
-          ...(liveProbes ? { liveProbes } : {}),
-        },
-        null,
-        2
-      )
-    );
+    console.log(JSON.stringify(buildDoctorJsonPayload(diagnostics), null, 2));
     setCiExitCodeIfNeeded();
     return;
   }
@@ -792,6 +593,10 @@ export async function cmdDoctor(rawCtx) {
       preserveWhitespace: true,
     });
   };
+  const logGuidance = (itemOrKind) => {
+    const line = formatDoctorGuidanceCliLine(itemOrKind);
+    if (line) logWrapped(line, { indent: subIndent, continuationIndent: subIndent + 2 });
+  };
 
   console.log(`\n${c.bold(c.cyan('Harness Doctor'))}`);
   console.log(`${c.gray(dividerLine(cols))}\n`);
@@ -799,6 +604,7 @@ export async function cmdDoctor(rawCtx) {
   const pendingPath = (diagnostics.items || []).filter((it) => it.kind === 'path-pending-restart');
   for (const item of pendingPath) {
     logWrapped(cleanSingleLine(item.detail), { prefix: `${c.cyan('[info] [PATH]')} ${cleanSingleLine(item.title)}: ` });
+    logGuidance(item);
   }
 
   for (const h of harnesses) {
@@ -821,6 +627,7 @@ export async function cmdDoctor(rawCtx) {
         `Run hm repair ${cleanSingleLine(h.id)} (or hm doctor --fix, or press [f] in Doctor tab)`,
         { prefix: 'Fix:      ' }
       );
+      logGuidance('repair');
       console.log('');
     }
     if (h.installed && !h.inPath && h.addToPathAction && !pendingPath.some((it) => it.key === `path:${h.id}`)) {
@@ -835,6 +642,7 @@ export async function cmdDoctor(rawCtx) {
         `Press [p] in hm to add ${asciiVerbatim(cleanSingleLine(h.addToPathAction.dir || ''))} to User PATH`,
         { prefix: 'Fix:    ' }
       );
+      logGuidance('path');
       console.log('');
     }
     if (h.installed && h.duplicates?.length) {
@@ -868,6 +676,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(`Run hm dedupe ${cleanSingleLine(h.id)} (or press [d] in Doctor tab)`, {
         prefix: 'Resolve:   ',
       });
+      logGuidance('duplicate');
       console.log('');
     }
     if (h.installed && h.archMismatch) {
@@ -890,6 +699,7 @@ export async function cmdDoctor(rawCtx) {
           style: c.cyan,
         });
       }
+      logGuidance({ kind: 'arch', severity: archLevel });
       console.log('');
     }
     if (h.shimOnly) {
@@ -899,6 +709,7 @@ export async function cmdDoctor(rawCtx) {
         continuationIndent: detailIndent,
         prefix: `${c.gray('[SHIM]')}   ${safeName}: `,
       });
+      logGuidance('shim');
       console.log('');
     }
   }
@@ -959,6 +770,7 @@ export async function cmdDoctor(rawCtx) {
           }
         );
       }
+      logGuidance(it);
     }
     console.log('');
   }
@@ -977,6 +789,7 @@ export async function cmdDoctor(rawCtx) {
     });
     if (it.path) logWrapped(asciiVerbatim(cleanSingleLine(it.path)), { prefix: 'App:    ', preserveWhitespace: true });
     if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
+    logGuidance(it);
     console.log('');
   }
 
@@ -988,6 +801,7 @@ export async function cmdDoctor(rawCtx) {
     if (it.cliCompanion?.bundledPath) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.bundledPath)), { prefix: 'Found:  ', preserveWhitespace: true });
     if (it.cliCompanion?.hint) logWrapped(asciiVerbatim(cleanSingleLine(it.cliCompanion.hint)), { prefix: 'Fix:    ', style: c.cyan, preserveWhitespace: true });
     else if (it.detail) logWrapped(detailVerbatim(it), { prefix: 'Note:   ', style: c.gray });
+    logGuidance(it);
     console.log('');
   }
 
@@ -1021,6 +835,7 @@ export async function cmdDoctor(rawCtx) {
     }
     console.log('');
     logWrapped('Run hm clean to remove .old binaries (or hm clean --all to also delete .broken-* dirs).');
+    logGuidance('artifact');
     console.log('');
   }
 
@@ -1048,6 +863,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.red(fmt)} `,
       });
       logPath('', cfg.filePath);
+      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath, winTomlBackslash: cfg.format === 'toml' && /unescaped windows backslash/i.test(errMsg) });
     }
     console.log('');
   }
@@ -1068,6 +884,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.yellow(fmt)} `,
       });
       logPath('', cfg.filePath);
+      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath, winTomlBackslash: cfg.format === 'toml' && /unescaped windows backslash/i.test(warnMsg) });
     }
     console.log('');
   }
@@ -1083,6 +900,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.yellow(fmt)} `,
       });
       logPath('', cfg.filePath);
+      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath });
     }
     console.log('');
   }
@@ -1097,6 +915,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(FIX_TIERS.MANUAL_GUIDED))} ${c.gray(fmt)} `,
       });
       logPath('', cfg.filePath);
+      logGuidance({ kind: 'config-syntax', configResult: cfg, path: cfg.filePath });
     }
     console.log('');
   }
@@ -1115,6 +934,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Secret'))} — `,
       });
       logPath('File:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1133,6 +953,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Approval'))} — `,
       });
       logPath('File:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1147,6 +968,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
       });
       logPath('Config:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1159,6 +981,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'MCP'))} — `,
       });
       logPath('Config:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1173,6 +996,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
       });
       logPath('Config:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1188,18 +1012,21 @@ export async function cmdDoctor(rawCtx) {
       if (it.addPathDir) {
         logPath('Dir:', it.addPathDir, c.cyan);
       }
+      logGuidance(it);
     }
     console.log('');
   }
 
   const unwiredLspItems = (diagnostics.items || []).filter((it) => it.kind === 'lsp-unwired');
   if (unwiredLspItems.length > 0) {
-    issueCount += unwiredLspItems.length;
-    console.log(`  ${c.bold(c.yellow('[LSP WIRING]'))} ${unwiredLspItems.length} installed LSP(s) not wired into a harness:`);
+    const warnUnwired = unwiredLspItems.filter((it) => it.severity !== 'info').length;
+    issueCount += warnUnwired;
+    console.log(`  ${c.bold(warnUnwired > 0 ? c.yellow('[LSP WIRING]') : c.cyan('[LSP WIRING]'))} ${unwiredLspItems.length} installed LSP(s) not wired into a harness:`);
     for (const it of unwiredLspItems) {
       logWrapped(detailVerbatim(it), {
-        prefix: `${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
+        prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'LSP'))} — `,
       });
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1225,6 +1052,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Hook'))} — `,
       });
       logPath('Config:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1243,6 +1071,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Skill'))} — `,
       });
       logPath('File:  ', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1271,6 +1100,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.gray(tierBadge)} ${c.bold(cleanSingleLine(it.title || 'Rules'))}${sub} — `,
       });
       logPath('File:  ', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1291,6 +1121,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || '.gitignore'))} — `,
       });
       logPath('File:  ', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1319,6 +1150,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Project'))} — `,
       });
       logPath('File:  ', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1337,6 +1169,7 @@ export async function cmdDoctor(rawCtx) {
       const metric = it.subtitle ? cleanSingleLine(it.subtitle) : formatBytes(it.sizeBytes || 0);
       logWrapped(detailVerbatim(it), { prefix: `${c.bold(cleanSingleLine(it.title || 'Cache'))} (${metric}): ` });
       logPath('Path:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1359,6 +1192,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'State'))} (${metric}): `,
       });
       logPath('Path:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1373,6 +1207,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Lockfile'))} (${formatBytes(it.sizeBytes || 0)}): `,
       });
       logPath('Path:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1393,6 +1228,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped(detailVerbatim(it), {
         prefix: `${c.gray(getFixTierBadge(getItemFixTier(it)))} ${c.bold(cleanSingleLine(it.title || 'Auth'))} — `,
       });
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1411,6 +1247,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: `${c.bold(cleanSingleLine(it.title || 'Permissions'))} — `,
       });
       logPath('File:', it.path);
+      logGuidance(it);
     }
     console.log('');
   }
@@ -1488,6 +1325,7 @@ export async function cmdDoctor(rawCtx) {
       logWrapped('Run hm doctor --fix hm-shadowed (or press [f] in Doctor tab)', {
         prefix: 'Resolve:  ',
       });
+      logGuidance(it);
       console.log('');
     }
   }
@@ -1502,6 +1340,7 @@ export async function cmdDoctor(rawCtx) {
     });
     logWrapped(detailVerbatim(it), { prefix: 'Detail: ' });
     logPath('Path:', it.path);
+    logGuidance(it);
     console.log('');
   }
 
@@ -1518,6 +1357,7 @@ export async function cmdDoctor(rawCtx) {
         prefix: 'Detail: ',
       });
       logPath('Checkout:', it.path);
+      logGuidance(it);
       console.log('');
     }
   }
@@ -1540,6 +1380,7 @@ export async function cmdDoctor(rawCtx) {
       rt.upgrade?.auto ? `Run hm doctor --fix ${it.kind} (or press [f] in Doctor tab)` : 'Run the upgrade commands above in your shell',
       { prefix: 'Resolve: ' }
     );
+    logGuidance(it);
     console.log('');
   }
 
@@ -1739,7 +1580,7 @@ export async function cmdDoctor(rawCtx) {
   const readyTools = toolchains.filter((t) => t.available).length;
   const toolBadges = toolchains.map((t) => {
     const safeTool = cleanSingleLine(t.name);
-    return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
+    return t.available ? c.green(`${safeTool}:ok`) : t.offPath ? c.yellow(`${safeTool}:off-path`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
   });
   logEnvRow('Toolchains:', [`${readyTools}/${toolchains.length} ready`, ...toolBadges], '  ');
   if (diagnostics.nodeRuntime) {
@@ -1890,11 +1731,10 @@ export async function runDoctorFixCli(
           });
 
   const planBundle = await planDoctorFixes(diagnostics, {
-    kindFilter,
-    safeOnly,
-    cwd: targetCwd,
-    dryRun: Boolean(dryRun),
-    isTrustedStaleLockPath,
+    kindFilter, safeOnly, cwd: targetCwd, dryRun: Boolean(dryRun), isTrustedStaleLockPath,
+    ...(ctx?.cliGlobs ? { globs: ctx.cliGlobs } : {}),
+    ...(ctx?.cliPaths ? { paths: ctx.cliPaths } : {}),
+    ...(ctx?.flags?.has?.('--disable-model-invocation') ? { disableModelInvocation: true } : {}),
     ...(diagnostics?._dryRunRegistry ? { registry: diagnostics._dryRunRegistry } : {}),
   });
 
@@ -1908,12 +1748,11 @@ export async function runDoctorFixCli(
     targetPath: p.targetPath ?? null,
     summary: p.summary ?? null,
     ...(p.diffText ? { diff: p.diffText } : {}),
+    ...(Array.isArray(p.previewLines) && p.previewLines.length > 0 ? { previewLines: p.previewLines.map((l) => redactDoctorText(l)) } : {}),
     ...(Number.isFinite(p.estimatedBytes) && p.estimatedBytes > 0 ? { estimatedBytes: p.estimatedBytes } : {}),
     ...(p.backupCoverage ? { backupCoverage: p.backupCoverage } : {}),
     ...(Array.isArray(p.warnings) && p.warnings.length > 0 ? { warnings: p.warnings } : {}),
-    ...(Array.isArray(p.remediationSteps) && p.remediationSteps.length > 0
-      ? { remediationSteps: p.remediationSteps }
-      : {}),
+    ...(Array.isArray(p.remediationSteps) && p.remediationSteps.length > 0 ? { remediationSteps: p.remediationSteps } : {}),
     ...(p.reason ? { reason: p.reason } : {}),
     ...(p.error ? { error: p.error } : {}),
     ...(p.kind === 'hm-shadowed'
@@ -2303,7 +2142,7 @@ export async function runDoctorFixCli(
           cwd: targetCwd,
           signal,
           onLine,
-          isTrustedStaleLockPath,
+          isTrustedStaleLockPath, force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
           batches,
         })
       );
@@ -2681,121 +2520,6 @@ export async function runDoctorFixCli(
   if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
   console.log('');
   process.exitCode = exitCode;
-}
-
-export async function cmdRepair(ctx, preScanned = null, fixAll = false, deps = null) {
-  return withCliActivity(ctx, { action: 'repair' }, () => runRepairCommand(ctx, preScanned, fixAll, deps));
-}
-
-async function runRepairCommand(ctx, preScanned, fixAll, deps) {
-  const { flags, positional } = ctx;
-  const dryRun = isDryRun(ctx);
-  const autoYes = flags.has('--yes') || flags.has('-y');
-  // Neither <id> nor --all: repairing everything needs an interactive confirmation (#522).
-  const isBare = !fixAll && !flags.has('--all') && !positional[0];
-  if (isBare && !dryRun && !canConfirmBareRepair(ctx, deps?.isInteractive)) {
-    throwMissingArgumentError(findCommandSpec('repair'), 'Missing required harness <id> (or pass --all).');
-  }
-  const [{ scanHostHarnesses }, { repairHostHarness: defaultRepair }] = await Promise.all([
-    import('../scanner.js'),
-    import('../updater.js'),
-  ]);
-  const repairHostHarness = deps?.repairHostHarness || defaultRepair;
-  const harnesses = preScanned || (await scanHostHarnesses()).harnesses;
-  const installed = harnesses.filter((h) => h.installed);
-  const targetId = fixAll ? null : positional[0]?.toLowerCase();
-  const isJson = flags.has('--json');
-  const quiet = isQuietMode(ctx);
-
-  const onLine = (line, isErr, meta) => {
-    if (isJson) return;
-    const text = streamLineVerbatim(line, meta);
-    if (isErr) {
-      console.error(cErr.red(text));
-    } else if (!quiet) {
-      console.log(text);
-    }
-  };
-
-  let targets = [];
-  if (fixAll || flags.has('--all') || !targetId) {
-    targets = installed.filter((h) => h.health === 'needs-repair' && h.repairAction?.cmd);
-    if (targets.length === 0) {
-      ctx.activity?.skip();
-      if (isJson) {
-        console.log(JSON.stringify({ ok: true, repaired: [], message: 'No broken harnesses currently need repair.' }, null, 2));
-      } else if (!quiet) {
-        console.log(c.green('No broken harnesses currently need repair.'));
-      }
-      return;
-    }
-  } else {
-    const found = installed.find((h) => h.id === targetId || h.commands.includes(targetId));
-    if (!found) {
-      throw new CliError(`Harness "${cleanSingleLine(targetId)}" is not installed on ${getPlatformLabel()}.`, {
-        exitCode: 1,
-        code: 'NOT_INSTALLED',
-        hint: "Run 'hm status' to see installed harnesses.",
-        details: { repaired: [] },
-      });
-    }
-    if (!found.repairAction?.cmd) {
-      throw new CliError(`${cleanSingleLine(found.name)} has no automated repair command configured.`, {
-        exitCode: 1,
-        code: 'NO_REPAIR_ACTION',
-        details: { repaired: [] },
-      });
-    }
-    targets = [found];
-  }
-
-  if (dryRun) {
-    const planned = targets.map((h) => ({ id: h.id, name: h.name, command: h.repairAction.label || h.repairAction.cmd }));
-    if (isJson) {
-      console.log(JSON.stringify({ ok: true, dryRun: true, planned, repaired: [] }, null, 2));
-    } else if (!quiet) {
-      console.log(c.bold('Dry-run preview (nothing will be repaired):'));
-      for (const p of planned) {
-        console.log(`  Would repair ${cleanSingleLine(p.name)}: ${c.cyan(asciiVerbatim(cleanSingleLine(p.command)))}`);
-      }
-    }
-    return;
-  }
-
-  if (isBare && !autoYes) {
-    const output = ctx.stderr || process.stderr;
-    for (const h of targets) {
-      output.write(`  ${cleanSingleLine(h.name)}: ${asciiVerbatim(cleanSingleLine(h.repairAction.label || h.repairAction.cmd))}\n`);
-    }
-    const confirmFn =
-      deps?.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output, signal: ctx.signal }));
-    if (!(await confirmFn(`Repair ${targets.length} broken harness(es)? [y/N] `))) {
-      ctx.activity?.set({ outcome: 'cancelled' });
-      if (!quiet) console.log(c.gray('Cancelled.'));
-      return;
-    }
-  }
-
-  ctx.activity?.set({ targets: targets.map((h) => h.id) });
-  let allOk = true;
-  const repaired = [];
-  // One snapshot for the whole batch, so `--all` spends one retention slot, not one per harness.
-  await (deps?.preMutation || guardHarnessMutation)(ctx, 'repair', targets.map((h) => h.id));
-  for (const h of targets) {
-    const res = await repairHostHarness(h, onLine, { runDoctorAfter: true });
-    if (!res.ok) allOk = false;
-    repaired.push({
-      id: h.id,
-      name: h.name,
-      ok: Boolean(res.ok),
-      code: res.code ?? null,
-      ...(res.error ? { error: res.error } : {}),
-    });
-  }
-  if (isJson) {
-    console.log(JSON.stringify({ ok: allOk, repaired }, null, 2));
-  }
-  process.exitCode = allOk ? 0 : 1;
 }
 
 export function getDedupeActiveCopyUnsafeReason(target, activeCopy, toRemove = []) {
@@ -3414,7 +3138,7 @@ async function runCleanCommand(ctx, deps = null) {
     const beforeBackup = new Map();
     for (const p of doomed) beforeBackup.set(p, await treeIdentity(p));
     try {
-      await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true });
+      await (deps?.preMutation || guardPreMutation)(ctx, 'clean', doomed, { allowSkipped: true, destructive: true });
     } catch (err) {
       // Ctrl+C during the backup: nothing was removed, and the report below says so.
       if (!ctx.signal?.aborted) throw err;
@@ -3485,17 +3209,4 @@ async function runCleanCommand(ctx, deps = null) {
     console.error(cErr.red(`Failed to remove ${asciiVerbatim(cleanSingleLine(e.path))}: ${asciiVerbatimData(cleanSingleLine(e.error), [cleanSingleLine(e.path)])}`));
   }
   if (exitCode) process.exitCode = exitCode;
-}
-
-/**
- * Project an npm allowScripts finding for `hm doctor --json`: package, version, and lifecycle event
- * names only. `scripts[].command` and `scriptsSummary` hold literal dependency commands and are omitted.
- * @param {any} finding
- */
-export function projectNpmAllowScriptsForJson(finding) {
-  const { scripts, scriptsSummary: _omitted, ...rest } = finding || {};
-  return {
-    ...rest,
-    scripts: (Array.isArray(scripts) ? scripts : []).map((s) => ({ event: s?.event ?? null })),
-  };
 }

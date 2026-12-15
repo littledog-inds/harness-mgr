@@ -40,7 +40,7 @@ import {
   readJsonSafe,
   realpathSafe,
 } from './shared.js';
-import { claudeLspPaths, lspCommandBase, mergeOpenCodeLspBlocks, openCodeConfigPaths, readClaudeHmLspServers } from './lsp-wiring.js';
+import { annotateCatalogLspWiring, lspCommandBase, mergeOpenCodeLspBlocks, openCodeConfigPaths, readClaudeInstalledLspServers } from './lsp-wiring.js';
 
 function resolveConfiguredLspExecutable(cmdBin, dirs, homeDir = HOME, winExts = null) {
   const expanded = expandHomePath(cmdBin, homeDir);
@@ -700,9 +700,8 @@ export function scanLsps(opts = {}) {
       ? [opts.opencodeConfigPath]
       : openCodeConfigPaths({ homeDir: home, cwd: opts.cwd !== undefined ? opts.cwd : process.cwd(), env, accept: inScope, isWsl: opts.isWsl, platform: opts.platform })
   ).filter(inScope);
-  const { blocks: opencodeBlocks } = mergeOpenCodeLspBlocks(opencodeCfgPaths, readJsonSafe);
-  {
-    for (const [lang, { cfg, configPath: opencodeCfgPath }] of opencodeBlocks) {
+  const ocMerged = mergeOpenCodeLspBlocks(opencodeCfgPaths, readJsonSafe);
+  for (const [lang, { cfg, configPath: opencodeCfgPath }] of ocMerged.blocks) {
       if (!cfg || typeof cfg !== 'object' || cfg.disabled === true) continue;
       const isArrayCmd = Array.isArray(cfg.command);
       const rawBin = isArrayCmd ? cfg.command[0] : cfg.command;
@@ -812,12 +811,10 @@ export function scanLsps(opts = {}) {
           configuredIn: ['OpenCode'],
         });
       }
-    }
   }
 
-  // Servers in hm's Claude Code LSP plugin (#631). A server that runs a catalog binary marks that
-  // record as wired; any other server gets its own record, broken when its command is missing.
-  const claudePlugin = inScope(claudeLspPaths(home).plugin) ? readClaudeHmLspServers(home, readJsonSafe) : null;
+  // Servers in Claude Code LSP plugins (#631, #911): hm-lsp plus official/third-party plugins.
+  const claudePlugin = readClaudeInstalledLspServers(home, readJsonSafe, { accept: inScope, cwd: opts.cwd || process.cwd() });
   for (const [name, server] of claudePlugin?.servers || []) {
     const base = lspCommandBase(server.command);
     const expanded = expandHomePath(server.command, home);
@@ -846,6 +843,7 @@ export function scanLsps(opts = {}) {
       configuredIn: ['Claude Code'],
     });
   }
+  annotateCatalogLspWiring(foundByKey, ocMerged, claudePlugin);
 
   const results = [...foundByKey.values()].sort((a, b) => a.name.localeCompare(b.name));
   const probeMemo = new Map();

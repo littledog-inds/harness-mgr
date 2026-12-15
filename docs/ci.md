@@ -10,72 +10,101 @@ How pull requests, `main`, and release tags are checked, and how to reproduce th
 
 ```mermaid
 flowchart TD
-  PR[Pull request] --> CH[Classify changed files]
-  PR --> SA[Static analysis<br/>Oxlint + Typecheck + docs/man/trust]
-  CH -->|code/config| U[ubuntu / Node 20, 22<br/>coverage]
-  CH -->|code/config| M[macOS / Node 22<br/>coverage]
-  MQ[Merge group] --> CH
+  PR["Pull request"] --> CH["Classify changed files"]
+  PR --> SA["Static analysis<br/>Oxlint + Typecheck + docs/man/trust"]
+  CH --> SL["Security lint<br/>actionlint + zizmor + gitleaks"]
+  CH -->|code/config| U["ubuntu / Node 26<br/>coverage"]
+  CH -->|code/config| M["macOS / Node 26<br/>coverage"]
+  MQ["Merge group"] --> CH
   MQ --> SA
-  CH -->|code/config| W[Windows / Node 22<br/>shards 1/2 and 2/2]
-  CH --> G{CI Gate}
+  CH -->|code/config| W["Windows / Node 26<br/>shards 1/2 and 2/2"]
+  CH --> G{"CI Gate"}
   SA --> G
-  CH -->|code/config| COV[Coverage report on the PR head<br/>upload to Code Quality, not gated]
+  SL --> G
+  CH -->|code/config| COV["Coverage report on the PR head<br/>upload to Code Quality, not gated"]
   U --> G
   M --> G
   W --> G
 
-  MAIN[Push to main] --> FULL[All PR jobs<br/>+ macOS and Windows Node 20<br/>+ Node 24, 26 on all 3 OSes<br/>+ full E2E]
-  FULL --> G2{CI Gate<br/>full matrix}
+  MAIN["Push to main"] --> FAST["Fast Node 26 matrix<br/>ubuntu, macOS, Windows shards<br/>+ static-analysis + security-lint<br/>+ Fuzz Monkey lifecycle + hostile-env<br/>+ prepublish-e2e (+ CodeQL)"]
+  FAST --> G2{"CI Gate<br/>Node 26"}
 
-  TAG[Tag vX.Y.Z] --> ADV[Security advisory sign-off]
-  ADV --> EXE[Build Windows hm.exe<br/>x64 + arm64]
-  ADV --> E2E[Live E2E and three installer runners]
-  ADV --> VALID[Release checks, lint, typecheck, coverage]
+  NIGHT["Nightly QA / manual"] --> NC["Node compat<br/>Node 20, 22, 24 x 3 OSes"]
+  NIGHT --> FE["Full E2E<br/>ubuntu, macOS, Windows"]
+  NIGHT --> QA["Hostile env + QA scripts<br/>+ Windows coverage + 5x flake"]
+
+  TAG["Tag vX.Y.Z"] --> ADV["Security advisory sign-off"]
+  ADV --> ARM["Ubuntu 26.04 ARM64 release gate"]
+  ARM --> REL
+  ADV --> EXE["Build Windows hm.exe<br/>x64 + arm64"]
+  ADV --> E2E["Live E2E (3 OSes) and<br/>three installer runners"]
+  ADV --> RNC["Node compat<br/>Node 20, 22, 24 x 3 OSes"]
+  ADV --> VALID["Release checks, lint, typecheck, coverage"]
   E2E --> REL
+  RNC --> REL
   VALID --> REL
-  EXE --> REL[Check tag, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing]
-  REL --> VER[Install and upgrade verify<br/>ubuntu, macOS, Windows]
-  VER --> WG[WinGet PR]
-  VER --> HB[Homebrew tap PR]
-  HB --> HBV[brew install verify<br/>macOS]
+  EXE --> REL["Check tag, pack tarball + Windows zips,<br/>SLSA build provenance, GitHub Release,<br/>npm Trusted Publishing"]
+  REL --> VER["Install and upgrade verify<br/>ubuntu, macOS, Windows"]
+  VER --> WG["WinGet PR"]
+  VER --> HB["Homebrew tap PR"]
+  HB --> HBV["brew install verify<br/>macOS"]
 ```
 
-On `main`, the matrix is ubuntu, macOS, and Windows, each on Node 20, 22, 24, and 26, plus the `full-e2e` live suites. Windows Node 22 is the one leg split into two shards. Windows shards run `node --test` without coverage; every other test leg runs `npm run test:coverage`.
+Pull requests, merge groups, and pushes to `main` run the fast Node 26 Active LTS matrix across ubuntu, macOS, and Windows (Windows splits into two shards without V8 coverage; ubuntu and macOS run `npm run test:coverage`), alongside `static-analysis`, `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`), `fuzz-monkey-lifecycle`, `hostile-env`, `prepublish-e2e`, and CodeQL. Cross-OS compatibility legs for Node 20, 22, and 24 (`node-compat`) and the 3-OS `full-e2e` live suites run in `nightly-qa.yml` (daily and manual dispatch) and as pre-publish gates in `release.yml` (`node-compat` and 3-OS `live-e2e`).
 
-A new push to `main` cancels the previous CI run on `main` if it is still running. A pull request update cancels the previous run for that pull request. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups do not cancel in-progress runs. They skip `test-macos` and keep both Ubuntu coverage checks and both Windows shards.
+A pull request update cancels the previous CI run for that pull request. Pushes to `main`, merge groups, and manual runs do not cancel in-progress runs. Draft pull requests skip the macOS and heavy E2E legs (`test-macos`, `hostile-env`, and `prepublish-e2e`) so they do not starve GitHub's 5-runner `macos-latest` pool, and full CI runs automatically on `ready_for_review`. Merge groups skip `test-macos` and keep the Ubuntu Node 26 coverage check, both Windows Node 26 shards, `static-analysis`, and `security-lint`.
+
+## ARM64 Linux and WSL
+
+CI runs the release gate on `ubuntu-24.04-arm`. The Ubuntu 26.04 container starts without Linuxbrew, Go, or GitHub CLI. The gate checks the upstream Node archive against a pinned SHA-256. It runs both `hm status --json` and `hm doctor --json` with that Node binary from `~/.local/share/node-v*-linux-arm64/bin`.
+
+The gate runs `hm install util-gh --yes --json`, checks the apt-get command and package owner, and runs `gh --version`. A second status scan checks that sandbox mode hides the installed copy of `gh`. The release job needs this gate to pass.
+
+### Local WSL release candidate
+
+1. Start a **fresh, disposable ARM64 Ubuntu 26.04 WSL distribution**. Use a checkout of the candidate on its Linux filesystem. The gate installs Ubuntu packages in this distribution, including `gh`. Each run needs a fresh guest.
+2. From the checkout inside WSL, run:
+
+   ```sh
+   sudo /bin/bash scripts/arm64-release-gate.sh --wsl
+   ```
+
+3. Check for `ARM64 release gate passed.` WSL mode checks that discovery drops Windows drive paths and keeps native paths. It also checks that sandbox mode blocks the guest's native package manager. The script uses a private temporary home and removes it on exit.
 
 ## Workflows
 
 | Workflow | Trigger | Purpose | Local equivalent |
 | --- | --- | --- | --- |
-| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`, `ready_for_review`), merge group, push to `main`, manual | Changed-files classification, Draft-PR macOS/E2E gating, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), test matrix, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage` |
+| [`ci.yml`](../.github/workflows/ci.yml) | Pull request (`opened`, `synchronize`, `reopened`, `ready_for_review`), merge group, push to `main`, manual | Changed-files classification, Draft-PR macOS/E2E gating, release-PR Draft-CI yield, static analysis (Oxlint, Typecheck, API/man/trust/docs checks), always-reporting `security-lint` (`actionlint`, `zizmor`, trusted-base `gitleaks`), Node 26 Active LTS test matrix, `ux-invariants` PR budget ratchet, coverage upload to GitHub Code Quality (PRs and `main`), WinGet manifest validation, `CI Gate`, shadow-mode failure triage (see [CI failure triage](#ci-failure-triage-shadow-mode)) | `npm run lint`, `npm run typecheck`, `npm run man:check`, `npm run trust:check`, `npm run test:coverage`, `npm run ux:check` |
 | [`hostile-env.yml`](../.github/workflows/hostile-env.yml) | CI (when `hostile_env_relevant` is true) and nightly QA | Runs the hostile environment tests on Ubuntu alone for merge groups and on all four legs otherwise | `npm run test:hostile` |
 | [`secrets.yml`](../.github/workflows/secrets.yml) | `pull_request_target` (opened, synchronize, reopened, base change), push to `main` | Gitleaks scan of the commit range, including raw and UTF-16 blobs, using the default branch's policy on pull requests. Never runs PR code | `npm run lint` (runs Gitleaks when installed) |
 | [`verify-secrets.yml`](../.github/workflows/verify-secrets.yml) | Manual | Checks Homebrew and QA token access to their target repositories. Checks the WinGet token with `GET /user` when set. The `scope` input picks the `release` or `qa-ledger` environment | Run on GitHub with `gh workflow run verify-secrets.yml --ref main -f scope=qa-ledger` |
 | [`dependency-review.yml`](../.github/workflows/dependency-review.yml) | Pull request, merge group | Fails on moderate or higher advisories (on pull requests) and on any runtime, peer, optional, or bundled dependency (on pull requests and merge groups) | `npm run lint` checks `package.json`; the advisory review runs only on GitHub pull requests |
+| [`arm64-linux.yml`](../.github/workflows/arm64-linux.yml) | Daily 05:37 UTC, pull requests that touch the gate or Node classifier, manual, release | Runs the candidate in a bare Ubuntu 26.04 ARM64 container before publication | See [ARM64 Linux and WSL](#arm64-linux-and-wsl) |
 | [`distro-pkg-matrix.yml`](../.github/workflows/distro-pkg-matrix.yml) | Pull requests that touch its listed paths, Mondays 05:23 UTC, manual | Checks that `hm` attributes tools to apt, dnf, zypper, pacman, and apk in real distro containers | `node scripts/verify-distro-pkg-manager.mjs --expect <manager>` inside the distro |
 | [`e2e-upgrades.yml`](../.github/workflows/e2e-upgrades.yml) | Manual | Pre-release real upgrades of harnesses and utilities on ubuntu, macOS, and Windows | `node scripts/e2e-upgrade-smoke.mjs --dry-run` |
 | [`upstream-harness-acceptance.yml`](../.github/workflows/upstream-harness-acceptance.yml) | Nightly 04:41 UTC, pull requests that touch `src/sync/**`, `src/mcp-install.js`, `src/doctor-fixers.js`, `src/doctor/toml.js`, `src/mcp-catalog-config.js`, or the job's own scripts, manual | Installs the real `claude`, `codex`, `gemini`, and `opencode` CLIs into a sandbox HOME and fails when one rejects or drops an MCP config that `hm` wrote (see [Upstream harness acceptance](#upstream-harness-acceptance)) | `npm run test:e2e:upstream` |
 | [`prepublish-e2e.yml`](../.github/workflows/prepublish-e2e.yml) | CI, release gates, nightly 05:37 UTC | Tests the packed installer on Ubuntu, macOS, and Windows | `npm run test:prepublish` |
-| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
+| [`release.yml`](../.github/workflows/release.yml) | Tag `v*.*.*`, manual run on a tag, manual dry run on `main` | Checks the release candidate (3-OS `live-e2e`, cross-OS Node 20/22/24 `node-compat`, `prepublish-e2e`, `validate`, Windows launchers) and publishes on tags (see [Release pipeline](#release-pipeline)) | `npm run release:check -- --check-alerts` |
 | [`verify-distribution.yml`](../.github/workflows/verify-distribution.yml) | Weekly Mon 06:43 UTC, manual (`version`, `mode`) | Installs `harness-mgr` with npm, Homebrew, the Windows portable zip, and WinGet on real runners, then checks `hm --version` and `hm doctor --json` (see [Distribution install checks](#distribution-install-checks)) | `pwsh scripts/verify-npm-install.ps1 -Package <tarball> -ExpectedVersion <version>` |
-| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the four hostile environment legs, the UX gallery, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
-| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
+| [`nightly-qa.yml`](../.github/workflows/nightly-qa.yml) | Daily 05:17 UTC, manual | Runs the published npm upgrade and rollback check, the four hostile environment legs, cross-OS Node 20/22/24 compatibility (`node-compat`), 3-OS `full-e2e`, the UX gallery and UX QA metrics review, fleet contact sheet, remote soak, Windows coverage with module floors, and a 5-run flake detector | `npm run ux:gallery`, `npm run qa:ux:review`, `npm run qa:fleet`, `npm run test:soak:remote`, `npm run test:coverage`, `npm run test:flake` |
+| [`refresh-registry.yml`](../.github/workflows/refresh-registry.yml) | Mondays 06:19 UTC, manual (`main` only) | Refreshes catalog star counts and radar history, then opens a PR | `node scripts/discover-radar.mjs --refresh-stars --discover-candidates` (writes to `catalog/`) |
 | [`milestone-rebalance.yml`](../.github/workflows/milestone-rebalance.yml) | Daily 09:17 UTC, manual, or an authorized `/apply-milestones` issue comment | Plans release milestone changes and checks the live issue state before it applies an approved proposal | `node --test test/milestone-rebalance.test.js` |
 | [`pr-milestone-sync.yml`](../.github/workflows/pr-milestone-sync.yml) | `pull_request_target` (opened, edited, reopened) | Copies the milestone and category labels (`type:*`, `area:*`, `priority:*`, `accessibility`) from linked same-repo `Closes #N` / `Fixes #N` / `Resolves #N` issues onto PRs; never overwrites a manual milestone/type/priority, never copies issue lifecycle labels, and never checks out PR code | `node --test test/ci-docs-sync-467.test.js` |
 | [`pr-ac-gate.yml`](../.github/workflows/pr-ac-gate.yml) | Pull request (opened, edited, reopened, synchronize, labeled, unlabeled) | Calls the org-wide `pr-ac-gate-reusable.yml` workflow to enforce linked closing issue triage completeness and independently evaluate acceptance criteria (Jev primary via `TYPESAFE_API_KEY`, GitHub Models fallback) in shadow mode (`enforce_ac: false`) | `node scripts/ac-preflight-jev.mjs --issue <N>` |
 | [`pr-ac-checkoff.yml`](../.github/workflows/pr-ac-checkoff.yml) | `pull_request_target` (closed, merged same-repo PRs only) | Calls the org-wide `pr-ac-checkoff-reusable.yml` workflow to check off verified `PASS` acceptance criteria on closed linked issues using proven `github-actions[bot]` gate runs; never checks out PR code | None |
 | [`pr-operational-labels.yml`](../.github/workflows/pr-operational-labels.yml) | PR state changes, CI and analysis completion, pushes to `main`, every six hours, manual | Syncs `status: blocked` and `pr: needs-rebase` on open PRs against `main` | `node --test test/pr-operational-labels.test.js` |
+| [`upstream-drift.yml`](../.github/workflows/upstream-drift.yml) | Daily 04:43 UTC, manual (`main` only) | Checks every catalog `latestSource`, npm package, GitHub repo, and skill selector against live upstream APIs and keeps one deduplicated tracking issue (`continue-on-error`, never gates a PR). Rate limits and outages count as inconclusive, not drift | `npm run qa:upstream-drift` (set `GITHUB_TOKEN` to avoid the unauthenticated GitHub rate limit; add `--issue` only in CI) |
 | [`security-alerts-monitor.yml`](../.github/workflows/security-alerts-monitor.yml) | Mondays 06:37 UTC, manual (`main` only) | Keeps one tracking issue while security alerts are open (see [Security alerts monitor](#security-alerts-monitor)) | None. Run it on GitHub with `gh workflow run security-alerts-monitor.yml --ref main`; a local run would create issues under your own account, which later runs ignore |
 | [`triage.yml`](../.github/workflows/triage.yml) | Issue events, daily 06:17 UTC, manual | Shared issue triage workflow | None |
 | [`issue-hygiene.yml`](../.github/workflows/issue-hygiene.yml) | Issue and issue comment events | Shared issue hygiene and spam defense workflow | None |
 | [`ai-triage.yml`](../.github/workflows/ai-triage.yml) | Issue opened or `/triage` comment from an owner, member, or trusted maintainer; every 3 hours (:11) sweep for bot-filed/maintainer `triage: needed` issues; manual run with optional `issue_number`. | Shared AI triage workflow for open issues using GitHub Models (with bug & Fuzz Monkey priority floors) | None |
 | [`scorecard.yml`](../.github/workflows/scorecard.yml) | Push to `main`, Mondays 05:29 UTC | OpenSSF Scorecard supply-chain audit, uploaded to Code Scanning | None |
-| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads to Code Scanning and fails on findings | `uvx zizmor@1.33.1 .` |
-| [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Lints workflow YAML, expressions, and `run:` scripts (shellcheck) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
+| [`zizmor.yml`](../.github/workflows/zizmor.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` | Security analysis of the workflows; uploads SARIF to Code Scanning and fails on findings (`ci.yml`'s `security-lint` enforces the required merge gate) | `uvx zizmor@1.33.1 .` |
+| [`actionlint.yml`](../.github/workflows/actionlint.yml) | Pull requests and pushes to `main` that touch `.github/workflows/**` or `.github/actionlint.yaml` | Standalone workflow YAML, expression, and `run:` script (`shellcheck`) check (`ci.yml`'s `security-lint` enforces the required merge gate) | `actionlint` (1.7.12, with `shellcheck` on `PATH`) |
 | [`fuzz-monkey-nightly.yml`](../.github/workflows/fuzz-monkey-nightly.yml) | Daily 07:23 UTC, manual | 200 seeds of the Fuzz Monkey lifecycle runner on ubuntu, macOS, and Windows; uploads failing replay tapes (see [Fuzz Monkey lifecycle QA](#fuzz-monkey-lifecycle-qa)) | `npm run test:fuzz-monkey:lifecycle -- --seed-range 0:199` |
 | [`fuzz-monkey-downlevel.yml`](../.github/workflows/fuzz-monkey-downlevel.yml) | Every 3 hours (:41), manual | Fresh random Fuzz Monkey downlevel rounds on ubuntu, macOS, Windows, and a Debian container without Homebrew; uploads replay tapes and files deduplicated bug issues (see [Fuzz Monkey downlevel QA](#fuzz-monkey-downlevel-qa)) | `npm run test:fuzz-monkey:downlevel -- --rounds 6 --steps 14` |
-| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json` (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` |
+| [`link-check.yml`](../.github/workflows/link-check.yml) | Mondays 06:47 UTC, manual | Checks links in `README.md`, `docs/**/*.md`, and `catalog/registry.json`, plus live upstream skill selectors (see [Link check](#link-check)) | `lychee --config .lychee.toml README.md 'docs/**/*.md' catalog/registry.json` and `HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js` |
 
 Run **Verify release and QA secrets** in Actions to check the configured credentials. Set the `scope` input to pick one environment. `release` checks `HOMEBREW_TAP_TOKEN` and `WINGET_GITHUB_TOKEN`. `qa-ledger` checks `QA_HISTORY_TOKEN`. `HOMEBREW_TAP_TOKEN` and `QA_HISTORY_TOKEN` are required. For each token, it checks the push permission that GitHub reports. It checks that the release credential helper returns the configured token, that Git advertises the push service, and that `git ls-remote` succeeds. These read-only checks leave branch protection and rules for individual ref updates untested. An unset WinGet token skips only the WinGet check.
 
@@ -99,9 +128,9 @@ npm run test:e2e:mcp
 npm run test:e2e:lifecycle
 ```
 
-Pushes to `main`, manual CI runs, and the release pipeline (before publish) also run `npm run test:e2e:mcp`: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
+Nightly QA (`full-e2e` in `nightly-qa.yml`) and the release pipeline (`live-e2e` in `release.yml`, before publish) run `npm run test:e2e:mcp` across Ubuntu, macOS, and Windows: it drives the real `hm mcp-server` over stdio in a sandbox HOME, read-only and with `--allow-write`. It fails when a tool, `inputSchema` property, enum value, boolean branch, or integer bound from the live `tools/list` has no successful call, unless `COVERAGE_SKIPS` in `scripts/e2e-mcp-smoke.mjs` gives a reason. It also sends invalid arguments and unsafe paths to check the error codes.
 
-On pull requests, `test-windows` runs `npm run test:e2e:lifecycle` on shard 2. Shard 1 checks the WinGet manifests. Merge groups skip the lifecycle step. On pushes to `main` and manual CI runs, `full-e2e` runs the suite on Ubuntu, macOS, and Windows. The release `live-e2e` gate runs it on Ubuntu.
+On pull requests, `test-windows` (Node 26) runs `npm run test:e2e:lifecycle` on shard 2. Shard 1 checks the WinGet manifests. Merge groups skip the lifecycle step. Nightly QA (`full-e2e`) and the release `live-e2e` gate run the suite on Ubuntu, macOS, and Windows.
 
 The suite (`scripts/e2e-lifecycle-smoke.mjs`) runs `hm install`, then `hm uninstall`, for the catalog entries `mcp-context7`, `skill-find-skills`, and `util-ccusage` in a throwaway sandbox (`HM_SANDBOX_ROOT` with `HM_SANDBOX_PROBES=1`, its own `HOME`, hm config, backup, npm prefix, and npm cache). A loopback npm registry serves fixture packages under those names, so the run is offline. The suite checks:
 
@@ -121,14 +150,14 @@ Pull requests and merge groups that change runtime, test, installer, launcher, h
 - `docs_only`: true only on `pull_request` or `merge_group` when the diff is non-empty and every changed file is root-level `*.md`, a Markdown/text/image file under `docs/**`, or a man page under `man/**` (for example `man/hm.1`).
 - `code_or_scripts`: true for any non-doc file or whenever the classifier fails closed.
 - `hostile_env_relevant`: true for runtime, test, catalog, packaging, installer, launcher, hostile-env, workflow, or unrecognized files (`package.json`, `bin/**`, `src/**`, `test/**`, `catalog/**`, `packaging/**`, `.github/workflows/**`, installer/launcher/hostile scripts under `scripts/**`, and any unlisted file). False only for `docs_only` diffs and explicitly allowlisted static configs, `.d.ts` type declarations, and non-runtime lint/doc-generation scripts.
-- `workflows`: true when any file under `.github/workflows/**` changed.
+- `workflows`: true when any file under `.github/workflows/**` or `.github/actionlint.yaml` changed.
 
 Fail-closed guarantees:
 
 - `push` to `main` and `workflow_dispatch` never fast-path; every job runs.
 - On `merge_group`, if `base_sha` is missing, unavailable locally, or not an ancestor of `HEAD`, `changes` fails closed (`docs_only=false`, `code_or_scripts=true`, `hostile_env_relevant=true`).
 - Empty diffs, malformed paths, and any unrecognized file fail closed to full runtime and `hostile-env` checks.
-- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
+- On `docs_only=true` pull requests and merge groups, `static-analysis` still runs Oxlint, Typecheck, `npm run api:check`, `npm run trust:check`, `npm run man:check`, and the doc structure, command, and sync tests, and `security-lint` still runs its trusted-base Gitleaks scan (skipping only its internal `actionlint` and `zizmor` steps when `workflows=false` and `fail_closed=false`), while `test`, `test-macos`, `test-windows`, `fuzz-monkey-lifecycle`, `ux-invariants`, `hostile-env`, `coverage-report`, and `coverage-upload` are skipped.
 - `CI Gate` rejects invalid or inconsistent classifier outputs and rejects any fast-path skip outside `pull_request` and `merge_group`.
 
 CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for non-draft PRs that change `scripts/**`, `packaging/**`, `bin/**`, `package.json`, or the CI, installer E2E, or release workflow. The same matrix runs on every push to `main`, manual CI runs, nightly, and during release checks. It packs the release candidate and checks each way users install it, in a hostile home: `npm install` of the tarball, `install.sh --git` (POSIX), `install.ps1 -Git` (Windows), the Homebrew formula (`brew install`, `test`, `audit`, when `brew` is present), and the Windows `hm.exe` launcher. The installers clone this checkout through a git `insteadOf` rewrite, so the check needs no network and no published tag. The npm wrapper, the `install.sh` wrapper, and `hm.exe` must forward metacharacter arguments such as `$(echo pwned)` and `&echo pwned` unchanged. The `install.ps1` check runs the installed `bin/hm.js`; it does not run the `hm.cmd` shim. Run one check with `npm run test:prepublish -- --check npm-pack`.
@@ -137,7 +166,7 @@ CI runs `npm run test:prepublish` on Ubuntu, macOS, and Windows for non-draft PR
 
 Public repositories share a 5-runner `macos-latest` concurrency pool. Two safeguards prevent concurrent Draft PRs from blocking releases or ready pull requests:
 
-- **Draft PR gating (`ci.yml`):** `ci.yml` triggers on `pull_request` types `[opened, synchronize, reopened, ready_for_review]`. While `github.event.pull_request.draft == true`, `test-macos`, `hostile-env`, and `prepublish-e2e` are skipped while `changes`, `static-analysis`, `test` (Ubuntu Node 20/22), `test-windows`, and `fuzz-monkey-lifecycle` still provide fast feedback. Marking a PR Ready for Review triggers `ready_for_review` with `draft == false` and enforces every required leg in `CI Gate` before the PR can merge.
+- **Draft PR gating (`ci.yml`):** `ci.yml` triggers on `pull_request` types `[opened, synchronize, reopened, ready_for_review]`. While `github.event.pull_request.draft == true`, `test-macos`, `hostile-env`, and `prepublish-e2e` are skipped while `changes`, `static-analysis`, `security-lint`, `test` (Ubuntu Node 26), `test-windows`, and `fuzz-monkey-lifecycle` still provide fast feedback. Marking a PR Ready for Review triggers `ready_for_review` with `draft == false` and enforces every required leg in `CI Gate` before the PR can merge.
 - **Release auto-yield (`release.yml` and `release/*` PRs):** Both `release.yml` (on every tag and dry-run dispatch) and `ci.yml` (on non-draft, same-repo `release/*` PRs) run an early `yield-draft-ci` job on `ubuntu-slim` with `actions: write` scoped strictly to that job (`contents: read`, `pull-requests: read`, `actions: write`). It runs [`scripts/ci-yield-draft-runs.mjs`](../scripts/ci-yield-draft-runs.mjs) (checked out from `refs/heads/main` in `ci.yml` so PR branch code never runs with `actions: write`) to cancel `queued`, `waiting`, or `pending` `pull_request` runs of `ci.yml` that explicitly belong to open non-release Draft PRs, re-verifying each run's status and associated PR's live draft state immediately before cancelling so a newly readied PR or started run is never cancelled. The job fails open on transient GitHub API errors and runs outside `CI Gate`, so it never blocks a release.
 
 ## CI failure triage (shadow mode)
@@ -145,7 +174,7 @@ When a `ci.yml` run fails, the `failure-triage` job (**CI failure triage (shadow
 
 The job is shadow mode only:
 
-- Its token has `actions: read` and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
+- Its token has `actions: read` and `contents: read` (to sparse-checkout the triage scripts strictly from `refs/heads/main`), and no other permission. It never reruns a job, comments, labels, or changes the CI result. It has `continue-on-error: true`, and it is not part of `CI Gate`.
 - It writes a table to the job summary and uploads `triage.json` (artifact `ci-failure-triage`, kept 30 days) with `episode_id`, rule verdict, Jev verdict, `latency_ms`, and token usage (`jev_input_tokens`, `jev_output_tokens`, `jev_est_usd`) for BEFORE/AFTER scoring.
 - The script exits `0` on every runtime failure. Only bad arguments exit `2`.
 
@@ -187,6 +216,14 @@ Evaluation protocol:
 | API reliability | N/A | `<=5%` timeout/error rate | `>5%` timeout/error rate |
 
 Never adopt an action that reruns jobs automatically: a blind rerun hides real race bugs. Track Jev spend and latency from `totals.jev_input_tokens`, `totals.jev_output_tokens`, `totals.jev_est_usd`, and `totals.jev_latency_ms` (sum of per-job Jev call latencies across concurrent workers; `totals.latency_ms` is run wall time) in `triage.json` (pilot estimate: ~$0.13 per 100 failed runs at `$0.042` per million input tokens).
+
+## Published npm upgrade and rollback
+
+Nightly QA runs this check on Linux, macOS, and Windows. Before a release, select the candidate branch under **Actions → Nightly QA → Run workflow**. The job installs `harness-mgr@latest` in a temporary npm prefix. It passes the package’s `bin/hm.js` to Node on all three platforms. Linux repeats the check with `WSL_DISTRO_NAME` set to exercise WSL detection.
+
+The published release writes state in a temporary home. HEAD reads it, runs `status`, `doctor`, and a rules sync preview, and restores the published backup. The test then reverses the roles in the same home. It checks the config, drift baseline, skill lockfile, dotfiles state, inventory cache, and version cache. Each restore must recover the original config bytes after the test changes the file. [Original matrix #655](https://github.com/littledog-inds/harness-mgr/issues/655) · [Live CI #726](https://github.com/littledog-inds/harness-mgr/issues/726)
+
+To reproduce, set `HM_UPGRADE_MATRIX_PREV_BIN` to the absolute path of the installed release’s `bin/hm.js`. Run `node --test test/upgrade-rollback-matrix-655.test.js`. Without the variable, the suite runs the local fixture tests and skips the live test.
 
 ## Fuzz Monkey lifecycle QA
 
@@ -252,7 +289,7 @@ npm run test:fuzz-monkey:downlevel -- --file-bugs-from ./artifacts --dry-run-bug
 
 `npm run lint` and `npm run typecheck` skip Oxlint or `tsc` checks when those tools are not installed. CI requires them; set `HM_REQUIRE_OXLINT=1` and `HM_REQUIRE_TSC=1` to do the same locally.
 
-`npm run lint` also runs `actionlint` and `zizmor --offline` on `.github/workflows/` when both are on `PATH` outside the repository, so workflow findings show up before you push. It prints `SKIP` for a missing tool. Set `HM_REQUIRE_WORKFLOW_LINT=1` (or pass `--require-workflow-lint`) to fail instead, or `SKIP_WORKFLOW_LINT=1` (`--skip-workflow-lint`) to turn the step off. The `actionlint` and `zizmor` workflows still gate pull requests that change workflows.
+`npm run lint` also runs `actionlint` and `zizmor --offline` on `.github/workflows/` when both are on `PATH` outside the repository, so workflow findings show up before you push. It prints `SKIP` for a missing tool. Set `HM_REQUIRE_WORKFLOW_LINT=1` (or pass `--require-workflow-lint`) to fail instead, or `SKIP_WORKFLOW_LINT=1` (`--skip-workflow-lint`) to turn the step off. In CI, `security-lint` inside `CI Gate` always enforces `actionlint`, `zizmor`, and trusted-base `gitleaks` on every pull request and merge group.
 
 The `codeql` lint step scans `bin/`, `src/`, `scripts/`, and `test/` for four CodeQL JavaScript alerts that kept failing pull requests. It uses no dependencies and follows the CodeQL query logic:
 
@@ -304,7 +341,7 @@ The `coverage-report` job (ubuntu, Node 26) runs `npm run test:coverage -- --cob
 - Fix a zizmor finding when you can. To accept one, add `# zizmor: ignore[rule] reason` on the line zizmor reports. For a finding inside a `run: |` script, put the comment on the `run: |` line.
 - actionlint ignores live in `.github/actionlint.yaml`. They cover only permission scopes that actionlint does not know yet.
 - Scorecard results stay in the repository's **Security** tab (`publish_results: false`), so there is no public score or badge.
-- zizmor and actionlint run only when their paths change, so do not make them required checks: a pull request that skips them would wait forever.
+- `ci.yml` runs `security-lint` (`actionlint`, `zizmor`, and trusted-base `gitleaks`) as an always-reporting job required by `CI Gate` on every pull request, merge group, and push to `main`. Workflow path filters live inside the `actionlint` and `zizmor` steps so `security-lint` never skips on unrelated PRs, while `gitleaks` always evaluates commits and raw/UTF-16 blobs against the trusted base commit's `.gitleaks.toml`, `.gitleaksignore`, and `.gitattributes`. `secrets.yml` (`pull_request_target`) stays active for fork-PR defense-in-depth, and `zizmor.yml` continues uploading SARIF to Code Scanning.
 
 ## Dependency updates
 [Mend Renovate](https://github.com/apps/renovate), installed on the `littledog-inds` organization, opens all version update pull requests. [`renovate.json`](../renovate.json) extends the shared preset in [`littledog-inds/.github`](https://github.com/littledog-inds/.github/blob/main/default.json), which sets the Monday schedule, pull request limits, grouping, SHA pinning, and the container image tags in `distro-pkg-matrix.yml`.
@@ -326,13 +363,13 @@ Auto-merge uses GitHub's own auto-merge, so each pull request passes the require
 
 Dependabot no longer opens version updates. Dependabot security alerts and security update pull requests stay on in the repository settings, and `vulnerabilityAlerts` is off in `renovate.json` so that each fix gets one pull request. Merge those by hand. GitHub does not create alerts for SHA-pinned actions, so an action security fix normally arrives as a weekly Renovate update. Dependency Review still runs on every pull request.
 
-Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `archlinux:latest` rolling image (`debian:bookworm-slim` receives digest updates via `renovate.json`), and the Gitleaks, actionlint, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
+Renovate does not track these, so update them by hand: the Node.js lists in the `ci.yml` matrix, the `archlinux:latest` rolling image (`debian:bookworm-slim` receives digest updates via `renovate.json`), and the Gitleaks, actionlint, WingetCreate, Oxlint, TypeScript, and Codex CLI versions pinned in workflow `env:` values and `run:` scripts.
 
 After you change `renovate.json`, check it with `npx --yes --package renovate renovate-config-validator --strict`. This needs a Node.js version that the current Renovate release supports.
 
 ## Link check
 
-`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
+`link-check.yml` runs [lychee](https://github.com/lycheeverse/lychee) to find dead links and removed repositories, and runs `HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js` in the `upstream-skill-selectors` job to guard `skill-context7`'s upstream selector in `upstash/context7` against renames. It does not run on pull requests, so another site's outage never blocks a merge. It does not report a repository that is archived but still online, or one that moved and redirects.
 
 - A broken link fails the run. The run's job summary lists each one.
 - Fix or remove the link. For a false positive, add a regex to `exclude` in [`.lychee.toml`](../.lychee.toml) with a comment that gives the reason.
@@ -362,12 +399,13 @@ Contract tests and release checks keep user-facing docs, JSDoc references, and T
 
 ## Environment-scoped secrets
 
-Publishing credentials live in two GitHub Environments, not in repository-level secrets. A repository-level secret is readable by the workflows of every branch. An environment secret is readable only by a job that names the environment and passes the deployment rule.
+Publishing and scheduled automation credentials live in GitHub Environments, not in repository-level secrets. A repository-level secret is readable by the workflows of every branch. An environment secret is readable only by a job that names the environment and passes the deployment rule.
 
 | Environment | Deployment rule | Secrets | Bound jobs |
 |---|---|---|---|
 | `release` | Selected tags: `v*` | `HOMEBREW_TAP_TOKEN`, `WINGET_GITHUB_TOKEN`, `NPM_TOKEN` (if used) | `release`, `homebrew-bump`, and `winget-publish` in `release.yml`, and the `release` scope of `verify-secrets.yml` |
 | `qa-ledger` | Selected branches: `main` | `QA_HISTORY_TOKEN` | The job that pushes to `littledog-inds/hm-qa`, and the `qa-ledger` scope of `verify-secrets.yml` |
+| `refresh-registry` | Selected branches: `main` | `OPENAI_API_KEY`, `REFRESH_PR_TOKEN` | `refresh-registry` in `refresh-registry.yml` |
 
 A QA ledger push job must set `environment: qa-ledger`. A job that uses `QA_HISTORY_TOKEN` without it gets an empty value.
 
@@ -402,12 +440,11 @@ Branch protection requires `CI Gate`. The gate checks job results on every CI ru
 
 | Jobs | When the gate accepts a skipped result |
 | --- | --- |
-| `changes`, `static-analysis` | Never |
-| `test`, `test-windows`, `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
-| `test-macos` (macOS / Node 22) | Merge groups, Draft pull requests, or pull requests when `changes` reports `docs_only=true` |
+| `changes`, `static-analysis`, `security-lint` | Never |
+| `test` (ubuntu / Node 26), `test-windows` (Windows / Node 26), `fuzz-monkey-lifecycle` | Pull requests and merge groups when `changes` reports `docs_only=true` |
+| `test-macos` (macOS / Node 26) | Merge groups, Draft pull requests, or pull requests when `changes` reports `docs_only=true` |
 | `hostile-env` | Draft pull requests, or pull requests and merge groups when `changes` reports `docs_only=true` or `hostile_env_relevant=false` |
 | `prepublish-e2e` | Merge groups, Draft pull requests, and PRs with no installer path changes |
-| `test-node20-compat`, `test-node-lts`, `full-e2e` | Pull requests and merge groups |
 
 A failure, cancellation, or missing result fails the gate. Add each new required job to the gate's `needs` list and result checks. The coverage publishing jobs `coverage-report` and `coverage-upload` and the `yield-draft-ci` job run outside the gate.
 
@@ -428,11 +465,13 @@ Companion repositories in `littledog-inds` protect `main` with pull-request rule
 
 ## Node.js support
 
-`package.json` declares `engines.node >=20.0.0`.
+`package.json` declares `engines.node >=20.0.0`, and `README.md`, `docs/install.md`, and `src/cli/node-deprecation.js` keep Node 20 as the supported floor until v3.0.0 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)).
 
-- Pull requests test Node 20, the minimum supported version, and Node 22. Node 20 runs on ubuntu only, which keeps PR runs short.
-- `main` adds Node 20 on macOS and Windows, and Node 24 and 26 LTS on ubuntu, macOS, and Windows (`test-node-lts`).
-- The release job publishes with Node 26, because npm Trusted Publishing needs npm 11.5.1 or newer.
+| Workflow | Trigger | OS matrix | Node.js versions | Suites |
+| --- | --- | --- | --- | --- |
+| `ci.yml` | Pull request, merge group, push to `main`, manual | ubuntu, macOS (PR & `main`), Windows (2 shards) | 26 (Active LTS) | `static-analysis`, `security-lint`, unit + coverage / Windows shards, `fuzz-monkey-lifecycle`, `hostile-env`, `prepublish-e2e` |
+| `nightly-qa.yml` | Daily 05:17 UTC, manual | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`full-e2e`, `hostile-env`, `qa-scripts`, `windows-coverage`, `flake-detector`) | Cross-OS Node 20/22/24 coverage matrix, 3-OS `full-e2e`, hostile env, UX/fleet/soak QA, Windows module floors, 5x flake detector |
+| `release.yml` | Tag `v*.*.*`, manual dry run on `main` | ubuntu, macOS, Windows | 20, 22, 24 (`node-compat`); 26 (`live-e2e`, `prepublish-e2e`, `validate`, `build-windows-launchers`, `release`) | Cross-OS Node 20/22/24 coverage gate, 3-OS `live-e2e`, 3-OS `prepublish-e2e`, release checks, npm Trusted Publishing (npm >= 11.5.1) |
 
 harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/littledog-inds/harness-mgr/issues/300)). Until then, code must run on Node 20. On Node older than 24, `hm` prints a one-line deprecation notice to `stderr`; set `HM_NO_DEPRECATION=1` to hide it.
 
@@ -443,13 +482,13 @@ harness-mgr v3.0.0 will raise the floor to Node 24 ([#300](https://github.com/li
 1. Run `npm run release:check -- --check-advisories --check-alerts` for the candidate version on `main`.
 2. Record the reviewed version in `RELEASE_ACK_ADVISORIES_VERSION` and `RELEASE_VERIFIED_ALERTS_VERSION`. See the [security alerts gate](#release-security-alerts-gate) for alert acknowledgments.
 3. Run `gh workflow run release.yml --ref main -f dry_run=true`.
-4. Open that run in Actions. Wait for advisory sign-off, release checks, the Windows launcher build, live E2E, and all three installer jobs to pass.
+4. Open that run in Actions. Wait for advisory sign-off, the ARM64 Linux gate, release checks, the Windows launcher build, 3-OS live E2E, cross-OS Node 20/22/24 compatibility, and all three installer jobs to pass.
 5. Tag the commit SHA from the successful run. If the candidate changes, repeat the dry run for the new commit.
 
 ### Tag workflow
 
 1. **Advisory sign-off and Draft-CI yield.** `advisory-gate` checks the candidate version against the repository variable `RELEASE_ACK_ADVISORIES_VERSION` (dry runs read `package.json`; tag runs read the tag). In parallel, `yield-draft-ci` cancels queued Draft-PR runs of `ci.yml` so release macOS legs do not wait behind Draft PRs.
-2. **Pre-publish checks.** Four jobs run after sign-off. They build and smoke-test the Windows launchers, run live E2E, run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
+2. **Pre-publish checks.** Six jobs run after sign-off. They run the ARM64 Linux gate, build and smoke-test the Windows launchers, run live E2E on three OSes (`live-e2e`), run cross-OS Node 20/22/24 compatibility (`node-compat`), run installer E2E on three OSes, and check lint, types, security alerts, and test coverage.
 3. **Release.** On a tag, the release job checks the tag against the commit and `package.json`, packs and smoke-tests the artifacts, attests provenance, creates the GitHub Release, publishes to npm, and closes the matching milestone if it has no open issues.
 4. **Post-release verify.** Fresh install and upgrade from the previous tag on ubuntu, macOS, and Windows, plus a Windows portable ZIP check. On Windows it renders the WinGet manifests, runs `winget validate`, and runs a real `winget install --manifest` and `winget uninstall` of the released zip, so a manifest that does not install never reaches `winget-publish`.
 5. **WinGet and Homebrew.** For non-prerelease tags, submits the WinGet manifest PR and updates `littledog-inds/homebrew-tap` via `homebrew-bump`, which pushes `Formula/harness-mgr.rb` to `bump/harness-mgr-v<version>`, opens (or updates) a pull request via `gh pr create`, and requests auto-merge (`--auto --squash --delete-branch`). During token migration, if `gh pr create` fails (for example, when `HOMEBREW_TAP_TOKEN` lacks `Pull requests: Read and write`), `homebrew-bump` logs a warning and falls back to pushing the tap's default branch directly. Each job is skipped when its token (`WINGET_GITHUB_TOKEN`, `HOMEBREW_TAP_TOKEN`) is not set.

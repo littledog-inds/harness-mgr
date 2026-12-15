@@ -31,13 +31,13 @@ function cached(t) {
   fs.writeFileSync(path.join(cacheDir, 'node-lts.json'), JSON.stringify({
     schemaVersion: 1, fetchedAt: new Date().toISOString(), activeLts: { version }, latestByMajor: {},
   }), { mode: 0o600 });
-  return { cacheDir, env: {}, realpathSync: null, existsSync: () => false };
+  return { cacheDir, env: {}, cwd: null, realpathSync: null, existsSync: () => false };
 }
 
 test('Node utility builds the owning manager steps or gives manual guidance', (t) => {
   const opts = cached(t);
   for (const [platform, activePath, manager, expected, guidance] of [
-    ['win32', 'C:/scoop/apps/nodejs-lts/current/node.exe', 'scoop', ['update', 'nodejs-lts']],
+    ['win32', 'C:/Users/test/scoop/apps/nodejs-lts/current/node.exe', 'scoop', ['update', 'nodejs-lts']],
     ['win32', 'C:/Program Files/nodejs/node.exe', 'winget', ['upgrade', '--id', 'OpenJS.NodeJS.LTS', '-e']],
     ['darwin', '/opt/homebrew/Cellar/node@26/26.0.0/bin/node', 'brew', ['upgrade', 'node@26']],
     ['darwin', '/usr/local/Cellar/node/22.1.0/bin/node', 'brew', null, /install node@26/],
@@ -48,7 +48,7 @@ test('Node utility builds the owning manager steps or gives manual guidance', (t
     ['linux', '/usr/bin/node', 'apt', null, /sudo apt-get install --only-upgrade nodejs/],
     ['linux', '/usr/local/lib/nodejs/node-v22.1.0-linux-x64/bin/node', 'tarball', null, /SHASUMS256.txt/],
   ]) {
-    const options = { ...opts, platform, activePath, homeDir: '/home/test', wingetPackageId: 'OpenJS.NodeJS.LTS',
+    const options = { ...opts, platform, activePath, homeDir: platform === 'win32' ? 'C:/Users/test' : '/home/test', wingetPackageId: 'OpenJS.NodeJS.LTS',
       osPkgResolver: { resolve: () => ({ manager: 'apt', packageName: 'nodejs' }) } };
     const row = { ...utility, activePath };
     attachCachedNodeUtility(row, options);

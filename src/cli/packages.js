@@ -40,7 +40,7 @@ import { createCliProgress } from './progress.js';
 import { isPlainMode, isQuietMode, writePlainRecords } from './plain.js';
 import { JSON_SCHEMA_VERSION } from '../json-contracts.js';
 import { hmConfigTargets } from '../auto-backup.js';
-import { guardHarnessMutation, guardPreMutation } from './pre-mutation.js';
+import { guardHarnessMutation, guardPreMutation, guardReinstall } from './pre-mutation.js';
 import { captureSkillSnapshot, reportPostSkillUpdate } from './skill-update-hints.js';
 import { formatUpdateResultRecord } from './update-plan.js';
 
@@ -849,8 +849,9 @@ async function runUpdateCommand(ctx, deps = null) {
   const blockedLogOpts = quiet ? { log: (msg) => console.error(msg), useStderr: true } : {};
   const runUpdateWithQuietErrors = async (harness, { snapshotTaken = false } = {}) => {
     let sawErr = false;
+    const failureReason = createFailureReasonCollector();
     const onLine = (line, isErr, meta) => {
-      if (isJson) return;
+      if (isJson || meta?.isFailureHint) return;
       const text = streamLineVerbatim(line, meta);
       if (isErr) {
         sawErr = true;
@@ -882,10 +883,19 @@ async function runUpdateCommand(ctx, deps = null) {
       runTarget = safe.target;
       runEnv = safe.env || null;
     }
-    const res = await updateHostHarness(runTarget, onLine, { signal, ...(runEnv ? { env: runEnv } : {}) });
-    if (signal?.aborted || res?.cancelled) {
+    const rawRes = await updateHostHarness(runTarget, failureReason.tap(onLine), { signal, ...(runEnv ? { env: runEnv } : {}) });
+    if (signal?.aborted || rawRes?.cancelled) {
       throw createAbortError('Update aborted');
     }
+    const reasonCode = rawRes?.ok || rawRes?.skipped ? '' : rawRes?.failureReason || failureReason.reason();
+    const failureHint =
+      rawRes?.ok || rawRes?.skipped
+        ? null
+        : rawRes?.failureHint || failureReason.hint({ retriedWithSystemCerts: Boolean(rawRes?.retriedWithSystemCerts) });
+    const res =
+      reasonCode || failureHint
+        ? { ...rawRes, ...(reasonCode ? { failureReason: reasonCode } : {}), ...(failureHint ? { failureHint } : {}) }
+        : rawRes;
     if (quiet && !isJson && !res?.ok) {
       if (res?.skipped) {
         const reason = sanitizeCliErrorText(
@@ -897,6 +907,7 @@ async function runUpdateCommand(ctx, deps = null) {
         console.error(cErr.red(`${cleanSingleLine(harness.name || harness.id)}: update failed (exit ${exitCode})`));
       }
     }
+    if (failureHint && !isJson) console.error(cErr.yellow(failureHint));
     return res;
   };
 
@@ -1183,10 +1194,9 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
   const isNoInput = Boolean(ctx?.noInput || flags.has('--no-input'));
   const assumeYes = flags.has('--yes') || flags.has('-y');
   const planMod = await import('../install-plan.js');
-  const installFn =
-    typeof deps.installDiscoverHarness === 'function'
-      ? deps.installDiscoverHarness
-      : (await import('../updater.js')).installDiscoverHarness;
+  const installFn = guardReinstall(ctx, typeof deps.installDiscoverHarness === 'function'
+    ? deps.installDiscoverHarness
+    : (await import('../updater.js')).installDiscoverHarness, deps.preMutation); // a reinstall backs up first (#644)
   const isInteractiveFn =
     typeof deps.canPromptInteractively === 'function'
       ? deps.canPromptInteractively
@@ -1213,6 +1223,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
           else if (!quiet) console.log(text);
         };
   const onLine = (line, isErr, meta) => {
+    if (meta?.isFailureHint) return;
     if (isErr) sawErr = true;
     baseOnLine(line, isErr, meta);
   };
@@ -1290,6 +1301,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
     if (assumeYes && !isJson && !quiet) for (const line of planLines) console.log(line);
 
     throwIfAborted(signal);
+    let prereqFailureReason = createFailureReasonCollector();
     const run = await planMod.runInstallPlanPrerequisites(plan, {
       // Only the child steps get the new dirs: hm's own PATH stays as the shell has it, so the
       // #628 check below still reports a target that is off the user's PATH.
@@ -1328,7 +1340,8 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
             details,
           });
         }
-        return installFn(safe.item, onLine, {
+        prereqFailureReason = createFailureReasonCollector();
+        return installFn(safe.item, prereqFailureReason.tap(onLine), {
           signal,
           ...(safe.env ? { env: safe.env } : env !== undefined ? { env } : {}),
           ...(safe.cwd ? { cwd: safe.cwd } : {}),
@@ -1344,6 +1357,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
         exitCode: 1,
         code: 'PREREQUISITE_INSTALL_FAILED',
         hint:
+          prereqFailureReason.hint() ||
           nativeInstallFailureHint(failed.installAction) ||
           `Fix the error above, then run 'hm install ${failed.id}' and retry 'hm install ${target.id}'.`,
         details: { ...details, failedStep: failed.id, installedPrerequisites: run.installed },
@@ -1428,8 +1442,11 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
       console.error(cErr.red(`${cleanSingleLine(target.name || target.id)}: install failed (exit ${exitCode})`));
     }
   }
-  const nativeHint = res?.ok || res?.skipped ? null : nativeInstallFailureHint(target.defaultInstall);
-  if (nativeHint && !isJson) console.error(cErr.yellow(nativeHint));
+  const failureHint =
+    res?.ok || res?.skipped
+      ? null
+      : res?.failureHint || failureReason.hint() || nativeInstallFailureHint(target.defaultInstall);
+  if (failureHint && !isJson) console.error(cErr.yellow(failureHint));
   let ok = Boolean(res?.ok);
   const blockedOutcome = await handleBlockedInstallScriptsCli(res, ctx, {
     targetName: target.name,
@@ -1494,7 +1511,7 @@ export async function runInstallWithPrerequisiteCheck(target, ctx, deps = {}) {
                   (after && !after.ok
                     ? after.error || `Package installed, but a harness ${after.key === 'lsp' ? 'LSP' : 'MCP'} config was not updated`
                     : res?.error || failureReason.message(res?.code)),
-                ...(nativeHint ? { hint: nativeHint } : {}),
+                ...(failureHint ? { hint: failureHint } : {}),
               }),
         },
         null,
@@ -1817,7 +1834,7 @@ async function runInstallCommand(ctx, deps = null) {
   await runInstallWithPrerequisiteCheck(target, ctx, {
     detectMissingInstallPrerequisite,
     resolveInstalledPrerequisiteTarget,
-    installDiscoverHarness,
+    installDiscoverHarness, preMutation: deps ? deps.preMutation : guardHarnessMutation,
     ...(appCli ? { scanDesktopApps: scanApps } : {}),
     ...deps,
     ...(mcpSelection ? { afterInstall: () => mcpCli.configureMcpAfterInstall(ctx, target, mcpSelection, mcpDeps) } : {}),

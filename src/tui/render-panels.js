@@ -1,8 +1,11 @@
+import { kvRow } from './primitives.js';
 import { IS_WIN } from '../platform.js';
 import { formatSkillVersionTag, pushSkillProvenanceFields, resolveSkillDuplicateStatus } from './ecosystem.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { fitActionHints, packSegments, renderFooterNotice, truncatePathMiddle } from './hints.js';
 export { renderFooterNotice };
+import { installedAppHints, installedCliHints } from './installed-hints.js';
+import { canOfferUninstall } from './actions/uninstall.js';
 import {
   c,
   theme,
@@ -33,6 +36,7 @@ import {
 } from '../discover.js';
 import { formatStars } from '../versions.js';
 import { formatRelativeAge, getWslHarnessStatus } from '../wsl.js';
+import { canOfferPrimaryUpdate, getUtilityUpdateHint, getWslFooterVerb, getWslUpdateHint } from './update-gating.js';
 import { formatBytes } from '../updater.js';
 import { formatDiskFootprint } from '../sessions.js';
 import {
@@ -1095,11 +1099,7 @@ export function buildMasterPanel(state, width, height, hitMap = null, opts = {})
   });
 }
 
-export function kvRow(label, value, innerW) {
-  const minLabelW = Math.max(10, visibleLength(label) + 1);
-  const lbl = padRight(theme.muted(label), minLabelW);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - minLabelW - 2));
-}
+export { kvRow };
 
 /** `kvRow` for filesystem paths: middle-truncates so the basename stays visible (#508). */
 function pathRow(label, value, innerW) {
@@ -1193,7 +1193,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
     }
     if (!isPopup) {
       content.push('');
-      content.push(fitActionHints([...(item.harness.updateLabel ? [{ key: 'u', label: 'update in WSL', short: 'update' }] : []), { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
+      content.push(fitActionHints([...getWslUpdateHint(item, state), { key: 'Enter', label: 'actions', style: theme.subtle }], innerW));
     }
   } else if (tabId === 'installed' && item.kind === 'wsl-lsp') {
     const l = item.lsp || {};
@@ -1261,12 +1261,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + theme.subtle(l));
       }
     }
-    if (!isPopup) {
-      const acts = [];
-      if (item.launchAction) acts.push(`${theme.keyCap('l')} ${theme.text('launch')}`);
-      acts.push(`${theme.keyCap('a')} ${theme.subtle('toggle apps')}`);
-      actionFooter.push(sep, ' ' + acts.join('  '));
-    }
+    if (!isPopup) actionFooter.push(sep, fitActionHints(installedAppHints(item), innerW));
   } else if (tabId === 'installed' && (item.itemKind === 'utility' || item.itemKind === 'mcp' || item.itemKind === 'skill' || item.itemKind === 'lsp')) {
     const kindLabels = {
       utility: theme.warn('Utility (UTIL)'),
@@ -1383,8 +1378,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
       }
     }
     if (!isPopup) {
-      const acts = [];
-      if (item.itemKind === 'utility' && item.updateAction?.cmd) acts.push({ key: 'u', label: 'update' });
+      const acts = [...getUtilityUpdateHint(item, state)];
       if (!item.inPath && item.addToPathAction) acts.push({ key: 'p', label: 'add PATH', style: theme.warn });
       if (isSkill) {
         if (skDupStatus === 'override' || isMultiCopySkill) {
@@ -1397,6 +1391,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         }
       }
       if (item.homepage) acts.push({ key: 'o', label: 'web', style: theme.subtle });
+      if (canOfferUninstall(item)) acts.push({ key: 'X', label: 'uninstall', style: theme.warn });
       acts.push({ key: 'Enter', label: 'actions' });
       actionFooter.push(sep, fitActionHints(acts, innerW));
     }
@@ -1479,17 +1474,7 @@ export function buildInspectorPanel(state, width, height, opts = {}) {
         content.push(' ' + truncateVisible(theme.muted(`  • ${d.source} (${d.sizeBytes ? formatBytes(d.sizeBytes) : d.reason})`), innerW - 1));
       }
     }
-    if (!isPopup) {
-      const acts = [];
-      if (item.health === 'needs-repair') acts.push(`${theme.keyCap('u')} ${theme.text('repair')}`);
-      else if (item.updateAction?.cmd) acts.push(`${theme.keyCap('u')} ${theme.text('update')}`);
-      if (item.duplicates?.length) acts.push(`${theme.keyCap('x')} ${theme.warn('fix dupes')}`);
-      if (!item.inPath && item.addToPathAction) acts.push(`${theme.keyCap('p')} ${theme.warn('add PATH')}`);
-      if (item.doctorAction) acts.push(`${theme.keyCap('d')} ${theme.text('doctor')}`);
-      if (acts.length) {
-        actionFooter.push(sep, ' ' + acts.join('  '));
-      }
-    }
+    if (!isPopup) actionFooter.push(sep, fitActionHints(installedCliHints(item, state), innerW));
   } else if (tabId === 'discover') {
     const kindLabels = {
       cli: 'CLI Harness',
@@ -1693,9 +1678,7 @@ export function getFooterPrimaryVerb(state, tabId, batchCount = 0) {
   const list = getListForTab(state, tabId);
   const cur = list[state?.selected?.[getCanonicalTabIndex(tabId)] ?? 0];
   if (tabId === 'installed') {
-    if (state?.tabFilter?.installed === 'wsl') {
-      return cur?.kind === 'wsl-harness' && cur.harness?.updateLabel ? ['u', 'update'] : ['w', 'scan'];
-    }
+    if (state?.tabFilter?.installed === 'wsl') return getWslFooterVerb(cur, state);
     if (batchCount > 0) return ['u', `update selected (${batchCount})`];
     if (cur?.itemKind === 'app') return ['l', 'launch'];
     if (cur?.itemKind === 'skill' && hasSkillDoctorDiagnostic(state, cur)) return ['d', 'doctor'];
@@ -1710,7 +1693,7 @@ export function getFooterPrimaryVerb(state, tabId, batchCount = 0) {
       if (dup === 'override' || multi || cur.activePath) return ['v', dup === 'override' ? 'diff' : 'preview'];
       return null;
     }
-    return cur ? ['u', 'update'] : null;
+    return canOfferPrimaryUpdate(cur, state) ? ['u', 'update'] : null;
   }
   if (tabId === 'discover') return batchCount > 0 ? ['i', `install selected (${batchCount})`] : ['i', 'install'];
   if (tabId === 'doctor') {

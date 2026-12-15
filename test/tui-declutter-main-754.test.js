@@ -164,7 +164,11 @@ test('#754: footer shows exactly one context-sensitive primary verb', () => {
     const tabId = ['installed', 'discover', 'doctor', 'ecosystem'][state.tab] || 'installed';
     return getFooterPrimaryVerb(state, tabId, state.batchSelected?.size || 0);
   };
-  assert.deepEqual(verb(makeState()), ['u', 'update']);
+  assert.equal(verb(makeState()), null, 'up-to-date harness omits misleading u update (#931)');
+  assert.deepEqual(
+    verb(makeState({ harnesses: [makeHarness('claude', 'Claude Code', { latestVersion: null, updateStatus: 'unknown' })] })),
+    ['u', 'update']
+  );
   assert.deepEqual(verb(makeState({ harnesses: OUTDATED })), ['U', 'update all (1)']);
   assert.deepEqual(
     verb(makeState({ harnesses: [makeHarness('claude', 'Claude Code', { health: 'needs-repair' }), ...OUTDATED.slice(0, 1)] })),

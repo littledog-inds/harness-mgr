@@ -483,8 +483,7 @@ test('#312: Installed tab footer shows U update all (N) right after u update whe
     for (const width of [80, 120]) {
       const footer = stripAnsi(buildFooter(upToDateState, width));
       assert.ok(visibleLength(footer) <= width, `Footer overflow at width ${width}: ${footer}`);
-      assert.ok(footer.includes('update'), `Footer must keep u update hint at width ${width}`);
-      assert.ok(!footer.includes('update all'), `Footer must omit U update all when 0 outdated (${width}): ${footer}`);
+      assert.ok(!footer.includes('update'), `Footer must omit u update / U update all when up to date (${width}): ${footer}`);
     }
 
     // 2. 1 outdated harness -> U update all (1) right after u update

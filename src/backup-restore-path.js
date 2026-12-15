@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { runTrustedPowerShell } from './remote/win-security.js';
+import { realpathPhysical } from './physical-dir.js';
 
 const windows = process.platform === 'win32';
 
@@ -42,7 +43,7 @@ elseif ($item.LinkType -eq 'SymbolicLink') {
 }
 
 /** Start at a physical root. Capture the closest existing parent for the write worker. */
-export function inspectRestorePath(root, file, recovering = false, realRoot = fs.realpathSync(root), linkEntries = new Map()) {
+export function inspectRestorePath(root, file, recovering = false, realRoot = realpathPhysical(root), linkEntries = new Map()) {
   const relative = path.relative(root, file);
   if (!relative || relative.split(path.sep).includes('..') || path.isAbsolute(relative)) throw restoreConflict();
   let parent = realRoot;
@@ -72,7 +73,13 @@ export function inspectRestorePath(root, file, recovering = false, realRoot = fs
     if (i === parts.length - 1 || !stat.isDirectory()) {
       throw Object.assign(new Error('Refused to restore over an incompatible file type'), { code: 'EACCES' });
     }
-    parent = current;
+    const realCurrent = realpathPhysical(current);
+    const rechecked = fs.lstatSync(current, { bigint: true });
+    if (rechecked.isSymbolicLink() || !rechecked.isDirectory() || !sameIdentity(rechecked, stat) ||
+        path.dirname(realCurrent) !== parent || !sameIdentity(fs.lstatSync(realCurrent, { bigint: true }), stat)) {
+      throw restoreConflict();
+    }
+    parent = realCurrent;
   }
 }
 

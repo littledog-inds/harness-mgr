@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,4 +85,122 @@ test('#498: docs/ci.md documents the link check and how to run it locally', () =
   const doc = read('docs', 'ci.md');
   assert.match(doc, /\[`link-check\.yml`\]\(\.\.\/\.github\/workflows\/link-check\.yml\)/);
   assert.match(doc, /lychee --config \.lychee\.toml/);
+  assert.ok(doc.includes('HM_LIVE_UPSTREAM=1 node --test test/skill-context7-selector-682.test.js'));
+  assert.ok(doc.includes('upstream-skill-selectors'));
+});
+
+/** Extract a single top-level job block from a GitHub Actions workflow file. */
+function jobBlock(yml, jobId) {
+  const marker = `\n  ${jobId}:\n`;
+  const start = yml.indexOf(marker);
+  assert.ok(start >= 0, `workflow must define job "${jobId}"`);
+  const rest = yml.slice(start + marker.length);
+  const nextJob = rest.search(/\n {2}[a-zA-Z0-9_-]+:\n/);
+  return nextJob >= 0 ? rest.slice(0, nextJob) : rest;
+}
+
+/** Build a `data:text/javascript;base64,...` preload that stubs `globalThis.fetch` and logs requested URLs. */
+function fetchStubDataUrl(status) {
+  const code = [
+    `const status = ${Number(status)};`,
+    'globalThis.fetch = async (input) => {',
+    '  const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url || input);',
+    '  process.stderr.write(`HM_STUB_FETCH=${url}\\n`);',
+    '  return new Response(status === 200 ? "# find-docs\\n" : "Not Found", { status });',
+    '};',
+  ].join('\n');
+  return `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`;
+}
+
+/** Extract a single step from a job block matching `predicate`. */
+function findJobStep(job, predicate, label) {
+  const stepsIdx = job.indexOf('\n    steps:\n');
+  assert.ok(stepsIdx >= 0, 'job must define steps');
+  const steps = job.slice(stepsIdx + '\n    steps:\n'.length).split(/\n(?= {6}- )/);
+  const hit = steps.find(predicate);
+  assert.ok(hit, `job must include step: ${label}`);
+  return hit;
+}
+
+/** Extract `HM_LIVE_UPSTREAM` and the `run:` command from the live selector step in `job`. */
+function liveSelectorStepContract(job) {
+  const step = findJobStep(job, (s) => /^ {8}run:\s*.*skill-context7-selector-682\.test\.js/m.test(s), 'live skill-context7 selector run');
+  const runCmd = /^ {8}run:\s*(.+)$/m.exec(step)?.[1]?.trim() ?? '';
+  const stepEnvVal = /^ {8}env:\n(?: {10}[A-Z0-9_]+:.*\n)*? {10}HM_LIVE_UPSTREAM:\s*['"]?([^'"\s]+)['"]?$/m.exec(step)?.[1];
+  const inlineEnvMatch = /^HM_LIVE_UPSTREAM=['"]?([^'"\s]+)['"]?\s+(.+)$/.exec(runCmd);
+  const envVal = inlineEnvMatch ? inlineEnvMatch[1] : stepEnvVal;
+  const cmd = inlineEnvMatch ? inlineEnvMatch[2].trim() : runCmd;
+  return { step, envVal, cmd };
+}
+
+test('#987: link-check.yml wires the live upstream skill-context7 selector check as an enforced job', () => {
+  const yml = workflow();
+  const job = jobBlock(yml, 'upstream-skill-selectors');
+
+  assert.match(job, /^ {4}runs-on: ubuntu-latest$/m);
+  assert.match(job, /^ {4}timeout-minutes: [1-9]\d*$/m);
+  assert.doesNotMatch(job, /^\s*continue-on-error:\s*true\b/m);
+  assert.doesNotMatch(job, /^\s*if:/m);
+  assert.doesNotMatch(job, /\$\{\{/);
+
+  assert.match(job, /uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m);
+  assert.match(job, /^\s+persist-credentials: false$/m);
+  assert.match(job, /uses: actions\/setup-node@[0-9a-f]{40} # v\d+\.\d+\.\d+$/m);
+  assert.match(job, /^\s+package-manager-cache: false$/m);
+
+  const { envVal, cmd } = liveSelectorStepContract(job);
+  assert.equal(envVal, '1', 'live selector step must set HM_LIVE_UPSTREAM=1 on the same step');
+  assert.equal(cmd, 'node --test test/skill-context7-selector-682.test.js');
+});
+
+test('#987: executing the wired workflow command runs the live upstream selector check and fails on upstream 404', () => {
+  const job = jobBlock(workflow(), 'upstream-skill-selectors');
+  const { envVal, cmd } = liveSelectorStepContract(job);
+  assert.equal(envVal, '1');
+  const parts = cmd.split(/\s+/);
+  assert.equal(parts[0], 'node');
+  const testArgs = parts.slice(1);
+  const testFile = testArgs.find((a) => a.endsWith('.test.js'));
+  assert.ok(testFile, 'wired command must name a test file');
+  const testSource = read(...testFile.split('/'));
+  assert.match(testSource, /HM_LIVE_UPSTREAM !== '1'/);
+
+  const expectedUrl = 'https://raw.githubusercontent.com/upstash/context7/HEAD/skills/find-docs/SKILL.md';
+  const runWith = (liveVal, status, extraArgs = []) => {
+    const env = { ...process.env };
+    delete env.HM_LIVE_UPSTREAM;
+    delete env.NODE_TEST_CONTEXT;
+    if (liveVal !== undefined) env.HM_LIVE_UPSTREAM = liveVal;
+    // Put Node test options before positional test file paths for Node 20 compatibility.
+    return spawnSync(process.execPath, ['--import', fetchStubDataUrl(status), '--test-reporter=tap', ...extraArgs, ...testArgs], {
+      cwd: REPO_ROOT,
+      env,
+      encoding: 'utf8',
+      shell: false,
+      windowsHide: true,
+    });
+  };
+
+  const combined = (res) => `${res.stdout}\n${res.stderr}`;
+
+  // Without HM_LIVE_UPSTREAM=1 (unset, '0', or 'true'), the live check stays skipped with zero network calls.
+  for (const val of [undefined, '0', 'true']) {
+    const skipped = runWith(val, 404, ['--test-name-pattern', 'live upstream skill folder exists']);
+    assert.equal(skipped.status, 0, combined(skipped));
+    assert.ok(!combined(skipped).includes('HM_STUB_FETCH='), `expected no fetch when HM_LIVE_UPSTREAM=${String(val)}`);
+    assert.match(skipped.stdout, /skipped 1/);
+  }
+
+  // With the exact env value wired in link-check.yml, HTTP 200 executes the live check and passes.
+  const ok = runWith(envVal, 200);
+  assert.equal(ok.status, 0, combined(ok));
+  assert.ok(combined(ok).includes(`HM_STUB_FETCH=${expectedUrl}`), `expected fetch of ${expectedUrl}, got:\n${combined(ok)}`);
+  assert.match(ok.stdout, /skipped 0/);
+  assert.match(ok.stdout, /fail 0/);
+
+  // A 404 (upstream rename/removal) fails the wired command with a non-zero exit code.
+  const missing = runWith(envVal, 404, ['--test-name-pattern', 'live upstream skill folder exists']);
+  assert.notEqual(missing.status, 0, '404 from upstream must fail the workflow check');
+  assert.ok(combined(missing).includes(`HM_STUB_FETCH=${expectedUrl}`), `expected fetch of ${expectedUrl}, got:\n${combined(missing)}`);
+  assert.match(missing.stdout, /returned 404/);
 });

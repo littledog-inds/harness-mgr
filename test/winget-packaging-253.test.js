@@ -1013,7 +1013,7 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(launcherJobBlock.includes('retention-days: 30'));
 
   // Release job depends on build-windows-launchers, verifies launcher hashes, and bundles hm.exe into both zips
-  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, prepublish-e2e, validate]'));
+  assert.ok(releaseYml.includes('needs: [advisory-gate, build-windows-launchers, live-e2e, node-compat, prepublish-e2e, validate, arm64-linux]'));
   assert.match(releaseYml, /uses: actions\/download-artifact@[0-9a-f]{40} # v8\./);
   assert.ok(releaseYml.includes('--launcher-exe-x64 "$LAUNCHER_X64"'));
   assert.ok(releaseYml.includes('--launcher-exe-arm64 "$LAUNCHER_ARM64"'));
@@ -1080,6 +1080,10 @@ test('#253: release.yml, ci.yml, and packaging/winget/README.md wire native hm.e
   assert.ok(wingetJobBlock.includes('node scripts/update-winget-manifests.mjs'));
   assert.ok(wingetJobBlock.includes('validate --manifest $manifestDir'));
   assert.ok(wingetJobBlock.includes('Microsoft.WingetCreate'));
+  assert.match(wingetJobBlock, /WINGETCREATE_VERSION:\s*'\d+\.\d+\.\d+\.\d+'/);
+  assert.match(wingetJobBlock, /WINGETCREATE_SHA256:\s*'[0-9a-f]{64}'/);
+  assert.ok(wingetJobBlock.includes('Get-FileHash -Algorithm SHA256 -LiteralPath $wingetCreatePath'));
+  assert.ok(!wingetJobBlock.includes('install --id Microsoft.WingetCreate'));
   assert.ok(wingetJobBlock.includes('submit `'));
 
   for (const step of [verifyStepBlock, wingetJobBlock]) {

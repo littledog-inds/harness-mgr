@@ -20,6 +20,7 @@
  * @property {ActionTier} [tier] Defaults to `primary` for item actions, `more` for tab or destructive ones.
  * @property {ActionScope} [scope] Defaults to `item`.
  * @property {boolean} [destructive] Sorted to the bottom of the `Item` section.
+ * @property {boolean} [noPromote] Keep under `More options` even when primary rows are otherwise empty.
  * @property {number} [rank] Primary ordering: 0 = the item's main fix, 1 (default) = frequent, 2 = alternative.
  *   Primary rows beyond the cap overflow into `More options` in rank order.
  *
@@ -121,14 +122,16 @@ export function assembleActionMenu(spec) {
   const moreTab = moreOrdered.filter((a) => a.scope === 'tab');
 
   let more = [...moreItem, ...moreDestructive, ...moreTab];
-  // A submenu is pointless when everything fits in the primary rows; an item with no primary
-  // action promotes its safest secondary actions so Enter never opens a bare `More options ▸`.
-  if (primary.length + more.length <= maxPrimary) {
+  // A submenu is pointless when everything fits in the primary rows (unless a `noPromote` action
+  // explicitly opts to stay tucked under `More options`); empty primaries promote safe rows first.
+  if (primary.length + more.length <= maxPrimary && !more.some((a) => a.noPromote)) {
     primary = [...primary, ...more];
     more = [];
   } else if (primary.length === 0) {
-    // Promote safe rows first (item utilities, then tab actions); destructive rows only as a last resort.
-    const promoted = new Set([...moreItem, ...moreTab, ...moreDestructive].slice(0, maxPrimary));
+    // Promote safe rows first (item utilities, then tab actions); noPromote and destructive rows only as a last resort.
+    const promotableItem = moreItem.filter((a) => !a.noPromote);
+    const deferredItem = moreItem.filter((a) => a.noPromote);
+    const promoted = new Set([...promotableItem, ...moreTab, ...deferredItem, ...moreDestructive].slice(0, maxPrimary));
     primary = more.filter((a) => promoted.has(a));
     more = more.filter((a) => !promoted.has(a));
   }

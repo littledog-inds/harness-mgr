@@ -1,12 +1,12 @@
 // Pure TUI renderers for [3] Doctor master & inspector panes (zero filesystem/network I/O)
 
+import { doctorRow as kvRow } from './primitives.js';
 import { memoDerived } from './derived.js';
 import {
   c,
   theme,
   BOX,
   getSpinnerFrame,
-  padRight,
   createTableRowFormatter,
   truncateVisible,
   visibleLength,
@@ -21,9 +21,12 @@ import {
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
 import { getDoctorKindCategory, getDoctorKindRank } from '../doctor-kinds.js';
+import { attachDoctorGuidance, resolveDoctorItemGuidance } from '../doctor-guidance.js';
+import { buildGuidanceInspectorRows } from '../guidance.js';
 import { formatDiskFootprint } from '../sessions.js';
 import { buildDetailPopupFooter } from './modals.js';
 import { appendDoctorLspInspector } from './doctor-lsp.js';
+import { renderPathPendingRestartInspector } from './doctor-path.js';
 import { buildHarnessArchDoctorItem } from '../doctor/arch.js';
 import { resolveDanglingSymlinkTargetDisplay } from '../doctor/dangling-preview.js';
 import { redactDoctorHomePath } from '../doctor-tier3.js';
@@ -145,6 +148,7 @@ function getFallbackDoctorItems(state) {
     }
   }
   items.push(...collectArtifactDoctorItems(state?.artifacts, { keepLatestOldBackup: state?.config?.keepLatestOldBackup !== false, allowFsStat: false }));
+  for (const it of items) attachDoctorGuidance(it);
   return items;
 }
 
@@ -342,6 +346,8 @@ function doctorKindBadge(item) {
       return sev === 'warn'
         ? theme.warn(`${icons.pathOff} PATH`)
         : theme.info(`${icons.avail} PATH`);
+    case 'path-pending-restart':
+      return theme.info(`${icons.avail} PATH`);
     case 'node-eol':
     case 'node-outdated':
       return sev === 'warn' ? theme.warn(`${icons.warn} node`) : theme.info(`${icons.avail} node`);
@@ -409,11 +415,6 @@ function getSelectedIndex(state, listLen) {
         : 0;
   if (listLen <= 0) return 0;
   return Math.max(0, Math.min(rawSel, listLen - 1));
-}
-
-function kvRow(label, value, innerW) {
-  const lbl = padRight(theme.muted(label), 10);
-  return ' ' + lbl + truncateVisible(value, Math.max(4, innerW - 12));
 }
 
 /**
@@ -773,12 +774,12 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
       ` ${c.bold(theme.err(sanitizeText(sf.secretType || 'Plaintext Secret')))} ${theme.muted('· config secret')}`
     );
     content.push(sep);
-    if (sf.harness || item.harness) {
-      content.push(kvRow('Harness', theme.accent2(sanitizeText(String(sf.harness || item.harness))), innerW));
-    }
-    if (sf.scope) content.push(kvRow('Scope', sf.scope === 'project' ? theme.warn('project') : theme.subtle('global'), innerW));
-    if (sf.keyHint) content.push(kvRow('Key', theme.warn(sanitizeText(sf.keyHint)), innerW));
-    if (sf.line) content.push(kvRow('Line', theme.err(String(sf.line)), innerW));
+    const scopeLabel = sf.scope ? (sf.scope === 'project' ? theme.warn('project') : theme.subtle('global')) : '';
+    const harnessVal = sf.harness || item.harness;
+    if (harnessVal) content.push(kvRow('Harness', `${theme.accent2(sanitizeText(String(harnessVal)))}${scopeLabel ? ` ${theme.muted('·')} ${scopeLabel}` : ''}`, innerW));
+    else if (scopeLabel) content.push(kvRow('Scope', scopeLabel, innerW));
+    if (sf.keyHint) content.push(kvRow('Key', `${theme.warn(sanitizeText(sf.keyHint))}${sf.line ? ` ${theme.muted('·')} ${theme.err(`line ${sf.line}`)}` : ''}`, innerW));
+    else if (sf.line) content.push(kvRow('Line', theme.err(String(sf.line)), innerW));
     if (item.path) content.push(kvRow('File', theme.muted(sanitizeText(item.path)), innerW));
     content.push('');
     pushWrapped(
@@ -1128,6 +1129,8 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     if (isItemAutoFixable(item)) {
       actionRows.push(`${theme.keyCap('f')} ${theme.ok('clean User PATH')}`);
     }
+  } else if (kind === 'path-pending-restart') {
+    renderPathPendingRestartInspector(content, item, sep, innerW, innerH, { kvRow, pushWrapped });
   } else if (kind === 'node-eol' || kind === 'node-outdated') {
     const rt = item.nodeRuntime || {};
     const color = item.severity === 'info' ? theme.info : theme.warn;
@@ -1282,12 +1285,10 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     actionRows.unshift(`${theme.keyCap('f')} ${theme.accent2('preview fix')}`);
   }
 
-  // Surface canonical Fix Tier row on every inspected Doctor item
-  if (content.length >= 2) {
-    content.splice(2, 0, kvRow('Fix Tier', tierSummaryValue, innerW));
-  } else {
-    content.push(kvRow('Fix Tier', tierSummaryValue, innerW));
-  }
+  // Surface canonical Fix Tier + guidance provenance (`Basis` + `Source`) rows on every inspected Doctor item
+  const metaRows = [kvRow('Fix Tier', tierSummaryValue, innerW), ...buildGuidanceInspectorRows(resolveDoctorItemGuidance(item), innerW, kvRow, opts)];
+  if (content.length >= 2) content.splice(2, 0, ...metaRows);
+  else content.push(...metaRows);
 
   // Surface concise redacted next steps for Tier 3 (manual-guided) diagnostics
   if (!informational && itemTier === FIX_TIERS.MANUAL_GUIDED) {

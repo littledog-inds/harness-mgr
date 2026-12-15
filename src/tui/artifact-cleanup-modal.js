@@ -19,7 +19,12 @@ export function runArtifactCleanupModal(runInModal, cleanLeftoverArtifacts, titl
     title,
     async (onLine, signal) => {
       onLine('Backing up before cleanup…', false);
-      const res = (await cleanLeftoverArtifacts(artifacts, { ...opts, signal })) || {};
+      // Repeating a cleanup that a failed backup blocked is the explicit override (#644).
+      const res = (await cleanLeftoverArtifacts(artifacts, { ...opts, signal, repeatOverrides: true })) || {};
+      if (res.backupBlocked) {
+        onLine(res.backupWarning, true); // names the override: repeat the action
+        return { ok: false, cancelled: false };
+      }
       const errors = Array.isArray(res.errors) ? res.errors : [];
       for (const e of errors) onLine(`Failed: ${e.path}: ${e.error || e.code || 'unknown error'}`, true);
       if (errors.some((e) => e.code === 'EBUSY' || e.code === 'EPERM')) onLine(LOCKED_HINT, true);

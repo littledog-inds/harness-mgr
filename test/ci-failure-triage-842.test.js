@@ -461,16 +461,19 @@ test('#842: the CLI runs as a plain node process on every OS', () => {
   assert.ok(!/from ['"](?!node:|\.)/.test(source), 'Node built-ins and repo modules only');
 });
 
-test('#842: the CI triage job is shadow-only: actions: read, failure(), continue-on-error, outside CI Gate', () => {
+test('#842, #1004: the CI triage job is shadow-only: actions+contents read, main sparse-checkout, failure(), continue-on-error, outside CI Gate', () => {
   const ci = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').replaceAll('\r\n', '\n');
   const block = ci.split('\n  failure-triage:\n')[1];
   assert.ok(block, 'failure-triage job exists');
   assert.match(block, /^ {4}needs: \[ci-gate, coverage-upload\]$/m);
   assert.match(block, /^ {4}if: failure\(\)$/m);
   assert.match(block, /^ {4}continue-on-error: true$/m);
-  assert.match(block, /^ {4}permissions:\n {6}actions: read\n\n/m);
+  assert.match(block, /^ {4}permissions:\n {6}actions: read\n {6}contents: read\n\n/m);
   assert.ok(!/: write\b/.test(block), 'no write permission');
   assert.ok(!/gh (?:run rerun|issue|pr|label)|rerun/i.test(block.replace(/never reruns/g, '')), 'no rerun, comment, or label');
+  assert.match(block, /^ {10}ref: refs\/heads\/main$/m);
+  assert.match(block, /^ {10}sparse-checkout-cone-mode: false$/m);
+  assert.match(block, /scripts\/ci-failure-triage\.mjs/);
   assert.match(block, /node scripts\/ci-failure-triage\.mjs --out "\$\{RUNNER_TEMP\}\/triage\.json"/);
   assert.match(block, /path: \$\{\{ runner\.temp \}\}\/triage\.json/);
   assert.match(block, /TYPESAFE_API_KEY: \$\{\{ secrets\.TYPESAFE_API_KEY \}\}/);

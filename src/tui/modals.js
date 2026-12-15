@@ -1,3 +1,4 @@
+import { buildModalFooter } from './primitives.js';
 import os from 'node:os';
 import { resolveDiagnosticScope, DIAGNOSTIC_SCOPE_LABELS } from '../diagnostic-scope.js';
 import { IS_WIN } from '../platform.js';
@@ -26,6 +27,7 @@ import {
   compositeCenteredOverlay,
 } from '../ansi.js';
 import { formatBytes } from '../updater.js';
+import { renderReportTabTitle } from './error-inbox.js';
 import { renderSideBySideDiff, renderUnifiedDiff } from '../diff.js';
 import { normalizeAsciiChrome } from './ascii-chrome.js';
 
@@ -46,8 +48,7 @@ export function buildDetailPopupFooter(innerW) {
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Enter')} ${c.bold(theme.ok('Actions'))}`,
     ` ${theme.keyCap(g.arrowsUD)} ${theme.subtle('Scroll')}  ${theme.keyCap('Esc')} ${theme.subtle('Close')}`,
   ];
-  const line = candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1];
-  return truncateVisible(line, innerW);
+  return buildModalFooter(candidates, innerW);
 }
 
 /** @returns {any} */
@@ -1250,11 +1251,7 @@ export function formatLogModalOutcomeBanner(m, maxWidth) {
   const safeW = Math.max(10, Math.floor(Number(maxWidth) || 78));
 
   const pickBanner = (candidates) =>
-    clipRenderedLineForMode(
-      candidates.find((cand) => visibleLength(cand) <= safeW) || candidates[candidates.length - 1],
-      safeW,
-      isAscii
-    );
+    buildModalFooter(candidates, safeW, (line, width) => clipRenderedLineForMode(line, width, isAscii));
 
   if (m?.cancelled) {
     const glyph = isAscii ? '[X]' : icons.cancel;
@@ -1487,11 +1484,7 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
   content.push(' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2))));
 
   const pickFooter = (candidates) =>
-    clipRenderedLineForMode(
-      candidates.find((cand) => visibleLength(cand) <= innerW) || candidates[candidates.length - 1],
-      innerW,
-      isAscii
-    );
+    buildModalFooter(candidates, innerW, (line, width) => clipRenderedLineForMode(line, width, isAscii));
 
   if (canRestart) {
     const lead = innerW >= 70 ? ` ${theme.ok(icons.pointer)} ` : ' ';
@@ -1849,11 +1842,8 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
       ? theme.muted(`${off + 1}-${endLine}/${wrapped.length}`)
       : theme.muted(`${wrapped.length} lines`);
 
-  const errorTabCount = Math.max(0, Math.floor(Number(bm?.errorTabCount) || 0));
-  const reportTitle = c.bold(theme.accent('Bug Report Preview'));
   return renderBox({
-    // The Recorded Errors tab is always one `Tab` away; the title names it only when it has content (#675).
-    title: errorTabCount > 0 && innerW >= 60 ? `${reportTitle} ${theme.muted(isAscii ? '|' : '·')} ${theme.muted(`Tab: Recorded Errors (${errorTabCount})`)}` : reportTitle,
+    title: renderReportTabTitle(bm?.errorTabCount, innerW - visibleLength(rightTitle) - 6, sep),
     rightTitle,
     width: boxW,
     height: boxH,

@@ -7,6 +7,7 @@ import { restoreConflict, sameIdentity } from './backup-restore-path.js';
 import { runRestoreWorker } from './backup-restore-worker.js';
 import { BACKUP_FSYNC_FALLBACK_CODES, writeFileAtomic } from './fs-safe.js';
 import { isHardLinkUnavailable, publishNoReplace } from './publish-no-replace.js';
+import { realpathPhysical } from './physical-dir.js';
 
 function checkedName(name) {
   if (!name || name === '.' || name === '..' || name !== path.basename(name) ||
@@ -114,7 +115,7 @@ function moveLink(name, link, install) {
 export function applyRestore(request, bytes) {
   const { anchor, parts, link, recovery, mode, expectedHash, sha256, limit } = request;
   if (!parts.length || !sameIdentity(fs.statSync('.', { bigint: true }), anchor) ||
-      path.relative(anchor.path, fs.realpathSync('.'))) throw restoreConflict();
+      path.relative(anchor.path, realpathPhysical('.'))) throw restoreConflict();
   parts.forEach(checkedName);
   const name = parts.at(-1);
   if (link && parts.length === 1) {

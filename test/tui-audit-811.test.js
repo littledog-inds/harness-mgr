@@ -11,7 +11,7 @@ const CFG_DIR = path.join(ROOT, 'cfg');
 fs.mkdirSync(CFG_DIR, { recursive: true });
 after(() => rmTemp(ROOT));
 
-const { stripAnsi } = await import('../src/ansi.js');
+const { stripAnsi, theme } = await import('../src/ansi.js');
 const journal = await import('../src/error-journal.js');
 const { createInitialTuiState } = await import('../src/tui/state.js');
 const { handleBugReportModalKeypress } = await import('../src/tui/keypress/bug-report-modal.js');
@@ -439,12 +439,13 @@ test('#811.5: Shell Profiles only advertises r restore when snapshotId exists an
   const noBackup = buildShellProfileRows([{ ...baseProfile, drift: { status: 'not-backed-up' } }])[0];
   const helpers = { sep: '---', kvRow: (k, v) => `${k}: ${v}` };
 
-  const backedText = stripAnsi(renderShellInspector(withBackup, 90, helpers).join('\n'));
-  assert.match(backedText, /r restore/);
+  const rKey = stripAnsi(theme.keyCap('r'));
+  const backedHints = stripAnsi(renderShellInspector(withBackup, 90, helpers).at(-1));
+  assert.ok(backedHints.includes(`${rKey} restore`), backedHints);
 
-  const unbackedText = stripAnsi(renderShellInspector(noBackup, 90, helpers).join('\n'));
-  assert.doesNotMatch(unbackedText, /r restore/);
-  assert.match(unbackedText, /r refresh/);
+  const unbackedHints = stripAnsi(renderShellInspector(noBackup, 90, helpers).at(-1));
+  assert.ok(!unbackedHints.includes(`${rKey} restore`), unbackedHints);
+  assert.ok(unbackedHints.includes(`${rKey} refresh`), unbackedHints);
 
   // Global `r` routes to shellProfileRestore only when snapshotId exists; otherwise refreshes.
   const calls = [];

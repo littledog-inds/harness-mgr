@@ -1,3 +1,4 @@
+import { computeScrollWindow } from './primitives.js';
 // Global searchable Command Palette (Issue #6, plus #5 self-update & #14 Discover refresh entries)
 // Zero runtime dependencies, 100% pure rendering, NO_COLOR-safe, strict tui-design text-field input rules.
 
@@ -22,6 +23,7 @@ import {
   getUiGlyphs,
 } from '../ansi.js';
 import { isEnterKey, isUpKey, isDownKey } from './input.js';
+import { buildBugReportPaletteItems } from './palette-bug-report.js';
 
 const BOUNDARY_PREV_RE = /[\s\-_/:.([·→>]/;
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
@@ -557,24 +559,7 @@ export function buildCommandPaletteItems(state = {}, actions = {}) {
       keywords: ['backup', 'checkpoint', 'snapshot', 'create', 'save', 'config', 'skills', 'recovery'],
       run: () => act.createManualBackup?.(),
     },
-    {
-      id: 'action:report-bug',
-      category: 'Actions',
-      label: 'Report a Bug / Open GitHub Issue',
-      hint: 'bug',
-      keywords: ['bug', 'report', 'github', 'issue', 'feedback', 'crash', 'error', 'problem', 'gh'],
-      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
-      run: () => act.openBugReport?.(),
-    },
-    {
-      id: 'action:send-diagnostics',
-      category: 'Actions',
-      label: 'Send Full Diagnostics / Create GitHub Issue',
-      hint: '! / Ctrl+B',
-      keywords: ['diagnostics', 'bundle', 'send', 'bug', 'report', 'github', 'issue', 'doctor', 'guid', 'system'],
-      ...(s.config?.bugReportEnabled === false ? { badge: 'disabled', badgeTone: 'muted' } : {}),
-      run: () => act.sendFullDiagnostics?.(),
-    },
+    ...buildBugReportPaletteItems(s, act),
     ...(s.remoteControl?.enabled
       ? [
           {
@@ -754,18 +739,7 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
   const maxListBudget = Math.max(1, safeH - chromeRows);
   const maxVisible = getCommandPaletteMaxVisible(safeH);
 
-  const sel = filtered.length > 0 ? Math.max(0, Math.min(pm?.selected || 0, filtered.length - 1)) : 0;
-  let scrollStart = Math.max(
-    0,
-    Math.min(pm?.scrollStart || 0, Math.max(0, filtered.length - maxVisible))
-  );
-  if (filtered.length > 0) {
-    if (sel < scrollStart) scrollStart = sel;
-    if (sel >= scrollStart + maxVisible) scrollStart = sel - maxVisible + 1;
-  } else {
-    scrollStart = 0;
-  }
-
+  const { selected: sel, scrollStart } = computeScrollWindow(pm?.selected, filtered.length, maxVisible, pm?.scrollStart);
   const visible = filtered.slice(scrollStart, scrollStart + maxVisible);
   const ruleLine = ' ' + theme.border(BOX.h.repeat(Math.max(1, innerW - 2)));
 
@@ -869,18 +843,10 @@ export function buildCommandPaletteModal(pm, items, totalW, totalH) {
 }
 
 function moveSelection(pm, listLength, nextIdx, maxVisible = 14) {
-  if (listLength <= 0) {
-    pm.selected = 0;
-    pm.scrollStart = 0;
-    return;
-  }
-  const sel = Math.max(0, Math.min(nextIdx, listLength - 1));
-  pm.selected = sel;
-  const cap = Math.max(1, Math.min(listLength, Math.floor(Number(maxVisible) || 14)));
-  let start = Math.max(0, Math.min(pm.scrollStart || 0, Math.max(0, listLength - cap)));
-  if (sel < start) start = sel;
-  if (sel >= start + cap) start = sel - cap + 1;
-  pm.scrollStart = Math.max(0, Math.min(start, Math.max(0, listLength - cap)));
+  const cap = Math.max(1, Math.floor(Number(maxVisible) || 14));
+  const { selected, scrollStart } = computeScrollWindow(nextIdx, listLength, cap, pm.scrollStart);
+  pm.selected = selected;
+  pm.scrollStart = scrollStart;
 }
 
 export function scrollCommandPalette(pm, listLength, delta, opts = {}) {

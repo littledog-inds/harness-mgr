@@ -10,15 +10,17 @@ import { findExecutableInDirs, getWinPathExts, parseJsoncSafe, parsePathEnvDirs 
 import { getLspExtraBinDirs } from './ecosystem/lsps.js';
 import {
   claudeLspPaths,
+  findClaudeLspPluginForCommand,
   getCatalogLspWiring,
   HM_LSP_MARKETPLACE,
   HM_LSP_PLUGIN,
   HM_LSP_PLUGIN_KEY,
   lspCommandBase,
   mergeOpenCodeLspBlocks,
+  OPENCODE_BUILTIN_LSP_SERVERS,
   openCodeConfigPaths,
   openCodeGlobalConfigPath,
-  readClaudeHmLspServers,
+  readClaudeInstalledLspServers,
 } from './ecosystem/lsp-wiring.js';
 
 export const LSP_INSTALL_TARGETS = Object.freeze([
@@ -85,6 +87,14 @@ export function detectLspInstallHarnesses(opts = {}) {
   }));
 }
 
+const isFilePath = (p) => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Find the installed binary for a wiring entry. Returns the command to write: the bare name when the
  * binary is on PATH, else its absolute path (for example `~/go/bin/gopls` off PATH).
@@ -97,7 +107,21 @@ export function resolveLspBinary(wiring, opts) {
   const platform = opts.platform || process.platform;
   const pathDirs = parsePathEnvDirs(String(env.PATH ?? env.Path ?? ''));
   const dirs = opts.binDirs || [...pathDirs, ...getLspExtraBinDirs(opts.homeDir)];
-  const hit = findExecutableInDirs(wiring.command, dirs, IS_WIN ? getWinPathExts() : null);
+  const winExts = platform === 'win32' ? getWinPathExts(env.PATHEXT ?? env.PathExt) : null;
+  let hit = findExecutableInDirs(wiring.command, dirs, winExts);
+  if (!hit && platform === 'win32' && !IS_WIN && winExts) {
+    for (const dir of dirs) {
+      if (!dir) continue;
+      for (const ext of [...winExts, '']) {
+        const cand = path.join(dir, wiring.command + ext);
+        if (isFilePath(cand)) {
+          hit = { path: cand, dir };
+          break;
+        }
+      }
+      if (hit) break;
+    }
+  }
   if (!hit) return { ok: false, unsupported: false, reason: `${wiring.command} was not found on PATH or in common tool directories` };
   if (platform === 'win32' && /\.(?:cmd|bat|ps1)$/i.test(hit.path)) {
     return {
@@ -116,7 +140,7 @@ function readConfig(abs, home, { strictJson }) {
   const read = readFileUtf8Safe(abs, { allowSymlink: false });
   if (!read.ok) return { ok: false, reason: tildifyText(String(read.error || 'unreadable'), home) };
   const text = read.exists ? String(read.content || '') : '';
-  if (!text.trim()) return { ok: true, obj: {}, exists: read.exists, sha256: read.exists ? read.sha256 : null, rel };
+  if (!text.trim()) return { ok: true, obj: {}, exists: read.exists, sha256: read.exists ? read.sha256 : null, beforeText: text, rel };
   let obj;
   try {
     obj = JSON.parse(text);
@@ -125,11 +149,11 @@ function readConfig(abs, home, { strictJson }) {
     return { ok: false, reason: loose ? `${rel} has comments that a rewrite would drop; edit it by hand` : `${rel} is not valid JSON` };
   }
   if (!isPlainObject(obj)) return { ok: false, reason: `${rel} does not hold a JSON object` };
-  return { ok: true, obj, exists: true, sha256: read.sha256, rel };
+  return { ok: true, obj, exists: true, sha256: read.sha256, beforeText: text, rel };
 }
 
 const render = (obj) => `${JSON.stringify(obj, null, 2)}\n`;
-const fileChange = (abs, read, next) => ({ absPath: abs, content: render(next), expectedHash: read.exists ? read.sha256 : null });
+const fileChange = (abs, read, next) => ({ absPath: abs, beforeContent: read.beforeText || '', content: render(next), expectedHash: read.exists ? read.sha256 : null });
 const ocCommand = (cfg) => (Array.isArray(cfg?.command) ? cfg.command[0] : cfg?.command);
 const describe = (cmd, args, home) => tildifyText([cmd, ...(args || [])].filter((x) => typeof x === 'string').join(' '), home);
 
@@ -141,8 +165,11 @@ function planOpenCode(t, ctx) {
   if (!read.ok) return { ...base, status: 'error', reason: read.reason };
   const { obj } = read;
   if (obj.lsp === false) return { ...base, status: 'unsupported', reason: 'LSP support is turned off in this config ("lsp": false)' };
-  if (obj.lsp !== undefined && !isPlainObject(obj.lsp)) return { ...base, status: 'error', reason: '"lsp" is not an object' };
-  const lsp = obj.lsp || {};
+  if (obj.lsp === true && OPENCODE_BUILTIN_LSP_SERVERS.has(wiring.serverName) && !force) {
+    return { ...base, status: 'present', reason: 'enabled via OpenCode built-in LSPs ("lsp": true)' };
+  }
+  if (obj.lsp !== undefined && obj.lsp !== true && !isPlainObject(obj.lsp)) return { ...base, status: 'error', reason: '"lsp" is not an object' };
+  const lsp = obj.lsp === true ? {} : obj.lsp || {};
   const name = wiring.serverName;
   const desired = { command: [resolved.command, ...wiring.args], extensions: Object.keys(wiring.extensions) };
   const existing = Object.hasOwn(lsp, name) ? lsp[name] : undefined;
@@ -184,6 +211,14 @@ function planClaude(t, ctx) {
   const { home, wiring, resolved, force } = ctx;
   const paths = claudeLspPaths(home);
   const base = { id: t.id, label: t.label, path: tildePath(paths.plugin, home) };
+  if (!force) {
+    const externalPlugin = findClaudeLspPluginForCommand(
+      readClaudeInstalledLspServers(home, undefined, { cwd: ctx.cwd }),
+      wiring.command,
+      { includeHm: false }
+    );
+    if (externalPlugin) return { ...base, status: 'present', reason: `already configured by plugin "${externalPlugin}"` };
+  }
   if (/\s/.test(resolved.command) && !resolved.command.startsWith('/')) {
     return { ...base, status: 'unsupported', reason: 'Claude Code needs a command without spaces; add this server by hand' };
   }
@@ -276,7 +311,7 @@ function planClaude(t, ctx) {
  * Target `status`: add | replace | unchanged | present | conflict | unsupported | error.
  *
  * @param {any} entry Catalog LSP item (needs `id`).
- * @param {{ harnessIds: string[], homeDir?: string, force?: boolean, forceIds?: Iterable<string>, env?: Record<string, string | undefined>, platform?: string, binDirs?: string[] }} opts
+ * @param {{ harnessIds: string[], homeDir?: string, cwd?: string | null, force?: boolean, forceIds?: Iterable<string>, env?: Record<string, string | undefined>, platform?: string, binDirs?: string[] }} opts
  */
 export function planLspInstall(entry, opts) {
   const home = homeOf(opts);
@@ -288,7 +323,7 @@ export function planLspInstall(entry, opts) {
     return { ok: false, code: resolved.unsupported ? 'LSP_UNSUPPORTED' : 'LSP_BINARY_NOT_FOUND', error: resolved.reason, ...empty, serverName: wiring.serverName };
   }
   const forceIds = new Set(opts.forceIds || []);
-  const ctx = { home, wiring, resolved, entryId: entry.id };
+  const ctx = { home, wiring, resolved, entryId: entry.id, cwd: opts.cwd };
   const targets = opts.harnessIds
     .map((id) => LSP_INSTALL_TARGETS.find((t) => t.id === id))
     .filter(Boolean)
@@ -364,9 +399,7 @@ export async function verifyLspInstall(command, harnessIds, opts) {
   for (const { cfg } of blocks.values()) {
     if (isPlainObject(cfg) && cfg.disabled !== true && lspCommandBase(ocCommand(cfg)) === base) found.add('opencode');
   }
-  for (const s of readClaudeHmLspServers(home).servers.values()) {
-    if (lspCommandBase(s.command) === base) found.add('claude');
-  }
+  if (findClaudeLspPluginForCommand(readClaudeInstalledLspServers(home, undefined, { cwd: opts.cwd }), command)) found.add('claude');
   try {
     const { invalidateInventoryCache } = await import('./inventory-cache.js');
     invalidateInventoryCache('ecosystem');

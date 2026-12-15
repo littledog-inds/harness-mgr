@@ -121,7 +121,7 @@ test('Doctor artifact fix reports the backup warning even when files were remove
   assert.deepEqual(clear.warnings, []);
 });
 
-test('Doctor artifact fix through the real guarded cleanup: a failed backup is reported, the file is removed', async (t) => {
+test('Doctor artifact fix through the real guarded cleanup: a failed backup keeps the file unless forced (#644)', async (t) => {
   const s = sandbox(t);
   const ok = sandboxEnv(t, s);
   if (!ok) return t.skip('os.homedir() ignores HOME on this platform');
@@ -136,7 +136,11 @@ test('Doctor artifact fix through the real guarded cleanup: a failed backup is r
     includeDirs: false,
     artifacts: [{ path: artifact, name: 'tool.old', type: 'old-binary', isDirectory: false, sizeBytes: 3 }],
   };
-  const res = await applyDoctorFix(plan, {});
+  const blocked = await applyDoctorFix(plan, {});
+  assert.equal(blocked.status, 'failed');
+  assert.match(blocked.error, /Pre-clean backup failed.*--force/);
+  assert.equal(fs.existsSync(artifact), true);
+  const res = await applyDoctorFix(plan, { force: true });
   assert.equal(fs.existsSync(artifact), false);
   assert.equal(res.status, 'applied', res.error);
   assert.equal(res.warnings.length, 1);

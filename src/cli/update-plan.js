@@ -478,5 +478,8 @@ export function formatUpdateResultRecord(target, res, ok) {
     ...(res.allowScriptsRemediation?.withheldReason
       ? { remediationWithheldReason: res.allowScriptsRemediation.withheldReason }
       : {}),
+    ...(res.retriedWithSystemCerts ? { retriedWithSystemCerts: true } : {}),
+    ...(!ok && res.failureReason ? { failureReason: res.failureReason } : {}),
+    ...(!ok && res.failureHint ? { hint: res.failureHint } : {}),
   };
 }

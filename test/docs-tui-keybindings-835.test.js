@@ -426,14 +426,16 @@ test('#835: registered TUI keypress handlers and SKILL_DRIFT_OPTIONS stay in syn
     .sort();
   assert.deepEqual(staleDoctorDocs, [], `stale Doctor tab keys in docs/tui-guide.md: ${staleDoctorDocs.join(', ')}`);
 
-  // 5. Ecosystem tab: code <-> docs
+  // 5. Ecosystem tab: code <-> docs (`r` is handled in global.js for Shell Profile restore and also listed in Ecosystem row)
   const missingEcosystemDocs = [...ecosystemKeys].filter((k) => !guide.scopes.ecosystem.has(k)).sort();
   assert.deepEqual(
     missingEcosystemDocs,
     [],
     `Ecosystem tab keys missing from docs/tui-guide.md: ${missingEcosystemDocs.join(', ')}`
   );
-  const staleEcosystemDocs = [...guide.scopes.ecosystem].filter((k) => !ecosystemKeys.has(k)).sort();
+  const staleEcosystemDocs = [...guide.scopes.ecosystem]
+    .filter((k) => !ecosystemKeys.has(k) && !(k === 'r' && globalKeys.has('r')))
+    .sort();
   assert.deepEqual(staleEcosystemDocs, [], `stale Ecosystem tab keys in docs/tui-guide.md: ${staleEcosystemDocs.join(', ')}`);
 
   // 6. Exported SKILL_DRIFT_OPTIONS <-> Resolve Skill Drift row in docs/tui-guide.md
