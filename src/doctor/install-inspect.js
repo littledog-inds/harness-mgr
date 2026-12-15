@@ -34,7 +34,7 @@ const TRUSTED_HOMEBREW_PREFIXES = new Set(['/opt/homebrew', '/usr/local', '/home
 
 export function normalizePathKey(rawPath, isWin) {
   if (typeof rawPath !== 'string' || !rawPath) return '';
-  return normalizeFsPath(rawPath, { isWin: Boolean(isWin || IS_WIN), preserveWinDriveRoot: true });
+  return normalizeFsPath(rawPath, { isWin: Boolean(isWin || IS_WIN), preserveWinDriveRoot: true, literal: true });
 }
 
 export function quoteShellPathForCleanup(filePath, isWin) {

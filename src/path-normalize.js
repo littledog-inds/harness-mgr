@@ -16,12 +16,12 @@ export function toForwardSlashes(p) {
  * Normalize a filesystem directory path for deduplication (case-insensitive on Windows, case-sensitive on Linux).
  *
  * @param {string} p
- * @param {{ isWin?: boolean, preserveWinDriveRoot?: boolean }} [opts]
+ * @param {{ isWin?: boolean, preserveWinDriveRoot?: boolean, literal?: boolean }} [opts]
  * @returns {string}
  */
 export function normalizeFsPath(p, opts = {}) {
   if (!p) return '';
-  const cleaned = String(p).replace(/^"|"$/g, '').trim();
+  const cleaned = opts?.literal ? String(p) : String(p).replace(/^"|"$/g, '').trim();
   if (!cleaned) return '';
   let resolved;
   try {
