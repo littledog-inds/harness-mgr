@@ -197,11 +197,12 @@ export async function runBatchHarnessUpdates({
         return emitCancelled(i, true, itemName);
       }
       const msg = err?.message || String(err);
-      onLine(`Error: ${msg}`, true, metaLineOpts);
+      // Emit thrown errors on stderr (not meta) so runInModal captures lastErrLine for activity logs.
+      onLine(`Error: ${msg}`, true, { stream: 'stderr', final: true });
       r = { ok: false, error: msg };
     }
 
-    if (r?.cancelled || signal?.aborted) {
+    if (r?.cancelled || (!r?.ok && signal?.aborted)) {
       return emitCancelled(i, true, itemName);
     }
 

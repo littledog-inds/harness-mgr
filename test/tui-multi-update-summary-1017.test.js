@@ -181,7 +181,7 @@ test('#1017: runBatchHarnessUpdates reports partial failures, exit codes, thrown
       state,
       items,
       render: () => {},
-      onLine: (line, isErr) => emitted.push({ line, isErr: Boolean(isErr) }),
+      onLine: (line, isErr, meta) => emitted.push({ line, isErr: Boolean(isErr), meta }),
       signal: new AbortController().signal,
       updateHostHarness: async (h) => {
         if (h.id === 'codex') {
@@ -222,6 +222,8 @@ test('#1017: runBatchHarnessUpdates reports partial failures, exit codes, thrown
   assert.ok(joined.includes('  ✗ Hermes Agent (1.0.2 → 1.0.4): failed (exit 2)'), joined);
   assert.ok(joined.includes('Error: network timeout'), joined);
   assert.ok(joined.includes('  ✗ Grok Build (CLI) (1.0.106 → 1.0.112): failed'), joined);
+  const errLine = emitted.find((e) => e.line.includes('Error: network timeout'));
+  assert.equal(errLine?.meta?.stream, 'stderr', 'thrown error must emit on stderr so runInModal records lastErrLine');
   const summaryLine = emitted.find((e) => e.line.includes('=== Summary:'));
   assert.equal(summaryLine?.isErr, true, 'summary header must use error styling when any item fails');
 });
@@ -241,7 +243,7 @@ test('#1017: runBatchHarnessUpdates handles cancellation mid-batch and ASCII-onl
       state,
       items,
       render: () => {},
-      onLine: (line, isErr) => emitted.push({ line, isErr: Boolean(isErr) }),
+      onLine: (line, isErr, meta) => emitted.push({ line, isErr: Boolean(isErr), meta }),
       signal: ac.signal,
       updateHostHarness: async (h) => {
         if (h.id === 'codex') return { ok: true, code: 0 };
@@ -265,7 +267,7 @@ test('#1017: runBatchHarnessUpdates handles cancellation mid-batch and ASCII-onl
   assert.ok(joined.includes('  - Grok Build (CLI) (1.0.106 -> 1.0.112): skipped'), joined);
   assert.equal(/[^\x09\x0a\x0d\x20-\x7e]/.test(joined), false, `ASCII mode emitted non-ASCII:\n${joined}`);
 
-  // Aborted between items (before item 2 starts)
+  // Signal aborts just as item 1 succeeds -> item 1's completion is preserved before cancelling remaining items
   const emittedBetween = [];
   const stateBetween = { modal: { lines: [] } };
   const acBetween = new AbortController();
@@ -283,8 +285,12 @@ test('#1017: runBatchHarnessUpdates handles cancellation mid-batch and ASCII-onl
     })
   );
   assert.equal(resBetween.cancelled, true);
-  assert.equal(stateBetween.modal.batch.completed, 0);
-  // Note: aborting inside item 1's update marks item 1 as cancelled; aborting before loop starts triggers Cancelled after 0/3.
+  assert.equal(stateBetween.modal.batch.completed, 1);
+  assert.equal(stateBetween.modal.batch.succeeded, 1);
+  assert.ok(emittedBetween.join('\n').includes('=== Cancelled after 1/3 (1 ok, 0 failed, 2 skipped) ==='));
+  assert.ok(emittedBetween.join('\n').includes('  + OpenAI Codex CLI (0.177.3 -> 0.177.4): ok'));
+
+  // Aborted before loop starts triggers Cancelled after 0/3.
   const preAborted = new AbortController();
   preAborted.abort();
   const emittedPre = [];
