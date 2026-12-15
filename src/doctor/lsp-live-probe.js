@@ -301,7 +301,10 @@ export function resolveLspProbeCommand(target, opts = {}) {
       if (!allowWorkspace) {
         return { ok: false, command: null, prefixArgs: [], error: 'Workspace-relative LSP command skipped for safety', workspaceBlocked: true };
       }
-      const base = opts.cwd ? path.resolve(opts.cwd) : os.tmpdir();
+      if (!opts.cwd || typeof opts.cwd !== 'string' || !opts.cwd.trim()) {
+        return { ok: false, command: null, prefixArgs: [], error: 'Workspace-relative LSP command requires a configured working directory', workspaceBlocked: true };
+      }
+      const base = path.resolve(opts.cwd);
       resolved = resolveExplicitFileExecutable(path.resolve(base, rawCmd), homeDir, winExts);
     } else {
       resolved = resolveExplicitFileExecutable(rawCmd, homeDir, winExts);

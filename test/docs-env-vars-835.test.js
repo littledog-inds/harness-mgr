@@ -56,6 +56,8 @@ export const INTERNAL_ENV_ALLOWLIST = Object.freeze({
   HM_SOAK_PARENT_PID: 'Internal soak-session parent PID watchdog value (src/remote/soak-session.js)',
   HM_SOURCE: 'Internal PowerShell helper parameter for verified directory removal source path (src/remove-verified-entry.js)',
   HM_STAGE_PATH: 'Internal PowerShell helper parameter for no-replace atomic publish staging path (src/publish-no-replace.js)',
+  HM_SUP_ARGV: 'Internal POSIX harness probe supervisor argv JSON payload (src/doctor/harness-verify.js)',
+  HM_SUP_ENV: 'Internal POSIX harness probe supervisor env JSON payload (src/doctor/harness-verify.js)',
   HM_TARGET: 'Internal PowerShell helper parameter for atomic replace destination path (src/doctor/replace-existing.js)',
 });
 

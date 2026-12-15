@@ -5735,4 +5735,13 @@ test('#1027 R21: stop overlapping rollback after conflict, child-cwd relative MC
   );
   assert.equal(extracted.length, 1, 'changedItemKeys must select only the modified global entry, not the untouched project entry of the same name');
   assert.equal(extracted[0].workspaceScoped, false);
+
+  // 7. Workspace-relative LSP command refuses cleanly when opts.cwd is absent (never falls back to os.tmpdir())
+  const relNoCwd = resolveLspProbeCommand(
+    { command: './bin/mock-lsp' },
+    { homeDir: home, cwd: null, allowWorkspace: true }
+  );
+  assert.equal(relNoCwd.ok, false);
+  assert.equal(relNoCwd.workspaceBlocked, true);
+  assert.match(relNoCwd.error || '', /working directory/i);
 });
