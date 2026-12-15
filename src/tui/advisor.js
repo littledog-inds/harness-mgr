@@ -592,10 +592,15 @@ export function maybeAttachAdvisorUpgradeNotice(
 ) {
   if (!state || state.welcomeModal) return null;
   if (state.notice && state.notice.kind !== 'advisor-upgrade') return null;
+  const effectiveSinceVersion =
+    sinceVersion ??
+    (!config?.advisorLastReviewedVersion && state.notice?.kind === 'advisor-upgrade'
+      ? state.notice.baselineVersion ?? null
+      : null);
   const notice = getAdvisorUpgradeNotice(config, env, {
     currentVersion: appVersion,
     configExisted,
-    sinceVersion,
+    sinceVersion: effectiveSinceVersion,
     catalog,
     detectedHarnesses: detectedHarnesses ?? state.harnesses,
     homeDir,
@@ -609,6 +614,7 @@ export function maybeAttachAdvisorUpgradeNotice(
     level: 'info',
     kind: 'advisor-upgrade',
     version: notice.version,
+    baselineVersion: notice.baselineVersion || null,
     count: notice.count,
     detectedHarnesses: notice.detectedHarnesses || [],
     newlyDetectedHarnesses: notice.newlyDetectedHarnesses || [],
