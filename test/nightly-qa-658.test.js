@@ -68,10 +68,9 @@ test('#658: orphaned QA scripts run nightly on all 3 OSes and fail the job on er
 test('#726: nightly upgrade and rollback uses the npm release on all three runners', () => {
   const block = job('upgrade-rollback');
   assert.ok(block.includes('os: [ubuntu-latest, macos-latest, windows-latest]'));
-  assert.ok(block.includes('npm install --prefix "$MATRIX_PREFIX"'));
-  assert.ok(block.includes('harness-mgr@latest'));
+  assert.ok(block.includes('node scripts/fetch-published-tarball.mjs --dest "$MATRIX_DEST"'));
   const prefix = '${{ runner.temp }}/hm-matrix-prev';
-  assert.ok(block.includes(`MATRIX_PREFIX: ${prefix}`));
+  assert.ok(block.includes(`MATRIX_DEST: ${prefix}/node_modules/harness-mgr`));
   assert.ok(block.includes(`HM_UPGRADE_MATRIX_PREV_BIN: ${prefix}/node_modules/harness-mgr/bin/hm.js`));
   assert.ok(block.includes('run: node --test test/upgrade-rollback-matrix-655.test.js'));
 });

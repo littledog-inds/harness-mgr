@@ -90,11 +90,11 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
-      - name: Install the latest published release in the runner temp directory
+      - name: Fetch and SHA-512 verify the latest published release in the runner temp directory
         shell: bash
         env:
-          MATRIX_PREFIX: ${{ runner.temp }}/hm-matrix-prev
-        run: npm install --prefix "$MATRIX_PREFIX" --ignore-scripts --no-save --no-package-lock --no-audit --no-fund harness-mgr@latest # zizmor: ignore[adhoc-packages] #726 tests the current published npm dist-tag
+          MATRIX_DEST: ${{ runner.temp }}/hm-matrix-prev/node_modules/harness-mgr
+        run: node scripts/fetch-published-tarball.mjs --dest "$MATRIX_DEST"
 
       - name: Check published release to HEAD and back
         env:
