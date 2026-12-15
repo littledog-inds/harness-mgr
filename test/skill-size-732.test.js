@@ -684,3 +684,34 @@ test('over-4MiB SKILL.md still counts lines past 256 KiB prefix and TUI renders 
   const skillScreen = buildEcosystemMasterPanel(state, 120, 30).join('\n');
   assert.ok(skillScreen.includes('large skill'), 'Skills table should show large skill badge');
 });
+
+test('shared HERMES_HOME root installs once and remote HERMES_HOME still cleans local Hermes links', async (t) => {
+  const sb = sandbox(t);
+  const { planSkillHarnessLinks, applySkillHarnessLinks } = await import('../src/skill-install.js');
+  const { planSkillUninstall, applySkillUninstallPlan } = await import('../src/skill-uninstall.js');
+  const demoDir = skill(sb.root, 'shared-hermes-skill', 5, 'Shared root skill');
+  const claudeHome = path.join(sb.homeDir, '.claude');
+  const sharedPlan = await planSkillHarnessLinks(['shared-hermes-skill'], ['claude', 'hermes'], {
+    homeDir: sb.homeDir,
+    hermesHome: claudeHome,
+  });
+  const applied = await applySkillHarnessLinks(sharedPlan);
+  assert.equal(applied.ok, true);
+  assert.deepEqual(applied.skills[0].targets.map((r) => r.status), ['linked', 'linked']);
+
+  // Remote UNC HERMES_HOME must not hide the local default Hermes link during uninstall
+  const defaultHermesSkills = process.platform === 'win32'
+    ? path.join(sb.localAppData, 'hermes', 'skills')
+    : path.join(sb.homeDir, '.hermes', 'skills');
+  const localHermesLink = path.join(defaultHermesSkills, 'shared-hermes-skill');
+  link(demoDir, localHermesLink);
+  const uninstallPlan = planSkillUninstall(['shared-hermes-skill'], {
+    homeDir: sb.homeDir,
+    localAppData: sb.localAppData,
+    hermesHome: '\\\\remote-host\\share\\hermes',
+  });
+  assert.ok(uninstallPlan.skills[0].links.some((l) => l.path === localHermesLink));
+  const res = await applySkillUninstallPlan(uninstallPlan, { snapshot: async () => 'bak-remote-hermes' });
+  assert.equal(res.ok, true);
+  assert.equal(fs.lstatSync(localHermesLink, { throwIfNoEntry: false }), undefined);
+});

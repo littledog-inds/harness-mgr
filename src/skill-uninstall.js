@@ -42,9 +42,9 @@ export function harnessSkillDirs(opts = {}) {
   const hermesDirs = [];
   if (hermesHome) {
     hermesDirs.push({ id: 'hermes', dir: path.join(hermesHome, 'skills') });
-    if (!sameFsPath(hermesHome, defaultHermes)) {
-      hermesDirs.push({ id: 'hermes', dir: path.join(defaultHermes, 'skills') });
-    }
+  }
+  if (!hermesHome || !sameFsPath(hermesHome, defaultHermes)) {
+    hermesDirs.push({ id: 'hermes', dir: path.join(defaultHermes, 'skills') });
   }
   return [
     { id: 'claude', dir: path.join(home, '.claude', 'skills') },
@@ -311,8 +311,11 @@ export async function applySkillUninstallPlan(plan, opts) {
     if (!ls || !ls.isSymbolicLink()) {
       throw Object.assign(new Error(`${t(l.path)} is no longer a symbolic link; kept it`), { code: 'ECHANGED' });
     }
-    if (l.parentReal && !sameFsPath(realOrNull(path.dirname(l.path)), l.parentReal)) {
-      throw Object.assign(new Error(`${t(l.path)} parent changed after planning; kept it`), { code: 'ECHANGED' });
+    if (l.parentReal) {
+      const parentRes = resolveLocalPathSafe(path.dirname(l.path), { rejectProtectedAuth: false });
+      if (!parentRes.ok || !parentRes.isDirectory || !sameFsPath(parentRes.path, l.parentReal)) {
+        throw Object.assign(new Error(`${t(l.path)} parent changed after planning; kept it`), { code: 'ECHANGED' });
+      }
     }
     if (typeof l.linkTarget === 'string') {
       let liveRaw = null;

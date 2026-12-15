@@ -384,19 +384,40 @@ export async function applySkillHarnessLinks(plan, opts = {}) {
   const replace = rows.filter(({ s, r }) => r._plan && (r.status === 'replace' || (r.status === 'conflict' && forced(s, r))));
   let backupId = null;
   const results = new Map();
+  const appliedByDir = new Map();
   if (replace.length > 0) {
-    const applied = await fixers.applySkillDriftResolutions(replace.map(({ r }) => r._plan), fixOpts);
+    const uniqueReplace = [];
+    const groupedReplace = new Map();
+    for (const entry of replace) {
+      const key = entry.r._dir ? normalizeFsPath(path.resolve(entry.r._dir)) : null;
+      if (key && groupedReplace.has(key)) {
+        groupedReplace.get(key).push(entry.r);
+      } else {
+        uniqueReplace.push({ key, row: entry.r });
+        if (key) groupedReplace.set(key, [entry.r]);
+      }
+    }
+    const applied = await fixers.applySkillDriftResolutions(uniqueReplace.map(({ row }) => row._plan), fixOpts);
     backupId = applied.backupId || null;
-    replace.forEach(({ r }, i) => {
+    uniqueReplace.forEach(({ key, row }, i) => {
       const res = applied.results[i];
-      results.set(r, res?.ok
-        ? { status: 'replaced', reason: `${r.reason}; replaced${backupId ? ` (backup: ${backupId})` : ''}`, linkType: plan.strategy === 'copy' ? 'copy' : plan.platform === 'win32' ? 'junction' : 'symlink' }
-        : { status: 'error', reason: scrub(res?.error || 'replace failed', plan.home) });
+      const outcome = res?.ok
+        ? { status: 'replaced', reason: `${row.reason}; replaced${backupId ? ` (backup: ${backupId})` : ''}`, linkType: plan.strategy === 'copy' ? 'copy' : plan.platform === 'win32' ? 'junction' : 'symlink' }
+        : { status: 'error', reason: scrub(res?.error || 'replace failed', plan.home) };
+      if (key) appliedByDir.set(key, outcome);
+      for (const targetRow of key ? groupedReplace.get(key) : [row]) {
+        results.set(targetRow, outcome);
+      }
     });
   }
   for (const { s, r } of rows) {
     if (results.has(r)) continue;
     if (r.status === 'link' || (r.status === 'conflict' && r._relink && forced(s, r))) {
+      const dirKey = r._dir ? normalizeFsPath(path.resolve(r._dir)) : null;
+      if (dirKey && appliedByDir.has(dirKey)) {
+        results.set(r, appliedByDir.get(dirKey));
+        continue;
+      }
       const canonDir = path.join(plan.home, '.agents', 'skills', s.name);
       if (r.id === 'hermes' && !isHermesHomeSafe(path.dirname(path.dirname(path.resolve(r._dir))), plan.home, plan.platform)) {
         results.set(r, { status: 'error', reason: 'Hermes home uses a symbolic link' });
@@ -445,7 +466,11 @@ export async function applySkillHarnessLinks(plan, opts = {}) {
         }
       }
       const made = fixers.createSkillHarnessLink(canonDir, r._dir, plan._fixOpts);
-      results.set(r, made.ok ? { status: 'linked', reason: r._relink ? 'replaced a link to another directory' : r.reason, linkType: made.linkType } : { status: 'error', reason: scrub(made.error, plan.home) });
+      const outcome = made.ok
+        ? { status: 'linked', reason: r._relink ? 'replaced a link to another directory' : r.reason, linkType: made.linkType }
+        : { status: 'error', reason: scrub(made.error, plan.home) };
+      if (dirKey) appliedByDir.set(dirKey, outcome);
+      results.set(r, outcome);
     }
   }
   const skills = plan.skills.map((s) => ({
