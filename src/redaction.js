@@ -785,7 +785,7 @@ export function realignRedactedRows(originalPlain, scrubbedPlain) {
  * headers, CLI secret flags, inline/env/query secrets, and standalone JWTs.
  *
  * @param {unknown} text
- * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean }} [homeDirOrOpts]
+ * @param {string | { homeDir?: string, truncatedHead?: boolean, homeBoundaryOnly?: boolean, maxInputChars?: number }} [homeDirOrOpts]
  * @returns {string}
  * @feature secret-redaction
  * @boundary Runs the full single-pass redaction pipeline stripping ANSI/control chars, home paths, PEM keys, JSON/YAML secrets, URLs, API tokens, auth headers, CLI flags, and JWTs.
@@ -801,12 +801,16 @@ export function redactSensitiveOutput(text, homeDirOrOpts = {}) {
 
   const truncatedHead = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.truncatedHead);
   const homeBoundaryOnly = Boolean(typeof homeDirOrOpts === 'object' && homeDirOrOpts?.homeBoundaryOnly);
+  const rawMaxChars = typeof homeDirOrOpts === 'object' ? Number(homeDirOrOpts?.maxInputChars) : NaN;
+  const maxInputChars = Number.isInteger(rawMaxChars) && rawMaxChars >= 1024
+    ? Math.min(rawMaxChars, 512 * 1024)
+    : MAX_REDACT_INPUT_CHARS;
   let rawText = String(text);
   let wasHeadTruncated = truncatedHead;
-  if (rawText.length > MAX_REDACT_INPUT_CHARS) {
+  if (rawText.length > maxInputChars) {
     wasHeadTruncated = true;
     // Discard any partial first line at the truncation boundary so split credentials cannot survive without their key/header prefix
-    const tail = rawText.slice(-MAX_REDACT_INPUT_CHARS);
+    const tail = rawText.slice(-maxInputChars);
     const firstNl = tail.indexOf('\n');
     rawText =
       firstNl !== -1

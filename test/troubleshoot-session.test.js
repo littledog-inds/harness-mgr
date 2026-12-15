@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { rmTemp } from './helpers/rm-temp.js';
-import { writeFileAtomic } from '../src/fs-safe.js';
+import { isPathInsideDir, realpathSafe, writeFileAtomic } from '../src/fs-safe.js';
 
 import {
   HM_TROUBLESHOOT_SESSION_ACTIVE_ENV,
@@ -24,6 +24,7 @@ import {
   discoverTroubleshootSession,
   drainTroubleshootOutbox,
   enqueueTroubleshootOutboxEvent,
+  inferDoctorTriggerScope,
   pruneExpiredTroubleshootSessions,
   readFieldFixRecords,
   readRegularFileFdSafe,
@@ -166,7 +167,7 @@ test('#1026: createTroubleshootSession falls back to tmpdir when primary cache r
     allowWrite: false,
   });
 
-  assert.ok(session.sessionDir.startsWith(fs.realpathSync(fallbackTmp)));
+  assert.ok(isPathInsideDir(session.sessionDir, realpathSafe(fallbackTmp) || fallbackTmp));
   if (process.platform !== 'win32' && typeof process.getuid === 'function') {
     assert.ok(session.sessionDir.includes(`hm-troubleshoot-${process.getuid()}`), 'POSIX tmpdir fallback must be per-user');
   }
@@ -493,4 +494,103 @@ test('#1026 R3: ackTroubleshootOutboxFile binds unlink to the verified file iden
   enqueueTroubleshootOutboxEvent(seqSess.sessionDir, 'bug-draft', { title: 'Second same-ms draft', summary: 'Body 2' }, { now: sameTs });
   const drainedSeq = drainTroubleshootOutbox(seqSess.sessionDir, { now: sameTs });
   assert.deepEqual(drainedSeq.events.map((e) => e.title), ['First same-ms draft', 'Second same-ms draft']);
+});
+
+test('#1026 review fixes: home-nested originCwd masking, workspace scope kinds, bounded modal redaction/markdown, and outbox origin masking', (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+
+  // 1. Origin workspace nested inside homeDir (mirrors Windows runner temp under C:\Users\...) is masked in BOTH JSON & MD
+  const fakeHome = path.join(root, 'fake-home');
+  const homeNestedWs = path.join(fakeHome, 'client-secret-repo');
+  fs.mkdirSync(homeNestedWs, { recursive: true });
+  const homeSess = createTroubleshootSession({
+    baseDir: path.join(root, 'home-ws-sess'),
+    homeDir: fakeHome,
+    trigger: 'doctor-item',
+    triggerScope: 'workspace',
+    originCwd: homeNestedWs,
+    item: {
+      key: `config-syntax:${homeNestedWs}/CLAUDE.md`,
+      kind: 'config-syntax',
+      severity: 'error',
+      title: `Broken config in ${homeNestedWs}/CLAUDE.md`,
+      path: `${homeNestedWs}/CLAUDE.md`,
+    },
+  });
+  assert.ok(!fs.readFileSync(homeSess.contextPath, 'utf8').includes('client-secret-repo'), 'context.json must mask home-nested originCwd');
+  assert.ok(!fs.readFileSync(homeSess.contextMdPath, 'utf8').includes('client-secret-repo'), 'context.md must mask home-nested originCwd');
+
+  // 2. Outbox enqueue AND drain revalidation mask originCwd (including non-home origins like /srv/client-private)
+  const outboxEvt = enqueueTroubleshootOutboxEvent(homeSess.sessionDir, 'fix-report', {
+    summary: `Fixed config inside ${homeNestedWs}/CLAUDE.md`,
+    rootCause: `Bad syntax at ${homeNestedWs}`,
+    stepsTaken: [`Edited ${homeNestedWs}/CLAUDE.md`],
+  }, { homeDir: fakeHome });
+  assert.equal(outboxEvt.ok, true);
+  assert.ok(!JSON.stringify(outboxEvt.event).includes('client-secret-repo'), 'enqueued outbox event must mask originCwd');
+  const drainedHome = drainTroubleshootOutbox(homeSess.sessionDir, { homeDir: fakeHome });
+  assert.equal(drainedHome.events.length, 1);
+  assert.ok(!JSON.stringify(drainedHome.events[0]).includes('client-secret-repo'), 'drained outbox event must mask originCwd');
+
+  // 3. inferDoctorTriggerScope recognizes always-workspace kinds even with ancestor path or no path,
+  //    while preserving host scope for global startup-budget / duplicate-paragraph findings outside originCwd
+  assert.equal(inferDoctorTriggerScope({ kind: 'instruction-shadowing', path: '/some/ancestor/CLAUDE.md' }, homeNestedWs), 'workspace');
+  assert.equal(inferDoctorTriggerScope({ kind: 'gitignore-leak', key: 'gitignore-leak:fallback' }, homeNestedWs), 'workspace');
+  assert.equal(inferDoctorTriggerScope({ kind: 'project-mcp-missing' }, homeNestedWs), 'workspace');
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-size', key: 'instruction-size:startup-budget:claude', path: path.join(fakeHome, '.claude', 'CLAUDE.md') }, homeNestedWs),
+    'host'
+  );
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-size', key: 'instruction-size:startup-budget:claude', path: path.join(homeNestedWs, 'CLAUDE.md') }, homeNestedWs),
+    'workspace'
+  );
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-hygiene', key: 'instruction-hygiene:duplicate-paragraph:abc', path: path.join(fakeHome, '.claude', 'CLAUDE.md') }, homeNestedWs),
+    'host'
+  );
+
+  // 4. Multiline JSON secret array straddling the 400-line cutoff must still be redacted in BOTH context.json and context.md,
+  //    and embedded newlines inside a single lines[] entry must count as physical lines
+  const secretVal = 'super_secret_multiline_array_value_987654';
+  const multilineJsonLines = [
+    '{',
+    '  "password": [',
+    ...Array.from({ length: 15 }, (_, i) => `    "early-${i}",`),
+    `    "${secretVal}"`,
+    '  ]',
+    '}',
+    ...Array.from({ length: 398 }, (_, i) => `tail-line-${i}`),
+  ];
+  const sessMultiSecret = createTroubleshootSession({ baseDir: path.join(root, 'smulti'), trigger: 'run-modal', lines: multilineJsonLines });
+  assert.ok(!fs.readFileSync(sessMultiSecret.contextPath, 'utf8').includes(secretVal), 'context.json must redact multiline JSON secret across 400-line cutoff');
+  assert.ok(!fs.readFileSync(sessMultiSecret.contextMdPath, 'utf8').includes(secretVal), 'context.md must redact multiline JSON secret across 400-line cutoff');
+
+  const embeddedNewlineEntry = Array.from({ length: 410 }, (_, i) => `phys-${i + 1}`).join('\n');
+  const sessPhys = createTroubleshootSession({ baseDir: path.join(root, 'sphys'), trigger: 'run-modal', lines: [embeddedNewlineEntry] });
+  const ctxPhys = JSON.parse(fs.readFileSync(sessPhys.contextPath, 'utf8'));
+  assert.equal(ctxPhys.primary.lines.length, 400, 'embedded newlines must be capped at 400 physical lines');
+  assert.equal(ctxPhys.primary.totalLines, 410);
+  assert.equal(ctxPhys.primary.lines[0], 'phys-11');
+
+  // 5. 400 x 1,000-char ASCII lines keep all 400 lines (not chopped by 256 Ki cap); oversized single line records truncation;
+  //    200,000-char CJK line keeps BOTH context.json AND context.md <= 512 KiB
+  const lines400 = Array.from({ length: 400 }, (_, i) => `L${String(i + 1).padStart(3, '0')}-${'x'.repeat(990)}`);
+  const sess400 = createTroubleshootSession({ baseDir: path.join(root, 's400'), trigger: 'run-modal', lines: lines400 });
+  const ctx400 = JSON.parse(fs.readFileSync(sess400.contextPath, 'utf8'));
+  assert.equal(ctx400.primary.lines.length, 400, '400 x 1000-char lines fit within 512 KiB and must not lose lines');
+  assert.ok(ctx400.primary.lines[0].startsWith('L001-'));
+
+  const hugeSingle = 'a'.repeat(600_000);
+  const sessHuge = createTroubleshootSession({ baseDir: path.join(root, 'shuge'), trigger: 'run-modal', lines: [hugeSingle] });
+  const ctxHuge = JSON.parse(fs.readFileSync(sessHuge.contextPath, 'utf8'));
+  assert.equal(ctxHuge.truncated, true, 'oversized single line must record truncated=true');
+  assert.equal(ctxHuge.primary.truncatedHead, true);
+  assert.ok(fs.statSync(sessHuge.contextMdPath).size <= 512 * 1024, 'context.md must stay <= 512 KiB');
+
+  const cjkWide = '\u4e2d'.repeat(200_000);
+  const sessCjk = createTroubleshootSession({ baseDir: path.join(root, 'scjk'), trigger: 'run-modal', lines: [cjkWide] });
+  assert.ok(fs.statSync(sessCjk.contextPath).size <= 512 * 1024, 'CJK context.json must stay <= 512 KiB');
+  assert.ok(fs.statSync(sessCjk.contextMdPath).size <= 512 * 1024, 'CJK context.md must stay <= 512 KiB');
 });

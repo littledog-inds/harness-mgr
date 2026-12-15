@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { rmTemp } from './helpers/rm-temp.js';
+import { isPathInsideDir, realpathSafe } from '../src/fs-safe.js';
 
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/config.js';
 import {
@@ -13,7 +14,8 @@ import {
   listTroubleshootingAgents,
   resolveEffectiveTroubleshootAllowWrite,
 } from '../src/tui/troubleshoot.js';
-import { createTroubleshootSession, HM_TROUBLESHOOT_SESSION_ACTIVE_ENV, HM_TROUBLESHOOT_SESSION_DIR_ENV, HM_TROUBLESHOOT_SESSION_TOKEN_ENV } from '../src/troubleshoot-session.js';
+import { createTroubleshootSession, enqueueTroubleshootOutboxEvent, HM_TROUBLESHOOT_SESSION_ACTIVE_ENV, HM_TROUBLESHOOT_SESSION_DIR_ENV, HM_TROUBLESHOOT_SESSION_TOKEN_ENV } from '../src/troubleshoot-session.js';
+import { createTroubleshootReturnController, prepareTroubleshootSessionLaunch } from '../src/tui/troubleshoot-return.js';
 import { buildTmuxLaunchArgs } from '../src/mux/tmux.js';
 import { buildRexLaunchArgs } from '../src/mux/rex.js';
 import { buildHerdrPaneCommand, launchHerdr } from '../src/mux/herdr.js';
@@ -224,7 +226,7 @@ test('#1026: all 3 TUI [a] entry points launch with cwd = sessionDir, keeping to
       tty.stdin.write('a');
       await waitUntil(() => capturedSplit !== null, 10000, 20, 'mux split launch');
 
-      assert.ok(capturedSplit.opts.cwd.startsWith(fs.realpathSync(sessionsBase)), 'Mux split must launch with cwd = sessionDir');
+      assert.ok(isPathInsideDir(capturedSplit.opts.cwd, realpathSafe(sessionsBase) || sessionsBase), 'Mux split must launch with cwd = sessionDir');
       assert.equal(capturedSplit.opts.env[HM_TROUBLESHOOT_SESSION_TOKEN_ENV], undefined, 'Mux split env must NEVER contain session token');
       assert.equal(capturedSplit.opts.env[HM_TROUBLESHOOT_SESSION_ACTIVE_ENV], '1', 'Mux split env must carry non-secret session marker');
       assert.equal(capturedSplit.opts.paneEnv?.[HM_TROUBLESHOOT_SESSION_ACTIVE_ENV], '1');
@@ -307,7 +309,7 @@ test('#1026: all 3 TUI [a] entry points launch with cwd = sessionDir, keeping to
       tty.stdin.write('a');
       await waitUntil(() => capturedFull !== null, 10000, 20, `fullscreen launch (${kind})`);
 
-      assert.ok(capturedFull.opts.cwd.startsWith(fs.realpathSync(sessionsBase)), `${kind} must launch with cwd = sessionDir`);
+      assert.ok(isPathInsideDir(capturedFull.opts.cwd, realpathSafe(sessionsBase) || sessionsBase), `${kind} must launch with cwd = sessionDir`);
       assert.match(capturedFull.opts.env[HM_TROUBLESHOOT_SESSION_TOKEN_ENV] || '', /^[0-9a-f]{48}$/);
       const ctxJson = JSON.parse(fs.readFileSync(path.join(capturedFull.opts.cwd, 'context.json'), 'utf8'));
       assert.equal(ctxJson.trigger, kind);
@@ -360,4 +362,80 @@ test('#1026 R3: aborts troubleshooting handoff safely if isolated scratch worksp
     ctl.exit(0);
     await ctl.waitForExit();
   }
+});
+
+test('#1026 review fixes: split env strips inherited token, forwards HM_CACHE_DIR, Windows herdr fails closed on paneEnv, and return loop preserves order & retries failed drafts', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+  const customCache = path.join(root, 'custom-cache');
+  fs.mkdirSync(customCache, { recursive: true });
+
+  const plan = prepareTroubleshootSessionLaunch({
+    agent: { id: 'claude', argsBuilder: () => [] },
+    bundle: 'err',
+    shortPrompt: 'help',
+    copied: true,
+    state: { appVersion: '2.16.0', config: {} },
+    env: { HM_CACHE_DIR: customCache },
+    createSession: (opts) => createTroubleshootSession({ ...opts, baseDir: path.join(root, 'sessions') }),
+  });
+
+  // 1. Inherited HM_TROUBLESHOOT_SESSION_TOKEN must be stripped from split env
+  const splitEnv = plan.buildSplitEnv({
+    PATH: '/usr/bin',
+    [HM_TROUBLESHOOT_SESSION_TOKEN_ENV]: 'parent-secret-token-must-not-leak',
+  });
+  assert.equal(splitEnv[HM_TROUBLESHOOT_SESSION_TOKEN_ENV], undefined, 'Inherited token must never leak into split env');
+  assert.equal(splitEnv.HM_CACHE_DIR, path.resolve(customCache));
+  assert.equal(plan.splitPaneEnv.HM_CACHE_DIR, path.resolve(customCache));
+
+  // 2. tmux, rex, and POSIX herdr forward HM_CACHE_DIR; Windows herdr fails closed when paneEnv has session markers
+  const posixPaneEnv = {
+    [HM_TROUBLESHOOT_SESSION_ACTIVE_ENV]: '1',
+    [HM_TROUBLESHOOT_SESSION_DIR_ENV]: '/tmp/hm-sess',
+    HM_CACHE_DIR: '/tmp/hm-cache',
+  };
+  assert.ok(buildTmuxLaunchArgs({ cmd: '/usr/bin/claude', args: [], cwd: '/tmp/hm-sess', safePath: '/usr/bin', paneEnv: posixPaneEnv }).some((a) => a === 'HM_CACHE_DIR=/tmp/hm-cache'));
+  assert.ok(buildRexLaunchArgs({ cmd: '/usr/bin/claude', args: [], cwd: '/tmp/hm-sess', safePath: '/usr/bin', paneEnv: posixPaneEnv }).includes('HM_CACHE_DIR=/tmp/hm-cache'));
+  assert.match(buildHerdrPaneCommand('/usr/bin/claude', [], '/usr/bin', posixPaneEnv), /HM_CACHE_DIR='\/tmp\/hm-cache'/);
+  assert.throws(
+    () => buildHerdrPaneCommand('claude', [], null, posixPaneEnv),
+    /Windows herdr cannot forward pane environment markers/
+  );
+
+  // 3. Batch stops on handler error so later events are not acknowledged out of order
+  const sess = createTroubleshootSession({ baseDir: path.join(root, 'batch-sess'), trigger: 'text-modal', lines: ['a'] });
+  const ts = 1_700_000_002_000;
+  enqueueTroubleshootOutboxEvent(sess.sessionDir, 'bug-draft', { title: 'Draft 1', summary: 'First body' }, { now: ts });
+  enqueueTroubleshootOutboxEvent(sess.sessionDir, 'bug-draft', { title: 'Draft 2', summary: 'Second body' }, { now: ts });
+  let shouldThrow = true;
+  const openedTitles = [];
+  const state = {};
+  const ctrl = createTroubleshootReturnController({
+    state,
+    setNotice: () => {},
+    render: () => {},
+    openBugReportModal: (opts) => {
+      if (shouldThrow) throw new Error('modal boom');
+      openedTitles.push(opts.troubleshootEvent.title);
+    },
+    getTopActiveModal: () => null,
+    now: () => ts,
+  });
+  const firstDrain = await ctrl.drainNow(sess);
+  assert.equal(firstDrain.drainedCount, 0, 'When Draft 1 throws, Draft 2 must NOT be acknowledged out of order');
+  shouldThrow = false;
+  const secondDrain = await ctrl.drainNow(sess);
+  assert.equal(secondDrain.drainedCount, 2);
+  assert.deepEqual(openedTitles, ['Draft 1']);
+  assert.equal(ctrl.getPendingCount(), 1, 'Draft 2 must be queued behind Draft 1');
+
+  // 4. openNextPendingDraft retains the draft when openBugReportModal throws and succeeds on retry
+  shouldThrow = true;
+  assert.throws(() => ctrl.openNextPendingDraft(), /modal boom/);
+  assert.equal(ctrl.getPendingCount(), 1, 'Failed openNextPendingDraft must keep queued draft for retry');
+  shouldThrow = false;
+  assert.equal(ctrl.openNextPendingDraft(), true);
+  assert.equal(ctrl.getPendingCount(), 0);
+  assert.deepEqual(openedTitles, ['Draft 1', 'Draft 2']);
 });

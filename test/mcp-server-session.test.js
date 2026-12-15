@@ -427,3 +427,137 @@ test('#1026 R3: recheck and fix-report stay unverified when optional detector (n
     /Invalid or expired troubleshooting session/
   );
 });
+
+test('#1026 review fixes: workspace subtype coverage, explicit ruleId harness scoping, recheck error fallback, and expired implicit session host-only guard', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+
+  // 1. Workspace coverage requires targetCwd for project-*, startup-budget, and duplicate-paragraph
+  for (const [kind, primaryKey] of [
+    ['project-manifest-invalid', 'project-manifest-invalid:hm.json'],
+    ['project-mcp-missing', 'project-mcp-missing:foo'],
+    ['instruction-size', 'instruction-size:startup-budget:claude'],
+    ['instruction-hygiene', 'instruction-hygiene:duplicate-paragraph:deadbeef'],
+  ]) {
+    assert.equal(checkRecheckDetectorCoverage({ kind, primaryKey, targetCwd: null }).covered, false, `${kind}/${primaryKey} requires workspace`);
+    assert.equal(checkRecheckDetectorCoverage({ kind, primaryKey, targetCwd: root }).covered, true);
+  }
+
+  // 2. Explicit ruleId in hm_session_report_fix does NOT inherit primaryHarness, and recheck error still queues Unverified
+  const sess = createTroubleshootSession({
+    baseDir: path.join(root, 'sess-explicit'),
+    trigger: 'doctor-item',
+    item: { key: 'cfg:claude', kind: 'config-syntax', ruleId: 'config-syntax', severity: 'error', harness: { id: 'claude' }, title: 'Claude cfg' },
+  });
+  let throwDiag = false;
+  const server = createMcpServer({
+    sessionDir: sess.sessionDir,
+    env: {},
+    allowWrite: false,
+    handlerDeps: {
+      loadConfig: () => ({ keepLatestOldBackup: true }),
+      loadModule: async (key) => {
+        if (key === 'registry') return { getActiveRegistry: async () => ({}) };
+        if (key === 'scanner') return { scanHostHarnesses: async () => ({ harnesses: [] }), scanLeftoverArtifacts: () => [] };
+        if (key === 'ecosystem') return { scanEcosystemAsync: async () => ({ mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }) };
+        if (key === 'doctorWorker') {
+          return {
+            runDoctorDiagnosticsAsync: async () => {
+              if (throwDiag) throw new Error('transient doctor crash');
+              return {
+                items: [{ key: 'hook:codex', kind: 'hook-hygiene', ruleId: 'hook-hygiene', severity: 'warn', harness: { id: 'codex' }, title: 'Codex hook' }],
+                summary: { errors: 0, warnings: 1, info: 0 },
+              };
+            },
+          };
+        }
+        throw new Error(`Unexpected module ${key}`);
+      },
+    },
+  });
+  await initServer(server);
+
+  const siblingFix = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 50,
+    method: 'tools/call',
+    params: { name: 'hm_session_report_fix', arguments: { ruleId: 'hook-hygiene', summary: 'Tried fixing codex hook' } },
+  });
+  const siblingBody = JSON.parse(siblingFix.result.content[0].text);
+  assert.equal(siblingBody.verifiedStatus, 'still-detected', 'Explicit ruleId must not inherit primaryHarness and miss codex finding');
+  assert.equal(siblingBody.remainingCount, 1);
+
+  throwDiag = true;
+  const errFix = await server.handleMessage({
+    jsonrpc: '2.0',
+    id: 51,
+    method: 'tools/call',
+    params: { name: 'hm_session_report_fix', arguments: { summary: 'Applied manual fix before doctor error' } },
+  });
+  assert.ok(!errFix.error, 'Non-cancellation recheck error must still queue fix report as unverified');
+  const errBody = JSON.parse(errFix.result.content[0].text);
+  assert.equal(errBody.queued, true);
+  assert.equal(errBody.verifiedStatus, 'unverified');
+
+  // 3. Global MCP server started in an expired troubleshooting dir disables session tools AND keeps omitted cwd host-only (null)
+  const cacheDir = path.join(root, 'cache');
+  const expired = createTroubleshootSession({
+    cacheDir,
+    now: Date.now() - 48 * 60 * 60 * 1000,
+    trigger: 'doctor-item',
+    item: { key: 'k1', kind: 'path', title: 'Expired' },
+  });
+  const seenCwds = [];
+  const expiredSrv = createMcpServer({
+    cwd: expired.sessionDir,
+    env: { HM_CACHE_DIR: cacheDir },
+    allowWrite: false,
+    handlerDeps: {
+      getCwd: () => expired.sessionDir,
+      loadConfig: () => ({ keepLatestOldBackup: true }),
+      loadModule: async (key) => {
+        if (key === 'registry') return { getActiveRegistry: async () => ({}) };
+        if (key === 'scanner') return { scanHostHarnesses: async () => ({ harnesses: [] }), scanLeftoverArtifacts: () => [] };
+        if (key === 'ecosystem') return { scanEcosystemAsync: async (opts) => { seenCwds.push(opts.cwd); return { mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }; } };
+        if (key === 'doctorWorker') return { runDoctorDiagnosticsAsync: async (opts) => { seenCwds.push(opts.cwd); return { items: [], summary: { errors: 0, warnings: 0, info: 0 } }; } };
+        throw new Error(`Unexpected module ${key}`);
+      },
+    },
+  });
+  await initServer(expiredSrv);
+  const expiredTools = (await expiredSrv.handleMessage({ jsonrpc: '2.0', id: 52, method: 'tools/list' })).result.tools.map((x) => x.name);
+  assert.ok(!expiredTools.includes('hm_session_context'), 'Expired implicit session must not register session tools');
+  await expiredSrv.handleMessage({ jsonrpc: '2.0', id: 53, method: 'tools/call', params: { name: 'hm_doctor', arguments: {} } });
+  assert.deepEqual(seenCwds, [null, null], 'Expired implicit session must stay host-only and never scan the scratch dir');
+
+  // 4. Ordinary project directory with a 24-hex basename (no session.meta.json, not in trusted root) keeps normal workspace diagnostics
+  const hexCheckout = path.join(root, '0123456789abcdef01234567');
+  fs.mkdirSync(hexCheckout, { recursive: true });
+  const hexSeenCwds = [];
+  const hexSrv = createMcpServer({
+    cwd: hexCheckout,
+    env: { HM_CACHE_DIR: cacheDir },
+    allowWrite: false,
+    handlerDeps: {
+      getCwd: () => hexCheckout,
+      loadConfig: () => ({ keepLatestOldBackup: true }),
+      loadModule: async (key) => {
+        if (key === 'ecosystemShared') {
+          return {
+            isRemoteOrWslUncPath: () => false,
+            resolveLocalPathSafe: (p) => ({ ok: true, path: path.resolve(p), isDirectory: true }),
+          };
+        }
+        if (key === 'registry') return { getActiveRegistry: async () => ({}) };
+        if (key === 'scanner') return { scanHostHarnesses: async () => ({ harnesses: [] }), scanLeftoverArtifacts: () => [] };
+        if (key === 'ecosystem') return { scanEcosystemAsync: async (opts) => { hexSeenCwds.push(opts.cwd); return { mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }; } };
+        if (key === 'doctorWorker') return { runDoctorDiagnosticsAsync: async (opts) => { hexSeenCwds.push(opts.cwd); return { items: [], summary: { errors: 0, warnings: 0, info: 0 } }; } };
+        throw new Error(`Unexpected module ${key}`);
+      },
+    },
+  });
+  await initServer(hexSrv);
+  await hexSrv.handleMessage({ jsonrpc: '2.0', id: 54, method: 'tools/call', params: { name: 'hm_doctor', arguments: {} } });
+  assert.equal(hexSeenCwds.length, 2);
+  assert.ok(hexSeenCwds.every((c) => typeof c === 'string' && c.length > 0), 'Ordinary 24-hex checkout must not be forced into host-only mode');
+});

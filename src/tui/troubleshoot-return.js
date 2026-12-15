@@ -1,5 +1,7 @@
 // TUI troubleshooting sandbox launch helper & outbox return-loop controller (#1026).
 
+import path from 'node:path';
+import { getCacheDir } from '../platform.js';
 import {
   HM_TROUBLESHOOT_SESSION_ACTIVE_ENV,
   HM_TROUBLESHOOT_SESSION_DIR_ENV,
@@ -34,6 +36,7 @@ export const TROUBLESHOOT_OUTBOX_POLL_MS = 1500;
  *   remoteReadOnly?: boolean,
  *   allowMutations?: boolean,
  *   platform?: string,
+ *   env?: Record<string, string | undefined>,
  *   createSession?: typeof createTroubleshootSession,
  * }} opts
  */
@@ -47,6 +50,7 @@ export function prepareTroubleshootSessionLaunch({
   remoteReadOnly = false,
   allowMutations = true,
   platform = process.platform,
+  env = process.env,
   createSession = createTroubleshootSession,
 }) {
   const allowWrite = resolveEffectiveTroubleshootAllowWrite({
@@ -87,10 +91,16 @@ export function prepareTroubleshootSessionLaunch({
       ? agent.argsBuilder(effectivePrompt, { session, muxBackend, platform })
       : [];
 
+  const effectiveCacheDir =
+    typeof env?.HM_CACHE_DIR === 'string' && env.HM_CACHE_DIR.trim()
+      ? path.resolve(env.HM_CACHE_DIR.trim())
+      : getCacheDir();
+
   const splitPaneEnv = session
     ? {
         [HM_TROUBLESHOOT_SESSION_ACTIVE_ENV]: '1',
         [HM_TROUBLESHOOT_SESSION_DIR_ENV]: session.sessionDir,
+        ...(effectiveCacheDir ? { HM_CACHE_DIR: effectiveCacheDir } : {}),
       }
     : {};
 
@@ -105,11 +115,18 @@ export function prepareTroubleshootSessionLaunch({
     };
   };
 
-  // Never include session tokens in mux split env/argv/shell scrollback; pass only non-secret session markers.
-  const buildSplitEnv = (baseEnv = process.env) => ({
-    ...buildSafeHandoffEnv(baseEnv, { platform }),
-    ...splitPaneEnv,
-  });
+  // Never include session tokens (even inherited ones) in mux split env/argv/shell scrollback;
+  // pass only non-secret session markers and the effective cache root.
+  const buildSplitEnv = (baseEnv = process.env) => {
+    const safe = { ...buildSafeHandoffEnv(baseEnv, { platform }) };
+    for (const key of Object.keys(safe)) {
+      if (key.toUpperCase() === HM_TROUBLESHOOT_SESSION_TOKEN_ENV) delete safe[key];
+    }
+    return {
+      ...safe,
+      ...splitPaneEnv,
+    };
+  };
 
   return {
     session,
@@ -415,6 +432,8 @@ export function createTroubleshootReturnController(deps) {
               setNotice('warn', `Failed to process troubleshooting event: ${err?.message || 'handler error'}`);
               render();
             }
+            // Stop processing this session's remaining batch so delivery preserves insertion order on retry.
+            break;
           }
         }
       }
@@ -486,10 +505,11 @@ export function createTroubleshootReturnController(deps) {
 
   function openNextPendingDraft() {
     if (isExited() || pendingDrafts.length === 0 || getTopModal(state)) return false;
-    const next = pendingDrafts.shift();
-    syncPendingState();
+    const next = pendingDrafts[0];
     if (!next) return false;
     openBugReportModal(next.bugOpts);
+    pendingDrafts.shift();
+    syncPendingState();
     render();
     return true;
   }

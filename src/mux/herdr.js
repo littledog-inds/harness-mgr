@@ -22,7 +22,7 @@ import {
 
 const HERDR_UNSAFE_SHELL_TEXT_RE = /[\0-\x1f\x7f\\]/;
 const HERDR_PLAIN_WINDOWS_TOKEN_RE = /^[A-Za-z0-9_@+=:,./\\-]+$/;
-const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR']);
+const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR', 'HM_CACHE_DIR']);
 
 /**
  * Quote one word for a POSIX-style pane shell (sh, bash, zsh, fish). A backslash or a control
@@ -61,6 +61,15 @@ function quoteHerdrShellWord(word) {
 export function buildHerdrPaneCommand(cmd, args, safePath, paneEnv = null) {
   const words = [cmd, ...args];
   if (typeof safePath !== 'string' || !safePath.trim()) {
+    if (paneEnv && typeof paneEnv === 'object') {
+      for (const [k, v] of Object.entries(paneEnv)) {
+        if (ALLOWED_PANE_ENV_KEYS.has(k) && typeof v === 'string' && v.trim()) {
+          throw new Error(
+            'herdr launch refused: on Windows herdr cannot forward pane environment markers safely; use full-screen handoff.'
+          );
+        }
+      }
+    }
     for (const word of words) {
       if (!HERDR_PLAIN_WINDOWS_TOKEN_RE.test(word)) {
         throw new Error('herdr launch refused: on Windows the command can have only plain path characters (no spaces or shell syntax).');

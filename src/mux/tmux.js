@@ -71,7 +71,7 @@ function buildTmuxDirectExecTail(cmd, args) {
   return ['--', '/usr/bin/env', '--', escapeTmuxArg(cmd)];
 }
 
-const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR']);
+const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR', 'HM_CACHE_DIR']);
 
 function collectSafePaneEnvEntries(paneEnv) {
   if (!paneEnv || typeof paneEnv !== 'object') return [];

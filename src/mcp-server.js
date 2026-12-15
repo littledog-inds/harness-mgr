@@ -11,7 +11,7 @@ import { getEffectiveCatalog } from './catalog.js';
 import { loadConfigReadOnly as loadConfigReadOnlyDefault } from './config.js';
 import { getItemFixTier } from './doctor-fixers.js';
 import { MCP_EXTRA_READ_TOOL_DEFINITIONS, MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES, createExtendedToolHandlers } from './mcp-server-tools.js';
-import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveActiveMcpSession, resolveSessionDoctorCwd } from './mcp-server-session.js';
+import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveMcpSessionBinding, resolveSessionDoctorCwd } from './mcp-server-session.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -1995,16 +1995,11 @@ export function createJsonRpcMessageParser(options) {
 
 function buildMcpToolsMap(options, homeDir) {
   const allowWrite = options.allowWrite === true;
-  const activeSession = options.session !== undefined
-    ? options.session
-    : resolveActiveMcpSession({ sessionDir: options.sessionDir, cwd: options.cwd, env: options.env, now: options.now });
-  if (typeof options.sessionDir === 'string' && options.sessionDir.trim() && !activeSession?.active) {
-    throw new Error(`Invalid or expired troubleshooting session (${activeSession?.reason || activeSession?.code || 'verification failed'}).`);
-  }
+  const activeSession = resolveMcpSessionBinding(options);
   const envObj = options.env || process.env;
   const defaultHandlers = createDefaultToolHandlers({
     ...(isPlainObject(options.handlerDeps) ? options.handlerDeps : {}),
-    session: activeSession?.active ? activeSession : null,
+    session: activeSession,
     allowWrite, homeDir,
     sessionToken: envObj?.HM_TROUBLESHOOT_SESSION_TOKEN ?? null,
     now: typeof options.now === 'number' ? () => options.now : options.now,

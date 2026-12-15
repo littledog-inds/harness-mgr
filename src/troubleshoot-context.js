@@ -17,22 +17,107 @@ export const TROUBLESHOOT_CONTEXT_MAX_BYTES = 512 * 1024;
 
 const CTRL_STRIP_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const GENERIC_SCOPES = new Set(['host', 'workspace', 'project', 'general', 'global', 'all', 'unknown']);
+const ALWAYS_WORKSPACE_DOCTOR_KINDS = new Set([
+  'gitignore-leak',
+  'instruction-shadowing',
+  'project-manifest-invalid',
+  'project-harness-missing',
+  'project-harness-version',
+  'project-mcp-missing',
+  'project-instruction-missing',
+]);
+
+/**
+ * Return `true` when a Doctor kind/ruleId or primary key is inherently workspace-scoped
+ * (even when its finding path points to an ancestor directory or has no path).
+ *
+ * @param {string | null | undefined} kind
+ * @param {string | null | undefined} [primaryKey]
+ * @returns {boolean}
+ */
+export function isAlwaysWorkspaceDoctorKind(kind, primaryKey = null) {
+  const normKind = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : '';
+  const normKey = typeof primaryKey === 'string' && primaryKey.trim() ? primaryKey.trim().toLowerCase() : '';
+  if (normKind) {
+    return ALWAYS_WORKSPACE_DOCTOR_KINDS.has(normKind) || normKind.startsWith('project-');
+  }
+  return (
+    normKey.startsWith('gitignore-leak:') ||
+    normKey.startsWith('instruction-shadowing:') ||
+    normKey.startsWith('project-')
+  );
+}
+
+/**
+ * Return `true` when Doctor's detector for this kind/subtype only runs when `cwd` is non-null
+ * (so a zero-match host-only recheck with `targetCwd: null` must remain Unverified).
+ *
+ * @param {string | null | undefined} kind
+ * @param {string | null | undefined} [primaryKey]
+ * @returns {boolean}
+ */
+export function requiresWorkspaceCwdForRecheck(kind, primaryKey = null) {
+  if (isAlwaysWorkspaceDoctorKind(kind, primaryKey)) return true;
+  const normKind = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : '';
+  const normKey = typeof primaryKey === 'string' && primaryKey.trim() ? primaryKey.trim().toLowerCase() : '';
+  if (
+    normKind === 'instruction-size:startup-budget' ||
+    normKind === 'instruction-hygiene:duplicate-paragraph' ||
+    normKind === 'instruction-hygiene:deprecated-cursorrules'
+  ) {
+    return true;
+  }
+  if ((normKind === 'instruction-size' || !normKind) && normKey.startsWith('instruction-size:startup-budget:')) {
+    return true;
+  }
+  if (
+    (normKind === 'instruction-hygiene' || !normKind) &&
+    (normKey.startsWith('instruction-hygiene:duplicate-paragraph:') ||
+      normKey.startsWith('instruction-hygiene:deprecated-cursorrules:'))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function escapeRegExpLiteral(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildOriginWorkspaceMaskers(originCwd) {
+/**
+ * Build regex maskers for an origin workspace path (covering resolved, realpath, forward/backslash,
+ * and home-redacted `~/...` spellings) so private workspace names never leak into session artifacts.
+ *
+ * @param {string | null | undefined} originCwd
+ * @param {string} [homeDir]
+ * @returns {RegExp[]}
+ */
+export function buildOriginWorkspaceMaskers(originCwd, homeDir) {
   if (typeof originCwd !== 'string' || !originCwd.trim()) return [];
   const raw = path.resolve(originCwd);
   const real = realpathSafe(raw);
   const variants = new Set();
-  for (const cand of [raw, real]) {
-    if (!cand || cand === path.parse(cand).root) continue;
+  const addVariants = (cand) => {
+    if (!cand || cand === path.parse(cand).root) return;
     const stripped = cand.replace(/[\\/]+$/, '');
-    if (!stripped) continue;
+    if (!stripped || stripped === '~') return;
     variants.add(stripped);
     variants.add(stripped.replace(/\\/g, '/'));
+    if (stripped.includes('/')) variants.add(stripped.replace(/\//g, '\\'));
+  };
+  for (const cand of [raw, real]) {
+    if (!cand || cand === path.parse(cand).root) continue;
+    addVariants(cand);
+    const homeRedacted = redactDoctorHomePath(cand, { homeDir });
+    if (homeRedacted && homeRedacted !== cand && (homeRedacted.startsWith('~/') || homeRedacted.startsWith('~\\'))) {
+      addVariants(homeRedacted);
+    }
+    const sentinel = '/__hm_ws__';
+    const homeRedactedExact = redactDoctorHomePath(`${cand.replace(/[\\/]+$/, '')}${sentinel}`, { homeDir });
+    if (homeRedactedExact && homeRedactedExact.endsWith(sentinel)) {
+      const exactPrefix = homeRedactedExact.slice(0, -sentinel.length);
+      if (exactPrefix.startsWith('~/') || exactPrefix.startsWith('~\\')) addVariants(exactPrefix);
+    }
   }
   const flags = process.platform === 'win32' ? 'gi' : 'g';
   return [...variants]
@@ -60,7 +145,8 @@ function maskOriginWorkspaceText(text, maskers) {
  */
 export function sanitizeSessionText(raw, { homeDir, maxLen = 4000, singleLine = false, originMaskers } = {}) {
   if (typeof raw !== 'string') return '';
-  let text = redactSensitiveOutput(raw, { homeDir }).replace(CTRL_STRIP_RE, '');
+  const preMasked = originMaskers?.length ? maskOriginWorkspaceText(raw, originMaskers) : raw;
+  let text = redactSensitiveOutput(preMasked, { homeDir }).replace(CTRL_STRIP_RE, '');
   if (originMaskers?.length) text = maskOriginWorkspaceText(text, originMaskers);
   if (singleLine) {
     text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -148,10 +234,23 @@ export function inferDoctorTriggerScope(item, originCwd = null) {
   if (scopeStr === 'workspace' || scopeStr === 'project' || item.isWorkspace === true || item.workspace === true) {
     return 'workspace';
   }
+  const kind = extractDoctorItemRuleId(item) || (typeof item.kind === 'string' ? item.kind : null);
+  const key = typeof item.key === 'string' ? item.key : null;
+  if (isAlwaysWorkspaceDoctorKind(kind, key)) {
+    return 'workspace';
+  }
   const rawPath = item.path || item.file || item.configPath || null;
   if (typeof rawPath === 'string' && rawPath.trim() && typeof originCwd === 'string' && originCwd.trim()) {
-    const resolvedCwd = realpathSafe(originCwd) || path.resolve(originCwd);
-    const resolvedTarget = realpathSafe(rawPath) || path.resolve(rawPath);
+    const lexicalCwd = path.resolve(originCwd);
+    const lexicalTarget = path.resolve(rawPath);
+    if (isPathInsideDir(lexicalTarget, lexicalCwd)) {
+      return 'workspace';
+    }
+    const resolvedCwd = realpathSafe(lexicalCwd) || lexicalCwd;
+    const realParent = realpathSafe(path.dirname(lexicalTarget));
+    const resolvedTarget =
+      realpathSafe(lexicalTarget) ||
+      (realParent ? path.join(realParent, path.basename(lexicalTarget)) : lexicalTarget);
     if (isPathInsideDir(resolvedTarget, resolvedCwd)) {
       return 'workspace';
     }
@@ -174,7 +273,7 @@ function projectRedactedDoctorItem(item, { homeDir, originMaskers } = {}) {
   const harness = extractDoctorItemHarnessId(item) || null;
   const rawPath = item?.path || item?.file || item?.configPath || null;
   const safePath = typeof rawPath === 'string' && rawPath.trim()
-    ? maskOriginWorkspaceText(redactDoctorHomePath(rawPath, { homeDir }), originMaskers)
+    ? maskOriginWorkspaceText(redactDoctorHomePath(maskOriginWorkspaceText(rawPath, originMaskers), { homeDir }), originMaskers)
     : null;
   const isHookKind = kind.startsWith('hook-');
   const isStatuslineKind = kind.startsWith('statusline-');
@@ -182,15 +281,15 @@ function projectRedactedDoctorItem(item, { homeDir, originMaskers } = {}) {
     Boolean(item?.skill && typeof item.skill === 'object') && !isShellSafeSkillName(item.skill.name);
   const title = unsafeSkillName
     ? `${kind} (skill name omitted: it has characters that are unsafe in a shell command)`
-    : maskOriginWorkspaceText(redactDoctorText(String(item?.title || kind), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim();
+    : maskOriginWorkspaceText(redactDoctorText(maskOriginWorkspaceText(String(item?.title || kind), originMaskers), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim();
   const subtitle = item?.subtitle
-    ? maskOriginWorkspaceText(redactDoctorText(String(item.subtitle), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
+    ? maskOriginWorkspaceText(redactDoctorText(maskOriginWorkspaceText(String(item.subtitle), originMaskers), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
     : null;
   const detail = item?.detail && !unsafeSkillName && !isHookKind && !isStatuslineKind
-    ? maskOriginWorkspaceText(redactDoctorText(String(item.detail), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
+    ? maskOriginWorkspaceText(redactDoctorText(maskOriginWorkspaceText(String(item.detail), originMaskers), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
     : null;
   const steps = buildTier3RemediationSteps(item, { homeDir, fixTier }).map((s) =>
-    maskOriginWorkspaceText(redactDoctorText(String(s), { homeDir }), originMaskers)
+    maskOriginWorkspaceText(redactDoctorText(maskOriginWorkspaceText(String(s), originMaskers), { homeDir }), originMaskers)
   );
   return {
     key: unsafeSkillName
@@ -272,14 +371,17 @@ export function buildTroubleshootWorkspaceInstructions({ allowWrite = true, trig
 
 /**
  * Build redacted context JSON and Markdown for a troubleshooting session.
+ * Bounds the shared `contextObj` to `TROUBLESHOOT_CONTEXT_MAX_BYTES` first, then renders
+ * `context.md` from that bounded context and enforces the same UTF-8 byte budget on Markdown.
  *
  * @param {Record<string, any>} opts
  * @returns {{ contextObj: Record<string, any>, contextJson: string, contextMd: string, primaryMeta: Record<string, any> }}
  */
 export function buildSessionContextArtifacts(opts) {
-  const { contextObj, contextMd, primaryMeta } = buildRawSessionContextArtifacts(opts);
+  const { contextObj, renderMarkdown, primaryMeta } = buildRawSessionContextArtifacts(opts);
   const boundedJson = fitContextJsonToByteCap(contextObj, TROUBLESHOOT_CONTEXT_MAX_BYTES);
-  return { contextObj, contextJson: boundedJson, contextMd, primaryMeta };
+  const boundedMd = fitContextMarkdownToByteCap(renderMarkdown(contextObj), TROUBLESHOOT_CONTEXT_MAX_BYTES);
+  return { contextObj, contextJson: boundedJson, contextMd: boundedMd, primaryMeta };
 }
 
 /**
@@ -300,6 +402,21 @@ function truncateUtf8Bytes(str, maxBytes) {
   }
   if (lo > 0 && str.charCodeAt(lo - 1) >= 0xd800 && str.charCodeAt(lo - 1) <= 0xdbff) lo--;
   return str.slice(0, lo);
+}
+
+/**
+ * Keep rendered `context.md` strictly within `maxBytes` (accounting for trailing newline).
+ *
+ * @param {string} md
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+function fitContextMarkdownToByteCap(md, maxBytes = TROUBLESHOOT_CONTEXT_MAX_BYTES) {
+  const budget = Math.max(256, maxBytes - 1);
+  if (Buffer.byteLength(md, 'utf8') <= budget) return md;
+  const suffix = '\n... [truncated]';
+  const body = truncateUtf8Bytes(md, Math.max(0, budget - Buffer.byteLength(suffix, 'utf8')));
+  return `${body}${suffix}`;
 }
 
 /**
@@ -362,9 +479,46 @@ export function fitContextJsonToByteCap(contextObj, maxBytes = TROUBLESHOOT_CONT
   return json;
 }
 
+function redactBoundedModalLines(rawLines, { homeDir, originMaskers, truncatedHead = false }) {
+  const physical = rawLines
+    .map((l) => String(l ?? ''))
+    .join('\n')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
+  while (physical.length > 0 && physical[physical.length - 1] === '') physical.pop();
+  const totalLines = physical.length;
+  if (totalLines === 0) {
+    return { lines: [], totalLines: 0, truncatedHead: Boolean(truncatedHead), truncated: false };
+  }
+
+  // Redact BEFORE applying the 400-line cutoff so multiline secrets (e.g. JSON arrays, YAML blocks,
+  // PEM blocks) that start before line N-400 are scrubbed with full key/header context intact.
+  const maxRedactChars = TROUBLESHOOT_CONTEXT_MAX_BYTES;
+  const fullText = physical.join('\n');
+  const preMasked = originMaskers?.length ? maskOriginWorkspaceText(fullText, originMaskers) : fullText;
+  const exceededRedactCap = preMasked.length > maxRedactChars;
+  const redactedText = redactSensitiveOutput(preMasked, {
+    homeDir,
+    truncatedHead: Boolean(truncatedHead) || exceededRedactCap,
+    maxInputChars: maxRedactChars,
+  });
+  const finalMasked = originMaskers?.length ? maskOriginWorkspaceText(redactedText, originMaskers) : redactedText;
+  const redactedLines = finalMasked.replace(/\r\n?/g, '\n').split('\n');
+  while (redactedLines.length > 0 && redactedLines[redactedLines.length - 1] === '') redactedLines.pop();
+
+  const exceededLineCap = redactedLines.length > TROUBLESHOOT_MAX_MODAL_LINES;
+  const capped = exceededLineCap ? redactedLines.slice(-TROUBLESHOOT_MAX_MODAL_LINES) : redactedLines;
+  return {
+    lines: capped,
+    totalLines: Math.max(totalLines, redactedLines.length),
+    truncatedHead: Boolean(truncatedHead) || exceededRedactCap || exceededLineCap,
+    truncated: exceededRedactCap,
+  };
+}
+
 function buildRawSessionContextArtifacts(opts) {
   const homeDir = opts.homeDir;
-  const originMaskers = buildOriginWorkspaceMaskers(opts.originCwd);
+  const originMaskers = buildOriginWorkspaceMaskers(opts.originCwd, homeDir);
   const trigger = opts.trigger === 'run-modal' || opts.trigger === 'text-modal' ? opts.trigger : 'doctor-item';
   const triggerScope = opts.triggerScope === 'workspace' ? 'workspace' : 'host';
   const envInfo = {
@@ -391,17 +545,25 @@ function buildRawSessionContextArtifacts(opts) {
       arch: envInfo.arch,
       nodeVersion: envInfo.nodeVersion,
     });
-    const mdParts = [primaryMd];
-    if (siblings.length > 0) {
-      mdParts.push('', `## Sibling Findings (${siblings.length})`, '');
-      for (const s of siblings) {
-        const loc = s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : '';
-        const hStr = s.harness ? ` [${s.harness}]` : '';
-        mdParts.push(`- **${s.severity.toUpperCase()}** \`${s.ruleId}\`${hStr}: ${s.title}${loc}`);
-        if (s.subtitle) mdParts.push(`  - Context: ${s.subtitle}`);
-        if (s.detail) mdParts.push(`  - Detail: ${s.detail}`);
+    const renderMarkdown = (boundedCtx) => {
+      const mdParts = [primaryMd];
+      const keptSiblings = Array.isArray(boundedCtx?.siblings) ? boundedCtx.siblings : [];
+      if (keptSiblings.length > 0) {
+        mdParts.push('', `## Sibling Findings (${keptSiblings.length})`, '');
+        for (const s of keptSiblings) {
+          const loc = s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : '';
+          const hStr = s.harness ? ` [${s.harness}]` : '';
+          mdParts.push(`- **${s.severity.toUpperCase()}** \`${s.ruleId}\`${hStr}: ${s.title}${loc}`);
+          if (s.subtitle) mdParts.push(`  - Context: ${s.subtitle}`);
+          if (s.detail) mdParts.push(`  - Detail: ${s.detail}`);
+        }
       }
-    }
+      const rawMd = maskOriginWorkspaceText(mdParts.join('\n'), originMaskers);
+      return maskOriginWorkspaceText(
+        redactSensitiveOutput(rawMd, { homeDir, maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES }),
+        originMaskers
+      );
+    };
     return {
       contextObj: {
         schema: TROUBLESHOOT_CONTEXT_SCHEMA,
@@ -414,7 +576,7 @@ function buildRawSessionContextArtifacts(opts) {
         primary,
         siblings,
       },
-      contextMd: maskOriginWorkspaceText(redactSensitiveOutput(mdParts.join('\n'), { homeDir }), originMaskers),
+      renderMarkdown,
       primaryMeta: {
         primaryKind: primary.kind,
         primaryRuleId: primary.ruleId,
@@ -429,37 +591,47 @@ function buildRawSessionContextArtifacts(opts) {
     : typeof opts.bundle === 'string' && opts.bundle
       ? opts.bundle.split(/\r?\n/)
       : [];
-  const joinedRedacted = rawLines.length > 0
-    ? redactSensitiveOutput(rawLines.join('\n'), { homeDir, truncatedHead: Boolean(opts.truncatedHead) }).split('\n')
-    : [];
-  while (joinedRedacted.length > 0 && joinedRedacted[joinedRedacted.length - 1] === '') joinedRedacted.pop();
-  const capped = joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES
-    ? joinedRedacted.slice(-TROUBLESHOOT_MAX_MODAL_LINES)
-    : joinedRedacted;
-  const cleanTitle = sanitizeSessionText(opts.title || 'Harness Manager Output', { homeDir, maxLen: 200, singleLine: true }) || 'Harness Manager Output';
+  const modalOut = redactBoundedModalLines(rawLines, {
+    homeDir,
+    originMaskers,
+    truncatedHead: Boolean(opts.truncatedHead),
+  });
+  const cleanTitle =
+    sanitizeSessionText(opts.title || 'Harness Manager Output', { homeDir, maxLen: 200, singleLine: true, originMaskers }) ||
+    'Harness Manager Output';
   const cleanCmd = opts.commandLabel
-    ? sanitizeSessionText(opts.commandLabel, { homeDir, maxLen: 300, singleLine: true })
+    ? sanitizeSessionText(opts.commandLabel, { homeDir, maxLen: 300, singleLine: true, originMaskers })
     : null;
-  const outputBody = capped.length > 0 ? capped.join('\n') : '(no output captured)';
-  const fence = chooseSafeFence(outputBody);
-  const heading = joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES
-    ? `### Output (last ${capped.length} of ${joinedRedacted.length} lines)`
-    : `### Output (${capped.length} ${capped.length === 1 ? 'line' : 'lines'})`;
-  const mdLines = [
-    '# Harness Manager (`hm`) Troubleshooting Context',
-    '',
-    `- **Trigger:** \`${trigger}\``,
-    `- **Title:** ${cleanTitle}`,
-    ...(cleanCmd ? [`- **Command:** \`${cleanCmd.replace(/`/g, "'")}\``] : []),
-    ...(Number.isInteger(opts.exitCode) ? [`- **Exit Code:** ${opts.exitCode}`] : []),
-    ...(opts.signal ? [`- **Signal:** ${sanitizeSessionText(String(opts.signal), { homeDir, maxLen: 32, singleLine: true })}`] : []),
-    `- **Environment:** hm v${envInfo.appVersion} | ${envInfo.platform} (${envInfo.arch}) | Node ${envInfo.nodeVersion}`,
-    '',
-    heading,
-    `${fence}text`,
-    outputBody,
-    fence,
-  ];
+  const cleanSignal = opts.signal
+    ? sanitizeSessionText(String(opts.signal), { homeDir, maxLen: 32, singleLine: true, originMaskers })
+    : null;
+
+  const renderMarkdown = (boundedCtx) => {
+    const keptLines = Array.isArray(boundedCtx?.primary?.lines) ? boundedCtx.primary.lines : [];
+    const totalCount = Number.isInteger(boundedCtx?.primary?.totalLines) ? boundedCtx.primary.totalLines : keptLines.length;
+    const outputBody = keptLines.length > 0 ? keptLines.join('\n') : '(no output captured)';
+    const fence = chooseSafeFence(outputBody);
+    const heading = boundedCtx?.primary?.truncatedHead || totalCount > keptLines.length
+      ? `### Output (last ${keptLines.length} of ${totalCount} lines)`
+      : `### Output (${keptLines.length} ${keptLines.length === 1 ? 'line' : 'lines'})`;
+    const mdLines = [
+      '# Harness Manager (`hm`) Troubleshooting Context',
+      '',
+      `- **Trigger:** \`${trigger}\``,
+      `- **Title:** ${boundedCtx?.primary?.title || cleanTitle}`,
+      ...(cleanCmd ? [`- **Command:** \`${cleanCmd.replace(/`/g, "'")}\``] : []),
+      ...(Number.isInteger(opts.exitCode) ? [`- **Exit Code:** ${opts.exitCode}`] : []),
+      ...(cleanSignal ? [`- **Signal:** ${cleanSignal}`] : []),
+      `- **Environment:** hm v${envInfo.appVersion} | ${envInfo.platform} (${envInfo.arch}) | Node ${envInfo.nodeVersion}`,
+      '',
+      heading,
+      `${fence}text`,
+      outputBody,
+      fence,
+    ];
+    return mdLines.join('\n');
+  };
+
   return {
     contextObj: {
       schema: TROUBLESHOOT_CONTEXT_SCHEMA,
@@ -469,20 +641,21 @@ function buildRawSessionContextArtifacts(opts) {
       triggerScope,
       allowWrite: Boolean(opts.allowWrite),
       environment: envInfo,
+      ...(modalOut.truncated ? { truncated: true } : {}),
       primary: {
         title: cleanTitle,
         commandLabel: cleanCmd,
         ok: typeof opts.ok === 'boolean' ? opts.ok : null,
         cancelled: Boolean(opts.cancelled),
         exitCode: Number.isInteger(opts.exitCode) ? opts.exitCode : null,
-        signal: opts.signal ? String(opts.signal) : null,
-        truncatedHead: Boolean(opts.truncatedHead) || joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES,
-        totalLines: joinedRedacted.length,
-        lines: capped,
+        signal: cleanSignal,
+        truncatedHead: modalOut.truncatedHead,
+        totalLines: modalOut.totalLines,
+        lines: modalOut.lines,
       },
       siblings: [],
     },
-    contextMd: redactSensitiveOutput(mdLines.join('\n'), { homeDir }),
+    renderMarkdown,
     primaryMeta: { primaryKind: null, primaryRuleId: null, primaryHarness: null, primaryKey: null },
   };
 }

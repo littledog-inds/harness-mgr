@@ -143,18 +143,32 @@ export async function cmdTroubleshootReport(ctx, opts = {}) {
   if (ctx.cliTitle && !payload.title) payload.title = ctx.cliTitle;
   if (ctx.cliDescription && !payload.summary) payload.summary = ctx.cliDescription;
 
+  if (Object.prototype.hasOwnProperty.call(payload, 'cwd') && payload.cwd !== undefined) {
+    throw new CliError(
+      '`hm troubleshoot-report` does not support a `"cwd"` workspace override (use `hm_doctor_recheck` / `hm_session_report_fix` via MCP, or omit `"cwd"`).',
+      {
+        exitCode: 2,
+        code: 'INVALID_ARGUMENT',
+        usage: USAGE,
+        examples: EXAMPLES,
+      }
+    );
+  }
+
   if (eventType === 'recheck') {
-    if (!payload.kind && (session.meta.primaryRuleId || session.meta.primaryKind)) {
+    const hasExplicitKind = typeof payload.kind === 'string' && payload.kind.trim().length > 0;
+    if (!hasExplicitKind && (session.meta.primaryRuleId || session.meta.primaryKind)) {
       payload.kind = session.meta.primaryRuleId || session.meta.primaryKind;
     }
-    if (!payload.harness && session.meta.primaryHarness) {
+    if (!payload.harness && !hasExplicitKind && session.meta.primaryHarness) {
       payload.harness = session.meta.primaryHarness;
     }
   } else {
-    if (!payload.ruleId && (session.meta.primaryRuleId || session.meta.primaryKind)) {
+    const hasExplicitRuleId = typeof payload.ruleId === 'string' && payload.ruleId.trim().length > 0;
+    if (!hasExplicitRuleId && (session.meta.primaryRuleId || session.meta.primaryKind)) {
       payload.ruleId = session.meta.primaryRuleId || session.meta.primaryKind;
     }
-    if (!payload.harness && session.meta.primaryHarness) {
+    if (!payload.harness && !hasExplicitRuleId && session.meta.primaryHarness) {
       payload.harness = session.meta.primaryHarness;
     }
   }

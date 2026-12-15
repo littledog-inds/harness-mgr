@@ -3,12 +3,14 @@
 // and routes omitted `cwd` through `resolveSessionDoctorCwd` so Doctor never scans the sandbox.
 
 import {
+  detectTroubleshootSessionGuard,
   discoverTroubleshootSession,
   enqueueTroubleshootOutboxEvent,
   extractDoctorItemHarnessId,
   extractDoctorItemRuleId,
   readTroubleshootSessionContext,
 } from './troubleshoot-session.js';
+import { requiresWorkspaceCwdForRecheck } from './troubleshoot-context.js';
 
 const CWD_PROPERTY = Object.freeze({
   type: 'string',
@@ -136,20 +138,56 @@ export function resolveActiveMcpSession(opts = {}) {
 }
 
 /**
+ * Resolve the MCP server's session binding:
+ * - Explicit `--session <dir>` fails closed (throws) when invalid or expired.
+ * - Valid implicit sessions return the verified active session.
+ * - Recognized invalid/expired implicit sessions (or guarded sandbox directories) return a
+ *   `hostOnlyFallback: true` marker so session tools stay disabled AND omitted-cwd diagnostics
+ *   never scan the troubleshooting scratch directory.
+ *
+ * @param {{ session?: any, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, now?: number }} [options]
+ */
+export function resolveMcpSessionBinding(options = {}) {
+  const activeSession = options.session !== undefined
+    ? options.session
+    : resolveActiveMcpSession({ sessionDir: options.sessionDir, cwd: options.cwd, env: options.env, now: options.now });
+  if (typeof options.sessionDir === 'string' && options.sessionDir.trim() && !activeSession?.active) {
+    throw new Error(`Invalid or expired troubleshooting session (${activeSession?.reason || activeSession?.code || 'verification failed'}).`);
+  }
+  if (activeSession?.active) return activeSession;
+  if (options.session === undefined) {
+    const guarded = detectTroubleshootSessionGuard({ cwd: options.cwd, env: options.env }).blocked;
+    // Only treat non-ENOENT discovery failures (e.g. SESSION_EXPIRED, INVALID_META, TOKEN_MISMATCH,
+    // UNTRUSTED_SESSION_ROOT) or explicit guard evidence as a sandbox — never an ordinary 24-hex checkout.
+    const recognizedInvalid = Boolean(
+      activeSession?.code && activeSession.code !== 'NO_SESSION' && activeSession.code !== 'ENOENT'
+    );
+    if (guarded || recognizedInvalid) {
+      return { active: false, hostOnlyFallback: true, code: activeSession?.code || 'SANDBOX_GUARD' };
+    }
+  }
+  return null;
+}
+
+/**
  * Resolve the effective Doctor/Ecosystem `cwd` when inside a troubleshooting session so tools
  * NEVER scan the temporary sandbox directory when `cwd` is omitted:
  * - Explicit `rawCwd` is validated normally.
+ * - Omitted `rawCwd` in an invalid/expired implicit sandbox session returns `null` (host-only fallback).
  * - Omitted `rawCwd` in a `'workspace'` session resolves `meta.originCwd` (stored only in 0600 meta).
  * - Omitted `rawCwd` in a `'host'` session returns `null` (host-only scan).
  *
  * @param {string | undefined} rawCwd
- * @param {{ active?: boolean, sessionDir?: string, meta?: Record<string, any> } | null | undefined} session
+ * @param {{ active?: boolean, hostOnlyFallback?: boolean, sessionDir?: string, meta?: Record<string, any> } | null | undefined} session
  * @param {(cwd: string | undefined) => Promise<string>} defaultResolveCwd
  * @returns {Promise<string | null>}
  */
 export async function resolveSessionDoctorCwd(rawCwd, session, defaultResolveCwd) {
   if (rawCwd !== undefined) {
     return defaultResolveCwd(rawCwd);
+  }
+  if (session?.hostOnlyFallback === true) {
+    return null;
   }
   if (!session?.active) {
     return defaultResolveCwd(undefined);
@@ -197,7 +235,6 @@ const LIVE_PROBE_DOCTOR_KINDS = new Set([
   'mcp-live-skipped', 'mcp-context-cost', 'mcp-live-timeout', 'mcp-live-error',
   'live-auth-expired', 'live-auth-conflict', 'live-auth-status',
 ]);
-const WORKSPACE_REQUIRED_KINDS = new Set(['gitignore-leak', 'instruction-shadowing']);
 
 function isDesktopDoctorKind(kind) {
   const norm = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
@@ -237,10 +274,10 @@ export function checkRecheckDetectorCoverage({
       reason: 'Origin workspace directory is unavailable; pass an explicit local "cwd" to recheck workspace findings.',
     };
   }
-  if (normKind && WORKSPACE_REQUIRED_KINDS.has(normKind) && !targetCwd) {
+  if (requiresWorkspaceCwdForRecheck(normKind, primaryKey) && !targetCwd) {
     return {
       covered: false,
-      reason: `Recheck for "${normKind}" requires an accessible local workspace "cwd".`,
+      reason: `Recheck for "${normKind || primaryKey || 'workspace finding'}" requires an accessible local workspace "cwd".`,
     };
   }
   if (normKind === 'repair' && detectors?.liveHarnessProbe !== true) {
@@ -404,13 +441,22 @@ export function createSessionToolHandlers(ctx) {
     },
 
     async hm_session_draft_bug(args) {
+      const hasExplicitRuleId = typeof args.ruleId === 'string' && args.ruleId.trim().length > 0;
+      const ruleId = hasExplicitRuleId
+        ? args.ruleId.trim()
+        : session.meta.primaryRuleId || session.meta.primaryKind || null;
+      const harness = typeof args.harness === 'string' && args.harness.trim()
+        ? args.harness.trim()
+        : !hasExplicitRuleId && session.meta.primaryHarness
+          ? session.meta.primaryHarness
+          : null;
       const queued = enqueueTroubleshootOutboxEvent(
         session.sessionDir,
         'bug-draft',
         {
           ...args,
-          ruleId: args.ruleId || session.meta.primaryRuleId || session.meta.primaryKind || null,
-          harness: args.harness || session.meta.primaryHarness || null,
+          ruleId,
+          harness,
         },
         verifyOpts()
       );
@@ -428,34 +474,43 @@ export function createSessionToolHandlers(ctx) {
     },
 
     async hm_session_report_fix(args, { signal }) {
-      const ruleId = typeof args.ruleId === 'string' && args.ruleId.trim()
+      const hasExplicitRuleId = typeof args.ruleId === 'string' && args.ruleId.trim().length > 0;
+      const ruleId = hasExplicitRuleId
         ? args.ruleId.trim()
         : session.meta.primaryRuleId || session.meta.primaryKind || null;
       const harness = typeof args.harness === 'string' && args.harness.trim()
         ? args.harness.trim()
-        : session.meta.primaryHarness || null;
+        : !hasExplicitRuleId && session.meta.primaryHarness
+          ? session.meta.primaryHarness
+          : null;
 
       let verifiedStatus = 'unverified';
       let remainingCount = null;
       if (args.recheck !== false && (ruleId || harness) && typeof runHostDiagnostics === 'function') {
-        const { diagnostics, targetCwd, detectors = null } = await runHostDiagnostics(
-          { cwd: args.cwd, includeDesktop: isDesktopDoctorKind(ruleId) },
-          signal
-        );
-        const coverage = checkRecheckDetectorCoverage({
-          kind: ruleId,
-          primaryKey: session.meta.primaryKey || null,
-          triggerScope: session.meta.triggerScope || 'host',
-          explicitCwd: args.cwd,
-          targetCwd,
-          diagnostics,
-          detectors,
-        });
-        if (coverage.covered) {
-          const projected = projectDoctorDiagnostics(diagnostics);
-          const matching = filterDoctorItemsForRecheck(projected?.items, { kind: ruleId, harness });
-          remainingCount = matching.length;
-          verifiedStatus = remainingCount === 0 ? 'resolved' : 'still-detected';
+        try {
+          const { diagnostics, targetCwd, detectors = null } = await runHostDiagnostics(
+            { cwd: args.cwd, includeDesktop: isDesktopDoctorKind(ruleId) },
+            signal
+          );
+          const coverage = checkRecheckDetectorCoverage({
+            kind: ruleId,
+            primaryKey: session.meta.primaryKey || null,
+            triggerScope: session.meta.triggerScope || 'host',
+            explicitCwd: args.cwd,
+            targetCwd,
+            diagnostics,
+            detectors,
+          });
+          if (coverage.covered) {
+            const projected = projectDoctorDiagnostics(diagnostics);
+            const matching = filterDoctorItemsForRecheck(projected?.items, { kind: ruleId, harness });
+            remainingCount = matching.length;
+            verifiedStatus = remainingCount === 0 ? 'resolved' : 'still-detected';
+          }
+        } catch (err) {
+          if (signal?.aborted || err?.name === 'AbortError') throw err;
+          verifiedStatus = 'unverified';
+          remainingCount = null;
         }
       }
 

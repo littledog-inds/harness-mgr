@@ -235,3 +235,39 @@ test('#1026 R3: anti-bypass guard stays fail-closed on stale env, tampered token
     (err) => err.exitCode === 2 && err.code === 'TROUBLESHOOT_SESSION_DIRECT_SUBMIT_BLOCKED'
   );
 });
+
+test('#1026 review fixes: CLI rejects unsupported cwd override and does not inherit primaryHarness for explicit kind/ruleId', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+  const session = createTroubleshootSession({
+    baseDir: path.join(root, 'sessions'),
+    trigger: 'doctor-item',
+    item: { key: 'cfg:claude', kind: 'config-syntax', ruleId: 'config-syntax', severity: 'error', harness: { id: 'claude' }, title: 'Claude cfg' },
+  });
+
+  // 1. Passing "cwd" in JSON stdin must fail with INVALID_ARGUMENT rather than silently checking another dir
+  await assert.rejects(
+    () =>
+      cmdTroubleshootReport(
+        { positional: ['fix'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir, jsonMode: true },
+        { stdin: Readable.from([JSON.stringify({ summary: 'Fixed elsewhere', cwd: '/tmp/other-repo' })]), writeOut: () => {} }
+      ),
+    (err) => err.exitCode === 2 && err.code === 'INVALID_ARGUMENT'
+  );
+
+  // 2. Explicit kind / ruleId must not inherit primaryHarness
+  await cmdTroubleshootReport(
+    { positional: ['recheck'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir, jsonMode: true },
+    { stdin: Readable.from([JSON.stringify({ kind: 'hook-hygiene' })]), writeOut: () => {} }
+  );
+  await cmdTroubleshootReport(
+    { positional: ['fix'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir, jsonMode: true },
+    { stdin: Readable.from([JSON.stringify({ ruleId: 'hook-hygiene', summary: 'Fixed sibling hook' })]), writeOut: () => {} }
+  );
+  const drained = drainTroubleshootOutbox(session.sessionDir);
+  assert.equal(drained.events.length, 2);
+  assert.equal(drained.events[0].kind, 'hook-hygiene');
+  assert.equal(drained.events[0].harness, null, 'recheck with explicit kind must not inherit primaryHarness');
+  assert.equal(drained.events[1].ruleId, 'hook-hygiene');
+  assert.equal(drained.events[1].harness, null, 'fix with explicit ruleId must not inherit primaryHarness');
+});

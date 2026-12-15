@@ -20,6 +20,7 @@ import {
   TROUBLESHOOT_CONTEXT_MAX_BYTES,
   TROUBLESHOOT_CONTEXT_SCHEMA,
   TROUBLESHOOT_MAX_MODAL_LINES,
+  buildOriginWorkspaceMaskers,
   buildSessionContextArtifacts,
   buildTroubleshootWorkspaceInstructions,
   collectSiblingDoctorFindings,
@@ -543,16 +544,13 @@ export function readTroubleshootSessionContext(sessionDir, opts = {}) {
   }
 }
 
-/**
- * @param {unknown} raw
- * @param {{ homeDir?: string, maxItems?: number, maxItemLen?: number }} [opts]
- */
-function sanitizeStringList(raw, { homeDir, maxItems = 20, maxItemLen = 400 } = {}) {
+/** @param {unknown} raw @param {{ homeDir?: string, maxItems?: number, maxItemLen?: number, originMaskers?: RegExp[] }} [opts] */
+function sanitizeStringList(raw, { homeDir, maxItems = 20, maxItemLen = 400, originMaskers } = {}) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   for (const entry of raw) {
     if (typeof entry !== 'string') continue;
-    const clean = sanitizeSessionText(entry, { homeDir, maxLen: maxItemLen, singleLine: true });
+    const clean = sanitizeSessionText(entry, { homeDir, maxLen: maxItemLen, singleLine: true, originMaskers });
     if (clean) out.push(clean);
     if (out.length >= maxItems) break;
   }
@@ -564,7 +562,7 @@ function sanitizeStringList(raw, { homeDir, maxItems = 20, maxItemLen = 400 } = 
  *
  * @param {string} type
  * @param {unknown} rawPayload
- * @param {{ homeDir?: string, sessionId?: string | null, eventId?: string, createdAt?: string }} [opts]
+ * @param {{ homeDir?: string, originCwd?: string | null, sessionId?: string | null, eventId?: string, createdAt?: string }} [opts]
  * @returns {{ ok: boolean, event?: Record<string, any>, error?: string }}
  */
 export function validateAndRedactOutboxPayload(type, rawPayload, opts = {}) {
@@ -578,6 +576,8 @@ export function validateAndRedactOutboxPayload(type, rawPayload, opts = {}) {
     if (DISALLOWED_KEYS.has(key)) return { ok: false, error: `Disallowed payload property "${key}".` };
   }
   const homeDir = opts.homeDir;
+  const originMaskers = buildOriginWorkspaceMaskers(opts.originCwd, homeDir);
+  const sOpts = (maxLen, singleLine = false) => ({ homeDir, maxLen, singleLine, originMaskers });
   const base = {
     schema: TROUBLESHOOT_OUTBOX_SCHEMA,
     eventId: opts.eventId || crypto.randomBytes(8).toString('hex'),
@@ -591,19 +591,19 @@ export function validateAndRedactOutboxPayload(type, rawPayload, opts = {}) {
       ok: true,
       event: {
         ...base,
-        kind: sanitizeSessionText(src.kind, { homeDir, maxLen: 120, singleLine: true }) || null,
-        harness: sanitizeSessionText(src.harness, { homeDir, maxLen: 120, singleLine: true }) || null,
+        kind: sanitizeSessionText(src.kind, sOpts(120, true)) || null,
+        harness: sanitizeSessionText(src.harness, sOpts(120, true)) || null,
         resolved: typeof src.resolved === 'boolean' ? src.resolved : null,
         remainingCount: Number.isInteger(src.remainingCount) && src.remainingCount >= 0 ? src.remainingCount : null,
-        summary: sanitizeSessionText(src.summary, { homeDir, maxLen: 500, singleLine: true }) || null,
+        summary: sanitizeSessionText(src.summary, sOpts(500, true)) || null,
         ...(src.explicitCwdUsed === true ? { explicitCwdUsed: true } : {}),
       },
     };
   }
 
   if (type === 'bug-draft') {
-    const title = sanitizeSessionText(src.title, { homeDir, maxLen: 160, singleLine: true });
-    const summary = sanitizeSessionText(src.summary, { homeDir, maxLen: 4000 });
+    const title = sanitizeSessionText(src.title, sOpts(160, true));
+    const summary = sanitizeSessionText(src.summary, sOpts(4000));
     if (title.length < 3) return { ok: false, error: 'Bug draft requires a "title" of at least 3 characters.' };
     if (summary.length < 3) return { ok: false, error: 'Bug draft requires a "summary" of at least 3 characters.' };
     return {
@@ -612,28 +612,28 @@ export function validateAndRedactOutboxPayload(type, rawPayload, opts = {}) {
         ...base,
         title,
         summary,
-        reproSteps: sanitizeStringList(src.reproSteps, { homeDir }),
-        rootCause: sanitizeSessionText(src.rootCause, { homeDir, maxLen: 2000 }) || null,
-        expectedBehavior: sanitizeSessionText(src.expectedBehavior, { homeDir, maxLen: 1000 }) || null,
-        actualBehavior: sanitizeSessionText(src.actualBehavior, { homeDir, maxLen: 1000 }) || null,
-        ruleId: sanitizeSessionText(src.ruleId, { homeDir, maxLen: 120, singleLine: true }) || null,
-        harness: sanitizeSessionText(src.harness, { homeDir, maxLen: 120, singleLine: true }) || null,
+        reproSteps: sanitizeStringList(src.reproSteps, { homeDir, originMaskers }),
+        rootCause: sanitizeSessionText(src.rootCause, sOpts(2000)) || null,
+        expectedBehavior: sanitizeSessionText(src.expectedBehavior, sOpts(1000)) || null,
+        actualBehavior: sanitizeSessionText(src.actualBehavior, sOpts(1000)) || null,
+        ruleId: sanitizeSessionText(src.ruleId, sOpts(120, true)) || null,
+        harness: sanitizeSessionText(src.harness, sOpts(120, true)) || null,
       },
     };
   }
 
-  const summary = sanitizeSessionText(src.summary, { homeDir, maxLen: 2000 });
+  const summary = sanitizeSessionText(src.summary, sOpts(2000));
   if (summary.length < 3) return { ok: false, error: 'Fix report requires a "summary" of at least 3 characters.' };
   return {
     ok: true,
     event: {
       ...base,
       summary,
-      rootCause: sanitizeSessionText(src.rootCause, { homeDir, maxLen: 2000 }) || null,
-      stepsTaken: sanitizeStringList(src.stepsTaken, { homeDir }),
-      ruleImprovement: sanitizeSessionText(src.ruleImprovement, { homeDir, maxLen: 2000 }) || null,
-      ruleId: sanitizeSessionText(src.ruleId, { homeDir, maxLen: 120, singleLine: true }) || null,
-      harness: sanitizeSessionText(src.harness, { homeDir, maxLen: 120, singleLine: true }) || null,
+      rootCause: sanitizeSessionText(src.rootCause, sOpts(2000)) || null,
+      stepsTaken: sanitizeStringList(src.stepsTaken, { homeDir, originMaskers }),
+      ruleImprovement: sanitizeSessionText(src.ruleImprovement, sOpts(2000)) || null,
+      ruleId: sanitizeSessionText(src.ruleId, sOpts(120, true)) || null,
+      harness: sanitizeSessionText(src.harness, sOpts(120, true)) || null,
       verifiedStatus: VALID_VERIFIED_STATUSES.has(src.verifiedStatus) ? src.verifiedStatus : 'unverified',
       remainingCount: Number.isInteger(src.remainingCount) && src.remainingCount >= 0 ? src.remainingCount : null,
       ...(src.explicitCwdUsed === true ? { explicitCwdUsed: true } : {}),
@@ -657,6 +657,7 @@ export function enqueueTroubleshootOutboxEvent(sessionDir, type, rawPayload, opt
   if (!verified.ok) return { ok: false, code: verified.code, error: verified.reason };
   const validated = validateAndRedactOutboxPayload(type, rawPayload, {
     homeDir: opts.homeDir,
+    originCwd: verified.meta.originCwd ?? null,
     sessionId: verified.meta.sessionId,
   });
   if (!validated.ok) return { ok: false, code: 'INVALID_PAYLOAD', error: validated.error };
@@ -843,8 +844,7 @@ export function drainTroubleshootOutbox(sessionDir, opts = {}) {
       continue;
     }
     const revalidated = validateAndRedactOutboxPayload(parsed.type, parsed, {
-      homeDir: opts.homeDir,
-      sessionId: verified.meta.sessionId,
+      homeDir: opts.homeDir, originCwd: verified.meta.originCwd ?? null, sessionId: verified.meta.sessionId,
       eventId: typeof parsed.eventId === 'string' && parsed.eventId ? parsed.eventId : undefined,
       createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : undefined,
     });
@@ -893,11 +893,9 @@ export function getFieldFixLogPath(configDir) {
 
 /**
  * Append a strictly redacted field-fix record to the capped `field-fixes.jsonl` log (0600 atomic write).
- * Serialized across concurrent hm processes via writer lock; never throws on unwritable directories.
  *
  * @param {Record<string, any>} rawRecord
- * @param {{ configDir?: string, homeDir?: string, maxEntries?: number, maxBytes?: number, lockWaitMs?: number }} [opts]
- * @returns {{ ok: boolean, path?: string, record?: Record<string, any>, error?: string, code?: string }}
+ * @param {{ configDir?: string, homeDir?: string, originCwd?: string | null, maxEntries?: number, maxBytes?: number, lockWaitMs?: number }} [opts]
  * @feature config-writes
  * @boundary Appends strictly redacted field-fix records to a capped 0600 JSONL log using writer locking and atomic writes while rejecting symlinks.
  */
@@ -909,8 +907,7 @@ export function appendFieldFixRecord(rawRecord, opts = {}) {
   const homeDir = opts.homeDir;
   const safeSessionId = typeof rawRecord?.sessionId === 'string' && SESSION_ID_RE.test(rawRecord.sessionId) ? rawRecord.sessionId : null;
   const validated = validateAndRedactOutboxPayload('fix-report', rawRecord, {
-    homeDir,
-    sessionId: safeSessionId,
+    homeDir, originCwd: opts.originCwd ?? null, sessionId: safeSessionId,
   });
   if (!validated.ok) return { ok: false, error: validated.error };
 

@@ -24,6 +24,12 @@ export class HandoffController {
       openBugReportModal: (...args) => session.reports.openBugReportModal(...args),
       refreshDoctor: async () => {
         await session.refresh.refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
+        const harnesses = Array.isArray(session.state.harnesses) ? session.state.harnesses : [];
+        const isOffline =
+          typeof session.state.sessionUiOverrides?.offlineMode === 'boolean'
+            ? session.state.sessionUiOverrides.offlineMode
+            : session.state.config?.offlineMode === true;
+        const liveHarnessProbe = !isOffline && !harnesses.some((h) => h?.needsLiveProbe === true);
         return !session.lifecycle.exited &&
           session.inventory.doctorFsReady &&
           Array.isArray(session.state.doctorDiagnostics?.items)
@@ -33,7 +39,7 @@ export class HandoffController {
                 desktop: Boolean(session.state.detectDesktopApps && session.state.desktopInfo),
                 nodeRuntime: Boolean(session.state.doctorDiagnostics?.nodeRuntime),
                 liveProbes: false,
-                liveHarnessProbe: true,
+                liveHarnessProbe,
                 workspace: true,
               },
             }
@@ -111,8 +117,9 @@ export class HandoffController {
         return true;
       }
       // Split only with session-env evidence that the mux contains this `hm`, and never for a
-      // cmd-batch agent (the full-screen handoff does its verbatim quoting).
-      if (shouldUseSplitHandoff(mux, agent)) {
+      // cmd-batch agent (full-screen handoff does verbatim quoting) or Windows herdr (cannot safely
+      // forward troubleshooting session env markers or quoted initial prompts to unknown pane shells).
+      if (shouldUseSplitHandoff(mux, agent) && !(IS_WIN && mux?.backend === 'herdr')) {
         const splitArgs = launchPlan.buildArgs(mux?.backend || null);
         const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
           env: launchPlan.buildSplitEnv(env),
@@ -230,6 +237,7 @@ export class HandoffController {
       copied,
       troubleshootContext,
       state,
+      env: this.session.env,
       remoteReadOnly,
       allowMutations: !remoteReadOnly,
       ...(typeof rawServices.createTroubleshootSession === 'function'
