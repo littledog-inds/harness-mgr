@@ -4,12 +4,51 @@ import path from 'node:path';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const STANDARD_PF_DRIVE_RE = /^([A-Za-z]:)[\\/]program files(?: \((?:x86|arm)\))?[\\/]*$/i;
-const EXTENDED_WIN_DRIVE_RE = /^\\\\\?\\([A-Za-z]:[\\/])/;
+const EXTENDED_WIN_DRIVE_RE = /^(?:\\\\\?\\|\/\/\?\/)([A-Za-z]:[\\/])/;
+
+export const WINGET_SOURCE_ERROR_RE =
+  /(?:failed when (?:searching|opening) source|source requires|source agreements|agreement|msstore|0x8a150045|0x8a15000f|0x8a15000e|unexpected error occurred)/i;
+
+export function stripExtendedWinDrivePrefix(raw) {
+  return typeof raw === 'string' ? raw.replace(EXTENDED_WIN_DRIVE_RE, '$1') : '';
+}
+
+function defaultWinRealpathSync(opts = {}) {
+  if (opts.realpathSync !== undefined) return opts.realpathSync;
+  const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
+  if (platform === 'win32' && process.platform === 'win32') {
+    return fs.realpathSync?.native || fs.realpathSync;
+  }
+  return null;
+}
+
+function resolveRootVariants(rawRoots, realpathFn, excludeNorm = '') {
+  const out = [];
+  for (const root of rawRoots) {
+    if (typeof root !== 'string') continue;
+    const trimmed = stripExtendedWinDrivePrefix(root.trim());
+    if (!trimmed) continue;
+    out.push(trimmed);
+    if (typeof realpathFn === 'function') {
+      try {
+        const resolved = realpathFn(trimmed);
+        const cleaned = typeof resolved === 'string' ? stripExtendedWinDrivePrefix(resolved.trim()) : '';
+        if (cleaned && cleaned.toLowerCase() !== trimmed.toLowerCase()) {
+          const normResolved = path.win32.normalize(cleaned.replace(/\//g, '\\')).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+          if (!excludeNorm || normResolved !== excludeNorm) out.push(cleaned);
+        }
+      } catch {
+        // Non-existent or inaccessible root keeps only its literal form.
+      }
+    }
+  }
+  return out;
+}
 
 function inferStandardProgramFilesDrive(pf, pw64, pfArm, pf86, sysDriveEnv) {
   if (sysDriveEnv) return sysDriveEnv;
   for (const candidate of [pw64, pf, pfArm, pf86]) {
-    const m = STANDARD_PF_DRIVE_RE.exec(candidate);
+    const m = STANDARD_PF_DRIVE_RE.exec(stripExtendedWinDrivePrefix(candidate));
     if (m) return m[1];
   }
   return null;
@@ -50,12 +89,21 @@ export function listMachineProgramFilesRoots(env = process.env) {
   return [...listPrimaryProgramFilesRoots(env), ...listSecondaryProgramFilesRoots(env)];
 }
 
-export function classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm) {
+export function classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm, opts = {}) {
+  const cleanNorm = (/** @type {string | null | undefined} */ p) =>
+    p ? stripExtendedWinDrivePrefix(String(p)).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '') : '';
+  const normRoot = (/** @type {string} */ d) => cleanNorm(norm(stripExtendedWinDrivePrefix(d)));
+  const normRaw = cleanNorm(rawNorm);
+  const normReal = realNorm ? cleanNorm(realNorm) : null;
+  const targetNorm = normReal || normRaw;
+  const realpathFn = opts.realpathSync !== undefined ? opts.realpathSync : null;
+  const localRoots = resolveRootVariants(winLocal ? [winLocal] : [], realpathFn, targetNorm);
+  const machineRoots = resolveRootVariants(listMachineProgramFilesRoots(env), realpathFn, targetNorm);
   const pkgRoots = [
-    ...(winLocal ? [`${norm(winLocal)}/microsoft/winget/packages`] : []),
-    ...listMachineProgramFilesRoots(env)
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => `${norm(d)}/winget/packages`),
+    ...new Set([
+      ...localRoots.map((d) => `${normRoot(d)}/microsoft/winget/packages`),
+      ...machineRoots.map((d) => `${normRoot(d)}/winget/packages`),
+    ]),
   ];
   const pkgIdFor = (/** @type {string | null} */ p) => {
     if (!p) return null;
@@ -68,41 +116,40 @@ export function classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm)
     }
     return null;
   };
-  const targetNorm = realNorm || rawNorm;
   const targetPkg = pkgIdFor(targetNorm);
-  const rawPkg = realNorm && realNorm !== rawNorm ? pkgIdFor(rawNorm) : targetPkg;
+  const rawPkg = normReal && normReal !== normRaw ? pkgIdFor(normRaw) : targetPkg;
   if (targetPkg) {
     if (rawPkg && rawPkg !== targetPkg) return {};
     return { packageName: targetPkg };
   }
   const linkRoots = [
-    ...(winLocal ? [`${norm(winLocal)}/microsoft/winget/links`] : []),
-    ...listMachineProgramFilesRoots(env)
-      .filter((d) => typeof d === 'string' && d.trim())
-      .map((d) => `${norm(d)}/winget/links`),
+    ...new Set([
+      ...localRoots.map((d) => `${normRoot(d)}/microsoft/winget/links`),
+      ...machineRoots.map((d) => `${normRoot(d)}/winget/links`),
+    ]),
   ];
-  if (
-    linkRoots.some(
-      (root) =>
-        rawNorm === `${root}/node.exe` ||
-        rawNorm === `${root}/node` ||
-        targetNorm === `${root}/node.exe` ||
-        targetNorm === `${root}/node`
-    )
-  ) {
+  if (linkRoots.some((root) => targetNorm === `${root}/node.exe` || targetNorm === `${root}/node`)) {
     return {};
   }
   return null;
 }
 
-function isNodeUnderRoots(execPath, rawRoots) {
+function isNodeUnderRoots(execPath, rawRoots, opts = {}) {
   if (typeof execPath !== 'string' || !execPath) return false;
-  const raw = execPath.replace(/^"|"$/g, '').trim().replace(EXTENDED_WIN_DRIVE_RE, '$1');
+  const raw = stripExtendedWinDrivePrefix(execPath.replace(/^"|"$/g, '').trim());
   if (!raw || /^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(raw)) return false;
   const p = path.win32.normalize(raw.replace(/\//g, '\\')).replace(/\\/g, '/').toLowerCase();
-  const dirs = rawRoots
+  const realpathFn = defaultWinRealpathSync(opts);
+  const expandedRoots = resolveRootVariants(rawRoots, realpathFn, p);
+  const dirs = expandedRoots
     .filter((d) => typeof d === 'string' && d.trim() && !/^(?:\\\\|\/\/|\\\\\?\\UNC\\)/i.test(d.trim()))
-    .map((d) => path.win32.normalize(d.trim().replace(/\//g, '\\')).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, ''))
+    .map((d) =>
+      path.win32
+        .normalize(stripExtendedWinDrivePrefix(d.trim()).replace(/\//g, '\\'))
+        .replace(/\\/g, '/')
+        .toLowerCase()
+        .replace(/\/+$/, '')
+    )
     .filter((d) => d.length > 1 && !/^[a-z]:$/.test(d))
     .map((d) => `${d}/nodejs/`);
   return dirs.some((d) => {
@@ -112,22 +159,48 @@ function isNodeUnderRoots(execPath, rawRoots) {
   });
 }
 
-export function isSecondaryProgramFilesNode(execPath, env = process.env) {
-  return isNodeUnderRoots(execPath, listSecondaryProgramFilesRoots(env));
+export function isSecondaryProgramFilesNode(execPath, env = process.env, opts = {}) {
+  return isNodeUnderRoots(execPath, listSecondaryProgramFilesRoots(env), opts);
+}
+
+function isMissingFsError(err) {
+  return Boolean(err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'));
+}
+
+function probePathExists(p, existsFn) {
+  if (existsFn === fs.existsSync) {
+    try {
+      fs.lstatSync(p);
+      return true;
+    } catch (err) {
+      if (isMissingFsError(err)) return false;
+      // Inaccessible directory/file cannot confirm absence of a coexisting install: fail closed.
+      return true;
+    }
+  }
+  try {
+    return Boolean(existsFn(p));
+  } catch (err) {
+    if (isMissingFsError(err)) return false;
+    return true;
+  }
 }
 
 function hasCoexistingPortableWingetNode(env, existsFn, opts = {}) {
-  const localAppData =
+  const localAppData = stripExtendedWinDrivePrefix(
     (typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim()) ||
-    String(getEnvCaseInsensitive(env, 'LOCALAPPDATA') || '').trim() ||
-    (() => {
-      const home =
-        (typeof opts.homeDir === 'string' && opts.homeDir.trim()) ||
-        (typeof opts.homedir === 'string' && opts.homedir.trim()) ||
-        String(getEnvCaseInsensitive(env, 'USERPROFILE') || '').trim();
-      return home ? path.win32.join(home, 'AppData', 'Local') : '';
-    })();
-  const machineRoots = listMachineProgramFilesRoots(env).filter((d) => typeof d === 'string' && d.trim());
+      String(getEnvCaseInsensitive(env, 'LOCALAPPDATA') || '').trim() ||
+      (() => {
+        const home =
+          (typeof opts.homeDir === 'string' && opts.homeDir.trim()) ||
+          (typeof opts.homedir === 'string' && opts.homedir.trim()) ||
+          String(getEnvCaseInsensitive(env, 'USERPROFILE') || '').trim();
+        return home ? path.win32.join(home, 'AppData', 'Local') : '';
+      })()
+  );
+  const machineRoots = listMachineProgramFilesRoots(env)
+    .map((d) => (typeof d === 'string' ? stripExtendedWinDrivePrefix(d.trim()) : ''))
+    .filter(Boolean);
   const linkRoots = [
     ...(localAppData ? [path.win32.join(localAppData, 'Microsoft', 'WinGet', 'Links')] : []),
     ...machineRoots.map((d) => path.win32.join(d.trim(), 'WinGet', 'Links')),
@@ -138,11 +211,7 @@ function hasCoexistingPortableWingetNode(env, existsFn, opts = {}) {
     if (!key || seenLinks.has(key)) continue;
     seenLinks.add(key);
     for (const name of ['node.exe', 'node.cmd']) {
-      try {
-        if (existsFn(path.win32.join(dir, name))) return true;
-      } catch {
-        // Unreadable WinGet Links directory is ignored rather than throwing during classification.
-      }
+      if (probePathExists(path.win32.join(dir, name), existsFn)) return true;
     }
   }
   const readdirFn =
@@ -166,8 +235,10 @@ function hasCoexistingPortableWingetNode(env, existsFn, opts = {}) {
       if (Array.isArray(entries) && entries.some((entry) => /^openjs\.nodejs(?:\.lts)?_/i.test(String(entry)))) {
         return true;
       }
-    } catch {
-      // Missing or unreadable WinGet Packages directory is ignored.
+    } catch (err) {
+      if (isMissingFsError(err)) continue;
+      // Unreadable WinGet Packages directory cannot confirm absence of a coexisting portable install: fail closed.
+      return true;
     }
   }
   return false;
@@ -184,34 +255,33 @@ export function hasCoexistingSecondaryNode(
   opts = {}
 ) {
   if (typeof existsFn !== 'function') return false;
-  const primaryRoots = listPrimaryProgramFilesRoots(env).filter((d) => typeof d === 'string' && d.trim());
+  const primaryRoots = listPrimaryProgramFilesRoots(env)
+    .map((d) => (typeof d === 'string' ? stripExtendedWinDrivePrefix(d.trim()) : ''))
+    .filter(Boolean);
   const primarySet = new Set(
-    primaryRoots.map((d) => path.win32.normalize(d.trim().replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, ''))
+    primaryRoots.map((d) => path.win32.normalize(d.replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, ''))
   );
   const inferredDrive =
     /^[A-Za-z]:/.exec(String(getEnvCaseInsensitive(env, 'SystemDrive') || '').trim())?.[0] ||
-    primaryRoots.map((d) => /^[A-Za-z]:/.exec(d.trim())?.[0]).find(Boolean) ||
+    primaryRoots.map((d) => /^[A-Za-z]:/.exec(d)?.[0]).find(Boolean) ||
     null;
   const candidateRoots = [
     ...listSecondaryProgramFilesRoots(env),
     ...(inferredDrive ? [`${inferredDrive}\\Program Files (Arm)`, `${inferredDrive}\\Program Files (x86)`] : []),
   ];
   const seen = new Set();
-  for (const root of candidateRoots) {
-    if (typeof root !== 'string' || !root.trim()) continue;
-    const normRoot = path.win32.normalize(root.trim().replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, '');
+  for (const rawRoot of candidateRoots) {
+    if (typeof rawRoot !== 'string' || !rawRoot.trim()) continue;
+    const root = stripExtendedWinDrivePrefix(rawRoot.trim());
+    const normRoot = path.win32.normalize(root.replace(/\//g, '\\')).toLowerCase().replace(/\\+$/, '');
     if (!normRoot || primarySet.has(normRoot) || seen.has(normRoot)) continue;
     seen.add(normRoot);
-    try {
-      if (existsFn(path.win32.join(root.trim(), 'nodejs', 'node.exe'))) return true;
-    } catch {
-      // Unreadable secondary root is ignored rather than throwing during classification.
-    }
+    if (probePathExists(path.win32.join(root, 'nodejs', 'node.exe'), existsFn)) return true;
   }
   return hasCoexistingPortableWingetNode(env, existsFn, opts);
 }
 
 /** True when a Windows `node.exe` lives in the primary native `%ProgramFiles%\nodejs` MSI install root. */
-export function isProgramFilesNode(execPath, env = process.env) {
-  return isNodeUnderRoots(execPath, listPrimaryProgramFilesRoots(env));
+export function isProgramFilesNode(execPath, env = process.env, opts = {}) {
+  return isNodeUnderRoots(execPath, listPrimaryProgramFilesRoots(env), opts);
 }

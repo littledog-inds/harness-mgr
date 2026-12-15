@@ -6,6 +6,7 @@ import { validateInstallAction } from './registry.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { isOfflineMode } from './net.js';
 import { hasCoexistingSecondaryNode, hostProbesAllowed, isProgramFilesNode } from './node-runtime.js';
+import { WINGET_SOURCE_ERROR_RE } from './node-win-paths.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 
 const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -30,10 +31,8 @@ const DIRECT_WINGET_PKG_RE = /\/(?:microsoft|program files(?: \((?:x86|arm)\))?)
 const DIRECT_WINGET_LINKS_RE = /\/winget\/links\//i;
 const STANDARD_PROGRAM_FILES_RE = /^[a-z]:\/program files(?: \((?:x86|arm)\))?\//i;
 const STANDARD_LOCAL_PROGRAMS_RE = /^[a-z]:\/users\/[^/]+\/appdata\/local\/programs\//i;
-const EXTENDED_WIN_DRIVE_RE = /^\\\\\?\\([A-Za-z]:[\\/])/;
+const EXTENDED_WIN_DRIVE_RE = /^(?:\\\\\?\\|\/\/\?\/)([A-Za-z]:[\\/])/;
 const WINGET_TABLE_SEP_RE = /^-{5,}$/;
-const WINGET_SOURCE_ERROR_RE =
-  /(?:failed when searching source|source requires|source agreements|agreement|msstore|0x8a150045|0x8a15000f|0x8a15000e|unexpected error occurred)/i;
 
 /** @type {Map<string, { owned: boolean, at: number }>} */
 const sharedWingetOwnerCache = new Map();
@@ -159,7 +158,23 @@ export function isWindowsMsiUtilityPath(rawPath, opts = {}) {
     String(getEnvCaseInsensitive(envObj, 'LOCALAPPDATA') || '').trim();
   if (localAppData) roots.push(path.win32.join(localAppData, 'Programs'));
 
-  return normReal ? matchesMsiRoots(normReal, roots) : matchesMsiRoots(norm, roots);
+  const resolvedRoots = [];
+  for (const root of roots) {
+    if (typeof root !== 'string' || !root.trim()) continue;
+    resolvedRoots.push(root);
+    const realRoot = resolveOptionalRealpath(root, opts);
+    if (realRoot) resolvedRoots.push(realRoot);
+  }
+
+  if (!normReal) return matchesMsiRoots(norm, roots);
+  if (matchesMsiRoots(normReal, resolvedRoots)) return true;
+  if (!matchesMsiRoots(norm, roots)) return false;
+  // Allow directory junctions under an installer root (e.g. C:\Program Files\GitHub CLI -> D:\Apps\GitHub CLI),
+  // while rejecting file symlinks that redirect an executable to an unrelated location (e.g. D:\Tools\gh.exe).
+  const cleanedRaw = stripExtendedWinDrivePrefix(String(rawPath).replace(/^"|"$/g, '').trim());
+  const parentReal = resolveOptionalRealpath(path.win32.dirname(cleanedRaw), opts);
+  const normParentReal = parentReal ? normalizeWinPath(parentReal) : '';
+  return Boolean(normParentReal && path.posix.dirname(normReal) === normParentReal);
 }
 
 /**
@@ -328,16 +343,16 @@ export function parseWingetListTableHasPackageId(stdout, wingetId) {
 
 function isCleanNotFoundResult(res) {
   if (!res || res.error || res.truncated) return false;
-  const combined = `${res.stdout || ''}\n${res.stderr || ''}`.toLowerCase();
+  const combined = cleanWingetOutput(`${res.stdout || ''}\n${res.stderr || ''}`).toLowerCase();
   if (WINGET_SOURCE_ERROR_RE.test(combined)) return false;
   return WINGET_NO_APP_FOUND_CODES.has(Number(res.code)) || combined.includes('no installed package found');
 }
 
 function shouldRetryWithWingetSource(res) {
-  if (!res || res.ok || res.timedOut || res.aborted || res.truncated) return false;
+  if (!res || res.timedOut || res.aborted || res.truncated) return false;
   if (typeof res.error === 'string' && /ENOENT/i.test(res.error)) return false;
   if (isCleanNotFoundResult(res)) return false;
-  const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
+  const combined = cleanWingetOutput(`${res.stdout || ''}\n${res.stderr || ''}`);
   return WINGET_SOURCE_ERROR_RE.test(combined);
 }
 
@@ -376,7 +391,7 @@ function isWingetProbeAllowed(opts, hasInjectedRunner) {
 
 function isEligibleNodeMsiBinary(activePath, { platform, env, homeDir, localAppDataDir, realpathSync, existsSync, readdirSync }) {
   const resolved = resolveOptionalRealpath(activePath, { platform, realpathSync }) || activePath;
-  if (!isProgramFilesNode(resolved, env)) return false;
+  if (!isProgramFilesNode(resolved, env, { platform, realpathSync })) return false;
   const nodeExistsFn = typeof existsSync === 'function' ? existsSync : platform === process.platform ? undefined : () => false;
   const nodeReaddirFn = typeof readdirSync === 'function' ? readdirSync : platform === process.platform ? undefined : () => [];
   return !hasCoexistingSecondaryNode(env, nodeExistsFn, {

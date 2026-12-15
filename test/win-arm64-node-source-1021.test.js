@@ -1251,11 +1251,31 @@ test('#1021: review hardening — resolved target checks, portable coexistence, 
     }).id,
     'unknown'
   );
+  // Non-Node utilities installed through a Program Files directory junction stay eligible unless targeting an
+  // excluded dir, while a file symlink to an unrelated portable executable is rejected.
+  // Node keeps its stricter resolved-target check via isEligibleNodeMsiBinary / classifyNodeManager.
   assert.equal(
-    isWindowsMsiUtilityPath('C:\\Program Files\\nodejs\\node.exe', {
+    isWindowsMsiUtilityPath('C:\\Program Files\\GitHub CLI\\gh.exe', {
       platform: 'win32',
       env: {},
-      realpathSync: retargetedRealpath,
+      realpathSync: (p) => String(p).replace(/^C:\\Program Files\\GitHub CLI/i, 'D:\\Apps\\GitHub CLI'),
+    }),
+    true
+  );
+  assert.equal(
+    isWindowsMsiUtilityPath('C:\\Program Files\\GitHub CLI\\gh.exe', {
+      platform: 'win32',
+      env: {},
+      realpathSync: (p) =>
+        /gh\.exe$/i.test(String(p)) ? 'D:\\Tools\\gh.exe' : String(p),
+    }),
+    false
+  );
+  assert.equal(
+    isWindowsMsiUtilityPath('C:\\Program Files\\GitHub CLI\\gh.exe', {
+      platform: 'win32',
+      env: {},
+      realpathSync: (p) => String(p).replace(/^C:\\Program Files\\GitHub CLI/i, 'C:\\Users\\dev\\scoop\\apps\\gh\\current'),
     }),
     false
   );
@@ -1549,4 +1569,325 @@ test('#1021: review hardening — resolved target checks, portable coexistence, 
     }),
     'user-bin'
   );
+});
+
+test('#1021: second-pass review hardening & Windows 8.3 short-path root canonicalization', async (t) => {
+  const cacheDir = writeLtsCache(t, '26.15.0');
+
+  // 1. Windows 8.3 short-path ProgramFiles / LOCALAPPDATA roots (e.g. C:\Users\RUNNER~1\... on Windows CI)
+  // canonicalize alongside realpathSync(execPath) while still rejecting retargeted symlinks.
+  const shortToLong = (p) => String(p).replace(/RUNNER~1/gi, 'runneradmin');
+  const shortPf = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\hm-ci\\Program Files';
+  const shortNode = `${shortPf}\\nodejs\\node.cmd`;
+  const shortEnv = { ProgramFiles: shortPf, USERPROFILE: 'C:\\Users\\RUNNER~1' };
+  assert.equal(isProgramFilesNode(shortToLong(shortNode), shortEnv, { platform: 'win32', realpathSync: shortToLong }), true);
+  assert.equal(
+    classifyNodeManager(shortNode, {
+      platform: 'win32',
+      env: shortEnv,
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: shortToLong,
+      existsSync: () => false,
+    }).id,
+    'winget'
+  );
+  const shortResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: shortEnv,
+    realpathSync: shortToLong,
+    existsSync: () => false,
+    runner: (_cmd, args) =>
+      args[2] === 'OpenJS.NodeJS.LTS'
+        ? { ok: true, stdout: WINGET_NODE_LTS_STDOUT }
+        : { ok: false, stdout: WINGET_NOT_FOUND_STDOUT },
+  });
+  assert.equal(
+    shortResolver.resolveOwner(extractValidatedWingetIds(NODE_SPEC), shortNode),
+    'OpenJS.NodeJS.LTS',
+    '8.3 short-path ProgramFiles root must still match realpath-expanded node binary'
+  );
+
+  // 2. Source-opening failure combined with not-found text/code is inconclusive in both probeWingetNodePackage and winget-owner
+  const sourceOpenFail = {
+    ok: false,
+    code: -1978335212,
+    stdout: 'No installed package found matching input criteria.',
+    stderr: "Failed when opening source(s); try the 'source reset' command if the problem persists.",
+  };
+  assert.equal(
+    await probeWingetNodePackage({
+      runCapture: async (_cmd, args) =>
+        args[2] === 'OpenJS.NodeJS.LTS' ? { ok: true, stdout: WINGET_NODE_LTS_STDOUT, stderr: '' } : sourceOpenFail,
+    }),
+    null,
+    'probeWingetNodePackage must reject Failed when opening source(s) before accepting not-found'
+  );
+  const sourceOpenResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: {},
+    realpathSync: null,
+    existsSync: () => false,
+    runner: (_cmd, args) =>
+      args[2] === 'OpenJS.NodeJS.LTS' ? { ok: true, stdout: WINGET_NODE_LTS_STDOUT, stderr: '' } : sourceOpenFail,
+  });
+  assert.equal(
+    sourceOpenResolver.resolveOwner(extractValidatedWingetIds(NODE_SPEC), 'C:\\Program Files\\nodejs\\node.exe'),
+    null,
+    'sync resolver must reject Failed when opening source(s) even with not-found exit code/message'
+  );
+  const sourceOpenRow = {
+    id: 'util-node',
+    installed: true,
+    activePath: 'C:\\Program Files\\nodejs\\node.exe',
+    source: 'official installer',
+  };
+  await refineWingetUtilityOwnershipAsync([sourceOpenRow], [NODE_SPEC], {
+    platform: 'win32',
+    env: {},
+    realpathSync: null,
+    existsSync: () => false,
+    runCapture: async (_cmd, args) =>
+      args[2] === 'OpenJS.NodeJS.LTS' ? { ok: true, stdout: WINGET_NODE_LTS_STDOUT, stderr: '' } : sourceOpenFail,
+  });
+  assert.equal(sourceOpenRow.source, 'official installer');
+
+  // 3. Unreadable WinGet Packages directory (EACCES) fails closed; missing directory (ENOENT) is ignored
+  const eaccesReaddir = () => {
+    const err = new Error('permission denied');
+    err.code = 'EACCES';
+    throw err;
+  };
+  const enoentReaddir = () => {
+    const err = new Error('not found');
+    err.code = 'ENOENT';
+    throw err;
+  };
+  assert.equal(
+    classifyNodeManager('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: null,
+      existsSync: () => false,
+      readdirSync: eaccesReaddir,
+    }).id,
+    'official',
+    'EACCES reading WinGet Packages must withhold WinGet ownership'
+  );
+  assert.equal(
+    classifyNodeManager('C:\\Program Files\\nodejs\\node.exe', {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      wingetPackageId: 'OpenJS.NodeJS.LTS',
+      realpathSync: null,
+      existsSync: () => false,
+      readdirSync: enoentReaddir,
+    }).id,
+    'winget',
+    'ENOENT reading WinGet Packages must still allow confirmed WinGet ownership'
+  );
+
+  // 4. Extended-length paths (\\?\C:\...) classify as direct WinGet packages and retain uninstall actions
+  const extDirectPath = '\\\\?\\C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenJS.NodeJS.LTS_1\\node.exe';
+  const extMgr = classifyNodeManager(extDirectPath, {
+    platform: 'win32',
+    env: { LOCALAPPDATA: '\\\\?\\C:\\Users\\dev\\AppData\\Local' },
+    realpathSync: () => extDirectPath,
+    existsSync: () => false,
+  });
+  assert.deepEqual([extMgr.id, extMgr.packageName], ['winget', 'OpenJS.NodeJS.LTS']);
+  assert.deepEqual(
+    buildUtilityUninstallAction({ ...NODE_SPEC, activePath: extDirectPath }, 'winget', {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      realpathSync: () => extDirectPath,
+    }),
+    { cmd: 'winget', args: ['uninstall', '--id', 'OpenJS.NodeJS.LTS', '-e'], label: 'winget uninstall --id OpenJS.NodeJS.LTS -e' }
+  );
+
+  // 5. WinGet Links symlink resolving to an unmanaged executable does NOT classify as winget
+  const wingetLinkNode = 'C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Links\\node.exe';
+  assert.equal(
+    classifyNodeManager(wingetLinkNode, {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      realpathSync: () => 'C:\\Tools\\node.exe',
+      existsSync: () => false,
+    }).id,
+    'unknown',
+    'WinGet link resolving to unmanaged executable must not claim winget'
+  );
+  assert.equal(
+    classifyNodeManager(wingetLinkNode, {
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      realpathSync: null,
+      existsSync: () => false,
+    }).id,
+    'winget',
+    'unresolved WinGet link keeps fallback winget classification'
+  );
+
+  // 6. Node version manager shim resolving to Homebrew Cellar (mise/shims/node -> Cellar/mise/.../bin/mise)
+  // classifies as mise without stale brew metadata, while keeping brew/bundled/npm ownership intact.
+  const miseShim = '/Users/dev/.local/share/mise/shims/node';
+  const miseCellarTarget = '/opt/homebrew/Cellar/mise/2026.1.0/bin/mise';
+  assert.equal(
+    classifyUtilitySource(miseShim, '/Users/dev/.local/share/mise/shims', true, null, {
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/dev',
+      utilityId: 'util-node',
+      realpathSync: () => miseCellarTarget,
+    }),
+    'mise'
+  );
+  assert.equal(
+    classifyUtilitySource('/opt/homebrew/bin/node', '/opt/homebrew/bin', true, null, {
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/dev',
+      utilityId: 'util-node',
+      realpathSync: () => '/opt/homebrew/Cellar/node/24.12.0/bin/node',
+    }),
+    'brew'
+  );
+  if (!IS_WIN) {
+    const tmpMise = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1021-mise-'));
+    t.after(() => fs.rmSync(tmpMise, { recursive: true, force: true }));
+    const shimDir = path.join(tmpMise, '.local', 'share', 'mise', 'shims');
+    fs.mkdirSync(shimDir, { recursive: true });
+    fs.writeFileSync(path.join(shimDir, 'node'), '#!/bin/sh\necho v24.12.0\n', { mode: 0o755 });
+    const miseScan = scanInstalledUtilities({
+      registry: { utilities: [NODE_SPEC] },
+      platform: 'darwin',
+      pathEnv: shimDir,
+      homeDir: tmpMise,
+      env: { HOME: tmpMise },
+      cacheDir,
+      probeVersions: false,
+      skipCacheWrite: true,
+      realpathSync: () => miseCellarTarget,
+    });
+    const miseRow = miseScan.find((u) => u.id === 'util-node');
+    assert.equal(miseRow?.source, 'mise');
+    assert.equal(miseRow?.osPackageManager, null);
+    assert.equal(miseRow?.osPackageName, null);
+  }
+
+  // 7. Sync scan carries confirmed WinGet package ID into runtime attachment without repeating channel probes
+  const tmpBudget = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1021-budget-'));
+  t.after(() => fs.rmSync(tmpBudget, { recursive: true, force: true }));
+  const pfBudget = path.join(tmpBudget, 'Program Files');
+  const nodeBudgetDir = path.join(pfBudget, 'nodejs');
+  fs.mkdirSync(nodeBudgetDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(nodeBudgetDir, IS_WIN ? 'node.cmd' : 'node'),
+    IS_WIN ? '@echo off\r\necho v26.12.1\r\n' : '#!/bin/sh\necho "v26.12.1"\n',
+    { mode: 0o755 }
+  );
+  const emptyChoco = path.join(tmpBudget, 'choco-empty');
+  fs.mkdirSync(emptyChoco, { recursive: true });
+  let fakeClock = 0;
+  const budgetCalls = [];
+  const budgetResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: { ProgramFiles: pfBudget, ChocolateyInstall: emptyChoco, HOME: tmpBudget, USERPROFILE: tmpBudget },
+    homeDir: tmpBudget,
+    budgetMs: 8000,
+    now: () => fakeClock,
+    existsSync: () => false,
+    runner: (_cmd, args) => {
+      budgetCalls.push(args);
+      fakeClock += 3000;
+      return args[2] === 'OpenJS.NodeJS.LTS'
+        ? { ok: true, stdout: WINGET_NODE_LTS_STDOUT, stderr: '', timedOut: false, error: null }
+        : { ok: false, stdout: WINGET_NOT_FOUND_STDOUT, stderr: '', timedOut: false, error: null };
+    },
+  });
+  const budgetList = scanInstalledUtilities({
+    registry: { utilities: [NODE_SPEC] },
+    platform: 'win32',
+    pathEnv: nodeBudgetDir,
+    homeDir: tmpBudget,
+    env: { ProgramFiles: pfBudget, ChocolateyInstall: emptyChoco, HOME: tmpBudget, USERPROFILE: tmpBudget },
+    cacheDir,
+    probeVersions: false,
+    skipCacheWrite: true,
+    existsSync: () => false,
+    wingetOwnerResolver: budgetResolver,
+  });
+  const budgetRow = budgetList.find((u) => u.id === 'util-node');
+  assert.equal(budgetCalls.length, 2, 'util-node sync scan must probe each WinGet channel only once');
+  assert.equal(budgetRow?.source, 'winget');
+  assert.equal(budgetRow?.wingetPackageId, 'OpenJS.NodeJS.LTS');
+  assert.equal(budgetRow?.nodeRuntime?.managerId, 'winget');
+
+  // 8. Exit-zero WinGet result with source-agreement notice retries with --source winget (sync & async)
+  const ghSpec = {
+    id: 'util-gh',
+    name: 'GitHub CLI',
+    checkCmd: 'gh',
+    installWin: { cmd: 'winget', args: ['install', '--id', 'GitHub.cli', '-e'], label: 'winget install --id GitHub.cli -e' },
+  };
+  const agreementOkRes = {
+    ok: true,
+    code: 0,
+    stdout: 'The `msstore` source requires that you view the following agreements before using.\nName Id Version Source\n---- -- ------- ------\nGitHub CLI GitHub.cli 2.88.0 winget\n',
+    stderr: '',
+  };
+  const cleanWingetGh = {
+    ok: true,
+    code: 0,
+    stdout: 'Name       Id         Version Source\n------------------------------------\nGitHub CLI GitHub.cli 2.88.0  winget\n',
+    stderr: '',
+  };
+  const syncRetryArgs = [];
+  const agreementSyncResolver = createWingetUtilityOwnerResolver({
+    platform: 'win32',
+    env: {},
+    realpathSync: null,
+    runner: (_cmd, args) => {
+      syncRetryArgs.push(args);
+      return args.includes('--source') ? cleanWingetGh : agreementOkRes;
+    },
+  });
+  assert.equal(agreementSyncResolver.isOwned('GitHub.cli', 'C:\\Program Files\\GitHub CLI\\gh.exe'), true);
+  assert.equal(syncRetryArgs.length, 2);
+  assert.ok(syncRetryArgs[1].includes('--source'));
+
+  const asyncRetryArgs = [];
+  const agreementAsyncRow = {
+    id: 'util-gh',
+    installed: true,
+    activePath: 'C:\\Program Files\\GitHub CLI\\gh.exe',
+    source: 'PATH',
+  };
+  await refineWingetUtilityOwnershipAsync([agreementAsyncRow], [ghSpec], {
+    platform: 'win32',
+    env: {},
+    realpathSync: null,
+    runCapture: async (_cmd, args) => {
+      asyncRetryArgs.push(args);
+      return args.includes('--source') ? cleanWingetGh : agreementOkRes;
+    },
+  });
+  assert.equal(agreementAsyncRow.source, 'winget');
+  assert.equal(asyncRetryArgs.length, 2);
+  assert.ok(asyncRetryArgs[1].includes('--source'));
+
+  // 9. POSIX classifyNodeManager never probes Windows Program Files / AppData roots via realpathSync
+  const posixRealpathCalls = [];
+  assert.equal(
+    classifyNodeManager('/usr/bin/node', {
+      platform: 'linux',
+      env: { HOME: '/home/dev' },
+      realpathSync: (p) => {
+        posixRealpathCalls.push(p);
+        return p;
+      },
+    }).id,
+    'system'
+  );
+  assert.deepEqual(posixRealpathCalls, ['/usr/bin/node']);
 });

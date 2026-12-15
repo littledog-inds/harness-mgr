@@ -17,7 +17,7 @@ import {
 } from './fs-safe.js';
 import { captureSubprocess, captureSubprocessSync } from './subprocess.js';
 import { nodeTarballLayout } from './node-tarball-layout.js';
-import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
+import { attachCachedNodeUtility, buildNodeUtilityAction, classifyNodeUtilitySource, classifyNodeVersionManagerSource, finishNodeUtilityProbe, refreshNodeUtility, resolveNodeWingetUninstallId } from './node-utility.js';
 import { getActiveRegistry, loadBundledRegistry, resolveRegistryInstallAction, validateInstallAction } from './registry.js';
 import { formatWorksWith } from './discover.js';
 import { readFileBoundedSingleFd } from './diff.js';
@@ -585,23 +585,21 @@ export function detectBundledUtilityHarness(activePath, opts = {}) {
 export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, opts = {}) {
   if (!activePath) return null;
   const isWin = typeof opts.platform === 'string' ? opts.platform === 'win32' : IS_WIN;
-  const realpathSyncFn = typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
+  const realpathSyncFn = opts.realpathSync === null ? null : typeof opts.realpathSync === 'function' ? opts.realpathSync : fs.realpathSync;
   const norm = activePath.replace(/\\/g, '/').toLowerCase();
   const normDir = activeDir ? normalizeFsPath(activeDir) : '';
   const normNpmBin = npmBinDir ? normalizeFsPath(npmBinDir) : '';
+  const isNodeCandidate = opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm));
 
-  // Homebrew Cellar formulas (including Node-based formulas under Cellar/<formula>/<ver>/libexec/lib/node_modules/)
-  // must be classified as brew before /node_modules/ checks, while keeping Homebrew-Node global npm installs
-  // under /opt/homebrew/lib/node_modules, /usr/local/lib/node_modules, or Linuxbrew lib/node_modules as npm.
+  // Homebrew Cellar formulas must classify as brew before /node_modules/ checks, while keeping Homebrew-Node global npm as npm.
   if (isHomebrewCellarPath(activePath, isWin)) return 'brew';
 
-  let real = null;
-  let realSlash = null;
-  if (!isWin) {
+  let real = null, realSlash = null, realIsBrewCellar = false;
+  if (!isWin && realpathSyncFn) {
     try {
       const realRaw = realpathSyncFn(activePath);
       if (typeof realRaw === 'string' && realRaw) {
-        if (isHomebrewCellarPath(realRaw, isWin)) return 'brew';
+        if (isHomebrewCellarPath(realRaw, isWin)) { if (!isNodeCandidate) return 'brew'; realIsBrewCellar = true; }
         realSlash = realRaw.replace(/\\/g, '/');
         real = realSlash.toLowerCase();
       }
@@ -612,49 +610,30 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (bundled) return bundled.source;
   if (!isWin && nodeTarballLayout(realSlash || activePath)) return 'standalone tarball';
   if (isWin && isConfiguredWindowsNpmShim(activePath, opts.npmPkg, opts.env ?? process.env)) return 'npm';
-
-  if (
-    (normNpmBin && normDir === normNpmBin) ||
-    norm.includes('/appdata/roaming/npm/') ||
-    norm.includes('/.npm-global/') ||
-    norm.includes('/node_modules/')
-  ) {
-    return 'npm';
-  }
-
-  if (real) {
-    if (real.includes('/node_modules/')) return 'npm';
-    if (
-      real.includes('/opt/homebrew/') ||
-      real.includes('/linuxbrew/') ||
-      /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/(?:bin|sbin)\//.test(realSlash)
-    ) {
-      return 'brew';
-    }
-  }
+  if ((normNpmBin && normDir === normNpmBin) || norm.includes('/appdata/roaming/npm/') || norm.includes('/.npm-global/') || norm.includes('/node_modules/')) return 'npm';
+  if (real && real.includes('/node_modules/')) return realIsBrewCellar ? 'brew' : 'npm';
+  if (isNodeCandidate) { const vm = classifyNodeVersionManagerSource(activePath, opts); if (vm) return vm; }
+  if (realIsBrewCellar) return 'brew';
+  if (real && (real.includes('/opt/homebrew/') || real.includes('/linuxbrew/') || /\/Cellar\/[A-Za-z0-9][A-Za-z0-9@._+-]*\/(?:\d[A-Za-z0-9._+-]*|HEAD(?:-[A-Za-z0-9._+-]+)?)\/(?:bin|sbin)\//.test(realSlash))) return 'brew';
 
   if (norm.includes('/.cargo/bin/')) return 'cargo';
-  if (norm.includes('/opt/homebrew/') || norm.includes('/linuxbrew/') || norm.includes('/usr/local/cellar/')) {
-    return 'brew';
-  }
+  if (norm.includes('/opt/homebrew/') || norm.includes('/linuxbrew/') || norm.includes('/usr/local/cellar/')) return 'brew';
   if (isUvManagedExecutable(activePath)) return 'uv';
   // Before the `~/.local/bin` rule: a symlink there to an OS package binary belongs to that package (#458).
   if (!isWin) {
     // An injected realpath means a virtual filesystem: never mix it with real readlink results.
-    const readlinkSyncFn =
-      typeof opts.readlinkSync === 'function' ? opts.readlinkSync : realpathSyncFn === fs.realpathSync ? fs.readlinkSync : null;
+    const readlinkSyncFn = typeof opts.readlinkSync === 'function' ? opts.readlinkSync : realpathSyncFn === fs.realpathSync ? fs.readlinkSync : null;
     const osTarget = resolveOsPackageTarget(activePath, { realpathSync: realpathSyncFn, readlinkSync: readlinkSyncFn });
     const osKind = osTarget ? detectOsPackagePrefix(osTarget) : null;
     if (osKind === 'snap' || osKind === 'nix' || osKind === 'port') return osKind;
     if (osKind === 'system') {
-      const resolver = opts.osPkgResolver;
-      const owner = resolver && typeof resolver.resolve === 'function' ? resolver.resolve(osTarget) : null;
+      const owner = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function' ? opts.osPkgResolver.resolve(osTarget) : null;
       return owner?.manager || 'system';
     }
   }
   if (isWin && /^[a-z]:\/windows\//.test(norm)) return 'system';
   const wingetIds = Array.isArray(opts.wingetIds) ? opts.wingetIds : opts.wingetId ? [opts.wingetId] : [];
-  if (opts.utilityId === 'util-node' || (!opts.npmPkg && /(?:^|\/)node(?:\.exe)?$/i.test(norm))) {
+  if (isNodeCandidate) {
     return classifyNodeUtilitySource(activePath, { ...opts, wingetIds }) || (norm.includes('/.local/bin/') ? 'user-bin' : inPath ? 'PATH' : 'user-bin');
   }
   if (norm.includes('/.local/bin/')) return 'user-bin';
@@ -663,9 +642,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (norm.includes('/scoop/shims/')) return 'scoop';
   if (isDirectWingetUtilityPath(activePath, { platform: isWin ? 'win32' : opts.platform, realpathSync: opts.realpathSync })) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
-  if (isWin && wingetIds.length > 0 && resolveWingetOwnerId(opts.wingetOwnerResolver, wingetIds, activePath)) {
-    return 'winget';
-  }
+  if (isWin && wingetIds.length > 0 && resolveWingetOwnerId(opts.wingetOwnerResolver, wingetIds, activePath)) return 'winget';
   return inPath ? 'PATH' : 'user-bin';
 }
 
@@ -2517,9 +2494,11 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     const activeDir = hit ? hit.dir : null;
     const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
     const wingetIds = extractValidatedWingetIds(u);
+    let matchedNodeWingetId = null;
     const classifyOpts = {
       ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, osPkgResolver, wingetOwnerResolver,
       wingetId: wingetIds[0] || null, wingetIds, utilityId: u.id, env: scanCtx.envObj, npmPkg: u.npmPkg,
+      ...(u.id === 'util-node' ? { onWingetPackageId: (id) => { matchedNodeWingetId = id; } } : {}),
       ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
       ...(typeof opts.existsSync === 'function' ? { existsSync: opts.existsSync } : {}),
       ...(typeof opts.readdirSync === 'function' ? { readdirSync: opts.readdirSync } : {}),
@@ -2628,8 +2607,8 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
       updateGuidance: updateAction ? null : pkgOwner.updateGuidance,
     });
     if (u.id === 'util-node' && matchedCmdKey === 'node' && probeTrusted && !source?.startsWith('bundled (')) {
-      const matchedWingetId = source === 'winget' ? resolveWingetOwnerId(wingetOwnerResolver, wingetIds, activePath) : null;
-      attachCachedNodeUtility(results[results.length - 1], { ...opts, ...platformOpt, homeDir, env: scanCtx.envObj, osPkgResolver, ...(matchedWingetId ? { wingetPackageId: matchedWingetId } : {}) });
+      const matchedWingetId = source === 'winget' ? matchedNodeWingetId : null;
+      attachCachedNodeUtility(results[results.length - 1], { ...opts, ...platformOpt, homeDir, localAppDataDir: rawLocalAppData, env: scanCtx.envObj, osPkgResolver, ...(matchedWingetId ? { wingetPackageId: matchedWingetId } : {}) });
     }
   }
 
@@ -2773,7 +2752,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   if (!probeVersions || signal?.aborted) {
     if (!signal?.aborted) {
       await wingetRefinePromise;
-      finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, env: scanCtx.envObj });
+      finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
     }
     return list;
   }
@@ -2853,7 +2832,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   ) {
     // Cached and npm-shim versions are set above: attach the Node.js runtime facts before this early return.
     await wingetRefinePromise;
-    finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, env: scanCtx.envObj });
+    finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
     return list;
   }
 
@@ -2887,7 +2866,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   };
 
   await Promise.all([wingetRefinePromise, ...Array.from({ length: workerCount }, () => runWorker())]);
-  finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, env: scanCtx.envObj });
+  finishNodeUtilityProbe(list, { ...opts, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, env: scanCtx.envObj });
   if (!signal?.aborted && newBinaryCacheEntries.length > 0 && !opts.skipCacheWrite) {
     withCacheWipeLock(versionCacheDir, () => {
       if (

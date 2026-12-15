@@ -18,10 +18,12 @@ import { compareSemver, fetchJson } from './versions.js';
 import { isOfflineMode } from './net.js';
 import { getEnvCaseInsensitive } from './win-system-exe.js';
 import {
+  WINGET_SOURCE_ERROR_RE,
   classifyDirectWingetNode,
   hasCoexistingSecondaryNode,
   isProgramFilesNode,
   isSecondaryProgramFilesNode,
+  stripExtendedWinDrivePrefix,
 } from './node-win-paths.js';
 export { hasCoexistingSecondaryNode, isProgramFilesNode };
 import { NEXT_MIN_NODE_MAJOR } from './cli/node-deprecation.js';
@@ -244,7 +246,14 @@ export function classifyNodeManager(execPath, opts = {}) {
   const env = opts.env && typeof opts.env === 'object' ? opts.env : process.env;
   if (typeof execPath !== 'string' || !execPath.trim() || execPath.includes('\0')) return makeManager('unknown');
   const raw = execPath.trim();
-  const realpathFn = opts.realpathSync === undefined ? (sameHost ? fs.realpathSync : null) : opts.realpathSync;
+  const realpathFn =
+    opts.realpathSync === undefined
+      ? sameHost
+        ? isWin && fs.realpathSync?.native
+          ? fs.realpathSync.native
+          : fs.realpathSync
+        : null
+      : opts.realpathSync;
   const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : sameHost ? fs.existsSync : () => false;
   let real = null;
   try {
@@ -254,7 +263,9 @@ export function classifyNodeManager(execPath, opts = {}) {
   }
 
   const norm = (/** @type {string} */ p) => {
-    let s = String(p).replace(/\\/g, '/');
+    let s = String(p);
+    if (isWin) s = stripExtendedWinDrivePrefix(s);
+    s = s.replace(/\\/g, '/');
     if (isWin) s = s.toLowerCase();
     return s.replace(/\/+$/, '');
   };
@@ -366,8 +377,10 @@ export function classifyNodeManager(execPath, opts = {}) {
   if (match(/\/chocolatey\/bin\/node(?:\.exe)?$/)) return makeManager('choco');
   const rawNorm = norm(raw);
   const realNorm = typeof real === 'string' && real ? norm(real) : null;
-  const directWinget = classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm);
-  if (directWinget) return makeManager('winget', directWinget);
+  if (isWin) {
+    const directWinget = classifyDirectWingetNode(rawNorm, realNorm, winLocal, env, norm, { realpathSync: realpathFn });
+    if (directWinget) return makeManager('winget', directWinget);
+  }
 
   if (!isWin) {
     if (nodeTarballLayout(real || raw)) return makeManager('tarball');
@@ -389,7 +402,8 @@ export function classifyNodeManager(execPath, opts = {}) {
 
   if (isWin) {
     const targetPath = real || raw;
-    if (isProgramFilesNode(targetPath, env)) {
+    const pfOpts = { platform, realpathSync: realpathFn };
+    if (isProgramFilesNode(targetPath, env, pfOpts)) {
       const chocoRoot = envGet('ChocolateyInstall') || 'C:\\ProgramData\\chocolatey';
       for (const name of ['nodejs-lts', 'nodejs']) {
         if (existsFn(path.win32.join(chocoRoot, 'lib', name))) return makeManager('choco', { packageName: name });
@@ -408,7 +422,7 @@ export function classifyNodeManager(execPath, opts = {}) {
       }
       return makeManager('official');
     }
-    if (isSecondaryProgramFilesNode(targetPath, env)) {
+    if (isSecondaryProgramFilesNode(targetPath, env, pfOpts)) {
       return makeManager('official');
     }
     return makeManager('unknown');
@@ -478,7 +492,10 @@ export async function probeWingetNodePackage(opts = {}) {
       maxStdoutBytes: 64 * 1024,
     });
     if (!res || res.timedOut || res.aborted || res.truncated || res.error || opts.signal?.aborted) return null;
-    const combined = `${res.stdout || ''}\n${res.stderr || ''}`.toLowerCase();
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(ANSI_CSI_RE_G, '')
+      .toLowerCase();
     if (combined.includes('agreement')) return null;
     // Whole-token case-insensitive match (stripping ANSI escapes): the ID column is whitespace-delimited in `winget list` output.
     const clean = String(res.stdout || '').replace(ANSI_CSI_RE_G, '');
@@ -487,6 +504,7 @@ export async function probeWingetNodePackage(opts = {}) {
       matched.push(id);
       continue;
     }
+    if (WINGET_SOURCE_ERROR_RE.test(combined)) return null;
     const cleanNotFound = WINGET_NO_APP_FOUND_CODES.has(Number(res.code)) || combined.includes('no installed package found');
     if (!cleanNotFound) return null;
   }
@@ -765,7 +783,14 @@ export async function resolveNodeRuntime(opts = {}) {
   const classifyOpts = { ...opts, env, platform, osPkgResolver };
   let manager = classifyNodeManager(execPath, classifyOpts);
   const sameHost = platform === process.platform;
-  const realpathFn = opts.realpathSync === undefined ? (sameHost ? fs.realpathSync : null) : opts.realpathSync;
+  const realpathFn =
+    opts.realpathSync === undefined
+      ? sameHost
+        ? platform === 'win32' && fs.realpathSync?.native
+          ? fs.realpathSync.native
+          : fs.realpathSync
+        : null
+      : opts.realpathSync;
   const existsFn = typeof opts.existsSync === 'function' ? opts.existsSync : sameHost ? fs.existsSync : () => false;
   let resolvedExecPath = execPath;
   if (typeof execPath === 'string' && execPath.trim() && typeof realpathFn === 'function') {
@@ -782,7 +807,7 @@ export async function resolveNodeRuntime(opts = {}) {
     manager.id === 'official' &&
     opts.probeWinget !== false &&
     (hostProbes || typeof opts.runCapture === 'function') &&
-    isProgramFilesNode(resolvedExecPath, env) &&
+    isProgramFilesNode(resolvedExecPath, env, { platform, realpathSync: realpathFn }) &&
     !hasCoexistingSecondaryNode(env, existsFn, {
       homedir: opts.homedir,
       localAppDataDir: opts.localAppDataDir,

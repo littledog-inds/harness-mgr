@@ -40,16 +40,41 @@ const lastRuntimeState = new WeakMap();
 function resolveTrackedTarget(execPath, opts = {}) {
   if (typeof execPath !== 'string' || !execPath.trim()) return null;
   const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
-  const realpathFn = opts.realpathSync === undefined ? (platform === process.platform ? fs.realpathSync : null) : opts.realpathSync;
-  if (typeof realpathFn !== 'function') return execPath;
+  const realpathFn =
+    opts.realpathSync === undefined
+      ? platform === process.platform
+        ? platform === 'win32' && fs.realpathSync?.native
+          ? fs.realpathSync.native
+          : fs.realpathSync
+        : null
+      : opts.realpathSync;
+  if (typeof realpathFn !== 'function') return null;
   try {
     const resolved = realpathFn(execPath);
-    return typeof resolved === 'string' && resolved ? resolved : execPath;
+    return typeof resolved === 'string' && resolved ? resolved : '';
   } catch {
-    return execPath;
+    return '';
   }
 }
 const ALLOWED_NODE_WINGET_IDS = new Set(['OpenJS.NodeJS.LTS', 'OpenJS.NodeJS']);
+const NODE_VERSION_MANAGER_IDS = new Set(['nvm-windows', 'volta', 'fnm', 'nvm', 'mise', 'asdf']);
+
+/**
+ * Classify recognized Node.js version manager shims/installs (`mise`, `volta`, `fnm`, `nvm`,
+ * `nvm-windows`, `asdf`) without triggering OS package or WinGet probes.
+ */
+export function classifyNodeVersionManagerSource(activePath, opts = {}) {
+  const nodeMgr = classifyNodeManager(activePath, {
+    ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
+    env: opts.env,
+    homedir: opts.homeDir,
+    ...(typeof opts.localAppDataDir === 'string' && opts.localAppDataDir.trim() ? { localAppDataDir: opts.localAppDataDir } : {}),
+    ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}),
+    existsSync: () => false,
+    osPkgResolver: null,
+  });
+  return NODE_VERSION_MANAGER_IDS.has(nodeMgr.id) ? nodeManagerToUtilitySource(nodeMgr) : null;
+}
 
 /**
  * Resolve the exact WinGet package ID to uninstall for `util-node` (`OpenJS.NodeJS.LTS` or `OpenJS.NodeJS`),
@@ -111,6 +136,7 @@ export function nodeManagerToUtilitySource(manager) {
  *   osPkgResolver?: any,
  *   wingetOwnerResolver?: any,
  *   wingetIds?: string[],
+ *   onWingetPackageId?: (id: string) => void,
  * }} [opts]
  * @returns {string | null}
  */
@@ -127,6 +153,9 @@ export function classifyNodeUtilitySource(activePath, opts = {}) {
     osPkgResolver: opts.osPkgResolver,
   });
   if (nodeMgr.id !== 'unknown' && nodeMgr.id !== 'official') {
+    if (nodeMgr.id === 'winget' && nodeMgr.packageName && typeof opts.onWingetPackageId === 'function') {
+      opts.onWingetPackageId(nodeMgr.packageName);
+    }
     return nodeManagerToUtilitySource(nodeMgr);
   }
   if (nodeMgr.id === 'official') {
@@ -137,14 +166,18 @@ export function classifyNodeUtilitySource(activePath, opts = {}) {
       isWin &&
       Array.isArray(opts.wingetIds) &&
       opts.wingetIds.length > 0 &&
-      isProgramFilesNode(targetPath, opts.env) &&
+      isProgramFilesNode(targetPath, opts.env, { platform: isWin ? 'win32' : opts.platform, realpathSync: opts.realpathSync }) &&
       !hasCoexistingSecondaryNode(opts.env, existsFn, {
         homeDir: opts.homeDir,
         localAppDataDir: opts.localAppDataDir,
         readdirSync: readdirFn,
       })
     ) {
-      if (resolveWingetOwnerId(opts.wingetOwnerResolver, opts.wingetIds, targetPath)) return 'winget';
+      const ownerId = resolveWingetOwnerId(opts.wingetOwnerResolver, opts.wingetIds, targetPath);
+      if (ownerId) {
+        if (typeof opts.onWingetPackageId === 'function') opts.onWingetPackageId(ownerId);
+        return 'winget';
+      }
     }
     return 'official installer';
   }
@@ -154,12 +187,15 @@ export function classifyNodeUtilitySource(activePath, opts = {}) {
 function runtimeOptions(row, opts, { reuseWingetId = true } = {}) {
   const prev = lastRuntimeState.get(row) ?? null;
   const currentTarget = resolveTrackedTarget(row.activePath, opts);
+  const effectiveTarget = currentTarget || row.activePath;
+  const pfOpts = { ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}), ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}) };
+  const targetUnchanged = currentTarget === null || !prev?.resolvedTarget || prev.resolvedTarget === currentTarget;
   const sameWingetInstall =
     reuseWingetId &&
     (!prev ||
       (prev.execPath === row.activePath &&
-        prev.resolvedTarget === currentTarget &&
-        (prev.wingetPath === row.activePath || isProgramFilesNode(currentTarget, opts.env))));
+        targetUnchanged &&
+        (prev.wingetPath === row.activePath || isProgramFilesNode(effectiveTarget, opts.env, pfOpts))));
   const wingetPackageId = opts.wingetPackageId ?? (sameWingetInstall ? row.wingetPackageId : null) ?? undefined;
   return {
     ...opts, execPath: row.activePath, nodeVersion: row.version || '',
@@ -205,13 +241,15 @@ function attachReport(row, rt, opts, { isRefresh = false } = {}) {
   }
   const prev = lastRuntimeState.get(row) ?? null;
   const currentTarget = resolveTrackedTarget(rt.execPath, opts);
+  const effectiveTarget = currentTarget || rt.execPath;
   const pathChanged = Boolean(
     prev &&
       ((prev.execPath && rt.execPath && prev.execPath !== rt.execPath) ||
-        (prev.resolvedTarget && currentTarget && prev.resolvedTarget !== currentTarget))
+        (prev.resolvedTarget && currentTarget !== null && prev.resolvedTarget !== currentTarget))
   );
+  const pfOpts = { ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}), ...(opts.realpathSync !== undefined ? { realpathSync: opts.realpathSync } : {}) };
   const wingetPath =
-    rt.manager.id === 'winget' && rt.manager.packageName && isProgramFilesNode(currentTarget, opts.env)
+    rt.manager.id === 'winget' && rt.manager.packageName && isProgramFilesNode(effectiveTarget, opts.env, pfOpts)
       ? rt.execPath
       : null;
   const existingSource = typeof row.source === 'string' ? row.source : '';
@@ -232,7 +270,7 @@ function attachReport(row, rt, opts, { isRefresh = false } = {}) {
   }
   lastRuntimeState.set(row, {
     execPath: rt.execPath || null,
-    resolvedTarget: currentTarget,
+    resolvedTarget: currentTarget !== null ? currentTarget : pathChanged ? null : (prev?.resolvedTarget ?? null),
     wingetPath,
     runtimeSource: assignedFromRuntime,
   });
