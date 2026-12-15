@@ -23,6 +23,7 @@ import {
   formatLockfileWithheldReason,
   formatSpecVerifyError,
 } from './npm-lockfile-verify.js';
+import { runUpdateActionWithTlsRetry, runActionWithTlsDiagnostics } from './tls-proxy-hints.js';
 
 export { resolveWindowsTaskkillExe };
 
@@ -2534,13 +2535,8 @@ export async function updateHostHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${action?.label || 'No automated update command available.'}`, false);
     return { ok: false, skipped: true };
   }
-  const res = await runStreamingCommand(action.cmd, action.args, {
-    cwd: action.cwd,
-    // A checkout-filtered environment from the caller (#632) keeps the child off project-local shims.
-    ...(opts.env && typeof opts.env === 'object' ? { env: opts.env } : {}),
-    onLine,
-    signal: opts.signal,
-  });
+  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  const res = await runUpdateActionWithTlsRetry(action, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, action, harness);
 }
 
@@ -2558,12 +2554,8 @@ export async function installDiscoverHarness(harness, onLine, opts = {}) {
     onLine(`[${harness.name}] ${inst?.label || 'No automated install command available.'}`, false);
     return { ok: false, skipped: true };
   }
-  const res = await runStreamingCommand(inst.cmd, inst.args, {
-    cwd: opts.cwd ?? inst.cwd,
-    env: opts.env,
-    onLine,
-    signal: opts.signal,
-  });
+  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  const res = await runActionWithTlsDiagnostics(inst, onLine, opts, runCmd);
   return attachHarnessAllowScriptsFallback(res, inst, harness);
 }
 
@@ -2586,10 +2578,13 @@ export async function updateWslHarness(wslHarness, onLine, opts = {}) {
     onLine(`[WSL:${wslHarness.distro}] No update command configured for ${wslHarness.name}.`, false);
     return { ok: false, skipped: true };
   }
-  return runStreamingCommand('wsl.exe', ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)], {
+  const runCmd = typeof opts.runCommand === 'function' ? opts.runCommand : runStreamingCommand;
+  return runActionWithTlsDiagnostics(
+    { cmd: 'wsl.exe', args: ['-d', wslHarness.distro, '--', 'bash', '-lc', wrapBashPipefail(cmdStr)] },
     onLine,
-    signal: opts.signal,
-  });
+    { signal: opts.signal, emitFailureHint: opts.emitFailureHint },
+    runCmd
+  );
 }
 
 /**
