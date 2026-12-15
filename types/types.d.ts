@@ -582,10 +582,6 @@ export type ActivityEntry = {
      */
     summary: string;
     /**
-     * - Snapshot ID created before or by this operation, when present.
-     */
-    backupId?: string;
-    /**
      * - Redacted error summary for failed actions.
      */
     error?: string;
@@ -610,7 +606,7 @@ export type ActivityEntry = {
      */
     targetPath?: string;
     /**
-     * - Pre-mutation backup snapshot ID associated with the fix (#923).
+     * - Snapshot ID created before or by this operation, when present (#645, #923).
      */
     backupId?: string;
     /**
@@ -1439,14 +1435,13 @@ export type CliJsonValidationResult = {
  * @property {'ok' | 'warn' | 'info' | 'failed' | 'cancelled' | 'dry-run'} outcome
  * @property {number} durationMs
  * @property {string} summary - Short redacted single-line summary.
- * @property {string} [backupId] - Snapshot ID created before or by this operation, when present.
  * @property {string} [error] - Redacted error summary for failed actions.
  * @property {string} [command] - Redacted command line, when one is known.
  * @property {string} [ruleId] - Doctor rule/sub-rule identifier for recorded Doctor fixes (#923).
  * @property {string} [ruleVersion] - Doctor rule version active when the fix was applied (#923).
  * @property {string} [fixAction] - Deterministic Doctor fix action slug (#923).
  * @property {string} [targetPath] - Redacted target file/directory path modified by a Doctor fix (#923).
- * @property {string} [backupId] - Pre-mutation backup snapshot ID associated with the fix (#923).
+ * @property {string} [backupId] - Snapshot ID created before or by this operation, when present (#645, #923).
  * @property {string} [beforeSha256] - SHA-256 hex digest of the target file before the fix (#923).
  * @property {string} [afterSha256] - SHA-256 hex digest of the target file after the fix (#923).
  * @property {string} [hmVersion] - Harness Manager version that applied the fix (#923).
