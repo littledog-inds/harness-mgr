@@ -318,9 +318,9 @@ process.stdin.on("end",()=>{
     }
     try{fs.linkSync(tmp,dst);}catch(e){return putBack(e.code==="EEXIST"?"destination-recreated":String(e.code||e.message));}
     dropTmp();
-    let warning=null;
-    if(held){try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR"))warning="The replaced original could not be removed and is kept at "+held+" ("+String((e&&e.code)||(e&&e.message)||e)+").";}held=null;}
-    done(warning?{ok:true,backupPath,warning}:{ok:true,backupPath});
+    let warning=null,asidePath=null,asideError=null;
+    if(held){try{fs.unlinkSync(held);}catch(e){if(!e||(e.code!=="ENOENT"&&e.code!=="ENOTDIR")){asidePath=held;asideError=String((e&&e.code)||(e&&e.message)||e);warning="The replaced original could not be removed and is kept at "+held+" ("+asideError+").";}}held=null;}
+    done(warning?{ok:true,backupPath,warning,asidePath,asideError}:{ok:true,backupPath});
   }catch(e){
     putBack(String((e&&e.code)||(e&&e.message)||e));
   }
@@ -455,7 +455,7 @@ function execWithStdin(cmd, args, input, opts = {}) {
  * @param {string} distroName
  * @param {{ rel: string, action: 'create' | 'update', content: string, expectSha: string | null, stamp: string }} request
  * @param {{ signal?: AbortSignal | null, wslExecWithStdin?: Function, systemRootFs?: any }} [opts]
- * @returns {Promise<{ ok: boolean, backupPath: string | null, warning?: string, error?: string }>}
+ * @returns {Promise<{ ok: boolean, backupPath: string | null, warning?: string, asidePath?: string, error?: string }>}
  */
 export async function writeWslDotfile(distroName, request, opts = {}) {
   const runner = typeof opts.wslExecWithStdin === 'function' ? opts.wslExecWithStdin : execWithStdin;
@@ -488,8 +488,10 @@ export async function writeWslDotfile(distroName, request, opts = {}) {
     const detail = parsed?.error || res?.error || String(res?.stderr || '').trim() || 'WSL write failed';
     return { ok: false, backupPath: null, error: cleanWslError(detail) };
   }
-  const warning = typeof parsed.warning === 'string' && parsed.warning.trim() ? cleanWslError(parsed.warning) : null;
-  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null, ...(warning ? { warning } : {}) };
+  const asidePath = typeof parsed.asidePath === 'string' && parsed.asidePath ? parsed.asidePath : null;
+  const asideError = typeof parsed.asideError === 'string' && parsed.asideError.trim() ? cleanWslError(parsed.asideError) : null;
+  const warning = asidePath ? `The replaced original could not be removed and is kept at ${asidePath} (${asideError || 'error'}).` : typeof parsed.warning === 'string' && parsed.warning.trim() ? cleanWslError(parsed.warning) : null;
+  return { ok: true, backupPath: typeof parsed.backupPath === 'string' ? parsed.backupPath : null, ...(warning ? { warning } : {}), ...(asidePath ? { asidePath } : {}) };
 }
 
 /** @param {unknown} detail @returns {string} */

@@ -282,8 +282,180 @@ test('#718 syncWslDotfiles and CLI propagate WSL writer aside-copy warnings', as
 
     assert.equal(res.ok, true, JSON.stringify(res.errors));
     assert.equal(res.synced.length, 1);
+    assert.ok(typeof res.synced[0].asidePath === 'string' && res.synced[0].asidePath.endsWith('.orig'));
     assert.match(res.synced[0].warning, /kept at .*\.hm-dotfiles\..*\.orig \(EACCES\)/);
     assert.equal(res.wslBackups.length, 1);
+  });
+
+  await t.test('syncWslDotfiles preserves asidePath with consecutive spaces and >300-char WSL paths without truncation', async (t) => {
+    const sb = makeSandbox(t);
+    const preloadPath = writeUnlinkFaultPreload(sb.root);
+    writeFile(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), '# Host rules\n');
+    const spacedWslHome = path.join(sb.root, 'wsl  spaced');
+    const wslTarget = path.join(spacedWslHome, '.claude', 'CLAUDE.md');
+    writeFile(wslTarget, '# Old WSL rules\n');
+    const oldRaw = fs.readFileSync(wslTarget);
+
+    const wslAdapter = {
+      async listDistros() {
+        return { available: true, distros: [{ name: 'Ubuntu', state: 'Running', running: true }] };
+      },
+      async probeDistro() {
+        return {
+          ok: true,
+          home: spacedWslHome,
+          files: {
+            'rules/claude/CLAUDE.md': {
+              wslRel: '.claude/CLAUDE.md',
+              sha256: sha256(oldRaw),
+              b64: oldRaw.toString('base64'),
+            },
+          },
+          statuses: { 'rules/claude/CLAUDE.md': 'ok' },
+          dirs: {},
+        };
+      },
+    };
+    const wslExecWithStdin = async (_cmd, _args, input) => {
+      const r = runWslWriterNode({
+        wslHome: spacedWslHome,
+        preloadPath,
+        unlinkCode: 'EACCES',
+        req: JSON.parse(input),
+      });
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr, error: null };
+    };
+
+    const res = await syncWslDotfiles({
+      ...sb.opts,
+      wslAdapter,
+      wslExecWithStdin,
+      systemRootFs: FAKE_SYSTEM_ROOT_FS,
+    });
+
+    assert.equal(res.ok, true, JSON.stringify(res.errors));
+    const item = res.synced[0];
+    assert.ok(item.asidePath.includes('wsl  spaced'), `consecutive spaces lost: ${item.asidePath}`);
+    assert.ok(item.asidePath.endsWith('.orig'), `filename truncated: ${item.asidePath}`);
+    assert.ok(fs.existsSync(item.asidePath), `asidePath does not exist: ${item.asidePath}`);
+    assert.ok(item.warning.includes(item.asidePath), `warning lost exact asidePath: ${item.warning}`);
+
+    // Also verify a >300-char Linux WSL path returned over the writer protocol is never truncated.
+    const longLinuxAside = `/home/dev/${'segment  one/'.repeat(28)}.claude/.hm-dotfiles.99.abcdef123456.orig`;
+    assert.ok(longLinuxAside.length > 350);
+    const longRes = await syncWslDotfiles({
+      ...sb.opts,
+      wslAdapter,
+      wslExecWithStdin: async () => ({
+        code: 0,
+        stdout: JSON.stringify({
+          ok: true,
+          backupPath: '/home/dev/.local/state/harness-mgr/dotfiles-wsl-backups/t/CLAUDE.md',
+          asidePath: longLinuxAside,
+          asideError: 'EACCES',
+          warning: `The replaced original could not be removed and is kept at ${longLinuxAside} (EACCES).`,
+        }),
+        stderr: '',
+        error: null,
+      }),
+      systemRootFs: FAKE_SYSTEM_ROOT_FS,
+    });
+    assert.equal(longRes.ok, true, JSON.stringify(longRes.errors));
+    assert.equal(longRes.synced[0].asidePath, longLinuxAside);
+    assert.ok(longRes.synced[0].warning.includes(longLinuxAside));
+  });
+
+  await t.test('CLI `hm dotfiles link --wsl` prints WSL synced warnings even on partial failure', async (t) => {
+    const sb = makeSandbox(t);
+    writeFile(path.join(sb.homeDir, '.claude', 'CLAUDE.md'), '# Host claude\n');
+    writeFile(path.join(sb.homeDir, '.codex', 'AGENTS.md'), '# Host codex\n');
+    const oldClaude = '# Old WSL claude\n';
+    const oldCodex = '# Old WSL codex\n';
+
+    const savedEnv = {};
+    const envOverrides = {
+      HOME: sb.homeDir,
+      USERPROFILE: sb.homeDir,
+      HM_CONFIG_DIR: sb.opts.configDir,
+      HM_BACKUP_DIR: sb.opts.backupDir,
+      XDG_CONFIG_HOME: sb.opts.xdgConfigHome,
+      APPDATA: sb.opts.appData,
+      LOCALAPPDATA: sb.opts.localAppData,
+    };
+    for (const [k, v] of Object.entries(envOverrides)) {
+      savedEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    const savedExitCode = process.exitCode;
+    const savedLog = console.log;
+    const savedErr = console.error;
+    const stdoutLines = [];
+    const stderrLines = [];
+    console.log = (...a) => stdoutLines.push(a.join(' '));
+    console.error = (...a) => stderrLines.push(a.join(' '));
+    t.after(() => {
+      console.log = savedLog;
+      console.error = savedErr;
+      process.exitCode = savedExitCode;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    });
+
+    const wslAdapter = {
+      async listDistros() {
+        return { available: true, distros: [{ name: 'Ubuntu', state: 'Running', running: true }] };
+      },
+      async probeDistro() {
+        return {
+          ok: true,
+          home: '/home/dev',
+          files: {
+            'rules/claude/CLAUDE.md': {
+              wslRel: '.claude/CLAUDE.md',
+              sha256: sha256(Buffer.from(oldClaude, 'utf8')),
+              b64: Buffer.from(oldClaude, 'utf8').toString('base64'),
+            },
+            'rules/codex/AGENTS.md': {
+              wslRel: '.codex/AGENTS.md',
+              sha256: sha256(Buffer.from(oldCodex, 'utf8')),
+              b64: Buffer.from(oldCodex, 'utf8').toString('base64'),
+            },
+          },
+          statuses: { 'rules/claude/CLAUDE.md': 'ok', 'rules/codex/AGENTS.md': 'ok' },
+          dirs: {},
+        };
+      },
+      async backupFile(_distro, rel) {
+        return { ok: true, backupPath: `/home/dev/.local/state/harness-mgr/dotfiles-wsl-backups/t/${path.basename(rel)}` };
+      },
+      async writeFile(_distro, rel) {
+        if (rel === '.claude/CLAUDE.md') {
+          return {
+            ok: true,
+            asidePath: '/home/dev/.claude/.hm-dotfiles.1.orig',
+            warning: 'The replaced original could not be removed and is kept at /home/dev/.claude/.hm-dotfiles.1.orig (EACCES).',
+          };
+        }
+        return { ok: false, error: 'simulated second write failure' };
+      },
+    };
+
+    await assert.rejects(
+      () =>
+        cmdDotfiles({
+          positional: ['link'],
+          flags: new Set(['--wsl', '--yes']),
+          wslAdapter,
+        }),
+      (err) =>
+        err?.code === 'PARTIAL_FAILURE' &&
+        Array.isArray(err?.details?.warnings) &&
+        err.details.warnings.length === 1 &&
+        err.details.warnings[0].asidePath === '/home/dev/.claude/.hm-dotfiles.1.orig'
+    );
+    assert.ok(stderrLines.some((l) => /Warning \(Ubuntu\): .*\.hm-dotfiles\.1\.orig \(EACCES\)/.test(l)), stderrLines.join('\n'));
   });
 
   await t.test('CLI `hm dotfiles link --wsl` prints WSL synced warnings to stderr', async (t) => {

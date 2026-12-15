@@ -105,6 +105,9 @@ function reportDotfilesError(result, fallbackCode = 1) {
   if (result?.backupSnapshotId) {
     hintParts.push(`Pre-mutation backup available: ${cleanSingleLine(result.backupSnapshotId)}`);
   }
+  const warnings = Array.isArray(result?.synced)
+    ? result.synced.filter((s) => s?.warning).map((s) => ({ distro: s.distro, repoKey: s.repoKey, warning: s.warning, ...(s.asidePath ? { asidePath: s.asidePath } : {}) }))
+    : [];
   throw new CliError(msg, {
     exitCode,
     code: result?.code || null,
@@ -114,6 +117,7 @@ function reportDotfilesError(result, fallbackCode = 1) {
       ...(result?.sourceDir ? { sourceDir: result.sourceDir } : {}),
       ...(result?.backupSnapshotId ? { backupSnapshotId: result.backupSnapshotId } : {}),
       ...(Array.isArray(result?.errors) && result.errors.length > 0 ? { errors: result.errors } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     },
   });
 }
@@ -464,6 +468,7 @@ export async function cmdDotfiles(ctx) {
       : null;
     if (wslRes && !wslRes.ok && !hostRes) {
       if (!dryRun) recordDotfilesActivity('link', 'failed', null, ['wsl']);
+      if (!jsonMode) for (const item of wslRes.synced || []) if (item.warning) console.error(cErr.yellow(`  Warning (${cleanSingleLine(item.distro)}): ${cleanSingleLine(item.warning)}`));
       reportDotfilesError(wslRes, 1);
       return;
     }
