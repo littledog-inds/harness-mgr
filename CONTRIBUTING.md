@@ -102,7 +102,7 @@ Run this from the repository root after staging a trusted change, passing the li
 node scripts/ac-preflight-jev.mjs --issue 855 --commit
 ```
 
-Omit `--commit` to check staged changes only, or pass `--base origin/main` to check committed branch changes since the merge base. Lint, typecheck, generated-file checks, and the full test suite (including docs-sync) run first; any local failure stops the command.
+Omit `--commit` to check staged changes (automatically falling back to `origin/main...HEAD`, or `main...HEAD` when `origin/main` is absent, if nothing is staged), or pass `--base origin/main` to check committed branch changes since the merge base. With `--commit`, the preflight remains strictly staged-only. Lint, typecheck, generated-file checks, and the full test suite (including docs-sync) run first; any local failure stops the command.
 
 Jev receives one redacted diff, the check summary, and the remaining unchecked items under **Acceptance Criteria**. The preflight skips Jev when tracked files differ from the test scope, the diff exceeds 48 KiB, or the secret scan cannot clear the evidence. A missing key, a five-second API timeout, or an invalid batch also lets the normal review proceed. Only a score below 0.2 stops the commit and names the unchecked item in the linked issue; the Gitleaks and frontier review hook still runs on commit.
 
