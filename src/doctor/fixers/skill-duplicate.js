@@ -46,6 +46,14 @@ export function planSkillDuplicateFix(item, opts = {}) {
     item,
   };
 
+  if (item?.readOnlyPluginCache === true && rawPaths.length < 2) {
+    return {
+      ...base,
+      ok: true,
+      status: 'skipped',
+      reason: 'Read-only Claude plugin cache copies cannot be symlinked or removed; keep one copy, remove the local copy, or disable the duplicate plugin',
+    };
+  }
   if (rawPaths.length < 2) {
     return { ...base, ok: true, status: 'noop', reason: 'Fewer than 2 skill locations found' };
   }

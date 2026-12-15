@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { skillScopeId } from './skill-roots.js';
+import { isReadOnlyPluginCacheSkill, skillScopeId } from './skill-roots.js';
 import { normalizeFsPath } from './platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe, writeFileAtomic } from './fs-safe.js';
 import { compareSemver } from './versions.js';
@@ -366,10 +366,13 @@ export function planSkillDrift(item, opts, io) {
     const normReal = normalizeFsPath(real);
     if (seen.has(normReal)) continue;
     seen.add(normReal);
-    const copy = { ...info, normReal, homeDir, trusted: false, hasGit: false, mtimeMs: 0, tree: null, reason: null };
+    const copy = { ...info, normReal, homeDir, trusted: false, readOnlyPluginCache: false, hasGit: false, mtimeMs: 0, tree: null, reason: null };
     const check = io.validateSkillDirInsideAllowedRoots(info.dir, rootSpecs, platform);
     if (!check.ok) {
-      copy.reason = scrub(check.error);
+      copy.readOnlyPluginCache = isReadOnlyPluginCacheSkill(info.scope, info.dir);
+      copy.reason = copy.readOnlyPluginCache
+        ? 'read-only Claude plugin cache (managed by plugin updates)'
+        : scrub(check.error);
     } else {
       const tree = readSkillTree(check.dir, io, { platform });
       copy.hasGit = hasGitMetadata(check.dir, tree.ok ? tree : null);
@@ -396,9 +399,12 @@ export function planSkillDrift(item, opts, io) {
     }));
 
   if (trusted.length < 2) {
+    const hasPluginCache = untrusted.some((c) => c.readOnlyPluginCache);
     const reason = copies.length < 2
       ? 'Fewer than 2 physical copies; nothing to resolve'
-      : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
+      : hasPluginCache
+        ? 'The conflicting copy lives in the read-only Claude plugin cache and cannot be synced; keep one copy, remove the local copy, or disable the duplicate plugin'
+        : 'Fewer than 2 copies sit in a trusted global skill root; resolve the others by hand';
     return { ...base, ok: true, status: copies.length < 2 ? 'noop' : 'skipped', reason, copies: summarizeCopies(), ...(notes.length ? { warnings: notes } : {}) };
   }
 

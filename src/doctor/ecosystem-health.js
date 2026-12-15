@@ -8,6 +8,8 @@ import { normalizeFsPath } from '../platform.js';
 import { realpathSafe } from '../fs-safe.js';
 import { classifySkillLocations, formatSkillLocationBreakdown } from '../ecosystem/shared.js';
 import { isShellSafeSkillName, redactDoctorText } from '../doctor-tier3.js';
+import { classifySkillPluginCacheCopies } from '../skill-roots.js';
+import { buildReadOnlyPluginCacheDuplicateItems, buildReadOnlyPluginCacheOverrideItem } from './plugin-cache-skills.js';
 import { evaluateSkillDuplicateCopies } from './skill-tree.js';
 import { collectWindowsMcpIssues } from './mcp.js';
 import { collectHookHygieneIssues } from './hooks.js';
@@ -20,7 +22,7 @@ import { collectStatuslineDoctorItems } from '../statusline/doctor.js';
  * Uses the shared tree comparison pipeline from `skill-tree.js` so Doctor never advertises a Tier 2
  * `confirm-with-diff` `"identical duplicate"` when `planSkillDuplicateFix` would refuse it (#919).
  */
-function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts) {
+function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts, pluginCacheDuplicates) {
   const evalRes = evaluateSkillDuplicateCopies(sk, {
     fallbackPath: primaryPath,
     platform: opts.platform,
@@ -31,7 +33,16 @@ function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdo
   });
   if (evalRes.verdict === 'noop') return null;
 
+  const pluginInfo = classifySkillPluginCacheCopies(sk);
+  const isPluginCacheOnly =
+    Boolean(evalRes.readOnlyPluginCache) ||
+    (evalRes.verdict === 'unverified-synthetic' && pluginInfo.onlyPluginCacheDuplicate);
+
   if (evalRes.verdict === 'companion-diff') {
+    const editableCompanionDiffs = Number(evalRes.editableCompanionDiffCount || 0);
+    if (editableCompanionDiffs === 0 && (isPluginCacheOnly || pluginInfo.onlyPluginCacheConflict)) {
+      return buildReadOnlyPluginCacheOverrideItem(sk, locationSummary, primaryPath, { companionDiffers: true });
+    }
     return {
       key: `skill-override:${sk.name}`,
       kind: 'skill-override',
@@ -51,6 +62,16 @@ function buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdo
   }
 
   const symlinkNote = breakdown.sharedSymlinkCount > 0 ? ' (valid symlinks are preserved)' : '';
+  if (isPluginCacheOnly) {
+    pluginCacheDuplicates.push({
+      sk,
+      locationSummary,
+      primaryPath,
+      symlinkNote,
+      unverifiedCompanion: Boolean(evalRes.unverifiedPluginCompanion),
+    });
+    return { _deferredPluginCacheDuplicate: true };
+  }
   if (evalRes.verdict === 'manual' || evalRes.verdict === 'failed') {
     const safeReason = redactDoctorText(
       evalRes.reason || 'Automatic deduplication is unavailable for these copies',
@@ -189,6 +210,7 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
   brokenHooks.push(...hookHealth.brokenHooks);
 
   const seenDanglingSkillKeys = new Set();
+  const pluginCacheDuplicates = [];
   for (const sk of ecosystem.skills || []) {
     if (!sk || typeof sk !== 'object') continue;
     items.push(...largeSkillFindings(sk, opts.homeDir));
@@ -259,30 +281,36 @@ export function checkEcosystemHealth(ecosystem, opts = {}) {
     const primaryPath = breakdown.countedCopies[0]?.path || paths[0] || null;
     const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
     if (status === 'identical') {
-      const dupItem = buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts);
+      const dupItem = buildIdenticalSkillDoctorItem(sk, locationSummary, primaryPath, breakdown, opts, pluginCacheDuplicates);
       if (dupItem) {
         duplicateSkills.push(sk);
-        items.push(dupItem);
+        if ('kind' in dupItem) items.push(dupItem);
       }
     } else if (status === 'override') {
       duplicateSkills.push(sk);
-      items.push({
-        key: `skill-override:${sk.name}`,
-        kind: 'skill-override',
-        severity: 'info',
-        title: `Skill ${sk.name} (customized override)`,
-        subtitle: 'override (modified)',
-        detail: isShellSafeSkillName(sk.name)
-          ? `Customized local override across ${locationSummary} — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
-          : `Customized local override across ${locationSummary} — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
-        harness: null,
-        path: primaryPath,
-        sizeBytes: 0,
-        skill: sk,
-        actions: primaryPath ? ['preview', 'open-config'] : [],
-      });
+      const pluginInfo = classifySkillPluginCacheCopies(sk);
+      items.push(
+        pluginInfo.onlyPluginCacheConflict
+          ? buildReadOnlyPluginCacheOverrideItem(sk, locationSummary, primaryPath)
+          : {
+              key: `skill-override:${sk.name}`,
+              kind: 'skill-override',
+              severity: 'info',
+              title: `Skill ${sk.name} (customized override)`,
+              subtitle: 'override (modified)',
+              detail: isShellSafeSkillName(sk.name)
+                ? `Customized local override across ${locationSummary} — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
+                : `Customized local override across ${locationSummary} — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
+              harness: null,
+              path: primaryPath,
+              sizeBytes: 0,
+              skill: sk,
+              actions: primaryPath ? ['preview', 'open-config'] : [],
+            }
+      );
     }
   }
+  items.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates));
 
   const winMcp = collectWindowsMcpIssues(ecosystem, opts);
   windowsMcpIssues.push(...winMcp.issues);

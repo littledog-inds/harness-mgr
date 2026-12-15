@@ -6,6 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { isPathInsideDir } from '../fs-safe.js';
+import { isReadOnlyPluginCachePath } from '../skill-roots.js';
 import { redactDoctorText } from '../doctor-tier3.js';
 import { parseMdcFrontmatter } from '../ecosystem/rules.js';
 import { applySkillSplit, planSkillSplit } from '../ecosystem/skill-split.js';
@@ -35,6 +36,7 @@ function isClaudeSkillItem(item) {
  */
 export function skillDisclosureFixTier(item) {
   if (!item || typeof item !== 'object') return null;
+  if (item.readOnlyPluginCache === true || isReadOnlyPluginCachePath(item.path)) return null;
   const key = String(item.key || '');
   if (item.kind === 'skill-budget') {
     if (key.startsWith('skill-budget:monolithic-body:') && typeof item.path === 'string' && item.path.trim()) {
@@ -52,7 +54,8 @@ export function skillDisclosureFixTier(item) {
     if (
       key === 'skill-budget:discovery-tokens:claude' &&
       typeof item.candidateSkillPath === 'string' &&
-      item.candidateSkillPath.trim()
+      item.candidateSkillPath.trim() &&
+      !isReadOnlyPluginCachePath(item.candidateSkillPath)
     ) {
       return TIER2;
     }
@@ -102,6 +105,12 @@ function skipped(item, reason) {
  * @param {any} io
  */
 export function planSkillDisclosureFinding(item, opts, io) {
+  if (item?.readOnlyPluginCache === true || isReadOnlyPluginCachePath(item?.path || item?.candidateSkillPath)) {
+    return skipped(
+      item,
+      'Read-only Claude plugin cache files cannot be edited locally; report upstream to the plugin author or disable the plugin if unused'
+    );
+  }
   const key = String(item?.key || '');
   const cwd = path.resolve(opts.cwd || process.cwd());
 

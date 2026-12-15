@@ -143,3 +143,110 @@ export function skillScopeId(label, dir = null) {
   const slug = key.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
   return slug || 'custom';
 }
+
+const CLAUDE_PLUGIN_CACHE_RE = /(?:^|\/)\.claude\/plugins\/cache(?:\/|$)/i;
+
+/**
+ * True when a skill path resides inside a read-only upstream Claude plugin cache
+ * (`~/.claude/plugins/cache/...`).
+ *
+ * @param {string | null | undefined} skillPath
+ * @returns {boolean}
+ */
+export function isReadOnlyPluginCachePath(skillPath) {
+  if (typeof skillPath !== 'string' || !skillPath.trim()) return false;
+  return CLAUDE_PLUGIN_CACHE_RE.test(skillPath.trim().replace(/\\/g, '/'));
+}
+
+/**
+ * True when a skill copy (scope label and/or path) is an immutable read-only
+ * upstream Claude plugin cache asset (`Claude (plugin)` / `~/.claude/plugins/cache/...`).
+ *
+ * @param {string | null | undefined} scope
+ * @param {string | null | undefined} [skillPath]
+ * @returns {boolean}
+ */
+export function isReadOnlyPluginCacheSkill(scope, skillPath = null) {
+  if (typeof scope === 'string' && scope.trim().toLowerCase() === 'claude (plugin)') return true;
+  return isReadOnlyPluginCachePath(skillPath);
+}
+
+/**
+ * Classify physical copies of a multi-location skill into editable vs read-only
+ * Claude plugin cache copies.
+ *
+ * @param {any} sk
+ * @returns {{
+ *   hasPluginCacheCopy: boolean,
+ *   editableCount: number,
+ *   pluginCacheCount: number,
+ *   onlyPluginCacheDuplicate: boolean,
+ *   onlyPluginCacheConflict: boolean,
+ * }}
+ */
+export function classifySkillPluginCacheCopies(sk) {
+  const seen = new Set();
+  let editableCount = 0;
+  let pluginCacheCount = 0;
+  const editableHashes = new Set();
+  let allEditableHaveHashes = true;
+
+  const ingest = (scope, rawPath, realPath, hash) => {
+    const keySource = typeof realPath === 'string' && realPath.trim()
+      ? realPath.trim()
+      : typeof rawPath === 'string' && rawPath.trim()
+        ? rawPath.trim()
+        : null;
+    if (keySource) {
+      const norm = normalizeFsPath(keySource);
+      if (seen.has(norm)) return;
+      seen.add(norm);
+    }
+    const isPlugin =
+      isReadOnlyPluginCacheSkill(scope, rawPath) || isReadOnlyPluginCachePath(realPath);
+    if (isPlugin) {
+      pluginCacheCount++;
+    } else {
+      editableCount++;
+      if (typeof hash === 'string' && hash) editableHashes.add(hash);
+      else allEditableHaveHashes = false;
+    }
+  };
+
+  const copyHashes = Array.isArray(sk?.copyHashes) ? sk.copyHashes : [];
+  if (copyHashes.length > 0) {
+    for (const rec of copyHashes) {
+      if (!rec || rec.isSymlink || rec.isDanglingSymlink) continue;
+      ingest(rec.scope, rec.path, rec.realPath, rec.hash);
+    }
+  } else {
+    const paths = Array.isArray(sk?.paths) ? sk.paths : [];
+    const scopes = Array.isArray(sk?.scopes) ? sk.scopes : [];
+    if (paths.length > 0) {
+      for (let i = 0; i < paths.length; i++) {
+        const sc = scopes.length === paths.length ? scopes[i] : null;
+        ingest(sc, paths[i], null, null);
+      }
+      if (pluginCacheCount === 0 && scopes.some((s) => isReadOnlyPluginCacheSkill(s))) {
+        pluginCacheCount = 1;
+        editableCount = Math.max(0, editableCount - 1);
+      }
+    } else {
+      for (const sc of scopes) ingest(sc, null, null, null);
+    }
+  }
+
+  const hasPluginCacheCopy = pluginCacheCount > 0;
+  const onlyPluginCacheDuplicate = hasPluginCacheCopy && editableCount < 2;
+  const onlyPluginCacheConflict =
+    onlyPluginCacheDuplicate ||
+    (hasPluginCacheCopy && allEditableHaveHashes && editableHashes.size <= 1);
+
+  return {
+    hasPluginCacheCopy,
+    editableCount,
+    pluginCacheCount,
+    onlyPluginCacheDuplicate,
+    onlyPluginCacheConflict,
+  };
+}

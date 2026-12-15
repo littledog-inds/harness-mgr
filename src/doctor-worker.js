@@ -15,6 +15,8 @@ import { collectDesktopCliItems } from './desktop-cli-companions.js';
 import { collectStatuslineDoctorItems } from './statusline/doctor.js';
 import { buildHarnessArchDoctorItem, buildDesktopArchDoctorItem, collectDesktopCompanionArchDoctorItems, collectUtilityArchDoctorItems } from './doctor/arch.js';
 import { collectArtifactDoctorItems } from './doctor/artifacts.js';
+import { classifySkillPluginCacheCopies } from './skill-roots.js';
+import { buildReadOnlyPluginCacheDuplicateItems, buildReadOnlyPluginCacheOverrideItem } from './doctor/plugin-cache-skills.js';
 
 const DOCTOR_WORKER_URL = new URL('./doctor-worker.js', import.meta.url);
 const DOCTOR_ENGINE_URL = new URL('./doctor.js', import.meta.url);
@@ -399,56 +401,7 @@ export function computeInMemoryDoctorDiagnostics({
 
     items.push(...collectStatuslineDoctorItems(ecosystem.statuslines));
 
-    for (const sk of ecosystem.skills || []) {
-      if (!sk || typeof sk !== 'object') continue;
-      items.push(...largeSkillFindings(sk));
-      const paths = Array.isArray(sk.paths) ? sk.paths : [];
-      const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
-      if (paths.length < 2 && scopes.length < 2) continue;
-
-      const copyPaths = Array.isArray(sk.copyHashes) && sk.copyHashes.length
-        ? sk.copyHashes.map((rec) => rec?.realPath || rec?.path)
-        : paths;
-      const distinctPhysical = new Set(copyPaths.filter(Boolean).map((p) => normalizeFsPath(p)));
-      const physicalCount = typeof sk.physicalCopyCount === 'number'
-        ? sk.physicalCopyCount
-        : distinctPhysical.size || Math.max(paths.length, scopes.length);
-      if (physicalCount < 2) continue;
-
-      const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
-      if (status === 'identical') {
-        items.push({
-          key: `skill-dup:${sk.name}`,
-          kind: 'skill-duplicate',
-          severity: 'warn',
-          title: `Skill ${sk.name} (identical duplicate)`,
-          subtitle: 'identical',
-          detail: `Matching SKILL.md across ${physicalCount} physical copies (${scopes.join(', ')}) — check companion files before deduplicating.`,
-          harness: null,
-          path: paths[0] || null,
-          sizeBytes: 0,
-          skill: sk,
-          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
-        });
-      } else if (status === 'override') {
-        items.push({
-          key: `skill-override:${sk.name}`,
-          kind: 'skill-override',
-          severity: 'info',
-          title: `Skill ${sk.name} (customized override)`,
-          subtitle: 'override (modified)',
-          // Skill names are untrusted frontmatter: only a shell-safe name goes into a suggested command
-          detail: isShellSafeSkillName(sk.name)
-            ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
-            : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
-          harness: null,
-          path: paths[0] || null,
-          sizeBytes: 0,
-          skill: sk,
-          actions: paths[0] ? ['preview', 'open-config'] : [],
-        });
-      }
-    }
+    items.push(...collectInMemorySkillItems(ecosystem.skills));
   }
 
   // Intentional skill overrides the user pinned (#583) stay quiet until the canonical major bumps.
@@ -468,6 +421,73 @@ export function computeInMemoryDoctorDiagnostics({
     nativeDoctorTargets,
     keepLatestOldBackup: keepLatestOldBackup !== false,
   };
+}
+
+function collectInMemorySkillItems(skills) {
+  const out = [];
+  const pluginCacheDuplicates = [];
+  for (const sk of skills || []) {
+    if (!sk || typeof sk !== 'object') continue;
+    out.push(...largeSkillFindings(sk));
+    const paths = Array.isArray(sk.paths) ? sk.paths : [];
+    const scopes = Array.isArray(sk.scopes) ? sk.scopes : [];
+    if (paths.length < 2 && scopes.length < 2) continue;
+
+    const copyPaths = Array.isArray(sk.copyHashes) && sk.copyHashes.length
+      ? sk.copyHashes.map((rec) => rec?.realPath || rec?.path)
+      : paths;
+    const distinctPhysical = new Set(copyPaths.filter(Boolean).map((p) => normalizeFsPath(p)));
+    const physicalCount = typeof sk.physicalCopyCount === 'number'
+      ? sk.physicalCopyCount
+      : distinctPhysical.size || Math.max(paths.length, scopes.length);
+    if (physicalCount < 2) continue;
+
+    const status = sk.duplicateStatus || (sk.isDuplicate ? 'identical' : null);
+    const pluginInfo = classifySkillPluginCacheCopies(sk);
+    const locationSummary = `${physicalCount} physical copies (${scopes.join(', ')})`;
+    if (status === 'identical') {
+      if (pluginInfo.onlyPluginCacheDuplicate) {
+        pluginCacheDuplicates.push({ sk, locationSummary, primaryPath: paths[0] || null });
+      } else {
+        out.push({
+          key: `skill-dup:${sk.name}`,
+          kind: 'skill-duplicate',
+          severity: 'warn',
+          title: `Skill ${sk.name} (identical duplicate)`,
+          subtitle: 'identical',
+          detail: `Matching SKILL.md across ${locationSummary} — check companion files before deduplicating.`,
+          harness: null,
+          path: paths[0] || null,
+          sizeBytes: 0,
+          skill: sk,
+          actions: paths[0] ? ['symlink-skill-dup', 'remove-skill-dup', 'preview'] : [],
+        });
+      }
+    } else if (status === 'override') {
+      out.push(
+        pluginInfo.onlyPluginCacheConflict
+          ? buildReadOnlyPluginCacheOverrideItem(sk, locationSummary, paths[0] || null)
+          : {
+              key: `skill-override:${sk.name}`,
+              kind: 'skill-override',
+              severity: 'info',
+              title: `Skill ${sk.name} (customized override)`,
+              subtitle: 'override (modified)',
+              // Skill names are untrusted frontmatter: only a shell-safe name goes into a suggested command
+              detail: isShellSafeSkillName(sk.name)
+                ? `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor or run \`hm skills sync ${sk.name}\` to resolve (\`hm skills --diff ${sk.name}\` compares the copies).`
+                : `Customized local override across ${Math.max(paths.length, scopes.length)} scopes (${scopes.join(', ')}) — press [f] in Doctor to resolve, or [v] in Ecosystem to compare the copies.`,
+              harness: null,
+              path: paths[0] || null,
+              sizeBytes: 0,
+              skill: sk,
+              actions: paths[0] ? ['preview', 'open-config'] : [],
+            }
+      );
+    }
+  }
+  out.push(...buildReadOnlyPluginCacheDuplicateItems(pluginCacheDuplicates));
+  return out;
 }
 
 function isReplacedByInMemoryPass(item) {

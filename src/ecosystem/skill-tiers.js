@@ -9,7 +9,7 @@ import path from 'node:path';
 import { readFileBoundedSingleFd } from '../diff.js';
 import { isPathInsideDir, lstatSafe } from '../fs-safe.js';
 import { normalizeFsPath } from '../platform.js';
-import { MAX_ECO_READ_BYTES, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
+import { MAX_ECO_READ_BYTES, hashTextNormalized, resolveLocalPathSafe, stripYamlScalar } from './shared.js';
 import { parseSkillFrontmatter } from './skill-frontmatter.js';
 import {
   codeSpanAt,
@@ -79,6 +79,7 @@ export const WORKSPACE_SKILL_ROOTS = Object.freeze([
  *   hasReferencesDir: boolean,
  *   danglingReferences: DanglingReference[],
  *   truncated: boolean,
+ *   contentHash?: string | null,
  * }} SkillDisclosure
  */
 
@@ -669,6 +670,7 @@ export function measureSkillDisclosure({ text, skillRealDir, fallbackName = 'unk
     hasReferencesDir: Boolean(refsSt && refsSt.isDirectory()),
     danglingReferences: skillRealDir ? findDanglingTier3Links(parsed.body, skillRealDir, parsed.bodyStartLine) : [],
     truncated: Boolean(truncated),
+    contentHash: truncated ? null : hashTextNormalized(text),
   };
 }
 
@@ -734,6 +736,7 @@ export function measureSkillFile(skillFile, { fallbackName, containmentRoots = n
  *   scope: string,
  *   path: string,
  *   harnessIds: string[],
+ *   contentHash?: string | null,
  *   disclosure: SkillDisclosure & { realPath?: string, realDir?: string },
  * }} SkillCopy
  */

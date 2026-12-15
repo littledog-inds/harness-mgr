@@ -1067,7 +1067,7 @@ export async function cmdDoctor(rawCtx) {
   // Expanded diagnostics: duplicate & overridden skills
   const skillDiagItems = (diagnostics.items || []).filter((it) => it.kind === 'skill-duplicate' || it.kind === 'skill-override');
   if (skillDiagItems.length > 0) {
-    const dupSkillCnt = skillDiagItems.filter((it) => it.kind === 'skill-duplicate').length;
+    const dupSkillCnt = skillDiagItems.filter((it) => it.kind === 'skill-duplicate' && it.severity !== 'info').length;
     if (dupSkillCnt > 0) issueCount += dupSkillCnt;
     console.log(
       `  ${c.bold(dupSkillCnt > 0 ? c.yellow('[SKILLS]') : c.cyan('[SKILLS]'))} ${skillDiagItems.length} multi-location skill(s):`

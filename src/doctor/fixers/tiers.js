@@ -183,7 +183,10 @@ export function getItemFixTier(item, opts) {
   if (item.kind === 'cache-bloat') {
     return getCacheBloatFixTier(item, FIX_TIERS);
   }
-  if (item.kind === 'skill-duplicate' && item.fixTier === FIX_TIERS.MANUAL_GUIDED) {
+  if (
+    (item.kind === 'skill-duplicate' || item.kind === 'skill-override') &&
+    (item.fixTier === FIX_TIERS.MANUAL_GUIDED || item.readOnlyPluginCache === true)
+  ) {
     return FIX_TIERS.MANUAL_GUIDED;
   }
   if (item.kind === 'state-bloat') {

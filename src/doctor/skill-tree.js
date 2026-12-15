@@ -8,6 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeFsPath } from '../platform.js';
 import { isPathInsideDir, lstatSafe, realpathSafe } from '../fs-safe.js';
+import { isReadOnlyPluginCachePath } from '../skill-roots.js';
 
 export const MAX_SKILL_TREE_FILES = 2000;
 export const MAX_SKILL_TREE_BYTES = 25 * 1024 * 1024;
@@ -509,7 +510,17 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     : opts.fallbackPath
       ? [opts.fallbackPath]
       : [];
-  const empty = { canonical: null, canonFp: null, duplicateDirs: [], skippedReasons: [], totalBytes: 0 };
+  const empty = {
+    canonical: null,
+    canonFp: null,
+    duplicateDirs: [],
+    skippedReasons: [],
+    readOnlyPluginDirs: [],
+    readOnlyPluginCache: false,
+    editableCompanionDiffCount: 0,
+    unverifiedPluginCompanion: false,
+    totalBytes: 0,
+  };
 
   if (rawPaths.length < 2) {
     return { ...empty, verdict: 'noop', reason: 'Fewer than 2 skill locations found' };
@@ -536,11 +547,17 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     : physicalList;
 
   if (rootSpecs && trustedPhysical.length === 0) {
+    const readOnlyPluginDirs = physicalList.filter((p) => isReadOnlyPluginCachePath(p.dir)).map((p) => p.dir);
+    const allPluginCache = readOnlyPluginDirs.length === physicalList.length;
     const verdict = hasUntrustedCompanionDiff(physicalList, fpOpts) ? 'companion-diff' : 'manual';
     return {
       ...empty,
       verdict,
-      reason: 'No skill copy resides in a trusted global skill root; skipping automatic deduplication',
+      readOnlyPluginDirs,
+      readOnlyPluginCache: allPluginCache,
+      reason: allPluginCache
+        ? 'Copies live in the read-only Claude plugin cache and are managed by plugin updates'
+        : 'No skill copy resides in a trusted global skill root; skipping automatic deduplication',
     };
   }
 
@@ -559,8 +576,11 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
 
   const duplicateDirs = [];
   const skippedReasons = [];
+  const readOnlyPluginDirs = [];
   let totalBytes = 0;
   let companionDiffCount = 0;
+  let editableCompanionDiffCount = 0;
+  let unverifiedPluginCompanion = false;
 
   for (const cand of physicalList) {
     if (cand.normReal === canonical.normReal) continue;
@@ -573,9 +593,21 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     if (rootSpecs) {
       const check = validateSkillDirInsideAllowedRoots(cand.dir, rootSpecs, platform, verifyAncestors);
       if (!check.ok) {
-        skippedReasons.push(check.error);
+        const isPluginDir = isReadOnlyPluginCachePath(cand.dir);
+        if (isPluginDir) {
+          readOnlyPluginDirs.push(cand.dir);
+          skippedReasons.push(
+            `Skipped read-only Claude plugin cache copy (${cand.dir}); managed by Claude plugin updates`
+          );
+        } else {
+          skippedReasons.push(check.error);
+        }
         const untrustedFp = fingerprintSkillTree(cand.dir, fpOpts);
-        if (untrustedFp.ok && untrustedFp.treeHash !== canonFp.treeHash) companionDiffCount++;
+        if (!untrustedFp.ok) {
+          if (isPluginDir) unverifiedPluginCompanion = true;
+        } else if (untrustedFp.treeHash !== canonFp.treeHash) {
+          companionDiffCount++;
+        }
         continue;
       }
       targetDir = check.dir;
@@ -587,6 +619,7 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     }
     if (dupFp.treeHash !== canonFp.treeHash) {
       companionDiffCount++;
+      editableCompanionDiffCount++;
       skippedReasons.push(`Companion files differ between ${canonical.dir} and ${targetDir}; review manually`);
       continue;
     }
@@ -594,8 +627,24 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     duplicateDirs.push(targetDir);
   }
 
+  const readOnlyPluginCache =
+    duplicateDirs.length === 0 &&
+    readOnlyPluginDirs.length > 0 &&
+    readOnlyPluginDirs.length === skippedReasons.length;
   if (duplicateDirs.length > 0) {
-    return { verdict: 'identical', reason: null, canonical, canonFp, duplicateDirs, skippedReasons, totalBytes };
+    return {
+      verdict: 'identical',
+      reason: null,
+      canonical,
+      canonFp,
+      duplicateDirs,
+      skippedReasons,
+      readOnlyPluginDirs,
+      readOnlyPluginCache: false,
+      editableCompanionDiffCount,
+      unverifiedPluginCompanion,
+      totalBytes,
+    };
   }
   return {
     verdict: companionDiffCount > 0 ? 'companion-diff' : 'manual',
@@ -604,6 +653,10 @@ export function evaluateSkillDuplicateCopies(sk, opts = {}) {
     canonFp,
     duplicateDirs,
     skippedReasons,
+    readOnlyPluginDirs,
+    readOnlyPluginCache,
+    editableCompanionDiffCount,
+    unverifiedPluginCompanion,
     totalBytes,
   };
 }

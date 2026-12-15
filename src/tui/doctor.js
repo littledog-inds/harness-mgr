@@ -317,7 +317,7 @@ function doctorKindBadge(item) {
       if (sev === 'info') return theme.info(`${icons.avail} rules`);
       return theme.warn(`${icons.warn} rules`);
     case 'skill-duplicate':
-      return theme.warn(`${icons.dup} skill`);
+      return sev === 'info' ? theme.info(`${icons.avail} skill`) : theme.warn(`${icons.dup} skill`);
     case 'skill-override':
       return theme.accent2(`${icons.auto} skill`);
     case 'path':
@@ -1160,7 +1160,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     actionRows.push(autoFix ? `${theme.keyCap('f')} ${theme.accent2('install')}  ${theme.keyCap('i')} ${theme.accent2('discover')}` : `${theme.keyCap('i')} ${theme.accent2('discover')}`);
   } else if (kind === 'skill-duplicate') {
     const sk = item.skill || {};
-    content.push(` ${c.bold(theme.warn(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);
+    content.push(` ${c.bold((normalizeSeverity(item.severity) === 'info' ? theme.info : theme.warn)(sanitizeText(sk.name || item.title || 'Duplicate Skill')))} ${theme.muted('· duplicate skill')}`);
     content.push(sep);
     if (Array.isArray(sk.scopes) && sk.scopes.length > 0) {
       content.push(kvRow('Scopes', theme.subtle(sanitizeText(redactDoctorText(sk.scopes.join(', ')))), innerW));
@@ -1172,7 +1172,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     content.push('');
     pushWrapped(content, item.detail || 'Identical skill copies detected across harnesses.', innerW, theme.subtle);
-    actionRows.push(`${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}`);
+    actionRows.push(isItemAutoFixable(item) ? `${theme.keyCap('f')} ${theme.accent2('symlink/dedupe')}  ${theme.keyCap('v')} ${theme.text('preview')}` : item.path ? `${theme.keyCap('v')} ${theme.text('preview')}  ${theme.keyCap('o')} ${theme.text('open')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}` : `${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
   } else if (kind === 'skill-override') {
     const sk = item.skill || {};
     content.push(` ${c.bold(theme.accent2(sanitizeText(sk.name || item.title || 'Skill Override')))} ${theme.muted('· skill override')}`);
@@ -1189,13 +1189,12 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     }
     content.push('');
     pushWrapped(content, item.detail || 'Customized local skill override across harness locations.', innerW, theme.subtle);
+    const resolvePrefix = isItemAutoFixable(item) ? `${theme.keyCap('f')} ${theme.accent2('resolve')}  ` : '';
     if (item.path) {
-      actionRows.push(
-        `${theme.keyCap('f')} ${theme.accent2('resolve')}  ${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}`
-      );
+      actionRows.push(`${resolvePrefix}${theme.keyCap('v')} ${theme.text('preview/diff')}  ${theme.keyCap('o')} ${theme.text('open')}`);
       actionRows.push(`${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     } else {
-      actionRows.push(`${theme.keyCap('f')} ${theme.accent2('resolve')}  ${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
+      actionRows.push(`${resolvePrefix}${theme.keyCap('a')} ${theme.accent2('ask agent')}`);
     }
   } else if (kind === 'auth-conflict' || kind === 'auth-override') {
     const isWarn = normalizeSeverity(item.severity) === 'warn';
