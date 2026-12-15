@@ -7,8 +7,9 @@ import {
   TROUBLESHOOT_OUTBOX_MAX_BYTES,
   discoverTroubleshootSession,
   enqueueTroubleshootOutboxEvent,
+  validateTroubleshootReportInput,
 } from '../troubleshoot-session.js';
-import { CliError, cleanSingleLine } from './shared.js';
+import { CliError, cleanSingleLine, createAbortError, throwIfAborted } from './shared.js';
 
 const USAGE =
   'hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>] [--title <text>] [--description <text>] [--json]';
@@ -26,27 +27,113 @@ const SUBACTION_TO_TYPE = Object.freeze({
 
 /**
  * Read a bounded UTF-8 payload from an input stream without buffering unbounded bytes.
+ * Honors `signal` so SIGINT/SIGTERM aborts promptly without blocking or enqueueing.
  *
  * @param {any} [stream]
  * @param {number} [maxBytes]
+ * @param {{ signal?: AbortSignal | null }} [opts]
  * @returns {Promise<string>}
  */
-export async function readBoundedStdinText(stream = process.stdin, maxBytes = TROUBLESHOOT_OUTBOX_MAX_BYTES) {
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
-    total += buf.length;
-    if (total > maxBytes) {
-      throw new CliError(`Standard input payload exceeds ${maxBytes} byte limit.`, {
-        exitCode: 2,
-        code: 'PAYLOAD_TOO_LARGE',
-        usage: USAGE,
-      });
-    }
-    chunks.push(buf);
+export async function readBoundedStdinText(
+  stream = process.stdin,
+  maxBytes = TROUBLESHOOT_OUTBOX_MAX_BYTES,
+  { signal = null } = {}
+) {
+  throwIfAborted(signal);
+  if (stream?.readableEnded) return '';
+  if (stream?.destroyed) {
+    throw new CliError('Standard input closed before EOF.', {
+      exitCode: 2,
+      code: 'STDIN_CLOSED',
+      usage: USAGE,
+    });
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const cleanup = () => {
+      stream?.off?.('data', onData);
+      stream?.off?.('end', onEnd);
+      stream?.off?.('error', onError);
+      stream?.off?.('close', onClose);
+      signal?.removeEventListener?.('abort', onAbort);
+    };
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        stream?.pause?.();
+      } catch {
+        // Ignore stream pause errors during abort/error teardown.
+      }
+      reject(err);
+    };
+    const onAbort = () => {
+      finishReject(createAbortError('Interrupted while reading standard input'));
+    };
+    const onData = (chunk) => {
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      total += buf.length;
+      if (total > maxBytes) {
+        finishReject(
+          new CliError(`Standard input payload exceeds ${maxBytes} byte limit.`, {
+            exitCode: 2,
+            code: 'PAYLOAD_TOO_LARGE',
+            usage: USAGE,
+          })
+        );
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      finishResolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const onClose = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        onAbort();
+        return;
+      }
+      finishReject(
+        new CliError('Standard input closed before EOF.', {
+          exitCode: 2,
+          code: 'STDIN_CLOSED',
+          usage: USAGE,
+        })
+      );
+    };
+    const onError = (err) => {
+      finishReject(err);
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    stream.on('data', onData);
+    stream.once('end', onEnd);
+    stream.once('error', onError);
+    stream.once('close', onClose);
+    stream.resume?.();
+  });
 }
 
 /**
@@ -90,10 +177,12 @@ function parseJsonPayloadObject(rawText) {
  * Execute `hm troubleshoot-report <bug|fix|recheck> [--json-stdin] [--session <dir>]`.
  *
  * @param {Record<string, any>} ctx
- * @param {{ stdin?: any, cwd?: string, env?: Record<string, string | undefined>, homeDir?: string, now?: number, writeOut?: (text: string) => void }} [opts]
+ * @param {{ stdin?: any, cwd?: string, env?: Record<string, string | undefined>, homeDir?: string, now?: number, signal?: AbortSignal | null, writeOut?: (text: string) => void }} [opts]
  * @returns {Promise<Record<string, any>>}
  */
 export async function cmdTroubleshootReport(ctx, opts = {}) {
+  const signal = ctx.signal || opts.signal || null;
+  throwIfAborted(signal);
   const flags = ctx.flags || new Set();
   const positional = Array.isArray(ctx.positional) ? ctx.positional : [];
   const subaction = String(positional[0] || '').trim().toLowerCase();
@@ -137,7 +226,8 @@ export async function cmdTroubleshootReport(ctx, opts = {}) {
   /** @type {Record<string, any>} */
   let payload = {};
   if (wantsJsonStdin) {
-    const raw = await readBoundedStdinText(stdinStream, TROUBLESHOOT_OUTBOX_MAX_BYTES);
+    const raw = await readBoundedStdinText(stdinStream, TROUBLESHOOT_OUTBOX_MAX_BYTES, { signal });
+    throwIfAborted(signal);
     payload = parseJsonPayloadObject(raw);
   }
   if (ctx.cliTitle && !payload.title) payload.title = ctx.cliTitle;
@@ -154,6 +244,21 @@ export async function cmdTroubleshootReport(ctx, opts = {}) {
       }
     );
   }
+
+  const schemaCheck = validateTroubleshootReportInput(eventType, payload, {
+    allowCwd: false,
+    allowMcpOnlyProps: false,
+  });
+  if (!schemaCheck.ok) {
+    throw new CliError(schemaCheck.error || 'Invalid troubleshooting report payload.', {
+      exitCode: 2,
+      code: 'INVALID_PAYLOAD',
+      usage: USAGE,
+      examples: EXAMPLES,
+    });
+  }
+
+  throwIfAborted(signal);
 
   if (eventType === 'recheck') {
     const hasExplicitKind = typeof payload.kind === 'string' && payload.kind.trim().length > 0;

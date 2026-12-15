@@ -364,3 +364,199 @@ test('#1026 review: multi-split watching, failed recheck stays Unverified, handl
   }
   assert.equal(cwdCtl.getWatchedCount(), 9, 'Active split sessions must not be silently evicted');
 });
+
+test('#1026 PR #1032 review fixes: async modal reservation, failed ack stops batch, retry dedupe, drainNow pending catch, and host-scoped verification', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+  const sessionsBase = path.join(root, 'sessions');
+
+  // 1. Async openBugReportModal reserves in-flight slot, awaits completion before acking, and preserves outbox on failure
+  const asyncSess = createTroubleshootSession({ baseDir: sessionsBase, trigger: 'doctor-item', item: { key: 'k1', kind: 'config-syntax', harness: { id: 'claude' }, title: 'Bad cfg' } });
+  enqueueTroubleshootOutboxEvent(asyncSess.sessionDir, 'bug-draft', { title: 'Async Draft 1', summary: 'First async draft' });
+  enqueueTroubleshootOutboxEvent(asyncSess.sessionDir, 'bug-draft', { title: 'Async Draft 2', summary: 'Second async draft' });
+  let releaseOpen;
+  let openMode = 'fail';
+  const asyncState = { appVersion: '2.16.0', bugReportModal: null };
+  const asyncOpened = [];
+  const asyncCtl = createTroubleshootReturnController({
+    state: asyncState,
+    configDir: path.join(root, 'async-cfg'),
+    setNotice: () => {},
+    render: () => {},
+    openBugReportModal: (bugOpts) =>
+      new Promise((resolve) => {
+        releaseOpen = () => {
+          if (openMode === 'fail') {
+            resolve(false);
+            return;
+          }
+          asyncState.bugReportModal = { title: bugOpts.troubleshootEvent.title };
+          asyncOpened.push(bugOpts.troubleshootEvent.title);
+          resolve(true);
+        };
+      }),
+  });
+  t.after(() => asyncCtl.stop());
+  const failDrainP = asyncCtl.drainNow(asyncSess);
+  await new Promise((r) => setTimeout(r, 15));
+  // While first modal is opening asynchronously, outbox file must NOT be acknowledged yet
+  assert.equal(fs.readdirSync(asyncSess.outboxDir).filter((n) => n.endsWith('.json')).length, 2);
+  releaseOpen();
+  const failRes = await failDrainP;
+  assert.equal(failRes.drainedCount, 0, 'Failed async modal open must not acknowledge event');
+  assert.equal(fs.readdirSync(asyncSess.outboxDir).filter((n) => n.endsWith('.json')).length, 2);
+
+  openMode = 'ok';
+  const okDrainP = asyncCtl.drainNow(asyncSess);
+  await new Promise((r) => setTimeout(r, 15));
+  // Calling openNextPendingDraft during in-flight async open must be a no-op
+  assert.equal(asyncCtl.openNextPendingDraft(), false);
+  releaseOpen();
+  const okRes = await okDrainP;
+  assert.equal(okRes.drainedCount, 2);
+  assert.deepEqual(asyncOpened, ['Async Draft 1']);
+  assert.equal(asyncCtl.getPendingCount(), 1);
+
+  // 2. Retried fix-report deduplicates field-fixes.jsonl by eventId and fullscreen failure auto-retries via poll timer
+  const retryCfg = path.join(root, 'retry-fix-cfg');
+  const fixSess = createTroubleshootSession({ baseDir: sessionsBase, trigger: 'doctor-item', item: { key: 'k2', kind: 'config-syntax', harness: { id: 'claude' }, title: 'Bad cfg' } });
+  enqueueTroubleshootOutboxEvent(fixSess.sessionDir, 'fix-report', { ruleId: 'config-syntax', harness: 'claude', summary: 'Fixed config once' });
+  let failOnce = true;
+  let openedAfterRetry = false;
+  const retryCtl = createTroubleshootReturnController({
+    state: { appVersion: '2.16.0', bugReportModal: null },
+    configDir: retryCfg,
+    pollIntervalMs: 25,
+    setNotice: () => {},
+    render: () => {},
+    openBugReportModal: () => {
+      if (failOnce) {
+        failOnce = false;
+        return false;
+      }
+      openedAfterRetry = true;
+      return true;
+    },
+    runTargetedRecheck: async () => ({ items: [] }),
+  });
+  t.after(() => retryCtl.stop());
+  await retryCtl.drainNow(fixSess);
+  assert.equal(retryCtl.getWatchedCount(), 1, 'Failed one-shot fullscreen drain must schedule retry polling');
+  await waitUntil(() => openedAfterRetry, 3000, 15, 'auto-retry opens fix-report modal');
+  await waitUntil(() => retryCtl.getWatchedCount() === 0, 3000, 15, 'retry-only session unregisters once drained');
+  assert.equal(readFieldFixRecords({ configDir: retryCfg }).length, 1, 'Retried fix-report must not duplicate field-fixes.jsonl entry');
+
+  // 3. Failed outbox acknowledgement (file swapped before ack) stops batch with warning and does not advance
+  const ackSess = createTroubleshootSession({ baseDir: sessionsBase, trigger: 'text-modal', lines: ['err'] });
+  const ackTs = 1_700_000_005_000;
+  const e1 = enqueueTroubleshootOutboxEvent(ackSess.sessionDir, 'bug-draft', { title: 'Ack Event 1', summary: 'Body 1' }, { now: ackTs });
+  enqueueTroubleshootOutboxEvent(ackSess.sessionDir, 'bug-draft', { title: 'Ack Event 2', summary: 'Body 2' }, { now: ackTs });
+  const ackNotices = [];
+  const ackCtl = createTroubleshootReturnController({
+    state: { appVersion: '2.16.0', bugReportModal: null },
+    configDir: path.join(root, 'ack-cfg'),
+    setNotice: (level, text) => ackNotices.push({ level, text }),
+    render: () => {},
+    openBugReportModal: () => {
+      // Simulate file replaced on disk before ack runs (inode/size changes -> ack returns false)
+      fs.writeFileSync(e1.path, JSON.stringify({ replaced: true, pad: 'x'.repeat(200) }));
+      return true;
+    },
+    now: () => ackTs,
+  });
+  t.after(() => ackCtl.stop());
+  const ackRes = await ackCtl.drainNow(ackSess);
+  assert.equal(ackRes.drainedCount, 0, 'Failed ack must not count event as drained or advance to Event 2');
+  assert.ok(ackNotices.some((n) => n.level === 'warn' && /acknowledge/i.test(n.text)));
+
+  // 4. Throwing openNextPendingDraft during drainNow does not reject drainNow
+  const pendingState = { appVersion: '2.16.0', bugReportModal: { title: 'Busy' } };
+  const pendingSess = createTroubleshootSession({ baseDir: sessionsBase, trigger: 'text-modal', lines: ['err'] });
+  enqueueTroubleshootOutboxEvent(pendingSess.sessionDir, 'bug-draft', { title: 'Queued Throw Draft', summary: 'Body' });
+  const pendingNotices = [];
+  const pendingCtl = createTroubleshootReturnController({
+    state: pendingState,
+    configDir: path.join(root, 'pending-cfg'),
+    setNotice: (level, text) => pendingNotices.push({ level, text }),
+    render: () => {},
+    openBugReportModal: () => {
+      throw new Error('pending open boom');
+    },
+  });
+  t.after(() => pendingCtl.stop());
+  await pendingCtl.drainNow(pendingSess);
+  assert.equal(pendingCtl.getPendingCount(), 1);
+  pendingState.bugReportModal = null;
+  const drainRes = await pendingCtl.drainNow(pendingSess);
+  assert.equal(drainRes.ok, true, 'drainNow must not reject when opening a pending draft throws');
+  assert.equal(pendingCtl.getPendingCount(), 1, 'Throwing pending draft must remain queued');
+  assert.ok(pendingNotices.some((n) => n.level === 'warn' && /pending open boom/.test(n.text)));
+
+  // 5. Host-scoped TUI verification passes cwd: null so project findings in process.cwd() do not produce false Still detected
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const { DEFAULT_CONFIG } = await import('../src/config.js');
+  const { runTui } = await import('../src/tui.js');
+  const seenDoctorCwds = [];
+  let hostSplitDir = null;
+  const harnesses = [{ id: 'claude', name: 'Claude Code', installed: true, inPath: true, activePath: process.execPath, duplicates: [] }];
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  stdin.isTTY = true;
+  stdout.isTTY = true;
+  stdin.setRawMode = () => {};
+  const scopedTui = await runTui({
+    stdin,
+    stdout,
+    signalTarget: new EventEmitter(),
+    exitFn: () => {},
+    escapeCodeTimeout: 5,
+    env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
+    services: {
+      configFileExists: () => true,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, viewMode: 'full', askAgent: 'claude', welcomeCompleted: true, lastSeenVersion: '9.9.9' }),
+      saveConfig: () => {}, saveConfigSafe: () => ({ ok: true }), replaceConfigSafe: () => ({ ok: true }),
+      loadWslCache: () => ({}), resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }), attachDiskFootprints: () => {},
+      scanHostHarnessesFast: async () => ({ harnesses, artifacts: [] }),
+      scanHostHarnesses: async () => ({ harnesses, artifacts: [] }),
+      listWslDistros: async () => ({ available: false, distros: [] }),
+      scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
+      scanRunningProcesses: async () => ({ available: false, byHarness: new Map(), byDesktop: new Map(), activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+      scanInstalledUtilitiesAsync: async () => [],
+      scanEcosystem: async () => ({ mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }),
+      runDoctorDiagnostics: (opts) => {
+        seenDoctorCwds.push(opts.cwd);
+        // Project finding only exists when cwd is non-null (default TUI cwd)
+        const hasProjectFinding = opts.cwd !== null;
+        return {
+          items: hasProjectFinding
+            ? [{ key: 'cfg:proj:claude', kind: 'config-syntax', harness: { id: 'claude' }, title: 'Project cfg' }]
+            : [],
+          summary: { errors: hasProjectFinding ? 1 : 0, warnings: 0, info: 0 },
+        };
+      },
+      checkLatestVersions: async () => {}, checkUtilityLatestVersions: async () => {}, checkSelfUpdate: async () => null, refreshRemoteRegistry: async () => ({ ok: false }),
+      copyToClipboardAsync: async () => true,
+      troubleshootPollMs: 25,
+      fieldFixConfigDir: path.join(root, 'scoped-fix-cfg'),
+      createTroubleshootSession: (opts) => createTroubleshootSession({ ...opts, baseDir: sessionsBase }),
+      detectActiveMux: async () => ({ active: true, backend: 'tmux', inSessionEnv: true, supportsSplitHandoff: true }),
+      openSplitHandoff: async (_cmd, _args, opts) => { hostSplitDir = opts.cwd; return { ok: true, backend: 'tmux' }; },
+    },
+  });
+  try {
+    await waitUntil(() => !scopedTui.state.loading, 10000, 20, 'scopedTui loaded');
+    scopedTui.state.textModal = { title: 'Err', lines: ['global config syntax error'], scrollOffset: 0 };
+    stdin.write('a');
+    await waitUntil(() => hostSplitDir !== null, 5000, 15, 'host split launched');
+    scopedTui.state.textModal = null;
+    enqueueTroubleshootOutboxEvent(hostSplitDir, 'fix-report', { ruleId: 'config-syntax', harness: 'claude', summary: 'Fixed global config' });
+    await waitUntil(() => scopedTui.state.bugReportModal?.contextKind === 'troubleshoot-fix', 5000, 15, 'host fix-report modal opens');
+    assert.ok(seenDoctorCwds.includes(null), 'Host-scoped TUI fix verification must run Doctor with cwd: null');
+    assert.match(scopedTui.state.bugReportModal.body, /Doctor Recheck:\*\* Resolved/);
+  } finally {
+    scopedTui.exitAltScreen({ skipTty: true });
+    stdin.destroy();
+    stdout.destroy();
+  }
+});

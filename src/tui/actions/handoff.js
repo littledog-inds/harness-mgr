@@ -1,9 +1,11 @@
+import path from 'node:path';
 import { IS_WIN } from '../../platform.js';
+import { lstatSafe, realpathSafe } from '../../fs-safe.js';
 import { formatSafeAgentName } from '../actions.js';
 import { getPasteShortcutLabel } from '../troubleshoot.js';
 import { createTroubleshootReturnController, prepareTroubleshootSessionLaunch } from '../troubleshoot-return.js';
 import { shouldUseSplitHandoff } from '../../mux/index.js';
-import { cachedHandoffModule, loadHandoffModule } from '../default-services.js';
+import { cachedHandoffModule, loadDoctorWorkerModule, loadHandoffModule } from '../default-services.js';
 import { buildTerminalRestoreSequence } from '../render.js';
 import { getUiGlyphs } from '../../ansi.js';
 
@@ -17,6 +19,104 @@ export class HandoffController {
     this.handoffAbortController = null;
     this.activeHandoff = null;
     this.savedHandoffTermios = null;
+    const computeLiveHarnessProbe = () => {
+      const harnesses = Array.isArray(session.state.harnesses) ? session.state.harnesses : [];
+      const isOffline =
+        typeof session.state.sessionUiOverrides?.offlineMode === 'boolean'
+          ? session.state.sessionUiOverrides.offlineMode
+          : session.state.config?.offlineMode === true;
+      return !isOffline && !harnesses.some((h) => h?.needsLiveProbe === true);
+    };
+    const isAccessibleWorkspaceDir = (dirPath) => {
+      if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+      const st = lstatSafe(dirPath);
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+      return Boolean(realpathSafe(dirPath));
+    };
+    const defaultRunTargetedRecheck = async (filter, targetSession) => {
+      if (session.lifecycle.exited || filter?.explicitCwdUsed === true) return null;
+      const scope = targetSession?.triggerScope === 'workspace' ? 'workspace' : 'host';
+      const rawTargetCwd = scope === 'workspace' ? (targetSession?.originCwd || null) : null;
+      const targetCwd = rawTargetCwd && isAccessibleWorkspaceDir(rawTargetCwd) ? rawTargetCwd : null;
+      await session.refresh.refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
+      if (
+        session.lifecycle.exited ||
+        !session.inventory.doctorFsReady ||
+        session.state.inventoryStale === true ||
+        !Array.isArray(session.state.harnesses)
+      ) {
+        return null;
+      }
+      const liveHarnessProbe = computeLiveHarnessProbe();
+      if (scope === 'workspace' && !targetCwd) {
+        return {
+          items: [],
+          targetCwd: null,
+          alreadyRefreshedTui: true,
+          detectors: { desktop: false, nodeRuntime: false, liveProbes: false, liveHarnessProbe, workspace: false },
+        };
+      }
+      if (
+        scope === 'workspace' &&
+        targetCwd &&
+        path.resolve(targetCwd) === path.resolve(process.cwd()) &&
+        Array.isArray(session.state.doctorDiagnostics?.items)
+      ) {
+        return {
+          ...session.state.doctorDiagnostics,
+          targetCwd,
+          alreadyRefreshedTui: true,
+          detectors: {
+            desktop: Boolean(session.state.detectDesktopApps && session.state.desktopInfo),
+            nodeRuntime: Boolean(session.state.doctorDiagnostics?.nodeRuntime),
+            liveProbes: false,
+            liveHarnessProbe,
+            workspace: true,
+          },
+        };
+      }
+      const recheckCtrl = new AbortController();
+      session.lifecycle.exitAbortControllers?.add(recheckCtrl);
+      try {
+        const scopedEcosystem = await Promise.resolve(
+          session.runEcosystemScan({ cwd: targetCwd, skipCacheWrite: true, signal: recheckCtrl.signal })
+        );
+        if (session.lifecycle.exited || recheckCtrl.signal.aborted || !scopedEcosystem || typeof scopedEcosystem !== 'object') {
+          return null;
+        }
+        const doctorOpts = {
+          harnesses: session.state.harnesses,
+          artifacts: session.state.artifacts,
+          ecosystem: scopedEcosystem,
+          desktopInfo: session.state.desktopInfo,
+          detectDesktopApps: session.state.detectDesktopApps,
+          keepLatestOldBackup: session.state.config?.keepLatestOldBackup !== false,
+          nodeRuntime: session.state.doctorDiagnostics?.nodeRuntime || null,
+          cwd: targetCwd,
+          signal: recheckCtrl.signal,
+        };
+        const scopedDiag = session.hasCustomDoctorService
+          ? await Promise.resolve(session.services.runDoctorDiagnostics(doctorOpts))
+          : await (await loadDoctorWorkerModule()).runDoctorDiagnosticsAsync(doctorOpts);
+        if (session.lifecycle.exited || recheckCtrl.signal.aborted || !scopedDiag || !Array.isArray(scopedDiag.items)) {
+          return null;
+        }
+        return {
+          ...scopedDiag,
+          targetCwd,
+          alreadyRefreshedTui: true,
+          detectors: {
+            desktop: Boolean(session.state.detectDesktopApps && session.state.desktopInfo),
+            nodeRuntime: Boolean(scopedDiag?.nodeRuntime),
+            liveProbes: false,
+            liveHarnessProbe,
+            workspace: Boolean(targetCwd),
+          },
+        };
+      } finally {
+        session.lifecycle.exitAbortControllers?.delete(recheckCtrl);
+      }
+    };
     this.troubleshootReturn = createTroubleshootReturnController({
       state: session.state,
       setNotice: (...args) => session.notices.setNotice(...args),
@@ -24,17 +124,13 @@ export class HandoffController {
       openBugReportModal: (...args) => session.reports.openBugReportModal(...args),
       refreshDoctor: async () => {
         await session.refresh.refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
-        const harnesses = Array.isArray(session.state.harnesses) ? session.state.harnesses : [];
-        const isOffline =
-          typeof session.state.sessionUiOverrides?.offlineMode === 'boolean'
-            ? session.state.sessionUiOverrides.offlineMode
-            : session.state.config?.offlineMode === true;
-        const liveHarnessProbe = !isOffline && !harnesses.some((h) => h?.needsLiveProbe === true);
+        const liveHarnessProbe = computeLiveHarnessProbe();
         return !session.lifecycle.exited &&
           session.inventory.doctorFsReady &&
           Array.isArray(session.state.doctorDiagnostics?.items)
           ? {
               ...session.state.doctorDiagnostics,
+              targetCwd: process.cwd(),
               detectors: {
                 desktop: Boolean(session.state.detectDesktopApps && session.state.desktopInfo),
                 nodeRuntime: Boolean(session.state.doctorDiagnostics?.nodeRuntime),
@@ -45,10 +141,11 @@ export class HandoffController {
             }
           : null;
       },
+      runTargetedRecheck:
+        typeof session.rawServices.runTargetedRecheck === 'function'
+          ? session.rawServices.runTargetedRecheck
+          : defaultRunTargetedRecheck,
       isExited: () => session.lifecycle.exited,
-      ...(typeof session.rawServices.runTargetedRecheck === 'function'
-        ? { runTargetedRecheck: session.rawServices.runTargetedRecheck }
-        : {}),
       ...(typeof session.rawServices.troubleshootPollMs === 'number'
         ? { pollIntervalMs: session.rawServices.troubleshootPollMs }
         : {}),
@@ -202,7 +299,6 @@ export class HandoffController {
       stdin,
       state,
       remoteRequested,
-      passedRemoteOpts,
     } = this.session;
     const { startInteractiveHandoff } = this.session.services;
     if (lifecycle.exited || this.tuiSuspended || this.handoffPending || !agent?.cmd) return;
@@ -227,9 +323,11 @@ export class HandoffController {
     const pasteKey = getPasteShortcutLabel(process.platform);
     const pasteAction =
       process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
-    const remoteReadOnly = Boolean(
-      (state.remoteControl?.active || remoteRequested) && passedRemoteOpts?.allowMutations !== true
-    );
+    const rc = state.remoteControl;
+    const remoteActive = Boolean(rc?.enabled || rc?.active);
+    const remoteReadOnly = remoteActive
+      ? rc.readonly === true || rc.allowMutations !== true
+      : Boolean(remoteRequested);
     const launchPlan = prepareTroubleshootSessionLaunch({
       agent,
       bundle,
@@ -253,6 +351,35 @@ export class HandoffController {
       );
       screen.render();
       return;
+    }
+    if (
+      copied &&
+      agent.usesClipboardOnly &&
+      typeof launchPlan.clipboardBundle === 'string' &&
+      launchPlan.clipboardBundle !== bundle &&
+      typeof notices.copyTextToClipboardAsync === 'function'
+    ) {
+      const updatedCopied = await notices
+        .copyTextToClipboardAsync(launchPlan.clipboardBundle, { signal: probeCtrl.signal })
+        .catch(() => false);
+      if (lifecycle.exited || !this.handoffPending || this.handoffGen !== myHandoffGen || probeCtrl.signal.aborted) {
+        releasePending();
+        return;
+      }
+      if (!updatedCopied) {
+        releasePending();
+        state.textModal = {
+          title: 'Redacted Troubleshooting Bundle',
+          lines: launchPlan.clipboardBundle.split('\n'),
+          scrollOffset: 0,
+        };
+        notices.setNotice(
+          'warn',
+          'Clipboard unavailable for sandbox instructions — showing redacted bundle locally'
+        );
+        screen.render();
+        return;
+      }
     }
     const args = launchPlan.buildArgs(null);
 

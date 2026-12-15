@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { redactSensitiveOutput } from '../redaction.js';
 import { buildRedactedDoctorHandoffPrompt } from '../doctor-tier3.js';
 import {
+  TROUBLESHOOT_CONTEXT_MAX_BYTES,
   TROUBLESHOOT_MCP_SERVER_NAME,
 } from '../troubleshoot-session.js';
+import { buildOriginWorkspaceMaskers } from '../troubleshoot-context.js';
 import {
   buildSafeCmdBatchArgs,
   resolveWindowsCmdExe,
@@ -140,6 +142,48 @@ export function buildSandboxTroubleshootPrompt({
   return sanitizeShortPrompt(raw, 220);
 }
 
+const OVERSIZED_MODAL_REDACT_MARKER =
+  '[... oversized output omitted (> 512 KiB): safe structural secret redaction cannot be guaranteed ...]';
+
+/**
+ * Wrap a redacted diagnostic bundle with isolated sandbox instructions for clipboard-only
+ * harnesses (e.g. Aider, Pi, Hermes, or Windows `.cmd` shims) that do not receive a CLI
+ * prompt argument or automatically load `AGENTS.md`.
+ * Applies the same fail-closed >512 KiB redaction and origin-workspace masking as session files.
+ *
+ * @param {string} bundle
+ * @param {{ allowWrite?: boolean, trigger?: string, triggerScope?: string, originCwd?: string | null, homeDir?: string }} [opts]
+ * @returns {string}
+ */
+export function buildSandboxClipboardBundle(
+  bundle,
+  { allowWrite = true, trigger = 'doctor-item', triggerScope = 'host', originCwd = null, homeDir } = {}
+) {
+  const writeNote = allowWrite
+    ? 'Write tools (`hm_backup_create`, `hm_doctor_fix`) are enabled via `hm_troubleshoot` MCP.'
+    : 'Read-only MCP mode: inspect and guide fixes without mutating via `hm_doctor_fix`.';
+  const header = [
+    '## Harness Manager (`hm`) Troubleshooting Sandbox',
+    'You are running in an isolated temporary scratch workspace (NOT the user\'s project repository).',
+    `- Full redacted diagnostics are in \`context.md\` and \`context.json\` (trigger: \`${trigger}\`, scope: \`${triggerScope}\`). ${writeNote}`,
+    '- Read `AGENTS.md` for full instructions. Return results via `hm_troubleshoot` MCP (`hm_session_context`, `hm_doctor_recheck`, `hm_session_draft_bug`, `hm_session_report_fix`) or CLI fallback:',
+    '  - `hm troubleshoot-report recheck --json-stdin`',
+    '  - `hm troubleshoot-report bug --json-stdin`',
+    '  - `hm troubleshoot-report fix --json-stdin`',
+    '- NEVER run `gh issue create`, `hm bug-report --gh`, or `hm bug-report --open` directly, and never print raw secrets.',
+  ].join('\n');
+  const rawBody = typeof bundle === 'string' ? bundle.trim() : '';
+  if (!rawBody) return header;
+  const maskers = buildOriginWorkspaceMaskers(originCwd, homeDir);
+  const maskText = (text) => maskers.reduce((acc, re) => acc.replace(re, '<workspace>'), text);
+  const preMasked = maskers.length > 0 ? maskText(rawBody) : rawBody;
+  const safeBody =
+    preMasked.length > TROUBLESHOOT_CONTEXT_MAX_BYTES
+      ? OVERSIZED_MODAL_REDACT_MARKER
+      : maskText(redactSensitiveOutput(preMasked, { homeDir, maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES }));
+  return `${header}\n\n${safeBody}`;
+}
+
 /**
  * Build final launch args for a troubleshooting agent (prefixArgs + optional MCP args + prompt args).
  *
@@ -214,7 +258,14 @@ function normalizeRedactedLines(lines, homeDir, truncatedHead = false) {
       ? lines
       : '';
   if (!rawJoined) return [];
-  const flat = redactSensitiveOutput(rawJoined, { homeDir, truncatedHead }).split('\n');
+  if (rawJoined.length > TROUBLESHOOT_CONTEXT_MAX_BYTES) {
+    return [OVERSIZED_MODAL_REDACT_MARKER];
+  }
+  const flat = redactSensitiveOutput(rawJoined, {
+    homeDir,
+    truncatedHead,
+    maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES,
+  }).split('\n');
   while (flat.length > 0 && flat[flat.length - 1] === '') {
     flat.pop();
   }

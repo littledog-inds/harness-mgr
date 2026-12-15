@@ -14,6 +14,7 @@ import {
 import {
   MCP_SESSION_TOOL_NAMES,
   checkRecheckDetectorCoverage,
+  filterDoctorItemsForRecheck,
   resolveActiveMcpSession,
   resolveSessionDoctorCwd,
 } from '../src/mcp-server-session.js';
@@ -560,4 +561,145 @@ test('#1026 review fixes: workspace subtype coverage, explicit ruleId harness sc
   await hexSrv.handleMessage({ jsonrpc: '2.0', id: 54, method: 'tools/call', params: { name: 'hm_doctor', arguments: {} } });
   assert.equal(hexSeenCwds.length, 2);
   assert.ok(hexSeenCwds.every((c) => typeof c === 'string' && c.length > 0), 'Ordinary 24-hex checkout must not be forced into host-only mode');
+});
+
+test('#1026 PR #1032 review fixes: subrule matching, 300KiB session context, expiry revalidation, targetless recheck, and skill-budget coverage', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+  const wsDir = path.join(root, 'repo');
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  // 1. skill-budget, skill-eager-load, and skill-broken-reference require workspace cwd,
+  //    skill-eager-load:startup-import is supported, and arch:x64-only requires desktop coverage
+  for (const kind of ['skill-budget', 'skill-eager-load', 'skill-broken-reference', 'skill-eager-load:startup-import']) {
+    assert.equal(checkRecheckDetectorCoverage({ kind, targetCwd: null }).covered, false, `${kind} requires workspace cwd`);
+    assert.equal(checkRecheckDetectorCoverage({ kind, targetCwd: wsDir }).covered, true);
+  }
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'arch:x64-only', diagnostics: { items: [] } }).covered, false);
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'arch:x64-only', diagnostics: { items: [], detectDesktopApps: true } }).covered, true);
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'arch:x64-only', harness: 'codex', primaryKey: 'arch:codex', diagnostics: { items: [] } }).covered, true, 'Harness arch:x64-only must not require desktop detector');
+  assert.equal(
+    checkRecheckDetectorCoverage({
+      kind: 'skill-budget:monolithic-body',
+      targetCwd: wsDir,
+      diagnostics: { items: [{ key: 'skill-budget:scan-incomplete', kind: 'skill-budget' }] },
+    }).covered,
+    false,
+    'Truncated skill scan must stay unverified for skill-budget subrule rechecks'
+  );
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'instruction-hygiene:mdc-frontmatter', targetCwd: wsDir }).covered, false, 'Project-audit-only subrule must stay unverified on host diagnostics');
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'instruction-hygiene:mdc-frontmatter', targetCwd: wsDir, detectors: { projectAudit: true } }).covered, true);
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'config-syntax:escape', targetCwd: wsDir }).covered, false);
+  assert.equal(checkRecheckDetectorCoverage({ kind: 'instruction-hygiene:nonexistent-subrule', targetCwd: wsDir }).covered, false);
+  assert.equal(
+    filterDoctorItemsForRecheck(
+      [{ key: 'config-syntax:oversized:1', kind: 'config-syntax', ruleId: 'config-syntax:skipped', path: '/tmp/cfg.json' }],
+      { kind: 'config-syntax:json' }
+    ).length,
+    0,
+    'Canonical ruleId config-syntax:skipped must not re-infer config-syntax:json from filename'
+  );
+  assert.equal(
+    filterDoctorItemsForRecheck(
+      [{ key: 'instruction-hygiene:import-missing:/repo/CLAUDE.md:3:@missing.md', kind: 'instruction-hygiene', ruleId: 'instruction-hygiene:claude-import' }],
+      { kind: 'instruction-hygiene:import-missing' }
+    ).length,
+    1,
+    'Key-encoded subrule filter must still match when broader canonical ruleId is projected'
+  );
+
+  // 2. Canonical subrule filter matches findings whose subtype is encoded only in key
+  const subSession = createTroubleshootSession({
+    baseDir: path.join(root, 'sub-sess'),
+    trigger: 'doctor-item',
+    triggerScope: 'workspace',
+    originCwd: wsDir,
+    item: { key: 'instruction-hygiene:duplicate-paragraph:abc123', kind: 'instruction-hygiene', severity: 'warn', title: 'Duplicate paragraph', path: path.join(wsDir, 'CLAUDE.md') },
+  });
+  let currentNow = subSession.createdAt + 1000;
+  const subSrv = createMcpServer({
+    sessionDir: subSession.sessionDir,
+    allowWrite: false,
+    handlerDeps: {
+      now: () => currentNow,
+      loadConfig: () => ({ keepLatestOldBackup: true }),
+      loadModule: async (key) => {
+        if (key === 'ecosystemShared') return { isRemoteOrWslUncPath: () => false, resolveLocalPathSafe: (p) => ({ ok: true, path: path.resolve(p), isDirectory: true }) };
+        if (key === 'registry') return { getActiveRegistry: async () => ({}) };
+        if (key === 'scanner') return { scanHostHarnesses: async () => ({ harnesses: [] }), scanLeftoverArtifacts: () => [] };
+        if (key === 'ecosystem') return { scanEcosystemAsync: async () => ({ mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }) };
+        if (key === 'doctorWorker') {
+          return {
+            runDoctorDiagnosticsAsync: async () => ({
+              items: [{ key: 'instruction-hygiene:duplicate-paragraph:abc123', kind: 'instruction-hygiene', severity: 'warn', title: 'Duplicate paragraph' }],
+              summary: { errors: 0, warnings: 1, info: 0 },
+            }),
+          };
+        }
+        throw new Error(`Unexpected module ${key}`);
+      },
+    },
+  });
+  await initServer(subSrv);
+  const subRec = await subSrv.handleMessage({
+    jsonrpc: '2.0',
+    id: 60,
+    method: 'tools/call',
+    params: { name: 'hm_doctor_recheck', arguments: { kind: 'instruction-hygiene:duplicate-paragraph', notifyTui: false } },
+  });
+  assert.equal(subRec.result.structuredContent.ok, true);
+  assert.equal(subRec.result.structuredContent.resolved, false, 'Subrule filter must match finding encoded only in key');
+  assert.equal(subRec.result.structuredContent.remainingCount, 1);
+
+  // 3. After 24h expiry, hm_doctor_recheck (even with notifyTui: false) and hm_session_report_fix must reject
+  currentNow = subSession.expiresAt + 5000;
+  const expRec = await subSrv.handleMessage({
+    jsonrpc: '2.0',
+    id: 61,
+    method: 'tools/call',
+    params: { name: 'hm_doctor_recheck', arguments: { kind: 'instruction-hygiene:duplicate-paragraph', notifyTui: false } },
+  });
+  assert.equal(expRec.result.isError, true, 'Expired session must be rejected by hm_doctor_recheck');
+  assert.match(expRec.result.content[0].text, /expired/i);
+  const expFix = await subSrv.handleMessage({
+    jsonrpc: '2.0',
+    id: 62,
+    method: 'tools/call',
+    params: { name: 'hm_session_report_fix', arguments: { summary: 'Too late fix' } },
+  });
+  assert.equal(expFix.result.isError, true, 'Expired session must be rejected by hm_session_report_fix');
+
+  // 4. 300 KiB single output line survives hm_session_context response redaction, and Run/Text modal recheck without kind/harness stays unverified
+  const longLine = `LINE_START_${'x'.repeat(300 * 1024)}_LINE_END`;
+  const runSess = createTroubleshootSession({
+    baseDir: path.join(root, 'run-sess'),
+    trigger: 'run-modal',
+    lines: [longLine],
+  });
+  let doctorCalled = 0;
+  const runSrv = createMcpServer({
+    sessionDir: runSess.sessionDir,
+    allowWrite: false,
+    handlerDeps: {
+      loadConfig: () => ({ keepLatestOldBackup: true }),
+      loadModule: async (key) => {
+        if (key === 'registry') return { getActiveRegistry: async () => ({}) };
+        if (key === 'scanner') return { scanHostHarnesses: async () => ({ harnesses: [] }), scanLeftoverArtifacts: () => [] };
+        if (key === 'ecosystem') return { scanEcosystemAsync: async () => ({ mcpServers: [], mcpGroups: [], skills: [], lsps: [], configs: [], rules: [], hooks: [] }) };
+        if (key === 'doctorWorker') return { runDoctorDiagnosticsAsync: async () => { doctorCalled++; return { items: [], summary: { errors: 0, warnings: 0, info: 0 } }; } };
+        throw new Error(`Unexpected module ${key}`);
+      },
+    },
+  });
+  await initServer(runSrv);
+  const ctxRes = await runSrv.handleMessage({ jsonrpc: '2.0', id: 63, method: 'tools/call', params: { name: 'hm_session_context', arguments: {} } });
+  const returnedLine = ctxRes.result.structuredContent.context.primary.lines[0];
+  assert.ok(returnedLine.includes('LINE_START_') && returnedLine.includes('_LINE_END'), '300 KiB line must survive hm_session_context redaction');
+
+  const noTargetRec = await runSrv.handleMessage({ jsonrpc: '2.0', id: 64, method: 'tools/call', params: { name: 'hm_doctor_recheck', arguments: {} } });
+  assert.equal(noTargetRec.result.structuredContent.ok, false);
+  assert.equal(noTargetRec.result.structuredContent.verified, false);
+  assert.equal(noTargetRec.result.structuredContent.verifiedStatus, 'unverified');
+  assert.equal(noTargetRec.result.structuredContent.notifiedTui, false);
+  assert.equal(doctorCalled, 0, 'Targetless Run/Text modal recheck must not scan host or claim resolved');
 });

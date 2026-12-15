@@ -11,6 +11,8 @@ import { isPathInsideDir, realpathSafe } from '../src/fs-safe.js';
 import { DEFAULT_CONFIG, normalizeConfig } from '../src/config.js';
 import {
   buildAgentMcpArgs,
+  buildSandboxClipboardBundle,
+  buildTroubleshootingBundle,
   listTroubleshootingAgents,
   resolveEffectiveTroubleshootAllowWrite,
 } from '../src/tui/troubleshoot.js';
@@ -430,12 +432,122 @@ test('#1026 review fixes: split env strips inherited token, forwards HM_CACHE_DI
   assert.deepEqual(openedTitles, ['Draft 1']);
   assert.equal(ctrl.getPendingCount(), 1, 'Draft 2 must be queued behind Draft 1');
 
-  // 4. openNextPendingDraft retains the draft when openBugReportModal throws and succeeds on retry
-  shouldThrow = true;
-  assert.throws(() => ctrl.openNextPendingDraft(), /modal boom/);
-  assert.equal(ctrl.getPendingCount(), 1, 'Failed openNextPendingDraft must keep queued draft for retry');
+  // 4. openNextPendingDraft retains the draft, emits a warning, and does not throw when openBugReportModal fails
+  const warnNotices = [];
+  const ctrlWarn = createTroubleshootReturnController({
+    state: {},
+    setNotice: (level, text) => warnNotices.push({ level, text }),
+    render: () => {},
+    openBugReportModal: (opts) => {
+      if (shouldThrow) throw new Error('modal boom');
+      openedTitles.push(opts.troubleshootEvent.title);
+    },
+    getTopActiveModal: () => null,
+    now: () => ts,
+  });
+  const sessWarn = createTroubleshootSession({ baseDir: path.join(root, 'warn-sess'), trigger: 'text-modal', lines: ['a'] });
+  enqueueTroubleshootOutboxEvent(sessWarn.sessionDir, 'bug-draft', { title: 'Warn Draft 1', summary: 'Body 1' }, { now: ts });
+  enqueueTroubleshootOutboxEvent(sessWarn.sessionDir, 'bug-draft', { title: 'Warn Draft 2', summary: 'Body 2' }, { now: ts });
   shouldThrow = false;
-  assert.equal(ctrl.openNextPendingDraft(), true);
-  assert.equal(ctrl.getPendingCount(), 0);
-  assert.deepEqual(openedTitles, ['Draft 1', 'Draft 2']);
+  await ctrlWarn.drainNow(sessWarn);
+  assert.equal(ctrlWarn.getPendingCount(), 1);
+  shouldThrow = true;
+  assert.equal(ctrlWarn.openNextPendingDraft(), false, 'Failed openNextPendingDraft must catch and return false');
+  assert.equal(ctrlWarn.getPendingCount(), 1, 'Failed openNextPendingDraft must keep queued draft for retry');
+  assert.ok(warnNotices.some((n) => n.level === 'warn' && /modal boom/.test(n.text)));
+  shouldThrow = false;
+  assert.equal(ctrlWarn.openNextPendingDraft(), true);
+  assert.equal(ctrlWarn.getPendingCount(), 0);
+
+  // 5. Fullscreen env forwards resolved HM_CACHE_DIR (even when relative) and clipboard-only launch wraps bundle with sandbox instructions
+  const relCachePlan = prepareTroubleshootSessionLaunch({
+    agent: { id: 'aider', name: 'Aider', cmd: '/usr/bin/aider', usesClipboardOnly: true, argsBuilder: () => [] },
+    bundle: 'Original diagnostic bundle',
+    shortPrompt: 'fallback',
+    copied: true,
+    state: { appVersion: '2.16.0', config: { troubleshootAllowWrite: true } },
+    env: { HM_CACHE_DIR: '.relative-hm-cache' },
+    createSession: (opts) => createTroubleshootSession({ ...opts, baseDir: path.join(root, 'rel-cache-sess') }),
+  });
+  const fsEnv = relCachePlan.buildFullscreenEnv({ HM_CACHE_DIR: '.relative-hm-cache', PATH: '/usr/bin' });
+  assert.equal(fsEnv.HM_CACHE_DIR, path.resolve('.relative-hm-cache'), 'Fullscreen env must forward resolved HM_CACHE_DIR');
+  assert.ok(relCachePlan.clipboardBundle.includes('AGENTS.md'), 'Clipboard-only launch must introduce AGENTS.md');
+  assert.ok(relCachePlan.clipboardBundle.includes('context.md'), 'Clipboard-only launch must introduce context.md');
+  assert.ok(relCachePlan.clipboardBundle.includes('hm troubleshoot-report'), 'Clipboard-only launch must introduce CLI fallback');
+  assert.ok(relCachePlan.clipboardBundle.includes('Original diagnostic bundle'), 'Clipboard-only launch must preserve redacted bundle');
+
+  // 5b. Oversized JSON password array fails closed in BOTH buildTroubleshootingBundle and buildSandboxClipboardBundle,
+  //     and private originCwd is masked in clipboard handoffs
+  const clipTailSecret = 'opaque_clipboard_tail_secret_777888';
+  const oversizedClipBundle = buildTroubleshootingBundle({
+    title: 'Huge output',
+    lines: ['{', '"password": [', `"${'p'.repeat(530 * 1024)}",`, `"${clipTailSecret}"`, ']', '}'],
+  });
+  assert.ok(!oversizedClipBundle.includes(clipTailSecret), 'buildTroubleshootingBundle must fail closed on oversized JSON password array');
+  const wrappedOver = buildSandboxClipboardBundle(oversizedClipBundle, {
+    allowWrite: false,
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd: '/srv/client-private-clip',
+  });
+  assert.ok(!wrappedOver.includes(clipTailSecret));
+  const wrappedOrigin = buildSandboxClipboardBundle('Error at /srv/client-private-clip/app.js', {
+    allowWrite: false,
+    trigger: 'run-modal',
+    triggerScope: 'host',
+    originCwd: '/srv/client-private-clip',
+  });
+  assert.ok(!wrappedOrigin.includes('client-private-clip'), 'buildSandboxClipboardBundle must mask originCwd');
+
+  // 6. HandoffController enforces effective remoteControl.readonly even when allowMutations is true
+  const remoteSessions = [];
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  stdin.isTTY = true;
+  stdout.isTTY = true;
+  stdin.setRawMode = () => {};
+  const claudeHarness = [{ id: 'claude', name: 'Claude Code', installed: true, inPath: true, activePath: process.execPath, duplicates: [] }];
+  const remoteTui = await runTui({
+    stdin,
+    stdout,
+    signalTarget: new EventEmitter(),
+    exitFn: () => {},
+    escapeCodeTimeout: 5,
+    env: { ...process.env, TERM: 'xterm-256color', HM_NO_WELCOME: '1' },
+    remoteControl: { enabled: true, readonly: true, allowMutations: true },
+    services: {
+      configFileExists: () => true,
+      loadConfig: () => ({ ...DEFAULT_CONFIG, troubleshootAllowWrite: true, viewMode: 'full', askAgent: 'claude', welcomeCompleted: true, lastSeenVersion: '9.9.9' }),
+      saveConfig: () => {}, saveConfigSafe: () => ({ ok: true }), replaceConfigSafe: () => ({ ok: true }),
+      loadWslCache: () => ({}), resolveIconMode: () => ({ mode: 'unicode', setting: 'unicode' }), attachDiskFootprints: () => {},
+      scanHostHarnessesFast: async () => ({ harnesses: claudeHarness, artifacts: [] }),
+      scanHostHarnesses: async () => ({ harnesses: claudeHarness, artifacts: [] }),
+      listWslDistros: async () => ({ available: false, distros: [] }),
+      scanDesktopApps: async () => ({ apps: [], installed: [], appxAvailable: false }),
+      scanRunningProcesses: async () => ({ available: false, byHarness: new Map(), byDesktop: new Map(), activeProcesses: [], totalAiRamBytes: 0, wslVm: { running: false, ramBytes: 0 } }),
+      scanInstalledUtilitiesAsync: async () => [],
+      scanEcosystem: async () => ({ configs: [], mcpServers: [], mcpGroups: [], skills: [], lsps: [], rules: [] }),
+      checkLatestVersions: async () => {}, checkUtilityLatestVersions: async () => {}, checkSelfUpdate: async () => null, refreshRemoteRegistry: async () => ({ ok: false }),
+      copyToClipboardAsync: async () => true,
+      createTroubleshootSession: (opts) => {
+        const s = createTroubleshootSession({ ...opts, baseDir: path.join(root, 'remote-ro-sess') });
+        remoteSessions.push(s);
+        return s;
+      },
+      detectActiveMux: async () => ({ active: true, backend: 'tmux', inSessionEnv: true, supportsSplitHandoff: true }),
+      openSplitHandoff: async () => ({ ok: true, backend: 'tmux' }),
+    },
+  });
+  try {
+    await waitUntil(() => !remoteTui.state.loading, 10000, 20, 'remoteTui loaded');
+    remoteTui.state.remoteControl = { enabled: true, readonly: true, allowMutations: true };
+    remoteTui.state.textModal = { title: 'Error details', lines: ['err'], scrollOffset: 0 };
+    stdin.write('a');
+    await waitUntil(() => remoteSessions.length === 1, 5000, 15, 'remote readonly troubleshoot session created');
+    assert.equal(remoteSessions[0].allowWrite, false, 'Effective remoteControl.readonly=true must win over allowMutations=true');
+  } finally {
+    remoteTui.exitAltScreen({ skipTty: true });
+    stdin.destroy();
+    stdout.destroy();
+  }
 });

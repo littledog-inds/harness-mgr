@@ -33,7 +33,7 @@ function buildDoctorTroubleshootContext(item, state) {
   return {
     trigger: 'doctor-item',
     triggerScope,
-    originCwd: triggerScope === 'workspace' ? originCwd : null,
+    originCwd,
     item,
     siblingItems,
     appVersion: state?.appVersion,

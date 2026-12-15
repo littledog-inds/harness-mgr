@@ -12,6 +12,7 @@ import { loadConfigReadOnly as loadConfigReadOnlyDefault } from './config.js';
 import { getItemFixTier } from './doctor-fixers.js';
 import { MCP_EXTRA_READ_TOOL_DEFINITIONS, MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES, createExtendedToolHandlers } from './mcp-server-tools.js';
 import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveMcpSessionBinding, resolveSessionDoctorCwd } from './mcp-server-session.js';
+import { TROUBLESHOOT_CONTEXT_MAX_BYTES } from './troubleshoot-context.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -245,6 +246,9 @@ export function validateSchemaValue(value, schema, fieldPath = 'arguments') {
     if (!Array.isArray(value)) {
       return { ok: false, error: `${fieldPath} must be an array` };
     }
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+      return { ok: false, error: `${fieldPath} must have at most ${schema.maxItems} items` };
+    }
     if (schema.items && typeof schema.items === 'object') {
       for (let i = 0; i < value.length; i++) {
         const itemRes = validateSchemaValue(value[i], schema.items, `${fieldPath}[${i}]`);
@@ -267,12 +271,15 @@ export function validateSchemaValue(value, schema, fieldPath = 'arguments') {
  * Recursively redact secrets, credential containers, and home directory paths from any JSON-serializable payload.
  *
  * @param {unknown} value
- * @param {{ homeDir?: string }} [opts]
+ * @param {{ homeDir?: string, maxInputChars?: number }} [opts]
  * @returns {any}
  */
 export function redactPayloadDeep(value, opts = {}) {
   const homeDir = typeof opts?.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : os.homedir();
-  const redactOpts = { homeDir };
+  const redactOpts = {
+    homeDir,
+    ...(Number.isInteger(opts?.maxInputChars) ? { maxInputChars: opts.maxInputChars } : {}),
+  };
   const seen = new WeakSet();
 
   /**
@@ -1997,12 +2004,13 @@ function buildMcpToolsMap(options, homeDir) {
   const allowWrite = options.allowWrite === true;
   const activeSession = resolveMcpSessionBinding(options);
   const envObj = options.env || process.env;
+  const effectiveNow = options.now ?? options.handlerDeps?.now;
   const defaultHandlers = createDefaultToolHandlers({
     ...(isPlainObject(options.handlerDeps) ? options.handlerDeps : {}),
     session: activeSession,
     allowWrite, homeDir,
     sessionToken: envObj?.HM_TROUBLESHOOT_SESSION_TOKEN ?? null,
-    now: typeof options.now === 'number' ? () => options.now : options.now,
+    now: typeof effectiveNow === 'number' ? () => effectiveNow : effectiveNow,
   });
   const customHandlers = isPlainObject(options.toolHandlers) ? options.toolHandlers : {};
   /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any> }>} */
@@ -2338,7 +2346,10 @@ export function createMcpServer(options = {}) {
         if (requestSignal.aborted) {
           throw requestSignal.reason instanceof Error ? requestSignal.reason : new Error('Cancelled by client');
         }
-        const redactedPayload = redactPayloadDeep(rawPayload, { homeDir });
+        const redactedPayload = redactPayloadDeep(rawPayload, {
+          homeDir,
+          ...(toolName === 'hm_session_context' ? { maxInputChars: TROUBLESHOOT_CONTEXT_MAX_BYTES } : {}),
+        });
         // Compact: the result is sent twice (text and `structuredContent`) into an LLM context.
         const serialized = JSON.stringify(redactedPayload);
         debugLog('mcp:tool:done', { tool: toolName, ok: true, bytes: Buffer.byteLength(serialized, 'utf8') });

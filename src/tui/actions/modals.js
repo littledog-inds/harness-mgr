@@ -7,10 +7,11 @@ import { getTabId, getTopActiveModal } from '../state.js';
 import { getListForTab } from '../lists.js';
 import { loadPersistedActivity } from './activity.js';
 
-export function buildModalTroubleshootContext(m, appVersion) {
+export function buildModalTroubleshootContext(m, appVersion, originCwd = process.cwd()) {
   return {
     trigger: 'run-modal',
     triggerScope: 'host',
+    originCwd,
     title: m?.title || 'Command Output',
     commandLabel: m?.commandLabel || null,
     ok: m?.running ? undefined : m?.ok,
@@ -26,10 +27,11 @@ export function buildModalTroubleshootContext(m, appVersion) {
   };
 }
 
-export function buildTextModalTroubleshootContext(tm, appVersion) {
+export function buildTextModalTroubleshootContext(tm, appVersion, originCwd = process.cwd()) {
   return {
     trigger: 'text-modal',
     triggerScope: 'host',
+    originCwd,
     title: tm?.title || 'Details',
     commandLabel: tm?.url || null,
     ok: typeof tm?.title === 'string' && tm.title.startsWith('Error') ? false : undefined,

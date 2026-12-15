@@ -520,8 +520,12 @@ export function checkCodexAgentsBudget(c) {
         }
       }
 
+      const normCodexHome = codexHomeDir ? normalizeFsPath(path.resolve(codexHomeDir)) : null;
       if (chainFiles.length > 0 && totalBytes > maxBytes) {
         const primaryPath = chainFiles[chainFiles.length - 1].filePath;
+        const usesWorkspaceChain = chainFiles.some(
+          (f) => !normCodexHome || normalizeFsPath(path.dirname(path.resolve(f.filePath))) !== normCodexHome
+        );
         const limitStr = `${formatLimitBytes(maxBytes)} (${maxBytes} B)`;
         pushItem({
           key: `instruction-size:codex-chain:${normalizeFsPath(primaryPath)}`,
@@ -531,6 +535,7 @@ export function checkCodexAgentsBudget(c) {
           subtitle: `${formatBytes(totalBytes)} / ${formatLimitBytes(maxBytes)}`,
           detail: `Cumulative Codex instruction chain (${chainFiles.length} file${chainFiles.length === 1 ? '' : 's'}) totals ${formatBytes(totalBytes)} (${totalBytes} bytes), exceeding project_doc_max_bytes (${limitStr}). Codex silently truncates trailing rules and files once the cap is reached. Trim instructions or increase project_doc_max_bytes in ~/.codex/config.toml.`,
           harness: 'codex',
+          ...(usesWorkspaceChain ? { scope: 'workspace' } : {}),
           path: primaryPath,
           sizeBytes: totalBytes,
           actions: ['preview', 'open-config'],

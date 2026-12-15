@@ -1,5 +1,6 @@
 // Redacted troubleshooting context builders, Doctor sibling collectors, and preview formatters (#1026).
 
+import os from 'node:os';
 import path from 'node:path';
 import { isPathInsideDir, realpathSafe } from './fs-safe.js';
 import { redactSensitiveOutput } from './redaction.js';
@@ -48,6 +49,184 @@ export function isAlwaysWorkspaceDoctorKind(kind, primaryKey = null) {
   );
 }
 
+const DISALLOWED_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const CWD_INPUT_SCHEMA = Object.freeze({
+  type: 'string',
+  minLength: 1,
+  maxLength: 1024,
+  description: 'Optional local project/workspace directory path (remote/UNC/WSL network paths are rejected).',
+});
+
+export const TROUBLESHOOT_REPORT_INPUT_SCHEMAS = Object.freeze({
+  recheck: Object.freeze({
+    type: 'object',
+    additionalProperties: false,
+    properties: Object.freeze({
+      kind: Object.freeze({
+        type: 'string',
+        minLength: 1,
+        maxLength: 120,
+        description: 'Optional Doctor diagnostic kind / ruleId to filter (defaults to the session primary finding kind).',
+      }),
+      harness: Object.freeze({
+        type: 'string',
+        minLength: 1,
+        maxLength: 120,
+        description: 'Optional harness id to filter (defaults to the session primary harness when applicable).',
+      }),
+      cwd: CWD_INPUT_SCHEMA,
+      notifyTui: Object.freeze({
+        type: 'boolean',
+        description: 'Notify the live hm TUI via the session outbox to refresh Doctor (default true).',
+      }),
+    }),
+  }),
+  'bug-draft': Object.freeze({
+    type: 'object',
+    additionalProperties: false,
+    required: Object.freeze(['title', 'summary']),
+    properties: Object.freeze({
+      title: Object.freeze({ type: 'string', minLength: 3, maxLength: 160, description: 'Short descriptive bug title.' }),
+      summary: Object.freeze({ type: 'string', minLength: 3, maxLength: 4000, description: 'Redacted problem summary.' }),
+      reproSteps: Object.freeze({
+        type: 'array',
+        maxItems: 20,
+        items: Object.freeze({ type: 'string', maxLength: 400 }),
+        description: 'Optional ordered reproduction steps.',
+      }),
+      rootCause: Object.freeze({ type: 'string', maxLength: 2000, description: 'Optional diagnosed root cause.' }),
+      expectedBehavior: Object.freeze({ type: 'string', maxLength: 1000, description: 'Optional expected behavior.' }),
+      actualBehavior: Object.freeze({ type: 'string', maxLength: 1000, description: 'Optional observed behavior.' }),
+      ruleId: Object.freeze({ type: 'string', maxLength: 120, description: 'Optional Doctor rule/kind id.' }),
+      harness: Object.freeze({ type: 'string', maxLength: 120, description: 'Optional harness id.' }),
+    }),
+  }),
+  'fix-report': Object.freeze({
+    type: 'object',
+    additionalProperties: false,
+    required: Object.freeze(['summary']),
+    properties: Object.freeze({
+      summary: Object.freeze({ type: 'string', minLength: 3, maxLength: 2000, description: 'Concise summary of the fix applied.' }),
+      rootCause: Object.freeze({ type: 'string', maxLength: 2000, description: 'Optional root cause that triggered the finding.' }),
+      stepsTaken: Object.freeze({
+        type: 'array',
+        maxItems: 20,
+        items: Object.freeze({ type: 'string', maxLength: 400 }),
+        description: 'Optional concrete fix steps performed.',
+      }),
+      ruleImprovement: Object.freeze({
+        type: 'string',
+        maxLength: 2000,
+        description: 'Optional suggestion to improve hm Doctor detection, guidance, or auto-fixers.',
+      }),
+      ruleId: Object.freeze({ type: 'string', maxLength: 120, description: 'Optional Doctor rule/kind id.' }),
+      harness: Object.freeze({ type: 'string', maxLength: 120, description: 'Optional harness id.' }),
+      recheck: Object.freeze({
+        type: 'boolean',
+        description: 'Run a targeted Doctor recheck immediately to verify Resolved vs Still detected (default true).',
+      }),
+      cwd: CWD_INPUT_SCHEMA,
+    }),
+  }),
+});
+
+function validateInputValue(value, schema, fieldPath) {
+  if (!schema || typeof schema !== 'object') return { ok: true };
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return { ok: false, error: `${fieldPath} must be a JSON object` };
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return { ok: false, error: `${fieldPath} must be a plain JSON object` };
+    }
+    const props = schema.properties || {};
+    for (const reqKey of schema.required || []) {
+      if (!Object.prototype.hasOwnProperty.call(value, reqKey) || value[reqKey] === undefined) {
+        return { ok: false, error: `Missing required property "${reqKey}" at ${fieldPath}` };
+      }
+    }
+    for (const key of Object.keys(value)) {
+      if (DISALLOWED_SCHEMA_KEYS.has(key)) {
+        return { ok: false, error: `Disallowed property name "${key}" at ${fieldPath}` };
+      }
+      if (!Object.prototype.hasOwnProperty.call(props, key)) {
+        if (schema.additionalProperties === false) {
+          return { ok: false, error: `Unknown property "${key}" at ${fieldPath}` };
+        }
+        continue;
+      }
+      if (value[key] === undefined) continue;
+      const child = validateInputValue(value[key], props[key], `${fieldPath}.${key}`);
+      if (!child.ok) return child;
+    }
+    return { ok: true };
+  }
+  if (schema.type === 'boolean') {
+    return typeof value === 'boolean' ? { ok: true } : { ok: false, error: `${fieldPath} must be a boolean` };
+  }
+  if (schema.type === 'string') {
+    if (typeof value !== 'string') return { ok: false, error: `${fieldPath} must be a string` };
+    if (typeof schema.minLength === 'number' && value.length < schema.minLength) {
+      return { ok: false, error: `${fieldPath} must have length >= ${schema.minLength}` };
+    }
+    if (typeof schema.maxLength === 'number' && value.length > schema.maxLength) {
+      return { ok: false, error: `${fieldPath} must have length <= ${schema.maxLength}` };
+    }
+    return { ok: true };
+  }
+  if (schema.type === 'array') {
+    if (!Array.isArray(value)) return { ok: false, error: `${fieldPath} must be an array` };
+    if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) {
+      return { ok: false, error: `${fieldPath} must have at most ${schema.maxItems} items` };
+    }
+    if (schema.items) {
+      for (let i = 0; i < value.length; i++) {
+        const itemRes = validateInputValue(value[i], schema.items, `${fieldPath}[${i}]`);
+        if (!itemRes.ok) return itemRes;
+      }
+    }
+    return { ok: true };
+  }
+  return { ok: true };
+}
+
+/**
+ * Validate a raw troubleshooting report payload against the shared MCP/CLI input schema
+ * (enforcing types, string lengths, array item limits, and `additionalProperties: false`).
+ *
+ * @param {'recheck' | 'bug-draft' | 'fix-report'} type
+ * @param {unknown} payload
+ * @param {{ allowCwd?: boolean, allowMcpOnlyProps?: boolean }} [opts]
+ * @returns {{ ok: boolean, error?: string }}
+ */
+export function validateTroubleshootReportInput(type, payload, { allowCwd = true, allowMcpOnlyProps = true } = {}) {
+  const baseSchema = Object.prototype.hasOwnProperty.call(TROUBLESHOOT_REPORT_INPUT_SCHEMAS, type)
+    ? TROUBLESHOOT_REPORT_INPUT_SCHEMAS[type]
+    : null;
+  if (!baseSchema) {
+    return { ok: false, error: `Unsupported troubleshoot report type "${String(type)}".` };
+  }
+  if (allowCwd && allowMcpOnlyProps) {
+    return validateInputValue(payload, baseSchema, 'payload');
+  }
+  /** @type {Record<string, any>} */
+  const filteredProps = { ...baseSchema.properties };
+  if (!allowCwd) delete filteredProps.cwd;
+  if (!allowMcpOnlyProps) {
+    delete filteredProps.notifyTui;
+    delete filteredProps.recheck;
+  }
+  return validateInputValue(payload, { ...baseSchema, properties: filteredProps }, 'payload');
+}
+
+const WORKSPACE_RECHECK_SKILL_KINDS = new Set([
+  'skill-budget',
+  'skill-eager-load',
+  'skill-broken-reference',
+]);
+
 /**
  * Return `true` when Doctor's detector for this kind/subtype only runs when `cwd` is non-null
  * (so a zero-match host-only recheck with `targetCwd: null` must remain Unverified).
@@ -60,14 +239,30 @@ export function requiresWorkspaceCwdForRecheck(kind, primaryKey = null) {
   if (isAlwaysWorkspaceDoctorKind(kind, primaryKey)) return true;
   const normKind = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : '';
   const normKey = typeof primaryKey === 'string' && primaryKey.trim() ? primaryKey.trim().toLowerCase() : '';
+  const baseKind = normKind.includes(':') ? normKind.slice(0, normKind.indexOf(':')) : normKind;
+  if (baseKind && WORKSPACE_RECHECK_SKILL_KINDS.has(baseKind)) {
+    return true;
+  }
+  if (
+    !normKind &&
+    (normKey.startsWith('skill-budget:') ||
+      normKey.startsWith('skill-eager-load:') ||
+      normKey.startsWith('skill-broken-reference:'))
+  ) {
+    return true;
+  }
   if (
     normKind === 'instruction-size:startup-budget' ||
+    normKind === 'instruction-size:manifest-limit' ||
     normKind === 'instruction-hygiene:duplicate-paragraph' ||
     normKind === 'instruction-hygiene:deprecated-cursorrules'
   ) {
     return true;
   }
-  if ((normKind === 'instruction-size' || !normKind) && normKey.startsWith('instruction-size:startup-budget:')) {
+  if (
+    (normKind === 'instruction-size' || !normKind) &&
+    (normKey.startsWith('instruction-size:startup-budget:') || normKey.startsWith('instruction-size:manifest-'))
+  ) {
     return true;
   }
   if (
@@ -200,8 +395,9 @@ export function extractDoctorItemHarnessId(item) {
  * @param {{ maxSiblings?: number }} [opts]
  * @returns {any[]}
  */
-export function collectSiblingDoctorFindings(primaryItem, allItems, { maxSiblings = 30 } = {}) {
+export function collectSiblingDoctorFindings(primaryItem, allItems, { maxSiblings = Infinity } = {}) {
   if (!primaryItem || !Array.isArray(allItems) || allItems.length === 0) return [];
+  const limit = Number.isFinite(maxSiblings) && maxSiblings > 0 ? Math.floor(maxSiblings) : Infinity;
   const primaryRule = extractDoctorItemRuleId(primaryItem);
   const primaryHarness = extractDoctorItemHarnessId(primaryItem);
   const primaryKey = primaryItem?.key ?? null;
@@ -215,20 +411,36 @@ export function collectSiblingDoctorFindings(primaryItem, allItems, { maxSibling
     const sameHarness = Boolean(primaryHarness && candHarness && candHarness === primaryHarness);
     if (sameRule || sameHarness) {
       siblings.push(cand);
-      if (siblings.length >= maxSiblings) break;
+      if (siblings.length >= limit) break;
     }
   }
   return siblings;
 }
 
+function isStrictNonHomeAncestorDir(candidateDir, childDir, resolvedHomeDirs) {
+  if (!candidateDir || !childDir) return false;
+  if (candidateDir === childDir) return false;
+  if (candidateDir === path.parse(candidateDir).root) return false;
+  if (resolvedHomeDirs.has(candidateDir)) return false;
+  // Never treat hidden global config directories directly under home (e.g. ~/.claude, ~/.codex, ~/.config)
+  // as workspace ancestors when hm is launched inside a subdirectory like ~/.claude/skills/my-skill.
+  if (resolvedHomeDirs.has(path.dirname(candidateDir)) && path.basename(candidateDir).startsWith('.')) {
+    return false;
+  }
+  return isPathInsideDir(childDir, candidateDir);
+}
+
 /**
  * Determine whether a Doctor item is workspace-scoped (`'workspace'`) or host-scoped (`'host'`).
+ * Preserves workspace scan provenance for explicit workspace tags, descendant files, and
+ * ancestor-chain workspace files (e.g. `repo/AGENTS.md` when hm runs in `repo/packages/app`).
  *
  * @param {any} item
  * @param {string | null | undefined} [originCwd]
+ * @param {{ homeDir?: string }} [opts]
  * @returns {'host' | 'workspace'}
  */
-export function inferDoctorTriggerScope(item, originCwd = null) {
+export function inferDoctorTriggerScope(item, originCwd = null, opts = {}) {
   if (!item || typeof item !== 'object') return 'host';
   const scopeStr = typeof item.scope === 'string' ? item.scope.trim().toLowerCase() : '';
   if (scopeStr === 'workspace' || scopeStr === 'project' || item.isWorkspace === true || item.workspace === true) {
@@ -241,17 +453,34 @@ export function inferDoctorTriggerScope(item, originCwd = null) {
   }
   const rawPath = item.path || item.file || item.configPath || null;
   if (typeof rawPath === 'string' && rawPath.trim() && typeof originCwd === 'string' && originCwd.trim()) {
+    const rawHome = typeof opts?.homeDir === 'string' && opts.homeDir.trim() ? opts.homeDir.trim() : os.homedir();
+    const resolvedHomeDirs = new Set();
+    if (rawHome) {
+      const lexHome = path.resolve(rawHome);
+      resolvedHomeDirs.add(lexHome);
+      const realHome = realpathSafe(lexHome);
+      if (realHome) resolvedHomeDirs.add(realHome);
+    }
+
     const lexicalCwd = path.resolve(originCwd);
     const lexicalTarget = path.resolve(rawPath);
     if (isPathInsideDir(lexicalTarget, lexicalCwd)) {
       return 'workspace';
     }
+    const lexicalTargetDir = path.dirname(lexicalTarget);
+    if (isStrictNonHomeAncestorDir(lexicalTargetDir, lexicalCwd, resolvedHomeDirs)) {
+      return 'workspace';
+    }
     const resolvedCwd = realpathSafe(lexicalCwd) || lexicalCwd;
-    const realParent = realpathSafe(path.dirname(lexicalTarget));
+    const realParent = realpathSafe(lexicalTargetDir);
     const resolvedTarget =
       realpathSafe(lexicalTarget) ||
       (realParent ? path.join(realParent, path.basename(lexicalTarget)) : lexicalTarget);
     if (isPathInsideDir(resolvedTarget, resolvedCwd)) {
+      return 'workspace';
+    }
+    const resolvedTargetDir = realParent || path.dirname(resolvedTarget);
+    if (isStrictNonHomeAncestorDir(resolvedTargetDir, resolvedCwd, resolvedHomeDirs)) {
       return 'workspace';
     }
   }
@@ -462,10 +691,17 @@ export function fitContextJsonToByteCap(contextObj, maxBytes = TROUBLESHOOT_CONT
   }
   if (Array.isArray(contextObj?.siblings) && Buffer.byteLength(json, 'utf8') > maxBytes) {
     contextObj.truncated = true;
-    while (contextObj.siblings.length > 0 && Buffer.byteLength(json, 'utf8') > maxBytes) {
-      contextObj.siblings.pop();
-      json = serialize();
+    const allSiblings = contextObj.siblings;
+    let lo = 0;
+    let hi = allSiblings.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      contextObj.siblings = allSiblings.slice(0, mid);
+      if (Buffer.byteLength(serialize(), 'utf8') <= maxBytes) lo = mid;
+      else hi = mid - 1;
     }
+    contextObj.siblings = allSiblings.slice(0, lo);
+    json = serialize();
   }
   if (Buffer.byteLength(json, 'utf8') > maxBytes && contextObj?.primary && typeof contextObj.primary === 'object') {
     contextObj.truncated = true;
@@ -493,13 +729,22 @@ function redactBoundedModalLines(rawLines, { homeDir, originMaskers, truncatedHe
 
   // Redact BEFORE applying the 400-line cutoff so multiline secrets (e.g. JSON arrays, YAML blocks,
   // PEM blocks) that start before line N-400 are scrubbed with full key/header context intact.
+  // If raw output exceeds 512 Ki chars, omit it fail-closed because slicing the head before
+  // structural secret filtering could discard an opening `"password": [` while retaining array values.
   const maxRedactChars = TROUBLESHOOT_CONTEXT_MAX_BYTES;
   const fullText = physical.join('\n');
   const preMasked = originMaskers?.length ? maskOriginWorkspaceText(fullText, originMaskers) : fullText;
-  const exceededRedactCap = preMasked.length > maxRedactChars;
+  if (preMasked.length > maxRedactChars) {
+    return {
+      lines: ['[... oversized output omitted (> 512 KiB): safe structural secret redaction cannot be guaranteed ...]'],
+      totalLines,
+      truncatedHead: true,
+      truncated: true,
+    };
+  }
   const redactedText = redactSensitiveOutput(preMasked, {
     homeDir,
-    truncatedHead: Boolean(truncatedHead) || exceededRedactCap,
+    truncatedHead: Boolean(truncatedHead),
     maxInputChars: maxRedactChars,
   });
   const finalMasked = originMaskers?.length ? maskOriginWorkspaceText(redactedText, originMaskers) : redactedText;
@@ -511,14 +756,14 @@ function redactBoundedModalLines(rawLines, { homeDir, originMaskers, truncatedHe
   return {
     lines: capped,
     totalLines: Math.max(totalLines, redactedLines.length),
-    truncatedHead: Boolean(truncatedHead) || exceededRedactCap || exceededLineCap,
-    truncated: exceededRedactCap,
+    truncatedHead: Boolean(truncatedHead) || exceededLineCap,
+    truncated: false,
   };
 }
 
 function buildRawSessionContextArtifacts(opts) {
   const homeDir = opts.homeDir;
-  const originMaskers = buildOriginWorkspaceMaskers(opts.originCwd, homeDir);
+  const originMaskers = buildOriginWorkspaceMaskers(opts.redactCwd || opts.originCwd, homeDir);
   const trigger = opts.trigger === 'run-modal' || opts.trigger === 'text-modal' ? opts.trigger : 'doctor-item';
   const triggerScope = opts.triggerScope === 'workspace' ? 'workspace' : 'host';
   const envInfo = {
@@ -533,7 +778,30 @@ function buildRawSessionContextArtifacts(opts) {
     const rawSiblings = Array.isArray(opts.siblingItems)
       ? opts.siblingItems
       : collectSiblingDoctorFindings(opts.item, opts.allDoctorItems);
-    const siblings = rawSiblings.map((s) => projectRedactedDoctorItem(s, { homeDir, originMaskers }));
+    const contextObj = {
+      schema: TROUBLESHOOT_CONTEXT_SCHEMA,
+      sessionId: opts.sessionId,
+      createdAt: opts.createdAtIso,
+      trigger,
+      triggerScope,
+      allowWrite: Boolean(opts.allowWrite),
+      environment: envInfo,
+      primary,
+      siblings: [],
+    };
+    // Project siblings incrementally so huge inventories stop as soon as the 512 KiB context byte cap is reached.
+    let usedBytes = Buffer.byteLength(`${JSON.stringify(contextObj, null, 2)}\n`, 'utf8') + 32;
+    for (const rawSibling of rawSiblings) {
+      const projected = projectRedactedDoctorItem(rawSibling, { homeDir, originMaskers });
+      const entryLines = JSON.stringify(projected, null, 2).split('\n').length;
+      const entryBytes = Buffer.byteLength(JSON.stringify(projected, null, 2), 'utf8') + entryLines * 4 + 4;
+      if (usedBytes + entryBytes > TROUBLESHOOT_CONTEXT_MAX_BYTES) {
+        contextObj.truncated = true;
+        break;
+      }
+      contextObj.siblings.push(projected);
+      usedBytes += entryBytes;
+    }
     const primaryForPrompt = primary.kind.startsWith('statusline-')
       ? { ...opts.item, detail: undefined }
       : opts.item;
@@ -565,17 +833,7 @@ function buildRawSessionContextArtifacts(opts) {
       );
     };
     return {
-      contextObj: {
-        schema: TROUBLESHOOT_CONTEXT_SCHEMA,
-        sessionId: opts.sessionId,
-        createdAt: opts.createdAtIso,
-        trigger,
-        triggerScope,
-        allowWrite: Boolean(opts.allowWrite),
-        environment: envInfo,
-        primary,
-        siblings,
-      },
+      contextObj,
       renderMarkdown,
       primaryMeta: {
         primaryKind: primary.kind,

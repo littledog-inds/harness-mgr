@@ -271,3 +271,86 @@ test('#1026 review fixes: CLI rejects unsupported cwd override and does not inhe
   assert.equal(drained.events[1].ruleId, 'hook-hygiene');
   assert.equal(drained.events[1].harness, null, 'fix with explicit ruleId must not inherit primaryHarness');
 });
+
+test('#1026 PR #1032 review fixes: CLI honors AbortSignal on open stdin and enforces shared MCP input schema', async (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+  const session = createTroubleshootSession({
+    baseDir: path.join(root, 'sessions'),
+    trigger: 'doctor-item',
+    item: { key: 'cfg:claude', kind: 'config-syntax', ruleId: 'config-syntax', severity: 'error', harness: { id: 'claude' }, title: 'Claude cfg' },
+  });
+
+  // 1. Aborting ctx.signal while stdin is still open rejects promptly with AbortError and never enqueues
+  const openStdin = new Readable({ read() {} });
+  const ctrl = new AbortController();
+  const pending = cmdTroubleshootReport(
+    { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir, signal: ctrl.signal },
+    { stdin: openStdin, env: {}, writeOut: () => {} }
+  );
+  ctrl.abort();
+  await assert.rejects(() => pending, (err) => err?.name === 'AbortError');
+  openStdin.push(JSON.stringify({ title: 'Late title', summary: 'Late summary' }));
+  openStdin.push(null);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(drainTroubleshootOutbox(session.sessionDir).events.length, 0, 'Aborted stdin read must never enqueue');
+
+  // 2. Shared MCP schema validation rejects wrong types (e.g. string reproSteps), oversized arrays, and unknown keys
+  await assert.rejects(
+    () =>
+      cmdTroubleshootReport(
+        { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir },
+        { stdin: streamFromText(JSON.stringify({ title: 'Valid bug', summary: 'Valid summary', reproSteps: 'not-an-array' })), env: {}, writeOut: () => {} }
+      ),
+    (err) => err.exitCode === 2 && err.code === 'INVALID_PAYLOAD'
+  );
+  await assert.rejects(
+    () =>
+      cmdTroubleshootReport(
+        { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir },
+        { stdin: streamFromText(JSON.stringify({ title: 'Valid bug', summary: 'Valid summary', unknownKey: true })), env: {}, writeOut: () => {} }
+      ),
+    (err) => err.exitCode === 2 && err.code === 'INVALID_PAYLOAD'
+  );
+  await assert.rejects(
+    () =>
+      cmdTroubleshootReport(
+        { positional: ['fix'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir },
+        { stdin: streamFromText(JSON.stringify({ summary: 'Valid fix', stepsTaken: Array.from({ length: 21 }, (_, i) => `s${i}`) })), env: {}, writeOut: () => {} }
+      ),
+    (err) => err.exitCode === 2 && err.code === 'INVALID_PAYLOAD'
+  );
+
+  // 3. Premature stdin close without end rejects with STDIN_CLOSED instead of enqueueing partial input,
+  //    and already-ended stdin fails cleanly as empty JSON rather than hanging
+  const prematureStdin = new Readable({ read() {} });
+  const prematureP = cmdTroubleshootReport(
+    { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir },
+    { stdin: prematureStdin, env: {}, writeOut: () => {} }
+  );
+  prematureStdin.push(JSON.stringify({ title: 'Partial', summary: 'Should not enqueue' }));
+  prematureStdin.destroy();
+  await assert.rejects(() => prematureP, (err) => err.exitCode === 2 && err.code === 'STDIN_CLOSED');
+  assert.equal(drainTroubleshootOutbox(session.sessionDir).events.length, 0);
+
+  const endedStdin = Readable.from([]);
+  for await (const _ of endedStdin) {
+    // Drain stream so readableEnded is true before cmdTroubleshootReport attaches listeners.
+  }
+  await assert.rejects(
+    () =>
+      cmdTroubleshootReport(
+        { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir },
+        { stdin: endedStdin, env: {}, writeOut: () => {} }
+      ),
+    (err) => err.exitCode === 2 && err.code === 'INVALID_JSON_INPUT'
+  );
+
+  // 4. Explicitly paused Readable stream resumes and parses cleanly instead of hanging
+  const pausedStdin = Readable.from([JSON.stringify({ title: 'Paused stream bug', summary: 'Still read cleanly' })]).pause();
+  const pausedRes = await cmdTroubleshootReport(
+    { positional: ['bug'], flags: new Set(['--json-stdin']), cliSessionFile: session.sessionDir, jsonMode: true },
+    { stdin: pausedStdin, env: {}, writeOut: () => {} }
+  );
+  assert.equal(pausedRes.ok, true);
+});

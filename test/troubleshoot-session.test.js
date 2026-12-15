@@ -594,3 +594,101 @@ test('#1026 review fixes: home-nested originCwd masking, workspace scope kinds, 
   assert.ok(fs.statSync(sessCjk.contextPath).size <= 512 * 1024, 'CJK context.json must stay <= 512 KiB');
   assert.ok(fs.statSync(sessCjk.contextMdPath).size <= 512 * 1024, 'CJK context.md must stay <= 512 KiB');
 });
+
+test('#1026 PR #1032 review fixes: fail-closed >512Ki redaction, skill-budget workspace recheck, full siblings, ancestor scope, host redactCwd, and eventId dedupe', (t) => {
+  const root = makeTempDir();
+  t.after(() => rmTemp(root));
+
+  // 1. > 512 Ki-char output with opening `"password": [` before cutoff must omit oversized input fail-closed
+  const tailSecret = 'opaque_unindented_array_secret_xyz987654';
+  const oversizedJsonLines = [
+    '{',
+    '"password": [',
+    `"${'p'.repeat(530 * 1024)}",`,
+    `"${tailSecret}"`,
+    ']',
+    '}',
+  ];
+  const overSess = createTroubleshootSession({ baseDir: path.join(root, 'sover'), trigger: 'run-modal', lines: oversizedJsonLines });
+  assert.ok(!fs.readFileSync(overSess.contextPath, 'utf8').includes(tailSecret), 'context.json must never leak unindented tail secret past 512 KiB');
+  assert.ok(!fs.readFileSync(overSess.contextMdPath, 'utf8').includes(tailSecret), 'context.md must never leak unindented tail secret past 512 KiB');
+  const overCtx = JSON.parse(fs.readFileSync(overSess.contextPath, 'utf8'));
+  assert.equal(overCtx.truncated, true);
+  assert.equal(overCtx.primary.truncatedHead, true);
+
+  // 2. collectSiblingDoctorFindings does not silently cut off at 30 when findings fit the byte budget
+  const primary = { key: 'k:0', kind: 'config-syntax', ruleId: 'config-syntax', harness: { id: 'claude' }, title: 'Primary' };
+  const allItems = [
+    primary,
+    ...Array.from({ length: 45 }, (_, i) => ({
+      key: `k:${i + 1}`,
+      kind: 'config-syntax',
+      ruleId: 'config-syntax',
+      harness: { id: 'claude' },
+      title: `Sibling ${i + 1}`,
+    })),
+  ];
+  assert.equal(collectSiblingDoctorFindings(primary, allItems).length, 45, 'Must keep all 45 matching siblings without silent 30 cutoff');
+  const sibSess = createTroubleshootSession({ baseDir: path.join(root, 'ssib'), trigger: 'doctor-item', item: primary, allDoctorItems: allItems });
+  const sibCtx = JSON.parse(fs.readFileSync(sibSess.contextPath, 'utf8'));
+  assert.equal(sibCtx.siblings.length, 45);
+
+  // 3. Ancestor-chain instruction finding (repo/AGENTS.md when cwd is repo/packages/app) is classified as workspace-scoped
+  const fakeHome = path.join(root, 'home');
+  const repoRoot = path.join(fakeHome, 'work', 'repo');
+  const nestedApp = path.join(repoRoot, 'packages', 'app');
+  fs.mkdirSync(nestedApp, { recursive: true });
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-size', key: 'instruction-size:codex-chain:x', path: path.join(repoRoot, 'AGENTS.md') }, nestedApp, { homeDir: fakeHome }),
+    'workspace'
+  );
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-size', key: 'instruction-size:claude-lines:x', path: path.join(fakeHome, '.claude', 'CLAUDE.md') }, nestedApp, { homeDir: fakeHome }),
+    'host'
+  );
+  const nestedGlobalSkill = path.join(fakeHome, '.claude', 'skills', 'my-skill');
+  fs.mkdirSync(nestedGlobalSkill, { recursive: true });
+  assert.equal(
+    inferDoctorTriggerScope({ kind: 'instruction-size', key: 'instruction-size:claude-lines:y', path: path.join(fakeHome, '.claude', 'CLAUDE.md') }, nestedGlobalSkill, { homeDir: fakeHome }),
+    'host',
+    '~/.claude/CLAUDE.md must stay host-scoped even when cwd is inside ~/.claude/skills/my-skill'
+  );
+
+  // 4. Host-scoped Run/Text and host Doctor sessions retain redactCwd privately and mask private workspace paths everywhere
+  const privateDir = path.join(root, 'srv-client-private');
+  fs.mkdirSync(privateDir, { recursive: true });
+  const runHostSess = createTroubleshootSession({
+    baseDir: path.join(root, 'shost-run'),
+    trigger: 'run-modal',
+    originCwd: privateDir,
+    lines: [`Error at ${path.join(privateDir, 'file.js')}:42`],
+  });
+  const runHostMeta = JSON.parse(fs.readFileSync(runHostSess.metaPath, 'utf8'));
+  assert.equal(runHostMeta.triggerScope, 'host');
+  assert.equal(runHostMeta.originCwd, null, 'Host session must keep originCwd null for Doctor scans');
+  assert.equal(runHostMeta.redactCwd, path.resolve(privateDir), 'Host session must retain private redactCwd for masking');
+  assert.ok(!fs.readFileSync(runHostSess.contextPath, 'utf8').includes('srv-client-private'));
+  assert.ok(!fs.readFileSync(runHostSess.contextMdPath, 'utf8').includes('srv-client-private'));
+  const hostOut = enqueueTroubleshootOutboxEvent(runHostSess.sessionDir, 'bug-draft', {
+    title: 'Failed command',
+    summary: `Seen in ${path.join(privateDir, 'secret-file.js')}`,
+  });
+  assert.equal(hostOut.ok, true);
+  assert.ok(!JSON.stringify(hostOut.event).includes('srv-client-private'));
+
+  // 5. appendFieldFixRecord retains eventId and deduplicates retries under the writer lock
+  const fixCfg = path.join(root, 'dedupe-cfg');
+  const first = appendFieldFixRecord(
+    { eventId: 'a1b2c3d4e5f60708', sessionId: runHostSess.sessionId, summary: 'Fixed once' },
+    { configDir: fixCfg }
+  );
+  const retry = appendFieldFixRecord(
+    { eventId: 'a1b2c3d4e5f60708', sessionId: runHostSess.sessionId, summary: 'Fixed once' },
+    { configDir: fixCfg }
+  );
+  assert.equal(first.ok, true);
+  assert.equal(retry.ok, true);
+  assert.equal(retry.deduplicated, true);
+  assert.equal(readFieldFixRecords({ configDir: fixCfg }).length, 1);
+  assert.equal(readFieldFixRecords({ configDir: fixCfg })[0].eventId, 'a1b2c3d4e5f60708');
+});

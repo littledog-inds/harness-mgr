@@ -17,33 +17,19 @@ import {
 import { acquireWriterLock } from './file-lock.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import {
-  TROUBLESHOOT_CONTEXT_MAX_BYTES,
-  TROUBLESHOOT_CONTEXT_SCHEMA,
-  TROUBLESHOOT_MAX_MODAL_LINES,
-  buildOriginWorkspaceMaskers,
-  buildSessionContextArtifacts,
-  buildTroubleshootWorkspaceInstructions,
-  collectSiblingDoctorFindings,
-  extractDoctorItemHarnessId,
-  extractDoctorItemRuleId,
-  formatFieldFixPreview,
-  formatTroubleshootBugDraftPreview,
-  inferDoctorTriggerScope,
-  sanitizeSessionText,
+  TROUBLESHOOT_CONTEXT_MAX_BYTES, TROUBLESHOOT_CONTEXT_SCHEMA, TROUBLESHOOT_MAX_MODAL_LINES,
+  TROUBLESHOOT_REPORT_INPUT_SCHEMAS, buildOriginWorkspaceMaskers, buildSessionContextArtifacts,
+  buildTroubleshootWorkspaceInstructions, collectSiblingDoctorFindings, extractDoctorItemHarnessId,
+  extractDoctorItemRuleId, formatFieldFixPreview, formatTroubleshootBugDraftPreview,
+  inferDoctorTriggerScope, sanitizeSessionText, validateTroubleshootReportInput,
 } from './troubleshoot-context.js';
 
 export {
-  TROUBLESHOOT_CONTEXT_MAX_BYTES,
-  TROUBLESHOOT_CONTEXT_SCHEMA,
-  TROUBLESHOOT_MAX_MODAL_LINES,
-  buildTroubleshootWorkspaceInstructions,
-  collectSiblingDoctorFindings,
-  extractDoctorItemHarnessId,
-  extractDoctorItemRuleId,
-  formatFieldFixPreview,
-  formatTroubleshootBugDraftPreview,
-  inferDoctorTriggerScope,
-  sanitizeSessionText,
+  TROUBLESHOOT_CONTEXT_MAX_BYTES, TROUBLESHOOT_CONTEXT_SCHEMA, TROUBLESHOOT_MAX_MODAL_LINES,
+  TROUBLESHOOT_REPORT_INPUT_SCHEMAS, buildTroubleshootWorkspaceInstructions, collectSiblingDoctorFindings,
+  extractDoctorItemHarnessId, extractDoctorItemRuleId, formatFieldFixPreview,
+  formatTroubleshootBugDraftPreview, inferDoctorTriggerScope, sanitizeSessionText,
+  validateTroubleshootReportInput,
 };
 
 export const TROUBLESHOOT_META_SCHEMA = 'hm-troubleshoot-session-meta-v1';
@@ -276,12 +262,16 @@ export function createTroubleshootSession(opts = {}) {
 
   const trigger = opts.trigger === 'run-modal' || opts.trigger === 'text-modal' ? opts.trigger : 'doctor-item';
   const rawOriginCwd = typeof opts.originCwd === 'string' && opts.originCwd.trim().length > 0 ? opts.originCwd : null;
+  const rawRedactCwd =
+    typeof opts.redactCwd === 'string' && opts.redactCwd.trim().length > 0 ? opts.redactCwd : rawOriginCwd;
   const triggerScope =
     opts.triggerScope === 'workspace' || opts.triggerScope === 'host'
       ? opts.triggerScope
       : trigger === 'doctor-item'
-        ? inferDoctorTriggerScope(opts.item, rawOriginCwd)
+        ? inferDoctorTriggerScope(opts.item, rawOriginCwd, { homeDir: opts.homeDir })
         : 'host';
+  const safeRedactCwd =
+    rawRedactCwd && isSafeSessionPathString(rawRedactCwd) ? path.resolve(rawRedactCwd) : null;
   const safeOriginCwd =
     triggerScope === 'workspace' && rawOriginCwd && isSafeSessionPathString(rawOriginCwd)
       ? path.resolve(rawOriginCwd)
@@ -292,6 +282,7 @@ export function createTroubleshootSession(opts = {}) {
   const { contextJson, contextMd, primaryMeta } = buildSessionContextArtifacts({
     ...opts,
     originCwd: safeOriginCwd,
+    redactCwd: safeRedactCwd,
     sessionId,
     createdAtIso,
     trigger,
@@ -317,6 +308,7 @@ export function createTroubleshootSession(opts = {}) {
     trigger,
     triggerScope,
     originCwd: safeOriginCwd,
+    redactCwd: safeRedactCwd,
     allowWrite,
     ...primaryMeta,
   };
@@ -336,6 +328,7 @@ export function createTroubleshootSession(opts = {}) {
   return {
     sessionId, sessionDir, token, mcpConfigPath, outboxDir, metaPath,
     contextPath, contextMdPath, allowWrite, trigger, triggerScope,
+    originCwd: safeOriginCwd, redactCwd: safeRedactCwd,
     primaryKey: primaryMeta.primaryKey ?? null, createdAt: now, expiresAt,
   };
 }
@@ -657,7 +650,7 @@ export function enqueueTroubleshootOutboxEvent(sessionDir, type, rawPayload, opt
   if (!verified.ok) return { ok: false, code: verified.code, error: verified.reason };
   const validated = validateAndRedactOutboxPayload(type, rawPayload, {
     homeDir: opts.homeDir,
-    originCwd: verified.meta.originCwd ?? null,
+    originCwd: verified.meta.redactCwd || verified.meta.originCwd || null,
     sessionId: verified.meta.sessionId,
   });
   if (!validated.ok) return { ok: false, code: 'INVALID_PAYLOAD', error: validated.error };
@@ -844,7 +837,7 @@ export function drainTroubleshootOutbox(sessionDir, opts = {}) {
       continue;
     }
     const revalidated = validateAndRedactOutboxPayload(parsed.type, parsed, {
-      homeDir: opts.homeDir, originCwd: verified.meta.originCwd ?? null, sessionId: verified.meta.sessionId,
+      homeDir: opts.homeDir, originCwd: verified.meta.redactCwd || verified.meta.originCwd || null, sessionId: verified.meta.sessionId,
       eventId: typeof parsed.eventId === 'string' && parsed.eventId ? parsed.eventId : undefined,
       createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : undefined,
     });
@@ -906,8 +899,13 @@ export function appendFieldFixRecord(rawRecord, opts = {}) {
   const parentDir = path.dirname(logPath);
   const homeDir = opts.homeDir;
   const safeSessionId = typeof rawRecord?.sessionId === 'string' && SESSION_ID_RE.test(rawRecord.sessionId) ? rawRecord.sessionId : null;
+  const safeEventId =
+    typeof rawRecord?.eventId === 'string' && /^[0-9a-f]{8,64}$/i.test(rawRecord.eventId.trim())
+      ? rawRecord.eventId.trim().toLowerCase()
+      : null;
   const validated = validateAndRedactOutboxPayload('fix-report', rawRecord, {
     homeDir, originCwd: opts.originCwd ?? null, sessionId: safeSessionId,
+    ...(safeEventId ? { eventId: safeEventId } : {}),
   });
   if (!validated.ok) return { ok: false, error: validated.error };
 
@@ -927,20 +925,14 @@ export function appendFieldFixRecord(rawRecord, opts = {}) {
     }
 
     const record = {
-      schema: 'hm-field-fix-v1',
-      timestamp: new Date().toISOString(),
-      sessionId: validated.event.sessionId,
-      ruleId: validated.event.ruleId,
-      harness: validated.event.harness,
-      summary: validated.event.summary,
-      rootCause: validated.event.rootCause,
-      stepsTaken: validated.event.stepsTaken,
-      ruleImprovement: validated.event.ruleImprovement,
-      verifiedStatus: validated.event.verifiedStatus,
+      schema: 'hm-field-fix-v1', timestamp: new Date().toISOString(),
+      ...(safeEventId ? { eventId: safeEventId } : {}),
+      sessionId: validated.event.sessionId, ruleId: validated.event.ruleId, harness: validated.event.harness,
+      summary: validated.event.summary, rootCause: validated.event.rootCause, stepsTaken: validated.event.stepsTaken,
+      ruleImprovement: validated.event.ruleImprovement, verifiedStatus: validated.event.verifiedStatus,
       remainingCount: validated.event.remainingCount,
       appVersion: sanitizeSessionText(String(rawRecord?.appVersion || 'unknown'), { homeDir, maxLen: 48, singleLine: true }),
-      platform: String(rawRecord?.platform || process.platform),
-      arch: String(rawRecord?.arch || process.arch),
+      platform: String(rawRecord?.platform || process.platform), arch: String(rawRecord?.arch || process.arch),
     };
 
     let lines = [];
@@ -950,6 +942,16 @@ export function appendFieldFixRecord(rawRecord, opts = {}) {
     }
     if (readRes.ok && readRes.text) {
       lines = readRes.text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (safeEventId) {
+        const dup = lines.reduce((found, line) => {
+          if (found) return found;
+          try {
+            const ex = JSON.parse(line);
+            return ex && typeof ex === 'object' && ex.eventId === safeEventId && (safeSessionId === null || ex.sessionId === safeSessionId) ? ex : null;
+          } catch { return null; }
+        }, null);
+        if (dup) return { ok: true, path: logPath, record: dup, deduplicated: true };
+      }
     }
     lines.push(JSON.stringify(record));
     while (lines.length > maxEntries) lines.shift();
