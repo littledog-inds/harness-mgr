@@ -16,6 +16,6 @@ concurrency:
 
 jobs:
   triage:
-    uses: littledog-inds/.github/.github/workflows/triage-reusable.yml@04139e31c3d689a395083ef5592f3eb6a9a1d1ea # v1.0.0
+    uses: littledog-inds/.github/.github/workflows/triage-reusable.yml@20af65404ed02002b67daa3df1afd1bde040cce3 # v1.1.0
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || '') }}
