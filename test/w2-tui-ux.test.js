@@ -238,7 +238,7 @@ test('#76: listTroubleshootingAgents filters installed agents and resolves Windo
 
   const opencode = agents.find((a) => a.id === 'opencode');
   assert.equal(opencode.cmd, 'C:\\Program Files\\nodejs\\node.exe', 'npm .cmd shim must resolve directly to node + script');
-  assert.deepEqual(opencode.argsBuilder('ignored in interactive'), [cliScript]);
+  assert.deepEqual(opencode.argsBuilder('Help debug EACCES'), [cliScript, '--prompt', 'Help debug EACCES']);
 
   const aider = agents.find((a) => a.id === 'aider');
   assert.notEqual(aider.cmd.toLowerCase(), 'cmd.exe', 'Must NEVER use bare cmd.exe');

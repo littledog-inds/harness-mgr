@@ -16,6 +16,7 @@ const CONFIG_RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200, 400];
 
 export const DEFAULT_CONFIG = {
   askAgent: null, // null = show the agent picker; or an installed agent id to hand off directly (#752)
+  troubleshootAllowWrite: true, // pass --allow-write to one-shot hm mcp-server during [a] troubleshooting (#1026)
   detectDesktopApps: true,
   icons: 'auto', // 'auto' | 'nerd' | 'unicode' | 'ascii'
   theme: 'copper-slate', // e.g. 'catppuccin-mocha', 'tokyo-night', 'gruvbox-dark', 'nord', 'dracula', 'system'
@@ -215,6 +216,7 @@ export const CONFIG_KEY_REGISTRY = Object.freeze([
   Object.freeze({ name: 'github-token', aliases: Object.freeze(['usegithubtoken', 'use-github-token', 'githubtoken']), configPath: 'useGithubToken', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'registry', aliases: Object.freeze(['registryurl']), configPath: 'registryUrl', kind: 'url', values: Object.freeze(['default', 'off']) }),
   Object.freeze({ name: 'ask-agent', aliases: Object.freeze(['askagent']), configPath: 'askAgent', kind: 'enum', values: Object.freeze(['prompt', ...ASK_AGENT_IDS]) }),
+  Object.freeze({ name: 'troubleshoot-allow-write', aliases: Object.freeze(['troubleshootallowwrite']), configPath: 'troubleshootAllowWrite', kind: 'boolean', values: Object.freeze(['on', 'off']) }),
   Object.freeze({ name: 'pin', aliases: Object.freeze([]), configPath: 'pinnedVersions', kind: 'pin', values: Object.freeze([]) }),
   Object.freeze({ name: 'ignore', aliases: Object.freeze(['ignored']), configPath: 'ignoredHarnesses', kind: 'ignore', values: Object.freeze([]) }),
   Object.freeze({ name: 'pinned-skill-overrides', aliases: Object.freeze(['skill-pins']), configPath: 'pinnedSkillOverrides', kind: 'action', values: Object.freeze(['clear', 'remove']) }),
@@ -603,6 +605,7 @@ export function normalizeConfig(raw) {
     showWhatsNew: typeof cleaned.showWhatsNew === 'boolean' ? cleaned.showWhatsNew : defaults.showWhatsNew,
     bugReportEnabled:
       typeof cleaned.bugReportEnabled === 'boolean' ? cleaned.bugReportEnabled : defaults.bugReportEnabled,
+    troubleshootAllowWrite: typeof cleaned.troubleshootAllowWrite === 'boolean' ? cleaned.troubleshootAllowWrite : defaults.troubleshootAllowWrite,
     // Kill-switch: only an absent or literal `true` value enables, so a typo like "false" stays off.
     remoteControlEnabled: cleaned.remoteControlEnabled === undefined || cleaned.remoteControlEnabled === true,
     activityLogEnabled:

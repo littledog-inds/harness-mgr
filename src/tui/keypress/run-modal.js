@@ -29,7 +29,7 @@ export async function handleRunModalKeypress(ctx, str, key) {
   const { state, runtime, services, core, actions } = ctx;
   const { approveAndRebuildNpmScripts } = services;
   const { stdout, exitAltScreen, triggerExit, setNotice, copyTextToClipboard, render, refreshAll } = core;
-  const { buildModalBundle, openTroubleshootAgentPicker, openBugReportModal } = actions;
+  const { buildModalBundle, buildModalTroubleshootContext, openTroubleshootAgentPicker, openBugReportModal } = actions;
   const m = state.modal;
   const logTotalH = Math.max(10, (runtime.lastRows || stdout.rows || 30) - 3);
   const viewportH = getLogModalViewportHeight(m, logTotalH);
@@ -179,12 +179,10 @@ export async function handleRunModalKeypress(ctx, str, key) {
   if (!m.running && str === 'a') {
     const bundle = buildModalBundle(m);
     openTroubleshootAgentPicker(bundle, {
-      title: m.title,
-      ok: m.ok,
-      cancelled: m.cancelled,
+      title: m.title, ok: m.ok, cancelled: m.cancelled,
       exitCode: Number.isInteger(m.exitCode) ? m.exitCode : null,
-      signal: m.signal || null,
-      lines: m.lines || [],
+      signal: m.signal || null, lines: m.lines || [],
+      troubleshootContext: buildModalTroubleshootContext?.(m) || null,
     });
     return true;
   }

@@ -22,6 +22,7 @@ import {
 
 const HERDR_UNSAFE_SHELL_TEXT_RE = /[\0-\x1f\x7f\\]/;
 const HERDR_PLAIN_WINDOWS_TOKEN_RE = /^[A-Za-z0-9_@+=:,./\\-]+$/;
+const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR']);
 
 /**
  * Quote one word for a POSIX-style pane shell (sh, bash, zsh, fish). A backslash or a control
@@ -54,9 +55,10 @@ function quoteHerdrShellWord(word) {
  * @param {string} cmd
  * @param {readonly string[]} args
  * @param {string | null | undefined} safePath
+ * @param {Record<string, string> | null | undefined} [paneEnv]
  * @returns {string}
  */
-export function buildHerdrPaneCommand(cmd, args, safePath) {
+export function buildHerdrPaneCommand(cmd, args, safePath, paneEnv = null) {
   const words = [cmd, ...args];
   if (typeof safePath !== 'string' || !safePath.trim()) {
     for (const word of words) {
@@ -70,7 +72,16 @@ export function buildHerdrPaneCommand(cmd, args, safePath) {
   if (dirs.length === 0) {
     throw new Error('herdr launch refused: no PATH entry outside the checkout can be passed to the pane shell.');
   }
-  return [`PATH=${quoteHerdrShellWord(dirs.join(':'))}`, ...words.map(quoteHerdrShellWord)].join(' ');
+  const envPrefixes = [`PATH=${quoteHerdrShellWord(dirs.join(':'))}`];
+  if (paneEnv && typeof paneEnv === 'object') {
+    for (const [k, v] of Object.entries(paneEnv)) {
+      if (!ALLOWED_PANE_ENV_KEYS.has(k) || typeof v !== 'string') continue;
+      const trimmed = v.trim();
+      if (!trimmed || HERDR_UNSAFE_SHELL_TEXT_RE.test(trimmed)) continue;
+      envPrefixes.push(`${k}=${quoteHerdrShellWord(trimmed)}`);
+    }
+  }
+  return [...envPrefixes, ...words.map(quoteHerdrShellWord)].join(' ');
 }
 
 /**
@@ -84,6 +95,7 @@ export function buildHerdrPaneCommand(cmd, args, safePath) {
  *   mode?: 'split' | 'window' | 'session',
  *   paneId?: string | null,
  *   safePath?: string | null,
+ *   paneEnv?: Record<string, string> | null,
  *   direction?: 'right' | 'down',
  *   anchorPane?: string | null,
  * }} params
@@ -94,7 +106,7 @@ export function buildHerdrLaunchPlanArgs(params) {
   const cwd = validateSafeCwd(params.cwd);
   const mode = params.mode || 'split';
   const targetPlaceholder = params.paneId ? validatePaneId(params.paneId) : '<pane-id>';
-  const runArgsTemplate = ['pane', 'run', targetPlaceholder, '--', buildHerdrPaneCommand(cmd, args, params.safePath)];
+  const runArgsTemplate = ['pane', 'run', targetPlaceholder, '--', buildHerdrPaneCommand(cmd, args, params.safePath, params.paneEnv)];
 
   if (mode === 'split') {
     const anchorArgs = params.anchorPane ? ['--pane', validatePaneId(params.anchorPane)] : [];
@@ -383,6 +395,7 @@ export async function launchHerdr(cmd, args = [], opts = {}) {
     cwd: opts.cwd ?? null,
     mode,
     safePath,
+    paneEnv: opts.paneEnv ?? null,
     direction: opts.direction,
     anchorPane: opts.anchorPane ?? null,
   });
@@ -430,8 +443,8 @@ export async function launchHerdr(cmd, args = [], opts = {}) {
     };
   }
 
-  const { cmd: safeCmd, args: safeArgs } = validateCommandArgv(cmd, args);
-  const runArgs = ['pane', 'run', newPaneId, '--', buildHerdrPaneCommand(safeCmd, safeArgs, safePath)];
+  // Reuse the planned command (including any validated paneEnv markers) instead of rebuilding it.
+  const runArgs = ['pane', 'run', newPaneId, '--', plan.runArgsTemplate[4]];
   const runStep = [binary, ...runArgs];
   const runRes = await runMuxCommand(binary, runArgs, opts);
   if (runRes.ok) {

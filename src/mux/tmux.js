@@ -71,6 +71,21 @@ function buildTmuxDirectExecTail(cmd, args) {
   return ['--', '/usr/bin/env', '--', escapeTmuxArg(cmd)];
 }
 
+const ALLOWED_PANE_ENV_KEYS = new Set(['HM_TROUBLESHOOT_SESSION_ACTIVE', 'HM_TROUBLESHOOT_SESSION_DIR']);
+
+function collectSafePaneEnvEntries(paneEnv) {
+  if (!paneEnv || typeof paneEnv !== 'object') return [];
+  /** @type {Array<[string, string]>} */
+  const out = [];
+  for (const [k, v] of Object.entries(paneEnv)) {
+    if (!ALLOWED_PANE_ENV_KEYS.has(k) || typeof v !== 'string') continue;
+    const trimmed = v.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) continue;
+    out.push([k, trimmed]);
+  }
+  return out;
+}
+
 /**
  * Build validated tmux argv for launching a command in a split pane, new window, or new session.
  * Always forces multi-argument direct-exec form and escapes literal tmux `;` command separators.
@@ -85,6 +100,7 @@ function buildTmuxDirectExecTail(cmd, args) {
  *   detached?: boolean,
  *   insideTmux?: boolean,
  *   safePath?: string | null,
+ *   paneEnv?: Record<string, string> | null,
  *   direction?: 'right' | 'down',
  *   anchorPane?: string | null,
  *   printPaneId?: boolean,
@@ -105,6 +121,9 @@ export function buildTmuxLaunchArgs(params) {
       ? params.safePath.trim()
       : null;
   const envArgs = safePath ? ['-e', escapeTmuxArg(`PATH=${safePath}`)] : [];
+  for (const [k, v] of collectSafePaneEnvEntries(params.paneEnv)) {
+    envArgs.push('-e', escapeTmuxArg(`${k}=${v}`));
+  }
 
   // `-P -F` makes tmux print the new pane ID so later splits can target it
   const printArgs = params.printPaneId ? ['-P', '-F', '#{pane_id}'] : [];
@@ -210,6 +229,7 @@ export async function launchTmux(cmd, args = [], opts = {}) {
     detached: Boolean(opts.detached),
     insideTmux,
     safePath: typeof opts.safePath === 'string' ? opts.safePath : buildSafeMuxPath(opts),
+    paneEnv: opts.paneEnv ?? null,
     direction: opts.direction,
     anchorPane: opts.anchorPane ?? null,
     printPaneId: Boolean(opts.printPaneId),

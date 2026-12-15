@@ -1539,6 +1539,15 @@ export function renderLogModal(m, totalW, totalH, spinIdx, opts = {}) {
  * Pure renderer for the scrollable Bug Report Preview modal (#206).
  * Strictly bounded to totalW x totalH, grapheme-safe, NO_COLOR-safe, and --ascii-safe.
  */
+function resolveBugReportContextLabel(kind) {
+  const map = {
+    log: 'Command Log', item: 'Item Details', doctor: 'Doctor Diagnostics',
+    notice: 'Notices & Errors', preview: 'Preview Output',
+    'troubleshoot-bug': 'Agent Bug Draft', 'troubleshoot-fix': 'Field Fix / Rule Improvement',
+  };
+  return Object.prototype.hasOwnProperty.call(map, kind) ? map[kind] : 'General';
+}
+
 export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const safeW = Math.max(40, Math.floor(Number(totalW) || 80));
   const safeH = Math.max(10, Math.floor(Number(totalH) || 24));
@@ -1551,18 +1560,7 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
   const warnGlyph = isAscii ? '!' : icons.warn;
   const scrollKeys = isAscii ? '^v' : '↑↓';
 
-  const contextLabel =
-    bm?.contextKind === 'log'
-      ? 'Command Log'
-      : bm?.contextKind === 'item'
-        ? 'Item Details'
-        : bm?.contextKind === 'doctor'
-          ? 'Doctor Diagnostics'
-          : bm?.contextKind === 'notice'
-            ? 'Notices & Errors'
-            : bm?.contextKind === 'preview'
-              ? 'Preview Output'
-              : 'General';
+  const contextLabel = resolveBugReportContextLabel(bm?.contextKind);
   const enabled = bm?.bugReportEnabled !== false;
   const diagScope = resolveDiagnosticScope(bm || {});
   const diagOn = diagScope !== 'off';
@@ -1835,8 +1833,10 @@ export function renderBugReportModal(bm, totalW, totalH, opts = null) {
       ? theme.muted(`${off + 1}-${endLine}/${wrapped.length}`)
       : theme.muted(`${wrapped.length} lines`);
 
+  const reportBaseTitle =
+    bm?.contextKind === 'troubleshoot-fix' ? 'Field Fix / Rule Improvement' : 'Bug Report Preview';
   return renderBox({
-    title: renderReportTabTitle(bm?.errorTabCount, innerW - visibleLength(rightTitle) - 6, sep),
+    title: renderReportTabTitle(bm?.errorTabCount, innerW - visibleLength(rightTitle) - 6, sep, reportBaseTitle),
     rightTitle,
     width: boxW,
     height: boxH,

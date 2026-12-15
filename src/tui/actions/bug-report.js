@@ -66,11 +66,11 @@ export class BugReportController {
   };
 
   closeBugReportModal = () => {
-    const { state, screen } = this.session;
+    const { state, screen, handoff } = this.session;
     this.cancelBugReportProbe();
     this.cancelBugReportAction();
     state.bugReportModal = null;
-    screen.render();
+    if (!handoff.troubleshootReturn?.openNextPendingDraft()) screen.render();
   };
 
   probeGhForBugReportWithMod = (bugReportMod, bm) => {

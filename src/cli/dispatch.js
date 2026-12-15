@@ -45,6 +45,7 @@ import {
   loadShell,
   loadLog,
   loadBugReport,
+  loadTroubleshootReport,
   loadErrors,
   loadRemote,
   loadCompletion,
@@ -115,7 +116,7 @@ function resolveStartupError(parsed, isMetaHelpOrVersion) {
 
 const SIGNAL_AWARE_COMMANDS = new Set([
   'status', 'check', 'refresh', 'update', 'update-node', 'discover', 'registry',
-  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'remote', 'mcp-server', 'dotfiles', 'errors',
+  'self-update', 'install', 'uninstall', 'desktop', 'ps', 'launch', 'workspace', 'changelog', 'wsl', 'bug-report', 'troubleshoot-report', 'remote', 'mcp-server', 'dotfiles', 'errors',
 ]);
 
 /**
@@ -142,7 +143,7 @@ export function analyzeStartup(parsed) {
   const isStatuslineReadOnly =
     resolvedCmdName === 'statusline' && String(positional[0] || '').toLowerCase() !== 'sync';
   const isReadOnlyCommand =
-    (['bug-report', 'workspace', 'shell'].includes(resolvedCmdName) || isStatuslineReadOnly) && !isMetaHelpOrVersion;
+    (['bug-report', 'troubleshoot-report', 'workspace', 'shell'].includes(resolvedCmdName) || isStatuslineReadOnly) && !isMetaHelpOrVersion;
   const isMcpServerReadOnly = resolvedCmdName === 'mcp-server' && !isMetaHelpOrVersion;
   // `hm dotfiles status` and every `--dry-run` are read-only: no startup migration of legacy config directories.
   const isDotfilesReadOnly =
@@ -450,6 +451,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui })
     case 'log': await (await loadLog()).cmdLog(ctx); break;
     case 'errors': await (await loadErrors()).cmdErrors(ctx); break;
     case 'bug-report': await (await loadBugReport()).cmdBugReport(ctx); break;
+    case 'troubleshoot-report': await (await loadTroubleshootReport()).cmdTroubleshootReport(ctx); break;
     case 'remote': await (await loadRemote()).cmdRemote(ctx); break;
     case 'self-update':
       warnDeprecated(flags, SELF_UPDATE_DEPRECATION_NOTICE);

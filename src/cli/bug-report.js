@@ -31,6 +31,7 @@ import {
   throwIfAborted,
 } from './shared.js';
 import { createCliProgress } from './progress.js';
+import { detectTroubleshootSessionGuard } from '../troubleshoot-session.js';
 
 /**
  * @feature config-writes
@@ -122,16 +123,50 @@ function resolveSafeWorkspaceCwd(rawCwd) {
   return resolved;
 }
 
+/**
+ * Runtime anti-bypass guard (#1026): refuse `--gh` and `--open` inside an active troubleshooting
+ * session so agents can never submit issues directly without user review in hm's Preview modal.
+ */
+function guardTroubleshootSessionDirectSubmit({ openInBrowser, submitViaGh, jsonMode, env, cwd }) {
+  if (!openInBrowser && !submitViaGh) return false;
+  const guard = detectTroubleshootSessionGuard({ cwd: cwd ?? process.cwd(), env: env ?? process.env });
+  if (!guard.blocked) return false;
+  const blockedFlag = submitViaGh ? '--gh' : '--open';
+  const msg = `Direct bug-report submission (${blockedFlag}) is blocked inside an active hm troubleshooting session.`;
+  const hint =
+    'Use `hm_session_draft_bug` (MCP) or `hm troubleshoot-report bug --json-stdin` (CLI) so the user reviews the redacted draft in hm\'s Preview modal first.';
+  if (jsonMode) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: false,
+          blocked: true,
+          code: 'TROUBLESHOOT_SESSION_DIRECT_SUBMIT_BLOCKED',
+          sessionId: guard.sessionId,
+          error: msg,
+          hint,
+        },
+        null,
+        2
+      )
+    );
+    process.exitCode = 2;
+    return true;
+  }
+  throw new CliError(msg, {
+    exitCode: 2,
+    code: 'TROUBLESHOOT_SESSION_DIRECT_SUBMIT_BLOCKED',
+    hint,
+  });
+}
+
 export async function runBugReportCli(ctx, opts = {}) {
   const { flags, signal, noInput, jsonMode } = ctx;
-  const openInBrowser = flags.has('--open');
-  const submitViaGh = flags.has('--gh');
-  const assumeYes = flags.has('--yes') || flags.has('-y');
-  const savePathRaw = ctx.cliSavePath ?? null;
-  const titleOverride = ctx.cliTitle ?? opts.titleOverride ?? null;
-  const descOverride = ctx.cliDescription ?? opts.descriptionOverride ?? null;
-  const contextKind = opts.contextKind || 'general';
-  const cliScope = ctx.cliScope ?? null;
+  const openInBrowser = flags.has('--open'), submitViaGh = flags.has('--gh');
+  if (guardTroubleshootSessionDirectSubmit({ openInBrowser, submitViaGh, jsonMode, env: opts.env, cwd: opts.sessionCwd })) return;
+  const assumeYes = flags.has('--yes') || flags.has('-y'), savePathRaw = ctx.cliSavePath ?? null;
+  const titleOverride = ctx.cliTitle ?? opts.titleOverride ?? null, descOverride = ctx.cliDescription ?? opts.descriptionOverride ?? null;
+  const contextKind = opts.contextKind || 'general', cliScope = ctx.cliScope ?? null;
   if (cliScope && flags.has('--no-diagnostics')) {
     throw new CliError('Conflicting options `--scope` and `--no-diagnostics` cannot be used together.', {
       exitCode: 2,

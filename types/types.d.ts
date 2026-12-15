@@ -716,6 +716,7 @@ export type HmConfig = {
     useGithubToken: boolean;
     registryUrl: string | null;
     askAgent: string | null;
+    troubleshootAllowWrite: boolean;
     discoverLimitPerCategory: number;
     discoverCategoryBreakdown: boolean;
     mouse: boolean;
@@ -1520,6 +1521,7 @@ export type CliJsonValidationResult = {
  * @property {boolean} useGithubToken
  * @property {string | null} registryUrl
  * @property {string | null} askAgent
+ * @property {boolean} troubleshootAllowWrite
  * @property {number} discoverLimitPerCategory
  * @property {boolean} discoverCategoryBreakdown
  * @property {boolean} mouse

@@ -2338,10 +2338,21 @@ export async function cmdMcpServer(ctx) {
     throw new CliError(`Unexpected positional argument "${cleanSingleLine(positional[0])}" for \`hm mcp-server\`.`, {
       exitCode: 2,
       code: 'INVALID_ARG',
-      usage: 'hm mcp-server [--allow-write]',
-      examples: ['hm mcp-server', 'hm mcp-server --allow-write'],
+      usage: 'hm mcp-server [--allow-write] [--session <dir>]',
+      examples: ['hm mcp-server', 'hm mcp-server --allow-write', 'hm mcp-server --session /path/to/session'],
       hint: "Run 'hm mcp-server --help' for usage.",
     });
+  }
+  if (typeof ctx.cliSessionFile === 'string' && ctx.cliSessionFile.trim()) {
+    const { resolveActiveMcpSession } = await import('../mcp-server-session.js');
+    const verified = resolveActiveMcpSession({ sessionDir: ctx.cliSessionFile.trim() });
+    if (!verified.active) {
+      throw new CliError(`Invalid or expired troubleshooting session for \`--session\`: ${verified.reason || verified.code || 'verification failed'}`, {
+        exitCode: 2,
+        code: verified.code || 'INVALID_SESSION',
+        usage: 'hm mcp-server [--allow-write] [--session <dir>]',
+      });
+    }
   }
   const { runStdioMcpServer } = await import('../mcp-server.js');
   const { forcedShutdown } = await runStdioMcpServer({
@@ -2352,6 +2363,7 @@ export async function cmdMcpServer(ctx) {
     appVersion,
     debugLog,
     guardConsole: true,
+    sessionDir: ctx.cliSessionFile ?? null,
     // Write tools exist only when the flag is passed explicitly; no config key or env var enables them.
     allowWrite: Boolean(flags?.has?.('--allow-write')),
   });

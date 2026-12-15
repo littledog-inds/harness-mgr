@@ -504,6 +504,12 @@ Single-pass scrubbing of credentials, PEM private keys, JWTs, URLs, auth headers
 | `maskStructuredSecrets` | Masks env, header and secret-key values in JSON/JSONC/TOML/YAML config text by structure. |
 | `redactStructuredConfigText` | Returns config text safe to render: structural env/header masking plus regex secret redaction. |
 
+### [`src/troubleshoot-context.js`](../src/troubleshoot-context.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `sanitizeSessionText` | Redacts credentials, tokens, and home paths from troubleshooting session context, outbox payloads, and field-fix records before disk write or display. |
+
 ### [`src/versions.js`](../src/versions.js)
 
 | Symbol | Boundary |
@@ -1002,6 +1008,15 @@ Atomic file persistence, config.json mutations, symlink-safe remediation writes,
 | Symbol | Boundary |
 | --- | --- |
 | `deleteOrphanedRulesTarget` | Deletes a pruned rules target only after a hash and identity recheck; the final unlink is by path, so a same-directory writer racing it can still swap the file. |
+
+### [`src/troubleshoot-session.js`](../src/troubleshoot-session.js)
+
+| Symbol | Boundary |
+| --- | --- |
+| `appendFieldFixRecord` | Appends strictly redacted field-fix records to a capped 0600 JSONL log using writer locking and atomic writes while rejecting symlinks. |
+| `createTroubleshootSession` | Creates 0700/0600 isolated troubleshooting scratch directories with atomic file writes and auto-prunes expired sessions. |
+| `enqueueTroubleshootOutboxEvent` | Atomically enqueues secret-redacted 0600 JSON events into a verified session's outbox with pending-count and byte caps. |
+| `pruneExpiredTroubleshootSessions` | Prunes expired 24-hex troubleshooting sandbox directories inside the sessions root without following symlinks. |
 
 ### [`src/tui/actions/activity.js`](../src/tui/actions/activity.js)
 

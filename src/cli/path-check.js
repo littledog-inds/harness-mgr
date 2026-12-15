@@ -12,7 +12,7 @@ import {
 } from '../doctor/path-check.js';
 
 // `doctor` and `self-update` report shadowing themselves; the rest speak a protocol or feed a shell.
-const NO_WARNING_COMMANDS = new Set(['doctor', 'repair', 'self-update', 'mcp-server', 'completion', 'remote', 'help', 'version']);
+const NO_WARNING_COMMANDS = new Set(['doctor', 'repair', 'self-update', 'mcp-server', 'troubleshoot-report', 'completion', 'remote', 'help', 'version']);
 const MUTED_FLAGS = ['--json', '--plain', '-q', '--quiet', '--ci', '--format'];
 
 /**

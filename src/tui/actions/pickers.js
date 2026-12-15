@@ -74,7 +74,8 @@ export function createPickerActions(ctx) {
     // Capture the originating tab (and, for Doctor handoffs, the finding key) BEFORE the async clipboard
     // copy so a picker for a finding the user already navigated away from is discarded.
     const sourceTab = state.tab;
-    const { sourceItemKey, forcePicker = false, ...shortPromptOpts } = promptOpts || {};
+    const { sourceItemKey, forcePicker = false, troubleshootContext = null, ...shortPromptOpts } = promptOpts || {};
+    const launchExtra = troubleshootContext ? { troubleshootContext } : {};
     const hasSourceItemKey = sourceItemKey !== undefined;
     const isSourceStillActive = () => {
       if (state.tab !== sourceTab) return false;
@@ -120,7 +121,7 @@ export function createPickerActions(ctx) {
           if (configuredId) {
             const preferred = agents.find((a) => a.id === configuredId);
             if (preferred && (copied || !preferred.usesClipboardOnly)) {
-              launchTroubleshootingAgent(preferred, bundle, shortPrompt, { copied });
+              launchTroubleshootingAgent(preferred, bundle, shortPrompt, { copied, ...launchExtra });
               return;
             }
             if (!preferred) {
@@ -146,7 +147,7 @@ export function createPickerActions(ctx) {
             subtitle: 'Clipboard unavailable — choose a prompt-capable agent or view redacted bundle',
             agents: promptAgents,
             hintFor: () => 'interactive · short prompt (no clipboard)',
-            launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false }),
+            launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: false, ...launchExtra }),
             extra: [{ label: 'View redacted bundle', hint: 'copy manually from modal', run: openRedactedBundleModal }],
           });
           return;
@@ -160,7 +161,7 @@ export function createPickerActions(ctx) {
           agents,
           hintFor: (agent) =>
             agent.usesClipboardOnly ? `interactive · ${pastePickerKeys} paste` : `prompt + ${pastePickerKeys} paste`,
-          launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true }),
+          launchFor: (agent) => launchTroubleshootingAgent(agent, bundle, shortPrompt, { copied: true, ...launchExtra }),
         });
       },
     });

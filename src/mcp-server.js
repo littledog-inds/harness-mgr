@@ -10,12 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { getEffectiveCatalog } from './catalog.js';
 import { loadConfigReadOnly as loadConfigReadOnlyDefault } from './config.js';
 import { getItemFixTier } from './doctor-fixers.js';
-import {
-  MCP_EXTRA_READ_TOOL_DEFINITIONS,
-  MCP_WRITE_TOOL_DEFINITIONS,
-  MCP_WRITE_TOOL_NAMES,
-  createExtendedToolHandlers,
-} from './mcp-server-tools.js';
+import { MCP_EXTRA_READ_TOOL_DEFINITIONS, MCP_WRITE_TOOL_DEFINITIONS, MCP_WRITE_TOOL_NAMES, createExtendedToolHandlers } from './mcp-server-tools.js';
+import { MCP_SESSION_TOOL_DEFINITIONS, createSessionToolHandlers, resolveActiveMcpSession, resolveSessionDoctorCwd } from './mcp-server-session.js';
 import { runProjectDoctorAudit } from './project-audit.js';
 import { redactSensitiveOutput } from './redaction.js';
 
@@ -1219,14 +1215,7 @@ export function runProjectAuditInWorker(auditOpts, signal) {
  * migration or cache re-keying), cached-only harness versions (no binary execution), and no
  * `version-cache.json` writes.
  *
- * @param {{
- *   loadModule?: (key: keyof typeof MODULE_URLS) => Promise<any>,
- *   loadConfig?: () => Record<string, any>,
- *   getCwd?: () => string,
- *   runProjectDoctorAudit?: (opts: Record<string, any>) => Promise<any>,
- *   isWin?: boolean,
- *   resolveWslExe?: () => string | null,
- * }} [deps] Test seams; production callers pass nothing.
+ * @param {{ loadModule?: (key: keyof typeof MODULE_URLS) => Promise<any>, loadConfig?: () => Record<string, any>, getCwd?: () => string, runProjectDoctorAudit?: (opts: Record<string, any>) => Promise<any>, isWin?: boolean, resolveWslExe?: () => string | null, session?: any, allowWrite?: boolean, homeDir?: string, sessionToken?: string | null, now?: () => number }} [deps] Test seams & session options.
  * @returns {Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>}
  */
 export function createDefaultToolHandlers(deps = {}) {
@@ -1275,19 +1264,10 @@ export function createDefaultToolHandlers(deps = {}) {
     return resolved.path;
   };
 
-  /**
-   * Working directory for a scan the client gave no `cwd` for (`hm_status`, `hm_discover`).
-   * `null` disables every workspace-scoped scan: a remote/UNC/WSL or unresolvable server working
-   * directory is never enumerated implicitly.
-   *
-   * @returns {Promise<string | null>}
-   */
+  /** @param {string | undefined} rawCwd */
+  const resolveToolCwd = (rawCwd) => resolveSessionDoctorCwd(rawCwd, deps.session, resolveValidatedLocalCwd);
   const resolveImplicitWorkspaceCwd = async () => {
-    try {
-      return await resolveValidatedLocalCwd(undefined);
-    } catch {
-      return null;
-    }
+    try { return await resolveToolCwd(undefined); } catch { return null; }
   };
 
   /**
@@ -1345,6 +1325,7 @@ export function createDefaultToolHandlers(deps = {}) {
     if (!diagnostics) {
       throw new Error('Host doctor diagnostics did not complete.');
     }
+    if (includeDesktop && desktopInfo) diagnostics.detectDesktopApps = true;
     return diagnostics;
   };
 
@@ -1382,24 +1363,30 @@ export function createDefaultToolHandlers(deps = {}) {
       : null;
   };
 
+  const runHostDiagnostics = async (args, signal) => {
+    const targetCwd = await resolveToolCwd(args.cwd);
+    const includeDesktop = args.includeDesktop === true;
+    const diagnostics = await collectHostDiagnostics(targetCwd, includeDesktop, signal);
+    const detectors = { desktop: Boolean(includeDesktop && diagnostics?.detectDesktopApps === true), nodeRuntime: Boolean(diagnostics?.nodeRuntime), liveProbes: Boolean(diagnostics?.liveProbes?.enabled || diagnostics?.summary?.liveProbesEnabled), liveHarnessProbe: false, workspace: Boolean(targetCwd) };
+    return { diagnostics, targetCwd, detectors };
+  };
   const extendedHandlers = createExtendedToolHandlers({
-    loadSiblingModule,
-    loadConfigReadOnly,
-    loadReadOnlyRegistry,
-    resolveValidatedLocalCwd,
+    loadSiblingModule, loadConfigReadOnly, loadReadOnlyRegistry,
+    resolveValidatedLocalCwd: resolveToolCwd,
     resolveReadOnlyBackupDir: async (backupMod) => findPendingLegacyBackupDir(backupMod.getBackupStoreDir()),
-    runHostDiagnostics: async (args, signal) => {
-      const targetCwd = await resolveValidatedLocalCwd(args.cwd);
-      return { diagnostics: await collectHostDiagnostics(targetCwd, false, signal), targetCwd };
-    },
-    projectHookRecord,
-    stripMcpEndpointPaths,
-    isWin: deps.isWin,
-    resolveWslExe: deps.resolveWslExe,
+    runHostDiagnostics, projectHookRecord, stripMcpEndpointPaths,
+    isWin: deps.isWin, resolveWslExe: deps.resolveWslExe,
   });
+  const sessionHandlers = deps.session?.active
+    ? createSessionToolHandlers({
+        session: deps.session, allowWrite: deps.allowWrite === true, homeDir: deps.homeDir,
+        token: deps.sessionToken ?? null, runHostDiagnostics, projectDoctorDiagnostics, now: deps.now,
+      })
+    : {};
 
   return {
     ...extendedHandlers,
+    ...sessionHandlers,
 
     async hm_status(args, { signal }) {
       const cfg = loadConfigReadOnly();
@@ -1463,8 +1450,9 @@ export function createDefaultToolHandlers(deps = {}) {
     },
 
     async hm_doctor(args, { signal }) {
-      const targetCwd = await resolveValidatedLocalCwd(args.cwd);
+      const targetCwd = await resolveToolCwd(args.cwd);
       if (args.project === true) {
+        if (!targetCwd) throw new Error('Project audit requires an explicit local "cwd" inside a host-scoped troubleshooting session.');
         const throwIfProjectCancelled = () => {
           if (signal?.aborted) {
             throw signal.reason instanceof Error ? signal.reason : new Error('Cancelled by client');
@@ -1493,7 +1481,7 @@ export function createDefaultToolHandlers(deps = {}) {
     },
 
     async hm_ecosystem(args, { signal }) {
-      const targetCwd = await resolveValidatedLocalCwd(args.cwd);
+      const targetCwd = await resolveToolCwd(args.cwd);
       const section = typeof args.section === 'string' ? args.section : 'all';
       const ecosystemMod = await loadSiblingModule('ecosystem');
       const registry = await loadReadOnlyRegistry(loadConfigReadOnly());
@@ -2005,19 +1993,43 @@ export function createJsonRpcMessageParser(options) {
   };
 }
 
+function buildMcpToolsMap(options, homeDir) {
+  const allowWrite = options.allowWrite === true;
+  const activeSession = options.session !== undefined
+    ? options.session
+    : resolveActiveMcpSession({ sessionDir: options.sessionDir, cwd: options.cwd, env: options.env, now: options.now });
+  if (typeof options.sessionDir === 'string' && options.sessionDir.trim() && !activeSession?.active) {
+    throw new Error(`Invalid or expired troubleshooting session (${activeSession?.reason || activeSession?.code || 'verification failed'}).`);
+  }
+  const envObj = options.env || process.env;
+  const defaultHandlers = createDefaultToolHandlers({
+    ...(isPlainObject(options.handlerDeps) ? options.handlerDeps : {}),
+    session: activeSession?.active ? activeSession : null,
+    allowWrite, homeDir,
+    sessionToken: envObj?.HM_TROUBLESHOOT_SESSION_TOKEN ?? null,
+    now: typeof options.now === 'number' ? () => options.now : options.now,
+  });
+  const customHandlers = isPlainObject(options.toolHandlers) ? options.toolHandlers : {};
+  /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any> }>} */
+  const toolsByName = new Map();
+  /** @type {ReadonlyArray<{ name: string, title: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, boolean> }>} */
+  const activeToolDefinitions = [
+    ...MCP_TOOL_DEFINITIONS,
+    ...(allowWrite ? MCP_WRITE_TOOL_DEFINITIONS : []),
+    ...(activeSession?.active ? MCP_SESSION_TOOL_DEFINITIONS : []),
+  ];
+  for (const def of activeToolDefinitions) {
+    const override = Object.prototype.hasOwnProperty.call(customHandlers, def.name) ? customHandlers[def.name] : null;
+    toolsByName.set(def.name, { def, handler: typeof override === 'function' ? override : defaultHandlers[def.name] });
+  }
+  return { allowWrite, toolsByName, activeToolDefinitions };
+}
+
 /**
  * Create a JSON-RPC 2.0 / MCP protocol handler instance. Every tool is read-only unless
  * `allowWrite` is exactly `true`: only then are the write tools registered and advertised.
  *
- * @param {{
- *   appVersion?: string,
- *   allowWrite?: boolean,
- *   homeDir?: string,
- *   toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>,
- *   debugLog?: (event: string, data?: Record<string, any>) => void,
- *   maxConcurrentToolCalls?: number,
- *   onRequestStart?: (id: string | number) => void,
- * }} [options] `onRequestStart` fires synchronously once a tool call is registered as in-flight.
+ * @param {{ appVersion?: string, allowWrite?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, session?: any, now?: number | (() => number), handlerDeps?: Record<string, any>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, maxConcurrentToolCalls?: number, onRequestStart?: (id: string | number) => void }} [options]
  */
 export function createMcpServer(options = {}) {
   const appVersion =
@@ -2025,20 +2037,7 @@ export function createMcpServer(options = {}) {
   const homeDir = typeof options.homeDir === 'string' && options.homeDir.trim() ? options.homeDir.trim() : os.homedir();
   const debugLog = typeof options.debugLog === 'function' ? options.debugLog : () => {};
   const onRequestStart = typeof options.onRequestStart === 'function' ? options.onRequestStart : null;
-
-  const defaultHandlers = createDefaultToolHandlers();
-  const customHandlers = isPlainObject(options.toolHandlers) ? options.toolHandlers : {};
-
-  /** @type {Map<string, { def: { name: string, inputSchema: Record<string, any> }, handler: (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any> }>} */
-  const toolsByName = new Map();
-  const allowWrite = options.allowWrite === true;
-  /** @type {ReadonlyArray<{ name: string, title: string, description: string, inputSchema: Record<string, any>, annotations: Record<string, boolean> }>} */
-  const activeToolDefinitions = allowWrite ? [...MCP_TOOL_DEFINITIONS, ...MCP_WRITE_TOOL_DEFINITIONS] : MCP_TOOL_DEFINITIONS;
-  for (const def of activeToolDefinitions) {
-    const override = Object.prototype.hasOwnProperty.call(customHandlers, def.name) ? customHandlers[def.name] : null;
-    const handler = typeof override === 'function' ? override : defaultHandlers[def.name];
-    toolsByName.set(def.name, { def, handler });
-  }
+  const { allowWrite, toolsByName, activeToolDefinitions } = buildMcpToolsMap(options, homeDir);
 
   const maxConcurrentToolCalls =
     Number.isInteger(options.maxConcurrentToolCalls) && /** @type {number} */ (options.maxConcurrentToolCalls) > 0
@@ -2397,23 +2396,7 @@ export function createMcpServer(options = {}) {
  * Run the local stdio JSON-RPC 2.0 / MCP server on the provided streams.
  * Guarantees protocol JSON-RPC frames ONLY on `output`; diagnostics go to `stderr`.
  *
- * @param {{
- *   input?: any,
- *   output?: any,
- *   stderr?: any,
- *   signal?: AbortSignal | null,
- *   framing?: 'auto' | 'newline' | 'content-length',
- *   maxMessageBytes?: number,
- *   appVersion?: string,
- *   allowWrite?: boolean,
- *   homeDir?: string,
- *   toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>,
- *   debugLog?: (event: string, data?: Record<string, any>) => void,
- *   guardConsole?: boolean,
- *   maxConcurrentToolCalls?: number,
- *   maxQueuedResponses?: number,
- *   shutdownWriteGraceMs?: number,
- * }} [options]
+ * @param {{ input?: any, output?: any, stderr?: any, signal?: AbortSignal | null, framing?: 'auto' | 'newline' | 'content-length', maxMessageBytes?: number, appVersion?: string, allowWrite?: boolean, homeDir?: string, sessionDir?: string | null, cwd?: string | null, env?: Record<string, string | undefined>, toolHandlers?: Partial<Record<string, (args: Record<string, any>, ctx: { signal?: AbortSignal | null }) => Promise<any>>>, debugLog?: (event: string, data?: Record<string, any>) => void, guardConsole?: boolean, maxConcurrentToolCalls?: number, maxQueuedResponses?: number, shutdownWriteGraceMs?: number }} [options]
  * @returns {Promise<{ forcedShutdown: boolean }>} `forcedShutdown`: the shutdown grace expired while a
  *   write to `output` was still blocked; the owner of a process-level stream must then exit explicitly.
  */
@@ -2432,13 +2415,10 @@ export function runStdioMcpServer(options = {}) {
   /** @type {() => void} */
   let onRequestStart = () => {};
   const server = createMcpServer({
-    appVersion: options.appVersion,
-    allowWrite: options.allowWrite === true,
-    homeDir: options.homeDir,
-    toolHandlers: options.toolHandlers,
-    debugLog,
-    maxConcurrentToolCalls: options.maxConcurrentToolCalls,
-    onRequestStart: () => onRequestStart(),
+    appVersion: options.appVersion, allowWrite: options.allowWrite === true, homeDir: options.homeDir,
+    sessionDir: options.sessionDir, cwd: options.cwd, env: options.env,
+    toolHandlers: options.toolHandlers, debugLog,
+    maxConcurrentToolCalls: options.maxConcurrentToolCalls, onRequestStart: () => onRequestStart(),
   });
   const maxQueuedResponses =
     Number.isInteger(options.maxQueuedResponses) && /** @type {number} */ (options.maxQueuedResponses) > 0

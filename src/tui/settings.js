@@ -792,19 +792,21 @@ export function getSettingsRows(sm, currentThemeName) {
     },
 
     {
-      key: 'askAgent',
-      categoryId: 'updates',
-      section: 'Updates & Harnesses',
-      kind: 'enum',
-      options: ASK_AGENT_OPTIONS,
-      label: 'Ask Agent Default',
-      value: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
+      key: 'askAgent', categoryId: 'updates', section: 'Updates & Harnesses', kind: 'enum', options: ASK_AGENT_OPTIONS,
+      label: 'Ask Agent Default', value: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
       displayValue: cfg.askAgent && cfg.askAgent !== 'prompt' ? cfg.askAgent : 'prompt',
-      defaultValue: 'prompt',
-      resetPatch: { askAgent: null },
-      modified: Boolean(cfg.askAgent && cfg.askAgent !== 'prompt'),
+      defaultValue: 'prompt', resetPatch: { askAgent: null }, modified: Boolean(cfg.askAgent && cfg.askAgent !== 'prompt'),
       keywords: ['ask', 'agent', 'default', 'handoff', 'doctor', 'troubleshoot', 'claude', 'codex', 'picker'],
       hint: 'Doctor [a] hands off straight to this agent; prompt shows the picker. Falls back to the picker if it is not installed.',
+    },
+    {
+      key: 'troubleshootAllowWrite', categoryId: 'updates', section: 'Updates & Harnesses', kind: 'boolean',
+      label: 'Troubleshoot MCP Write', value: cfg.troubleshootAllowWrite !== false,
+      displayValue: cfg.troubleshootAllowWrite !== false ? 'ON' : 'OFF',
+      defaultValue: DEFAULT_CONFIG.troubleshootAllowWrite, resetPatch: { troubleshootAllowWrite: DEFAULT_CONFIG.troubleshootAllowWrite },
+      modified: Boolean(cfg.troubleshootAllowWrite !== false) !== Boolean(DEFAULT_CONFIG.troubleshootAllowWrite),
+      keywords: ['troubleshoot', 'mcp', 'write', 'allow', 'sandbox', 'agent', 'doctor', 'fix'],
+      hint: 'Pass --allow-write to one-shot troubleshooting MCP servers (always forced OFF in read-only remote mode).',
     },
     // ── Catalog & Advanced ──
     {

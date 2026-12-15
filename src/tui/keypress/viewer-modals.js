@@ -165,7 +165,7 @@ export async function handleTextModalKeypress(ctx, str, key) {
   const { state, runtime, services, core, actions } = ctx;
   const { openExternalTarget } = services;
   const { setNotice, copyTextToClipboard, render } = core;
-  const { buildTextModalBundle, openTroubleshootAgentPicker, openSkillInDoctor, openBugReportModal } = actions;
+  const { buildTextModalBundle, buildTextModalTroubleshootContext, openTroubleshootAgentPicker, openSkillInDoctor, openBugReportModal } = actions;
   const tm = state.textModal;
   const maxScroll = Math.max(0, Math.floor(Number(runtime.lastHitMap.textModalMaxScroll) || 0));
   if (key?.name === 'escape' || str === 'q' || isEnterKey(key, str)) {
@@ -197,6 +197,7 @@ export async function handleTextModalKeypress(ctx, str, key) {
       title: tm.title,
       ok: typeof tm.title === 'string' && tm.title.startsWith('Error') ? false : undefined,
       lines: tm.lines || [],
+      troubleshootContext: buildTextModalTroubleshootContext?.(tm) || null,
     });
     return true;
   }

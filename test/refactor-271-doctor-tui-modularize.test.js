@@ -84,6 +84,8 @@ const EXPECTED_DOCTOR_EXPORTS = [
 const EXPECTED_ACTION_KEYS = [
   'buildModalBundle',
   'buildTextModalBundle',
+  'buildModalTroubleshootContext',
+  'buildTextModalTroubleshootContext',
   'openTroubleshootAgentPicker',
   'openDedupePicker',
   'openHmShadowedPicker', 'openPathShadowModal', 'runPathShadowOption', 'openSkillDriftModal', 'runSkillDriftOption', 'shellProfileDiff', 'shellProfileHistory', 'shellProfileRestore',

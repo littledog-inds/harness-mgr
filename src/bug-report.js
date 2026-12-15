@@ -19,6 +19,7 @@ import {
 } from './platform.js';
 import { getAppVersion } from './app-version.js';
 import { buildNoticeBugReportSection } from './bug-report-notice.js';
+import { formatFieldFixPreview, formatTroubleshootBugDraftPreview } from './troubleshoot-session.js';
 import {
   buildSafeHandoffEnv,
   resolveSafeExternalCommand,
@@ -318,7 +319,7 @@ function buildEnvironmentLines({
   return lines;
 }
 
-const VALID_CONTEXT_KINDS = new Set(['general', 'log', 'item', 'doctor', 'notice', 'preview']);
+const VALID_CONTEXT_KINDS = new Set(['general', 'log', 'item', 'doctor', 'notice', 'preview', 'troubleshoot-bug', 'troubleshoot-fix']);
 
 /**
  * Return whether direct `gh issue create` submission should be enabled for a bug report modal/draft.
@@ -839,6 +840,15 @@ export function buildBugReportDraft(opts = {}) {
       ...envLines,
       ...(excerptText ? ['', '### Redacted Preview Excerpt', `${fence}text`, excerptText, fence] : []),
     ];
+  } else if (contextKind === 'troubleshoot-bug' || contextKind === 'troubleshoot-fix') {
+    const ev = opts.troubleshootEvent && typeof opts.troubleshootEvent === 'object' ? opts.troubleshootEvent : {};
+    const built = contextKind === 'troubleshoot-fix'
+      ? formatFieldFixPreview(ev, { homeDir })
+      : formatTroubleshootBugDraftPreview(ev, { homeDir });
+    title = redactSingleLine(built.title, { homeDir, maxLen: MAX_TITLE_CHARS });
+    autoDescription = redactSingleLine(ev.summary || built.title, { homeDir, maxLen: 240 });
+    finalDescription = cleanUserDescription || autoDescription;
+    bodyLines = [...(cleanUserDescription ? ['### User Notes', cleanUserDescription, ''] : []), ...built.sections, '', ...envLines];
   } else {
     const verClean = redactSingleLine(appVersion, { homeDir, maxLen: 40 }).replace(/^v/i, '');
     title = redactSingleLine(`Bug report (hm v${verClean})`, { homeDir, maxLen: MAX_TITLE_CHARS });

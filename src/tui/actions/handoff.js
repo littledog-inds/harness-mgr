@@ -1,6 +1,7 @@
 import { IS_WIN } from '../../platform.js';
 import { formatSafeAgentName } from '../actions.js';
-import { getPasteShortcutLabel, buildSafeHandoffEnv } from '../troubleshoot.js';
+import { getPasteShortcutLabel } from '../troubleshoot.js';
+import { createTroubleshootReturnController, prepareTroubleshootSessionLaunch } from '../troubleshoot-return.js';
 import { shouldUseSplitHandoff } from '../../mux/index.js';
 import { cachedHandoffModule, loadHandoffModule } from '../default-services.js';
 import { buildTerminalRestoreSequence } from '../render.js';
@@ -16,6 +17,39 @@ export class HandoffController {
     this.handoffAbortController = null;
     this.activeHandoff = null;
     this.savedHandoffTermios = null;
+    this.troubleshootReturn = createTroubleshootReturnController({
+      state: session.state,
+      setNotice: (...args) => session.notices.setNotice(...args),
+      render: (...args) => session.screen.render(...args),
+      openBugReportModal: (...args) => session.reports.openBugReportModal(...args),
+      refreshDoctor: async () => {
+        await session.refresh.refreshAll(false, { scope: 'local', suppressRefreshNotice: true });
+        return !session.lifecycle.exited &&
+          session.inventory.doctorFsReady &&
+          Array.isArray(session.state.doctorDiagnostics?.items)
+          ? {
+              ...session.state.doctorDiagnostics,
+              detectors: {
+                desktop: Boolean(session.state.detectDesktopApps && session.state.desktopInfo),
+                nodeRuntime: Boolean(session.state.doctorDiagnostics?.nodeRuntime),
+                liveProbes: false,
+                liveHarnessProbe: true,
+                workspace: true,
+              },
+            }
+          : null;
+      },
+      isExited: () => session.lifecycle.exited,
+      ...(typeof session.rawServices.runTargetedRecheck === 'function'
+        ? { runTargetedRecheck: session.rawServices.runTargetedRecheck }
+        : {}),
+      ...(typeof session.rawServices.troubleshootPollMs === 'number'
+        ? { pollIntervalMs: session.rawServices.troubleshootPollMs }
+        : {}),
+      ...(typeof session.rawServices.fieldFixConfigDir === 'string'
+        ? { configDir: session.rawServices.fieldFixConfigDir }
+        : {}),
+    });
   }
 
   restoreSavedPosixTermios = () => {
@@ -56,9 +90,21 @@ export class HandoffController {
     );
   }
 
-  launchTroubleshootingAgent = async (agent, bundle, shortPrompt, { copied = false } = {}) => {
-    const { lifecycle, mutationGate, rawServices, env, notices, screen, needsLazyHandoff, stdout, stdin } =
-      this.session;
+  launchTroubleshootingAgent = async (agent, bundle, shortPrompt, { copied = false, troubleshootContext = null } = {}) => {
+    const {
+      lifecycle,
+      mutationGate,
+      rawServices,
+      env,
+      notices,
+      screen,
+      needsLazyHandoff,
+      stdout,
+      stdin,
+      state,
+      remoteRequested,
+      passedRemoteOpts,
+    } = this.session;
     const {
       detectActiveMux: detectActiveMuxService,
       openSplitHandoff: openSplitHandoffService,
@@ -87,7 +133,33 @@ export class HandoffController {
     const pasteKey = getPasteShortcutLabel(process.platform);
     const pasteAction =
       process.platform === 'darwin' || process.platform === 'win32' ? pasteKey : `${pasteKey} (or Ctrl+Shift+V)`;
-    const args = typeof agent.argsBuilder === 'function' ? agent.argsBuilder(shortPrompt) : [];
+    const remoteReadOnly = Boolean(
+      (state.remoteControl?.active || remoteRequested) && passedRemoteOpts?.allowMutations !== true
+    );
+    const launchPlan = prepareTroubleshootSessionLaunch({
+      agent,
+      bundle,
+      shortPrompt,
+      copied,
+      troubleshootContext,
+      state,
+      remoteReadOnly,
+      allowMutations: !remoteReadOnly,
+      ...(typeof rawServices.createTroubleshootSession === 'function'
+        ? { createSession: rawServices.createTroubleshootSession }
+        : {}),
+    });
+    const session = launchPlan.session;
+    if (!session) {
+      releasePending();
+      notices.setNotice(
+        'error',
+        `Troubleshooting handoff aborted: ${launchPlan.sessionError || 'unable to create isolated sandbox workspace'}${copied ? ' (bundle copied)' : ''}`
+      );
+      screen.render();
+      return;
+    }
+    const args = launchPlan.buildArgs(null);
 
     // Side-by-side Ask Agent split handoff when inside an active rex, tmux, or herdr session
     // (keeps Doctor findings visible beside the agent; falls back cleanly to full-screen handoff otherwise).
@@ -105,11 +177,12 @@ export class HandoffController {
         // Split only with session-env evidence that the mux contains this `hm`, and never for a
         // cmd-batch agent (the full-screen handoff does its verbatim quoting).
         if (shouldUseSplitHandoff(mux, agent)) {
-          const splitArgs = [...(Array.isArray(agent.prefixArgs) ? agent.prefixArgs : []), ...args];
+          const splitArgs = launchPlan.buildArgs(mux?.backend || null);
           const splitRes = await openSplitHandoffService(agent.cmd, splitArgs, {
-            env: buildSafeHandoffEnv(env),
+            env: launchPlan.buildSplitEnv(env),
+            paneEnv: launchPlan.splitPaneEnv,
             mux,
-            cwd: process.cwd(),
+            cwd: session.sessionDir,
             signal: probeCtrl.signal,
           });
           if (
@@ -123,6 +196,7 @@ export class HandoffController {
           }
           if (splitRes?.ok) {
             releasePending();
+            this.troubleshootReturn.watchSplitSession(session);
             notices.setNotice(
               'ok',
               copied
@@ -169,7 +243,8 @@ export class HandoffController {
       const handoff = startInteractiveHandoff(agent, args, {
         isTTY: Boolean(stdin.isTTY),
         isProcessStdin: stdin === process.stdin,
-        env: buildSafeHandoffEnv(process.env),
+        cwd: session.sessionDir,
+        env: launchPlan.buildFullscreenEnv(process.env),
       });
       this.activeHandoff = handoff;
       spawnRes = await handoff.promise;
@@ -236,6 +311,7 @@ export class HandoffController {
             : `Returned from ${safeAgentName}`
         );
       }
+      await this.troubleshootReturn.drainNow(session);
       screen.render({ fullRedraw: true });
     }
   };

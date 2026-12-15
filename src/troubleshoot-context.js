@@ -1,0 +1,568 @@
+// Redacted troubleshooting context builders, Doctor sibling collectors, and preview formatters (#1026).
+
+import path from 'node:path';
+import { isPathInsideDir, realpathSafe } from './fs-safe.js';
+import { redactSensitiveOutput } from './redaction.js';
+import {
+  buildRedactedDoctorHandoffPrompt,
+  buildTier3RemediationSteps,
+  isShellSafeSkillName,
+  redactDoctorHomePath,
+  redactDoctorText,
+} from './doctor-tier3.js';
+
+export const TROUBLESHOOT_CONTEXT_SCHEMA = 'hm-troubleshoot-context-v1';
+export const TROUBLESHOOT_MAX_MODAL_LINES = 400;
+export const TROUBLESHOOT_CONTEXT_MAX_BYTES = 512 * 1024;
+
+const CTRL_STRIP_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const GENERIC_SCOPES = new Set(['host', 'workspace', 'project', 'general', 'global', 'all', 'unknown']);
+
+function escapeRegExpLiteral(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildOriginWorkspaceMaskers(originCwd) {
+  if (typeof originCwd !== 'string' || !originCwd.trim()) return [];
+  const raw = path.resolve(originCwd);
+  const real = realpathSafe(raw);
+  const variants = new Set();
+  for (const cand of [raw, real]) {
+    if (!cand || cand === path.parse(cand).root) continue;
+    const stripped = cand.replace(/[\\/]+$/, '');
+    if (!stripped) continue;
+    variants.add(stripped);
+    variants.add(stripped.replace(/\\/g, '/'));
+  }
+  const flags = process.platform === 'win32' ? 'gi' : 'g';
+  return [...variants]
+    .sort((a, b) => b.length - a.length)
+    .map((v) => new RegExp(escapeRegExpLiteral(v), flags));
+}
+
+function maskOriginWorkspaceText(text, maskers) {
+  if (typeof text !== 'string' || !text || !Array.isArray(maskers) || maskers.length === 0) return text;
+  let out = text;
+  for (const re of maskers) {
+    out = out.replace(re, '<workspace>');
+  }
+  return out;
+}
+
+/**
+ * Clean and redact a string, capping length and removing control characters.
+ *
+ * @param {unknown} raw
+ * @param {{ homeDir?: string, maxLen?: number, singleLine?: boolean, originMaskers?: RegExp[] }} [opts]
+ * @returns {string}
+ * @feature secret-redaction
+ * @boundary Redacts credentials, tokens, and home paths from troubleshooting session context, outbox payloads, and field-fix records before disk write or display.
+ */
+export function sanitizeSessionText(raw, { homeDir, maxLen = 4000, singleLine = false, originMaskers } = {}) {
+  if (typeof raw !== 'string') return '';
+  let text = redactSensitiveOutput(raw, { homeDir }).replace(CTRL_STRIP_RE, '');
+  if (originMaskers?.length) text = maskOriginWorkspaceText(text, originMaskers);
+  if (singleLine) {
+    text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  } else {
+    text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  }
+  if (text.length > maxLen) {
+    return text.slice(0, maxLen).trimEnd();
+  }
+  return text;
+}
+
+/**
+ * Extract the canonical rule/kind id from a Doctor item.
+ *
+ * @param {any} item
+ * @returns {string | null}
+ */
+export function extractDoctorItemRuleId(item) {
+  const raw = item?.ruleId || item?.kind || null;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+/**
+ * Extract a normalized lowercase harness identifier from a Doctor item (excluding generic scope labels).
+ *
+ * @param {any} item
+ * @returns {string | null}
+ */
+export function extractDoctorItemHarnessId(item) {
+  const candidates = [
+    item?.harness?.id,
+    typeof item?.harness === 'string' ? item.harness : null,
+    item?.harnessId,
+    item?.harnessName,
+    item?.scope,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand !== 'string') continue;
+    const norm = cand.trim().toLowerCase();
+    if (norm && !GENERIC_SCOPES.has(norm)) return norm;
+  }
+  return null;
+}
+
+/**
+ * Collect sibling Doctor findings that share the same ruleId/kind OR the same harness as `primaryItem`.
+ *
+ * @param {any} primaryItem
+ * @param {readonly any[] | null | undefined} allItems
+ * @param {{ maxSiblings?: number }} [opts]
+ * @returns {any[]}
+ */
+export function collectSiblingDoctorFindings(primaryItem, allItems, { maxSiblings = 30 } = {}) {
+  if (!primaryItem || !Array.isArray(allItems) || allItems.length === 0) return [];
+  const primaryRule = extractDoctorItemRuleId(primaryItem);
+  const primaryHarness = extractDoctorItemHarnessId(primaryItem);
+  const primaryKey = primaryItem?.key ?? null;
+  const siblings = [];
+  for (const cand of allItems) {
+    if (!cand || cand === primaryItem) continue;
+    if (primaryKey !== null && cand.key === primaryKey) continue;
+    const candRule = extractDoctorItemRuleId(cand);
+    const candHarness = extractDoctorItemHarnessId(cand);
+    const sameRule = Boolean(primaryRule && candRule && candRule === primaryRule);
+    const sameHarness = Boolean(primaryHarness && candHarness && candHarness === primaryHarness);
+    if (sameRule || sameHarness) {
+      siblings.push(cand);
+      if (siblings.length >= maxSiblings) break;
+    }
+  }
+  return siblings;
+}
+
+/**
+ * Determine whether a Doctor item is workspace-scoped (`'workspace'`) or host-scoped (`'host'`).
+ *
+ * @param {any} item
+ * @param {string | null | undefined} [originCwd]
+ * @returns {'host' | 'workspace'}
+ */
+export function inferDoctorTriggerScope(item, originCwd = null) {
+  if (!item || typeof item !== 'object') return 'host';
+  const scopeStr = typeof item.scope === 'string' ? item.scope.trim().toLowerCase() : '';
+  if (scopeStr === 'workspace' || scopeStr === 'project' || item.isWorkspace === true || item.workspace === true) {
+    return 'workspace';
+  }
+  const rawPath = item.path || item.file || item.configPath || null;
+  if (typeof rawPath === 'string' && rawPath.trim() && typeof originCwd === 'string' && originCwd.trim()) {
+    const resolvedCwd = realpathSafe(originCwd) || path.resolve(originCwd);
+    const resolvedTarget = realpathSafe(rawPath) || path.resolve(rawPath);
+    if (isPathInsideDir(resolvedTarget, resolvedCwd)) {
+      return 'workspace';
+    }
+  }
+  return 'host';
+}
+
+/**
+ * Project one Doctor finding into a strictly redacted JSON-safe summary.
+ *
+ * @param {any} item
+ * @param {{ homeDir?: string, originMaskers?: RegExp[] }} [opts]
+ * @returns {Record<string, any>}
+ */
+function projectRedactedDoctorItem(item, { homeDir, originMaskers } = {}) {
+  const kind = sanitizeSessionText(item?.kind || 'unknown', { homeDir, maxLen: 120, singleLine: true, originMaskers }) || 'unknown';
+  const ruleId = sanitizeSessionText(item?.ruleId || kind, { homeDir, maxLen: 120, singleLine: true, originMaskers }) || kind;
+  const severity = sanitizeSessionText(String(item?.severity || 'warn').toLowerCase(), { homeDir, maxLen: 32, singleLine: true }) || 'warn';
+  const fixTier = sanitizeSessionText(item?.fixTier || 'manual-guided', { homeDir, maxLen: 64, singleLine: true }) || 'manual-guided';
+  const harness = extractDoctorItemHarnessId(item) || null;
+  const rawPath = item?.path || item?.file || item?.configPath || null;
+  const safePath = typeof rawPath === 'string' && rawPath.trim()
+    ? maskOriginWorkspaceText(redactDoctorHomePath(rawPath, { homeDir }), originMaskers)
+    : null;
+  const isHookKind = kind.startsWith('hook-');
+  const isStatuslineKind = kind.startsWith('statusline-');
+  const unsafeSkillName =
+    Boolean(item?.skill && typeof item.skill === 'object') && !isShellSafeSkillName(item.skill.name);
+  const title = unsafeSkillName
+    ? `${kind} (skill name omitted: it has characters that are unsafe in a shell command)`
+    : maskOriginWorkspaceText(redactDoctorText(String(item?.title || kind), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim();
+  const subtitle = item?.subtitle
+    ? maskOriginWorkspaceText(redactDoctorText(String(item.subtitle), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
+    : null;
+  const detail = item?.detail && !unsafeSkillName && !isHookKind && !isStatuslineKind
+    ? maskOriginWorkspaceText(redactDoctorText(String(item.detail), { homeDir }), originMaskers).replace(/[\r\n\t]+/g, ' ').trim()
+    : null;
+  const steps = buildTier3RemediationSteps(item, { homeDir, fixTier }).map((s) =>
+    maskOriginWorkspaceText(redactDoctorText(String(s), { homeDir }), originMaskers)
+  );
+  return {
+    key: unsafeSkillName
+      ? `${kind}:[unsafe-skill-name]`
+      : typeof item?.key === 'string'
+        ? sanitizeSessionText(item.key, { homeDir, maxLen: 160, singleLine: true, originMaskers })
+        : null,
+    kind,
+    ruleId,
+    severity,
+    fixTier,
+    harness,
+    title,
+    subtitle,
+    detail,
+    path: safePath,
+    line: Number.isInteger(item?.line) ? item.line : null,
+    column: Number.isInteger(item?.column) ? item.column : null,
+    steps,
+  };
+}
+
+function chooseSafeFence(text) {
+  let longest = 0;
+  let cur = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '`') {
+      cur++;
+      if (cur > longest) longest = cur;
+    } else {
+      cur = 0;
+    }
+  }
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
+/**
+ * Build the compact (<= 70 lines) AGENTS.md / CLAUDE.md instructions for the scratch workspace.
+ *
+ * @param {{ allowWrite?: boolean, trigger?: string, triggerScope?: string }} [opts]
+ * @returns {string}
+ */
+export function buildTroubleshootWorkspaceInstructions({ allowWrite = true, trigger = 'doctor-item', triggerScope = 'host' } = {}) {
+  const writeNote = allowWrite
+    ? 'Write tools (`hm_backup_create`, `hm_doctor_fix`) are enabled via `hm_troubleshoot` MCP.'
+    : 'Read-only MCP mode: inspect and guide fixes without mutating via `hm_doctor_fix`.';
+  return [
+    '# Harness Manager (`hm`) Troubleshooting Sandbox',
+    '',
+    'This directory is an isolated temporary scratch workspace created by `hm`.',
+    "It is NOT the user's project repository.",
+    '',
+    '## Start Here',
+    '- Read `context.md` (and `context.json`, schema `hm-troubleshoot-context-v1`) for full redacted diagnostics.',
+    `- Trigger: \`${trigger}\` (scope: \`${triggerScope}\`). ${writeNote}`,
+    '- Never scan or treat this scratch directory as a user workspace.',
+    '',
+    '## Available `hm` MCP Tools (`hm_troubleshoot`)',
+    '- `hm_session_context` — read the full redacted session context and sibling findings.',
+    '- `hm_doctor_recheck` — re-run targeted Doctor checks after a fix and notify the live `hm` TUI.',
+    "- `hm_session_draft_bug` — queue a redacted bug draft for the user to review in `hm`'s Preview modal.",
+    '- `hm_session_report_fix` — verify the fix, log a redacted field-fix record, and open the Field Fix / Rule Improvement preview modal.',
+    '- Standard `hm` diagnostic tools (`hm_doctor`, `hm_status`, `hm_ecosystem`, `hm_skills`, `hm_mcp_list`, `hm_hooks`, `hm_lsp_list`, `hm_backups_list`, `hm_backup_diff`, `hm_ps`, `hm_wsl_status`).',
+    '',
+    '## Non-MCP CLI Fallback',
+    'If MCP tools are unavailable in this harness, pipe JSON to:',
+    '- `hm troubleshoot-report recheck --json-stdin`',
+    '- `hm troubleshoot-report bug --json-stdin`',
+    '- `hm troubleshoot-report fix --json-stdin`',
+    '',
+    '## Safety & Return-Loop Rules',
+    '- NEVER print, echo, copy, or request raw secrets, API keys, Bearer tokens, JWTs, or private keys.',
+    '- NEVER run `gh issue create`, `hm bug-report --gh`, or `hm bug-report --open` directly.',
+    '- Always submit bug drafts via `hm_session_draft_bug` (or `hm troubleshoot-report bug --json-stdin`) so the user reviews every word in `hm` before anything leaves their machine.',
+    '- When you resolve an issue, call `hm_doctor_recheck` and `hm_session_report_fix` so `hm` verifies the fix and records anonymized rule-improvement feedback.',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Build redacted context JSON and Markdown for a troubleshooting session.
+ *
+ * @param {Record<string, any>} opts
+ * @returns {{ contextObj: Record<string, any>, contextJson: string, contextMd: string, primaryMeta: Record<string, any> }}
+ */
+export function buildSessionContextArtifacts(opts) {
+  const { contextObj, contextMd, primaryMeta } = buildRawSessionContextArtifacts(opts);
+  const boundedJson = fitContextJsonToByteCap(contextObj, TROUBLESHOOT_CONTEXT_MAX_BYTES);
+  return { contextObj, contextJson: boundedJson, contextMd, primaryMeta };
+}
+
+/**
+ * Truncate UTF-8 string to fit within `maxBytes` without splitting surrogate pairs.
+ *
+ * @param {string} str
+ * @param {number} maxBytes
+ * @returns {string}
+ */
+function truncateUtf8Bytes(str, maxBytes) {
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let lo = 0;
+  let hi = str.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (Buffer.byteLength(str.slice(0, mid), 'utf8') <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo > 0 && str.charCodeAt(lo - 1) >= 0xd800 && str.charCodeAt(lo - 1) <= 0xdbff) lo--;
+  return str.slice(0, lo);
+}
+
+/**
+ * Ensure serialized `context.json` stays within `maxBytes` (512 KiB) so `readTroubleshootSessionContext`
+ * never fails on wide/multi-byte modal output. Mutates `contextObj` to mark truncation when trimmed.
+ *
+ * @param {Record<string, any>} contextObj
+ * @param {number} [maxBytes]
+ * @returns {string}
+ */
+export function fitContextJsonToByteCap(contextObj, maxBytes = TROUBLESHOOT_CONTEXT_MAX_BYTES) {
+  const serialize = () => `${JSON.stringify(contextObj, null, 2)}\n`;
+  let json = serialize();
+  if (Buffer.byteLength(json, 'utf8') <= maxBytes) return json;
+
+  if (Array.isArray(contextObj?.primary?.lines)) {
+    contextObj.primary.truncatedHead = true;
+    contextObj.truncated = true;
+    while (contextObj.primary.lines.length > 1 && Buffer.byteLength(json, 'utf8') > maxBytes) {
+      const drop = Math.max(1, Math.floor(contextObj.primary.lines.length / 4));
+      contextObj.primary.lines.splice(0, drop);
+      json = serialize();
+    }
+    if (Buffer.byteLength(json, 'utf8') > maxBytes && contextObj.primary.lines.length === 1) {
+      const fullLine = String(contextObj.primary.lines[0]);
+      const suffix = '… [truncated]';
+      let lo = 0;
+      let hi = fullLine.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        contextObj.primary.lines[0] = `${fullLine.slice(0, mid)}${suffix}`;
+        if (Buffer.byteLength(serialize(), 'utf8') <= maxBytes) lo = mid;
+        else hi = mid - 1;
+      }
+      if (lo > 0 && fullLine.charCodeAt(lo - 1) >= 0xd800 && fullLine.charCodeAt(lo - 1) <= 0xdbff) lo--;
+      contextObj.primary.lines[0] = `${fullLine.slice(0, lo)}${suffix}`;
+      json = serialize();
+      if (Buffer.byteLength(json, 'utf8') > maxBytes) {
+        contextObj.primary.lines = [];
+        json = serialize();
+      }
+    }
+  }
+  if (Array.isArray(contextObj?.siblings) && Buffer.byteLength(json, 'utf8') > maxBytes) {
+    contextObj.truncated = true;
+    while (contextObj.siblings.length > 0 && Buffer.byteLength(json, 'utf8') > maxBytes) {
+      contextObj.siblings.pop();
+      json = serialize();
+    }
+  }
+  if (Buffer.byteLength(json, 'utf8') > maxBytes && contextObj?.primary && typeof contextObj.primary === 'object') {
+    contextObj.truncated = true;
+    for (const field of ['detail', 'subtitle', 'title']) {
+      if (typeof contextObj.primary[field] === 'string' && Buffer.byteLength(json, 'utf8') > maxBytes) {
+        contextObj.primary[field] = truncateUtf8Bytes(contextObj.primary[field], 1024);
+        json = serialize();
+      }
+    }
+  }
+  return json;
+}
+
+function buildRawSessionContextArtifacts(opts) {
+  const homeDir = opts.homeDir;
+  const originMaskers = buildOriginWorkspaceMaskers(opts.originCwd);
+  const trigger = opts.trigger === 'run-modal' || opts.trigger === 'text-modal' ? opts.trigger : 'doctor-item';
+  const triggerScope = opts.triggerScope === 'workspace' ? 'workspace' : 'host';
+  const envInfo = {
+    appVersion: sanitizeSessionText(String(opts.appVersion || 'unknown'), { homeDir, maxLen: 48, singleLine: true }),
+    platform: String(opts.platform || process.platform),
+    arch: String(opts.arch || process.arch),
+    nodeVersion: String(opts.nodeVersion || process.version),
+  };
+
+  if (trigger === 'doctor-item' && opts.item && typeof opts.item === 'object') {
+    const primary = projectRedactedDoctorItem(opts.item, { homeDir, originMaskers });
+    const rawSiblings = Array.isArray(opts.siblingItems)
+      ? opts.siblingItems
+      : collectSiblingDoctorFindings(opts.item, opts.allDoctorItems);
+    const siblings = rawSiblings.map((s) => projectRedactedDoctorItem(s, { homeDir, originMaskers }));
+    const primaryForPrompt = primary.kind.startsWith('statusline-')
+      ? { ...opts.item, detail: undefined }
+      : opts.item;
+    const primaryMd = buildRedactedDoctorHandoffPrompt(primaryForPrompt, {
+      homeDir,
+      fixTier: opts.item.fixTier || primary.fixTier,
+      appVersion: envInfo.appVersion,
+      platform: envInfo.platform,
+      arch: envInfo.arch,
+      nodeVersion: envInfo.nodeVersion,
+    });
+    const mdParts = [primaryMd];
+    if (siblings.length > 0) {
+      mdParts.push('', `## Sibling Findings (${siblings.length})`, '');
+      for (const s of siblings) {
+        const loc = s.path ? ` (${s.path}${s.line ? `:${s.line}` : ''})` : '';
+        const hStr = s.harness ? ` [${s.harness}]` : '';
+        mdParts.push(`- **${s.severity.toUpperCase()}** \`${s.ruleId}\`${hStr}: ${s.title}${loc}`);
+        if (s.subtitle) mdParts.push(`  - Context: ${s.subtitle}`);
+        if (s.detail) mdParts.push(`  - Detail: ${s.detail}`);
+      }
+    }
+    return {
+      contextObj: {
+        schema: TROUBLESHOOT_CONTEXT_SCHEMA,
+        sessionId: opts.sessionId,
+        createdAt: opts.createdAtIso,
+        trigger,
+        triggerScope,
+        allowWrite: Boolean(opts.allowWrite),
+        environment: envInfo,
+        primary,
+        siblings,
+      },
+      contextMd: maskOriginWorkspaceText(redactSensitiveOutput(mdParts.join('\n'), { homeDir }), originMaskers),
+      primaryMeta: {
+        primaryKind: primary.kind,
+        primaryRuleId: primary.ruleId,
+        primaryHarness: primary.harness,
+        primaryKey: primary.key,
+      },
+    };
+  }
+
+  const rawLines = Array.isArray(opts.lines)
+    ? opts.lines.map((l) => String(l ?? ''))
+    : typeof opts.bundle === 'string' && opts.bundle
+      ? opts.bundle.split(/\r?\n/)
+      : [];
+  const joinedRedacted = rawLines.length > 0
+    ? redactSensitiveOutput(rawLines.join('\n'), { homeDir, truncatedHead: Boolean(opts.truncatedHead) }).split('\n')
+    : [];
+  while (joinedRedacted.length > 0 && joinedRedacted[joinedRedacted.length - 1] === '') joinedRedacted.pop();
+  const capped = joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES
+    ? joinedRedacted.slice(-TROUBLESHOOT_MAX_MODAL_LINES)
+    : joinedRedacted;
+  const cleanTitle = sanitizeSessionText(opts.title || 'Harness Manager Output', { homeDir, maxLen: 200, singleLine: true }) || 'Harness Manager Output';
+  const cleanCmd = opts.commandLabel
+    ? sanitizeSessionText(opts.commandLabel, { homeDir, maxLen: 300, singleLine: true })
+    : null;
+  const outputBody = capped.length > 0 ? capped.join('\n') : '(no output captured)';
+  const fence = chooseSafeFence(outputBody);
+  const heading = joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES
+    ? `### Output (last ${capped.length} of ${joinedRedacted.length} lines)`
+    : `### Output (${capped.length} ${capped.length === 1 ? 'line' : 'lines'})`;
+  const mdLines = [
+    '# Harness Manager (`hm`) Troubleshooting Context',
+    '',
+    `- **Trigger:** \`${trigger}\``,
+    `- **Title:** ${cleanTitle}`,
+    ...(cleanCmd ? [`- **Command:** \`${cleanCmd.replace(/`/g, "'")}\``] : []),
+    ...(Number.isInteger(opts.exitCode) ? [`- **Exit Code:** ${opts.exitCode}`] : []),
+    ...(opts.signal ? [`- **Signal:** ${sanitizeSessionText(String(opts.signal), { homeDir, maxLen: 32, singleLine: true })}`] : []),
+    `- **Environment:** hm v${envInfo.appVersion} | ${envInfo.platform} (${envInfo.arch}) | Node ${envInfo.nodeVersion}`,
+    '',
+    heading,
+    `${fence}text`,
+    outputBody,
+    fence,
+  ];
+  return {
+    contextObj: {
+      schema: TROUBLESHOOT_CONTEXT_SCHEMA,
+      sessionId: opts.sessionId,
+      createdAt: opts.createdAtIso,
+      trigger,
+      triggerScope,
+      allowWrite: Boolean(opts.allowWrite),
+      environment: envInfo,
+      primary: {
+        title: cleanTitle,
+        commandLabel: cleanCmd,
+        ok: typeof opts.ok === 'boolean' ? opts.ok : null,
+        cancelled: Boolean(opts.cancelled),
+        exitCode: Number.isInteger(opts.exitCode) ? opts.exitCode : null,
+        signal: opts.signal ? String(opts.signal) : null,
+        truncatedHead: Boolean(opts.truncatedHead) || joinedRedacted.length > TROUBLESHOOT_MAX_MODAL_LINES,
+        totalLines: joinedRedacted.length,
+        lines: capped,
+      },
+      siblings: [],
+    },
+    contextMd: redactSensitiveOutput(mdLines.join('\n'), { homeDir }),
+    primaryMeta: { primaryKind: null, primaryRuleId: null, primaryHarness: null, primaryKey: null },
+  };
+}
+
+/**
+ * Format a redacted bug-draft event into Markdown body sections for `hm`'s Bug Report Preview modal.
+ *
+ * @param {Record<string, any>} event
+ * @param {{ homeDir?: string }} [opts]
+ * @returns {{ title: string, sections: string[] }}
+ */
+export function formatTroubleshootBugDraftPreview(event, { homeDir } = {}) {
+  const title = sanitizeSessionText(event?.title || 'Bug report from troubleshooting session', {
+    homeDir,
+    maxLen: 140,
+    singleLine: true,
+  });
+  const sections = ['### Description', sanitizeSessionText(event?.summary || '(no summary provided)', { homeDir, maxLen: 4000 })];
+  if (event?.ruleId || event?.harness) {
+    sections.push('', '### Diagnostic Context');
+    if (event.ruleId) sections.push(`- **Rule / Kind:** \`${sanitizeSessionText(event.ruleId, { homeDir, maxLen: 120, singleLine: true })}\``);
+    if (event.harness) sections.push(`- **Harness:** \`${sanitizeSessionText(event.harness, { homeDir, maxLen: 120, singleLine: true })}\``);
+  }
+  if (event?.rootCause) {
+    sections.push('', '### Root Cause', sanitizeSessionText(event.rootCause, { homeDir, maxLen: 2000 }));
+  }
+  if (Array.isArray(event?.reproSteps) && event.reproSteps.length > 0) {
+    sections.push('', '### Reproduction Steps');
+    event.reproSteps.forEach((step, idx) => {
+      sections.push(`${idx + 1}. ${sanitizeSessionText(step, { homeDir, maxLen: 400, singleLine: true })}`);
+    });
+  }
+  if (event?.expectedBehavior || event?.actualBehavior) {
+    sections.push('', '### Expected vs. Actual');
+    if (event.expectedBehavior) sections.push(`- **Expected:** ${sanitizeSessionText(event.expectedBehavior, { homeDir, maxLen: 1000 })}`);
+    if (event.actualBehavior) sections.push(`- **Actual:** ${sanitizeSessionText(event.actualBehavior, { homeDir, maxLen: 1000 })}`);
+  }
+  return { title, sections };
+}
+
+/**
+ * Format a redacted fix-report event into Markdown body sections for the `"Field Fix / Rule Improvement"` preview modal.
+ *
+ * @param {Record<string, any>} event
+ * @param {{ homeDir?: string }} [opts]
+ * @returns {{ title: string, statusLabel: string, sections: string[] }}
+ */
+export function formatFieldFixPreview(event, { homeDir } = {}) {
+  const statusLabel =
+    event?.verifiedStatus === 'resolved'
+      ? 'Resolved'
+      : event?.verifiedStatus === 'still-detected'
+        ? 'Still detected'
+        : 'Unverified';
+  const ruleTag = event?.ruleId ? ` (${sanitizeSessionText(event.ruleId, { homeDir, maxLen: 80, singleLine: true })})` : '';
+  const title = sanitizeSessionText(`Field Fix / Rule Improvement${ruleTag}: ${event?.summary || 'Doctor fix report'}`, {
+    homeDir,
+    maxLen: 140,
+    singleLine: true,
+  });
+  const sections = [
+    '### Verification Status',
+    `- **Doctor Recheck:** ${statusLabel}${Number.isInteger(event?.remainingCount) ? ` (${event.remainingCount} matching finding(s) remaining)` : ''}`,
+    ...(event?.ruleId ? [`- **Rule / Kind:** \`${sanitizeSessionText(event.ruleId, { homeDir, maxLen: 120, singleLine: true })}\``] : []),
+    ...(event?.harness ? [`- **Harness:** \`${sanitizeSessionText(event.harness, { homeDir, maxLen: 120, singleLine: true })}\``] : []),
+    '',
+    '### Fix Summary',
+    sanitizeSessionText(event?.summary || '(no summary provided)', { homeDir, maxLen: 2000 }),
+  ];
+  if (event?.rootCause) {
+    sections.push('', '### Root Cause', sanitizeSessionText(event.rootCause, { homeDir, maxLen: 2000 }));
+  }
+  if (Array.isArray(event?.stepsTaken) && event.stepsTaken.length > 0) {
+    sections.push('', '### Steps Taken');
+    event.stepsTaken.forEach((step, idx) => {
+      sections.push(`${idx + 1}. ${sanitizeSessionText(step, { homeDir, maxLen: 400, singleLine: true })}`);
+    });
+  }
+  if (event?.ruleImprovement) {
+    sections.push('', '### Suggested Rule / Doctor Improvement', sanitizeSessionText(event.ruleImprovement, { homeDir, maxLen: 2000 }));
+  }
+  return { title, statusLabel, sections };
+}

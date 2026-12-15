@@ -182,6 +182,13 @@ export class InputController {
         await screen.dispatchInput(source, async (from) => {
           if (isSuspendKey(key, str) && lifecycle.requestJobSuspend()) return;
           await bindings.handleKeypress(str, key ? { ...key, source: from } : key);
+          if (
+            !lifecycle.exited &&
+            !getTopActiveModal(this.session.state) &&
+            (handoff.troubleshootReturn?.getPendingCount() ?? 0) > 0
+          ) {
+            handoff.troubleshootReturn.openNextPendingDraft();
+          }
         });
       } catch (err) {
         notices.setNotice('error', err?.message || String(err));
