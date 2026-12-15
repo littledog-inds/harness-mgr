@@ -1581,7 +1581,7 @@ export async function cmdDoctor(rawCtx) {
   const readyTools = toolchains.filter((t) => t.available).length;
   const toolBadges = toolchains.map((t) => {
     const safeTool = cleanSingleLine(t.name);
-    return t.available ? c.green(`${safeTool}:ok`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
+    return t.available ? c.green(`${safeTool}:ok`) : t.offPath ? c.yellow(`${safeTool}:off-path`) : t.essential ? c.yellow(`${safeTool}:missing`) : c.gray(`${safeTool}:missing`);
   });
   logEnvRow('Toolchains:', [`${readyTools}/${toolchains.length} ready`, ...toolBadges], '  ');
   if (diagnostics.nodeRuntime) {

@@ -63,35 +63,46 @@ export function getBatchNativeDoctorTargets(harnesses = []) {
   return targets;
 }
 
-function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, readUserPath }) {
+function loadSavedPathSnapshot({ platform, env, homeDir, expandedHome, readUserPath }) {
+  const win = platform === 'win32';
+  if (win) {
+    try {
+      if (!readUserPath) return null;
+      const record = readUserPath();
+      if (typeof record?.value !== 'string') return null;
+      const userDirs = windowsUserPathEntries(record, env);
+      const otherDirs = windowsUserPathEntries({ value: record.machine || '', kind: 'ExpandString' }, env);
+      const allDirs = [...userDirs, ...otherDirs];
+      return { win: true, userDirs, otherDirs, toolchainDirs: allDirs, complete: true, allDirs };
+    } catch {
+      return null; // An unavailable registry is not evidence of an applied fix.
+    }
+  }
+  const saved = readShellPathSettings(homeDir, env.SHELL, expandedHome, env);
+  return {
+    win: false,
+    userDirs: saved.managed,
+    otherDirs: saved.other,
+    toolchainDirs: saved.toolchainDirs,
+    complete: saved.complete,
+    allDirs: [...saved.managed, ...saved.toolchainDirs, ...saved.other],
+  };
+}
+
+function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, readUserPath, getSavedPath }) {
   const findings = items.filter((it) => it.kind === 'path' || it.kind === 'lsp-off-path' ||
     (it.kind === 'path-hygiene' && ['dead', 'duplicates'].includes(it.hygieneKind)));
   if (!findings.length) return;
-  const win = platform === 'win32';
+  const snapshot = typeof getSavedPath === 'function'
+    ? getSavedPath()
+    : loadSavedPathSnapshot({ platform, env, homeDir, expandedHome, readUserPath });
+  if (!snapshot) return;
+  const { win, userDirs, otherDirs, toolchainDirs, complete } = snapshot;
+  if (!win && !userDirs.length && !otherDirs.length && !toolchainDirs.length && !complete) return;
+
   const key = (dir) => win
     ? path.win32.normalize(dir).replace(/\\$/, '').toLowerCase()
     : path.posix.normalize(dir).replace(/\/$/, '');
-  let userDirs;
-  let otherDirs;
-  let complete;
-  if (win) {
-    try {
-      if (!readUserPath) return;
-      const record = readUserPath();
-      if (typeof record?.value !== 'string') return;
-      userDirs = windowsUserPathEntries(record, env);
-      complete = true;
-      otherDirs = windowsUserPathEntries({ value: record.machine || '', kind: 'ExpandString' }, env);
-    } catch {
-      return; // An unavailable registry is not evidence of an applied fix.
-    }
-  } else {
-    const saved = readShellPathSettings(homeDir, env.SHELL, expandedHome);
-    userDirs = saved.managed;
-    otherDirs = saved.other;
-    complete = saved.complete;
-    if (!userDirs.length && !otherDirs.length && !complete) return;
-  }
 
   const counts = new Map();
   for (const dir of [...userDirs, ...otherDirs]) {
@@ -100,6 +111,7 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
   }
   // Any saved PATH entry (Windows User/Machine PATH or active POSIX profile export) puts a binary on PATH.
   const allKeys = new Set(counts.keys());
+  const toolchainKeys = win ? allKeys : new Set([...allKeys, ...toolchainDirs.map(key)]);
   for (const item of findings) {
     if (item.kind === 'path-hygiene') {
       const fixed = item.dirs.every((dir) => {
@@ -110,8 +122,9 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
         return item.hygieneKind === 'duplicates' ? count <= 1 : count === 0;
       });
       if (!fixed) continue;
-    } else if (!item.addPathDir || !allKeys.has(key(item.addPathDir))) {
-      continue;
+    } else {
+      const validSet = item.toolchain && item.kind === 'path' ? toolchainKeys : allKeys;
+      if (!item.addPathDir || !validSet.has(key(item.addPathDir))) continue;
     }
     const wasPathHygiene = item.kind === 'path-hygiene';
     item.kind = 'path-pending-restart';
@@ -123,6 +136,61 @@ function markPersistedPathFixes(items, { platform, env, homeDir, expandedHome, r
       : ' Open a new terminal to load the saved PATH.';
     item.actions = [];
   }
+}
+
+function collectPathAndToolchains(items, {
+  pathEnv,
+  pathExt,
+  env,
+  platform,
+  isWsl,
+  effectiveCwd,
+  effectiveHomeDir,
+  isDefaultHomeDir,
+  readUserPath,
+}) {
+  const effectivePlatform = platform || process.platform;
+  const effectiveEnv = env || process.env;
+  const expandedHome = env?.HOME || effectiveHomeDir;
+  const effectiveReadUserPath =
+    readUserPath ??
+    (IS_WIN && pathEnv === undefined && env === undefined && !process.env.HM_SANDBOX_ROOT
+      ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
+      : null);
+  let cachedSavedPath;
+  const getSavedPath = () => {
+    if (cachedSavedPath === undefined) {
+      cachedSavedPath = loadSavedPathSnapshot({
+        platform: effectivePlatform,
+        env: effectiveEnv,
+        homeDir: effectiveHomeDir,
+        expandedHome,
+        readUserPath: effectiveReadUserPath,
+      });
+    }
+    return cachedSavedPath;
+  };
+  const pathAndTools = checkPathAndToolchains({
+    pathEnv,
+    pathExt,
+    env,
+    platform,
+    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
+    cwd: effectiveCwd,
+    homeDir: effectiveHomeDir,
+    includeSystemDirs: isDefaultHomeDir && pathEnv === undefined && env === undefined && !platform,
+    getSavedPathDirs: () => getSavedPath()?.allDirs || [],
+  });
+  items.push(...pathAndTools.items);
+  markPersistedPathFixes(items, {
+    platform: effectivePlatform,
+    env: effectiveEnv,
+    homeDir: effectiveHomeDir,
+    expandedHome,
+    readUserPath: effectiveReadUserPath,
+    getSavedPath,
+  });
+  return pathAndTools;
 }
 
 /**
@@ -514,22 +582,8 @@ export function runDoctorDiagnostics({
   items.push(...cacheAndLocks.items);
 
   // 5. PATH hygiene & toolchain readiness
-  const pathAndTools = checkPathAndToolchains({
-    pathEnv,
-    pathExt,
-    env,
-    platform,
-    cwd: effectiveCwd,
-    homeDir: effectiveHomeDir,
-    ...(typeof isWsl === 'boolean' ? { isWsl } : {}),
-  });
-  items.push(...pathAndTools.items);
-  markPersistedPathFixes(items, {
-    platform: platform || process.platform, env: env || process.env,
-    homeDir: effectiveHomeDir, expandedHome: env?.HOME || effectiveHomeDir,
-    readUserPath: readUserPath ?? (IS_WIN && pathEnv === undefined && env === undefined && !process.env.HM_SANDBOX_ROOT
-      ? () => readWindowsUserPath(resolveWindowsPowerShellExe())
-      : null),
+  const pathAndTools = collectPathAndToolchains(items, {
+    pathEnv, pathExt, env, platform, isWsl, effectiveCwd, effectiveHomeDir, isDefaultHomeDir, readUserPath,
   });
 
   // 5b. Harness Manager (hm) PATH shadowing & cloud-synced git checkout hygiene (#256)
