@@ -416,12 +416,12 @@ export const CUSTOM_THEME_TEMPLATE = {
 
 const MAX_THEME_FILE_BYTES = 64 * 1024;
 const MAX_CUSTOM_THEMES = 64;
-const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const THEME_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{6})$/;
 const VALID_MODES = new Set(['dark', 'light', 'auto']);
 const DEFAULT_PALETTE = BUILTIN_THEMES[0].palette;
 const BUILTIN_THEME_IDS = new Set(BUILTIN_THEMES.map((t) => t.id));
-const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
+export const RESERVED_THEME_IDS = new Set(['list', 'default', 'reset', 'help']);
 
 let THEME_GRAPHEME_SEGMENTER = null;
 try {

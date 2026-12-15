@@ -2074,7 +2074,19 @@ export async function runDoctorFixCli(
   const beforeErrorKeys = new Set((diagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
   const appliedPairs = [];
   let cancelled = false;
-  const record = (res, plan = null, startedAt = Date.now()) => {
+  // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
+  const applyAndRecord = async (plan, extraOpts = {}) => {
+    const startedAt = Date.now();
+    const res = await applyDoctorFix(plan, {
+      cwd: targetCwd,
+      signal,
+      onLine,
+      isTrustedStaleLockPath,
+      beforeErrorKeys,
+      source: 'cli',
+      deferPostVerify: true,
+      ...extraOpts,
+    });
     const durationMs = Math.max(0, Date.now() - startedAt);
     if (res.backupId) {
       backupIds.push(res.backupId);
@@ -2092,19 +2104,11 @@ export async function runDoctorFixCli(
 
   try {
     // 1. Apply Tier 1 (safe-auto) fixes cleanly without interactive prompts
+    const forceFlag = Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f'));
     for (const plan of planBundle.tier1) {
       if (cancelled) break;
       throwIfAborted(signal);
-      const t0 = Date.now();
-      record(
-        await applyDoctorFix(plan, {
-          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath,
-          force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
-          batches, beforeErrorKeys, source: 'cli', deferPostVerify: true,
-        }),
-        plan,
-        t0
-      );
+      await applyAndRecord(plan, { force: forceFlag, batches });
     }
 
     // 2. Apply Tier 2 (confirm-with-diff) fixes with preview + explicit Cancel-default confirmation
@@ -2289,14 +2293,11 @@ export async function runDoctorFixCli(
           }
         }
 
-        const t0 = Date.now();
-        const res = await applyDoctorFix(effectivePlan, {
-          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath, deferPostVerify: true, source: 'cli',
+        await applyAndRecord(effectivePlan, {
           ...(typeof runCommand === 'function' ? { runCommand } : {}),
           ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
           ...(typeof removeDir === 'function' ? { removeDir } : {}),
         });
-        record(res, effectivePlan, t0);
         continue;
       }
 
@@ -2343,15 +2344,7 @@ export async function runDoctorFixCli(
         continue;
       }
 
-      const t0 = Date.now();
-      record(
-        await applyDoctorFix(plan, {
-          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath,
-          batches, beforeErrorKeys, source: 'cli', deferPostVerify: true,
-        }),
-        plan,
-        t0
-      );
+      await applyAndRecord(plan, { batches });
     }
   } catch (err) {
     // Ctrl+C between fixes: report the fixes that already ran instead of dropping them.

@@ -4,7 +4,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { dataParents, openCodeDataDir, safeDataParents, safeDataParentsAsync, topDataSubdirs } from './disk-footprint.js';
-import { IS_WIN, IS_MAC } from './platform.js';
+import { IS_WIN, IS_MAC, normalizeFsPath } from './platform.js';
+import { runAsync, runSync } from './sync-async.js';
 import { pruneHarnessCacheSafe } from './cache-prune.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import {
@@ -151,8 +152,7 @@ export function hasPrunableHarnessCache(harness) {
 }
 
 function normalizePathForCompare(p) {
-  const resolved = path.resolve(p);
-  return IS_WIN ? resolved.toLowerCase() : resolved;
+  return normalizeFsPath(p, { preserveWinDriveRoot: true });
 }
 
 function yieldFootprintTick(signal = null) {
@@ -246,188 +246,63 @@ function markCachesCapped(frames, cacheMetaByNorm) {
   }
 }
 
-function walkFootprintRootSync(
-  rootDir,
-  rootNorm,
-  {
-    isDataRoot,
-    maxDepth,
-    excludedDirs,
-    cacheMetaByNorm,
-    dataDirNormSet,
-    visitedDirs,
-    counters,
-    fsOps,
-  }
-) {
-  if ((isDataRoot && excludedDirs.has(rootNorm)) || visitedDirs.has(rootNorm)) {
-    return { existed: false, dataBytes: 0, cacheBytes: 0 };
-  }
-
-  let rootStat;
-  try {
-    rootStat = fsOps.lstatSync(rootDir);
-  } catch {
-    return { existed: false, dataBytes: 0, cacheBytes: 0 };
-  }
-
-  if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0 };
-  const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
-
-  if (!rootStat.isDirectory()) {
-    const sz = rootStat.size || 0;
-    if (rootCacheMeta) rootCacheMeta.bytes += sz;
-    return {
-      existed: true,
-      dataBytes: isDataRoot ? sz : 0,
-      cacheBytes: rootCacheMeta ? sz : 0,
-    };
-  }
-
-  const stack = [
-    {
-      dir: rootDir,
-      norm: rootNorm,
-      topDir: null,
-      dataDepthLeft: isDataRoot ? maxDepth : 0,
-      cacheDepthLeft: rootCacheMeta ? maxDepth : 0,
-      activeCacheNorms: rootCacheMeta ? [rootNorm] : [],
-    },
-  ];
-
-  let dataBytes = 0;
-  let cacheBytes = 0;
-
-  while (stack.length > 0) {
-    if (counters.exhausted()) {
-      counters.capped = true;
-      markCachesCapped(stack, cacheMetaByNorm);
-      break;
+function enqueueFootprintSubdir(stack, frame, full, normFull, { isDataRoot, maxDepth, cacheMetaByNorm, dataDirNormSet }) {
+  const matchedCache = cacheMetaByNorm.get(normFull) || null;
+  let nextCacheNorms = frame.activeCacheNorms;
+  let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
+  if (matchedCache) {
+    matchedCache.visited = true;
+    if (!nextCacheNorms.includes(normFull)) {
+      nextCacheNorms = [...nextCacheNorms, normFull];
     }
-
-    const frame = stack.pop();
-    if (isDataRoot && excludedDirs.has(frame.norm)) continue;
-    if (visitedDirs.has(frame.norm)) continue;
-    visitedDirs.add(frame.norm);
-
-    const canDescendData = isDataRoot && frame.dataDepthLeft > 0;
-    const canDescendCache = frame.activeCacheNorms.length > 0 && frame.cacheDepthLeft > 0;
-    if (!canDescendData && !canDescendCache) continue;
-
-    const processEntry = (entry) => {
-      const full = path.join(frame.dir, entry.name);
-      const normFull = normalizePathForCompare(full);
-      if (isDataRoot && excludedDirs.has(normFull)) return;
-
-      counters.harnessEntries += 1;
-      counters.totalEntries += 1;
-
-      if (entry.isSymbolicLink() || !entry.isDirectory()) {
-        let sz = 0;
-        try {
-          const st = fsOps.lstatSync(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
-        if (canDescendData) {
-          dataBytes += sz;
-          if (frame.topDir && sz) counters.subdirs.set(frame.topDir, (counters.subdirs.get(frame.topDir) || 0) + sz);
-        }
-        if (canDescendCache) {
-          cacheBytes += sz;
-          for (const cn of frame.activeCacheNorms) {
-            const cm = cacheMetaByNorm.get(cn);
-            if (cm) cm.bytes += sz;
-          }
-        }
-        return;
-      }
-
-      const matchedCache = cacheMetaByNorm.get(normFull) || null;
-      let nextCacheNorms = frame.activeCacheNorms;
-      let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
-      if (matchedCache) {
-        matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
-        nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
-      }
-      const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
-
-      if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
-        stack.push({
-          dir: full,
-          norm: normFull,
-          topDir: frame.topDir || full,
-          dataDepthLeft: nextDataDepth,
-          cacheDepthLeft: nextCacheDepth,
-          activeCacheNorms: nextCacheNorms,
-        });
-      }
-    };
-
-    let frameHitCap = false;
-    if (typeof fsOps.opendirSync === 'function') {
-      let dirHandle = null;
-      try {
-        dirHandle = fsOps.opendirSync(frame.dir);
-        while (true) {
-          if (counters.exhausted()) {
-            counters.capped = true;
-            frameHitCap = true;
-            break;
-          }
-          const entry = dirHandle.readSync();
-          if (entry === null) break;
-          processEntry(entry);
-        }
-      } catch {
-        continue;
-      } finally {
-        if (dirHandle) {
-          try {
-            dirHandle.closeSync();
-          } catch {}
-        }
-      }
-    } else {
-      let entries;
-      try {
-        entries = fsOps.readdirSync(frame.dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (counters.exhausted()) {
-          counters.capped = true;
-          frameHitCap = true;
-          break;
-        }
-        processEntry(entry);
-      }
-    }
-    if (frameHitCap) {
-      markCachesCapped([frame, ...stack], cacheMetaByNorm);
-    } else {
-      const frameCacheMeta = cacheMetaByNorm.get(frame.norm);
-      if (frameCacheMeta) frameCacheMeta.scanned = true;
-    }
+    nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
   }
+  const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
+  const nextDataDepth = isNestedDataRoot
+    ? maxDepth
+    : frame.dataDepthLeft > 0
+      ? frame.dataDepthLeft - 1
+      : 0;
 
-  return { existed: true, dataBytes, cacheBytes };
+  if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
+    stack.push({
+      dir: full,
+      norm: normFull,
+      topDir: frame.topDir || full,
+      dataDepthLeft: nextDataDepth,
+      cacheDepthLeft: nextCacheDepth,
+      activeCacheNorms: nextCacheNorms,
+    });
+  }
 }
 
-async function walkFootprintRootAsync(
+function createSyncFootprintIo(fsOps) {
+  return {
+    safeParents: (parents) => safeDataParents(parents, fsOps),
+    lstat: (p) => fsOps.lstatSync(p),
+    hasOpendir: typeof fsOps.opendirSync === 'function',
+    opendir: (dir) => fsOps.opendirSync(dir),
+    readDir: (handle) => handle.readSync(),
+    closeDir: (handle) => handle.closeSync(),
+    readdir: (dir) => fsOps.readdirSync(dir, { withFileTypes: true }),
+    yieldTick: null,
+  };
+}
+
+function createAsyncFootprintIo(fsp) {
+  return {
+    safeParents: (parents) => safeDataParentsAsync(parents, fsp),
+    lstat: (p) => fsp.lstat(p),
+    hasOpendir: typeof fsp.opendir === 'function',
+    opendir: (dir) => fsp.opendir(dir),
+    readDir: (handle) => handle.read(),
+    closeDir: (handle) => handle.close(),
+    readdir: (dir) => fsp.readdir(dir, { withFileTypes: true }),
+    yieldTick: yieldFootprintTick,
+  };
+}
+
+function* walkFootprintRootGen(
   rootDir,
   rootNorm,
   {
@@ -438,8 +313,8 @@ async function walkFootprintRootAsync(
     dataDirNormSet,
     visitedDirs,
     counters,
-    fsp,
-    signal,
+    io,
+    signal = null,
   }
 ) {
   if (signal?.aborted) {
@@ -451,7 +326,7 @@ async function walkFootprintRootAsync(
 
   let rootStat;
   try {
-    rootStat = await fsp.lstat(rootDir);
+    rootStat = yield io.lstat(rootDir);
   } catch {
     return { existed: false, dataBytes: 0, cacheBytes: 0, aborted: Boolean(signal?.aborted) };
   }
@@ -461,9 +336,7 @@ async function walkFootprintRootAsync(
 
   if (rootStat.isSymbolicLink()) return { existed: false, dataBytes: 0, cacheBytes: 0, aborted: false };
   const rootCacheMeta = cacheMetaByNorm.get(rootNorm) || null;
-  if (rootCacheMeta) {
-    rootCacheMeta.visited = true;
-  }
+  if (rootCacheMeta) rootCacheMeta.visited = true;
 
   if (!rootStat.isDirectory()) {
     const sz = rootStat.size || 0;
@@ -486,14 +359,11 @@ async function walkFootprintRootAsync(
       activeCacheNorms: rootCacheMeta ? [rootNorm] : [],
     },
   ];
-
   let dataBytes = 0;
   let cacheBytes = 0;
 
   while (stack.length > 0) {
-    if (signal?.aborted) {
-      return { existed: true, dataBytes, cacheBytes, aborted: true };
-    }
+    if (signal?.aborted) return { existed: true, dataBytes, cacheBytes, aborted: true };
     if (counters.exhausted()) {
       counters.capped = true;
       markCachesCapped(stack, cacheMetaByNorm);
@@ -501,35 +371,33 @@ async function walkFootprintRootAsync(
     }
 
     const frame = stack.pop();
-    if (isDataRoot && excludedDirs.has(frame.norm)) continue;
-    if (visitedDirs.has(frame.norm)) continue;
+    if ((isDataRoot && excludedDirs.has(frame.norm)) || visitedDirs.has(frame.norm)) continue;
     visitedDirs.add(frame.norm);
 
     const canDescendData = isDataRoot && frame.dataDepthLeft > 0;
     const canDescendCache = frame.activeCacheNorms.length > 0 && frame.cacheDepthLeft > 0;
     if (!canDescendData && !canDescendCache) continue;
 
-    const processEntryAsync = async (entry) => {
+    const processEntry = function* (entry) {
       const full = path.join(frame.dir, entry.name);
       const normFull = normalizePathForCompare(full);
       if (isDataRoot && excludedDirs.has(normFull)) return false;
 
       counters.harnessEntries += 1;
       counters.totalEntries += 1;
-
-      if (counters.totalEntries % FOOTPRINT_YIELD_INTERVAL === 0) {
-        await yieldFootprintTick(signal);
+      if (io.yieldTick && counters.totalEntries % FOOTPRINT_YIELD_INTERVAL === 0) {
+        yield io.yieldTick(signal);
         if (signal?.aborted) return true;
       }
 
       if (entry.isSymbolicLink() || !entry.isDirectory()) {
         let sz = 0;
         try {
-          const st = await fsp.lstat(full);
-          if (!st.isDirectory() && !st.isSymbolicLink()) {
-            sz = st.size || 0;
-          }
-        } catch {}
+          const st = yield io.lstat(full);
+          if (!st.isDirectory() && !st.isSymbolicLink()) sz = st.size || 0;
+        } catch {
+          // Entry vanished or is unreadable during walk; count it as 0 bytes.
+        }
         if (signal?.aborted) return true;
         if (canDescendData) {
           dataBytes += sz;
@@ -545,94 +413,62 @@ async function walkFootprintRootAsync(
         return false;
       }
 
-      const matchedCache = cacheMetaByNorm.get(normFull) || null;
-      let nextCacheNorms = frame.activeCacheNorms;
-      let nextCacheDepth = frame.cacheDepthLeft > 0 ? frame.cacheDepthLeft - 1 : 0;
-      if (matchedCache) {
-        matchedCache.visited = true;
-        if (!nextCacheNorms.includes(normFull)) {
-          nextCacheNorms = [...nextCacheNorms, normFull];
-        }
-        nextCacheDepth = Math.max(nextCacheDepth, maxDepth);
-      }
-      const isNestedDataRoot = isDataRoot && dataDirNormSet && dataDirNormSet.has(normFull);
-      const nextDataDepth = isNestedDataRoot
-        ? maxDepth
-        : frame.dataDepthLeft > 0
-          ? frame.dataDepthLeft - 1
-          : 0;
-
-      if ((isDataRoot && nextDataDepth > 0) || (nextCacheNorms.length > 0 && nextCacheDepth > 0)) {
-        stack.push({
-          dir: full,
-          norm: normFull,
-          topDir: frame.topDir || full,
-          dataDepthLeft: nextDataDepth,
-          cacheDepthLeft: nextCacheDepth,
-          activeCacheNorms: nextCacheNorms,
-        });
-      }
+      enqueueFootprintSubdir(stack, frame, full, normFull, {
+        isDataRoot,
+        maxDepth,
+        cacheMetaByNorm,
+        dataDirNormSet,
+      });
       return false;
     };
 
     let frameHitCap = false;
-    if (typeof fsp.opendir === 'function') {
+    if (io.hasOpendir) {
       let dirHandle = null;
       try {
-        dirHandle = await fsp.opendir(frame.dir);
+        dirHandle = yield io.opendir(frame.dir);
         while (true) {
-          if (signal?.aborted) {
-            return { existed: true, dataBytes, cacheBytes, aborted: true };
-          }
+          if (signal?.aborted) return { existed: true, dataBytes, cacheBytes, aborted: true };
           if (counters.exhausted()) {
             counters.capped = true;
             frameHitCap = true;
             break;
           }
-          const entry = await dirHandle.read();
+          const entry = yield io.readDir(dirHandle);
           if (entry === null) break;
-          if (signal?.aborted) {
-            return { existed: true, dataBytes, cacheBytes, aborted: true };
-          }
-          const aborted = await processEntryAsync(entry);
-          if (aborted || signal?.aborted) {
-            return { existed: true, dataBytes, cacheBytes, aborted: true };
-          }
+          if (signal?.aborted) return { existed: true, dataBytes, cacheBytes, aborted: true };
+          if (yield* processEntry(entry)) return { existed: true, dataBytes, cacheBytes, aborted: true };
         }
       } catch {
         continue;
       } finally {
         if (dirHandle) {
           try {
-            await dirHandle.close();
-          } catch {}
+            yield io.closeDir(dirHandle);
+          } catch {
+            // Best-effort directory handle close; footprint tally is already finalized.
+          }
         }
       }
     } else {
       let entries;
       try {
-        entries = await fsp.readdir(frame.dir, { withFileTypes: true });
+        entries = yield io.readdir(frame.dir);
       } catch {
         continue;
       }
-      if (signal?.aborted) {
-        return { existed: true, dataBytes, cacheBytes, aborted: true };
-      }
+      if (signal?.aborted) return { existed: true, dataBytes, cacheBytes, aborted: true };
       for (const entry of entries) {
-        if (signal?.aborted) {
-          return { existed: true, dataBytes, cacheBytes, aborted: true };
-        }
+        if (signal?.aborted) return { existed: true, dataBytes, cacheBytes, aborted: true };
         if (counters.exhausted()) {
           counters.capped = true;
           frameHitCap = true;
           break;
         }
-        const aborted = await processEntryAsync(entry);
-        if (aborted || signal?.aborted) {
-          return { existed: true, dataBytes, cacheBytes, aborted: true };
-        }
+        if (yield* processEntry(entry)) return { existed: true, dataBytes, cacheBytes, aborted: true };
       }
     }
+
     if (frameHitCap) {
       markCachesCapped([frame, ...stack], cacheMetaByNorm);
     } else {
@@ -736,20 +572,22 @@ function finishFootprint(h, counters, dataDirSizes, cacheDirsOrdered, dataBytes,
 }
 
 /**
- * Attach bounded, entry-capped, single-pass data & cache disk footprint metadata onto each installed harness.
- * Synchronous version retained for CLI callers and backward compatibility.
+ * @param {any[]} harnesses
+ * @param {{ opts?: Record<string, any>, io: any, signal?: AbortSignal | null }} config
  */
-export function attachDiskFootprints(harnesses, opts = {}) {
+function* attachDiskFootprintsGen(harnesses, { opts = {}, io, signal = null }) {
+  if (signal?.aborted) return harnesses;
+
   const dataDirMap = opts?.dataDirMap || DATA_DIR_MAP;
-  const fsOps = opts?.fs || fs;
   const { maxDepth, maxEntriesPerHarness, maxTotalEntries } = resolveFootprintOptions(opts);
   let totalEntries = 0;
 
   for (const h of harnesses || []) {
+    if (signal?.aborted) return harnesses;
     const spec = Object.hasOwn(dataDirMap, h.id) ? dataDirMap[h.id] : null;
     if (!spec) {
-      h.dataBytes = 0;
       h.topDataSubdirs = [];
+      h.dataBytes = 0;
       h.cacheBytes = 0;
       h.cacheDirs = [];
       h.diskFootprintCapped = false;
@@ -762,8 +600,8 @@ export function attachDiskFootprints(harnesses, opts = {}) {
       prepareHarnessFootprintSpec(spec);
     const visitedDirs = new Set();
     const counters = {
-      harnessEntries: 0,
       subdirs: new Map(),
+      harnessEntries: 0,
       get totalEntries() {
         return totalEntries;
       },
@@ -781,12 +619,13 @@ export function attachDiskFootprints(harnesses, opts = {}) {
     const dataDirSizes = [];
 
     for (const dEntry of dataDirsOrdered) {
+      if (signal?.aborted) return harnesses;
       if (counters.exhausted()) {
         counters.capped = true;
         break;
       }
-      if (!safeDataParents(dEntry.parents, fsOps)) continue;
-      const res = walkFootprintRootSync(dEntry.dir, dEntry.norm, {
+      if (dEntry.parents.length && !(yield io.safeParents(dEntry.parents))) continue;
+      const res = yield* walkFootprintRootGen(dEntry.dir, dEntry.norm, {
         isDataRoot: true,
         maxDepth,
         excludedDirs,
@@ -794,8 +633,10 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         dataDirNormSet,
         visitedDirs,
         counters,
-        fsOps,
+        io,
+        signal,
       });
+      if (res.aborted || signal?.aborted) return harnesses;
       if (res.existed) {
         dataDirSizes.push({ dir: dEntry.dir, sizeBytes: res.dataBytes });
         dataBytes += res.dataBytes;
@@ -805,12 +646,13 @@ export function attachDiskFootprints(harnesses, opts = {}) {
 
     // Walk only standalone cacheDirs that were NOT already visited during the dataDirs pass
     for (const cMeta of cacheDirsOrdered) {
+      if (signal?.aborted) return harnesses;
       if (cMeta.visited) continue;
       if (counters.exhausted()) {
         counters.capped = true;
         break;
       }
-      const res = walkFootprintRootSync(cMeta.dir, cMeta.norm, {
+      const res = yield* walkFootprintRootGen(cMeta.dir, cMeta.norm, {
         isDataRoot: false,
         maxDepth,
         excludedDirs,
@@ -818,42 +660,62 @@ export function attachDiskFootprints(harnesses, opts = {}) {
         dataDirNormSet,
         visitedDirs,
         counters,
-        fsOps,
+        io,
+        signal,
       });
+      if (res.aborted || signal?.aborted) return harnesses;
       if (res.existed) {
         cacheBytes += res.cacheBytes;
       }
     }
+
+    if (signal?.aborted) return harnesses;
 
     // If capped before completing measurement of any configured data/cache root, still probe its
     // existence (1 lstat each) so prune/open actions are not lost due to cap or scan order.
     if (counters.capped) {
       const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
       for (const dEntry of dataDirsOrdered) {
+        if (signal?.aborted) return harnesses;
         if (recordedDataDirs.has(dEntry.norm)) continue;
         try {
-          if (!safeDataParents(dEntry.parents, fsOps)) continue;
-          const st = fsOps.lstatSync(dEntry.dir);
+          if (dEntry.parents.length && !(yield io.safeParents(dEntry.parents))) continue;
+          const st = yield io.lstat(dEntry.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) {
             dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
             recordedDataDirs.add(dEntry.norm);
           }
-        } catch {}
+        } catch {
+          // Missing or inaccessible root; skip recording it.
+        }
       }
       for (const cMeta of cacheDirsOrdered) {
+        if (signal?.aborted) return harnesses;
         if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
         try {
-          const st = fsOps.lstatSync(cMeta.dir);
+          const st = yield io.lstat(cMeta.dir);
           if (!st.isSymbolicLink() && st.isDirectory()) {
             cMeta.existsWhenCapped = true;
           }
-        } catch {}
+        } catch {
+          // Missing or inaccessible cache root; skip marking it as present.
+        }
       }
     }
 
     finishFootprint(h, counters, dataDirSizes, cacheDirsOrdered, dataBytes, cacheBytes);
+    if (io.yieldTick) yield io.yieldTick(signal);
   }
   return harnesses;
+}
+
+/**
+ * Attach bounded, entry-capped, single-pass data & cache disk footprint metadata onto each installed harness.
+ * Synchronous version retained for CLI callers and backward compatibility.
+ */
+export function attachDiskFootprints(harnesses, opts = {}) {
+  const fsOps = opts?.fs || fs;
+  return runSync(attachDiskFootprintsGen(harnesses, { opts, io: createSyncFootprintIo(fsOps) }));
 }
 
 /**
@@ -863,133 +725,8 @@ export function attachDiskFootprints(harnesses, opts = {}) {
  */
 export async function attachDiskFootprintsAsync(harnesses, opts = {}) {
   const signal = opts?.signal || null;
-  if (signal?.aborted) return harnesses;
-
-  const dataDirMap = opts?.dataDirMap || DATA_DIR_MAP;
   const fsp = opts?.fsPromises || fs.promises;
-  const { maxDepth, maxEntriesPerHarness, maxTotalEntries } = resolveFootprintOptions(opts);
-  let totalEntries = 0;
-
-  for (const h of harnesses || []) {
-    if (signal?.aborted) return harnesses;
-    const spec = Object.hasOwn(dataDirMap, h.id) ? dataDirMap[h.id] : null;
-    if (!spec) {
-      h.dataBytes = 0;
-      h.topDataSubdirs = [];
-      h.cacheBytes = 0;
-      h.cacheDirs = [];
-      h.diskFootprintCapped = false;
-      h.diskFootprintUnscanned = false;
-      h.diskFootprintEntries = 0;
-      continue;
-    }
-
-    const { excludedDirs, cacheDirsOrdered, cacheMetaByNorm, dataDirsOrdered, dataDirNormSet } =
-      prepareHarnessFootprintSpec(spec);
-    const visitedDirs = new Set();
-    const counters = {
-      harnessEntries: 0,
-      subdirs: new Map(),
-      get totalEntries() {
-        return totalEntries;
-      },
-      set totalEntries(v) {
-        totalEntries = v;
-      },
-      capped: false,
-      exhausted() {
-        return this.harnessEntries >= maxEntriesPerHarness || totalEntries >= maxTotalEntries;
-      },
-    };
-
-    let dataBytes = 0;
-    let cacheBytes = 0;
-    const dataDirSizes = [];
-
-    for (const dEntry of dataDirsOrdered) {
-      if (signal?.aborted) return harnesses;
-      if (counters.exhausted()) {
-        counters.capped = true;
-        break;
-      }
-      if (dEntry.parents.length && !(await safeDataParentsAsync(dEntry.parents, fsp))) continue;
-      const res = await walkFootprintRootAsync(dEntry.dir, dEntry.norm, {
-        isDataRoot: true,
-        maxDepth,
-        excludedDirs,
-        cacheMetaByNorm,
-        dataDirNormSet,
-        visitedDirs,
-        counters,
-        fsp,
-        signal,
-      });
-      if (res.aborted || signal?.aborted) return harnesses;
-      if (res.existed) {
-        dataDirSizes.push({ dir: dEntry.dir, sizeBytes: res.dataBytes });
-        dataBytes += res.dataBytes;
-        cacheBytes += res.cacheBytes;
-      }
-    }
-
-    // Walk only standalone cacheDirs that were NOT already visited during the dataDirs pass
-    for (const cMeta of cacheDirsOrdered) {
-      if (signal?.aborted) return harnesses;
-      if (cMeta.visited) continue;
-      if (counters.exhausted()) {
-        counters.capped = true;
-        break;
-      }
-      const res = await walkFootprintRootAsync(cMeta.dir, cMeta.norm, {
-        isDataRoot: false,
-        maxDepth,
-        excludedDirs,
-        cacheMetaByNorm,
-        dataDirNormSet,
-        visitedDirs,
-        counters,
-        fsp,
-        signal,
-      });
-      if (res.aborted || signal?.aborted) return harnesses;
-      if (res.existed) {
-        cacheBytes += res.cacheBytes;
-      }
-    }
-
-    if (signal?.aborted) return harnesses;
-
-    if (counters.capped) {
-      const recordedDataDirs = new Set(dataDirSizes.map((entry) => normalizePathForCompare(entry.dir)));
-      for (const dEntry of dataDirsOrdered) {
-        if (signal?.aborted) return harnesses;
-        if (recordedDataDirs.has(dEntry.norm)) continue;
-        try {
-          if (dEntry.parents.length && !(await safeDataParentsAsync(dEntry.parents, fsp))) continue;
-          const st = await fsp.lstat(dEntry.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            dataDirSizes.push({ dir: dEntry.dir, sizeBytes: 0 });
-            recordedDataDirs.add(dEntry.norm);
-          }
-        } catch {}
-      }
-      for (const cMeta of cacheDirsOrdered) {
-        if (signal?.aborted) return harnesses;
-        if ((cMeta.scanned && !cMeta.capped) || cMeta.bytes > 0) continue;
-        try {
-          const st = await fsp.lstat(cMeta.dir);
-          if (!st.isSymbolicLink() && st.isDirectory()) {
-            cMeta.existsWhenCapped = true;
-          }
-        } catch {}
-      }
-    }
-
-    finishFootprint(h, counters, dataDirSizes, cacheDirsOrdered, dataBytes, cacheBytes);
-
-    await yieldFootprintTick(signal);
-  }
-  return harnesses;
+  return runAsync(attachDiskFootprintsGen(harnesses, { opts, io: createAsyncFootprintIo(fsp), signal }));
 }
 
 /**

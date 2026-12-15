@@ -11,6 +11,7 @@
 
 import { setMaxListeners } from 'node:events';
 import path from 'node:path';
+import { isPlainObject } from './json-equal.js';
 import {
   JSON_SCHEMA_VERSION,
   CLI_JSON_CONTRACTS,
@@ -122,12 +123,6 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
  * @param {unknown} v
  * @returns {v is Record<string, any>}
  */
-function isPlainObject(v) {
-  if (v === null || typeof v !== 'object') return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
-}
-
 /**
  * @param {unknown} err
  * @returns {boolean}

@@ -4,7 +4,7 @@ import os from 'node:os';
 import { redactSensitiveOutput } from './redaction.js';
 import { redactSecretsText } from './diff.js';
 import { getAppVersion } from './app-version.js';
-import { IS_WSL, WSL_DISTRO } from './platform.js';
+import { IS_WSL, WSL_DISTRO, toForwardSlashes } from './platform.js';
 import { DEFAULT_CONFIG, loadConfigReadOnly, isValidEnvironmentId } from './config.js';
 import { getIconMode, isColorEnabled, isCiEnv } from './ansi.js';
 import { getTopActiveModal, getVisibleTabs, getTabId } from './tui/state.js';
@@ -21,7 +21,7 @@ const ECOSYSTEM_ROW_KINDS = new Set(['mcp', 'mcp-group', 'skill', 'lsp', 'config
 
 function normalizeMatchPath(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
-  const p = value.trim().replace(/\\/g, '/').replace(/(.)\/+$/, '$1');
+  const p = toForwardSlashes(value.trim()).replace(/(.)\/+$/, '$1');
   return /^[A-Za-z]:\//.test(p) ? p.toLowerCase() : p;
 }
 

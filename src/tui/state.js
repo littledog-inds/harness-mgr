@@ -5,7 +5,7 @@ import { IS_WIN, normalizeFsPath } from '../platform.js';
 export { POSIX_SHARED_TMP_ROOT_RE, resolveResolvablePathDir } from './path-resolve.js';
 import { DOCTOR_FILTERS, DOCTOR_SORTS } from './doctor.js';
 import { ECOSYSTEM_SECTIONS, ECOSYSTEM_SORTS } from './ecosystem.js';
-import { redactRegistryUrl } from './settings.js';
+import { redactHttpUrlsInText } from '../redaction.js';
 import { redactSensitiveOutput } from './troubleshoot.js';
 import { c, theme, getSpinnerFrame, sanitizeText, setIconMode, getIconMode, setTheme } from '../ansi.js';
 import { getAppVersion } from '../app-version.js';
@@ -409,7 +409,9 @@ export function recordNoticeEntry(state, level, text, opts = {}) {
   if (state.noticeHistory.length > MAX_NOTICE_HISTORY) {
     state.noticeHistory.length = MAX_NOTICE_HISTORY;
   }
-  state.toast = { level: normLevel, text: cleanText, ts };
+  if (opts?.toast !== false) {
+    state.toast = { level: normLevel, text: cleanText, ts };
+  }
   return entry;
 }
 
@@ -767,8 +769,11 @@ export function isTerminalTooSmall(cols = process.stdout.columns || 110, rows = 
 }
 
 export function redactUrlsInNoticeText(text) {
-  if (typeof text !== 'string' || !text) return '';
-  return text.replace(/https?:\/\/[^\s"<>)]+/gi, (match) => redactRegistryUrl(match.replace(/'+$/, '')));
+  return redactHttpUrlsInText(text, {
+    pattern: /https?:\/\/[^\s"<>)]+/gi,
+    fallback: '<redacted-url>',
+    sanitize: true,
+  });
 }
 
 /**

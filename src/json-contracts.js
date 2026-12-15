@@ -10,6 +10,7 @@ import { validateSkillSizeActionPayload, validateSkillSubcommandPayload } from '
 import { validateBackupPayload as validateBackupPayloadImpl, validateUndoPayload as validateUndoPayloadImpl } from './backup-json-contracts.js';
 import { validateAgentStatusContract } from './mux/agent-status.js';
 import { validateTelemetryCliPayload as validateTelemetryCliPayloadImpl } from './telemetry-schema.js';
+import { isPlainObject } from './json-equal.js';
 
 /** Current version of the `--json` contracts and API envelopes. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -247,10 +248,6 @@ export function resolveCliJsonContractName(command) {
  * @param {unknown} v
  * @returns {v is Record<string, any>}
  */
-function isPlainObject(v) {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
 /**
  * @param {unknown} v
  * @returns {v is number}

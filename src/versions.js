@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getCacheDir, IS_WIN } from './platform.js';
 import { hasCacheWipeOccurred, readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { prepareCoordParentAsync } from './coord-parents.js';
+import { isPlainObject } from './json-equal.js';
 import { getMinimalUserAgent } from './app-version.js';
 import {
   createLinkedTimeoutController,
@@ -37,12 +38,6 @@ const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ANSI_OSC_RE_G = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const ANSI_CSI_RE_G = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 const CTRL_CHAR_RE_G = /[\x00-\x1f\x7f]/g;
-
-function isPlainObject(val) {
-  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  return proto === Object.prototype || proto === null;
-}
 
 function isSafePropKey(key) {
   return typeof key === 'string' && key.length > 0 && !FORBIDDEN_KEYS.has(key);

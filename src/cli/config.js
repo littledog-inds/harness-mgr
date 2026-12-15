@@ -43,6 +43,7 @@ import {
   setConfigUseGithubToken,
   getGithubAuthOverrideReason,
 } from '../net.js';
+import { redactUrlOriginPath } from '../redaction.js';
 import {
   IS_WIN,
   APP_DIR_NAME,
@@ -186,16 +187,7 @@ export function isSafePurgeDir(dirPath) {
 }
 
 function redactRegistryUrlForDisplay(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '<invalid-url>';
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return '<invalid-url>';
-    }
-    return redactUrlForLog(parsed.toString());
-  } catch {
-    return '<invalid-url>';
-  }
+  return redactUrlOriginPath(rawUrl, { empty: '<invalid-url>', fallback: '<invalid-url>', httpOnly: true });
 }
 
 function formatConfigTimeoutMs(ms) {
