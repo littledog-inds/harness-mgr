@@ -292,7 +292,15 @@ function isExecutableFile(candidate, fsOps = fs, isWin = IS_WIN) {
     return false;
   } catch (err) {
     const code = /** @type {{ code?: string }} */ (err)?.code;
-    if (code === 'EACCES' || code === 'EPERM' || code === 'UNKNOWN') {
+    if (code === 'ENOENT' && typeof fsOps.readlinkSync === 'function') {
+      try {
+        // Ordinary dangling symlink (readable target) is broken, not an App Execution Alias.
+        if (fsOps.readlinkSync(candidate)) return false;
+      } catch {
+        // App Execution Aliases (IO_REPARSE_TAG_APPEXECLINK) fail readlink; fall through to lstat check.
+      }
+    }
+    if (code !== 'ENOTDIR') {
       if (isWindowsAppExecutionAlias(candidate, fsOps, isWin)) {
         return true;
       }
@@ -649,7 +657,7 @@ export function classifyUtilitySource(activePath, activeDir, inPath, npmBinDir, 
   if (norm.includes('/go/bin/')) return 'go';
   if (norm.includes('/.bun/bin/')) return 'bun';
   if (norm.includes('/scoop/shims/')) return 'scoop';
-  if (isDirectWingetUtilityPath(activePath)) return 'winget';
+  if (isDirectWingetUtilityPath(activePath, { platform: isWin ? 'win32' : opts.platform, realpathSync: opts.realpathSync })) return 'winget';
   if (norm.includes('/chocolatey/bin/')) return 'choco';
   if (isWin && opts.wingetId && opts.wingetOwnerResolver?.isOwned?.(opts.wingetId, activePath)) return 'winget';
   return inPath ? 'PATH' : 'user-bin';
@@ -1317,7 +1325,7 @@ function classifyExternalManagedPath(rawPath, isWin = IS_WIN) {
     }
   } else {
     if (/^[a-z]:\/windows\//.test(lower)) return { kind: 'system', dir: 'Windows' };
-    if (/^[a-z]:\/program files(?: \(x86\))?\//.test(lower)) return { kind: 'system', dir: 'Program Files' };
+    if (/^[a-z]:\/program files(?: \((?:x86|arm)\))?\//.test(lower)) return { kind: 'system', dir: 'Program Files' };
   }
   return null;
 }
@@ -2740,7 +2748,7 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
           ...(typeof opts.platform === 'string' ? { platform: opts.platform } : {}),
           env: scanCtx.envObj, homeDir: scanCtx.homeDir, localAppDataDir: scanCtx.rawLocalAppData, cwd: opts.cwd,
           signal, wingetProbes: opts.wingetProbes, cacheOnly: opts.cacheOnly, offline: opts.offline, configOffline: opts.configOffline,
-          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand,
+          runCapture: opts.wingetRunCapture, resolveCommand: resolveStandaloneInstallerCommand, realpathSync: opts.realpathSync,
           isRowExcluded: (u) => !isDirSafeForProbe(u.activeDir, scanCtx.excludedRoots) || isExecutableInsideExcludedRoots(u.activePath, scanCtx.excludedRoots),
         }).catch(() => {});
   if (!probeVersions || signal?.aborted) {
