@@ -526,3 +526,58 @@ test('#738 POSIX: group-writable off-PATH toolchain dir stays manual-guided with
   assert.deepEqual(bundle.failed, []);
   assert.equal(bundle.skipped.length, 1);
 });
+
+test('#738 Windows system dirs require includeSystemDirs and isolated calls do not inherit host process.env overrides', (t) => {
+  const winNoSys = getStandardToolchainBinDirs({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\dev',
+    env: { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    includeSystemDirs: false,
+  });
+  assert.equal(winNoSys.some((d) => d.startsWith('C:\\Program Files')), false);
+
+  const winWithSys = getStandardToolchainBinDirs({
+    platform: 'win32',
+    homeDir: 'C:\\Users\\dev',
+    env: { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+    includeSystemDirs: true,
+  });
+  assert.ok(winWithSys.includes('C:\\Program Files\\nodejs'));
+  assert.ok(winWithSys.includes('C:\\Program Files\\Go\\bin'));
+  assert.ok(winWithSys.includes('C:\\Program Files (x86)\\Git\\cmd'));
+
+  // Isolated runDoctorDiagnostics with explicit homeDir + pathEnv and no env must ignore host process.env overrides
+  const root = makeTempDir(t);
+  const isolatedHome = path.join(root, 'isolated-home');
+  const hostFakeCargo = path.join(root, 'host-cargo');
+  const hostFakePf = path.join(root, 'host-pf');
+  fs.mkdirSync(isolatedHome, { recursive: true });
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  writeFakeBin(path.join(hostFakeCargo, 'bin'), `cargo${ext}`);
+  writeFakeBin(path.join(hostFakePf, 'nodejs'), `node${ext}`);
+
+  const savedEnv = {
+    CARGO_HOME: process.env.CARGO_HOME,
+    ProgramFiles: process.env.ProgramFiles,
+  };
+  process.env.CARGO_HOME = hostFakeCargo;
+  process.env.ProgramFiles = hostFakePf;
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const diag = runDoctorDiagnostics({
+    harnesses: [],
+    artifacts: [],
+    homeDir: isolatedHome,
+    cwd: isolatedHome,
+    pathEnv: isolatedHome,
+    configFiles: [],
+  });
+  assert.equal(diag.items.find((it) => it.key === 'toolchain:cargo')?.kind, 'toolchain');
+  assert.equal(diag.items.find((it) => it.key === 'toolchain:node')?.kind, 'toolchain');
+  assert.equal(diag.summary.byTier['safe-auto'], 0);
+});

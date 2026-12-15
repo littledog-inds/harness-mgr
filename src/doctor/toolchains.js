@@ -213,25 +213,21 @@ export function getStandardToolchainBinDirs(opts = {}) {
         joinToolDir(home, true, '.bun', 'bin')
       );
     }
-    const pf = isSafeAbsoluteDir(env.ProgramFiles, true)
-      ? String(env.ProgramFiles).trim()
-      : includeSystemDirs
-        ? 'C:\\Program Files'
-        : null;
-    if (pf) {
+    if (includeSystemDirs) {
+      const pf = isSafeAbsoluteDir(env.ProgramFiles, true)
+        ? String(env.ProgramFiles).trim()
+        : 'C:\\Program Files';
       dirs.push(
         joinToolDir(pf, true, 'Go', 'bin'),
         joinToolDir(pf, true, 'nodejs'),
         joinToolDir(pf, true, 'Git', 'cmd'),
         joinToolDir(pf, true, 'Git', 'bin')
       );
+      const pf86 = isSafeAbsoluteDir(env['ProgramFiles(x86)'], true)
+        ? String(env['ProgramFiles(x86)']).trim()
+        : 'C:\\Program Files (x86)';
+      dirs.push(joinToolDir(pf86, true, 'Git', 'cmd'));
     }
-    const pf86 = isSafeAbsoluteDir(env['ProgramFiles(x86)'], true)
-      ? String(env['ProgramFiles(x86)']).trim()
-      : includeSystemDirs
-        ? 'C:\\Program Files (x86)'
-        : null;
-    if (pf86) dirs.push(joinToolDir(pf86, true, 'Git', 'cmd'));
     return dirs;
   }
 
@@ -327,12 +323,21 @@ function resolveOffPathSearchDirs(opts, { seen, isWin, isMac, isWsl, env, delimi
         : null;
     const includeSystemDirs =
       typeof opts.includeSystemDirs === 'boolean' ? opts.includeSystemDirs : isProductionDefault;
+    // Isolated calls (explicit homeDir/pathEnv/platform without env) must not inherit host
+    // process.env toolchain overrides (e.g. ProgramFiles, LOCALAPPDATA, APPDATA, GOROOT, CARGO_HOME).
+    const standardEnv =
+      opts.env !== undefined || includeSystemDirs
+        ? env
+        : {
+            ...(env.HM_SANDBOX_ROOT ? { HM_SANDBOX_ROOT: env.HM_SANDBOX_ROOT } : {}),
+            ...(env.HM_SANDBOX_PROBES ? { HM_SANDBOX_PROBES: env.HM_SANDBOX_PROBES } : {}),
+          };
     if (effectiveHome || includeSystemDirs || opts.env !== undefined) {
       standardList = getStandardToolchainBinDirs({
         isWin,
         isMac,
         homeDir: effectiveHome,
-        env,
+        env: standardEnv,
         includeSystemDirs,
         delimiter,
       });
