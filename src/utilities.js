@@ -41,7 +41,7 @@ import {
 } from './versions.js';
 import { getLocalCacheWipeGeneration, isOfflineMode } from './net.js';
 import { applyBrewUtilityLatestResults, applyCachedBrewUtilityLatestVersions, extractToolSpecificVersion, fetchBrewOutdatedForUtilities, resolveUtilityCommandHit, resolveUtilityDisplayMeta } from './utility-version-helpers.js';
-import { REX_SERVER_UTILITY_ID, applyRexUtilityMetadata, buildRexUtilityScanCtx, detectRexServerUtilitySync, finishRexServerUtilityScanAsync } from './utility-rex.js';
+import { REX_SERVER_UTILITY_ID, applyRexUtilityMetadata, finishRexServerUtilityScanAsync, resolveRexUtilitySyncHit } from './utility-rex.js';
 
 const SAFE_NPM_PKG_RE = /^(?:@[a-z0-9][a-z0-9._-]{0,63}\/)?[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -2501,13 +2501,9 @@ function scanInstalledUtilitiesWithContext(opts, scanCtx) {
     }
 
     const isRexUtil = u.id === REX_SERVER_UTILITY_ID;
-    const isOfflineNow = isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline });
-    const rexDet = isRexUtil && !opts._deferRexProbe
-      ? detectRexServerUtilitySync(buildRexUtilityScanCtx(opts, scanCtx, { probeVersions, isOffline: isOfflineNow }))
-      : null;
-    const { hit, inPath } = isRexUtil
-      ? { hit: rexDet?.installed ? /** @type {any} */ ({ path: rexDet.activePath, dir: rexDet.activeDir, command: 'rex' }) : null, inPath: Boolean(rexDet?.inPath) }
-      : resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const rexSync = isRexUtil ? resolveRexUtilitySyncHit(opts, scanCtx, { probeVersions }) : null;
+    const { hit, inPath } = rexSync || resolveUtilityCommandHit(u, cmdNames, pathDirs, wellKnownDirs, winExts, findCmd);
+    const rexDet = rexSync?.rexDet || null;
 
     const installed = Boolean(hit);
     if (onlyInstalled && !installed) continue;
@@ -2764,15 +2760,11 @@ export async function scanInstalledUtilitiesAsync(opts = {}) {
   const syncWingetProbes = Boolean(opts.wingetOwnerResolver);
   const list = scanInstalledUtilitiesWithContext({ ...opts, probeVersions: false, onlyInstalled: false, wingetProbes: syncWingetProbes, _deferRexProbe: true }, scanCtx);
   const registryForWinget = opts.registry || getActiveRegistry();
-  const isOfflineNow = isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline });
-  const asyncOsPkgResolver = opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
-    ? opts.osPkgResolver
-    : createOsPackageOwnerResolver({ runner: opts.osPkgProbeRunner, probes: opts.osPkgProbes !== false && opts.cacheOnly !== true });
   const rexScanPromise = signal?.aborted
     ? Promise.resolve()
     : finishRexServerUtilityScanAsync(list, opts, scanCtx, {
-        probeVersions, isOffline: isOfflineNow, classifyUtilitySource, buildUtilityUpdateAction, describeUtilityPackageOwner,
-        buildUtilityUpdateWithheldReason, extractValidatedWingetId, osPkgResolver: asyncOsPkgResolver,
+        probeVersions, classifyUtilitySource, buildUtilityUpdateAction, describeUtilityPackageOwner,
+        buildUtilityUpdateWithheldReason, extractValidatedWingetId, createOsPackageOwnerResolver,
         wingetOwnerResolver: resolveScanWingetOwnerResolver(opts, scanCtx, resolveStandaloneInstallerCommand),
         catalogUtilities: registryForWinget?.utilities,
       }).catch(() => {});

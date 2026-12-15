@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { IS_WSL } from './platform.js';
 import { isWslInteropDir } from './inventory-cache.js';
+import { isOfflineMode } from './net.js';
 import { createSandboxScopedFs, isUncPathEntry, parseEffectiveWinPathExts, resolveRexSandboxRoot } from './rex-sandbox.js';
 import {
   REX_DOCS_URL,
@@ -302,6 +303,24 @@ export function applyRexUtilityMetadata(row, detection, catalogEntry) {
 }
 
 /**
+ * Synchronous Rex Server detection helper for `scanInstalledUtilitiesWithContext`.
+ *
+ * @param {Record<string, any>} opts
+ * @param {Record<string, any>} scanCtx
+ * @param {{ probeVersions: boolean }} params
+ */
+export function resolveRexUtilitySyncHit(opts, scanCtx, { probeVersions }) {
+  if (opts._deferRexProbe) return { rexDet: null, hit: null, inPath: false };
+  const isOffline = isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline });
+  const rexDet = detectRexServerUtilitySync(buildRexUtilityScanCtx(opts, scanCtx, { probeVersions, isOffline }));
+  return {
+    rexDet,
+    hit: rexDet?.installed ? /** @type {any} */ ({ path: rexDet.activePath, dir: rexDet.activeDir, command: 'rex' }) : null,
+    inPath: Boolean(rexDet?.inPath),
+  };
+}
+
+/**
  * Hydrate the `util-rex-server` row in `list` asynchronously for `scanInstalledUtilitiesAsync`,
  * preserving full OS/WinGet package ownership, update action, and update guidance parity with sync scans.
  *
@@ -313,9 +332,13 @@ export function applyRexUtilityMetadata(row, detection, catalogEntry) {
 export async function finishRexServerUtilityScanAsync(list, opts, scanCtx, deps) {
   const row = Array.isArray(list) ? list.find((u) => u && u.id === REX_SERVER_UTILITY_ID) : null;
   if (!row || opts.signal?.aborted) return;
+  const isOffline =
+    typeof deps.isOffline === 'boolean'
+      ? deps.isOffline
+      : isOfflineMode({ env: opts.env || process.env, offline: opts.offline, configOffline: opts.configOffline });
   const rexCtx = buildRexUtilityScanCtx(opts, scanCtx, {
     probeVersions: deps.probeVersions,
-    isOffline: deps.isOffline,
+    isOffline,
   });
   const det = await detectRexServerUtilityAsync(rexCtx);
   if (opts.signal?.aborted) return;
@@ -327,7 +350,13 @@ export async function finishRexServerUtilityScanAsync(list, opts, scanCtx, deps)
   const catalogEntry = (deps.catalogUtilities || []).find((u) => u && u.id === REX_SERVER_UTILITY_ID) || null;
   if (det.installed) {
     const platformOpt = typeof opts.platform === 'string' ? { platform: opts.platform } : {};
-    const osPkgResolver = deps.osPkgResolver || null;
+    const osPkgResolver =
+      deps.osPkgResolver ||
+      (opts.osPkgResolver && typeof opts.osPkgResolver.resolve === 'function'
+        ? opts.osPkgResolver
+        : typeof deps.createOsPackageOwnerResolver === 'function'
+          ? deps.createOsPackageOwnerResolver({ runner: opts.osPkgProbeRunner, probes: opts.osPkgProbes !== false && opts.cacheOnly !== true })
+          : null);
     const wingetOwnerResolver = deps.wingetOwnerResolver || null;
     const classifyOpts = {
       ...platformOpt,
