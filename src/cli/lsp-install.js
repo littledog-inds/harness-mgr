@@ -129,9 +129,9 @@ export async function configureLspAfterInstall(ctx, target, selection, deps = {}
     const confirm = deps.promptConfirm || ((q) => promptConfirm(q, { input: ctx.stdin || process.stdin, output: ctx.stderr || process.stderr, signal: ctx.signal }));
     const forceIds = [];
     for (const t of conflicts) {
-      console.log(`${c.bold(t.label)} (${t.path}): ${t.reason}`);
-      console.log(`  ${c.red('-')} ${cleanSingleLine(t.existing)}`);
-      console.log(`  ${c.green('+')} ${cleanSingleLine(t.proposed)}`);
+      console.error(`${cErr.bold(t.label)} (${t.path}): ${t.reason}`);
+      console.error(`  ${cErr.red('-')} ${cleanSingleLine(t.existing)}`);
+      console.error(`  ${cErr.green('+')} ${cleanSingleLine(t.proposed)}`);
       if (await confirm('Replace it? [y/N] ')) forceIds.push(t.id);
     }
     if (forceIds.length > 0) plan = planLspInstall(target, { ...base, forceIds });

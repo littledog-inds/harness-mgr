@@ -425,7 +425,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
       await warnOnPathShadow(ctx, 'status');
       maybeRecordCliTelemetry('status');
       const { cmdStatus } = await loadStatus();
-      await cmdStatus(ctx, flags.has('--fresh'));
+      await cmdStatus(ctx, flags.has('--fresh'), { fast: !flags.has('--fresh') });
     } else if (willLaunchTui) {
       maybeRecordCliTelemetry('tui');
       const { runTui } = await loadTui();
@@ -443,7 +443,7 @@ export async function dispatchCommand(ctx, cmd, { dumbTerminal, willLaunchTui, s
       await warnOnPathShadow(ctx, 'status');
       maybeRecordCliTelemetry('status');
       const { cmdStatus } = await loadStatus();
-      await cmdStatus(ctx, flags.has('--fresh'));
+      await cmdStatus(ctx, flags.has('--fresh'), { fast: !flags.has('--fresh') });
     }
     return;
   }

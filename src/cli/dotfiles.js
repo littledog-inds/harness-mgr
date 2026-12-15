@@ -165,7 +165,9 @@ async function confirmMutation(ctx, promptText, retryCmd) {
   if (jsonMode || !canPromptInteractively(ctx)) {
     const reason = noInputFlag
       ? 'Interactive input disabled (`--no-input`)'
-      : 'Non-interactive terminal detected';
+      : jsonMode
+        ? 'Cannot prompt in --json mode'
+        : 'Non-interactive terminal detected';
     throw new CliError(
       `${reason}; re-run with \`${retryCmd} --yes\` (-y) to confirm or \`--dry-run\` (-n) to preview.`,
       {

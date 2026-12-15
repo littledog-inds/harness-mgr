@@ -1533,7 +1533,8 @@ async function runInstallCommand(ctx, deps = null) {
   if (!targetId) {
     throwMissingArgumentError(findCommandSpec('install'), 'Missing required item <id>.');
   }
-  requireOnlinePackageCommand('install');
+  const dryRun = isDryRun(ctx);
+  if (!dryRun) requireOnlinePackageCommand('install');
   const [
     { scanHostHarnesses },
     { scanDesktopApps },
@@ -1585,7 +1586,7 @@ async function runInstallCommand(ctx, deps = null) {
   let resolved = resolveCandidates();
   // Whenever there is no exact canonical ID locally (miss, alias-only, or ambiguous alias),
   // refresh the remote registry once so a fresh canonical remote ID wins before alias ambiguity.
-  if (!resolved.exact) {
+  if (!resolved.exact && !isOfflineMode()) {
     const regRes = await raceWithAbort(
       refreshRemoteRegistry({ force: true, signal }).catch((err) => {
         if (signal?.aborted || isAbortError(err)) throw err;
@@ -1648,15 +1649,14 @@ async function runInstallCommand(ctx, deps = null) {
     target.alreadyInstalled = Boolean((await verifyInstalledTarget(target, { ...(deps?.env !== undefined ? { env: deps.env } : {}), signal }))?.verified);
   }
   const isJson = Boolean(ctx?.jsonMode || flags.has('--json'));
-  const dryRun = isDryRun(ctx);
   const quiet = isQuietMode(ctx);
   const mcpCli = deps?.mcpInstallCli || (await import('./mcp-install.js'));
+  const skillCli = deps?.skillInstallCli || (await import('./skill-install.js'));
   mcpCli.checkMcpInstallFlags(ctx, target);
+  skillCli.checkSkillInstallFlags(ctx, target);
   const mcpDeps = { installedHarnessIds: harnesses.filter((h) => h?.installed).map((h) => h.id), dryRun, ...(deps?.env !== undefined ? { env: deps.env } : {}), ...deps?.mcpInstall };
   const mcpSelection = mcpCli.isMcpInstallTarget(target) ? await mcpCli.selectMcpHarnesses(ctx, target, mcpDeps) : null;
   // #617: a skill item links the installed skills into the selected harness skill roots.
-  const skillCli = deps?.skillInstallCli || (await import('./skill-install.js'));
-  skillCli.checkSkillInstallFlags(ctx, target);
   const skillDeps = { installedHarnessIds: mcpDeps.installedHarnessIds, dryRun, ...deps?.skillInstall };
   const skillSelection = skillCli.isSkillInstallTarget(target) ? await skillCli.selectSkillHarnesses(ctx, target, skillDeps) : null;
   // #631: wire a language server into OpenCode / Claude Code after it installs.

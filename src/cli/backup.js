@@ -683,7 +683,7 @@ async function runBackupCommand(ctx, deps = {}) {
     if (!dryRun && !autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
         const scopeHint = targetPath ? ` (target scope: "${asciiVerbatim(cleanSingleLine(targetPath))}")` : '';
-        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
+        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : jsonMode ? 'Cannot prompt in --json mode' : 'Non-interactive terminal detected';
         throw new CliError(
           `${reason}; re-run your restore command with \`--yes\` (-y) to confirm or \`--dry-run\` (-n) to preview${scopeHint}.`,
           { exitCode: 2, code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED', hint: `Pass --yes (-y) to confirm non-interactively, or --dry-run (-n) to preview${scopeHint}.` }
@@ -784,7 +784,7 @@ async function runBackupCommand(ctx, deps = {}) {
     let deleteTargetId = id;
     if (!autoYes) {
       if (jsonMode || !canPromptInteractively(ctx)) {
-        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : 'Non-interactive terminal detected';
+        const reason = noInputFlag ? 'Interactive input disabled (`--no-input`)' : jsonMode ? 'Cannot prompt in --json mode' : 'Non-interactive terminal detected';
         throw new CliError(`${reason}; re-run with \`hm backup delete ${cleanSingleLine(id)} --yes\` (-y) to confirm.`, {
           exitCode: 2, code: noInputFlag ? 'INTERACTION_DISABLED' : 'CONFIRMATION_REQUIRED', hint: `Pass --yes (-y): run 'hm backup delete ${cleanSingleLine(id)} --yes' to confirm.`,
         });

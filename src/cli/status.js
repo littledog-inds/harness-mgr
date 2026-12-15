@@ -406,8 +406,9 @@ export async function cmdRefresh(ctx) {
   console.log('');
 }
 
-export async function cmdStatus(ctx, force = false) {
+export async function cmdStatus(ctx, force = false, opts = {}) {
   const { flags, signal } = ctx;
+  const fast = Boolean(opts?.fast) && !force;
   throwIfAborted(signal);
   const plain = isPlainMode(ctx);
   if (plain && flags.has('--desktop')) {
@@ -419,7 +420,7 @@ export async function cmdStatus(ctx, force = false) {
   }
   const cfg = loadConfig();
   const detectDesktop = !plain && (flags.has('--desktop') ||
-    (!flags.has('--no-desktop') && Boolean(cfg.detectDesktopApps)));
+    (!fast && !flags.has('--no-desktop') && Boolean(cfg.detectDesktopApps)));
 
   const progress = createCliProgress({
     flags,
@@ -446,7 +447,7 @@ export async function cmdStatus(ctx, force = false) {
   progress.start(force ? 'Checking installed harnesses and latest versions...' : 'Scanning installed harnesses...');
   try {
     const [
-      { scanHostHarnesses },
+      { scanHostHarnesses, scanHostHarnessesFast },
       { scanDesktopApps, attachDesktopApps: attachDesktop },
       { getInstalledUtilitiesAsync, checkUtilityLatestVersions },
       { scanEcosystemAsync },
@@ -483,24 +484,22 @@ export async function cmdStatus(ctx, force = false) {
     }
 
     const hostBranch = raceWithAbort(
-      scanHostHarnesses({ signal: scanController.signal }).then(async (res) => {
-        if (scanController.signal.aborted) return res;
-        await raceWithAbort(
-          checkLatestVersions(res.harnesses, {
-            force,
-            includeStars: false,
-            signal: scanController.signal,
+      fast
+        ? scanHostHarnessesFast({ signal: scanController.signal })
+        : scanHostHarnesses({ signal: scanController.signal }).then(async (res) => {
+            if (scanController.signal.aborted) return res;
+            await raceWithAbort(
+              checkLatestVersions(res.harnesses, { force, includeStars: false, signal: scanController.signal }),
+              scanController.signal
+            );
+            return res;
           }),
-          scanController.signal
-        );
-        return res;
-      }),
       scanController.signal
     );
     const desktopBranch = detectDesktop ? scanDesktopApps({ signal: scanController.signal }) : Promise.resolve(null);
     const wingetProbeCache = new Map();
-    const ltsInfo = runtime.getNodeLtsInfo({ signal: scanController.signal, force: Boolean(force) });
-    const utilitiesBranch = getInstalledUtilitiesAsync({ probeVersions: true, signal: scanController.signal, wingetProbeCache })
+    const ltsInfo = runtime.getNodeLtsInfo({ signal: scanController.signal, force: Boolean(force), ...(fast ? { offline: true } : {}) });
+    const utilitiesBranch = getInstalledUtilitiesAsync({ probeVersions: !fast, cacheOnly: fast, signal: scanController.signal, wingetProbeCache })
       .then(async (utils) => {
         if (scanController.signal.aborted) return utils;
         await raceWithAbort(
@@ -509,9 +508,9 @@ export async function cmdStatus(ctx, force = false) {
         );
         return utils;
       });
-    const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal });
+    const ecosystemBranch = scanEcosystemAsync({ signal: scanController.signal, ...(fast ? { offline: true, timeoutMs: 1500 } : {}) });
     // #595/#1074: Node.js runtime manager + EOL / Active LTS status (cached, else one bounded fetch).
-    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo, wingetProbeCache })
+    const nodeRuntimeBranch = runtime.resolveNodeRuntime({ signal: scanController.signal, ltsInfo, wingetProbeCache, ...(fast ? { offline: true, osPkgResolver: null, probeWinget: false } : {}) })
       .then((report) => {
         nodeRuntimeSummary = runtime.formatNodeRuntimeSummary(report);
         return report;
@@ -682,7 +681,9 @@ export async function cmdStatus(ctx, force = false) {
     statusUpdateParts.push(
       skippedOutdated.length
         ? c.gray(`no actionable updates (${skippedOutdated.length} ignored/pinned)`)
-        : c.green('all checked up to date')
+        : fast && installed.some((h) => h.updateStatus === 'unknown')
+          ? c.gray('cached status (run `hm status --fresh` to check updates)')
+          : c.green('all checked up to date')
     );
   } else if (skippedOutdated.length) {
     statusUpdateParts.push(c.gray(`${skippedOutdated.length} ignored/pinned`));

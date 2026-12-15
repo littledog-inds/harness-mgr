@@ -3,7 +3,7 @@ import { getConfigSubactions } from '../config.js';
 export const KNOWN_SHORT_FLAGS = new Set(['h', 'v', 'V', 'y', 'n', 'q', 'd', 'f']);
 
 export const GLOBAL_FLAGS = [
-  '-h', '--help', '-v', '-V', '--version', '-q', '--quiet', '--theme',
+  '-h', '--help', '-q', '--quiet', '--theme',
   '--nerd', '--no-nerd', '--unicode', '--ascii', '--simple', '--full', '--mouse', '--no-mouse',
   '--no-color', '--color', '--no-pager', '--no-input', '--ci', '-d', '--debug', '--timeout',
   '--offline', '--trace-net',
@@ -939,7 +939,7 @@ export const COMMAND_SPECS = [
     group: 'Config & Tools',
     summary: 'Show installed hm version',
     usage: 'hm version',
-    allowedFlags: [],
+    allowedFlags: ['-v', '-V', '--version'],
     maxPositionals: 0,
     examples: ['hm version', 'hm --version'],
   },

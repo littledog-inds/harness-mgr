@@ -17,15 +17,6 @@ Show help
 .B \-\-help
 Show help (general or scoped to a subcommand)
 .TP
-.B \-v
-Show installed hm version (bare `hm` only)
-.TP
-.B \-V
-Show installed hm version (bare `hm` only)
-.TP
-.B \-\-version
-Show installed hm version (bare `hm` only)
-.TP
 .B \-q
 Suppress non\-essential informational output (alias for \-\-quiet)
 .TP
@@ -89,6 +80,15 @@ Disable all outbound HTTP(S) network requests for this run (or set HM_OFFLINE=1)
 .B \-\-trace\-net
 Print every redacted outbound HTTP(S) request URL and purpose to stderr (or set HM_DEBUG_NET=1)
 .SH ROOT OPTIONS
+.TP
+.B \-v
+Show installed hm version (bare `hm` only)
+.TP
+.B \-V
+Show installed hm version (bare `hm` only)
+.TP
+.B \-\-version
+Show installed hm version (bare `hm` only)
 .TP
 .B \-\-update
 Shorthand for hm update, which updates hm itself (accepts \-\-check, \-\-dry\-run|\-n, \-\-apply, \-\-force|\-f, \-\-yes|\-y, \-\-json)
@@ -1567,6 +1567,8 @@ Summarize local daily/weekly token usage and estimated cost from on\-disk sessio
 .TP
 .B hm version
 Show installed hm version
+.br
+\fBOptions:\fR \-v, \-V, \-\-version
 .br
 \fBExamples:\fR
 .br

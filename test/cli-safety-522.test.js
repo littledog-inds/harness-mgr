@@ -78,10 +78,13 @@ test('#522 root --version still works and rejects unknown flags', () => {
   assertUsage(['--version', '--bogus'], 'UNKNOWN_OPTION');
 });
 
-test('#522 help describes the version flags as root-only', () => {
-  const res = hm(['status', '--help']);
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
+test('#522 help describes the version flags as root-only and omits them from subcommand help', () => {
+  const rootHelp = hm(['--help']);
+  assert.equal(rootHelp.status, 0, rootHelp.stderr);
+  assert.match(rootHelp.stdout, /--version\s+Show installed hm version \(bare `hm` only\)/);
+  const subHelp = hm(['status', '--help']);
+  assert.equal(subHelp.status, 0, subHelp.stderr);
+  assert.doesNotMatch(subHelp.stdout, /^\s+(?:-v|-V|--version)\b/m);
 });
 
 // ── 2. bare repair is guarded ───────────────────────────────────────────────
