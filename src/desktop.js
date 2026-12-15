@@ -16,7 +16,7 @@ import {
   probeWindowsRexCompanionVersionAsync,
   resolveRexWindowsClientPaths,
 } from './desktop-rex.js';
-import { resolveScopedRexFs } from './rex-sandbox.js';
+import { isUncPathEntry, resolveScopedRexFs } from './rex-sandbox.js';
 
 const HOME = os.homedir();
 const LOCAL_APPDATA = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
@@ -598,27 +598,31 @@ export function isCompanionProcessPathAnchored(processName, rawPath, opts = {}) 
   const lowerName = String(processName || '').trim().toLowerCase();
   const catalog = Array.isArray(opts.catalog) ? opts.catalog : DESKTOP_CATALOG;
   const companion = findCompanionByProcessName(lowerName, catalog);
-  if (!companion) return true;
+  const verifiedPaths = Array.isArray(opts.verifiedPaths) ? opts.verifiedPaths.filter((p) => typeof p === 'string' && p.trim()) : [];
+  if (!companion && verifiedPaths.length === 0) return true;
   if (typeof rawPath !== 'string') return false;
   const norm = rawPath.replace(/ \(deleted\)$/, '').trim().replace(/\\/g, '/');
   if (!norm.startsWith('/') && !/^[a-z]:\//i.test(norm)) return false;
   const segments = norm.split('/');
   if (segments.includes('..') || segments.includes('.')) return false;
   const base = segments[segments.length - 1].toLowerCase();
-  if (!companion.processNames.some((n) => String(n).toLowerCase() === base)) return false;
+  const matchesName = Boolean(companion?.processNames?.some((n) => String(n).toLowerCase() === base)) || (verifiedPaths.length > 0 && base === lowerName);
+  if (!matchesName) return false;
 
   const platform = opts.platform || process.platform;
   const foldCase = platform === 'win32' || platform === 'darwin';
   const fold = (p) => (foldCase ? p.toLowerCase() : p);
   const wanted = fold(norm);
   const fsOps = opts.fs || fs;
-  for (const candidate of resolveCompanionCandidatePaths(companion, { platform, home: opts.home })) {
+  const candidates = [...verifiedPaths, ...(companion ? resolveCompanionCandidatePaths(companion, { platform, home: opts.home }) : [])];
+  for (const candidate of candidates) {
     if (fold(candidate.replace(/\\/g, '/')) === wanted) return true;
     if (typeof fsOps.realpathSync !== 'function') continue;
     try {
       if (fold(String(fsOps.realpathSync(candidate)).replace(/\\/g, '/')) === wanted) return true;
-    } catch {}
+    } catch { /* ignore unreadable candidate realpath */ }
   }
+  if (!companion) return false;
 
   // Vendor anchor: consecutive directory segments (for example `Superlogical/Rex`) above the binary.
   const anchor = Array.isArray(companion.anchorDirSegments)
@@ -664,6 +668,7 @@ export function detectCompanionBinaries(entry, opts = {}) {
     let found = null;
     for (const candidate of resolveCompanionCandidatePaths(companion, { platform, home: opts.home })) {
       if (opts.signal?.aborted) return out;
+      if (isUncPathEntry(candidate)) continue;
       try {
         // Same presence gate as the other scanners: `existsSync`, then `statSync().isFile()`.
         if (!fsOps.existsSync(candidate)) continue;
@@ -2848,13 +2853,14 @@ async function scanDesktopAppsForCatalog(opts) {
         : app.exePaths || [];
     for (const candidate of exeCandidates) {
       if (signal?.aborted) return createAbortedDesktopResult();
+      if (isUncPathEntry(candidate)) continue;
       try {
         if (fsOps.existsSync(candidate) && fsOps.statSync(candidate).isFile()) {
           foundExeById.set(app.id, candidate);
           allFoundExes.push(candidate);
           break;
         }
-      } catch {}
+      } catch { /* ignore unreadable exe candidate */ }
     }
     const companions = detectCompanionBinaries(app, {
       platform, fs: fsOps, home: opts.home, programFiles: opts.programFiles, localAppData: opts.localAppData,

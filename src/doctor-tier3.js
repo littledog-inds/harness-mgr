@@ -217,6 +217,7 @@ function resolveHarnessDisplayName(item) {
     item.mcp?.harnessId ||
     item.mcp?.source ||
     item.desktopApp?.name ||
+    item.utility?.name ||
     item.harnessId ||
     resolveSkillScopeFallbackLabel(item, resolveItemFilePath(item)) ||
     '';

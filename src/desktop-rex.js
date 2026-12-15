@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { evaluateArchMatch, getHostArch, readElfArch, readMachOArch, readPeArch } from './arch.js';
 import { getPosixCommandPathDirs } from './inventory-cache.js';
 import { captureSubprocess } from './subprocess.js';
-import { WINGET_REX_SERVER_DIR_RE, classifyStaticPosixRexEvidence, hasEarlierWinRexWrapper, isCanonicalWindowsRexPath, isSystemWindowsRexPath, isUncPathEntry, resolveScopedRexFs } from './rex-sandbox.js';
+import { WINGET_REX_SERVER_DIR_RE, classifyStaticPosixRexEvidence, hasEarlierWinRexWrapper, isCanonicalWindowsRexPath, isSystemWindowsRexPath, isUncPathEntry, resolveScopedRexFs, verifyLegacyRexCandidate } from './rex-sandbox.js';
 
 export const REX_DOCS_URL = 'https://www.superlogical.com/rex/docs/installation';
 export const REX_WINDOWS_DOCS_URL = 'https://www.superlogical.com/rex/docs/windows/installation';
@@ -52,6 +52,7 @@ function normalizeWinKey(p) {
 }
 
 function isRunnableFile(filePath, platform, fsOps) {
+  if (typeof filePath !== 'string' || !filePath.trim() || isUncPathEntry(filePath)) return false;
   try {
     if (!fsOps.existsSync(filePath)) return false;
     const st = fsOps.statSync(filePath);
@@ -207,7 +208,7 @@ function buildSafeRexProbeEnv(platform, opts, fsOps) {
 }
 
 function prepareSuperlogicalRexProbe(binPath, opts = {}) {
-  if (!binPath || typeof binPath !== 'string' || opts.signal?.aborted) {
+  if (!binPath || typeof binPath !== 'string' || isUncPathEntry(binPath) || opts.signal?.aborted) {
     return { done: true, result: { isSuperlogicalRex: false, version: null } };
   }
   const platform = opts.platform || process.platform;
@@ -377,7 +378,7 @@ export function resolveRexWindowsClientPaths(opts = {}) {
     joinWinPath(localAppData, 'Superlogical', 'Rex', 'rexapp.exe'),
     joinWinPath(localAppData, 'Programs', 'Superlogical', 'Rex', 'rexapp.exe'),
     joinWinPath(localAppData, 'Programs', 'Rex', 'rexapp.exe'),
-  ];
+  ].filter((p) => !isUncPathEntry(p));
 }
 
 /**
@@ -404,6 +405,7 @@ export function resolveRexWindowsWingetServerPaths(opts = {}) {
   };
   const out = [];
   for (const pkgRoot of pkgRoots) {
+    if (isUncPathEntry(pkgRoot)) continue;
     try {
       if (!fsOps.existsSync(pkgRoot) || typeof fsOps.readdirSync !== 'function') continue;
       const entries = fsOps.readdirSync(pkgRoot);
@@ -450,6 +452,7 @@ export function resolveRexWindowsServerCandidates(opts = {}) {
   ];
   const seen = new Set();
   return candidates.filter((c) => {
+    if (isUncPathEntry(c.path)) return false;
     const k = normalizeWinKey(c.path);
     if (seen.has(k)) return false;
     seen.add(k);
@@ -714,43 +717,43 @@ export function detectSuperlogicalRexCompanion(companion, entry, opts = {}) {
     }
   }
 
-  return detectLegacyRexServerCompanion(companion, entry, { ...opts, platform, fs: fsOps, home, hostArch, readArchFn, archOpts });
+  return detectLegacyRexServerCompanion(companion, entry, { ...opts, hasInjectedFs: Boolean(opts.fs && opts.fs !== fs), platform, fs: fsOps, home, hostArch, readArchFn, archOpts });
 }
 
 function detectLegacyRexServerCompanion(companion, entry, ctx) {
   const { platform, fs: fsOps, home, hostArch, readArchFn, archOpts, signal } = ctx;
   // Legacy `rex-server` / `rex-server.exe` fallback (never executed; #273 backward compatibility)
   const legacyCandidates = [];
+  const bundleRoot =
+    platform === 'darwin' && entry?.installed === true && typeof entry?.installPath === 'string' && /\.app$/i.test(entry.installPath)
+      ? entry.installPath.replace(/\\/g, '/').replace(/\/+$/, '')
+      : null;
   if (platform === 'win32') {
     for (const p of Array.isArray(companion?.winPaths) ? companion.winPaths : []) {
-      if (typeof p === 'string' && p) legacyCandidates.push(p);
+      if (typeof p === 'string' && p && !isUncPathEntry(p)) legacyCandidates.push({ path: p, isBundleHelper: false });
     }
   } else {
-    if (
-      platform === 'darwin' &&
-      entry?.installed === true &&
-      typeof entry?.installPath === 'string' &&
-      /\.app$/i.test(entry.installPath)
-    ) {
-      legacyCandidates.push(
-        path.posix.join(entry.installPath.replace(/\\/g, '/').replace(/\/+$/, ''), 'Contents', 'Helpers', 'rex-server')
-      );
+    if (bundleRoot) {
+      legacyCandidates.push({ path: path.posix.join(bundleRoot, 'Contents', 'Helpers', 'rex-server'), isBundleHelper: true });
     }
     for (const rel of Array.isArray(companion?.homeRelPaths) ? companion.homeRelPaths : []) {
-      if (typeof rel === 'string' && rel) legacyCandidates.push(path.join(home, rel));
+      if (typeof rel === 'string' && rel) legacyCandidates.push({ path: path.join(home, rel), isBundleHelper: false });
     }
     for (const p of Array.isArray(companion?.posixPaths) ? companion.posixPaths : []) {
-      if (typeof p === 'string' && p) legacyCandidates.push(p);
+      if (typeof p === 'string' && p) legacyCandidates.push({ path: p, isBundleHelper: false });
     }
   }
 
   let legacyFound = null;
-  for (const candidate of legacyCandidates) {
+  for (const cand of legacyCandidates) {
     if (signal?.aborted) break;
-    if (isRunnableFile(candidate, platform, fsOps)) {
-      legacyFound = candidate;
-      break;
-    }
+    if (!isRunnableFile(cand.path, platform, fsOps)) continue;
+    if (!verifyLegacyRexCandidate(cand.path, {
+      ...ctx, fsOps, readHeadBytes, isBundleHelper: cand.isBundleHelper, bundleRoot,
+      isTargetInsideCheckout: (normReal) => isTargetInsideCheckout(normReal, ctx, fsOps),
+    })) continue;
+    legacyFound = cand.path;
+    break;
   }
   let rawArch = null;
   if (legacyFound) {
@@ -813,7 +816,7 @@ export async function detectSuperlogicalRexCompanionAsync(companion, entry, opts
     return buildCompanionRecord(companion, cand.path, probe.version, archEval, { name: 'rex' });
   }
   // Fall back strictly to legacy `rex-server` (never re-checks rejected unified `rex` via noExec).
-  return detectLegacyRexServerCompanion(companion, entry, { ...opts, platform, fs: fsOps, home, hostArch, readArchFn, archOpts });
+  return detectLegacyRexServerCompanion(companion, entry, { ...opts, hasInjectedFs: Boolean(opts.fs && opts.fs !== fs), platform, fs: fsOps, home, hostArch, readArchFn, archOpts });
 }
 
 /**

@@ -165,12 +165,72 @@ export function collectDesktopCompanionArchDoctorItems(app, opts = {}) {
   return items;
 }
 
+function normalizeArchDedupPath(p) {
+  return typeof p === 'string' && p.trim() ? p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : '';
+}
+
 /**
- * Resolve display metadata for a Doctor desktop/companion `arch` finding (#1018).
+ * Build Doctor diagnostic items for installed utilities (e.g. `util-rex-server`) with
+ * `archMismatch === true`, independent of desktop GUI detection. Deduplicates any binary
+ * path already reported by an existing desktop app or companion `arch` item (#1018).
+ *
+ * @param {any[]} utilities
+ * @param {{ platform?: string | null, existingItems?: any[] }} [opts]
+ */
+export function collectUtilityArchDoctorItems(utilities, opts = {}) {
+  if (!Array.isArray(utilities) || utilities.length === 0) return [];
+  const reportedPaths = new Set();
+  for (const existing of Array.isArray(opts.existingItems) ? opts.existingItems : []) {
+    if (existing?.kind !== 'arch') continue;
+    const k = normalizeArchDedupPath(existing.path || existing.companion?.path || existing.desktopApp?.installPath);
+    if (k) reportedPaths.add(k);
+  }
+  const items = [];
+  for (const u of utilities) {
+    if (!u || !u.installed || !u.archMismatch) continue;
+    const uPath = u.activePath || u.path || null;
+    const keyPath = normalizeArchDedupPath(uPath);
+    if (keyPath && reportedPaths.has(keyPath)) continue;
+    if (keyPath) reportedPaths.add(keyPath);
+    const isIncompatible = u.archStatus === 'incompatible';
+    const isX64Only = !isIncompatible && isX64OnlyUpstreamArch(u, opts);
+    const severity = isIncompatible ? 'error' : isX64Only ? 'info' : 'warn';
+    const subtitle = isIncompatible ? 'incompatible' : isX64Only ? 'x64-only' : 'emulated';
+    const name = u.name || u.id || 'utility';
+    const detail = isIncompatible
+      ? `Utility ${name} (${u.arch}) is incompatible with ${u.hostArch} host`
+      : u.archNote || `Utility ${name} is ${u.arch} on ${u.hostArch} host`;
+    items.push({
+      key: `arch-utility:${u.id || name}`,
+      kind: 'arch',
+      severity,
+      title: `${name} · ${u.arch} on ${u.hostArch}`,
+      subtitle,
+      detail,
+      harness: null,
+      utility: u,
+      path: uPath,
+      sizeBytes: 0,
+      actions: [],
+    });
+  }
+  return items;
+}
+
+/**
+ * Resolve display metadata for a Doctor desktop/companion/utility `arch` finding (#1018).
  *
  * @param {any} item
  */
 export function resolveDesktopArchItemDisplay(item) {
+  if (item?.utility && !item?.desktopApp) {
+    const u = item.utility;
+    return {
+      target: u,
+      label: `${u.name || u.id} (utility)`,
+      pathLabel: 'Binary: ',
+    };
+  }
   const app = item?.desktopApp || {};
   const comp = item?.companion || null;
   const target = comp || app;
@@ -198,7 +258,7 @@ export function isX64OnlyArchFinding(item, opts = {}) {
     if (item.severity !== 'info') return false;
     if (item.subtitle === 'x64-only') return true;
   }
-  const target = item.harness || item.desktopApp || null;
+  const target = item.companion || item.harness || item.desktopApp || item.utility || null;
   return Boolean(target && isX64OnlyUpstreamArch(target, opts));
 }
 
@@ -221,13 +281,14 @@ export function buildArchRemediationSteps(item, harnessName, safePath, opts = {}
   }
   const comp =
     item?.companion ||
+    item?.utility ||
     (item?.desktopApp?.headless
       ? item?.desktopApp?.companions?.find((c) => c?.installed && (c?.remediation || Array.isArray(c?.remediationSteps)))
       : null) ||
     null;
   const remediationSteps = Array.isArray(comp?.remediationSteps) && comp.remediationSteps.length > 0 ? comp.remediationSteps : null;
   const remediation = comp?.remediation || null;
-  const docsUrl = item?.companion?.docsUrl || item?.desktopApp?.docsUrl || null;
+  const docsUrl = item?.companion?.docsUrl || item?.utility?.docsUrl || item?.desktopApp?.docsUrl || null;
   if (remediationSteps) {
     return [
       ...remediationSteps,

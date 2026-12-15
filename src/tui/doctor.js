@@ -1008,7 +1008,7 @@ export function buildDoctorInspectorPanel(state, selectedItem, width, height, hi
     content.push(kvRow('Action', theme.accent2(sanitizeText(dup.removeAction?.label || 'Manual')), innerW));
     actionRows.push(`${theme.keyCap('x')} ${theme.warn('choose kept')}  ${theme.keyCap('d')} ${theme.text('remove')}  ${theme.keyCap('D')} ${theme.text('all')}`);
   } else if (kind === 'arch' || kind === 'arch-mismatch') {
-    const target = item.companion || item.harness || item.desktopApp || {};
+    const target = item.companion || item.harness || item.desktopApp || item.utility || {};
     const displayName = item.companion
       ? `${item.desktopApp?.name || ''} (${item.companion.name || item.companion.id})`
       : target.name || item.title;

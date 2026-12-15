@@ -10,11 +10,13 @@ import { isWslInteropDir } from './inventory-cache.js';
 import { createSandboxScopedFs, isUncPathEntry, parseEffectiveWinPathExts, resolveRexSandboxRoot } from './rex-sandbox.js';
 import {
   REX_DOCS_URL,
+  collectDesktopArchWarnings,
   detectSuperlogicalRexCompanion,
   detectSuperlogicalRexCompanionAsync,
   probeWindowsRexCompanionVersion,
   probeWindowsRexCompanionVersionAsync,
 } from './desktop-rex.js';
+import { readPeVersion } from './pe-version.js';
 
 export const REX_SERVER_UTILITY_ID = 'util-rex-server';
 
@@ -52,7 +54,7 @@ export function buildRexServerCompanionSpec(opts = {}) {
       joinWin(localAppData, 'Superlogical', 'Rex', 'bin', 'rex-server.exe'),
       joinWin(localAppData, 'Programs', 'Superlogical', 'Rex', 'rex-server.exe'),
       joinWin(localAppData, 'Programs', 'Superlogical', 'Rex', 'bin', 'rex-server.exe'),
-    ],
+    ].filter((p) => !isUncPathEntry(p)),
     homeRelPaths: ['.local/bin/rex-server'],
     posixPaths: ['/usr/local/bin/rex-server'],
   };
@@ -82,6 +84,7 @@ function parseLocalPathDirs(pathEnv, isWin, cwd, isWsl = false) {
 }
 
 function isRunnableCandidate(filePath, isWin, fsOps) {
+  if (typeof filePath !== 'string' || !filePath.trim() || isUncPathEntry(filePath)) return false;
   try {
     if (!fsOps.existsSync(filePath)) return false;
     const st = fsOps.statSync(filePath);
@@ -179,6 +182,7 @@ export function buildRexUtilityScanCtx(opts, scanCtx, { probeVersions, isOffline
     fs: scopedFs,
     hostArch: opts.hostArch,
     readPeArch: opts.readPeArch,
+    readPeVersion: opts.readPeVersion,
     readElfArch: opts.readElfArch,
     readMachOArch: opts.readMachOArch,
     linuxX64EmulationSupported: opts.linuxX64EmulationSupported,
@@ -230,6 +234,16 @@ function formatRexUtilityDetection(comp, version, ctx) {
   return { installed: true, activePath, activeDir, inPath, version: version || comp.version || null, sourceOverride, comp };
 }
 
+function readWindowsUtilityPeVersion(comp, ctx, rexOpts) {
+  if (!comp?.installed || !comp.path || ctx.platform !== 'win32' || isUncPathEntry(comp.path)) return null;
+  const readPeVer = typeof ctx.readPeVersion === 'function' ? ctx.readPeVersion : readPeVersion;
+  try {
+    return readPeVer(comp.path, { fs: rexOpts.fs }) || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Synchronously detect `util-rex-server` using the hardened Rex detector.
  *
@@ -239,7 +253,7 @@ export function detectRexServerUtilitySync(ctx) {
   const rexOpts = buildRexDetectOpts(ctx);
   const spec = buildRexServerCompanionSpec(rexOpts);
   const comp = detectSuperlogicalRexCompanion(spec, null, rexOpts);
-  let version = comp?.version || null;
+  let version = comp?.version || readWindowsUtilityPeVersion(comp, ctx, rexOpts);
   if (comp?.installed && ctx.platform === 'win32' && !version && ctx.probeVersions && !ctx.noExec) {
     version = probeWindowsRexCompanionVersion(comp, rexOpts);
   }
@@ -255,7 +269,7 @@ export async function detectRexServerUtilityAsync(ctx) {
   const rexOpts = buildRexDetectOpts(ctx);
   const spec = buildRexServerCompanionSpec(rexOpts);
   const comp = await detectSuperlogicalRexCompanionAsync(spec, null, rexOpts);
-  let version = comp?.version || null;
+  let version = comp?.version || readWindowsUtilityPeVersion(comp, ctx, rexOpts);
   if (comp?.installed && ctx.platform === 'win32' && !version && ctx.probeVersions && !ctx.noExec && !ctx.signal?.aborted) {
     version = await probeWindowsRexCompanionVersionAsync(comp, rexOpts);
   }
@@ -507,4 +521,84 @@ export function isDiscoverRexServerUtilityInstalled(state, runtimeEnv, opts = {}
     return Boolean(comp?.installed);
   }
   return false;
+}
+
+function normArchDedupKey(p) {
+  return typeof p === 'string' && p.trim() ? p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : '';
+}
+
+/**
+ * Collect architecture mismatch warnings from the full installed utilities list,
+ * deduplicating binaries already reported by desktop/companion architecture warnings (#1018).
+ *
+ * @param {any[]} utilities
+ * @param {{ installed?: any[] } | null | undefined} [desktopInfo]
+ */
+export function collectUtilityArchWarnings(utilities, desktopInfo = null) {
+  const reportedPaths = new Set();
+  for (const w of collectDesktopArchWarnings(desktopInfo)) {
+    const k = normArchDedupKey(w?.path);
+    if (k) reportedPaths.add(k);
+  }
+  const seenUtilPaths = new Set();
+  const out = [];
+  for (const u of Array.isArray(utilities) ? utilities : []) {
+    if (!u || !u.installed || !u.archMismatch) continue;
+    const uPath = u.activePath || u.path || null;
+    const k = normArchDedupKey(uPath);
+    if (k && (reportedPaths.has(k) || seenUtilPaths.has(k))) continue;
+    if (k) seenUtilPaths.add(k);
+    out.push({
+      utility: u,
+      label: u.name || u.id,
+      arch: u.arch || null,
+      hostArch: u.hostArch || null,
+      archStatus: u.archStatus || null,
+      path: uPath,
+      archNote: u.archNote || null,
+      remediation: u.remediation || null,
+      docsUrl: u.docsUrl || null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Print architecture mismatch warnings and remediation guidance for installed utilities
+ * (independent of `--no-desktop` and the 6-item utility summary cap) (#1018).
+ */
+export function printUtilityArchWarnings(utilities, desktopInfo, cols, { c, cleanSingleLine, wrapSegments, wrapIndentedText }, withDetails = false) {
+  const warnings = collectUtilityArchWarnings(utilities, desktopInfo);
+  if (warnings.length === 0) return;
+  const badges = warnings.map((w) => {
+    const style = w.archStatus === 'incompatible' ? c.red : c.yellow;
+    return style(`${cleanSingleLine(w.label)}: ${cleanSingleLine(w.arch || '?')} on ${cleanSingleLine(w.hostArch || '?')}`);
+  });
+  if (!withDetails) badges.push(c.gray('(`hm doctor` for fix)'));
+  for (const line of wrapSegments(badges, cols, {
+    indent: 2,
+    continuationIndent: 4,
+    sep: ', ',
+    prefix: `${c.bold('Utility arch mismatch:')} `,
+  })) {
+    console.log(line);
+  }
+  for (const w of warnings) {
+    const baseNote = w.archNote || (w.remediation ? w.remediation : null);
+    const note = baseNote
+      ? w.docsUrl && !baseNote.includes(w.docsUrl)
+        ? `${baseNote} (docs: ${w.docsUrl})`
+        : baseNote
+      : w.docsUrl
+        ? `See installation docs: ${w.docsUrl}`
+        : null;
+    if (!note) continue;
+    for (const line of wrapIndentedText(cleanSingleLine(note), cols, {
+      indent: 4,
+      continuationIndent: 6,
+      prefix: `${c.cyan(withDetails ? 'Note:' : 'Fix:')} `,
+    })) {
+      console.log(line);
+    }
+  }
 }

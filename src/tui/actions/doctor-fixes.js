@@ -549,11 +549,8 @@ export function createDoctorFixActions(ctx) {
           const readyDiag =
             state.doctorDiagnostics ||
             runDoctorDiagnostics({
-              harnesses: state.harnesses,
-              artifacts: state.artifacts,
-              ecosystem: state.ecosystem,
-              desktopInfo: state.desktopInfo,
-              detectDesktopApps: state.detectDesktopApps,
+              harnesses: state.harnesses, artifacts: state.artifacts, ecosystem: state.ecosystem,
+              desktopInfo: state.desktopInfo, detectDesktopApps: state.detectDesktopApps, utilities: state.utilities,
             });
           emitRedactedDoctorReport(readyDiag, {
             incompleteFsScan: Boolean(readyDiag?.pendingFsScan),
@@ -569,11 +566,8 @@ export function createDoctorFixActions(ctx) {
     const diag =
       state.doctorDiagnostics ||
       runDoctorDiagnostics({
-        harnesses: state.harnesses,
-        artifacts: state.artifacts,
-        ecosystem: state.ecosystem,
-        desktopInfo: state.desktopInfo,
-        detectDesktopApps: state.detectDesktopApps,
+        harnesses: state.harnesses, artifacts: state.artifacts, ecosystem: state.ecosystem,
+        desktopInfo: state.desktopInfo, detectDesktopApps: state.detectDesktopApps, utilities: state.utilities,
       });
     emitRedactedDoctorReport(diag, {
       incompleteFsScan: Boolean(diag?.pendingFsScan),

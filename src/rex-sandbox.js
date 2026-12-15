@@ -114,16 +114,28 @@ export function resolveScopedRexFs(opts, platform) {
 }
 
 const MACHO_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca]);
-const LEGACY_LINUX_REX_GUI_PATHS = new Set([
+export const LEGACY_LINUX_REX_GUI_PATHS = new Set([
   '/opt/Superlogical/Rex/rex',
   '/opt/superlogical/rex/rex',
   '/usr/bin/superlogical-rex',
+]);
+const TRUSTED_SYSTEM_EXEC_REX_DIRS = new Set([
+  '/usr/bin',
+  '/bin',
+  '/usr/local/bin',
+  '/opt/local/bin',
+  '/opt/Superlogical/Rex/bin',
+  '/opt/superlogical/rex/bin',
 ]);
 const MAX_STATIC_SCAN_BYTES = 24 * 1024 * 1024;
 const STATIC_SCAN_CHUNK_BYTES = 64 * 1024;
 const STATIC_REX_MARKERS = ['superlogical', 'api: revision', 'rex-server'];
 
-function hasNativeBinaryMagic(headBuf, platform) {
+function isSystemPosixRexExecPath(normReal) {
+  return TRUSTED_SYSTEM_EXEC_REX_DIRS.has(path.posix.dirname(path.posix.resolve(normReal)));
+}
+
+export function hasNativeBinaryMagic(headBuf, platform) {
   if (!headBuf || headBuf.length < 4) return false;
   if (platform === 'darwin') {
     return MACHO_MAGICS.has(headBuf.readUInt32BE(0));
@@ -135,7 +147,7 @@ function bufferHasRexMarker(textLower) {
   return STATIC_REX_MARKERS.some((m) => textLower.includes(m));
 }
 
-function scanBinaryForSuperlogicalMarker(binPath, fsOps) {
+export function scanBinaryForSuperlogicalMarker(binPath, fsOps) {
   if (typeof fsOps.openSync === 'function' && typeof fsOps.readSync === 'function') {
     let fd = null;
     try {
@@ -282,6 +294,9 @@ export function classifyStaticPosixRexEvidence(binPath, normReal, headBuf, ctx) 
     return { decision: 'exec', trustedOwnership: false };
   }
   if (scanBinaryForSuperlogicalMarker(binPath, ctx.fsOps)) {
+    if (isSystemPosixRexExecPath(normReal) && hasNonWritableRootAncestry(normReal, ctx.fsOps, ctx.hasInjectedFs)) {
+      return { decision: 'exec', trustedOwnership: true };
+    }
     return { decision: 'detect-only', trustedOwnership: false };
   }
   return { decision: 'reject', trustedOwnership: false };
@@ -343,13 +358,19 @@ export function hasEarlierWinRexWrapper(pathEnv, pathExt, limitIdx, fsOps) {
   return false;
 }
 
-function matchesProgramFilesRexPath(normReal, pfRaw) {
-  if (typeof pfRaw !== 'string' || !pfRaw.trim()) return false;
+function matchesProgramFilesRexPath(normReal, pfRaw, allowLegacyName = false) {
+  if (typeof pfRaw !== 'string' || !pfRaw.trim() || isUncPathEntry(pfRaw) || isUncPathEntry(normReal)) return false;
   const pf = pfRaw.replace(/\\/g, '/').replace(/\/+$/, '');
   const low = normReal.toLowerCase();
-  if (!low.endsWith('/rex.exe')) return false;
-  const sysExact = [`${pf}/rex server/rex.exe`, `${pf}/superlogical/rex/bin/rex.exe`, `${pf}/superlogical/rex/rex.exe`];
+  const allowedExes = allowLegacyName ? ['rex.exe', 'rex-server.exe'] : ['rex.exe'];
+  const matchedExe = allowedExes.find((name) => low.endsWith(`/${name}`));
+  if (!matchedExe) return false;
+  const sysExact =
+    matchedExe === 'rex-server.exe'
+      ? [`${pf}/superlogical/rex/bin/rex-server.exe`, `${pf}/superlogical/rex/rex-server.exe`]
+      : [`${pf}/rex server/rex.exe`, `${pf}/superlogical/rex/bin/rex.exe`, `${pf}/superlogical/rex/rex.exe`];
   if (sysExact.some((p) => low === p.toLowerCase())) return true;
+  if (matchedExe !== 'rex.exe') return false;
   const wingetRoot = `${pf}/winget/packages/`;
   if (low.startsWith(wingetRoot.toLowerCase())) {
     const rel = normReal.slice(wingetRoot.length).split('/');
@@ -398,22 +419,36 @@ export function isSystemWindowsRexPath(normReal, opts = {}) {
  * @returns {boolean}
  */
 export function isCanonicalWindowsRexPath(normReal, opts = {}) {
-  if (isSystemWindowsRexPath(normReal, opts)) return true;
+  if (typeof normReal !== 'string' || !normReal.trim() || isUncPathEntry(normReal)) return false;
+  const allowLegacy = opts.allowLegacyName === true;
+  if (matchesProgramFilesRexPath(normReal, resolveTrustedWindowsProgramFilesRoot(opts), allowLegacy)) return true;
   const envPf = typeof opts.programFiles === 'string' && opts.programFiles ? opts.programFiles : process.env.ProgramFiles || '';
-  if (envPf && matchesProgramFilesRexPath(normReal, envPf)) return true;
+  if (envPf && !isUncPathEntry(envPf) && matchesProgramFilesRexPath(normReal, envPf, allowLegacy)) return true;
   const home = typeof opts.home === 'string' && opts.home ? opts.home : os.homedir();
   const ladRaw = typeof opts.localAppData === 'string' && opts.localAppData ? opts.localAppData : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  if (isUncPathEntry(ladRaw)) return false;
   const lad = ladRaw.replace(/\\/g, '/').replace(/\/+$/, '');
   const low = normReal.toLowerCase();
-  if (!low.endsWith('/rex.exe')) return false;
-  const userExact = [
-    `${lad}/superlogical/rex/bin/rex.exe`,
-    `${lad}/superlogical/rex/rex.exe`,
-    `${lad}/programs/superlogical/rex/bin/rex.exe`,
-    `${lad}/programs/superlogical/rex/rex.exe`,
-    `${lad}/programs/rex/rex.exe`,
-  ];
+  const allowedExes = allowLegacy ? ['rex.exe', 'rex-server.exe'] : ['rex.exe'];
+  const matchedExe = allowedExes.find((name) => low.endsWith(`/${name}`));
+  if (!matchedExe) return false;
+  const userExact =
+    matchedExe === 'rex-server.exe'
+      ? [
+          `${lad}/superlogical/rex/bin/rex-server.exe`,
+          `${lad}/superlogical/rex/rex-server.exe`,
+          `${lad}/programs/superlogical/rex/bin/rex-server.exe`,
+          `${lad}/programs/superlogical/rex/rex-server.exe`,
+        ]
+      : [
+          `${lad}/superlogical/rex/bin/rex.exe`,
+          `${lad}/superlogical/rex/rex.exe`,
+          `${lad}/programs/superlogical/rex/bin/rex.exe`,
+          `${lad}/programs/superlogical/rex/rex.exe`,
+          `${lad}/programs/rex/rex.exe`,
+        ];
   if (userExact.some((p) => low === p.toLowerCase())) return true;
+  if (matchedExe !== 'rex.exe') return false;
   const wingetRoot = `${lad}/microsoft/winget/packages/`;
   if (low.startsWith(wingetRoot.toLowerCase())) {
     const rel = normReal.slice(wingetRoot.length).split('/');
@@ -422,4 +457,62 @@ export function isCanonicalWindowsRexPath(normReal, opts = {}) {
     }
   }
   return false;
+}
+
+/**
+ * Verify a legacy `rex-server` / `rex-server.exe` candidate's canonical target and static
+ * Superlogical identity without executing it (blocks symlinks to Perl `/usr/bin/rex` or
+ * non-Superlogical scripts/binaries) (#1018).
+ *
+ * @param {string} candidate
+ * @param {Record<string, any>} ctx
+ * @returns {boolean}
+ */
+export function verifyLegacyRexCandidate(candidate, ctx) {
+  if (typeof candidate !== 'string' || !candidate.trim() || isUncPathEntry(candidate)) return false;
+  const { platform, fsOps, hasInjectedFs, readHeadBytes, isBundleHelper, bundleRoot, isTargetInsideCheckout } = ctx;
+  let realPath = candidate;
+  if (typeof fsOps.realpathSync === 'function') {
+    try {
+      realPath = String(fsOps.realpathSync(candidate));
+    } catch {
+      return false;
+    }
+  }
+  if (isUncPathEntry(realPath)) return false;
+  const normReal = realPath.replace(/\\/g, '/');
+
+  if (platform === 'win32') {
+    if (!isCanonicalWindowsRexPath(normReal, { ...ctx, fs: fsOps, allowLegacyName: true })) return false;
+    const headBuf = readHeadBytes(realPath, 512, fsOps);
+    if (headBuf) return headBuf.length >= 2 && headBuf[0] === 0x4d && headBuf[1] === 0x5a;
+    return Boolean(hasInjectedFs);
+  }
+
+  if (platform === 'darwin' && isBundleHelper && typeof bundleRoot === 'string' && bundleRoot) {
+    let realBundle = bundleRoot;
+    if (typeof fsOps.realpathSync === 'function') {
+      try {
+        realBundle = String(fsOps.realpathSync(bundleRoot));
+      } catch {
+        return false;
+      }
+    }
+    const prefix = `${realBundle.replace(/\\/g, '/').replace(/\/+$/, '')}/`;
+    if (!normReal.startsWith(prefix)) return false;
+  }
+  if (platform !== 'darwin' && LEGACY_LINUX_REX_GUI_PATHS.has(path.posix.resolve(normReal))) return false;
+  if (typeof isTargetInsideCheckout === 'function' && isTargetInsideCheckout(normReal)) return false;
+
+  const headBuf = readHeadBytes(realPath, 512, fsOps);
+  if (headBuf) {
+    if (headBuf.length >= 2 && headBuf[0] === 0x23 && headBuf[1] === 0x21) return false;
+    if (!hasNativeBinaryMagic(headBuf, platform)) return false;
+    if (isBundleHelper || normReal.startsWith('/opt/Superlogical/Rex/bin/') || normReal.startsWith('/opt/superlogical/rex/bin/')) {
+      return true;
+    }
+    return scanBinaryForSuperlogicalMarker(realPath, fsOps);
+  }
+  if (!hasInjectedFs) return false;
+  return path.posix.basename(normReal) === 'rex-server';
 }

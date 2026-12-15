@@ -337,6 +337,7 @@ export async function cmdDoctor(rawCtx) {
       },
       { getHostArch: hostArchFn },
       { runNativeDoctor: runNativeDoc, formatBytes: fmtBytes },
+      { scanInstalledUtilitiesAsync },
     ] = await Promise.all([
       import('../scanner.js'),
       import('../desktop.js'),
@@ -345,6 +346,7 @@ export async function cmdDoctor(rawCtx) {
       import('../doctor.js'),
       import('../arch.js'),
       import('../updater.js'),
+      import('../utilities.js'),
     ]);
     buildDoctorReport = buildReport;
     getBatchNativeDoctorTargets = getNativeTargets;
@@ -385,12 +387,16 @@ export async function cmdDoctor(rawCtx) {
         ...(dryRunRegistry ? { registry: dryRunRegistry, skipCacheWrite: true } : {}),
         ...(targetCwd ? { cwd: targetCwd } : {}),
       });
+      let utilities = [];
+      try {
+        utilities = await scanInstalledUtilitiesAsync({ onlyInstalled: true, probeVersions: false, signal, ...(dryRunRegistry ? { registry: dryRunRegistry } : {}) });
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) throw err;
+        utilities = [];
+      }
       throwIfAborted(signal);
       diagnostics = runDoctorDiagnostics({
-        harnesses,
-        artifacts,
-        ecosystem,
-        desktopInfo, detectDesktopApps,
+        harnesses, artifacts, ecosystem, desktopInfo, detectDesktopApps, utilities,
         keepLatestOldBackup: cfg.keepLatestOldBackup !== false,
         cwd: targetCwd || process.cwd(),
         nodeRuntime: await nodeRuntimePromise,
@@ -776,7 +782,7 @@ export async function cmdDoctor(rawCtx) {
     console.log('');
   }
 
-  const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && it.desktopApp);
+  const desktopArchItems = (diagnostics.items || []).filter((it) => it.kind === 'arch' && (it.desktopApp || it.utility));
   for (const it of desktopArchItems) {
     const { target, label, pathLabel } = resolveDesktopArchItemDisplay(it);
     const archLevel = target.archStatus === 'incompatible' ? 'error' : it.severity === 'info' || (!it.severity && isX64OnlyUpstreamArch(target)) ? 'info' : 'warn';
