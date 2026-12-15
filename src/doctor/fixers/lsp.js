@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { isPathInsideDir } from '../../fs-safe.js';
 import { planLspUnwiredFixImpl } from '../fix-lsp-unwired.js';
 import { applyInstallFix, planInstallFix, resolveCatalogInstallForItem } from './install.js';
@@ -53,9 +54,23 @@ export async function applyLspUnwiredFix(plan, opts = {}) {
   // Plan again: the files may have changed since the preview.
   const fresh = lspInstall.planLspInstall({ id: lsp.id, name: lsp.name }, { harnessIds, homeDir: opts.homeDir, env: opts.env, platform: opts.platform, cwd: opts.cwd });
   if (!fresh.ok) return { ...plan, ok: false, status: 'failed', error: fresh.error };
+  const writtenPaths = [];
+  /** @type {Record<string, string>} */
+  const writtenHashes = {};
+  /** @type {Record<string, number>} */
+  const writtenModes = {};
+  const isWinPlatform = (opts.platform || process.platform) === 'win32';
   let applied;
   try {
-    applied = await lspInstall.applyLspInstallPlan(fresh, { signal: opts.signal, snapshot: lspDoctorSnapshot('doctor-fix-lsp-unwired', opts) });
+    applied = await lspInstall.applyLspInstallPlan(fresh, {
+      signal: opts.signal,
+      snapshot: lspDoctorSnapshot('doctor-fix-lsp-unwired', opts),
+      onFileWritten: (p, h) => {
+        if (!writtenPaths.includes(p)) writtenPaths.push(p);
+        writtenHashes[p] = h;
+        if (!isWinPlatform) writtenModes[p] = 0o600;
+      },
+    });
   } catch (err) {
     if (opts.signal?.aborted || err?.name === 'AbortError') throw err;
     return { ...plan, ok: false, status: 'failed', error: String(err?.message || err) };
@@ -65,12 +80,18 @@ export async function applyLspUnwiredFix(plan, opts = {}) {
     return { ...plan, ok: false, status: 'failed', backupId: applied.backupId, error: failed.map((t) => `${t.label}: ${t.reason}`).join('; ') };
   }
   const verified = await lspInstall.verifyLspInstall(getCatalogLspWiring(lsp.id)?.command || lsp.command, harnessIds, { homeDir: opts.homeDir, env: opts.env, cwd: opts.cwd });
+  const appliedHarnesses = applied.targets.filter((t) => t.status === 'added' || t.status === 'replaced').map((t) => t.id);
   const labels = verified.map((id) => lspInstall.LSP_HARNESS_LABELS[id]).join(', ') || 'no harness';
   return {
     ...plan,
     ok: verified.length > 0,
     status: verified.length > 0 ? 'applied' : 'failed',
     backupId: applied.backupId,
+    verifiedHarnesses: verified,
+    ...(appliedHarnesses.length > 0 ? { appliedHarnesses } : {}),
+    ...(writtenPaths.length ? { targetPaths: writtenPaths, targetPath: writtenPaths[0] } : {}),
+    ...(Object.keys(writtenHashes).length ? { afterSha256ByPath: writtenHashes } : {}),
+    ...(Object.keys(writtenModes).length ? { afterModeByPath: writtenModes } : {}),
     ...(verified.length > 0 ? { message: `Wired ${lsp.name} into ${labels}${applied.backupId ? ` (backup: ${applied.backupId})` : ''}` } : { error: 'Rescan found the server in no harness config' }),
   };
 }
@@ -219,7 +240,9 @@ async function writeLspRewrite(spec, opts) {
   const root = isPathInsideDir(rw.file.absPath, home) ? home : path.dirname(rw.file.absPath);
   const res = lspInstall.writeLspConfigFile(root, rw.file, opts.signal);
   if (!res.ok) return { ok: false, error: res.code === 'CONCURRENT_MODIFICATION' ? `${rw.path} changed during the fix; run Doctor again` : String(res.error || res.code) };
-  return { ok: true, backupId: backup.backupId, after: rw.after, path: rw.path };
+  const afterSha256 = crypto.createHash('sha256').update(String(rw.file.content ?? ''), 'utf8').digest('hex');
+  const afterMode = (opts.platform || process.platform) !== 'win32' ? 0o600 : null;
+  return { ok: true, backupId: backup.backupId, after: rw.after, path: rw.path, absPath: rw.file.absPath, afterSha256, afterMode };
 }
 
 /** Scan LSPs again and report whether the repaired record is healthy now. */
@@ -256,10 +279,16 @@ export async function applyLspBrokenFix(plan, opts = {}) {
   const lsp = plan.item?.lsp || {};
   const messages = [];
   let backupId = null;
+  let writtenPath = null;
+  let writtenAfterSha = null;
+  let writtenAfterMode = null;
   if (plan.fixMode === 'rewrite') {
     const res = await writeLspRewrite(plan.rewriteSpec, opts);
     if (!res.ok) return { ...plan, ok: false, status: 'failed', error: res.error };
     backupId = res.backupId;
+    writtenPath = res.absPath || plan.rewriteSpec?.configPath || null;
+    writtenAfterSha = res.afterSha256 || null;
+    writtenAfterMode = Number.isInteger(res.afterMode) ? res.afterMode : null;
     messages.push(`Set ${plan.rewriteSpec.key} command to ${res.after} in ${res.path}`);
   } else {
     let installOpts = opts;
@@ -296,14 +325,29 @@ export async function applyLspBrokenFix(plan, opts = {}) {
         const rw = await writeLspRewrite({ ...plan.rewriteSpec, command: replacement.command }, opts);
         if (!rw.ok) return { ...plan, ok: false, status: 'failed', error: `Installed, but the config was not updated: ${rw.error}` };
         backupId = rw.backupId;
+        writtenPath = rw.absPath || plan.rewriteSpec?.configPath || null;
+        writtenAfterSha = rw.afterSha256 || null;
+        writtenAfterMode = Number.isInteger(rw.afterMode) ? rw.afterMode : null;
         messages.push(`Set ${plan.rewriteSpec.key} command to ${rw.after} in ${rw.path}`);
       }
     }
   }
+  const settingsBackupOnly = plan.fixMode !== 'rewrite';
   const rescan = await rescanLspAfterFix(lsp, opts);
   if (rescan.found && !rescan.healthy) {
-    return { ...plan, ok: false, status: 'failed', backupId, rescan, error: `${messages.join('; ')}; the rescan still reports ${lsp.name || 'the LSP'} as broken (${rescan.detail})` };
+    return { ...plan, ...(writtenPath ? { targetPath: writtenPath } : {}), ...(settingsBackupOnly ? { settingsBackupOnly: true } : {}), ok: false, status: 'failed', backupId, rescan, error: `${messages.join('; ')}; the rescan still reports ${lsp.name || 'the LSP'} as broken (${rescan.detail})` };
   }
   const tail = rescan.found ? 'rescan: healthy' : 'rescan did not find it; open a new shell if the installer changed PATH';
-  return { ...plan, ok: true, status: 'applied', backupId, rescan, message: `${messages.join('; ')} (${tail})` };
+  return {
+    ...plan,
+    ...(writtenPath ? { targetPath: writtenPath } : {}),
+    ...(writtenPath && writtenAfterSha ? { afterSha256: writtenAfterSha, afterSha256ByPath: { [path.resolve(writtenPath)]: writtenAfterSha } } : {}),
+    ...(writtenPath && writtenAfterSha && Number.isInteger(writtenAfterMode) ? { afterModeByPath: { [path.resolve(writtenPath)]: writtenAfterMode } } : {}),
+    ...(settingsBackupOnly ? { settingsBackupOnly: true } : {}),
+    ok: true,
+    status: 'applied',
+    backupId,
+    rescan,
+    message: `${messages.join('; ')} (${tail})`,
+  };
 }

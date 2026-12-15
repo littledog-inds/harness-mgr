@@ -150,7 +150,7 @@ export function creationReceipt(opts, trigger, target, err, resolvePhysical) {
     pending: true, createdSha256: creation.hash, sizeBytes: 0 };
 }
 
-export function checkCreatedFile(entry, readFile, maxBytes, resolvePhysical) {
+export function checkCreatedFile(entry, readFile, maxBytes, resolvePhysical, expectedMode = undefined) {
   if (resolvePhysical(path.dirname(entry.path)) !== entry.physicalParent) {
     return { ok: false, code: 'ECONFLICT', error: 'The parent of the created file moved since the backup.' };
   }
@@ -196,6 +196,9 @@ export function checkCreatedFile(entry, readFile, maxBytes, resolvePhysical) {
   if (live.status !== 'file' || live.fileId !== entry.fileId || crypto.createHash('sha256').update(live.buffer).digest('hex') !== entry.createdSha256) {
     return { ok: false, code: 'ECONFLICT', error: entry.receiptKind === 'dotfiles-link' ? 'Restore refused because the dotfile copy created by hm changed.' : 'Restore refused because the file Doctor created changed.' };
   }
+  if (typeof expectedMode === 'number' && process.platform !== 'win32' && live.mode !== expectedMode) {
+    return { ok: false, code: 'ECONFLICT', error: 'Restore refused: target file permissions changed since the fix was applied' };
+  }
   return { ok: true, missing: false };
 }
 
@@ -203,8 +206,8 @@ export function checkCreatedFile(entry, readFile, maxBytes, resolvePhysical) {
  * @feature backup-store
  * @boundary Checks the generated file or dotfile link against its creation receipt before removing it during backup restore.
  */
-export function undoCreation(entry, readFile, maxBytes, resolvePhysical) {
-  const state = checkCreatedFile(entry, readFile, maxBytes, resolvePhysical);
+export function undoCreation(entry, readFile, maxBytes, resolvePhysical, expectedMode = undefined) {
+  const state = checkCreatedFile(entry, readFile, maxBytes, resolvePhysical, expectedMode);
   if (!state.ok || state.missing) return state;
   if (isDotfilesLinkCreationReceipt(entry)) {
     return removeVerifiedEntry(
@@ -236,6 +239,7 @@ export function undoCreation(entry, readFile, maxBytes, resolvePhysical) {
   return removeVerifiedEntry(entry.path, (held) => {
     if (resolvePhysical(path.dirname(entry.path)) !== entry.physicalParent) return false;
     const moved = readFile(held, maxBytes);
+    if (typeof expectedMode === 'number' && process.platform !== 'win32' && moved.mode !== expectedMode) return false;
     return moved.status === 'file' && moved.fileId === entry.fileId && crypto.createHash('sha256').update(moved.buffer).digest('hex') === entry.createdSha256;
   });
 }

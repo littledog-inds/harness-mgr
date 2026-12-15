@@ -3079,10 +3079,12 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
           if (legText.includes(safeDir) || legText.includes(exportLine)) {
             onLine(`Directory is already referenced in ${legacyFishPath}.`, false);
             const curEnv = process.env.PATH || '';
+            let addedProcessPathDir = null;
             if (!curEnv.split(':').includes(safeDir)) {
               process.env.PATH = curEnv ? `${curEnv}:${safeDir}` : safeDir;
+              addedProcessPathDir = safeDir;
             }
-            return { ok: true, code: 0 };
+            return { ok: true, code: 0, ...(addedProcessPathDir ? { addedProcessPathDir } : {}) };
           }
         }
       } catch {
@@ -3099,6 +3101,8 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
       // Open once with 'a+' so read and append operate on the same file descriptor (no TOCTOU race).
       fd = fs.openSync(profilePath, 'a+');
       const st = fs.fstatSync(fd);
+      const beforeMode = Number.isInteger(st?.mode) ? st.mode & 0o777 : null;
+      let existingBuf = Buffer.alloc(0);
       let existing = '';
       if (st.size > 0) {
         const buf = Buffer.alloc(st.size);
@@ -3108,20 +3112,36 @@ export async function addDirToUserPath(dir, onLine = () => {}, opts = {}) {
           if (n <= 0) break;
           offset += n;
         }
-        existing = buf.toString('utf8', 0, offset);
+        existingBuf = buf.subarray(0, offset);
+        existing = existingBuf.toString('utf8');
       }
+      let finalBuf = existingBuf;
       if (existing.includes(safeDir) || existing.includes(exportLine)) {
         onLine(`Directory is already referenced in ${profilePath}.`, false);
       } else {
         const prefix = existing && !existing.endsWith('\n') ? '\n' : '';
-        fs.writeSync(fd, `${prefix}\n# Added by harness-mgr (hm)\n${exportLine}\n`, null, 'utf8');
+        const appended = `${prefix}\n# Added by harness-mgr (hm)\n${exportLine}\n`;
+        const appendedBuf = Buffer.from(appended, 'utf8');
+        let written = 0;
+        while (written < appendedBuf.length) {
+          const n = fs.writeSync(fd, appendedBuf, written, appendedBuf.length - written, null);
+          if (n <= 0) throw new Error(`Incomplete write to ${profilePath}`);
+          written += n;
+        }
+        finalBuf = Buffer.concat([existingBuf, appendedBuf]);
         onLine(`Added ${safeDir} to ${profilePath} (run \`source ${profilePath}\` or open a new shell).`, false);
       }
+      const beforeSha256 = crypto.createHash('sha256').update(existingBuf).digest('hex');
+      const afterSha256 = crypto.createHash('sha256').update(finalBuf).digest('hex');
+      const afterSt = fs.fstatSync(fd);
+      const afterMode = Number.isInteger(afterSt?.mode) ? afterSt.mode & 0o777 : null;
       const curEnv = process.env.PATH || '';
+      let addedProcessPathDir = null;
       if (!curEnv.split(':').includes(safeDir)) {
         process.env.PATH = curEnv ? `${curEnv}:${safeDir}` : safeDir;
+        addedProcessPathDir = safeDir;
       }
-      return { ok: true, code: 0 };
+      return { ok: true, code: 0, profilePath, beforeSha256, afterSha256, ...(beforeMode !== null ? { beforeMode } : {}), ...(afterMode !== null ? { afterMode } : {}), ...(addedProcessPathDir ? { addedProcessPathDir } : {}) };
     } catch (err) {
       onLine(`Failed to update ${profilePath}: ${err.message}`, true);
       return { ok: false, code: 1 };
@@ -3234,18 +3254,20 @@ export function cleanLeftoverArtifacts(artifacts, opts = {}) {
   let removedCount = 0;
   let freedBytes = 0;
   const errors = [];
+  const removedPaths = [];
 
   for (const item of plan.toRemove) {
     try {
       fs.rmSync(item.path, { recursive: item.isDirectory, force: true });
       removedCount++;
       freedBytes += item.sizeBytes || 0;
+      removedPaths.push(item.path);
     } catch (err) {
       errors.push({ path: item.path, error: err.message, code: err.code, type: item.type });
     }
   }
 
-  return { removedCount, keptCount: plan.kept.length, freedBytes, errors };
+  return { removedCount, keptCount: plan.kept.length, freedBytes, errors, ...(removedPaths.length > 0 ? { removedPaths } : {}) };
 }
 
 export { formatBytes } from './text.js';

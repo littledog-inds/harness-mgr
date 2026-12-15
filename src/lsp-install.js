@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { IS_WIN, normalizeFsPath } from './platform.js';
 import { readFileUtf8Safe, writeManagedFileAtomic } from './sync/drift-store.js';
 import { findExecutableInDirs, getWinPathExts, parseJsoncSafe, parsePathEnvDirs } from './ecosystem/shared.js';
@@ -364,7 +365,7 @@ export const publicLspPlan = (plan) => ({ serverName: plan.serverName, command: 
 /**
  * Back up every existing file that will change (#259; `snapshot` throws to abort), then write.
  * @param {ReturnType<typeof planLspInstall>} plan
- * @param {{ snapshot: (paths: string[]) => Promise<string | null>, signal?: AbortSignal | null }} opts
+ * @param {{ snapshot: (paths: string[]) => Promise<string | null>, signal?: AbortSignal | null, onFileWritten?: (absPath: string, sha256: string) => void }} opts
  */
 export async function applyLspInstallPlan(plan, opts) {
   const results = plan.targets.map((t) => ({ ...t }));
@@ -380,6 +381,9 @@ export async function applyLspInstallPlan(plan, opts) {
       if (!res.ok) {
         failed = res.code === 'CONCURRENT_MODIFICATION' ? `${tildePath(f.absPath, home)} changed while hm was writing; run the command again` : tildifyText(String(res.error || res.code || 'write failed'), home);
         break;
+      }
+      if (typeof opts.onFileWritten === 'function') {
+        opts.onFileWritten(path.resolve(f.absPath), crypto.createHash('sha256').update(String(f.content ?? ''), 'utf8').digest('hex'));
       }
     }
     Object.assign(t, failed ? { status: 'error', reason: failed } : { status: t.status === 'add' ? 'added' : 'replaced' });

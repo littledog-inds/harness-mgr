@@ -95,6 +95,16 @@ export function combineTextPlans(plans, opts, io) {
       const tx = transactions.get(plan);
       const combinedPlan = /** @type {any} */ (makePlan(tx.item, group.flatMap((p) => transactions.get(p).specs), opts, io));
       combinedPlan.combinedRules = group.map((p) => ({ kind: p.kind, key: p.key, ruleId: p.ruleId || p.kind }));
+      const serverNames = [
+        ...new Set(group.flatMap((p) => (Array.isArray(p.serverNames) ? p.serverNames : p.serverName ? [p.serverName] : []))),
+      ];
+      if (serverNames.length > 0) {
+        combinedPlan.serverNames = serverNames;
+        combinedPlan.serverName = serverNames[0];
+      }
+      if (group.some((p) => p.workspaceScoped)) combinedPlan.workspaceScoped = true;
+      const projectRoot = group.find((p) => typeof p.projectRoot === 'string' && p.projectRoot)?.projectRoot;
+      if (projectRoot) combinedPlan.projectRoot = projectRoot;
       result.push(combinedPlan);
     }
   }
@@ -173,13 +183,18 @@ export async function applyText(plan, opts, io) {
       }, opts);
       if (!result.ok) throw new Error(result.error);
     }
+    const afterHash = digest(after);
+    const platform = typeof opts.platform === 'string' ? opts.platform : process.platform;
     return {
       ...plan,
       ok: true,
       status: 'applied',
       backupId,
+      ...(spec.root ? { extraAllowedRoots: [spec.root] } : {}),
       ...(before?.hash ? { beforeSha256: before.hash } : {}),
-      afterSha256: digest(after),
+      afterSha256: afterHash,
+      afterSha256ByPath: { [path.resolve(spec.path)]: afterHash },
+      ...(platform !== 'win32' ? { afterModeByPath: { [path.resolve(spec.path)]: 0o600 } } : {}),
       message: plan.summary,
     };
   } catch (err) {

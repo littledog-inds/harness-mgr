@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { isPathInsideDir, writeFileAtomic } from '../../fs-safe.js';
 import {
   FIX_TIERS,
@@ -165,12 +166,16 @@ export async function applyHookCrlfFix(plan, opts = {}) {
       platform,
       tmpPrefix: '.hm-hook-lf',
     });
+    const afterSha256 = crypto.createHash('sha256').update(outBuf).digest('hex');
     return {
       ...plan,
       ok: true,
       status: 'applied',
       crlfCount,
       backupId: backup.backupId,
+      afterSha256,
+      afterSha256ByPath: { [path.resolve(read.path)]: afterSha256 },
+      ...(platform !== 'win32' && Number.isInteger(preserveMode) ? { afterModeByPath: { [path.resolve(read.path)]: preserveMode & 0o777 } } : {}),
       message: `Normalized ${crlfCount} CRLF line ending(s) to LF in ${path.basename(read.path)} (backup: ${backup.backupId})`,
     };
   } catch (err) {

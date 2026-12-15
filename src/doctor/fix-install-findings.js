@@ -138,8 +138,14 @@ export async function planInstallFinding(item, opts, io) {
       const next = missingMcpSyncSpec(root, live.req, readProjectMcpSource(root), current);
       return next?.path === spec.path && next.sourcePath === spec.sourcePath && next.sourceHash === spec.sourceHash;
     };
-    return io.planText(item, opts, { ...spec, root, validate, allowMissing: true, createParent: true,
+    const textPlan = io.planText(item, opts, { ...spec, root, validate, allowMissing: true, createParent: true,
       summary: `Add ${redactDoctorText(req.name, opts)} to ${path.relative(root, spec.path)} from the canonical project MCP config.` });
+    if (textPlan && textPlan.status === 'planned') {
+      textPlan.serverName = req.name;
+      textPlan.workspaceScoped = true;
+      textPlan.projectRoot = root;
+    }
+    return textPlan;
   }
 
   const state = await hostState(item, cwd, opts);
@@ -173,7 +179,13 @@ export async function applyInstallFinding(plan, opts) {
   if (live.stop) return live.stop;
   const { harnessBackupTargetsAsync, snapshotBeforeMutation } = await import('../auto-backup.js');
   const targets = await harnessBackupTargetsAsync([live.state.h.id], opts);
-  const backup = await (opts.snapshotBeforeMutation || snapshotBeforeMutation)('doctor-fix-' + plan.kind, targets, opts);
+  const keepIds = [...new Set([...(Array.isArray(opts.keepSnapshotIds) ? opts.keepSnapshotIds : []), ...(opts.batches?.keepSnapshotIds instanceof Set ? opts.batches.keepSnapshotIds : [])])];
+  const backup = await (opts.snapshotBeforeMutation || snapshotBeforeMutation)(
+    'doctor-fix-' + plan.kind,
+    targets,
+    { ...opts, ...(keepIds.length > 0 ? { keepSnapshotIds: keepIds } : {}) }
+  );
+  if (backup?.backupId && opts.batches?.keepSnapshotIds instanceof Set) opts.batches.keepSnapshotIds.add(backup.backupId);
   if (!backup.ok) return fail('The harness settings backup failed. The installer did not run.');
   live = await recheck();
   if (live.stop) return { ...live.stop, backupId: backup.backupId };
@@ -207,5 +219,5 @@ export async function applyInstallFinding(plan, opts) {
   if (!after?.installed || (arch && after.archMismatch !== false)) {
     return fail('The installer exited successfully, but the host scan did not find the requested state.', backup.backupId);
   }
-  return { ...plan, ok: true, status: 'applied', backupId: backup.backupId, message: 'The host scan found the requested harness state.' };
+  return { ...plan, ok: true, status: 'applied', backupId: backup.backupId, settingsBackupOnly: true, message: 'The host scan found the requested harness state.' };
 }

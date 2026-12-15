@@ -7,6 +7,7 @@ import {
   CLI_DOCTOR_MOD_URL,
   FIX_TIERS,
   UPDATER_MOD_URL,
+  collectBatchKeepSnapshotIds,
   loadLazyMod,
 } from './shared.js';
 
@@ -69,15 +70,20 @@ export async function planDuplicateHarnessFix(item) {
  * @param {() => Promise<any>} remove
  */
 export async function applyDuplicateWithBackup(harness, opts, remove) {
+  const keepSnapshotIds = collectBatchKeepSnapshotIds(opts);
   const preBackup =
     opts.preBackup ||
     (async () => {
       const auto = await loadLazyMod('autoBackup', AUTO_BACKUP_MOD_URL);
+      const snapOpts = { signal: opts.signal, ...(keepSnapshotIds.length > 0 ? { keepSnapshotIds } : {}) };
       // A fix-all run shares one dedupe snapshot across its duplicate removals.
-      if (opts.batches?.duplicate) return auto.snapshotForBatch(opts.batches.duplicate, 'dedupe', { signal: opts.signal });
-      return auto.snapshotBeforeMutation('dedupe', await auto.harnessBackupTargetsAsync([harness?.id]), { signal: opts.signal });
+      if (opts.batches?.duplicate) return auto.snapshotForBatch(opts.batches.duplicate, 'dedupe', snapOpts);
+      return auto.snapshotBeforeMutation('dedupe', await auto.harnessBackupTargetsAsync([harness?.id]), snapOpts);
     });
   const backup = await preBackup();
+  if (backup?.backupId && opts.batches?.keepSnapshotIds instanceof Set) {
+    opts.batches.keepSnapshotIds.add(backup.backupId);
+  }
   if (opts.signal?.aborted) return { ok: false, cancelled: true, error: 'Cancelled' };
   if (!backup.ok && !opts.force) {
     return {

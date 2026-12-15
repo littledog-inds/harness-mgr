@@ -4,7 +4,10 @@ import { fileURLToPath } from 'node:url';
 const worker = fileURLToPath(new URL('./backup-restore-io.js', import.meta.url));
 
 function finish(stdout, stderr, err) {
-  if (!err && stdout === 'ok') return;
+  if (!err && stdout === 'ok') return null;
+  if (!err && typeof stdout === 'string' && stdout.startsWith('ok:')) {
+    try { return JSON.parse(stdout.slice(3)); } catch { /* Invalid worker metadata payload falls through to error. */ }
+  }
   let detail;
   try {
     detail = JSON.parse(stderr);
@@ -28,12 +31,12 @@ export function runRestoreWorker(request, bytes, asyncMode = false) {
   if (asyncMode) {
     return new Promise((resolve, reject) => {
       const child = childProcess.execFile(process.execPath, [worker], options, (err, stdout, stderr) => {
-        try { finish(stdout, stderr, err); resolve(undefined); } catch (failure) { reject(failure); }
+        try { resolve(finish(stdout, stderr, err)); } catch (failure) { reject(failure); }
       });
       child.stdin.on('error', err => { if (err.code !== 'EPIPE') reject(err); });
       child.stdin.end(input);
     });
   }
   const result = childProcess.spawnSync(process.execPath, [worker], { ...options, input });
-  finish(result.stdout, result.stderr, result.error || (result.status !== 0 && new Error('Restore worker failed')));
+  return finish(result.stdout, result.stderr, result.error || (result.status !== 0 && new Error('Restore worker failed')));
 }

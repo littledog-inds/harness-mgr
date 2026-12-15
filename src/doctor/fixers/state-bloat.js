@@ -668,7 +668,7 @@ async function pruneCodexTurnDiffRefs(plan, verifiedEntries, opts, platform) {
  * @param {string} realDir
  * @param {string} platform
  * @param {string[]} warnings  receives skip notices and parent-dir cleanup warnings
- * @returns {{ prunedCount: number, freedBytes: number, errors: string[] }}
+ * @returns {{ prunedCount: number, freedBytes: number, errors: string[], deletedFiles: string[] }}
  */
 function unlinkVerifiedStateFiles(verifiedEntries, realDir, platform, warnings) {
   let prunedCount = 0;
@@ -705,7 +705,7 @@ function unlinkVerifiedStateFiles(verifiedEntries, realDir, platform, warnings) 
   if (deletedFiles.length > 0) {
     warnings.push(...removeEmptiedParentDirs(realDir, deletedFiles, platform));
   }
-  return { prunedCount, freedBytes, errors };
+  return { prunedCount, freedBytes, errors, deletedFiles };
 }
 
 /**
@@ -846,6 +846,7 @@ export async function applyStateBloatFix(plan, opts = {}) {
   let prunedCount = 0;
   let freedBytes = 0;
   const errors = [];
+  let deletedFiles = [];
 
   if (plan.isCodexTurnDiffs && opts.useGit !== false) {
     const gitRes = await pruneCodexTurnDiffRefs(plan, verifiedEntries, opts, platform);
@@ -858,6 +859,7 @@ export async function applyStateBloatFix(plan, opts = {}) {
     prunedCount = unlinkRes.prunedCount;
     freedBytes = unlinkRes.freedBytes;
     errors.push(...unlinkRes.errors);
+    deletedFiles = unlinkRes.deletedFiles;
   }
 
   if (errors.length > 0 && prunedCount === 0) {
@@ -879,11 +881,9 @@ export async function applyStateBloatFix(plan, opts = {}) {
     ...plan,
     ok: errors.length === 0,
     status: errors.length === 0 ? 'applied' : 'failed',
-    prunedCount,
-    freedBytes,
-    backupId,
-    manifestPath,
+    prunedCount, freedBytes, backupId, manifestPath,
     backupCoverage: { backedUpCount, manifestOnlyCount },
+    ...(deletedFiles.length > 0 ? { targetPaths: deletedFiles, afterSha256ByPath: Object.fromEntries(deletedFiles.map((p) => [path.resolve(p), '__ABSENT__'])) } : {}),
     ...(allWarnings.length > 0 ? { warnings: allWarnings } : {}),
     ...(errors.length > 0 ? { error: `Pruned ${prunedCount}, failed ${errors.length}: ${errors[0]}` } : {}),
     message: `Pruned ${prunedCount} aged entry(ies), freed ${formatBytes(freedBytes)}${backupId ? ` (backup: ${backupId})` : ''} (manifest: ${path.basename(manifestPath)})`,

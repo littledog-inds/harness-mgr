@@ -32,6 +32,11 @@ import { isRemoteOrWslUncPath, resolveLocalPathSafe } from '../ecosystem/shared.
 import { formatNodeRuntimeSummary } from '../node-runtime.js';
 import { projectDoctorFixOutcomeRecord } from '../doctor/fix-ledger.js';
 import {
+  maybePromptCliBatchRollback,
+  printCliAppliedFixOutcome,
+  printCliBatchVerificationBanner,
+} from '../doctor/cli-fix-verify.js';
+import {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIERS,
   getFixTierBadge,
@@ -41,6 +46,7 @@ import {
   planDoctorFixes,
   planHmShadowedFix,
   applyDoctorFix,
+  finalizeDoctorFixBatch,
   createDoctorFixBatches,
   buildTier3RemediationSteps,
   redactDoctorText,
@@ -354,6 +360,12 @@ export async function cmdDoctor(rawCtx) {
     getHostArch = hostArchFn;
     runNativeDoctor = runNativeDoc;
     formatBytes = fmtBytes;
+    ctx._runPostDiagnostics = async () => {
+      const freshHost = await scanHostHarnesses({ signal });
+      attachDiskFootprints(freshHost.harnesses);
+      const freshEco = scanEcosystem({ installedHarnesses: freshHost.harnesses, probeLspVersions: false, ...(targetCwd ? { cwd: targetCwd } : {}) });
+      return runDoctorDiagnostics({ harnesses: freshHost.harnesses, artifacts: freshHost.artifacts, ecosystem: freshEco, desktopInfo, detectDesktopApps, keepLatestOldBackup: cfg.keepLatestOldBackup !== false, cwd: targetCwd || process.cwd() });
+    };
 
     ({ harnesses, artifacts } = await scanHostHarnesses({
       signal,
@@ -434,7 +446,8 @@ export async function cmdDoctor(rawCtx) {
   if (isFixMode) {
     const runFix = () =>
       runDoctorFixCli(ctx, {
-        diagnostics,
+        diagnostics, harnesses, offline: flags.has('--offline') ? true : undefined, configOffline: Boolean(cfg.offlineMode),
+        ...(typeof ctx._runPostDiagnostics === 'function' ? { runPostDiagnostics: ctx._runPostDiagnostics } : {}),
         effectiveFormat,
         targetCwd: targetCwd || process.cwd(),
         kindFilter: targetId || null,
@@ -1687,27 +1700,16 @@ export async function cmdDoctor(rawCtx) {
  * Run `hm doctor --fix`: plan, confirm, apply, and report the selected fixes.
  *
  * @param {any} ctx
- * @param {{ diagnostics: any, effectiveFormat: string, targetCwd: string, kindFilter?: string | null,
+ * @param {{ diagnostics: any, harnesses?: any[], offline?: boolean, configOffline?: boolean, runPostDiagnostics?: () => any, effectiveFormat: string, targetCwd: string, kindFilter?: string | null,
  *   safeOnly?: boolean, dryRun?: boolean, assumeYes?: boolean, signal?: AbortSignal | null,
  *   isTrustedStaleLockPath?: (p: string) => boolean, formatBytes?: (n: number) => string,
- *   runCommand?: Function, unlinkFile?: Function, removeDir?: Function }} opts
+ *   runCommand?: Function, unlinkFile?: Function, removeDir?: Function, restoreBackupSnapshot?: any }} opts
  */
 export async function runDoctorFixCli(
   ctx,
   {
-    diagnostics,
-    effectiveFormat,
-    targetCwd,
-    kindFilter,
-    safeOnly,
-    dryRun,
-    assumeYes,
-    signal,
-    isTrustedStaleLockPath,
-    formatBytes,
-    runCommand,
-    unlinkFile,
-    removeDir,
+    diagnostics, harnesses, offline, configOffline, runPostDiagnostics, effectiveFormat, targetCwd, kindFilter, safeOnly, dryRun, assumeYes,
+    signal, isTrustedStaleLockPath, formatBytes, runCommand, unlinkFile, removeDir, restoreBackupSnapshot,
   }
 ) {
   const isJson = effectiveFormat === 'json';
@@ -2089,18 +2091,20 @@ export async function runDoctorFixCli(
     }
   };
 
-  // A bulk run shares one pre-change snapshot per kind (repair, duplicate), not one per harness.
   const batches = createDoctorFixBatches([...planBundle.tier1, ...tier2Plans]);
   const beforeErrorKeys = new Set((diagnostics?.items || []).filter((it) => it?.severity === 'error' && it.key).map((it) => it.key));
+  const appliedPairs = [];
   let cancelled = false;
-  const record = (res) => {
-    const rec = projectOutcomeRecord(res);
-    if (res.backupId) backupIds.push(res.backupId);
+  const record = (res, plan = null, startedAt = Date.now()) => {
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    if (res.backupId) {
+      backupIds.push(res.backupId);
+      batches.keepSnapshotIds?.add(res.backupId);
+    }
     if (Number.isFinite(res.freedBytes) && res.freedBytes > 0) totalFreedBytes += res.freedBytes;
-    if (res.status === 'applied') applied.push(rec);
-    else if (res.status === 'skipped' || res.status === 'noop') skipped.push(rec);
-    else failed.push(rec);
-    // A cancelled fix still reports what it did; the remaining fixes do not run.
+    if (res.status === 'applied') appliedPairs.push({ plan: plan || res, result: res, startedAt, durationMs });
+    else if (res.status === 'skipped' || res.status === 'noop') skipped.push(projectOutcomeRecord(res));
+    else failed.push(projectOutcomeRecord(res));
     if (res.status === 'cancelled' || signal?.aborted) cancelled = true;
   };
 
@@ -2109,14 +2113,15 @@ export async function runDoctorFixCli(
     for (const plan of planBundle.tier1) {
       if (cancelled) break;
       throwIfAborted(signal);
+      const t0 = Date.now();
       record(
         await applyDoctorFix(plan, {
-          cwd: targetCwd,
-          signal,
-          onLine,
-          isTrustedStaleLockPath, force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
-          batches, beforeErrorKeys, source: 'cli',
-        })
+          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath,
+          force: Boolean(ctx?.flags?.has?.('--force') || ctx?.flags?.has?.('-f')),
+          batches, beforeErrorKeys, source: 'cli', deferPostVerify: true,
+        }),
+        plan,
+        t0
       );
     }
 
@@ -2302,16 +2307,14 @@ export async function runDoctorFixCli(
           }
         }
 
+        const t0 = Date.now();
         const res = await applyDoctorFix(effectivePlan, {
-          cwd: targetCwd,
-          signal,
-          onLine,
-          isTrustedStaleLockPath,
+          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath, deferPostVerify: true, source: 'cli',
           ...(typeof runCommand === 'function' ? { runCommand } : {}),
           ...(typeof unlinkFile === 'function' ? { unlinkFile } : {}),
           ...(typeof removeDir === 'function' ? { removeDir } : {}),
         });
-        record(res);
+        record(res, effectivePlan, t0);
         continue;
       }
 
@@ -2365,24 +2368,52 @@ export async function runDoctorFixCli(
         continue;
       }
 
+      const t0 = Date.now();
       record(
         await applyDoctorFix(plan, {
-          cwd: targetCwd,
-          signal,
-          onLine,
-          isTrustedStaleLockPath,
-          batches, beforeErrorKeys, source: 'cli',
-        })
+          cwd: targetCwd, signal, onLine, isTrustedStaleLockPath,
+          batches, beforeErrorKeys, source: 'cli', deferPostVerify: true,
+        }),
+        plan,
+        t0
       );
     }
   } catch (err) {
     // Ctrl+C between fixes: report the fixes that already ran instead of dropping them.
-    // Any other error stays an error, even after Ctrl+C.
-    if (!isAbortError(err)) throw err;
+    // Any other error stays an error, even after Ctrl+C — flush completed audit entries first.
+    if (!isAbortError(err)) {
+      if (appliedPairs.length > 0) {
+        try {
+          await finalizeDoctorFixBatch(appliedPairs, {
+            harnesses, cwd: targetCwd, beforeErrorKeys, source: 'cli',
+            offline: true, skipPostVerify: true, appVersion: ctx?.appVersion, ...ctx?.verifyOpts,
+          });
+        } catch {
+          // Best-effort audit flush; never mask the original error.
+        }
+      }
+      throw err;
+    }
     cancelled = true;
   }
 
-  const ok = failed.length === 0 && !cancelled;
+  let verificationBatch = null;
+  if (appliedPairs.length > 0) {
+    const finalized = await finalizeDoctorFixBatch(appliedPairs, {
+      harnesses, cwd: targetCwd, beforeErrorKeys, source: 'cli',
+      ...(typeof runPostDiagnostics === 'function' ? { runPostDiagnostics } : {}),
+      ...(offline === true || ctx?.flags?.has?.('--offline') ? { offline: true } : {}),
+      ...(typeof configOffline === 'boolean' ? { configOffline } : {}),
+      signal, appVersion: ctx?.appVersion, ...ctx?.verifyOpts,
+    });
+    if (signal?.aborted) cancelled = true;
+    verificationBatch = finalized.batch;
+    for (const r of finalized.results) applied.push(projectOutcomeRecord(r));
+  }
+
+  const verificationFailed = verificationBatch?.summary?.verificationFailed || 0;
+  const hasBatchVerifyErr = verificationBatch?.ok === false;
+  const ok = failed.length === 0 && !cancelled && verificationFailed === 0 && !hasBatchVerifyErr;
   const hmTopFields = buildHmShadowedTopLevelFields([...applied, ...skipped, ...failed]);
   const payload = {
     schemaVersion: JSON_SCHEMA_VERSION,
@@ -2399,7 +2430,9 @@ export async function runDoctorFixCli(
       failed: failed.length,
       freedBytes: totalFreedBytes,
       backupIds,
+      ...(verificationBatch?.summary ? { verifiedLive: verificationBatch.summary.verifiedLive, verifiedStatic: verificationBatch.summary.verifiedStatic, verificationFailed } : {}),
     },
+    ...(verificationBatch?.summary ? { verificationSummary: verificationBatch.summary } : {}),
     applied,
     skipped,
     failed,
@@ -2407,6 +2440,7 @@ export async function runDoctorFixCli(
   const exitCode = cancelled ? 130 : ok ? 0 : 1;
   if (backupIds.length > 0) ctx.activity?.set?.({ backupId: backupIds[backupIds.length - 1] });
   if (cancelled) ctx.activity?.set({ outcome: 'cancelled' });
+  else if (verificationFailed > 0 || hasBatchVerifyErr) ctx.activity?.set({ outcome: 'warn' });
 
   if (isJson) {
     console.log(JSON.stringify(payload, null, 2));
@@ -2418,13 +2452,18 @@ export async function runDoctorFixCli(
     for (const r of failed) {
       console.error(cErr.red(`[${cleanSingleLine(r.kind)}] ${cleanSingleLine(r.error || r.title || 'Failed')}`));
     }
+    for (const fi of verificationBatch?.summary?.failedItems || []) {
+      console.error(cErr.red(`[${cleanSingleLine(fi.kind)}] Verification failed: ${cleanSingleLine(fi.verificationDetail)}${fi.restoreCommand ? ` (${fi.restoreCommand})` : ''}`));
+    }
+    for (const ne of verificationBatch?.summary?.unattributedNewErrors || []) {
+      console.error(cErr.red(`[${cleanSingleLine(ne.kind)}] Post-fix batch error: ${cleanSingleLine(ne.title)}`));
+    }
     if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
     process.exitCode = exitCode;
     return;
   }
 
   const summaryCols = resolveCliColumns();
-  const okGlyph = getIconMode() === 'ascii' ? '+' : '✓';
   const errGlyph = getIconMode() === 'ascii' ? 'x' : '✗';
   console.log('');
   if (applied.length === 0 && failed.length === 0) {
@@ -2442,24 +2481,7 @@ export async function runDoctorFixCli(
     }
   } else {
     for (const r of applied) {
-      for (const line of wrapIndentedText(`[${cleanSingleLine(r.kind)}] ${recordTextVerbatim(r.message || r.title || 'Applied', r)}`, summaryCols, {
-        indent: 2,
-        continuationIndent: 4,
-        prefix: `${c.green(okGlyph)} `,
-      })) {
-        console.log(line);
-      }
-      if (Array.isArray(r.warnings)) {
-        for (const w of r.warnings) {
-          for (const line of wrapIndentedText(recordTextVerbatim(w, r), summaryCols, {
-            indent: 4,
-            continuationIndent: 6,
-            prefix: `${c.yellow('!')} `,
-          })) {
-            console.log(line);
-          }
-        }
-      }
+      printCliAppliedFixOutcome(r, { cols: summaryCols, recordTextVerbatim });
     }
     for (const r of failed) {
       for (const line of wrapIndentedText(`[${cleanSingleLine(r.kind)}] ${recordTextVerbatim(r.error || r.title || 'Failed', r)}`, summaryCols, {
@@ -2489,6 +2511,10 @@ export async function runDoctorFixCli(
     )) {
       console.log(line);
     }
+    printCliBatchVerificationBanner(verificationBatch, summaryCols);
+    await maybePromptCliBatchRollback(verificationBatch, {
+      isInteractive, isJson, quiet, assumeYes, askLine, askConfirm, restoreBackupSnapshot, signal,
+    });
   }
   if (cancelled) console.error(cErr.yellow('Cancelled; the remaining fixes did not run.'));
   console.log('');

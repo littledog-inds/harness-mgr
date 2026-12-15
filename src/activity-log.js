@@ -32,6 +32,7 @@ export const ACTIVITY_ACTIONS = Object.freeze([
   'notice',
 ]);
 const ACTIVITY_OUTCOMES = Object.freeze(['ok', 'warn', 'info', 'failed', 'cancelled', 'dry-run']);
+const VERIFICATION_STATUSES = Object.freeze(['verified-live', 'verified-static', 'verification-failed']);
 
 const MAX_RAW_FIELD_CHARS = 8192;
 const MAX_SUMMARY_CHARS = 300;
@@ -147,7 +148,7 @@ function sanitizeActivityTargetPath(raw, homeDir = undefined) {
  * @param {{ now?: number, homeDir?: string }} [opts]
  * @returns {import('./types.js').ActivityEntry | null}
  * @feature secret-redaction
- * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
+ * @boundary Allow-lists the activity-log schema and redacts summary, targets, error, command, and Doctor fix ledger fields (ruleId, ruleVersion, fixAction, targetPath, backupId, beforeSha256, afterSha256, hmVersion, verificationStatus, verificationDetail) so no unvetted key or raw secret is written to or rendered from activity.jsonl.
  */
 export function sanitizeActivityEntry(raw, opts = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -176,6 +177,9 @@ export function sanitizeActivityEntry(raw, opts = {}) {
   const beforeSha256 = normalizeSha256(src.beforeSha256);
   const afterSha256 = normalizeSha256(src.afterSha256);
   const hmVersion = redactActivityText(src.hmVersion, MAX_VERSION_CHARS);
+  const rawVerStatus = typeof src.verificationStatus === 'string' ? src.verificationStatus.trim().toLowerCase() : '';
+  const verificationStatus = VERIFICATION_STATUSES.includes(rawVerStatus) ? rawVerStatus : '';
+  const verificationDetail = redactActivityText(src.verificationDetail, MAX_SUMMARY_CHARS);
   // An unrecognized outcome, or a missing one alongside an error, is never recorded as success.
   const outcome = ACTIVITY_OUTCOMES.includes(rawOutcome) ? rawOutcome : rawOutcome || error ? 'failed' : 'ok';
   return /** @type {import('./types.js').ActivityEntry} */ ({
@@ -196,6 +200,8 @@ export function sanitizeActivityEntry(raw, opts = {}) {
     ...(beforeSha256 ? { beforeSha256 } : {}),
     ...(afterSha256 ? { afterSha256 } : {}),
     ...(hmVersion ? { hmVersion } : {}),
+    ...(verificationStatus ? { verificationStatus } : {}),
+    ...(verificationDetail ? { verificationDetail } : {}),
   });
 }
 

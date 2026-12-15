@@ -21,15 +21,16 @@ import { IS_WIN, normalizeFsPath } from '../../platform.js';
 import {
   computeFileSha256Safe,
   getDoctorRuleVersion,
-  recordDoctorFixActivity,
   resolveDoctorFixAction,
   resolveDoctorFixRuleId,
 } from '../fix-ledger.js';
 import { applyText, combineTextPlans, isTextPlan } from '../fix-text.js';
 import {
-  formatPostFixVerificationWarning,
-  verifyDoctorFixPostApply,
-} from '../fix-verify.js';
+  POST_FIX_VERIFICATION_STATUS,
+  finalizeDoctorFixBatch,
+  rollbackDoctorFixBatch,
+  verifyDoctorFixBatch,
+} from '../post-fix-batch.js';
 import { isOptionalUnrequiredToolchainItem } from '../toolchains.js';
 import { applyAuthPermsFix, planAuthPermsFix } from './auth-perms.js';
 import {
@@ -192,6 +193,8 @@ export function createDoctorFixBatches(plans = []) {
     duplicate: { harnessIds: ids('duplicate'), result: null },
     // PATH fixes all append to one shell profile; the batch snapshots it once.
     path: { result: null },
+    // Protect earlier batch snapshots from retention pruning until post-batch rollback completes.
+    keepSnapshotIds: new Set(),
   };
 }
 
@@ -258,68 +261,34 @@ async function finalizeDoctorFixApply(plan, rawResult, preBeforeSha256, startedA
   const targetPath = rawResult.targetPath || plan.targetPath || plan.item?.path || null;
   const isProtectedAuth = plan.kind === 'auth-perms' || (typeof targetPath === 'string' && isProtectedBackupAuthPath(targetPath));
   const beforeSha256 = isProtectedAuth ? null : rawResult.beforeSha256 || plan.beforeSha256 || preBeforeSha256 || null;
-  const afterSha256 = isProtectedAuth ? null : rawResult.afterSha256 || computeFileSha256Safe(targetPath, { fsOps: opts.fsOps });
+  const rawAfterMap = !isProtectedAuth && rawResult.afterSha256ByPath && typeof rawResult.afterSha256ByPath === 'object' ? rawResult.afterSha256ByPath : null;
+  const absTarget = typeof targetPath === 'string' && targetPath.trim() ? path.resolve(targetPath) : null;
+  const recordedPrimary = absTarget && rawAfterMap && typeof rawAfterMap[absTarget] === 'string' ? rawAfterMap[absTarget] : null;
+  const writeTimePrimary = isProtectedAuth ? null : rawResult.afterSha256 || (recordedPrimary && recordedPrimary !== '__ABSENT__' ? recordedPrimary : null);
+  const afterSha256 = isProtectedAuth ? null : writeTimePrimary || computeFileSha256Safe(targetPath, { fsOps: opts.fsOps });
+  // Only write-time hashes (or explicit `__ABSENT__` deletion records) may authorize automatic rollback;
+  // post-hoc `computeFileSha256Safe` read-backs stay audit-log-only (`afterSha256`).
+  const afterSha256ByPath = isProtectedAuth ? null : rawAfterMap ? { ...rawAfterMap } : null;
+  const rawAfterModeMap = !isProtectedAuth && rawResult.afterModeByPath && typeof rawResult.afterModeByPath === 'object' ? rawResult.afterModeByPath : null;
+  const afterModeByPath = rawAfterModeMap ? { ...rawAfterModeMap } : null;
   const ruleId = resolveDoctorFixRuleId(plan, rawResult);
   const ruleVersion = getDoctorRuleVersion(ruleId);
   const fixAction = resolveDoctorFixAction(plan, rawResult);
 
-  let verification = null;
-  const warnings = Array.isArray(rawResult.warnings) ? [...rawResult.warnings] : [];
-  if (opts.skipPostVerify !== true) {
-    verification = await verifyDoctorFixPostApply(plan, rawResult, {
-      platform: opts.platform,
-      fsOps: opts.fsOps,
-      beforeErrorKeys: opts.beforeErrorKeys,
-      runPostDiagnostics: opts.runPostDiagnostics,
-      homeDir: opts.homeDir,
-      cwd: opts.cwd,
-    });
-    if (verification.checked && !verification.ok) {
-      warnings.push(formatPostFixVerificationWarning(verification));
-    }
-  }
-
-  const enriched = {
+  const baseEnriched = {
     ...rawResult,
     ruleId,
     ruleVersion,
     fixAction,
     ...(beforeSha256 ? { beforeSha256 } : {}),
     ...(afterSha256 ? { afterSha256 } : {}),
-    ...(verification && verification.checked ? { verification } : {}),
-    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(afterSha256ByPath && Object.keys(afterSha256ByPath).length > 0 ? { afterSha256ByPath } : {}),
+    ...(afterModeByPath && Object.keys(afterModeByPath).length > 0 ? { afterModeByPath } : {}),
   };
+  if (opts.deferPostVerify === true) return baseEnriched;
 
-  if (opts.skipActivityLog !== true) {
-    const logOpts = {
-      configDir: opts.configDir,
-      homeDir: opts.homeDir,
-      source: /** @type {'cli' | 'tui'} */ (opts.source === 'tui' ? 'tui' : 'cli'),
-      hmVersion: opts.hmVersion,
-      beforeSha256,
-      afterSha256,
-      durationMs: Date.now() - startedAt,
-      platform: opts.platform,
-    };
-    const combinedRules = Array.isArray(plan.combinedRules) && plan.combinedRules.length > 1 ? plan.combinedRules : null;
-    if (combinedRules) {
-      for (const cr of combinedRules) {
-        const subPlan = { ...plan, kind: cr.kind, key: cr.key, ruleId: cr.ruleId };
-        const subRes = {
-          ...enriched,
-          kind: cr.kind,
-          key: cr.key,
-          ruleId: cr.ruleId,
-          ruleVersion: getDoctorRuleVersion(cr.ruleId),
-          fixAction: resolveDoctorFixAction(subPlan, { kind: cr.kind }),
-        };
-        recordDoctorFixActivity(subPlan, subRes, logOpts);
-      }
-    } else {
-      recordDoctorFixActivity(plan, enriched, logOpts);
-    }
-  }
-  return enriched;
+  const { results } = await finalizeDoctorFixBatch([{ plan, result: baseEnriched, startedAt }], opts);
+  return results[0] || baseEnriched;
 }
 
 /**
@@ -355,6 +324,9 @@ export async function applyDoctorFix(plan, opts = {}) {
   const preBeforeSha256 =
     skipHash ? null : plan.beforeSha256 || computeFileSha256Safe(initialTarget, { fsOps: opts.fsOps });
   const rawResult = await dispatchDoctorFixApply(plan, opts);
+  if (rawResult?.backupId && opts.batches?.keepSnapshotIds instanceof Set) {
+    opts.batches.keepSnapshotIds.add(rawResult.backupId);
+  }
   return finalizeDoctorFixApply(plan, rawResult, preBeforeSha256, startedAt, opts);
 }
 
@@ -594,6 +566,12 @@ export {
 export {
   removeEmptiedParentDirs,
 } from './state-bloat.js';
+export {
+  POST_FIX_VERIFICATION_STATUS,
+  finalizeDoctorFixBatch,
+  rollbackDoctorFixBatch,
+  verifyDoctorFixBatch,
+};
 export {
   FIXABLE_DOCTOR_KINDS,
   FIX_TIER_BY_KIND,
