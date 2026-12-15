@@ -63,11 +63,11 @@ export async function handleErrorInboxKeypress(ctx, str, key) {
     inbox.confirmUpload = false;
     inbox.statusMessage = '';
   }
-  if (str === 'r' || str === 'R') {
+  if (str === 'r') {
     await actions.refreshRecordedErrors?.(bm);
     return true;
   }
-  if (str === 'x' || str === 'X') {
+  if (str === 'x') {
     actions.dismissRecordedError?.(bm);
     return true;
   }

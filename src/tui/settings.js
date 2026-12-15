@@ -1144,7 +1144,7 @@ export function getSettingsRows(sm, currentThemeName) {
       resetPatch: { pinnedSkillOverrides: {} },
       modified: skillPinCount > 0,
       keywords: ['skill', 'skills', 'pin', 'pinned', 'override', 'drift', 'doctor', 'keep', 'separate'],
-      hint: 'Skills kept separate from Doctor > Resolve Skill Drift [K]. Press Enter or [o] to reveal config.json; reset clears all pins.',
+      hint: 'Skills kept separate from Doctor > Resolve Skill Drift [k]. Press Enter or [o] to reveal config.json; reset clears all pins.',
     },
     {
       key: 'clearLocalData',
@@ -2684,7 +2684,7 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
   }
 
   const confirmed =
-    str === 'y' || str === 'Y' || ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 0);
+    str === 'y' || ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 0);
   if (confirmed) {
     const fresh = cloneConfigSnapshot(DEFAULT_CONFIG);
     sm.configSnapshot = fresh;
@@ -2727,7 +2727,6 @@ function handleConfirmResetKey(sm, str, key, callbacks) {
 
   const cancelled =
     str === 'n' ||
-    str === 'N' ||
     str === 'q' ||
     isEscapeKey(key, str) ||
     ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 1);
@@ -2757,7 +2756,7 @@ function handleConfirmClearDataKey(sm, str, key, callbacks) {
   }
 
   const confirmed =
-    str === 'y' || str === 'Y' || ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 0);
+    str === 'y' || ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 0);
   if (confirmed) {
     sm.mode = 'main';
     sm.confirmSelected = 1;
@@ -2771,7 +2770,6 @@ function handleConfirmClearDataKey(sm, str, key, callbacks) {
 
   const cancelled =
     str === 'n' ||
-    str === 'N' ||
     str === 'q' ||
     isEscapeKey(key, str) ||
     ((isEnterKey(key, str) || isSpaceKey(key, str)) && sm.confirmSelected === 1);

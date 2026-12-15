@@ -667,8 +667,8 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     content.push(
       fitVariant(
         [
-          ` ${[...navHints, hint('1-3', 'Jump'), hint('O', 'Open on GitHub')].join('  ')}`,
-          ` ${[...navHints, hint('O', 'GitHub')].join('  ')}`,
+          ` ${[...navHints, hint('1-3', 'Jump'), hint('o', 'Open on GitHub')].join('  ')}`,
+          ` ${[...navHints, hint('o', 'GitHub')].join('  ')}`,
         ],
         innerW,
         isAscii
@@ -678,10 +678,10 @@ export function buildWelcomeModal(wm, totalW, totalH, meta = null) {
     content.push(
       fitVariant(
         [
-          ` ${[...navHints, hint('O', repo)].join('  ')}`,
-          ` ${[...navHints, hint('O', repo)].join(' ')}`,
-          ` ${[...navHints, hint('O', 'GitHub changelog')].join('  ')}`,
-          ` ${[...navHints, hint('O', 'GitHub')].join(' ')}`,
+          ` ${[...navHints, hint('o', repo)].join('  ')}`,
+          ` ${[...navHints, hint('o', repo)].join(' ')}`,
+          ` ${[...navHints, hint('o', 'GitHub changelog')].join('  ')}`,
+          ` ${[...navHints, hint('o', 'GitHub')].join(' ')}`,
         ],
         innerW,
         isAscii
@@ -788,7 +788,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  if (str === 'w' || str === 'W') {
+  if (str === 'W') {
     const patch = {};
     if (wm.mode !== 'whats-new') {
       const changed = wm.changedFields instanceof Set ? wm.changedFields : new Set();
@@ -800,7 +800,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  if (isEscapeKey(key, str) || str === 'q' || str === 'Q') {
+  if (isEscapeKey(key, str) || str === 'q') {
     if (wm.mode !== 'whats-new') {
       if (wm.draftTheme !== wm.originalTheme) {
         callbacks?.onPreviewTheme?.(wm.originalTheme);
@@ -827,7 +827,7 @@ export function handleWelcomeModalKey(wm, str, key, callbacks = {}, opts = {}) {
     return true;
   }
 
-  if (str === 'o' || str === 'O' || str === 'g') {
+  if (str === 'o' || str === 'g') {
     callbacks?.onOpenChangelog?.();
     return true;
   }

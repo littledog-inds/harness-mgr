@@ -482,14 +482,14 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
       render();
       return true;
     }
-    if (str === 'a' || str === 'A') {
+    if (str === 'a') {
       const next = !cf.toggles.every((t) => t.checked);
       for (const t of cf.toggles) t.checked = next;
       render();
       return true;
     }
   }
-  if (str === 'y' || str === 'Y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
+  if (str === 'y' || ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 0)) {
     const fn = cf.onConfirm;
     const toggles = Array.isArray(cf.toggles) ? cf.toggles.map((t) => ({ ...t })) : null;
     state.confirm = null;
@@ -498,9 +498,7 @@ export async function handleConfirmModalKeypress(ctx, str, key) {
   }
   if (
     str === 'n' ||
-    str === 'N' ||
     str === 'q' ||
-    str === 'Q' ||
     key?.name === 'escape' ||
     ((isEnterKey(key, str) || key?.name === 'space') && cf.selected === 1)
   ) {

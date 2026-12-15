@@ -75,7 +75,7 @@ Inspect active values with `hm config` and update them via `hm config <key> <val
 | `registryUrl` | `null` | Optional HTTPS override for the remote Discover registry |
 | `pinnedVersions` | `{}` | Map of `<id>: "<version>"` skipped during `hm update --all` |
 | `ignoredHarnesses` | `[]` | Array of harness IDs excluded from update prompts |
-| `pinnedSkillOverrides` | `{}` | Skills kept as separate copies on purpose, keyed by lowercased skill name. Doctor hides the `skill-override` finding for a pinned skill until the canonical copy's major version rises above the pinned major. The TUI Doctor's Resolve Skill Drift modal creates pins with `[K]` (Keep separate). List or remove pins with `hm config pinned-skill-overrides [clear\|remove <skill>]` (alias `skill-pins`). See [Pinned skill overrides](#pinned-skill-overrides) |
+| `pinnedSkillOverrides` | `{}` | Skills kept as separate copies on purpose, keyed by lowercased skill name. Doctor hides the `skill-override` finding for a pinned skill until the canonical copy's major version rises above the pinned major. The TUI Doctor's Resolve Skill Drift modal creates pins with `[k]` (Keep separate). List or remove pins with `hm config pinned-skill-overrides [clear\|remove <skill>]` (alias `skill-pins`). See [Pinned skill overrides](#pinned-skill-overrides) |
 | `updateOverrides` | `{}` | Custom update command overrides per harness |
 | `customHarnesses` | `[]` | User-defined custom harness entries |
 | `lastSeenVersion` | `null` | Last `hm` version seen by the Welcome / What's New card |

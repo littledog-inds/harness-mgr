@@ -256,15 +256,17 @@ test('#513 Full Changelog marks releases newer than lastSeenVersion', () => {
   });
 });
 
-test('#513 bottom bar shows the GitHub changelog link and O / g opens it', () => {
+test('#513 bottom bar shows the GitHub changelog link and o / g opens it (uppercase O does not)', () => {
   withDisplay({}, () => {
     const wm = sampleState();
     assert.equal(CHANGELOG_URL, 'https://github.com/littledog-inds/harness-mgr/blob/main/CHANGELOG.md');
     assert.ok(render(wm, 110, 29).text.includes(`Full changelog: ${CHANGELOG_URL.slice('https://'.length)}`));
-    assert.ok(render(wm, 60, 15).text.includes('[O] github.com/littledog-inds/harness-mgr'));
+    assert.ok(render(wm, 60, 15).text.includes('[o] github.com/littledog-inds/harness-mgr'));
     let opened = 0;
-    for (const key of ['o', 'O', 'g']) press(wm, key, key, { onOpenChangelog: () => opened++ });
-    assert.equal(opened, 3);
+    press(wm, 'O', 'o', { onOpenChangelog: () => opened++ });
+    assert.equal(opened, 0, 'uppercase O must not trigger lowercase [o]');
+    for (const key of ['o', 'g']) press(wm, key, key, { onOpenChangelog: () => opened++ });
+    assert.equal(opened, 2);
   });
 });
 
