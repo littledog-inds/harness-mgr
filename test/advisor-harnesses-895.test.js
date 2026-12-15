@@ -711,10 +711,12 @@ test('#895 incremental rounds surface newly installed harnesses and new hm relea
     assert.deepEqual(notice.newlyDetectedHarnesses, ['codex']);
     assert.match(notice.text, /OpenAI Codex CLI/);
 
-    // Dismissing records codex in advisorSeenHarnesses so the notice silences.
-    dismissAdvisorUpgradeNotice('2.16.0', { configDir: sb.configDir, seenHarnesses: ['claude', 'codex'] });
+    // Dismissing records codex in advisorNoticeDismissedHarnesses (NOT advisorSeenHarnesses) so the
+    // banner silences without hiding undecided Codex recommendations from `hm setup --new`.
+    dismissAdvisorUpgradeNotice('2.16.0', { configDir: sb.configDir, dismissedHarnesses: ['claude', 'codex'] });
     const cfgAfterDismiss = loadConfigReadOnly({ configDir: sb.configDir });
-    assert.deepEqual(cfgAfterDismiss.advisorSeenHarnesses, ['claude', 'codex']);
+    assert.deepEqual(cfgAfterDismiss.advisorSeenHarnesses, ['claude']);
+    assert.deepEqual(cfgAfterDismiss.advisorNoticeDismissedHarnesses, ['claude', 'codex']);
     assert.equal(
       getAdvisorUpgradeNotice(cfgAfterDismiss, envWithCodexHome, {
         currentVersion: '2.16.0',
@@ -723,8 +725,14 @@ test('#895 incremental rounds surface newly installed harnesses and new hm relea
       }),
       null
     );
+    const stillNewAfterDismiss = getPendingHarnessRecommendations(cfgAfterDismiss, ['claude', 'codex'], envWithCodexHome, {
+      homeDir: sb.home,
+      onlyNewSinceLastReview: true,
+    });
+    assert.ok(stillNewAfterDismiss.some((r) => r.harnessId === 'codex'), 'dismissing notice must not hide undecided items from --new');
 
-    // Round 3: new hm release v2.17.0 adds a fresh Claude recommendation -> surfaces ONLY that new item!
+    // Round 3: once codex is actually reviewed (advisorSeenHarnesses includes codex), new v2.17.0 surfaces ONLY the new item!
+    const cfgAfterCodexReviewed = { ...cfgAfterDismiss, advisorSeenHarnesses: ['claude', 'codex'] };
     const v217Rec = Object.freeze({
       ...HARNESS_ADVISOR_CATALOG.find((r) => r.id === 'claude-cleanup-period'),
       id: 'claude-v217-fresh',
@@ -732,7 +740,7 @@ test('#895 incremental rounds surface newly installed harnesses and new hm relea
       title: 'Fresh v2.17.0 Claude setting',
     });
     const v217Catalog = [...HARNESS_ADVISOR_CATALOG, v217Rec];
-    const newInV217 = getPendingHarnessRecommendations(cfgAfterDismiss, ['claude', 'codex'], envWithCodexHome, {
+    const newInV217 = getPendingHarnessRecommendations(cfgAfterCodexReviewed, ['claude', 'codex'], envWithCodexHome, {
       homeDir: sb.home,
       onlyNewSinceLastReview: true,
       harnessCatalog: v217Catalog,
@@ -742,9 +750,10 @@ test('#895 incremental rounds surface newly installed harnesses and new hm relea
       ['claude-v217-fresh']
     );
 
-    // Reset clears advisorSeenHarnesses along with decisions.
+    // Reset clears advisorSeenHarnesses and advisorNoticeDismissedHarnesses along with decisions.
     resetAdvisorDecisions({ configDir: sb.configDir });
     assert.deepEqual(loadConfigReadOnly({ configDir: sb.configDir }).advisorSeenHarnesses, []);
+    assert.deepEqual(loadConfigReadOnly({ configDir: sb.configDir }).advisorNoticeDismissedHarnesses, []);
   } finally {
     sb.cleanup();
   }
@@ -2099,20 +2108,20 @@ test('#895 post-round-3 guards: Codex never policy, Windows home parity, read-on
     assert.equal(evPosixUncXdg.configPath, '//nonexistent-unc-host/share/opencode/opencode.json');
     assert.match(evPosixUncXdg.fallbackReason || '', /Remote or UNC/i);
 
-    // 12. dismissAdvisorUpgradeNotice merges seenHarnesses and guards version stamp via expectedFields CAS.
+    // 12. dismissAdvisorUpgradeNotice merges advisorNoticeDismissedHarnesses and guards version stamp via expectedFields CAS without mutating advisorSeenHarnesses.
     const dismissCfgDir = path.join(sb.root, 'cfg-dismiss-cas');
     fs.mkdirSync(dismissCfgDir, { recursive: true });
-    saveConfigSafe({ advisorSeenHarnesses: ['claude'] }, { configDir: dismissCfgDir });
+    saveConfigSafe({ advisorSeenHarnesses: ['claude'], advisorNoticeDismissedHarnesses: ['claude'] }, { configDir: dismissCfgDir });
     let injectedConcurrent = false;
     const dismissRes = dismissAdvisorUpgradeNotice('2.16.0', {
       configDir: dismissCfgDir,
-      seenHarnesses: ['gemini'],
+      dismissedHarnesses: ['gemini'],
       loadLatestConfigFn: () => loadConfigReadOnly({ configDir: dismissCfgDir }),
       saveConfigFn: (patch, saveOpts) => {
         if (!injectedConcurrent) {
           injectedConcurrent = true;
           saveConfigSafe(
-            { advisorSeenHarnesses: ['claude', 'codex'], advisorNoticeDismissedVersion: '2.17.0' },
+            { advisorNoticeDismissedHarnesses: ['claude', 'codex'], advisorNoticeDismissedVersion: '2.17.0' },
             { configDir: dismissCfgDir }
           );
         }
@@ -2121,7 +2130,8 @@ test('#895 post-round-3 guards: Codex never policy, Windows home parity, read-on
     });
     assert.equal(dismissRes?.ok, true);
     const afterDismiss = loadConfigReadOnly({ configDir: dismissCfgDir });
-    assert.deepEqual(afterDismiss.advisorSeenHarnesses, ['claude', 'codex', 'gemini']);
+    assert.deepEqual(afterDismiss.advisorSeenHarnesses, ['claude'], 'dismissing notice must leave advisorSeenHarnesses unchanged');
+    assert.deepEqual(afterDismiss.advisorNoticeDismissedHarnesses, ['claude', 'codex', 'gemini']);
     assert.equal(afterDismiss.advisorNoticeDismissedVersion, '2.17.0', 'older dismissal must not regress newer stamp');
 
     // 13. Repeated OpenCode layer path preserves last application order (config.json disabled -> opencode.json auto -> OPENCODE_CONFIG=config.json -> OPENCODE_CONFIG_DIR {}).
@@ -2753,6 +2763,307 @@ test('#895 post-round-3 guards: Codex never policy, Windows home parity, read-on
     });
     assert.equal(resBomE2e.ok, true, resBomE2e.error);
     assert.equal(fs.readFileSync(bomCodexPath, 'utf8').startsWith('\uFEFFsandbox_mode = "workspace-write"\n'), true);
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('#895 PR #1033 Copilot review regressions: preview-hash enforcement, surgical JSON spans, redaction, BOM JSON, YAML duplicates, TOML multiline comments, CLI previews, and TUI notice lifecycle', async () => {
+  const sb = createSandbox('hm-895-pr1033-');
+  try {
+    const claudeCleanupRec = HARNESS_ADVISOR_CATALOG.find((r) => r.id === 'claude-cleanup-period');
+    const claudeGitignoreRec = HARNESS_ADVISOR_CATALOG.find((r) => r.id === 'claude-respect-gitignore');
+    const { buildRedactedConfigDiffPreview, detectHermesApprovalsMode, patchJsonConfig } = await import('../src/advisor-patchers.js');
+
+    // 1. Unrelated edit between preview and backup fails closed against ev.beforeSha256,
+    //    while sequential approved edits to the same file advance the expected hash cleanly.
+    const claudePath = sb.writeFile('.claude/settings.json', '{\n  "theme": "dark"\n}\n');
+    const evCleanup = evaluateHarnessRecommendation(claudeCleanupRec, { homeDir: sb.home, env: sb.env });
+    const evGitignore = evaluateHarnessRecommendation(claudeGitignoreRec, { homeDir: sb.home, env: sb.env });
+    assert.ok(evCleanup && evGitignore && evCleanup.beforeSha256 && evCleanup.beforeSha256 === evGitignore.beforeSha256);
+
+    // Unrelated edit between preview and apply/backup -> rejected!
+    fs.writeFileSync(claudePath, '{\n  "theme": "light"\n}\n', 'utf8');
+    const resUnrelatedEdit = await applyHarnessRecommendations([{ id: claudeCleanupRec.id, decision: 'accepted' }], [evCleanup], {
+      homeDir: sb.home,
+      configDir: sb.configDir,
+      env: sb.env,
+      confirmExternalWrites: true,
+    });
+    assert.equal(resUnrelatedEdit.ok, false);
+    assert.equal(resUnrelatedEdit.wrote, false);
+    assert.match(resUnrelatedEdit.error || '', /changed externally since preview/i);
+    assert.equal(fs.readFileSync(claudePath, 'utf8'), '{\n  "theme": "light"\n}\n');
+
+    // Restore original preview content -> two approved edits to the same file both succeed by advancing expected hash.
+    fs.writeFileSync(claudePath, '{\n  "theme": "dark"\n}\n', 'utf8');
+    const resTwoEdits = await applyHarnessRecommendations(
+      [
+        { id: claudeCleanupRec.id, decision: 'accepted' },
+        { id: claudeGitignoreRec.id, decision: 'accepted' },
+      ],
+      [evCleanup, evGitignore],
+      { homeDir: sb.home, configDir: sb.configDir, env: sb.env, confirmExternalWrites: true }
+    );
+    assert.equal(resTwoEdits.ok, true, resTwoEdits.error);
+    assert.equal(resTwoEdits.changes.length, 2);
+    const parsedAfterTwo = JSON.parse(fs.readFileSync(claudePath, 'utf8'));
+    assert.equal(parsedAfterTwo.cleanupPeriodDays, 30);
+    assert.equal(parsedAfterTwo.respectGitignore, true);
+
+    // 2. Trailing comma on preceding credential-bearing command (awsAuthRefresh with sshpass -p) never leaks in diff preview.
+    const awsPw = 'secret-aws-sshpass-pw-991122';
+    sb.writeFile(
+      '.claude/settings.json',
+      `{\n  "awsAuthRefresh": "sshpass -p ${awsPw} aws sso login"\n}\n`
+    );
+    const evAwsCmd = evaluateHarnessRecommendation(claudeCleanupRec, { homeDir: sb.home, env: sb.env });
+    assert.ok(evAwsCmd && evAwsCmd.applyMode === 'auto-apply' && evAwsCmd.diffPreview);
+    assert.equal(evAwsCmd.diffPreview.text.includes(awsPw), false, 'awsAuthRefresh password must never leak on trailing-comma diff line');
+    assert.equal(evAwsCmd.diffPreview.text.includes('sshpass'), false, 'awsAuthRefresh command must be masked on trailing-comma diff line');
+    assert.match(evAwsCmd.diffPreview.text, /cleanupPeriodDays/);
+
+    // 3. TOML inline table numeric credentials (env = { CUSTOM_PIN = 84729163 }) are masked even with contextLines > 0, preserving separators.
+    const tomlNumPin = '84729163';
+    const tomlNumDiff = buildRedactedConfigDiffPreview(
+      `mcp_servers.foo = { env = { CUSTOM_PIN = ${tomlNumPin}, PINS = [1234, 5678], OK = true } }\n`,
+      `sandbox_mode = "workspace-write"\nmcp_servers.foo = { env = { CUSTOM_PIN = ${tomlNumPin}, PINS = [1234, 5678], OK = true } }\n`,
+      { format: 'toml', contextLines: 2 }
+    );
+    assert.equal(tomlNumDiff.text.includes(tomlNumPin), false, 'bare numeric PIN in TOML inline table must be redacted');
+    assert.equal(tomlNumDiff.text.includes('1234'), false, 'bare numeric PIN inside TOML inline array must be redacted');
+    assert.equal(tomlNumDiff.text.includes('OK = true'), true, 'booleans and separators stay intact');
+    assert.match(tomlNumDiff.text, /PINS = \["\[REDACTED\]", "\[REDACTED\]"\]/);
+
+    // 4. Mismatched scalar types (string/number/null where boolean/number is expected) fail closed to advise-only.
+    sb.writeFile('.claude/settings.json', '{\n  "respectGitignore": "custom",\n  "cleanupPeriodDays": "30"\n}\n');
+    const evStrBool = evaluateHarnessRecommendation(claudeGitignoreRec, { homeDir: sb.home, env: sb.env });
+    const evStrNum = evaluateHarnessRecommendation(claudeCleanupRec, { homeDir: sb.home, env: sb.env });
+    assert.equal(evStrBool?.applyMode, 'advise-only');
+    assert.match(evStrBool?.fallbackReason || '', /unexpected type/i);
+    assert.equal(evStrNum?.applyMode, 'advise-only');
+    assert.match(evStrNum?.fallbackReason || '', /unexpected type/i);
+
+    // 5. ignoredHarnesses excludes ignored IDs before evaluating providers (neither probed nor offered).
+    sb.writeFile('.claude/settings.json', '{\n  "theme": "dark"\n}\n');
+    const ignoredCfg = { ...DEFAULT_CONFIG, ignoredHarnesses: ['claude'] };
+    const recsWhenIgnored = getPendingHarnessRecommendations(ignoredCfg, ['claude'], sb.env, { homeDir: sb.home });
+    assert.deepEqual(recsWhenIgnored, []);
+    const statusWhenIgnored = getAdvisorStatus(ignoredCfg, sb.env, {
+      detectedHarnesses: ['claude'],
+      homeDir: sb.home,
+      scope: 'harnesses',
+    });
+    assert.deepEqual(statusWhenIgnored.detectedHarnesses, []);
+    assert.deepEqual(statusWhenIgnored.harnessPending, []);
+
+    // 6. UTF-8 BOM-prefixed JSON configs parse cleanly, auto-apply preserving BOM at byte 0, and count BOM in byte limit.
+    const bomJson = '\uFEFF{\n  "theme": "dark"\n}\n';
+    sb.writeFile('.claude/settings.json', bomJson);
+    const evBomJson = evaluateHarnessRecommendation(claudeCleanupRec, { homeDir: sb.home, env: sb.env });
+    assert.equal(evBomJson?.applyMode, 'auto-apply');
+    const resBomJson = await applyHarnessRecommendations([{ id: claudeCleanupRec.id, decision: 'accepted' }], [evBomJson], {
+      homeDir: sb.home,
+      configDir: sb.configDir,
+      env: sb.env,
+      confirmExternalWrites: true,
+    });
+    assert.equal(resBomJson.ok, true, resBomJson.error);
+    const bomAfter = fs.readFileSync(claudePath, 'utf8');
+    assert.equal(bomAfter.startsWith('\uFEFF'), true, 'BOM must be preserved at byte 0');
+    assert.equal(JSON.parse(bomAfter.slice(1)).cleanupPeriodDays, 30);
+    // BOM bytes (3 bytes) included in MAX_HARNESS_CONFIG_BYTES check:
+    const nearLimitRaw = `\uFEFF{"a":"${'x'.repeat(512 * 1024 - 30)}"}`;
+    assert.equal(patchJsonConfig(nearLimitRaw, ['cleanupPeriodDays'], 30).ok, false);
+
+    // 7. Duplicate top-level Hermes `approvals` definitions (bare or quoted) return null even when only one sets `mode`.
+    assert.equal(detectHermesApprovalsMode('approvals: {mode: manual}\napprovals: {}\n'), null);
+    assert.equal(detectHermesApprovalsMode('"approvals": {mode: manual}\n\'approvals\': {}\n'), null);
+    assert.equal(detectHermesApprovalsMode('approvals:\n  mode: manual\n"approvals":\n  other: true\n'), null);
+    assert.equal(detectHermesApprovalsMode('"approvals":\n  "mode": manual\n'), 'manual');
+    assert.equal(detectHermesApprovalsMode('\uFEFFapprovals:\n  mode: manual\n'), 'manual');
+
+    // 8. Surgical JSON patching preserves compact objects, inline arrays, escapes, and numeric spellings on disk,
+    //    and diff preview reflects actual layout/line numbers without fake canonicalization.
+    const surgicalBefore = '{\n  "arr": [1, 2, 3],\n  "compact": {"a":1,"b":2},\n  "esc": "\\u0041",\n  "num": 1.0,\n  "respectGitignore": false\n}\n';
+    const surgicalPatch = patchJsonConfig(surgicalBefore, ['respectGitignore'], true);
+    assert.equal(surgicalPatch.ok, true);
+    assert.ok(surgicalPatch.afterContent.includes('"arr": [1, 2, 3]'), 'inline array preserved verbatim');
+    assert.ok(surgicalPatch.afterContent.includes('"compact": {"a":1,"b":2}'), 'compact sibling object preserved verbatim');
+    assert.ok(surgicalPatch.afterContent.includes('"esc": "\\u0041"'), 'escape spelling preserved verbatim');
+    assert.ok(surgicalPatch.afterContent.includes('"num": 1.0'), 'numeric spelling preserved verbatim');
+    const surgicalDiff = buildRedactedConfigDiffPreview(surgicalBefore, surgicalPatch.afterContent, { format: 'json' });
+    assert.match(surgicalDiff.text, /@@ -6,1 \+6,1 @@/, 'diff hunk reflects actual line 6 on disk');
+
+    // 9. Trailing comment on multiline TOML string closing line does not bypass later duplicate inline-table key checks.
+    const multilineCommentDupToml = [
+      'sandbox_mode = "danger-full-access"',
+      'items = [',
+      '  """',
+      '  hello',
+      '  """, # trailing comment on closing line',
+      '  { a = 1, a = 2 }',
+      ']',
+      '',
+    ].join('\n');
+    const dupAfterComment = patchTomlScalarConfig(multilineCommentDupToml, { section: null, key: 'sandbox_mode' }, 'workspace-write');
+    assert.equal(dupAfterComment.ok, false, 'duplicate inline-table key after multiline-string comment must fail closed');
+    assert.match(dupAfterComment.reason || '', /inline table.*duplicate/i);
+
+    // 10. Text-mode `hm setup --apply-recommended --yes` displays evaluated redacted diff previews before writing.
+    const cliSecret = 'sk-ant-api03-SECRETTOKEN1234567890abcdef';
+    sb.writeFile('.claude/settings.json', `{\n  "env": {\n    "ANTHROPIC_API_KEY": "${cliSecret}"\n  }\n}\n`);
+    const origLog = console.log;
+    let textOut = '';
+    console.log = (...args) => {
+      textOut += args.join(' ') + '\n';
+    };
+    try {
+      await cmdSetup(
+        /** @type {any} */ ({ flags: new Set(['--apply-recommended', '--yes']), jsonMode: false, cliScope: 'harnesses', appVersion: '2.16.0', c }),
+        { configDir: sb.configDir, homeDir: sb.home, env: sb.env, detectedHarnesses: ['claude'] }
+      );
+    } finally {
+      console.log = origLog;
+    }
+    assert.match(textOut, /Diff preview \(secret-redacted\)/, 'text-mode --apply-recommended --yes must print diff preview');
+    assert.match(textOut, /cleanupPeriodDays/, 'diff preview must show target setting');
+    assert.equal(textOut.includes(cliSecret), false, 'diff preview must redact secrets');
+
+    // 11, 12, 13. TUI notice lifecycle:
+    // - Updating an existing advisor-upgrade notice refreshes detectedHarnesses before dismissal.
+    // - InventoryController defers attachment when cold cache has no harnesses yet, and populates harnesses after hydration.
+    // - RefreshController enables notices in a first-launch (`configExisted: false`) session once advisor persists a baseline.
+    // - dismissAdvisorNoticeAction persists advisorNoticeDismissedHarnesses without mutating advisorSeenHarnesses.
+    const noticeState = createInitialTuiState({
+      config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.15.0', advisorLastReviewedVersion: null, advisorSeenHarnesses: [] },
+      appVersion: '2.16.0',
+    });
+    sb.writeFile('.claude/settings.json', '{\n  "theme": "dark"\n}\n');
+    const initialNotice = maybeAttachAdvisorUpgradeNotice(noticeState, noticeState.config, '2.16.0', sb.env, true, null, null, [], sb.home);
+    assert.ok(initialNotice);
+    assert.deepEqual(noticeState.notice?.detectedHarnesses, []);
+    const refreshedNotice = maybeAttachAdvisorUpgradeNotice(
+      noticeState,
+      noticeState.config,
+      '2.16.0',
+      sb.env,
+      true,
+      null,
+      null,
+      ['claude'],
+      sb.home
+    );
+    assert.ok(refreshedNotice);
+    assert.deepEqual(noticeState.notice?.detectedHarnesses, ['claude'], 'existing advisor-upgrade notice must update with scanned harnesses');
+
+    const { InventoryController } = await import('../src/tui/inventory-controller.js');
+    const { RefreshController } = await import('../src/tui/refresh-controller.js');
+    const coldState = createInitialTuiState({
+      config: { ...DEFAULT_CONFIG, lastSeenVersion: '2.15.0', advisorLastReviewedVersion: null, advisorSeenHarnesses: [] },
+      appVersion: '2.16.0',
+    });
+    const coldInv = new InventoryController(/** @type {any} */ ({
+      opts: { skipInitialRefresh: false, inventoryCache: true },
+      settings: { rebuildDiscoverCatalog() {} },
+      themeSelection: { warning: null },
+      notices: { setNotice() {} },
+      state: coldState,
+      freshLaunch: false,
+      loadInventoryCacheSvc: () => null,
+      cfg: coldState.config,
+      configExisted: true,
+      initialWelcomeModal: null,
+      appVersion: '2.16.0',
+      stdin: { isTTY: true },
+      stdout: { isTTY: true },
+      isCi: false,
+      env: sb.env,
+      screen: { render() {} },
+    }));
+    coldInv.hydrateInitialState();
+    assert.equal(coldState.notice, null, 'cold startup defers advisor notice until inventory is hydrated');
+
+    // First-launch session (`configExisted: false`) that later saved a review baseline for claude, then user installs codex and refreshes.
+    const codexFirstLaunchPath = sb.writeFile('.codex/config.toml', 'sandbox_mode = "danger-full-access"\n');
+    assert.ok(fs.existsSync(codexFirstLaunchPath));
+    const firstLaunchCfg = {
+      ...DEFAULT_CONFIG,
+      advisorLastReviewedVersion: '2.16.0',
+      advisorNoticeDismissedVersion: '2.16.0',
+      advisorSeenHarnesses: ['claude'],
+      advisorNoticeDismissedHarnesses: [],
+    };
+    const firstLaunchState = createInitialTuiState({ config: firstLaunchCfg, appVersion: '2.16.0' });
+    const refreshCtrl = new RefreshController(/** @type {any} */ ({
+      lifecycle: { exited: false },
+      state: firstLaunchState,
+      inventory: {
+        inventoryGeneration: 1,
+        inventoryLive: { harnesses: null, utilities: null },
+        refreshInventoryStale() {},
+        recomputeDoctorDiagnostics() {},
+        syncSettingsHarnessesSafe() {},
+      },
+      settings: { rebuildDiscoverCatalog() {} },
+      screen: { render() {} },
+      configExisted: false,
+      stdin: { isTTY: true },
+      stdout: { isTTY: true },
+      isCi: false,
+      appVersion: '2.16.0',
+      env: { ...sb.env, CODEX_HOME: path.join(sb.home, '.codex') },
+      services: {
+        scanHostHarnesses: async () => ({
+          harnesses: [
+            { id: 'claude', name: 'Claude Code', installed: true },
+            { id: 'codex', name: 'OpenAI Codex CLI', installed: true },
+          ],
+          artifacts: [],
+        }),
+        loadConfig: () => firstLaunchCfg,
+        listWslDistros: async () => ({ available: false, distros: [] }),
+        scanInstalledUtilitiesAsync: async () => [],
+      },
+    }));
+    await refreshCtrl.streamHostInventory({
+      isRefreshCurrent: () => true,
+      bypassCaches: false,
+      inventoryGen: 1,
+      signal: new AbortController().signal,
+    });
+    assert.equal(firstLaunchState.notice?.kind, 'advisor-upgrade', 'persisted review baseline must enable incremental notice in first-launch session');
+    assert.deepEqual(firstLaunchState.notice?.newlyDetectedHarnesses, ['codex']);
+
+    // Dismissing via TUI action persists advisorNoticeDismissedHarnesses without mutating advisorSeenHarnesses.
+    const { createAdvisorActions } = await import('../src/tui/actions/advisor.js');
+    const actionCfgDir = path.join(sb.root, 'cfg-tui-dismiss-action');
+    fs.mkdirSync(actionCfgDir, { recursive: true });
+    saveConfigSafe(firstLaunchCfg, { configDir: actionCfgDir });
+    const advisorActions = createAdvisorActions({
+      state: firstLaunchState,
+      runtime: { exited: false },
+      services: {
+        loadConfig: () => loadConfigReadOnly({ configDir: actionCfgDir }),
+        loadConfigReadOnly: () => loadConfigReadOnly({ configDir: actionCfgDir }),
+        saveConfigSafe: (patch, saveOpts) => saveConfigSafe(patch, { ...saveOpts, configDir: actionCfgDir }),
+        resolveIconMode: () => ({ mode: 'ascii' }),
+      },
+      core: {
+        stdout: process.stdout,
+        env: sb.env,
+        applyConfigState(nextCfg) {
+          firstLaunchState.config = nextCfg;
+        },
+        setNotice() {},
+        render() {},
+      },
+      actions: {},
+    });
+    advisorActions.dismissAdvisorNoticeAction();
+    const cfgAfterTuiDismiss = loadConfigReadOnly({ configDir: actionCfgDir });
+    assert.deepEqual(cfgAfterTuiDismiss.advisorSeenHarnesses, ['claude'], 'TUI dismissal must not mark codex as reviewed');
+    assert.deepEqual(cfgAfterTuiDismiss.advisorNoticeDismissedHarnesses, ['claude', 'codex']);
   } finally {
     sb.cleanup();
   }

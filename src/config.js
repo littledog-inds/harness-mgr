@@ -54,6 +54,7 @@ export const DEFAULT_CONFIG = {
   advisorDecisions: {},
   advisorLastReviewedVersion: null,
   advisorNoticeDismissedVersion: null,
+  advisorNoticeDismissedHarnesses: [],
   advisorSeenHarnesses: [],
   ui: {
     showRamChip: null,
@@ -531,6 +532,7 @@ function createDefaultConfig() {
     updateOverrides: {},
     customHarnesses: [],
     advisorDecisions: {},
+    advisorNoticeDismissedHarnesses: [],
     advisorSeenHarnesses: [],
     ui: normalizeUi(null),
   };
@@ -617,6 +619,7 @@ export function normalizeConfig(raw) {
     advisorDecisions: normalizeAdvisorDecisions(cleaned.advisorDecisions),
     advisorLastReviewedVersion: normalizeAdvisorVersion(cleaned.advisorLastReviewedVersion),
     advisorNoticeDismissedVersion: normalizeAdvisorVersion(cleaned.advisorNoticeDismissedVersion),
+    advisorNoticeDismissedHarnesses: normalizeAdvisorSeenHarnesses(cleaned.advisorNoticeDismissedHarnesses),
     advisorSeenHarnesses: normalizeAdvisorSeenHarnesses(cleaned.advisorSeenHarnesses),
     ui: normalizeUi(cleaned.ui),
     pinnedVersions: normalizeStringRecord(cleaned.pinnedVersions),

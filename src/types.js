@@ -665,6 +665,7 @@ export const CORE_TYPE_NAMES = Object.freeze([
  * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
  * @property {string | null} advisorLastReviewedVersion
  * @property {string | null} advisorNoticeDismissedVersion
+ * @property {string[]} advisorNoticeDismissedHarnesses
  * @property {string[]} advisorSeenHarnesses
  * @property {HmUiConfig} ui
  */

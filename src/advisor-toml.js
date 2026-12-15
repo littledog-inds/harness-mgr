@@ -379,6 +379,12 @@ function checkTomlInlineTableAt(text, openBraceIdx) {
         i++;
         continue;
       }
+      if (arrDepth > 0 && ch === '#') {
+        const nl = text.indexOf('\n', i);
+        if (nl < 0) return { ok: false, nextIdx: -1, reason: 'Unterminated TOML inline table; edit manually' };
+        i = nl + 1;
+        continue;
+      }
       if (arrDepth === 0 && (ch === ',' || ch === '}')) break;
       i++;
     }
@@ -403,7 +409,12 @@ function checkTomlValueInlineTables(valText) {
       i = next;
       continue;
     }
-    if (ch === '#') break;
+    if (ch === '#') {
+      const nl = valText.indexOf('\n', i);
+      if (nl < 0) break;
+      i = nl + 1;
+      continue;
+    }
     if (ch === '{') {
       const res = checkTomlInlineTableAt(valText, i);
       if (!res.ok) return { ok: false, reason: res.reason };
@@ -656,7 +667,8 @@ function maskInlineTableValuesAt(text, openBraceIdx) {
     }
     if (!foundEq) continue;
 
-    // Mask every string literal inside the inline value (recursing into nested inline tables).
+    // Mask string literals and bare non-boolean scalar values (e.g. numeric PINs)
+    // inside the inline value while preserving structural separators and booleans.
     let arrDepth = 0;
     while (i < text.length) {
       const ch = text[i];
@@ -685,14 +697,32 @@ function maskInlineTableValuesAt(text, openBraceIdx) {
         i++;
         continue;
       }
+      if (ch === '#') {
+        const nl = text.indexOf('\n', i);
+        if (nl < 0) return { text: out + text.slice(i), nextIdx: text.length };
+        out += text.slice(i, nl + 1);
+        i = nl + 1;
+        continue;
+      }
       if (arrDepth === 0 && (ch === ',' || ch === '}')) {
         out += ch;
         i++;
         if (ch === '}') return { text: out, nextIdx: i };
         break;
       }
-      out += ch;
-      i++;
+      if (ch === ',' || /\s/.test(ch)) {
+        out += ch;
+        i++;
+        continue;
+      }
+      const tokStart = i;
+      while (i < text.length && !/[\s,\]{}["'#]/.test(text[i])) i++;
+      if (i === tokStart) {
+        out += text[i++];
+        continue;
+      }
+      const tok = text.slice(tokStart, i);
+      out += tok === 'true' || tok === 'false' ? tok : '"[REDACTED]"';
     }
   }
   return { text: out, nextIdx: i };

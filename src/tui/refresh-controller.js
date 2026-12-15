@@ -123,6 +123,7 @@ export class RefreshController {
           advisorDecisions: latestRefreshCfg.advisorDecisions,
           advisorLastReviewedVersion: latestRefreshCfg.advisorLastReviewedVersion,
           advisorNoticeDismissedVersion: latestRefreshCfg.advisorNoticeDismissedVersion,
+          advisorNoticeDismissedHarnesses: latestRefreshCfg.advisorNoticeDismissedHarnesses,
           advisorSeenHarnesses: latestRefreshCfg.advisorSeenHarnesses,
         };
       }
@@ -144,8 +145,13 @@ export class RefreshController {
       inventory.recomputeDoctorDiagnostics();
       // Always rebuild Discover from (latestRemoteRegistry, latest host inventory) when a fresh host scan commits
       settings.rebuildDiscoverCatalog();
-      if (configExisted && stdin.isTTY && stdout.isTTY && !isCi) {
-        maybeAttachAdvisorUpgradeNotice(state, latestRefreshCfg, appVersion, env, configExisted, null, null, state.harnesses);
+      const hasPersistedAdvisorBaseline = Boolean(
+        latestRefreshCfg.advisorLastReviewedVersion ||
+          (Array.isArray(latestRefreshCfg.advisorSeenHarnesses) && latestRefreshCfg.advisorSeenHarnesses.length > 0)
+      );
+      const noticeEligible = Boolean(configExisted || hasPersistedAdvisorBaseline);
+      if (noticeEligible && stdin.isTTY && stdout.isTTY && !isCi) {
+        maybeAttachAdvisorUpgradeNotice(state, latestRefreshCfg, appVersion, env, noticeEligible, null, null, state.harnesses);
       }
       state.loading = false;
       screen.render();

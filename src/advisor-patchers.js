@@ -8,16 +8,9 @@ import { readRegularFileNoFollowSafe } from './fs-safe.js';
 import { isProtectedBackupAuthPath } from './backup-path-rules.js';
 import { isRemoteOrWslUncPath } from './ecosystem/shared.js';
 import { normalizeFsPath } from './platform.js';
-import { stripAnsi } from './text.js';
-import { computeRedactedLineDiff, renderUnifiedDiff } from './diff.js';
-import { redactSecretsText } from './redaction.js';
-import {
-  SECRET_FIELD_KEY_RE,
-  SENSITIVE_CONTAINER_KEY_RE,
-  redactStructuredConfigText,
-} from './structured-redaction.js';
+import { parseJsoncWithSpans } from './jsonc.js';
 export { inspectTomlScalarKey, patchTomlScalarConfig } from './advisor-toml.js';
-import { maskTomlInlineTableStrings } from './advisor-toml.js';
+export { buildRedactedConfigDiffPreview, scrubAdvisorSecretText } from './advisor-diff.js';
 
 export const MAX_HARNESS_CONFIG_BYTES = 512 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -296,11 +289,16 @@ export function readHarnessConfigSafe(filePath, opts = {}) {
 
 // ── Strict JSON Helpers ──────────────────────────────────────────────────────
 
+function stripUtf8Bom(rawText) {
+  return typeof rawText === 'string' && rawText.startsWith('\uFEFF') ? rawText.slice(1) : rawText;
+}
+
 function detectTextFormatting(rawText) {
-  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
-  const hasTrailingNewline = rawText.length === 0 || rawText.endsWith('\n');
+  const body = stripUtf8Bom(rawText);
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  const hasTrailingNewline = body.length === 0 || body.endsWith('\n');
   let indent = '  ';
-  for (const line of rawText.split(/\r\n|\n/)) {
+  for (const line of body.split(/\r\n|\n/)) {
     const m = /^([ \t]+)\S/.exec(line);
     if (m) {
       indent = m[1].startsWith('\t') ? '\t' : m[1].length <= 8 ? m[1] : '  ';
@@ -318,21 +316,23 @@ function isPlainObject(val) {
 
 /**
  * Strictly parse a JSON object config without stripping comments.
- * JSONC comments, trailing commas, syntax errors, and non-object roots fail closed.
+ * Accepts an optional leading UTF-8 BOM; JSONC comments, trailing commas, syntax errors,
+ * and non-object roots fail closed.
  *
  * @param {string | null | undefined} rawText
  * @param {{ validateSchema?: (obj: Record<string, any>) => { ok: boolean, reason?: string } | boolean }} [opts]
  * @returns {{ ok: true, data: Record<string, any> } | { ok: false, code: string, reason: string }}
  */
 export function parseStrictJsonObject(rawText, opts = {}) {
-  if (typeof rawText !== 'string' || !rawText.trim()) {
+  const body = stripUtf8Bom(rawText);
+  if (typeof body !== 'string' || !body.trim()) {
     return { ok: false, code: 'empty', reason: 'Config file is empty or missing' };
   }
   let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(body);
   } catch {
-    const hasComments = /(?:^|[\s,{[\]])\/\/|\/\*/.test(rawText);
+    const hasComments = /(?:^|[\s,{[\]])\/\/|\/\*/.test(body);
     return {
       ok: false,
       code: hasComments ? 'jsonc-comments' : 'invalid-json',
@@ -394,10 +394,11 @@ export function getJsonNestedValue(obj, segments) {
 }
 
 function hasUnsafeJsonNumberToken(rawText) {
+  const body = stripUtf8Bom(rawText);
   let inString = false;
   let escaped = false;
-  for (let i = 0; i < rawText.length; i++) {
-    const ch = rawText[i];
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
     if (inString) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
@@ -408,10 +409,10 @@ function hasUnsafeJsonNumberToken(rawText) {
       inString = true;
       continue;
     }
-    if ((ch >= '0' && ch <= '9') || (ch === '-' && rawText[i + 1] >= '0' && rawText[i + 1] <= '9')) {
+    if ((ch >= '0' && ch <= '9') || (ch === '-' && body[i + 1] >= '0' && body[i + 1] <= '9')) {
       let j = i + 1;
-      while (j < rawText.length && /[0-9eE.+-]/.test(rawText[j])) j++;
-      const token = rawText.slice(i, j);
+      while (j < body.length && /[0-9eE.+-]/.test(body[j])) j++;
+      const token = body.slice(i, j);
       const num = Number(token);
       if (!Number.isFinite(num)) return true;
       if (Object.is(num, -0)) return true;
@@ -436,10 +437,11 @@ function hasUnsafeJsonNumberToken(rawText) {
 }
 
 function hasDuplicateJsonKeys(rawText) {
+  const body = stripUtf8Bom(rawText);
   /** @type {Array<{ type: 'object', keys: Set<string>, expectKey: boolean } | { type: 'array' }>} */
   const stack = [];
-  for (let i = 0; i < rawText.length; i++) {
-    const ch = rawText[i];
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') continue;
     if (ch === '{') {
       stack.push({ type: 'object', keys: new Set(), expectKey: true });
@@ -466,14 +468,14 @@ function hasDuplicateJsonKeys(rawText) {
     if (ch === '"') {
       let j = i + 1;
       let escaped = false;
-      while (j < rawText.length) {
-        const c = rawText[j];
+      while (j < body.length) {
+        const c = body[j];
         if (escaped) escaped = false;
         else if (c === '\\') escaped = true;
         else if (c === '"') break;
         j++;
       }
-      const literal = rawText.slice(i, j + 1);
+      const literal = body.slice(i, j + 1);
       i = j;
       const top = stack[stack.length - 1];
       if (top && top.type === 'object' && top.expectKey) {
@@ -493,7 +495,9 @@ function hasDuplicateJsonKeys(rawText) {
 }
 
 /**
- * Patch a single JSON path while preserving unrelated keys, indentation, and line endings.
+ * Patch a single JSON path in-place via exact source spans while preserving UTF-8 BOM,
+ * unrelated keys, compact objects, inline arrays, escapes, numeric spellings, indentation,
+ * and line endings.
  *
  * @param {string} rawText
  * @param {readonly string[]} segments
@@ -521,51 +525,128 @@ export function patchJsonConfig(rawText, segments, nextValue, opts = {}) {
   if (!Array.isArray(segments) || segments.length === 0) {
     return { ok: false, code: 'invalid-path', reason: 'Invalid JSON setting path' };
   }
-  const cloned = JSON.parse(JSON.stringify(parsed.data));
-  let cur = cloned;
-  for (let i = 0; i < segments.length - 1; i++) {
-    const seg = segments[i];
+  for (const seg of segments) {
     if (typeof seg !== 'string' || !seg || FORBIDDEN_KEYS.has(seg)) {
       return { ok: false, code: 'invalid-path', reason: 'Invalid JSON setting segment' };
     }
-    if (!Object.hasOwn(cur, seg) || cur[seg] === undefined) {
-      cur[seg] = {};
-    } else if (!isPlainObject(cur[seg])) {
-      return {
-        ok: false,
-        code: 'unrecognized-schema',
-        reason: `Cannot auto-patch "${segments.join('.')}": "${seg}" is not a JSON object`,
-      };
+  }
+
+  let ast;
+  try {
+    ast = parseJsoncWithSpans(rawText);
+  } catch {
+    return { ok: false, code: 'invalid-json', reason: 'Config file is not valid JSON; fix syntax or apply manually' };
+  }
+  if (!ast || ast.type !== 'object') {
+    return { ok: false, code: 'unrecognized-schema', reason: 'Config root is not a JSON object; apply manually' };
+  }
+
+  let curNode = ast;
+  let missingIdx = -1;
+  let existingLeafProp = null;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const prop = curNode.props.find((p) => p.key === seg);
+    if (!prop) {
+      missingIdx = i;
+      break;
     }
-    cur = cur[seg];
+    if (i === segments.length - 1) {
+      existingLeafProp = prop;
+    } else {
+      if (prop.valNode.type !== 'object') {
+        return {
+          ok: false,
+          code: 'unrecognized-schema',
+          reason: `Cannot auto-patch "${segments.join('.')}": "${seg}" is not a JSON object`,
+        };
+      }
+      curNode = prop.valNode;
+    }
   }
-  const leaf = segments[segments.length - 1];
-  if (typeof leaf !== 'string' || !leaf || FORBIDDEN_KEYS.has(leaf)) {
-    return { ok: false, code: 'invalid-path', reason: 'Invalid JSON leaf key' };
+
+  if (existingLeafProp) {
+    const currentRes = getJsonNestedValue(parsed.data, segments);
+    if (currentRes.found && JSON.stringify(currentRes.value) === JSON.stringify(nextValue)) {
+      return { ok: true, afterContent: rawText, changed: false };
+    }
   }
-  const prevVal = Object.hasOwn(cur, leaf) ? cur[leaf] : undefined;
-  if (JSON.stringify(prevVal) === JSON.stringify(nextValue)) {
-    return { ok: true, afterContent: rawText, changed: false };
+
+  let serialized;
+  if (existingLeafProp) {
+    serialized =
+      rawText.slice(0, existingLeafProp.valNode.start) +
+      JSON.stringify(nextValue) +
+      rawText.slice(existingLeafProp.valNode.end);
+  } else {
+    const fmt = detectTextFormatting(rawText);
+    let insertVal = nextValue;
+    for (let i = segments.length - 1; i > missingIdx; i--) {
+      const wrap = {};
+      Object.defineProperty(wrap, segments[i], {
+        value: insertVal,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      insertVal = wrap;
+    }
+    const insertKey = segments[missingIdx];
+    const objText = rawText.slice(curNode.start, curNode.end);
+    const objIsMultiline = objText.includes('\n');
+    const docIsMultiline = rawText.includes('\n');
+    const lineIndentAt = (offset) => {
+      const nl = rawText.lastIndexOf('\n', Math.max(0, offset - 1));
+      const lineStart = nl < 0 ? (rawText.startsWith('\uFEFF') ? 1 : 0) : nl + 1;
+      const prefix = rawText.slice(lineStart, offset);
+      return /^[ \t]*$/.test(prefix) ? prefix : null;
+    };
+
+    if (curNode.props.length > 0) {
+      const lastProp = curNode.props[curNode.props.length - 1];
+      if (objIsMultiline) {
+        const propIndent =
+          lineIndentAt(lastProp.keyNode.start) ?? (lineIndentAt(curNode.start) ?? '') + fmt.indent;
+        const rawValStr = JSON.stringify(insertVal, null, fmt.indent);
+        const indentedVal = rawValStr
+          .split('\n')
+          .map((ln, idx) => (idx === 0 ? ln : propIndent + ln))
+          .join(fmt.eol);
+        const insertion = `,${fmt.eol}${propIndent}${JSON.stringify(insertKey)}: ${indentedVal}`;
+        serialized = rawText.slice(0, lastProp.valNode.end) + insertion + rawText.slice(lastProp.valNode.end);
+      } else {
+        const betweenKeyVal = rawText.slice(lastProp.keyNode.end, lastProp.valNode.start);
+        const spacedColon = /:\s/.test(betweenKeyVal);
+        const sep = spacedColon ? ', ' : ',';
+        const kvSep = spacedColon ? ': ' : ':';
+        const insertion = `${sep}${JSON.stringify(insertKey)}${kvSep}${JSON.stringify(insertVal)}`;
+        serialized = rawText.slice(0, lastProp.valNode.end) + insertion + rawText.slice(lastProp.valNode.end);
+      }
+    } else if (objIsMultiline || docIsMultiline) {
+      const closeIndent = lineIndentAt(curNode.end - 1) ?? lineIndentAt(curNode.start) ?? '';
+      const propIndent = closeIndent + fmt.indent;
+      const rawValStr = JSON.stringify(insertVal, null, fmt.indent);
+      const indentedVal = rawValStr
+        .split('\n')
+        .map((ln, idx) => (idx === 0 ? ln : propIndent + ln))
+        .join(fmt.eol);
+      const replacement = `{${fmt.eol}${propIndent}${JSON.stringify(insertKey)}: ${indentedVal}${fmt.eol}${closeIndent}}`;
+      serialized = rawText.slice(0, curNode.start) + replacement + rawText.slice(curNode.end);
+    } else {
+      const replacement = `{${JSON.stringify(insertKey)}:${JSON.stringify(insertVal)}}`;
+      serialized = rawText.slice(0, curNode.start) + replacement + rawText.slice(curNode.end);
+    }
   }
-  cur[leaf] = nextValue;
-  const fmt = detectTextFormatting(rawText);
-  let serialized = JSON.stringify(cloned, null, fmt.indent);
-  if (fmt.eol !== '\n') serialized = serialized.replace(/\n/g, fmt.eol);
-  if (fmt.hasTrailingNewline) serialized += fmt.eol;
+
   if (Buffer.byteLength(serialized, 'utf8') > MAX_HARNESS_CONFIG_BYTES) {
-    // Preserve compact JSON if pretty-printing would expand past the safe read cap.
-    const compact = JSON.stringify(cloned) + (fmt.hasTrailingNewline ? fmt.eol : '');
-    if (Buffer.byteLength(compact, 'utf8') > MAX_HARNESS_CONFIG_BYTES) {
-      return {
-        ok: false,
-        code: 'output-too-large',
-        reason: 'Patched JSON exceeds safe config size limit; apply manually',
-      };
-    }
-    serialized = compact;
+    return {
+      ok: false,
+      code: 'output-too-large',
+      reason: 'Patched JSON exceeds safe config size limit; apply manually',
+    };
   }
   try {
-    JSON.parse(serialized);
+    JSON.parse(stripUtf8Bom(serialized));
   } catch {
     return { ok: false, code: 'verify-failed', reason: 'Generated JSON failed validation' };
   }
@@ -680,162 +761,95 @@ function splitYamlFlowKeyValue(entry) {
   return null;
 }
 
+function splitYamlMappingLine(trimmed) {
+  let quote = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        i++;
+        continue;
+      }
+      if (quote === "'" && ch === "'" && trimmed[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ':') {
+      const rawKey = trimmed.slice(0, i).trim();
+      if (!rawKey) return null;
+      const isQuotedKey =
+        (rawKey.startsWith('"') && rawKey.endsWith('"') && rawKey.length >= 2) ||
+        (rawKey.startsWith("'") && rawKey.endsWith("'") && rawKey.length >= 2);
+      const next = trimmed[i + 1];
+      if (!isQuotedKey && next !== undefined && !/\s/.test(next)) continue;
+      return { key: unquoteYamlScalar(rawKey, { lower: false }), value: trimmed.slice(i + 1).trim() };
+    }
+  }
+  return null;
+}
+
 /**
  * Quote-aware inspector for `approvals.mode` in Hermes YAML configs.
- * Returns null on missing, malformed, or ambiguous syntax so manual review is kept.
+ * Returns null on missing, malformed, or ambiguous syntax (including duplicate top-level
+ * `approvals` definitions, bare or quoted) so manual review is kept.
  * @param {string | null | undefined} yamlText
  * @returns {string | null}
  */
 export function detectHermesApprovalsMode(yamlText) {
-  if (typeof yamlText !== 'string' || !yamlText.trim()) return null;
+  const body = stripUtf8Bom(yamlText);
+  if (typeof body !== 'string' || !body.trim()) return null;
   let inApprovals = false;
   let approvalsChildIndent = null;
+  let approvalsDefs = 0;
   /** @type {string[]} */
   const matches = [];
-  for (const rawLine of yamlText.split(/\r\n|\n/)) {
+  for (const rawLine of body.split(/\r\n|\n/)) {
     const stripped = stripYamlComment(rawLine);
     if (!stripped.trim()) continue;
     const indent = rawLine.length - rawLine.trimStart().length;
     const trimmed = stripped.trim();
     if (indent === 0) {
-      const flowMatch = /^approvals\s*:\s*\{([\s\S]*)\}\s*$/.exec(trimmed);
-      if (flowMatch) {
-        const pairs = parseYamlFlowMapping(flowMatch[1]);
-        if (!pairs) return null;
-        for (const pair of pairs) {
-          const kv = splitYamlFlowKeyValue(pair);
-          if (kv && kv.key === 'mode') matches.push(unquoteYamlScalar(kv.value) || '');
+      const topKv = splitYamlMappingLine(trimmed);
+      if (topKv && topKv.key === 'approvals') {
+        approvalsDefs++;
+        if (approvalsDefs > 1) return null;
+        if (!topKv.value) {
+          inApprovals = true;
+          approvalsChildIndent = null;
+        } else if (topKv.value.startsWith('{') && topKv.value.endsWith('}')) {
+          const pairs = parseYamlFlowMapping(topKv.value.slice(1, -1));
+          if (!pairs) return null;
+          for (const pair of pairs) {
+            const kv = splitYamlFlowKeyValue(pair);
+            if (kv && kv.key === 'mode') matches.push(unquoteYamlScalar(kv.value) || '');
+          }
+          inApprovals = false;
+          approvalsChildIndent = null;
+        } else {
+          inApprovals = false;
+          approvalsChildIndent = null;
         }
-        inApprovals = false;
-        approvalsChildIndent = null;
         continue;
       }
-      inApprovals = /^approvals\s*:\s*$/.test(trimmed);
+      inApprovals = false;
       approvalsChildIndent = null;
       continue;
     }
     if (!inApprovals) continue;
     if (approvalsChildIndent === null) approvalsChildIndent = indent;
     if (indent === approvalsChildIndent) {
-      const m = /^mode\s*:\s+(.+?)\s*$/.exec(trimmed);
-      if (m) matches.push(unquoteYamlScalar(m[1]) || '');
+      const childKv = splitYamlMappingLine(trimmed);
+      if (childKv && childKv.key === 'mode') {
+        matches.push(unquoteYamlScalar(childKv.value) || '');
+      }
     }
   }
-  return matches.length === 1 && matches[0] ? matches[0] : null;
-}
-
-// ── Secret-Redacted Diff & Snippet Helpers ───────────────────────────────────
-
-/**
- * Scrub any secrets from a config snippet, command, or log text.
- * @param {string} text
- * @param {{ filePath?: string, format?: 'json' | 'toml' | 'yaml' | null }} [opts]
- * @returns {string}
- */
-export function scrubAdvisorSecretText(text, opts = {}) {
-  const raw = String(text ?? '');
-  if (!raw) return '';
-  const structured =
-    opts.format || opts.filePath
-      ? redactStructuredConfigText(raw, { filePath: opts.filePath || '', format: opts.format || undefined })
-      : raw;
-  return redactSecretsText(structured);
-}
-
-/**
- * Generate a secret-redacted before/after unified diff preview for a config mutation.
- * Never returns raw unredacted secrets.
- *
- * @param {string} beforeContent
- * @param {string} afterContent
- * @param {{
- *   filePath?: string,
- *   format?: 'json' | 'toml' | 'yaml' | null,
- *   homeDir?: string,
- *   maxLines?: number,
- *   contextLines?: number,
- * }} [opts]
- */
-const PURE_ENV_PLACEHOLDER_RE =
-  /^(?:|\[REDACTED[^\]]*\]|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|\{env:[A-Za-z_][A-Za-z0-9_]*\})$/;
-
-function maskJsonSensitiveNode(node, insideSensitive) {
-  if (node === null || node === undefined) return node;
-  if (Array.isArray(node)) {
-    return node.map((item) => maskJsonSensitiveNode(item, insideSensitive));
-  }
-  if (typeof node === 'object') {
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    for (const [k, v] of Object.entries(node)) {
-      const childSensitive = insideSensitive || SENSITIVE_CONTAINER_KEY_RE.test(k) || SECRET_FIELD_KEY_RE.test(k);
-      out[k] = maskJsonSensitiveNode(v, childSensitive);
-    }
-    return out;
-  }
-  if (!insideSensitive) return node;
-  if (typeof node === 'string' && PURE_ENV_PLACEHOLDER_RE.test(node.trim())) return node;
-  return '[REDACTED]';
-}
-
-function maskAndCanonicalizeJsonForDiff(text) {
-  if (typeof text !== 'string' || !text.trim()) return text;
-  const parsed = parseStrictJsonObject(text);
-  if (parsed.ok === false) return text;
-  const masked = maskJsonSensitiveNode(parsed.data, false);
-  // Canonicalize both before/after JSON to identical 2-space formatting so compact-JSON
-  // reformatting never drags unrelated keys or command arguments into changed diff lines.
-  return JSON.stringify(masked, null, 2) + '\n';
-}
-
-export function buildRedactedConfigDiffPreview(beforeContent, afterContent, opts = {}) {
-  const format = opts.format || undefined;
-  const filePath = opts.filePath || '';
-  const safeBefore =
-    format === 'toml'
-      ? maskTomlInlineTableStrings(beforeContent)
-      : format === 'json'
-        ? maskAndCanonicalizeJsonForDiff(beforeContent)
-        : beforeContent;
-  const safeAfter =
-    format === 'toml'
-      ? maskTomlInlineTableStrings(afterContent)
-      : format === 'json'
-        ? maskAndCanonicalizeJsonForDiff(afterContent)
-        : afterContent;
-  const ctxLines = Number.isInteger(opts.contextLines) ? opts.contextLines : 0;
-  const diffResult = computeRedactedLineDiff(safeBefore, safeAfter, {
-    filePath,
-    format,
-    homeDir: opts.homeDir,
-    contextLines: ctxLines,
-  });
-  const rendered = renderUnifiedDiff(diffResult, {
-    width: 120,
-    leftLabel: 'before',
-    rightLabel: 'after',
-    changesOnly: true,
-    contextLines: ctxLines,
-  });
-  const maxLines = Number.isInteger(opts.maxLines) && opts.maxLines > 0 ? opts.maxLines : 40;
-  // Document-level structured secret redaction already ran inside computeRedactedLineDiff().
-  // Apply plain-text secret scrubbing only here so standalone diff lines are not reparsed as broken JSON.
-  const rawLines = (Array.isArray(rendered) ? rendered : []).map((line) =>
-    redactSecretsText(stripAnsi(String(line)))
-  );
-  const truncated = rawLines.length > maxLines;
-  const lines = truncated
-    ? [...rawLines.slice(0, maxLines - 1), `... (${rawLines.length - (maxLines - 1)} more diff lines)`]
-    : rawLines;
-  return {
-    identical: Boolean(diffResult.identical),
-    stats: {
-      added: diffResult.stats?.added || 0,
-      removed: diffResult.stats?.removed || 0,
-      modified: diffResult.stats?.modified || 0,
-    },
-    lines,
-    text: lines.join('\n'),
-    truncated,
-  };
+  return approvalsDefs === 1 && matches.length === 1 && matches[0] ? matches[0] : null;
 }

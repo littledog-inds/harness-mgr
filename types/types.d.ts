@@ -707,6 +707,7 @@ export type HmConfig = {
     advisorDecisions: Record<string, AdvisorDecisionRecord>;
     advisorLastReviewedVersion: string | null;
     advisorNoticeDismissedVersion: string | null;
+    advisorNoticeDismissedHarnesses: string[];
     advisorSeenHarnesses: string[];
     ui: HmUiConfig;
 };
@@ -1493,6 +1494,7 @@ export type CliJsonValidationResult = {
  * @property {Record<string, AdvisorDecisionRecord>} advisorDecisions
  * @property {string | null} advisorLastReviewedVersion
  * @property {string | null} advisorNoticeDismissedVersion
+ * @property {string[]} advisorNoticeDismissedHarnesses
  * @property {string[]} advisorSeenHarnesses
  * @property {HmUiConfig} ui
  */

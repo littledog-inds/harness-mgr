@@ -680,6 +680,7 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     'advisorDecisions',
     'advisorLastReviewedVersion',
     'advisorNoticeDismissedVersion',
+    'advisorNoticeDismissedHarnesses',
     'advisorSeenHarnesses',
   ]);
   assert.deepEqual(PREFS_OR_FILE_ONLY_CONFIG_KEYS, [
@@ -690,6 +691,7 @@ test('#304: checkConfigSurfaceParity passes on live repo and fails on missing Pr
     'advisorDecisions',
     'advisorLastReviewedVersion',
     'advisorNoticeDismissedVersion',
+    'advisorNoticeDismissedHarnesses',
     'advisorSeenHarnesses',
   ]);
 

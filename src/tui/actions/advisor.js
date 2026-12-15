@@ -5,6 +5,7 @@ import {
   applyHarnessRecommendations,
   applyHmRecommendations,
   dismissAdvisorUpgradeNotice,
+  extractDetectedHarnessIds,
   normalizeAdvisorScope,
 } from '../../advisor.js';
 import { createAdvisorModalState } from '../advisor.js';
@@ -212,13 +213,21 @@ export function createAdvisorActions(ctx) {
 
   function dismissAdvisorNoticeAction() {
     const version = state.notice?.version || state.appVersion;
-    const seenHarnesses = Array.isArray(state.notice?.detectedHarnesses) ? state.notice.detectedHarnesses : [];
+    const ignoredSet = new Set(
+      (Array.isArray(state.config?.ignoredHarnesses) ? state.config.ignoredHarnesses : [])
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const dismissedHarnesses = [
+      ...(Array.isArray(state.notice?.detectedHarnesses) ? state.notice.detectedHarnesses : []),
+      ...extractDetectedHarnessIds(state.harnesses).filter((id) => !ignoredSet.has(id)),
+    ];
     state.notice = null;
     state.toast = null;
     const readLatest = () =>
       typeof services.loadConfigReadOnly === 'function' ? services.loadConfigReadOnly() : loadConfig();
     const res = dismissAdvisorUpgradeNotice(version, {
-      seenHarnesses,
+      dismissedHarnesses,
       loadLatestConfigFn: readLatest,
       saveConfigFn: (patch, saveOpts) => services.saveConfigSafe(patch, saveOpts),
     });

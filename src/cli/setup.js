@@ -449,8 +449,17 @@ async function runInteractiveWalkthrough(items, cfg, ctx, opts = {}) {
 
 async function resolveDetectedHarnessesForSetup(cfg, scope, env, opts) {
   if (scope === 'hm') return { ids: [], scanFailed: false, scanError: null };
+  const ignoredSet = new Set(
+    (Array.isArray(cfg?.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   if (opts.detectedHarnesses !== undefined) {
-    return { ids: extractDetectedHarnessIds(opts.detectedHarnesses), scanFailed: false, scanError: null };
+    return {
+      ids: extractDetectedHarnessIds(opts.detectedHarnesses).filter((id) => !ignoredSet.has(id)),
+      scanFailed: false,
+      scanError: null,
+    };
   }
   const hasExplicitEnv = Boolean(opts.env && opts.env !== process.env);
   if (hasExplicitEnv && !opts.env.PATH && !opts.env.Path && typeof opts.scanHarnessesFn !== 'function') {
@@ -464,7 +473,11 @@ async function resolveDetectedHarnessesForSetup(cfg, scope, env, opts) {
       env,
       skipCacheWrite: true,
     });
-    return { ids: extractDetectedHarnessIds(res?.harnesses || []), scanFailed: false, scanError: null };
+    return {
+      ids: extractDetectedHarnessIds(res?.harnesses || []).filter((id) => !ignoredSet.has(id)),
+      scanFailed: false,
+      scanError: null,
+    };
   } catch (err) {
     return {
       ids: [],
@@ -511,6 +524,17 @@ async function handleResetMode({ cfg, dryRun, jsonMode, currentVersion, configOp
   );
 }
 
+function printExternalHarnessPreviews(items, c) {
+  const arrow = arrowGlyph();
+  console.log(c.bold(`External harness config previews (${items.length}):`));
+  for (const rec of items) {
+    console.log(
+      `  ${c.magenta(`[${rec.harnessName}]`)} ${rec.displayPath} (${rec.settingLabel}: ${c.yellow(rec.currentLabel)} ${arrow} ${c.green(rec.recommendedLabel)})`
+    );
+    printDiffLines(rec.diffPreview, c, '    ');
+  }
+}
+
 async function handleApplyRecommendedMode({ status, cfg, flags, dryRun, jsonMode, currentVersion, scope, configOpts, opts, env, c, scanResult }) {
   const confirmExternalWrites = Boolean(flags.has('--yes') || flags.has('-y'));
   const allowWithoutBackup = Boolean(flags.has('--force') || flags.has('-f'));
@@ -518,6 +542,10 @@ async function handleApplyRecommendedMode({ status, cfg, flags, dryRun, jsonMode
   const scanError = scanResult?.scanError || null;
   const autoApplyHarnessItems = status.harnessPending.filter((r) => r.applyMode === 'auto-apply');
   const adviseOnlyItems = status.harnessPending.filter((r) => r.applyMode !== 'auto-apply');
+
+  if (!jsonMode && !dryRun && confirmExternalWrites && autoApplyHarnessItems.length > 0) {
+    printExternalHarnessPreviews(autoApplyHarnessItems, c);
+  }
 
   const harnessRes =
     autoApplyHarnessItems.length > 0

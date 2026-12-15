@@ -310,6 +310,17 @@ function makeJsonProvider(spec) {
           fallbackReason: `Existing "${settingLabel}" value is a structured JSON ${Array.isArray(found.value) ? 'array' : 'object'}; edit manually`,
         };
       }
+      if (found.found && expectsScalar && typeof found.value !== typeof recommendedValue) {
+        const actualType = found.value === null ? 'null' : typeof found.value;
+        return {
+          applicable: true,
+          currentValue: found.value,
+          currentLabel: formatHarnessScalarLabel(found.value),
+          recommendedLabel,
+          canAutoApply: false,
+          fallbackReason: `Existing "${settingLabel}" value has unexpected type (${actualType}, expected ${typeof recommendedValue}); edit manually`,
+        };
+      }
       const satisfied = isSatisfied(found.value, found.found, parsed.data);
       return {
         applicable: !satisfied,
@@ -453,6 +464,20 @@ function makeTomlProvider(spec) {
             fallbackReason: classified.fallbackReason ?? null,
           };
         }
+      }
+      const expectsScalar =
+        typeof recommendedValue === 'boolean' ||
+        typeof recommendedValue === 'number' ||
+        typeof recommendedValue === 'string';
+      if (inspected.found && expectsScalar && typeof inspected.value !== typeof recommendedValue) {
+        return {
+          applicable: true,
+          currentValue: inspected.value,
+          currentLabel: formatHarnessScalarLabel(inspected.value),
+          recommendedLabel,
+          canAutoApply: false,
+          fallbackReason: `Existing "${settingLabel}" value has unexpected type (${typeof inspected.value}, expected ${typeof recommendedValue}); edit manually`,
+        };
       }
       const satisfied = isSatisfied(inspected.value, inspected.found);
       return {

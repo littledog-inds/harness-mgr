@@ -1947,6 +1947,7 @@ export const INTERNAL_ONLY_CONFIG_KEYS = Object.freeze([
   'advisorDecisions',
   'advisorLastReviewedVersion',
   'advisorNoticeDismissedVersion',
+  'advisorNoticeDismissedHarnesses',
   'advisorSeenHarnesses',
 ]);
 
@@ -1958,6 +1959,7 @@ export const PREFS_OR_FILE_ONLY_CONFIG_KEYS = Object.freeze([
   'advisorDecisions',
   'advisorLastReviewedVersion',
   'advisorNoticeDismissedVersion',
+  'advisorNoticeDismissedHarnesses',
   'advisorSeenHarnesses',
 ]);
 

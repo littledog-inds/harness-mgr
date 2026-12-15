@@ -28,8 +28,19 @@ import {
   resolveAdvisorPlatform,
   resolveAdvisorXdgConfigHome,
 } from './advisor-harness-catalog.js';
+import {
+  extractDetectedHarnessIds,
+  findContainingStandardBackupRoot,
+  fingerprintDetectedValue,
+  normalizeDecisionEntries,
+  partitionHarnessDecisions,
+  resolveRecommendationConfigPath,
+  sanitizeDetectedValue,
+  scrubAdviseInstructions,
+  snapshotContainsTarget,
+} from './advisor-harness-helpers.js';
 
-export { HARNESS_ADVISOR_CATALOG };
+export { HARNESS_ADVISOR_CATALOG, extractDetectedHarnessIds };
 
 /**
  * @typedef {import('./advisor-harness-catalog.js').HarnessApplyMode} HarnessApplyMode
@@ -84,111 +95,6 @@ export function getHarnessAdvisorCatalog(customCatalog = null) {
 export function getAdvisorHarnessIds(customCatalog = null) {
   const catalog = getHarnessAdvisorCatalog(customCatalog);
   return [...new Set(catalog.map((r) => String(r?.harnessId || '').trim().toLowerCase()).filter(Boolean))];
-}
-
-/**
- * Normalize flexible detected-harness input (`HarnessItem[]`, `string[]`, or `Set<string>`)
- * into a sorted list of lowercase detected catalog harness IDs.
- *
- * @param {unknown} detectedHarnesses
- * @returns {string[]}
- */
-export function extractDetectedHarnessIds(detectedHarnesses) {
-  if (!detectedHarnesses) return [];
-  const rawList =
-    detectedHarnesses instanceof Set
-      ? [...detectedHarnesses]
-      : Array.isArray(detectedHarnesses)
-        ? detectedHarnesses
-        : [];
-  const out = new Set();
-  for (const entry of rawList) {
-    if (typeof entry === 'string') {
-      const id = entry.trim().toLowerCase();
-      if (id) out.add(id);
-    } else if (entry && typeof entry === 'object') {
-      const obj = /** @type {Record<string, any>} */ (entry);
-      if (obj.installed === false || obj.ignored === true) continue;
-      if (obj.installed === true || obj.detected === true) {
-        const id = typeof obj.id === 'string' ? obj.id.trim().toLowerCase() : '';
-        if (id) out.add(id);
-      }
-    }
-  }
-  return [...out].sort();
-}
-
-function resolveRecommendationConfigPath(rec, pathCtx) {
-  const raw = typeof rec.configPath === 'function' ? rec.configPath(pathCtx) : String(rec.configPath || '');
-  if (isRemoteOrWslUncPath(raw)) return raw;
-  return path.resolve(raw);
-}
-
-function sanitizeDetectedValue(value) {
-  if (value === undefined || value === null) return value;
-  if (typeof value === 'boolean' || typeof value === 'number') return value;
-  if (typeof value === 'string') return scrubAdvisorSecretText(value);
-  return '[redacted-object]';
-}
-
-function stableSerializeValue(value, seen = new Set(), depth = 0) {
-  if (value === undefined) return 'undefined';
-  if (value === null) return 'null';
-  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'object') {
-    if (depth >= 32) return '"[max-depth]"';
-    if (seen.has(value)) return '"[circular]"';
-    seen.add(value);
-    const out = Array.isArray(value)
-      ? `[${value.map((item) => stableSerializeValue(item, seen, depth + 1)).join(',')}]`
-      : `{${Object.keys(value)
-          .sort()
-          .map((k) => `${JSON.stringify(k)}:${stableSerializeValue(/** @type {Record<string, unknown>} */ (value)[k], seen, depth + 1)}`)
-          .join(',')}}`;
-    seen.delete(value);
-    return out;
-  }
-  return JSON.stringify(String(value));
-}
-
-function fingerprintDetectedValue(value) {
-  return sha256Text(stableSerializeValue(value));
-}
-
-function isPathWithinRootNative(targetPath, rootDir) {
-  const absTarget = path.resolve(targetPath);
-  const absRoot = path.resolve(rootDir);
-  const rel = path.relative(normalizeFsPath(absRoot), normalizeFsPath(absTarget));
-  if (rel === '') return true;
-  if (path.isAbsolute(rel)) return false;
-  return rel !== '..' && !rel.startsWith(`..${path.sep}`);
-}
-
-function findContainingStandardBackupRoot(targetPath, { homeDir, env, platform }) {
-  if (!targetPath || isRemoteOrWslUncPath(targetPath)) return null;
-  const isRootDir = (p) => {
-    const abs = path.resolve(p);
-    return normalizeFsPath(abs) === normalizeFsPath(path.parse(abs).root);
-  };
-  const candidates = [homeDir, getCodexHome(homeDir, env), resolveAdvisorXdgConfigHome(homeDir, env, platform)];
-  if (platform === 'win32') {
-    if (typeof env?.APPDATA === 'string' && env.APPDATA.trim()) candidates.push(env.APPDATA.trim());
-    if (typeof env?.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim()) candidates.push(env.LOCALAPPDATA.trim());
-  }
-  for (const root of candidates) {
-    if (!root || isRemoteOrWslUncPath(root) || isRootDir(root)) continue;
-    if (isPathWithinRootNative(targetPath, root)) return path.resolve(root);
-  }
-  return null;
-}
-
-function scrubAdviseInstructions(raw, format) {
-  const snippet = scrubAdvisorSecretText(raw?.snippet || '', { format });
-  const command = raw?.command ? scrubAdvisorSecretText(String(raw.command), {}) : null;
-  const docsUrl = typeof raw?.docsUrl === 'string' && raw.docsUrl.trim() ? raw.docsUrl.trim() : null;
-  return { snippet, command, docsUrl };
 }
 
 /**
@@ -344,11 +250,16 @@ export function evaluateHarnessRecommendation(rec, ctx = {}) {
  * @returns {PendingHarnessRecommendation[]}
  */
 export function getPendingHarnessRecommendations(config, detectedHarnesses, env = process.env, options = {}) {
-  const detectedIds = extractDetectedHarnessIds(detectedHarnesses);
+  const cfg = normalizeConfig(config);
+  const ignoredSet = new Set(
+    (Array.isArray(cfg.ignoredHarnesses) ? cfg.ignoredHarnesses : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const detectedIds = extractDetectedHarnessIds(detectedHarnesses).filter((id) => !ignoredSet.has(id));
   if (detectedIds.length === 0) return [];
   const detectedSet = new Set(detectedIds);
 
-  const cfg = normalizeConfig(config);
   const catalog = getHarnessAdvisorCatalog(options.harnessCatalog);
   const decisions = normalizeAdvisorDecisions(cfg.advisorDecisions);
   const seenHarnesses = new Set(Array.isArray(cfg.advisorSeenHarnesses) ? cfg.advisorSeenHarnesses : []);
@@ -390,78 +301,6 @@ export function getPendingHarnessRecommendations(config, detectedHarnesses, env 
     if (evaluated) pending.push(evaluated);
   }
   return pending;
-}
-
-function normalizeDecisionEntries(decisionsOrItems) {
-  /** @type {Array<{ id: string, decision: 'accepted' | 'kept' | 'dismissed' | 'skipped' }>} */
-  const out = [];
-  if (Array.isArray(decisionsOrItems)) {
-    for (const entry of decisionsOrItems) {
-      if (typeof entry === 'string') {
-        out.push({ id: entry.trim().toLowerCase(), decision: 'accepted' });
-      } else if (entry && typeof entry === 'object') {
-        const rec = /** @type {Record<string, any>} */ (entry);
-        const id = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : '';
-        if (!id) continue;
-        const d = typeof rec.decision === 'string' ? rec.decision.trim().toLowerCase() : 'accepted';
-        if (d === 'accepted' || d === 'kept' || d === 'dismissed' || d === 'skipped') {
-          out.push({ id, decision: d });
-        }
-      }
-    }
-    return out;
-  }
-  if (decisionsOrItems && typeof decisionsOrItems === 'object') {
-    for (const [k, v] of Object.entries(decisionsOrItems)) {
-      const id = k.trim().toLowerCase();
-      const d = typeof v === 'string' ? v.trim().toLowerCase() : '';
-      if (id && (d === 'accepted' || d === 'kept' || d === 'dismissed' || d === 'skipped')) {
-        out.push({ id, decision: d });
-      }
-    }
-  }
-  return out;
-}
-
-function snapshotContainsTarget(snapshot, targetPath) {
-  const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
-  const want = normalizeFsPath(path.resolve(targetPath));
-  return entries.some((e) => typeof e?.path === 'string' && normalizeFsPath(path.resolve(e.path)) === want);
-}
-
-function partitionHarnessDecisions(entries, evalById) {
-  /** @type {PendingHarnessRecommendation[]} */
-  const autoApplyQueue = [];
-  /** @type {Array<{ id: string, decision: 'accepted' | 'kept' | 'dismissed' }>} */
-  const decisionRecords = [];
-  /** @type {string[]} */
-  const adviseOnlyAccepted = [];
-  /** @type {string[]} */
-  const kept = [];
-  /** @type {string[]} */
-  const dismissed = [];
-  /** @type {string[]} */
-  const skipped = [];
-
-  for (const entry of entries) {
-    const ev = evalById.get(entry.id);
-    if (!ev) continue;
-    if (entry.decision === 'skipped') {
-      skipped.push(ev.id);
-    } else if (entry.decision === 'kept') {
-      kept.push(ev.id);
-      decisionRecords.push({ id: ev.id, decision: 'kept' });
-    } else if (entry.decision === 'dismissed') {
-      dismissed.push(ev.id);
-      decisionRecords.push({ id: ev.id, decision: 'dismissed' });
-    } else if (ev.applyMode === 'auto-apply') {
-      autoApplyQueue.push(ev);
-    } else {
-      adviseOnlyAccepted.push(ev.id);
-      decisionRecords.push({ id: ev.id, decision: 'accepted' });
-    }
-  }
-  return { autoApplyQueue, decisionRecords, adviseOnlyAccepted, kept, dismissed, skipped };
 }
 
 async function createHarnessPreMutationBackup(
@@ -619,7 +458,20 @@ function writeHarnessConfigWinPreservingAcl(destPath, content, { expectedHash, c
 function applySingleHarnessEdit(
   ev,
   provider,
-  { homeDir, env, platform: explicitPlatform, configDir, backupId, expectedFileSha256, source, writeFn, hasCustomWriteFn, copyWindowsDaclFn, logFn }
+  {
+    homeDir,
+    env,
+    platform: explicitPlatform,
+    configDir,
+    backupId,
+    expectedFileSha256,
+    expectedPreviewSha256,
+    source,
+    writeFn,
+    hasCustomWriteFn,
+    copyWindowsDaclFn,
+    logFn,
+  }
 ) {
   if (!provider || typeof provider.patchContent !== 'function') {
     return { ok: false, error: 'Provider does not support auto-apply' };
@@ -679,6 +531,12 @@ function applySingleHarnessEdit(
     return {
       ok: false,
       error: `Setting "${ev.settingLabel}" changed externally since preview; re-run hm setup to review updated diff`,
+    };
+  }
+  if (expectedPreviewSha256 && fresh.sha256 !== expectedPreviewSha256) {
+    return {
+      ok: false,
+      error: 'Target config changed externally since preview; re-run hm setup to review updated diff',
     };
   }
   if (!liveDetected.canAutoApply) {
@@ -757,6 +615,74 @@ function applySingleHarnessEdit(
       diffPreview,
     },
   };
+}
+
+function executeAutoApplyQueue(autoApplyQueue, catalogById, backup, baseDecisionRecords, ctx) {
+  const { homeDir, env, opts, isAborted, writeFn, hasCustomWriteFn, logFn } = ctx;
+  const applied = [];
+  const changes = [];
+  const failed = [];
+  const decisionRecords = [...baseDecisionRecords];
+  const expectedHashes = new Map(backup.snapshotHashes || []);
+  /** @type {Map<string, string>} */
+  const expectedPreviewHashes = new Map();
+  /** @type {Map<string, string>} */
+  const initialPreviewHashes = new Map();
+
+  for (const ev of autoApplyQueue) {
+    if (isAborted()) {
+      return { cancelled: true, applied, changes, failed, decisionRecords };
+    }
+    const fileKey = normalizeFsPath(path.resolve(ev.configPath));
+    const evPreviewHash = typeof ev.beforeSha256 === 'string' && ev.beforeSha256 ? ev.beforeSha256 : null;
+    const hasAppliedToFile = expectedPreviewHashes.has(fileKey);
+    if (
+      hasAppliedToFile &&
+      evPreviewHash &&
+      initialPreviewHashes.has(fileKey) &&
+      initialPreviewHashes.get(fileKey) !== evPreviewHash
+    ) {
+      failed.push({
+        id: ev.id,
+        harnessId: ev.harnessId,
+        displayPath: ev.displayPath,
+        error: 'Target config changed externally since preview; re-run hm setup to review updated diff',
+      });
+      continue;
+    }
+    const expectedPreviewSha256 = hasAppliedToFile ? expectedPreviewHashes.get(fileKey) || null : evPreviewHash;
+    const res = applySingleHarnessEdit(ev, catalogById.get(ev.id), {
+      homeDir,
+      env,
+      platform: opts.platform,
+      configDir: opts.configDir,
+      backupId: backup.backupId,
+      expectedFileSha256: expectedHashes.get(fileKey) || null,
+      expectedPreviewSha256,
+      source: opts.source || 'cli',
+      writeFn,
+      hasCustomWriteFn,
+      copyWindowsDaclFn: opts.copyWindowsDaclFn,
+      logFn,
+    });
+    if (!res.ok) {
+      failed.push({ id: ev.id, harnessId: ev.harnessId, displayPath: ev.displayPath, error: res.error });
+      continue;
+    }
+    applied.push(ev.id);
+    decisionRecords.push({ id: ev.id, decision: 'accepted' });
+    if (res.changed && res.change) {
+      if (res.afterSha256) {
+        expectedHashes.set(fileKey, res.afterSha256);
+        expectedPreviewHashes.set(fileKey, res.afterSha256);
+        if (!initialPreviewHashes.has(fileKey) && evPreviewHash) {
+          initialPreviewHashes.set(fileKey, evPreviewHash);
+        }
+      }
+      changes.push(res.change);
+    }
+  }
+  return { cancelled: false, applied, changes, failed, decisionRecords };
 }
 
 /**
@@ -911,46 +837,24 @@ export async function applyHarnessRecommendations(decisionsOrItems, evaluatedIte
   const hasCustomWriteFn = typeof opts.writeFileAtomicFn === 'function';
   const writeFn = hasCustomWriteFn ? opts.writeFileAtomicFn : writeFileAtomic;
   const logFn = typeof opts.appendActivityFn === 'function' ? opts.appendActivityFn : appendActivity;
-  const applied = [];
-  const changes = [];
-  const failed = [];
-  const decisionRecords = [...part.decisionRecords];
-
-  const expectedHashes = new Map(backup.snapshotHashes || []);
-  for (const ev of part.autoApplyQueue) {
-    if (isAborted()) {
-      return {
-        ok: false, code: 'CANCELLED', error: 'Cancelled while applying external harness configs',
-        dryRun: false, wrote: changes.length > 0, requiresConfirmation: false,
-        backupId: backup.backupId, backupFailed: !backup.ok, backupError: backup.ok ? null : backup.error,
-        applied, changes, deferredExternal: [], failed, decisionRecords,
-        ...baseResult,
-      };
-    }
-    const fileKey = normalizeFsPath(path.resolve(ev.configPath));
-    const res = applySingleHarnessEdit(ev, catalogById.get(ev.id), {
-      homeDir,
-      env,
-      platform: opts.platform,
-      configDir: opts.configDir,
-      backupId: backup.backupId,
-      expectedFileSha256: expectedHashes.get(fileKey) || null,
-      source: opts.source || 'cli',
-      writeFn,
-      hasCustomWriteFn,
-      copyWindowsDaclFn: opts.copyWindowsDaclFn,
-      logFn,
-    });
-    if (!res.ok) {
-      failed.push({ id: ev.id, harnessId: ev.harnessId, displayPath: ev.displayPath, error: res.error });
-      continue;
-    }
-    applied.push(ev.id);
-    decisionRecords.push({ id: ev.id, decision: 'accepted' });
-    if (res.changed && res.change) {
-      if (res.afterSha256) expectedHashes.set(fileKey, res.afterSha256);
-      changes.push(res.change);
-    }
+  const queueRes = executeAutoApplyQueue(part.autoApplyQueue, catalogById, backup, part.decisionRecords, {
+    homeDir,
+    env,
+    opts,
+    isAborted,
+    writeFn,
+    hasCustomWriteFn,
+    logFn,
+  });
+  const { applied, changes, failed, decisionRecords } = queueRes;
+  if (queueRes.cancelled) {
+    return {
+      ok: false, code: 'CANCELLED', error: 'Cancelled while applying external harness configs',
+      dryRun: false, wrote: changes.length > 0, requiresConfirmation: false,
+      backupId: backup.backupId, backupFailed: !backup.ok, backupError: backup.ok ? null : backup.error,
+      applied, changes, deferredExternal: [], failed, decisionRecords,
+      ...baseResult,
+    };
   }
 
   return {

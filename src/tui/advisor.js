@@ -590,7 +590,8 @@ export function maybeAttachAdvisorUpgradeNotice(
   homeDir = undefined,
   harnessCatalog = null
 ) {
-  if (!state || state.notice || state.welcomeModal) return null;
+  if (!state || state.welcomeModal) return null;
+  if (state.notice && state.notice.kind !== 'advisor-upgrade') return null;
   const notice = getAdvisorUpgradeNotice(config, env, {
     currentVersion: appVersion,
     configExisted,
