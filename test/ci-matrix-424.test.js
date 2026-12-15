@@ -89,8 +89,8 @@ test('#424, #834: CI Gate checks all required jobs and their skip policies', () 
   assert.ok(block.includes('name: CI Gate'));
   assert.ok(block.includes('if: always()'));
   assert.ok(block.includes('runs-on: ubuntu-slim'));
-  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, hostile-env, prepublish-e2e]'));
-  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'hostile-env', 'prepublish-e2e']) {
+  assert.ok(block.includes('needs: [changes, static-analysis, test, test-macos, test-windows, test-node20-compat, test-node-lts, full-e2e, fuzz-monkey-lifecycle, ux-invariants, hostile-env, prepublish-e2e]'));
+  for (const id of ['changes', 'static-analysis', 'test', 'test-macos', 'test-windows', 'test-node20-compat', 'test-node-lts', 'full-e2e', 'fuzz-monkey-lifecycle', 'ux-invariants', 'hostile-env', 'prepublish-e2e']) {
     assert.ok(block.includes(`\${{ needs.${id}.result }}`), `ci-gate must read needs.${id}.result`);
   }
   assert.ok(block.includes('check changes "${RESULT_CHANGES}" 0'));
@@ -104,6 +104,7 @@ test('#424, #834: CI Gate checks all required jobs and their skip policies', () 
   assert.ok(block.includes('check test-node-lts "${RESULT_TEST_NODE_LTS}" "${is_pr_or_mq}"'));
   assert.ok(block.includes('check full-e2e "${RESULT_FULL_E2E}" "${is_pr_or_mq}"'));
   assert.ok(block.includes('check fuzz-monkey-lifecycle "${RESULT_FUZZ_MONKEY_LIFECYCLE}" "${docs_skip}"'));
+  assert.ok(block.includes('check ux-invariants "${RESULT_UX_INVARIANTS}" "${docs_skip}"'));
   assert.ok(block.includes('check hostile-env "${RESULT_HOSTILE_ENV}" "${hostile_skip}"'));
   assert.ok(block.includes('if [ "${EVENT_NAME}" = "pull_request" ] || [ "${EVENT_NAME}" = "merge_group" ]; then is_pr_or_mq=1; fi'));
   // No expression is interpolated into the gate script itself.
