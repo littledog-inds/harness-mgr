@@ -153,7 +153,7 @@ export function hasPrunableHarnessCache(harness) {
 }
 
 function normalizePathForCompare(p) {
-  return normalizeFsPath(p, { preserveWinDriveRoot: true });
+  return normalizeFsPath(p, { preserveWinDriveRoot: true, literal: true });
 }
 
 function yieldFootprintTick(signal = null) {

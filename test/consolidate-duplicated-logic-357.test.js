@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 import { runAsync, runSync } from '../src/sync-async.js';
@@ -516,18 +517,27 @@ test('consolidated formatBytes, isPlainObject, URL redaction, and path normaliza
   assert.equal(redactUrlsInNoticeText('(https://u:p@host.test/y?secret=1)'), '(https://host.test/y)');
   assert.equal(redactHttpUrlsInText('no urls here'), 'no urls here');
 
-  // Cross-platform path normalization helpers
+  // Cross-platform path normalization helpers (build expected paths from host-native path.resolve)
   assert.equal(toForwardSlashes('C:\\Users\\demo\\project'), 'C:/Users/demo/project');
   assert.equal(toForwardSlashes(null), '');
-  assert.equal(normalizeFsPath('/Tmp/MixedCase/', { isWin: false }), '/Tmp/MixedCase');
-  assert.equal(normalizeFsPath('/Tmp/MixedCase/', { isWin: true }), '/tmp/mixedcase');
-  assert.equal(normalizeFsPath('/', { isWin: false }), '/');
-  assert.equal(normalizePathKey('/Tmp/Dir/', true), '/tmp/dir');
+  const sampleAbs = path.join(os.tmpdir(), 'Hm357MixedCase');
+  const expectedNative = path.resolve(sampleAbs);
+  assert.equal(normalizeFsPath(`${sampleAbs}${path.sep}`, { isWin: false }), expectedNative);
+  assert.equal(normalizeFsPath(`${sampleAbs}${path.sep}`, { isWin: true }), expectedNative.toLowerCase());
+  assert.equal(normalizePathKey(`${sampleAbs}${path.sep}`, true), expectedNative.toLowerCase());
   assert.equal(normalizePathKey('', true), '');
+  // Literal mode preserves distinct trailing-space directory names on POSIX
+  const spacedDir = path.join(os.tmpdir(), 'Hm357Dir ');
+  assert.notEqual(
+    normalizeFsPath(spacedDir, { isWin: false, literal: true }),
+    normalizeFsPath(spacedDir.trimEnd(), { isWin: false, literal: true })
+  );
+  assert.notEqual(normalizePathKey(spacedDir, false), normalizePathKey(spacedDir.trimEnd(), false));
 });
 
 test('no duplicate local formatBytes or isPlainObject definitions remain in src/', () => {
-  const srcRoot = path.resolve(import.meta.dirname, '..', 'src');
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
+  const srcRoot = path.resolve(testDir, '..', 'src');
   const formatBytesDefs = [];
   const isPlainObjDefs = [];
   const walk = (dir) => {
